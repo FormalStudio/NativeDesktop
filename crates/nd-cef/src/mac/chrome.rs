@@ -31,13 +31,14 @@ use objc2_app_kit::{
     NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidChangeScreenNotification, NSWindowDidDeminiaturizeNotification,
     NSWindowDidEndLiveResizeNotification, NSWindowDidEnterFullScreenNotification,
     NSWindowDidExitFullScreenNotification, NSWindowDidMoveNotification, NSWindowDidResignKeyNotification,
-    NSWindowDidResizeNotification, NSWindowOrderingMode,
+    NSColor, NSWindowDidResizeNotification, NSWindowOrderingMode,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSTimer,
 };
 
 use nd_webview::extensions::Anchor;
+use objc2_quartz_core::{CALayer, CATransaction};
 
 use crate::page::{self, CefPage};
 
@@ -86,6 +87,42 @@ struct PopupTrack {
     deadline: std::time::Instant,
     placing: bool,
     reported: bool,
+}
+
+/// Gives an extension popup the app's popover look. Chromium draws it as a bubble: the page inset
+/// in a transparent window, framed by a square hairline and shadow of its own. A rounded mask on
+/// the page's rect cuts that frame off, and the window's shadow follows the mask.
+fn shape_popup(window: &NSWindow) {
+    let Some(frame) = window.contentView().and_then(|v| unsafe { v.superview() }) else { return };
+    let Some(page) = web_contents(&frame) else { return };
+    let Some(layer) = frame.layer() else { return };
+    let rect = page.convertRect_toView(page.bounds(), Some(&frame));
+    let radius = nd_theme::Metrics::preset(nd_theme::Preset::MacOs).radius.lg;
+    let mask = layer.mask().unwrap_or_else(|| {
+        let mask = CALayer::new();
+        mask.setBackgroundColor(Some(&objc2_core_graphics::CGColor::new_srgb(0., 0., 0., 1.)));
+        mask.setCornerRadius(f64::from(radius.as_f32()));
+        // SAFETY: the mask is new, with no superlayer, and only this layer holds it.
+        unsafe { layer.setMask(Some(&mask)) };
+        mask
+    });
+    if mask.frame() != rect {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        mask.setFrame(rect);
+        CATransaction::commit();
+        window.setOpaque(false);
+        window.setBackgroundColor(Some(&NSColor::clearColor()));
+        window.setHasShadow(true);
+        window.invalidateShadow();
+    }
+}
+
+/// The view Chromium shows a popup's page in, by its class name.
+fn web_contents(view: &NSView) -> Option<Retained<NSView>> {
+    view.subviews().iter().find_map(|v| {
+        if v.class().name().to_str() == Ok("WebContentsViewCocoa") { Some(v.clone()) } else { web_contents(&v) }
+    })
 }
 
 thread_local! {
@@ -582,7 +619,7 @@ impl Chrome {
     }
 
     /// The popup's top edge on the anchor's bottom, its leading edge on the anchor's, kept on
-    /// the screen (flipped above the anchor when there is no room under it).
+    /// the screen (flipped above the anchor when there is no room under it in the window).
     fn place_popup(&self) {
         let Some(host) = self.view().and_then(|v| v.window()) else { return };
         let (window, anchor) = {
@@ -605,10 +642,14 @@ impl Chrome {
             x = content.origin.x + anchor.x + anchor.width - size.width;
         }
         x = x.max(visible.origin.x);
-        let mut y = top - anchor.y - anchor.height - size.height;
-        if y < visible.origin.y {
-            y = top - anchor.y;
-        }
+        // Under the anchor while that stays in the app's window; a button in the sidebar's foot
+        // has no room there, so the popup goes over it, as the foot's popovers do.
+        let below = top - anchor.y - anchor.height - size.height;
+        let above = top - anchor.y;
+        let fits_above = above + size.height <= visible.origin.y + visible.size.height;
+        let mut y = if below >= content.origin.y.max(visible.origin.y) || !fits_above { below } else { above };
+        y = y.max(visible.origin.y);
+        shape_popup(&window);
         let origin = NSPoint::new(x.round(), y.round());
         if frame.origin != origin {
             window.setFrameOrigin(origin);

@@ -70,6 +70,7 @@ features = [
 
 [target.'cfg(target_os = "macos")'.dependencies]
 nd-backend-appkit.workspace = true
+nd-theme.workspace = true
 objc2 = "0.6.5"
 objc2-foundation = "0.3.2"
 objc2-app-kit = "0.3.2"

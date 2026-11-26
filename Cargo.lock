@@ -4894,6 +4894,7 @@ dependencies = [
  "nd-components",
  "nd-core",
  "nd-gpui",
+ "nd-theme",
  "nd-ui",
  "nd-webview",
  "objc2 0.6.5",
