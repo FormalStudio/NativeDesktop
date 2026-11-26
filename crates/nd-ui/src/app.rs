@@ -620,6 +620,14 @@ impl App {
         self.windows.get(&window)?.tree.as_ref()?.keyed(id)
     }
 
+    /// Where the element keyed `id` sits in `window`, in the content's points from its top
+    /// left, as the backend last laid it out: for anchoring something the app does not draw
+    /// itself (an extension's popup) to an element. `None` until it is laid out.
+    pub fn bounds_of(&self, window: WindowId, id: &str) -> Option<nd_core::Rect> {
+        let (node, _) = self.node_with_id(window, id)?;
+        self.backend.probe(node).bounds
+    }
+
     pub fn focus_id(&mut self, window: WindowId, id: &str) -> bool {
         if self.windows.get(&window).is_some_and(|w| w.tree.is_none()) {
             self.deferred_focus.push((window, id.to_owned()));
