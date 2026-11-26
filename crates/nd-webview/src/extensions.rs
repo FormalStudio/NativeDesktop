@@ -126,11 +126,13 @@ pub trait ExtensionEngine: 'static {
 
 type Listener = Rc<dyn Fn(&Change, &mut App)>;
 type StoreHandler = Rc<dyn Fn(StoreInstall, &mut App)>;
+type TabHandler = Rc<dyn Fn(String, &mut App)>;
 
 thread_local! {
     static ENGINE: RefCell<Option<Rc<dyn ExtensionEngine>>> = const { RefCell::new(None) };
     static LISTENERS: RefCell<Vec<Listener>> = const { RefCell::new(Vec::new()) };
     static STORE_HANDLER: RefCell<Option<StoreHandler>> = const { RefCell::new(None) };
+    static TAB_HANDLER: RefCell<Option<TabHandler>> = const { RefCell::new(None) };
 }
 
 pub fn register_extension_engine(engine: impl ExtensionEngine) {
@@ -265,6 +267,28 @@ pub fn on_store_install(f: impl Fn(StoreInstall, &mut App) + 'static) {
     if let Some(engine) = ENGINE.with(|e| e.borrow().clone()) {
         engine.watch_store();
     }
+}
+
+/// Takes the tabs and windows Chromium opens with no page of the app behind them: an
+/// extension's `chrome.tabs.create`, `chrome.windows.create` and options page. `f` hears each
+/// one's URL and opens it as a page of the app's own; without a handler Chromium opens a browser
+/// window of its own. Replaces the handler set before.
+pub fn on_open_tab(f: impl Fn(String, &mut App) + 'static) {
+    TAB_HANDLER.with(|h| *h.borrow_mut() = Some(Rc::new(f)));
+}
+
+/// Whether the app takes Chromium's own tabs ([`on_open_tab`]); engines ask before creating one.
+pub fn takes_tabs() -> bool {
+    TAB_HANDLER.with(|h| h.borrow().is_some())
+}
+
+/// Engines hand the app a tab Chromium opened here, in place of showing it.
+pub fn open_tab(url: String) {
+    Page::defer(move |cx| {
+        if let Some(handler) = TAB_HANDLER.with(|h| h.borrow().clone()) {
+            handler(url, cx);
+        }
+    });
 }
 
 /// Engines hand the app a store page's install here; `answer` runs once, on the main thread.

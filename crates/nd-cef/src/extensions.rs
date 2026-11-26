@@ -195,9 +195,11 @@ fn when_started(then: impl FnOnce() -> Result<(), String> + 'static, fail: impl 
     }
 }
 
-/// `Runtime.evaluate` in a flat session, the promise awaited, the value returned as JSON.
+/// `Runtime.evaluate` in a flat session, the promise awaited, the value returned as JSON. It
+/// runs as a user gesture: the app calls on the user's behalf, and some calls
+/// (`chrome.management.uninstall`) refuse anything else.
 fn evaluate(session: &str, expression: &str, then: impl FnOnce(Result<Value, String>) + 'static) {
-    let params = json!({ "expression": expression, "awaitPromise": true, "returnByValue": true });
+    let params = json!({ "expression": expression, "awaitPromise": true, "returnByValue": true, "userGesture": true });
     pipe::call("Runtime.evaluate", params, Some(session), move |r| {
         then(r.and_then(|v| {
             match v.get("exceptionDetails") {
@@ -446,19 +448,42 @@ impl ExtensionEngine for Engine {
         }
     }
 
+    /// Chromium asks with a dialog of its own before one extension or page removes another,
+    /// whatever `showConfirmDialog` says; an extension removing itself is not asked. So the call
+    /// runs in the extension's own hidden `manifest.json`.
     fn uninstall(&self, id: String, done: Then<()>) {
-        let code = format!(
-            "chrome.management.uninstall({}, {{ showConfirmDialog: false }}).then(() => true)",
-            Value::String(id.clone())
-        );
-        self.registry_call(
-            code,
-            Box::new(move |r| {
-                if r.is_ok() {
-                    remember(&id, None);
+        let done = Rc::new(RefCell::new(Some(done)));
+        let d2 = done.clone();
+        when_started(
+            move || {
+                open_hidden(&format!("chrome-extension://{id}/manifest.json"), move |r| {
+                    let Some(done) = d2.borrow_mut().take() else { return };
+                    let session = match r {
+                        Ok((_, session)) => session,
+                        Err(e) => return done(Err(e)),
+                    };
+                    let s2 = session.clone();
+                    let ready = "typeof chrome === 'object' && !!chrome.management";
+                    wait_until(session, ready, Duration::from_secs(10), move |r| {
+                        if let Err(e) = r {
+                            return done(Err(format!("extension {id}: {e}")));
+                        }
+                        let code = "(chrome.management.uninstallSelf({ showConfirmDialog: false }), true)";
+                        evaluate(&s2, code, move |r| {
+                            if r.is_ok() {
+                                remember(&id, None);
+                            }
+                            done(r.map(|_| ()));
+                        });
+                    });
+                });
+                Ok(())
+            },
+            move |e| {
+                if let Some(d) = done.borrow_mut().take() {
+                    d(Err(e));
                 }
-                done(r);
-            }),
+            },
         );
     }
 

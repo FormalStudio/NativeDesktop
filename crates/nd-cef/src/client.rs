@@ -83,6 +83,118 @@ wrap_browser_process_handler! {
                 );
             }
         }
+
+        /// Chromium asks this for the browsers it creates itself, with no page of the app behind
+        /// them: an extension's new tab, window or options page.
+        fn default_client(&self) -> Option<Client> {
+            nd_webview::extensions::takes_tabs().then(NdLoneTab::new)
+        }
+    }
+}
+
+/// How long a window Chromium opened for its own UI stays, hidden, before it closes. After an
+/// install with no Chrome window open, Chromium opens one on the new tab page to anchor its
+/// "added" bubble, and closing that window while the bubble is being set up crashes it.
+const OWN_UI_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+thread_local! {
+    /// The browsers Chromium made itself that are still open, which quitting closes with the
+    /// app's pages instead of leaving them to its grace timer.
+    static LONE: std::cell::RefCell<Vec<Browser>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Starts closing every browser Chromium made itself; `lone_count` says when they are gone.
+pub(crate) fn close_lone() {
+    let lone: Vec<Browser> = LONE.with(|l| l.borrow().clone());
+    for browser in lone {
+        if let Some(host) = browser.host() {
+            host.close_browser(1);
+        }
+    }
+}
+
+pub(crate) fn lone_count() -> usize {
+    LONE.with(|l| l.borrow().len())
+}
+
+fn lone_open(id: c_int) -> bool {
+    LONE.with(|l| l.borrow().iter().any(|b| b.identifier() == id))
+}
+
+wrap_client! {
+    struct NdLoneTab;
+
+    impl Client {
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(NdLoneTabRequest::new())
+        }
+
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(NdLoneLife::new())
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct NdLoneLife;
+
+    impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(browser) = browser {
+                LONE.with(|l| l.borrow_mut().push(browser.clone()));
+            }
+        }
+
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            if let Some(id) = browser.map(|b| b.identifier()) {
+                LONE.with(|l| l.borrow_mut().retain(|b| b.identifier() != id));
+            }
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct NdLoneTabRequest;
+
+    impl RequestHandler {
+        /// The tab's first page goes to the app as a page of its own, and Chromium's window
+        /// closes before it draws anything. A new tab page is Chromium's own UI's window: hidden,
+        /// and closed once that UI is done with it.
+        fn on_before_browse(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _user_gesture: c_int,
+            _is_redirect: c_int,
+        ) -> c_int {
+            if frame.is_none_or(|f| f.is_main() == 0) {
+                return 0;
+            }
+            let Some(browser) = browser else { return 0 };
+            let url = request.map(|r| crate::text(&r.url())).unwrap_or_default();
+            if url.is_empty() || ["chrome://newtab", "chrome://new-tab-page", "about:blank"].iter().any(|p| url.starts_with(p)) {
+                let watch = crate::platform::hide_browser_window(browser);
+                let browser = browser.clone();
+                crate::runtime::later(OWN_UI_GRACE, move || {
+                    drop(watch);
+                    if !lone_open(browser.identifier()) {
+                        return;
+                    }
+                    if let Some(host) = browser.host() {
+                        host.close_browser(1);
+                    }
+                });
+                return 0;
+            }
+            // Hidden first: closing a key window leaves the app with none.
+            drop(crate::platform::hide_browser_window(browser));
+            if let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
+            nd_webview::extensions::open_tab(url);
+            1
+        }
     }
 }
 

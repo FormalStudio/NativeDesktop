@@ -106,6 +106,74 @@ pub(crate) fn command_line(line: &mut CommandLine) {
     }
 }
 
+/// Takes a browser window Chromium opened by itself off the screen, keys and clicks included.
+/// Until the returned guard drops, a window that becomes key and is it or hangs off it (the
+/// "extension added" bubble Chromium anchors there) goes the same way, or it would eat the
+/// next key typed, Esc included.
+pub(crate) fn hide_browser_window(browser: &Browser) -> Option<Box<dyn std::any::Any>> {
+    use block2::RcBlock;
+    use objc2::MainThreadOnly;
+    use objc2::rc::Weak;
+    use objc2_app_kit::{NSView, NSWindow, NSWindowDidBecomeKeyNotification};
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    use std::ptr::NonNull;
+
+    let host = browser.host()?;
+    let handle = host.window_handle();
+    // SAFETY: on macOS a browser's window handle is its NSView.
+    let window = (unsafe { handle.cast::<NSView>().as_ref() }).and_then(|v| v.window())?;
+    let mtm = window.mtm();
+    let hide = move |w: &NSWindow| {
+        let was_key = w.isKeyWindow();
+        w.setAlphaValue(0.);
+        w.setIgnoresMouseEvents(true);
+        w.orderOut(None);
+        // The app's window in front takes key back, or keys typed next would go nowhere.
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        if was_key || app.keyWindow().is_none() {
+            let front = app
+                .orderedWindows()
+                .iter()
+                .find(|w| w.isVisible() && w.alphaValue() > 0. && !w.ignoresMouseEvents() && w.canBecomeKeyWindow());
+            if let Some(front) = front {
+                front.makeKeyWindow();
+            }
+        }
+    };
+    hide(&window);
+    let hidden = Weak::from_retained(&window);
+    let became_key = RcBlock::new(move |note: NonNull<NSNotification>| {
+        let Some(hidden) = hidden.load() else { return };
+        // SAFETY: AppKit posts this notification with the window as its object.
+        let Some(key) = (unsafe { note.as_ref() }).object() else { return };
+        let Ok(key) = key.downcast::<NSWindow>() else { return };
+        let mut at = Some(key.clone());
+        while let Some(w) = at {
+            if std::ptr::eq(&*w, &*hidden) {
+                return hide(&key);
+            }
+            at = w.parentWindow();
+        }
+    });
+    let center = NSNotificationCenter::defaultCenter();
+    // SAFETY: the block only touches windows, on the main thread AppKit posts from.
+    let observer = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(NSWindowDidBecomeKeyNotification),
+            None,
+            None,
+            &became_key,
+        )
+    };
+    struct Watch(objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>);
+    impl Drop for Watch {
+        fn drop(&mut self) {
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver(self.0.as_ref()) };
+        }
+    }
+    Some(Box::new(Watch(observer)))
+}
+
 /// Runs `f` on a later turn of the main run loop, in common modes, outside whatever CEF
 /// callback is on the stack.
 pub(crate) fn run_later(f: impl FnOnce() + 'static) {

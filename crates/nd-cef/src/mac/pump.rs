@@ -80,11 +80,17 @@ pub(crate) fn start() {
     std::mem::forget(token);
 }
 
+/// How long Chromium's own work runs after the last browser closed, before it shuts down.
+/// shortcut: a fixed wait, since CEF signals nothing once a closed browser's posted Chrome window
+/// delete has run (`on_before_close` comes before it); upgrade when CEF reports that delete.
+const SETTLE: Duration = Duration::from_millis(300);
+
 /// Closes every browser and lets Chromium finish closing them.
 fn close_browsers() {
     crate::page::close_all();
+    crate::client::close_lone();
     let deadline = Instant::now() + Duration::from_secs(3);
-    while crate::page::open_count() > 0 && Instant::now() < deadline {
+    while crate::page::open_count() + crate::client::lone_count() > 0 && Instant::now() < deadline {
         do_message_loop_work();
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -93,6 +99,14 @@ fn close_browsers() {
 fn shutdown() {
     close_browsers();
     crate::runtime::flush_cookies(Duration::from_secs(2));
+    // A closed browser's Chrome window is deleted by a task posted as it closes. Left to profile
+    // teardown in `shutdown`, it is destroyed out of order, crashes, and the profile's prefs
+    // (an extension installed seconds before) are never written.
+    let settle = Instant::now() + SETTLE;
+    while Instant::now() < settle {
+        do_message_loop_work();
+        std::thread::sleep(Duration::from_millis(5));
+    }
     cef::shutdown();
 }
 

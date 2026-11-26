@@ -855,7 +855,7 @@ impl OsrView {
 
     pub(crate) fn track_extension_popup_cancel(&self) {
         if let Some(chrome) = self.chrome() {
-            chrome.untrack_popup();
+            chrome.popup_closed();
         }
     }
 

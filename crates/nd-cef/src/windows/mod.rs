@@ -75,6 +75,11 @@ pub(crate) fn settings() -> Result<Settings, String> {
 /// The DevTools pipe's switch is `pipe.rs`'s; Windows needs no other.
 pub(crate) fn command_line(_line: &mut CommandLine) {}
 
+/// A browser window Chromium opened by itself closes soon after; it stays up meanwhile here.
+pub(crate) fn hide_browser_window(_browser: &Browser) -> Option<Box<dyn std::any::Any>> {
+    None
+}
+
 /// Runs `f` on a later turn of the main loop, outside whatever CEF callback is on the stack.
 pub(crate) fn run_later(f: impl FnOnce() + 'static) {
     pump::later(Box::new(f));

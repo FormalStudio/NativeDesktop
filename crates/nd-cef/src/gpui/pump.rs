@@ -152,6 +152,11 @@ pub(crate) fn run() {
     PUMPING.with(|p| p.set(false));
 }
 
+/// How long Chromium's own work runs after the last browser closed, before it shuts down.
+/// shortcut: a fixed wait, since CEF signals nothing once a closed browser's posted Chrome window
+/// delete has run (`on_before_close` comes before it); upgrade when CEF reports that delete.
+const SETTLE: Duration = Duration::from_millis(300);
+
 /// Closes every browser, lets Chromium finish closing them, then shuts it down. A closing
 /// browser can wait on its GPU process forever (Mesa's DRI3 swap waits for a present that never
 /// comes), so a watchdog ends the process once [`SHUTDOWN_LIMIT`] has passed.
@@ -170,8 +175,16 @@ fn shutdown() {
         std::process::exit(0);
     });
     crate::page::close_all();
+    crate::client::close_lone();
     let deadline = Instant::now() + SHUTDOWN;
-    while crate::page::open_count() > 0 && Instant::now() < deadline {
+    while crate::page::open_count() + crate::client::lone_count() > 0 && Instant::now() < deadline {
+        do_message_loop_work();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // A closed browser's Chrome window is deleted by a task posted as it closes; left to profile
+    // teardown in `shutdown`, it is destroyed out of order and crashes there.
+    let settle = Instant::now() + SETTLE;
+    while Instant::now() < settle {
         do_message_loop_work();
         std::thread::sleep(Duration::from_millis(5));
     }

@@ -1,7 +1,7 @@
 //! Chromium's "Add <name>?" prompt for a Web Store install the app has already confirmed. The
 //! prompt is a Views window no CEF callback is asked about, and no switch or policy skips it for
 //! a store install. While an install is armed, the first window of this process to appear that
-//! is big enough to be a dialog is taken as the prompt: it is made transparent and click-through,
+//! is the size of a dialog is taken as the prompt: it is made transparent and click-through,
 //! which Views still counts as shown (it enables the accept button only once the dialog has been
 //! up for a moment), and its accept button is pressed through the accessibility tree. A prompt
 //! still up after [`HAND_BACK`] is shown for the user to answer. The caller disarms once the
@@ -28,6 +28,9 @@ const FIRST_PRESS: Duration = Duration::from_millis(1200);
 const HAND_BACK: Duration = Duration::from_secs(8);
 const MIN_WIDTH: f64 = 200.;
 const MIN_HEIGHT: f64 = 80.;
+/// Chrome's dialogs are a fixed 448 wide; a browser window an extension opens while the install
+/// finishes (its welcome page) is wider, and pressing its buttons is not answering a prompt.
+const MAX_WIDTH: f64 = 640.;
 
 type Observer = Retained<ProtocolObject<dyn NSObjectProtocol>>;
 
@@ -155,14 +158,14 @@ fn step() {
     }
 }
 
-/// A window that appeared since the install was armed, big enough to be a dialog.
+/// A window that appeared since the install was armed, the size of a dialog.
 fn find(armed: &Armed) -> Option<Retained<NSWindow>> {
     let mtm = MainThreadMarker::new()?;
     NSApplication::sharedApplication(mtm).windows().iter().find(|w| {
         let size = w.frame().size;
         !armed.before.contains(&(&**w as *const NSWindow))
             && w.isVisible()
-            && size.width >= MIN_WIDTH
+            && (MIN_WIDTH..=MAX_WIDTH).contains(&size.width)
             && size.height >= MIN_HEIGHT
     })
 }

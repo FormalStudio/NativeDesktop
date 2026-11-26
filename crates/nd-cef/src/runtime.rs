@@ -246,6 +246,14 @@ pub(crate) fn chrome_switches(line: &mut CommandLine) {
         Some(&CefString::from("disable-features")),
         Some(&CefString::from(features.as_str())),
     );
+    // A drive reads where things are in a page over DevTools, then clicks them with the real
+    // pointer; nothing opens the port unless it names one.
+    if let Some(port) = std::env::var("ND_CEF_DEBUG_PORT").ok().filter(|p| p.parse::<u16>().is_ok()) {
+        line.append_switch_with_value(
+            Some(&CefString::from("remote-debugging-port")),
+            Some(&CefString::from(port.as_str())),
+        );
+    }
 }
 
 /// The preferences behind Chrome's bubbles (the download bubble, save password, autofill save,

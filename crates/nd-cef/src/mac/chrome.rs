@@ -30,8 +30,8 @@ use objc2_app_kit::{
     NSApplication, NSEvent, NSEventMask, NSView, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
     NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidChangeScreenNotification, NSWindowDidDeminiaturizeNotification,
     NSWindowDidEndLiveResizeNotification, NSWindowDidEnterFullScreenNotification,
-    NSWindowDidExitFullScreenNotification, NSWindowDidMoveNotification, NSWindowDidResizeNotification,
-    NSWindowOrderingMode,
+    NSWindowDidExitFullScreenNotification, NSWindowDidMoveNotification, NSWindowDidResignKeyNotification,
+    NSWindowDidResizeNotification, NSWindowOrderingMode,
 };
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSTimer,
@@ -494,6 +494,19 @@ impl Chrome {
         });
     }
 
+    /// Chromium closed the popup. AppKit leaves no window key when the one closing was, so
+    /// keys typed next (Return in a dialog the app raised) would go nowhere: the page's window
+    /// takes key back unless another window already has it.
+    pub(crate) fn popup_closed(&self) {
+        let popup = self.popup.borrow().as_ref().and_then(|t| t.window.clone());
+        self.untrack_popup();
+        let (Some(popup), Some(host)) = (popup, self.view().and_then(|v| v.window())) else { return };
+        let app = objc2_app_kit::NSApplication::sharedApplication(host.mtm());
+        if app.isActive() && app.keyWindow().is_none_or(|k| std::ptr::eq(&*k, &*popup)) {
+            host.makeKeyWindow();
+        }
+    }
+
     pub(crate) fn untrack_popup(&self) {
         let Some(track) = self.popup.borrow_mut().take() else { return };
         if let Some(timer) = track.timer {
@@ -536,11 +549,27 @@ impl Chrome {
                 chrome.place_popup();
             }
         });
+        // Chrome's popup closes when it stops being key. Lifted into the app's window, Chromium
+        // never hears that, so a click anywhere else (the button again, the page) left it open.
+        let weak = Weak::from_retained(&window);
+        let resign = RcBlock::new(move |_note: NonNull<NSNotification>| {
+            if weak.load().is_some_and(|w| w.isVisible()) {
+                crate::extensions::close_popup(id);
+            }
+        });
         let center = NSNotificationCenter::defaultCenter();
         let object: &AnyObject = &window;
         let observers = unsafe {
-            [NSWindowDidResizeNotification, NSWindowDidMoveNotification]
+            let mut observers: Vec<_> = [NSWindowDidResizeNotification, NSWindowDidMoveNotification]
                 .map(|name| center.addObserverForName_object_queue_usingBlock(Some(name), Some(object), None, &place))
+                .into();
+            observers.push(center.addObserverForName_object_queue_usingBlock(
+                Some(NSWindowDidResignKeyNotification),
+                Some(object),
+                None,
+                &resign,
+            ));
+            observers
         };
         if let Some(track) = self.popup.borrow_mut().as_mut() {
             if let Some(timer) = track.timer.take() {

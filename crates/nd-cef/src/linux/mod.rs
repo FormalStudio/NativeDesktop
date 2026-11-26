@@ -87,6 +87,11 @@ pub(crate) fn command_line(line: &mut CommandLine) {
     line.append_switch_with_value(Some(&CefString::from("ozone-platform")), Some(&CefString::from(platform.as_str())));
 }
 
+/// A browser window Chromium opened by itself closes soon after; it stays up meanwhile here.
+pub(crate) fn hide_browser_window(_browser: &Browser) -> Option<Box<dyn std::any::Any>> {
+    None
+}
+
 /// Runs `f` on a later turn of the main loop, outside whatever CEF callback is on the stack.
 pub(crate) fn run_later(f: impl FnOnce() + 'static) {
     pump::later(Box::new(f));

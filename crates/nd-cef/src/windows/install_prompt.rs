@@ -1,6 +1,6 @@
 //! Chromium's "Add <name>?" prompt for a Web Store install the app has already confirmed, as on
 //! macOS (`mac/install_prompt.rs`): while an install is armed, the first new top-level window of
-//! this thread big enough to be a dialog is taken as the prompt. It is cloaked, which hides it
+//! this thread the size of a dialog is taken as the prompt. It is cloaked, which hides it
 //! and keeps clicks off it while Views still counts it as shown, and its accept button is
 //! invoked through UI Automation. A thread CBT hook takes it when it activates, before its first
 //! frame is composed. A prompt still up after [`HAND_BACK`] is shown for the user to answer.
@@ -36,6 +36,9 @@ const TICK: Duration = Duration::from_millis(8);
 /// In DIPs.
 const MIN_WIDTH: f64 = 200.;
 const MIN_HEIGHT: f64 = 80.;
+/// Chrome's dialogs are a fixed 448 wide; a browser window an extension opens while the install
+/// finishes (its welcome page) is wider, and pressing its buttons is not answering a prompt.
+const MAX_WIDTH: f64 = 640.;
 
 struct Armed {
     until: Instant,
@@ -138,8 +141,8 @@ unsafe extern "system" fn cbt(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRES
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-/// Takes `window` as the prompt if none is taken yet and it is new and big enough; `visible`
-/// also asks that it be shown.
+/// Takes `window` as the prompt if none is taken yet and it is new and the size of a dialog;
+/// `visible` also asks that it be shown.
 fn take(window: isize, visible: bool) -> bool {
     ARMED.with(|a| {
         // Windows calls the hook from inside the calls this makes.
@@ -163,7 +166,7 @@ fn is_dialog(window: HWND, visible: bool) -> bool {
             return false;
         }
         let scale = f64::from(GetDpiForWindow(window).max(96)) / 96.;
-        f64::from(rect.right - rect.left) / scale >= MIN_WIDTH
+        (MIN_WIDTH..=MAX_WIDTH).contains(&(f64::from(rect.right - rect.left) / scale))
             && f64::from(rect.bottom - rect.top) / scale >= MIN_HEIGHT
     }
 }
