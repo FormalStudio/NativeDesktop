@@ -147,6 +147,7 @@ icons! {
     Pin "pin" ["pin"] '\u{E718}';
     Play "play" ["play.fill"] '\u{E768}';
     Plus "plus" ["plus"] '\u{E710}';
+    Puzzle "puzzle" ["puzzlepiece.extension"] '\u{EA86}';
     Repeat "repeat" ["repeat"] '\u{E8EE}';
     Repeat1 "repeat-1" ["repeat.1"] '\u{E8ED}';
     Reply "reply" ["arrowshape.turn.up.left"] '\u{E97A}';

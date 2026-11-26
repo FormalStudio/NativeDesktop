@@ -60,6 +60,7 @@ paw-print
 pin
 play
 plus
+puzzle
 repeat
 repeat-1
 reply
