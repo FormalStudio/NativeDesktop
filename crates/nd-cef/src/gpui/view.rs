@@ -493,6 +493,7 @@ impl OsrView {
 
     fn paint(self: &Rc<Self>, bounds: Bounds<Pixels>, hitbox: &Hitbox, window: &mut Window, cx: &mut App) {
         if let Some(chrome) = self.chrome() {
+            self.fit_overlay(bounds, window);
             self.place_chrome(&chrome, bounds, window);
         }
         let st = self.st.borrow();
@@ -536,6 +537,25 @@ impl OsrView {
         drop(st);
         self.listen(hitbox, &focus, window);
         window.handle_input(&focus, Input { view: self.clone() }, cx);
+    }
+
+    /// A page inside an overlay takes the overlay's rounded corners (`shape::inside`), for its
+    /// window's shape and for what the element paints under it.
+    fn fit_overlay(&self, bounds: Bounds<Pixels>, window: &Window) {
+        let Some(popover) = nd_backend_gpui::occlusion::container(window) else { return };
+        let scale = window.scale_factor();
+        let device = |b: Bounds<Pixels>| {
+            let at = |p: Pixels| (p.as_f32() * scale).round() as i32;
+            R::new(at(b.origin.x), at(b.origin.y), at(b.size.width), at(b.size.height))
+        };
+        let mut st = self.st.borrow_mut();
+        let r = st.radii;
+        let snap = |p: Pixels| (p.as_f32() * scale).round() as i32;
+        let own = [snap(r.top_left), snap(r.top_right), snap(r.bottom_right), snap(r.bottom_left)];
+        let [top_left, top_right, bottom_right, bottom_left] =
+            super::shape::inside(device(bounds), own, device(popover.bounds), snap(popover.radius))
+                .map(|d| px(d as f32 / scale));
+        st.radii = Corners { top_left, top_right, bottom_right, bottom_left };
     }
 
     /// Moves the page's window to the element, shapes it around this frame's overlays, and

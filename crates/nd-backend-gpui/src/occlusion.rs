@@ -27,6 +27,8 @@ pub struct Occluder {
     pub takes_keys: bool,
     /// It casts a shadow past its bounds, which a surface under it must not cover either.
     pub shadow: bool,
+    /// The radius of its corners: a surface inside it keeps out of them.
+    pub radius: Pixels,
 }
 
 type Hide = Box<dyn FnOnce()>;
@@ -96,6 +98,12 @@ pub fn occluders(window: &gpui::Window) -> Vec<Occluder> {
     })
 }
 
+/// The overlay whose content is painting in `window`, if any: a surface drawn there sits inside it.
+pub fn container(window: &gpui::Window) -> Option<Occluder> {
+    let index = PAINTING.with(|p| p.get())?;
+    FRAME.with(|f| f.borrow().get(&window.window_handle().window_id()).and_then(|o| o.get(index).copied()))
+}
+
 /// Records its child's bounds as an occluder of its window.
 pub struct Occluding {
     inner: AnyElement,
@@ -103,34 +111,76 @@ pub struct Occluding {
     blocks_input: bool,
     takes_keys: bool,
     shadow: bool,
+    radius: Pixels,
 }
 
 impl Occluding {
     /// Content that draws over what is under it and takes the pointer there.
     pub fn surface(inner: impl IntoElement) -> Self {
-        Self { inner: inner.into_any_element(), draws: true, blocks_input: true, takes_keys: true, shadow: true }
+        Self {
+            inner: inner.into_any_element(),
+            draws: true,
+            blocks_input: true,
+            takes_keys: true,
+            shadow: true,
+            radius: Pixels::ZERO,
+        }
     }
 
     /// Window chrome over the content (Windows' caption buttons): it draws and takes the
     /// pointer, casts no shadow, and the keyboard stays with the page under it.
     pub fn chrome(inner: impl IntoElement) -> Self {
-        Self { inner: inner.into_any_element(), draws: true, blocks_input: true, takes_keys: false, shadow: false }
+        Self {
+            inner: inner.into_any_element(),
+            draws: true,
+            blocks_input: true,
+            takes_keys: false,
+            shadow: false,
+            radius: Pixels::ZERO,
+        }
     }
 
     /// A transparent backdrop that takes the pointer and draws nothing.
     pub(crate) fn backdrop(inner: impl IntoElement) -> Self {
-        Self { inner: inner.into_any_element(), draws: false, blocks_input: true, takes_keys: true, shadow: false }
+        Self {
+            inner: inner.into_any_element(),
+            draws: false,
+            blocks_input: true,
+            takes_keys: true,
+            shadow: false,
+            radius: Pixels::ZERO,
+        }
     }
 
     /// A strip that takes the pointer and draws nothing, with the keyboard left where it is (a
     /// pane's or a split's resize grab, which lies over the content beside it).
     pub(crate) fn grab(inner: impl IntoElement) -> Self {
-        Self { inner: inner.into_any_element(), draws: false, blocks_input: true, takes_keys: false, shadow: false }
+        Self {
+            inner: inner.into_any_element(),
+            draws: false,
+            blocks_input: true,
+            takes_keys: false,
+            shadow: false,
+            radius: Pixels::ZERO,
+        }
     }
 
     /// Content that draws and takes no input (a tooltip, a toast's shadow).
     pub(crate) fn passive(inner: impl IntoElement) -> Self {
-        Self { inner: inner.into_any_element(), draws: true, blocks_input: false, takes_keys: false, shadow: true }
+        Self {
+            inner: inner.into_any_element(),
+            draws: true,
+            blocks_input: false,
+            takes_keys: false,
+            shadow: true,
+            radius: Pixels::ZERO,
+        }
+    }
+
+    /// Its surface's corner radius.
+    pub(crate) fn rounded(mut self, radius: Pixels) -> Self {
+        self.radius = radius;
+        self
     }
 }
 
@@ -180,6 +230,7 @@ impl gpui::Element for Occluding {
             blocks_input: self.blocks_input,
             takes_keys: self.takes_keys,
             shadow: self.shadow,
+            radius: self.radius,
         };
         let index = FRAME.with(|f| {
             let mut f = f.borrow_mut();

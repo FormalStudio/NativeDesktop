@@ -398,9 +398,12 @@ impl Build<'_> {
             theme.surface.overlay
         });
         let ink = if adw_tip { theme.text.on_osd } else { theme.text.primary };
+        // The corners the surface draws with, which a native page inside it is clipped to.
+        let mut corner = Pixels::ZERO;
         if cover {
             content = content.bg(fill).size_full();
         } else if styled.is_none() && adw_tip {
+            corner = theme.radius.md;
             content = content
                 .bg(fill)
                 .text_color(ink)
@@ -411,17 +414,19 @@ impl Build<'_> {
                 .py(px(6.));
         } else if styled.is_none() && adwaita {
             // `popover > contents`: 15 px corners, a 14% black edge and two soft shadows.
+            corner = theme.overlay_radius();
             let look = crate::forms::FormLook::of(&theme);
             content = content
                 .bg(fill)
                 .border_1()
                 .border_color(look.popover_stroke)
-                .rounded(theme.radius.xl)
+                .rounded(theme.overlay_radius())
                 .shadow(look.popover_shadows());
         } else if styled.is_none() {
             // WinUI's ToolTip takes the control radius, its flyouts the overlay radius.
             let fluent_tip = props.kind == OverlayKind::Tooltip && theme.preset == nd_theme::Preset::Fluent;
-            let radius = if fluent_tip { theme.radius.md } else { theme.radius.lg };
+            let radius = if fluent_tip { theme.radius.md } else { theme.overlay_radius() };
+            corner = radius;
             content = content.bg(fill).border_1().rounded(radius);
             content = if theme.preset == nd_theme::Preset::Fluent {
                 // SurfaceStrokeColorFlyout and the flyout shadow, as the drawn menus.
@@ -515,7 +520,7 @@ impl Build<'_> {
             .into_any_element()
         };
         let content = Tracked::new(id, content, self.backend);
-        let content = if passive { Occluding::passive(content) } else { Occluding::surface(content) };
+        let content = if passive { Occluding::passive(content) } else { Occluding::surface(content) }.rounded(corner);
 
         let viewport = window.viewport_size();
         let positioned = if cover {

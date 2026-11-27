@@ -115,6 +115,25 @@ pub(crate) fn shape(
     Shape { bounding: local(bounding), input: local(input), cut }
 }
 
+/// The corner radii of a page at `frame` with its own `radii`, inside an overlay at `container`
+/// with corners of `radius`: a page corner within the overlay's corner takes the overlay's arc,
+/// less the distance between them, so the page stays inside the rounded edge drawn around it.
+pub(crate) fn inside(frame: R, radii: [i32; 4], container: R, radius: i32) -> [i32; 4] {
+    let gaps = [
+        (frame.x - container.x, frame.y - container.y),
+        (container.right() - frame.right(), frame.y - container.y),
+        (container.right() - frame.right(), container.bottom() - frame.bottom()),
+        (frame.x - container.x, container.bottom() - frame.bottom()),
+    ];
+    let mut out = radii;
+    for (own, (dx, dy)) in out.iter_mut().zip(gaps) {
+        if dx >= 0 && dy >= 0 && dx < radius && dy < radius {
+            *own = (*own).max(radius - dx.max(dy));
+        }
+    }
+    out
+}
+
 /// What rounded corners leave out of `frame`: a strip per pixel row at each corner, as wide as
 /// the arc is from the edge on that row. A window shape is all or nothing per pixel, so the arc
 /// is pixel steps, not antialiased.
@@ -144,6 +163,22 @@ mod tests {
 
     fn area(rs: &[R]) -> i32 {
         rs.iter().map(|r| r.w * r.h).sum()
+    }
+
+    #[test]
+    fn a_page_in_a_popover_takes_its_corners_inside_the_border() {
+        let popover = R::new(100, 100, 262, 194);
+        let page = R::new(101, 101, 260, 192);
+        assert_eq!(inside(page, [0; 4], popover, 20), [19; 4]);
+        let s = shape(page, Some(page), &[], 2., inside(page, [0; 4], popover, 20));
+        let covers =
+            |x: i32, y: i32| s.bounding.iter().any(|r| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y));
+        assert!(!covers(0, 0) && !covers(259, 0) && !covers(259, 191) && !covers(0, 191), "a square corner is left");
+        assert!(covers(130, 96) && covers(19, 0) && covers(0, 19));
+        // A page away from the corners, or rounder than them, keeps its own.
+        let lower = R::new(101, 160, 260, 133);
+        assert_eq!(inside(lower, [0; 4], popover, 20), [0, 0, 19, 19]);
+        assert_eq!(inside(page, [24; 4], popover, 20), [24; 4]);
     }
 
     #[test]

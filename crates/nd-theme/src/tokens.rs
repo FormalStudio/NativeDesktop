@@ -281,6 +281,12 @@ impl Theme {
         radius * self.radius_scale
     }
 
+    /// The corner radius of popovers and other floating panels: Adwaita's `$popover_radius`,
+    /// elsewhere the theme's large radius.
+    pub fn overlay_radius(&self) -> Pixels {
+        if self.preset == Preset::Adwaita { self.radius.xl } else { self.radius.lg }
+    }
+
     pub fn body_font(&self) -> &Font {
         &self.fonts.body
     }
