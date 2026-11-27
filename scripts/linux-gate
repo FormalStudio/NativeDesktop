@@ -25,7 +25,9 @@
 # Its Rust keys hold the target path, so it does not share crates between lanes, but an evicted lane
 # that comes back to the same path takes them from the cache instead of compiling them at two jobs.
 # The lock and holder file stay in ~/.cache/nd-build, and a run refuses to start with under
-# $ND_LINUX_ROOT_FLOOR_GB (default 5) free on the root disk.
+# $ND_LINUX_ROOT_FLOOR_GB (default 5) free on the root disk. Runs get TMPDIR=$ND_LINUX_BUILD_ROOT/tmp
+# on disk, since e1504g's /tmp is a small tmpfs with a quota, and each run first removes the
+# nd-test-<pid>-<n> launch dirs there and in /tmp whose test process is gone.
 #
 # Commands run in `fspec dev`, the environment dev.star declares. The host needs dev.star's lib(...)
 # and bin(...) installed from its own packages; where some are missing, fspec names them with the
@@ -78,10 +80,12 @@ while gb=\$(du -s --block-size=1G \"$targets\" | cut -f1); free=\$(df --output=a
   echo \"linux-gate: targets at \$gb GB (cap $cap), \$free GB free (floor $floor), dropping \$old\"
   rm -rf -- \"\${old:?}\"
 done
-echo \"linux-gate: targets at \$gb GB (cap $cap)\"; df -h / \"$buildroot\" | tail -2"
+echo \"linux-gate: targets at \$gb GB (cap $cap)\"; df -h / \"$buildroot\" | tail -2
+tmp=\"$buildroot/tmp\"; mkdir -p \"\$tmp\"
+for d in \"\$tmp\"/nd-test-* /tmp/nd-test-*; do p=\${d##*/nd-test-}; [ -d \"\$d\" ] && [ ! -d \"/proc/\${p%%-*}\" ] && rm -rf -- \"\$d\"; done"
   body="printf '%s | %s | since %s\\n' $branch $(printf %q "$desc") \"\$(date +%T)\" > ~/.cache/nd-build/build.holder
 $evict
-timeout --kill-after=30 ${limit}m nice -n 19 ionice -c3 fspec dev --dir \"\$HOME/$dir\" -- env RUSTUP_TOOLCHAIN=$toolchain CARGO_TARGET_DIR=\"\$t\" CARGO_BUILD_BUILD_DIR=\"\$t\" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 ND_RUSTC_WRAPPER=sccache SCCACHE_DIR=\"$buildroot/sccache\" SCCACHE_CACHE_SIZE=${cache}G CEF_PATH=\"$buildroot/cef\" nice -n 19 ionice -c3 bash -c $(printf %q "$1")
+timeout --kill-after=30 ${limit}m nice -n 19 ionice -c3 fspec dev --dir \"\$HOME/$dir\" -- env RUSTUP_TOOLCHAIN=$toolchain CARGO_TARGET_DIR=\"\$t\" CARGO_BUILD_BUILD_DIR=\"\$t\" CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 ND_RUSTC_WRAPPER=sccache SCCACHE_DIR=\"$buildroot/sccache\" SCCACHE_CACHE_SIZE=${cache}G CEF_PATH=\"$buildroot/cef\" TMPDIR=\"\$tmp\" nice -n 19 ionice -c3 bash -c $(printf %q "$1")
 rc=\$?
 rm -f ~/.cache/nd-build/build.holder
 if [ \$rc = 124 ] || [ \$rc = 137 ]; then echo \"ND_GATE_TIMEOUT after $limit min\"; fi
