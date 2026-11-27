@@ -69,6 +69,8 @@ const STORE_QUIET: &str = "https://chromewebstore.google.com/robots.txt";
 const STORE_BINDING: &str = "__ndStoreAsk";
 /// How long the platform watches for Chromium's install prompt after an accepted install.
 pub(crate) const PROMPT_WAIT: Duration = Duration::from_secs(20);
+/// How long a new page target has to get its URL before [`stray_tab`] looks at its window.
+const STRAY_CHECK: Duration = Duration::from_millis(1500);
 
 type Then<T> = Box<dyn FnOnce(Result<T, String>)>;
 
@@ -99,6 +101,8 @@ struct State {
     store_pages: HashMap<String, String>,
     /// The popup nd shows in a page of its own (`run_action_in_view`).
     view_popup: Option<ViewPopup>,
+    /// Page targets in the order they appeared, with their latest URL.
+    pages: Vec<(String, String)>,
 }
 
 struct ViewPopup {
@@ -154,6 +158,7 @@ fn ensure_listening() {
         "Target.targetCreated" | "Target.targetInfoChanged" => {
             target_created(&params["targetInfo"]);
             store_page(&params["targetInfo"]);
+            page_seen(&params["targetInfo"]);
         }
         "Target.targetDestroyed" => {
             let target = params["targetId"].as_str().unwrap_or_default();
@@ -161,6 +166,7 @@ fn ensure_listening() {
                 let mut s = s.borrow_mut();
                 s.tabs.retain(|page, tab| page != target && tab != target);
                 s.store_pages.remove(target);
+                s.pages.retain(|(t, _)| t != target);
             });
             target_destroyed(target);
         }
@@ -1211,6 +1217,79 @@ fn target_created(info: &Value) {
     }
 }
 
+/// Notes a page target, and has a new one looked at once it has its URL ([`stray_tab`]).
+fn page_seen(info: &Value) {
+    let (Some(target), Some(url)) = (info["targetId"].as_str(), info["url"].as_str()) else { return };
+    if info["type"].as_str() != Some("page") {
+        return;
+    }
+    let new = ST.with(|s| {
+        let mut s = s.borrow_mut();
+        match s.pages.iter_mut().find(|(t, _)| t == target) {
+            Some(seen) => {
+                seen.1 = url.to_owned();
+                false
+            }
+            None => {
+                s.pages.push((target.to_owned(), url.to_owned()));
+                true
+            }
+        }
+    });
+    if new {
+        let target = target.to_owned();
+        crate::runtime::later(STRAY_CHECK, move || stray_tab(target));
+    }
+}
+
+/// `chrome.tabs.create` with no window puts the tab in Chromium's last active window. When that
+/// is a page's own Chrome window, the tab joins it, and CEF never makes it a browser: no client
+/// hears of it, and it sits unseen behind the page. Every window Chromium makes for nd holds one
+/// tab, so a page target in the window of an older one is such a tab: it closes there and goes to
+/// the app, as a tab Chromium opened in a window of its own does (`client::NdLoneTab`).
+fn stray_tab(target: String) {
+    let (url, older) = ST.with(|s| {
+        let s = s.borrow();
+        let at = s.pages.iter().position(|(t, _)| *t == target);
+        let skip = s.own_targets.contains(&target)
+            || s.popup.as_ref().is_some_and(|p| p.target == target)
+            || !s.awaiting_popup.is_empty();
+        match at {
+            Some(at) if !skip => {
+                let older = s.pages[..at].iter().map(|(t, _)| t.clone()).filter(|t| !s.own_targets.contains(t));
+                (Some(s.pages[at].1.clone()), older.collect::<Vec<_>>())
+            }
+            _ => (None, Vec::new()),
+        }
+    });
+    let Some(url) = url else { return };
+    if url.is_empty() || url.starts_with("devtools://") || older.is_empty() || !nd_webview::extensions::takes_tabs() {
+        return;
+    }
+    window_of(target.clone(), move |window| {
+        let Some(window) = window else { return };
+        shares_window(window, older, move |shared| {
+            if shared {
+                close_target(&target);
+                nd_webview::extensions::open_tab(url);
+            }
+        });
+    });
+}
+
+/// The id of the window holding `target`, if Chromium names one.
+fn window_of(target: String, then: impl FnOnce(Option<i64>) + 'static) {
+    pipe::call("Browser.getWindowForTarget", json!({ "targetId": target }), None, move |r| {
+        then(r.ok().and_then(|v| v["windowId"].as_i64()));
+    });
+}
+
+/// Whether any of `targets` is in `window`.
+fn shares_window(window: i64, mut targets: Vec<String>, then: impl FnOnce(bool) + 'static) {
+    let Some(target) = targets.pop() else { return then(false) };
+    window_of(target, move |w| if w == Some(window) { then(true) } else { shares_window(window, targets, then) });
+}
+
 fn target_destroyed(target: &str) {
     let closed = ST.with(|s| {
         let mut s = s.borrow_mut();
@@ -1241,8 +1320,9 @@ pub(crate) fn close_popup(page: u64) {
         if s.view_popup.as_ref().is_some_and(|p| p.page == page) { s.view_popup.take() } else { None }
     });
     if let Some(popup) = shown {
+        // No `last_close`: the app's popover takes the closing click itself, so it never reaches
+        // the button, and the next click there is a fresh one.
         point_worker(&popup.id, None, || {});
-        ST.with(|s| s.borrow_mut().last_close = Some((popup.id.clone(), page, Instant::now())));
         if let Some(p) = page::get(page) {
             p.page.emit(nd_webview::ExtensionPopupClosed { id: popup.id });
         }
