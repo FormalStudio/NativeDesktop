@@ -52,6 +52,14 @@ fn subprocess_from_args() -> Option<i32> {
     std::env::args().skip(1).any(|a| a.starts_with("--type=")).then(run_helper)
 }
 
+/// Whether Chromium in a process of `process_type` (empty for the browser) sees the command line
+/// the process started with. The browser's comes from whatever launched the app, a link another
+/// app handed over included, and a `--` argument there would be a Chromium switch (a debugging
+/// port, web security off), so only debug builds pass it on. Helpers get theirs from Chromium.
+pub(crate) fn keeps_app_args(process_type: &str, debug: bool) -> bool {
+    debug || !process_type.is_empty()
+}
+
 pub(crate) fn run_helper() -> i32 {
     if let Err(error) = platform::load() {
         eprintln!("nd-cef: {error}");
@@ -458,5 +466,17 @@ wrap_completion_callback! {
             let left = self.pending.0.get().saturating_sub(1);
             self.pending.0.set(left);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keeps_app_args;
+
+    #[test]
+    fn only_a_debug_browser_or_a_helper_passes_its_command_line_to_chromium() {
+        assert!(!keeps_app_args("", false));
+        assert!(keeps_app_args("", true));
+        assert!(keeps_app_args("renderer", false));
     }
 }

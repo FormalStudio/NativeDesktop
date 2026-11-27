@@ -36,8 +36,12 @@ wrap_app! {
 
     impl App {
         fn on_before_command_line_processing(&self, process_type: Option<&CefString>, command_line: Option<&mut CommandLine>) {
-            let browser = process_type.is_none_or(|t| t.to_string().is_empty());
-            if let (true, Some(line)) = (browser, command_line) {
+            let kind = process_type.map(|t| t.to_string()).unwrap_or_default();
+            let Some(line) = command_line else { return };
+            if !crate::runtime::keeps_app_args(&kind, cfg!(debug_assertions)) {
+                line.reset();
+            }
+            if kind.is_empty() {
                 crate::runtime::chrome_switches(line);
                 crate::pipe::switches(line);
                 crate::extensions::switches(line);
