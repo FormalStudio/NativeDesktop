@@ -47,9 +47,81 @@ pub(crate) fn register(app_name: &str) {
     nd_webview::register_engine(Engine::System, Factory);
 }
 
-/// A dev run is its own helper: Chromium launches the app's executable with `--type=...`.
+/// A dev run is its own helper: Chromium launches the app's executable with `--type=...`. Only
+/// a process this same executable started is one, since another app can hand the app any
+/// argument, a link that reads `--type=renderer` included. A packaged macOS app's helpers are
+/// `nd-cef-helper` and never come through here.
 fn subprocess_from_args() -> Option<i32> {
-    std::env::args().skip(1).any(|a| a.starts_with("--type=")).then(run_helper)
+    let args: Vec<String> = std::env::args().collect();
+    is_helper(&args, started_by_this_executable).then(run_helper)
+}
+
+fn is_helper(args: &[String], started_by_this_executable: impl FnOnce() -> bool) -> bool {
+    args.iter().skip(1).any(|a| a.starts_with("--type=")) && started_by_this_executable()
+}
+
+fn started_by_this_executable() -> bool {
+    let ours = std::env::current_exe().and_then(std::fs::canonicalize);
+    match (parent_executable(), ours) {
+        (Some(parent), Ok(ours)) => parent == ours,
+        _ => false,
+    }
+}
+
+/// Read through `/proc`, which still names a binary replaced on disk since it started, with
+/// ` (deleted)` after it: an install over a running app must not stop its new subprocesses.
+#[cfg(target_os = "linux")]
+fn parent_executable() -> Option<PathBuf> {
+    let parent = std::fs::read_link(format!("/proc/{}/exe", std::os::unix::process::parent_id())).ok()?;
+    let parent = parent.to_str()?;
+    Some(PathBuf::from(parent.strip_suffix(" (deleted)").unwrap_or(parent)))
+}
+
+#[cfg(target_os = "macos")]
+fn parent_executable() -> Option<PathBuf> {
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: `buf` holds the `PROC_PIDPATHINFO_MAXSIZE` bytes proc_pidpath may write.
+    let n = unsafe {
+        libc::proc_pidpath(std::os::unix::process::parent_id() as i32, buf.as_mut_ptr().cast(), buf.len() as u32)
+    };
+    buf.truncate(usize::try_from(n).ok().filter(|&n| n > 0)?);
+    std::fs::canonicalize(std::str::from_utf8(&buf).ok()?).ok()
+}
+
+// shortcut: the Windows parent check has never run, run parity in the Windows guest when that lane exists.
+#[cfg(target_os = "windows")]
+fn parent_executable() -> Option<PathBuf> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    let me = std::process::id();
+    // SAFETY: plain Win32 calls; every handle opened here is closed before returning.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut parent = None;
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more {
+            if entry.th32ProcessID == me {
+                parent = Some(entry.th32ParentProcessID);
+                break;
+            }
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, parent?).ok()?;
+        let mut buf = [0u16; 32768];
+        let mut len = buf.len() as u32;
+        let named =
+            QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(process);
+        named.ok()?;
+        std::fs::canonicalize(String::from_utf16_lossy(&buf[..len as usize])).ok()
+    }
 }
 
 /// Whether Chromium in a process of `process_type` (empty for the browser) sees the command line
@@ -471,7 +543,16 @@ wrap_completion_callback! {
 
 #[cfg(test)]
 mod tests {
-    use super::keeps_app_args;
+    use super::{is_helper, keeps_app_args};
+
+    #[test]
+    fn a_type_switch_makes_a_helper_only_when_this_executable_started_the_process() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_helper(&args(&["lynk", "--type=renderer"]), || true));
+        assert!(!is_helper(&args(&["lynk", "--type=renderer"]), || false));
+        assert!(!is_helper(&args(&["lynk", "https://a.test/"]), || true));
+        assert!(!is_helper(&args(&["--type=renderer"]), || true));
+    }
 
     #[test]
     fn only_a_debug_browser_or_a_helper_passes_its_command_line_to_chromium() {
