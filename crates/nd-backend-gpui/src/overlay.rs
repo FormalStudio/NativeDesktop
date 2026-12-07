@@ -692,7 +692,16 @@ impl Build<'_> {
     pub(crate) fn menu(&self, menu: &MenuOverlay, window: &gpui::Window) -> AnyElement {
         let theme = self.theme();
         let marks = crate::nav::Marks::default();
-        let (surface, body) = (theme.surface.overlay, theme.type_scale.body);
+        // Material 3's menu (md.comp.menu): surfaceContainer at the extra-small corner, 8 dp
+        // above and below the 48 dp items in Body Large, a state layer of 8% hovered and 10%
+        // pressed. iOS 26's menu: regular glass at the large radius, 44 pt rows of 17 pt text.
+        let (material, ios) = (theme.preset == nd_theme::Preset::Material, theme.preset == nd_theme::Preset::Ios);
+        let body = match theme.preset {
+            nd_theme::Preset::Material => px(16.),
+            nd_theme::Preset::Ios => px(17.),
+            _ => theme.type_scale.body,
+        };
+        let surface = theme.surface.overlay;
         let regular = gpui::FontWeight::NORMAL;
         marks.fill("context menu", surface, &[]);
         let viewport = window.viewport_size();
@@ -722,12 +731,31 @@ impl Build<'_> {
                         spread_radius: px(0.),
                         inset: false,
                     }]),
+                None if material => list.py(px(8.)).text_size(body).rounded(px(4.)).border_color(surface).shadow_md(),
+                None if ios => {
+                    let glass =
+                        crate::drawn::glass_backdrop(nd_theme::GlassVariant::Regular, None, theme.is_dark(), surface);
+                    nd_gpui::backdrop::apply(list, glass)
+                        .min_w(px(250.))
+                        .py(px(8.))
+                        .text_size(body)
+                        .rounded(theme.radius.lg)
+                        .border_color(gpui::transparent_black())
+                        .shadow(vec![gpui::BoxShadow {
+                            color: gpui::black().opacity(0.15),
+                            offset: point(px(0.), px(8.)),
+                            blur_radius: px(32.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                }
                 None => list.py(px(4.)).rounded(theme.radius.md).border_color(theme.border.subtle).shadow_md(),
             };
             list.occlude().on_any_mouse_down(|_, _, cx| cx.stop_propagation())
         };
         let hovered = match fluent {
             Some(look) => look.subtle_hover,
+            None if material || ios => with_alpha(theme.text.primary, theme.text.primary.a * 0.08),
             None => theme.hover(surface),
         };
         let row = |i: usize, columns: Columns, cell: Cell<'_>| {
@@ -745,6 +773,12 @@ impl Build<'_> {
                     .flex()
                     .items_center()
                     .rounded(look.radius),
+                None if material || ios => div()
+                    .id(ElementId::Integer(i as u64))
+                    .h(if material { px(48.) } else { px(44.) })
+                    .px(if material { px(12.) } else { px(16.) })
+                    .flex()
+                    .items_center(),
                 None => div().id(ElementId::Integer(i as u64)).px(px(12.)).py(px(4.)).flex().items_center(),
             };
             if columns.check {
@@ -785,6 +819,7 @@ impl Build<'_> {
             if enabled {
                 let pressed = match fluent {
                     Some(look) => look.subtle_active,
+                    None if material || ios => with_alpha(theme.text.primary, theme.text.primary.a * 0.1),
                     None => theme.hover(surface),
                 };
                 row.hover(move |s| s.bg(hovered)).active(move |s| s.bg(pressed))

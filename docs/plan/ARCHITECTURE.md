@@ -31,7 +31,7 @@ defined here live in `examples/`. "Old repo" means `~/Developer/NativeDesktop`, 
 | Easy to extend (Discord RPC), own widgets | `Plugin` trait; app-defined native widgets on the same public trait the framework uses | 3.4, 3.5 |
 | CLAUDE.md, agent docs, bootstrap, fun README | `nd new`, agent docs, `nd check` gates | 15 |
 
-Non-goals: mobile targets; a JS or TS app API; shipping Chromium bytes in apps that did not opt
+Non-goals: a JS or TS app API; shipping Chromium bytes in apps that did not opt
 in; app-level pixel tuning to fake a native look (the old "fix UI at the framework level" rule
 stands); any OS look on the web (it renders plain GPUI).
 

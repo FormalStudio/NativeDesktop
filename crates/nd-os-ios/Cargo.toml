@@ -1,0 +1,13 @@
+[package]
+name = "nd-os-ios"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Everything here is UIKit through GPUI's iOS platform; on other targets the crate is empty.
+[target.'cfg(target_os = "ios")'.dependencies]
+nd-core.workspace = true
+nd-gpui.workspace = true
+nd-backend-gpui.workspace = true

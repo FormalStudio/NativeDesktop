@@ -127,16 +127,16 @@ fn stage_bundle(project: &Project, exe: &Path, stage: &Path) -> Result<PathBuf> 
     Ok(app)
 }
 
-fn key(out: &mut String, indent: usize, key: &str) {
+pub(crate) fn key(out: &mut String, indent: usize, key: &str) {
     let _ = writeln!(out, "{:indent$}<key>{}</key>", "", xml_escape(key));
 }
 
-fn string(out: &mut String, indent: usize, name: &str, value: &str) {
+pub(crate) fn string(out: &mut String, indent: usize, name: &str, value: &str) {
     key(out, indent, name);
     let _ = writeln!(out, "{:indent$}<string>{}</string>", "", xml_escape(value));
 }
 
-fn strings(out: &mut String, indent: usize, name: &str, values: &[String]) {
+pub(crate) fn strings(out: &mut String, indent: usize, name: &str, values: &[String]) {
     key(out, indent, name);
     let _ = writeln!(out, "{:indent$}<array>", "");
     for v in values {
@@ -145,7 +145,7 @@ fn strings(out: &mut String, indent: usize, name: &str, values: &[String]) {
     let _ = writeln!(out, "{:indent$}</array>", "");
 }
 
-const PLIST_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+pub(crate) const PLIST_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
 <plist version=\"1.0\">\n<dict>\n";
 

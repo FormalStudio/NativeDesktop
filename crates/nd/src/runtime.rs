@@ -154,17 +154,17 @@ fn install_webview(manifest: &Manifest) {
 }
 
 /// Release notes of the update this launch is the result of, until [`mark_whats_new_seen`].
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 pub fn whats_new(manifest: &Manifest) -> Option<nd_update::WhatsNew> {
     nd_update::whats_new(&update_state_dir(manifest), manifest.version)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 pub fn mark_whats_new_seen(manifest: &Manifest) {
     nd_update::mark_whats_new_seen(&update_state_dir(manifest), manifest.version);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 fn update_state_dir(manifest: &Manifest) -> std::path::PathBuf {
     nd_core::paths::app_data_dir(manifest.name).join("updates")
 }
@@ -172,10 +172,10 @@ fn update_state_dir(manifest: &Manifest) -> std::path::PathBuf {
 /// Starts the background check of a packaged app: first after a short delay (`ND_UPDATE_DELAY_MS`,
 /// default 10 s), then every six hours until an update is downloaded, which then applies when
 /// the app quits.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
 fn start_updates(_manifest: &Manifest) {}
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 fn start_updates(manifest: &Manifest) {
     nd_update::startup();
     let Some(config) = manifest.updates else { return };
@@ -309,11 +309,42 @@ impl Application {
                 },
             )
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(target_os = "ios", feature = "gpui"))]
+        if std::env::var_os("ND_BACKEND").is_some_and(|v| v == "gpui") {
+            return self.run_gpui(init);
+        }
+        #[cfg(target_os = "ios")]
+        {
+            nd_diag::init(nd_diag::Config::new(self.manifest.name, self.manifest.version, "uikit"));
+            start_updates(&self.manifest);
+            crate::system::identify(&self.manifest);
+            let files = crate::theme::ThemeFiles::for_app(self.manifest.name);
+            let watched = files.clone();
+            nd_backend_uikit::run_with(
+                move |cx| {
+                    ios::install(cx, &files, self.theme.unwrap_or_default(), self.patterns);
+                    for setup in self.setup {
+                        setup(cx);
+                    }
+                    init(cx);
+                    crate::theme::sync(cx);
+                },
+                move |sender| {
+                    let jobs = sender.clone();
+                    if let Err(e) = nd_automation::start_from_env(move |job| jobs.send(job)) {
+                        eprintln!("nd: automation socket: {e}");
+                    }
+                    let jobs = sender.clone();
+                    crate::system::connect(move |job| jobs.send(job));
+                    sources::watch(&watched, move |job| sender.send(job));
+                },
+            )
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         self.run_gpui(init)
     }
 
-    #[cfg(any(not(target_os = "macos"), feature = "gpui"))]
+    #[cfg(any(not(any(target_os = "macos", target_os = "ios")), feature = "gpui"))]
     fn run_gpui<R>(self, init: impl FnOnce(&mut nd_ui::App) -> R + 'static) -> Result {
         nd_diag::init(nd_diag::Config::new(self.manifest.name, self.manifest.version, "gpui"));
         start_updates(&self.manifest);
@@ -330,7 +361,17 @@ impl Application {
         let hooks = nd_os_web::WebHooks;
         #[cfg(windows)]
         let hooks = nd_os_windows::WindowsHooks::new();
-        #[cfg(not(any(target_os = "linux", target_arch = "wasm32", windows)))]
+        #[cfg(target_os = "ios")]
+        let hooks = nd_os_ios::IosHooks;
+        #[cfg(target_os = "android")]
+        let hooks = nd_os_android::AndroidHooks;
+        #[cfg(not(any(
+            target_os = "linux",
+            target_arch = "wasm32",
+            windows,
+            target_os = "ios",
+            target_os = "android"
+        )))]
         let hooks = crate::gpui_backend::NoOsHooks;
         crate::gpui_backend::run_with(
             hooks,
@@ -379,7 +420,7 @@ impl Application {
 }
 
 /// The theme registry and services of an app on the GPUI backend.
-#[cfg(any(not(target_os = "macos"), feature = "gpui"))]
+#[cfg(any(not(any(target_os = "macos", target_os = "ios")), feature = "gpui"))]
 pub(crate) mod gpui_host {
     use crate::gpui_backend::GpuiBackend;
     use nd_theme::{OsTheme, Preset, ThemeFiles, ThemeRefinement, ThemeRegistry};
@@ -478,6 +519,43 @@ mod sources {
             watchers.extend(watcher.map_err(|e| eprintln!("nd: watching {}: {e}", path.display())).ok());
         }
         send(Box::new(move |app| app.set_global(Watchers(watchers))));
+    }
+}
+
+/// The theme registry on UIKit from the OS and the app's files, the chrome services, and the
+/// observer that re-reads the OS on a light/dark, text size or reduce motion change.
+#[cfg(target_os = "ios")]
+mod ios {
+    use std::rc::Rc;
+
+    use nd_backend_uikit::objc2_foundation::MainThreadMarker;
+    use nd_backend_uikit::{AppearanceObserver, UiKitBackend, UiKitChrome, os_theme};
+    use nd_theme::{Preset, ThemeFiles, ThemeRefinement, ThemeRegistry};
+    use nd_ui::App;
+
+    use crate::chrome::{Chrome, Patterns};
+    use crate::theme::{ThemeState, update_registry};
+
+    /// Keeps the appearance observer alive with the app.
+    struct ThemeSources {
+        _observer: AppearanceObserver,
+    }
+
+    pub fn install(cx: &mut App, files: &ThemeFiles, app_theme: ThemeRefinement, patterns: Patterns) {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let mut registry = ThemeRegistry::new(Preset::Ios);
+        registry.set_os(os_theme(mtm));
+        registry.set_app_override(app_theme);
+        super::sources::load(&mut registry, files);
+        cx.set_global(ThemeState(registry));
+        if let Some(backend) = cx.backend_as::<UiKitBackend>() {
+            cx.set_global(Chrome(Rc::new(UiKitChrome::new(backend.clone()))));
+        }
+        cx.set_global(patterns);
+        let observer = AppearanceObserver::new(mtm, move || {
+            nd_backend_uikit::defer_with_app(move |app| update_registry(app, |r| r.set_os(os_theme(mtm))));
+        });
+        cx.set_global(ThemeSources { _observer: observer });
     }
 }
 

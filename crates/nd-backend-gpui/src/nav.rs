@@ -590,19 +590,33 @@ pub fn source_tree_view(
             .size_full(),
         )
     };
-    // libadwaita's sidebar rows: 36 px at the button radius.
+    // libadwaita's sidebar rows: 36 px at the button radius. Material's navigation drawer
+    // items (md.comp.navigation-drawer): 56 dp, fully round, the active one on
+    // secondaryContainer. iOS's sidebar rows: 44 pt, inset, at the small radius.
+    let material = theme.preset == Preset::Material;
     let row_height = if fluent {
         px(FLUENT_ROW)
     } else if adwaita {
         px(36.)
+    } else if material {
+        px(56.)
+    } else if theme.preset == Preset::Ios {
+        px(44.)
     } else {
         theme.control.regular
+    };
+    let row_radius = match theme.preset {
+        Preset::Material => row_height / 2.,
+        Preset::Ios => theme.radius.sm,
+        _ => theme.radius.md,
     };
     let pitch = (row_height + gap).as_f32();
     let selected_fill = if fluent {
         subtle
     } else if adwaita {
         with_alpha(theme.text.primary, theme.text.primary.a * 0.1)
+    } else if material {
+        look.raised
     } else {
         theme.accent_container.bg
     };
@@ -625,7 +639,7 @@ pub fn source_tree_view(
         // The selection is one pill under the rows, so it can slide from row to row. Its canvas
         // is an empty point at the content's corner: GPUI scrolls a list as far as its children
         // reach, and a canvas over the padding would leave a list that fits something to scroll.
-        let (m, radius) = (m.clone(), theme.radius.md);
+        let (m, radius) = (m.clone(), row_radius);
         list = list.child(
             gpui::canvas(
                 |_, _, _| (),
@@ -705,7 +719,7 @@ pub fn source_tree_view(
         let expandable = index.expandable(&props.nodes, i);
         // libadwaita's navigation sidebar selects with a tenth of the text colour and keeps the
         // text as it is (`.navigation-sidebar > row:selected`).
-        let tinted = !fluent && !adwaita;
+        let tinted = !fluent && !adwaita && !material;
         let (fg, secondary) = if selected && tinted {
             (theme.accent_container.fg, theme.accent_container.fg.opacity(0.8))
         } else {
@@ -797,7 +811,7 @@ pub fn source_tree_view(
             .items_center()
             .flex_shrink_0()
             .min_h(row_height)
-            .rounded(theme.radius.md)
+            .rounded(row_radius)
             .text_color(fg)
             .children(pill);
         // A cover in the icon's place, at the sidebar's icon size with Music's corners.
@@ -826,6 +840,8 @@ pub fn source_tree_view(
                 (px(12.), px(32.), px(14.), px(16.))
             } else if adwaita {
                 (px(8.), px(indent), px(8.), theme.spacing.md)
+            } else if material {
+                (px(16.), px(indent), px(24.), px(12.))
             } else {
                 (px(0.), px(indent), theme.spacing.sm, theme.spacing.md)
             };
@@ -1372,13 +1388,25 @@ pub fn toast_view(
         return adw_toast(toast, theme, viewport, animate, on_input, marks);
     }
     let t = TOAST;
-    let under = [theme.surface.overlay];
-    marks.fill("toast", theme.surface.overlay, &[]);
-    marks.text(&toast.title, theme.text.primary, &under, theme.type_scale.body, FontWeight::NORMAL);
+    // Material 3's snackbar (md.comp.snackbar): inverseSurface at the extra-small corner, Body
+    // Medium in inverseOnSurface, its action in inversePrimary, 48 dp tall, 16 dp in. iOS 26's
+    // transient banners float as a capsule of regular glass.
+    let hex = |h: &str| nd_theme::color::parse_hex(h).expect("hex");
+    let dark = theme.is_dark();
+    let (bg, ink, action_ink, radius, size) = match theme.preset {
+        Preset::Material if dark => (hex("#e6e0e9"), hex("#322f35"), hex("#6750a4"), px(4.), px(14.)),
+        Preset::Material => (hex("#322f35"), hex("#f5eff7"), hex("#d0bcff"), px(4.), px(14.)),
+        Preset::Ios => (theme.surface.overlay, theme.text.primary, theme.accent, px(999.), px(15.)),
+        _ => (theme.surface.overlay, theme.text.primary, theme.text.primary, px(t.radius), theme.type_scale.body),
+    };
+    let phone = matches!(theme.preset, Preset::Material | Preset::Ios);
+    let under = [bg];
+    marks.fill("toast", bg, &[]);
+    marks.text(&toast.title, ink, &under, size, FontWeight::NORMAL);
     if let Some(label) = &toast.action {
-        marks.text(label, theme.text.primary, &under, theme.type_scale.body, FontWeight::SEMIBOLD);
+        marks.text(label, action_ink, &under, size, FontWeight::SEMIBOLD);
     }
-    let mut body = div()
+    let body = div()
         .id(ElementId::Name(format!("nd-toast-{}", toast.id).into()))
         .role(gpui::Role::Status)
         .aria_label(toast.title.clone())
@@ -1387,18 +1415,25 @@ pub fn toast_view(
         .items_center()
         .gap(px(t.spacing))
         .max_w(px(t.max_width.min(viewport.width.as_f32() - 2. * t.padding_x)))
-        .pl(px(t.padding_x))
+        .pl(if phone { px(16.) } else { px(t.padding_x) })
         .pr(px(if toast.action.is_some() { t.padding_action } else { t.padding_x }))
         .py(px(t.padding_y))
-        .rounded(px(t.radius))
-        .bg(theme.surface.overlay)
-        .border_1()
-        .border_color(theme.border.subtle)
+        .when(phone, |b| b.min_h(px(48.)))
+        .rounded(radius)
+        .bg(bg)
+        .when(!phone, |b| b.border_1().border_color(theme.border.subtle))
         .shadow_lg()
-        .text_size(theme.type_scale.body)
-        .text_color(theme.text.primary)
+        .text_size(size)
+        .text_color(ink)
         .occlude()
         .child(div().min_w_0().truncate().child(toast.title.clone()));
+    let body = if theme.preset == Preset::Ios {
+        let glass = crate::drawn::glass_backdrop(nd_theme::GlassVariant::Regular, None, dark, bg);
+        nd_gpui::backdrop::apply(body, glass)
+    } else {
+        body
+    };
+    let mut body = body;
     if let Some(label) = &toast.action {
         let mut button = div()
             .id("nd-toast-action")
@@ -1409,7 +1444,7 @@ pub fn toast_view(
             .rounded(theme.radius.sm)
             // libadwaita's toast button is a flat button in the window's text colour; the
             // accent is under 4.5:1 on the dark overlay.
-            .text_color(theme.text.primary)
+            .text_color(action_ink)
             .font_weight(FontWeight::SEMIBOLD)
             .child(label.clone());
         if let Some(on_input) = on_input.clone() {

@@ -22,7 +22,7 @@ getrandom = "0.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))'.dependencies]
 # Pinned to the `vpk` version `nd package` installs; feed and package formats move together.
 velopack = { version = "=1.2.161", optional = true, features = ["public-utils"] }
 ureq = { version = "3.4", optional = true }

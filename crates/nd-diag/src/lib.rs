@@ -12,13 +12,13 @@
 //! in release builds).
 //!
 //! On the web only the panic hook is installed (to the browser console); the rest needs files
-//! and threads a tab does not have.
+//! and threads a tab does not have. iOS and Android get everything but the crash helper.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
 
 mod bundle;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 mod crash;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))]
 #[path = "crash_web.rs"]
 mod crash;
 mod hang;
@@ -45,6 +45,7 @@ pub use record::{FrameRecord, FrameSummary, InputRecord};
 const LOG_KEEP: u64 = 7;
 const LOG_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 /// How often the crash helper's snapshot is refreshed while something changed.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
@@ -157,7 +158,7 @@ impl Shared {
         Ok(dir)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
     fn write_crash_snapshot(&self) -> io::Result<()> {
         let path = self.diagnostics.join(crash::SNAPSHOT);
         let tmp = path.with_extension("tmp");
@@ -216,10 +217,13 @@ pub fn init(config: Config) -> Option<&'static Diag> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn init_native(config: Config) -> Option<&'static Diag> {
-    let args: Vec<_> = std::env::args_os().collect();
-    if args.get(1).is_some_and(|a| a == crash::ARG) && args.len() == 4 {
-        crash::run_server(Path::new(&args[2]), Path::new(&args[3]));
-        std::process::exit(0);
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let args: Vec<_> = std::env::args_os().collect();
+        if args.get(1).is_some_and(|a| a == crash::ARG) && args.len() == 4 {
+            crash::run_server(Path::new(&args[2]), Path::new(&args[3]));
+            std::process::exit(0);
+        }
     }
     if let Some(diag) = GLOBAL.get() {
         return Some(diag);
@@ -257,6 +261,7 @@ fn init_native(config: Config) -> Option<&'static Diag> {
     }
     let diag = GLOBAL.get_or_init(|| diag);
     diag.install_panic_hook();
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     if diag.0.config.crash_handler {
         let shared = Arc::downgrade(&diag.0);
         std::thread::Builder::new()

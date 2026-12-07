@@ -479,7 +479,7 @@ impl TransportLayout {
         match Preset::current() {
             Preset::Fluent => Self::Centered,
             Preset::Adwaita => Self::Toolbar,
-            Preset::MacOs | Preset::Plain => Self::Full,
+            Preset::MacOs | Preset::Plain | Preset::Ios | Preset::Material => Self::Full,
         }
     }
 }

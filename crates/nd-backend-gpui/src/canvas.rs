@@ -25,8 +25,57 @@ pub fn fit(requested: Size, canvas: Size, chrome: f32) -> Size {
     Size { width, height }
 }
 
-/// A sheet: centred over a scrim that takes every press outside it.
-pub fn sheet(size: Size, content: AnyElement, look: &Look) -> AnyElement {
+/// A sheet: centred over a scrim that takes every press outside it. Under a phone look, Material
+/// 3's modal bottom sheet (md.comp.sheet.bottom): on surfaceContainerLow along the bottom edge,
+/// up to 640 dp wide, its top corners at 28 dp, a 32x4 drag handle of onSurfaceVariant at 40%
+/// in 22 dp above and below, over the scrim at 32%; and iOS 26's sheet, inset from the screen's
+/// edges at the extra-large radius under a 36x5 grabber.
+pub fn sheet(size: Size, canvas: Size, content: AnyElement, look: &Look, theme: &nd_theme::Theme) -> AnyElement {
+    match theme.preset {
+        nd_theme::Preset::Material => {
+            let width = canvas.width.min(640.);
+            let handle = div()
+                .flex_none()
+                .w_full()
+                .flex()
+                .justify_center()
+                .py(px(22.))
+                .child(div().w(px(32.)).h(px(4.)).rounded_full().bg(theme.text.secondary.opacity(0.4)));
+            return phone_sheet(
+                div()
+                    .w(px(width))
+                    .rounded_t(px(28.))
+                    .bg(theme.surface.raised)
+                    .child(handle)
+                    .child(div().w_full().h(px(size.height)).child(content)),
+                gpui::black().opacity(0.32),
+                px(0.),
+            );
+        }
+        nd_theme::Preset::Ios => {
+            const INSET: f32 = 8.;
+            let grabber = div()
+                .flex_none()
+                .w_full()
+                .flex()
+                .justify_center()
+                .pt(px(5.))
+                .pb(px(11.))
+                .child(div().w(px(36.)).h(px(5.)).rounded_full().bg(theme.text.tertiary));
+            return phone_sheet(
+                div()
+                    .w(px(canvas.width - 2. * INSET))
+                    .rounded(theme.radius.xl)
+                    .bg(look.background)
+                    .shadow_lg()
+                    .child(grabber)
+                    .child(div().w_full().h(px(size.height)).child(content)),
+                hsla(0., 0., 0., 0.35),
+                px(INSET),
+            );
+        }
+        _ => {}
+    }
     div()
         .absolute()
         .inset_0()
@@ -48,6 +97,23 @@ pub fn sheet(size: Size, content: AnyElement, look: &Look) -> AnyElement {
                 .occlude()
                 .child(content),
         )
+        .into_any_element()
+}
+
+/// A phone look's sheet: `card` along the bottom of the canvas, `inset` from its edges, over
+/// `scrim`.
+fn phone_sheet(card: gpui::Div, scrim: gpui::Hsla, inset: gpui::Pixels) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .justify_end()
+        .items_center()
+        .p(inset)
+        .bg(scrim)
+        .occlude()
+        .child(card.flex().flex_col().overflow_hidden().occlude())
         .into_any_element()
 }
 

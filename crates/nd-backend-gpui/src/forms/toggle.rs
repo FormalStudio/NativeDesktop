@@ -232,19 +232,40 @@ pub(crate) fn switch(b: &Build, id: NodeId, p: &SwitchProps, window: &mut Window
         s.at
     };
     let knob = look.switch_height - look.switch_inset * 2.;
-    let travel = look.switch_width - look.switch_inset * 2. - knob;
+    // iOS 26's knob is a capsule, longer along the track than across it.
+    let length = look.switch_knob_length.unwrap_or(knob);
+    let travel = look.switch_width - look.switch_inset * 2. - length;
     let (top, left) = (look.switch_inset, look.switch_inset + travel * at);
     let (grow, press) = (look.knob_hover_grow, look.knob_press);
+    // Material's handle changes size with the state, its centre travelling between points a
+    // half track height in from either end.
+    let sized = look.knob_states.map(|[off, on, pressed]| {
+        let centre = look.switch_height / 2.;
+        let x = centre + (look.switch_width - look.switch_height) * at;
+        let at_size = move |d: Pixels| (centre - d / 2., x - d / 2.);
+        (off + (on - off) * at, pressed, at_size)
+    });
+    let (knob, length, top, left) = match sized {
+        Some((d, _, at_size)) => {
+            let (top, left) = at_size(d);
+            (d, d, top, left)
+        }
+        None => (knob, length, top, left),
+    };
     // WinUI's off track: ControlAltFillColorSecondary, Tertiary and Quarternary, as a checkbox.
-    let [off_fill, off_hover, off_active] =
-        if look.switch_outline.is_some() { look.check_fill } else { [look.fill, look.fill_hover, look.fill_active] };
+    let [off_fill, off_hover, off_active] = match (look.knob_states, look.switch_outline) {
+        (Some(_), _) => [look.switch_off; 3],
+        (None, Some(_)) => look.check_fill,
+        (None, None) => [look.fill, look.fill_hover, look.fill_active],
+    };
     let (on_hover, on_active) = (look.accent_hover, look.accent_active);
     let mut knob_el = div()
         .id("knob")
         .absolute()
         .top(top)
         .left(left)
-        .size(knob)
+        .w(length)
+        .h(knob)
         .rounded_full()
         .bg(if p.checked { look.knob_hover } else { look.knob_off })
         .border_1()
@@ -263,17 +284,23 @@ pub(crate) fn switch(b: &Build, id: NodeId, p: &SwitchProps, window: &mut Window
         .h(look.switch_height)
         .rounded_full()
         .bg(match (p.checked, look.switch_outline) {
-            (true, _) => look.accent,
+            (true, _) => look.switch_on,
             (false, Some(_)) => off_fill,
-            (false, None) => look.track,
+            (false, None) => look.switch_off,
         })
         // Over the track, not a border of it: absolute insets start inside a border, which
         // pixel snapping makes uneven at fractional scales, and WinUI measures the knob's
         // inset from the outer edge.
         .when_some(look.switch_outline.filter(|_| !p.checked), |track, outline| {
-            track.child(div().absolute().size_full().rounded_full().border_1().border_color(outline))
+            track.child(
+                div().absolute().size_full().rounded_full().border(look.check_stroke_width).border_color(outline),
+            )
         });
-    if p.enabled && look.trough_states {
+    if let (true, Some((_, pressed, at_size))) = (p.enabled, sized) {
+        // Material's handle grows to 28 dp while pressed.
+        let (top, left) = at_size(pressed);
+        knob_el = knob_el.group_active(SWITCH_GROUP, move |s| s.size(pressed).top(top).left(left));
+    } else if p.enabled && look.trough_states {
         // libadwaita: the trough darkens hovered and pressed; checked, a 10% veil and a 20% shade.
         let (hover, active) = if p.checked { (on_hover, on_active) } else { (look.track_hover, look.track_active) };
         track = track.group_hover(SWITCH_GROUP, move |s| s.bg(hover)).group_active(SWITCH_GROUP, move |s| s.bg(active));
@@ -306,6 +333,9 @@ pub(crate) fn switch(b: &Build, id: NodeId, p: &SwitchProps, window: &mut Window
         .aria_label(name)
         .aria_toggled(if p.checked { gpui::Toggled::True } else { gpui::Toggled::False })
         .flex_none()
+        .flex()
+        .items_center()
+        .min_h(look.touch_target)
         .child(ring(look, ctl.ring(), look.switch_height / 2., track));
     let control = if p.enabled { toggles(control, &ctl, !p.checked) } else { control.opacity(look.disabled_opacity) };
     with_style(control, &p.style).into_any_element()

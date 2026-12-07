@@ -28,6 +28,11 @@ fn close_later(cx: &mut App, window: WindowId) {
         let _ = cx;
         nd_backend_appkit::defer_with_app(move |app| app.close_window(window));
     }
+    #[cfg(target_os = "ios")]
+    if cx.backend_as::<nd_backend_uikit::UiKitBackend>().is_some() {
+        nd_backend_uikit::defer_with_app(move |app| app.close_window(window));
+        return;
+    }
     #[cfg(not(target_os = "macos"))]
     cx.close_window(window);
 }

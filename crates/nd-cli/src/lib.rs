@@ -1,12 +1,14 @@
 //! The `nd` command line: `new`, `check`, `test`, `build`, `serve`, `diagnose`, `package`, `release`,
-//! `diag`, `docs`, `doctor`.
+//! `diag`, `docs`, `doctor`, `run`.
 
+pub mod android;
 pub mod cdp;
 pub mod check;
 pub mod diag;
 pub mod diagnose;
 pub mod docs;
 pub mod doctor;
+pub mod ios;
 pub mod lints;
 pub mod new;
 pub mod package;
@@ -56,6 +58,31 @@ pub enum Command {
     Docs(docs::DocsArgs),
     /// Checks that what the app needs at run time is in place: its web engine.
     Doctor(doctor::DoctorArgs),
+    /// Build the app for a phone, install it and launch it: `nd run --android` or `--ios`.
+    Run(RunArgs),
+}
+
+#[derive(clap::Args, Debug)]
+pub struct RunArgs {
+    /// An APK installed over adb on a device or emulator.
+    #[arg(long)]
+    pub android: bool,
+    /// A simulator `.app` installed and launched with `simctl`.
+    #[arg(long, conflicts_with = "android")]
+    pub ios: bool,
+    /// With `--ios`: the GPUI backend, built in with `nd/gpui` and picked with `ND_BACKEND=gpui`,
+    /// in place of UIKit.
+    #[arg(long, requires = "ios")]
+    pub gpui: bool,
+    /// The app package. Defaults to the package whose manifest is in the current directory.
+    #[arg(short, long = "package")]
+    pub package: Option<String>,
+    #[arg(long)]
+    pub release: bool,
+    /// Which device: an adb serial on Android, a simulator UDID or name on iOS. Defaults to the
+    /// only one connected on Android, the booted simulator (else the first iPhone) on iOS.
+    #[arg(long)]
+    pub device: Option<String>,
 }
 
 pub fn run(cli: Cli) -> Result<ExitCode> {
@@ -72,5 +99,8 @@ pub fn run(cli: Cli) -> Result<ExitCode> {
         Command::Diag(args) => diag::run(args),
         Command::Docs(args) => docs::run(args),
         Command::Doctor(args) => doctor::run(args),
+        Command::Run(args) if args.android => android::run(&args),
+        Command::Run(args) if args.ios => ios::run(&args),
+        Command::Run(_) => Err(anyhow::anyhow!("nd run: pass the platform, --android or --ios")),
     }
 }

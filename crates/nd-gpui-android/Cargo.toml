@@ -1,0 +1,27 @@
+[package]
+name = "nd-gpui-android"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+description = "GPUI's platform on Android, from gpui-mobile (see NOTICE)"
+
+# Only Android has anything to build; on other targets the crate is empty.
+[target.'cfg(target_os = "android")'.dependencies]
+gpui.workspace = true
+gpui_wgpu.workspace = true
+anyhow = "1"
+futures = "0.3.34"
+log = "0.4"
+parking_lot = "0.12"
+raw-window-handle = "0.6"
+uuid = { version = "1", features = ["v5"] }
+libc = "0.2"
+jni = "0.22"
+# The baseline `nativewindow` set: `api-level-*` features link newer symbols directly, and the
+# library then fails to load on older devices before any of its code runs.
+ndk = { version = "0.9", features = ["nativewindow"] }
+ndk-sys = "0.6"
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = "0.15"

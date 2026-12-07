@@ -48,6 +48,17 @@ The third kind is the AppKit conformance tests. These are `harness = false` bina
 per test, that open offscreen windows and check each component's native mapping (an `NSMenu`, an
 `NSTableView`). Glass appears only in tier 3 captures.
 
+The UIKit conformance tests are the same kind of binary for iOS, in `crates/nd-backend-uikit/tests`.
+Run them with `cargo test -p nd-backend-uikit --target aarch64-apple-ios-sim`. The target's cargo
+runner, [scripts/ios-sim-runner](../../../scripts/ios-sim-runner), wraps each binary in a bundle
+(UIKit refuses a process without a bundle identifier) and starts it with `simctl spawn` in the booted
+simulator, booting one if none is. The binary calls `UIApplicationMain` itself and runs its checks
+once the app has launched, then exits with the result. A spawned process gets no scene and no
+display: windows sit on the main screen with an iPhone's safe area insets set on the controller, and
+each test writes renders of the layer tree to `target/mobile-shots/uikit/<name>-{light,dark}.png`.
+Those renders leave out what only the display server draws: glass, vibrancy, and the knobs of
+switches and sliders. The tests check those through UIKit's own properties instead.
+
 You can record Fluent goldens only on Windows. None are recorded yet.
 
 ## Appearance audit

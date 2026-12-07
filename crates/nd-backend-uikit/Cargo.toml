@@ -1,0 +1,239 @@
+[package]
+name = "nd-backend-uikit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "ios")'.dependencies]
+nd-core.workspace = true
+nd-gesture.workspace = true
+nd-ui.workspace = true
+nd-gpui.workspace = true
+nd-diag.workspace = true
+nd-theme.workspace = true
+nd-components.workspace = true
+nd-icons.workspace = true
+nd-virtual.workspace = true
+objc2 = "0.6.5"
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2",
+    "CGAffineTransform",
+    "CGBitmapContext",
+    "CGColor",
+    "CGColorSpace",
+    "CGContext",
+    "CGGeometry",
+    "CGImage",
+    "CGPath",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "NSArray",
+    "NSAttributedString",
+    "NSBundle",
+    "NSCalendar",
+    "NSData",
+    "NSDate",
+    "NSDictionary",
+    "NSEnumerator",
+    "NSGeometry",
+    "NSIndexPath",
+    "NSLocale",
+    "NSNotification",
+    "NSObjCRuntime",
+    "NSObject",
+    "NSProcessInfo",
+    "NSRange",
+    "NSRunLoop",
+    "NSSet",
+    "NSString",
+    "NSThread",
+    "NSTimeZone",
+    "NSTimer",
+    "NSURL",
+    "NSValue",
+] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "CABase",
+    "CADisplayLink",
+    "CAFrameRateRange",
+    "CALayer",
+    "CAMediaTiming",
+    "CAShapeLayer",
+    "CATransaction",
+    "CATransform3D",
+] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "objc2-core-foundation",
+    "objc2-quartz-core",
+    "objc2-core-graphics",
+    "NSAttributedString",
+    "NSDiffableDataSourceSectionSnapshot",
+    "NSIndexPath_UIKitAdditions",
+    "NSLayoutAnchor",
+    "NSLayoutManager",
+    "NSLayoutConstraint",
+    "NSParagraphStyle",
+    "NSStringDrawing",
+    "NSText",
+    "NSTextContainer",
+    "NSTextStorage",
+    "UIAccessibility",
+    "UIAccessibilityConstants",
+    "UIAction",
+    "UIActivityIndicatorView",
+    "UIAlertController",
+    "UIApplication",
+    "UIBarButtonItem",
+    "UIBarButtonItemGroup",
+    "UIBarItem",
+    "UIBlurEffect",
+    "UIButton",
+    "UIButtonConfiguration",
+    "UICellAccessory",
+    "UICellConfigurationState",
+    "UICollectionLayoutList",
+    "UICollectionView",
+    "UICollectionViewCell",
+    "UICollectionViewCompositionalLayout",
+    "UICollectionViewLayout",
+    "UICollectionViewListCell",
+    "UICommand",
+    "UIConfigurationState",
+    "UIColor",
+    "UIColorWell",
+    "UIContentConfiguration",
+    "UIContentConfiguration",
+    "UIContentSizeCategory",
+    "UIContentSizeCategoryAdjusting",
+    "UIContentUnavailableConfiguration",
+    "UIContentUnavailableView",
+    "UIContextMenuConfiguration",
+    "UIContextMenuInteraction",
+    "UIContextualAction",
+    "UIConfigurationColorTransformer",
+    "UIControl",
+    "UIDatePicker",
+    "UIDiffableDataSource",
+    "UIDocumentPickerViewController",
+    "UIEvent",
+    "UIFeedbackGenerator",
+    "UIFont",
+    "UIFontDescriptor",
+    "UIGeometry",
+    "UIGestureRecognizer",
+    "UIGestureRecognizerSubclass",
+    "UIGlassEffect",
+    "UIGraphics",
+    "UIGraphicsImageRenderer",
+    "UIGraphicsRenderer",
+    "UIImage",
+    "UIImageConfiguration",
+    "UIImageSymbolConfiguration",
+    "UIImageView",
+    "UIImpactFeedbackGenerator",
+    "UIInteraction",
+    "UIInterface",
+    "UIKeyCommand",
+    "UIKeyboardLayoutGuide",
+    "UILabel",
+    "UILayoutGuide",
+    "UIListContentConfiguration",
+    "UIListContentTextProperties",
+    "UILongPressGestureRecognizer",
+    "UIMenu",
+    "UIMenuBuilder",
+    "UIMenuElement",
+    "UIMenuSystem",
+    "UINavigationBar",
+    "UINavigationController",
+    "UINavigationItem",
+    "UIPanGestureRecognizer",
+    "UIPasteboard",
+    "UIPinchGestureRecognizer",
+    "UIPopoverPresentationController",
+    "UIPopoverSupport",
+    "UIPresentationController",
+    "UIProgressView",
+    "UIResponder",
+    "UIRotationGestureRecognizer",
+    "UIScene",
+    "UISceneDefinitions",
+    "UISceneOptions",
+    "UISceneSession",
+    "UIScreen",
+    "UIScrollView",
+    "UISearchBar",
+    "UISearchController",
+    "UISearchTextField",
+    "UISegmentedControl",
+    "UISelectionFeedbackGenerator",
+    "UISheetPresentationController",
+    "UISlider",
+    "UISplitViewController",
+    "UIStepper",
+    "UITab",
+    "UITabBarController",
+    "UITabBarItem",
+    "UITableView",
+    "UITableViewCell",
+    "UISwitch",
+    "UISwipeActionsConfiguration",
+    "UITapGestureRecognizer",
+    "UITextField",
+    "UITextInput",
+    "UITextInputTraits",
+    "UITextView",
+    "UITouch",
+    "UITrackingLayoutGuide",
+    "UITraitCollection",
+    "UIView",
+    "UIViewConfigurationState",
+    "UIViewController",
+    "UIVisualEffect",
+    "UIVisualEffectView",
+    "UIWindow",
+    "UIWindowScene",
+] }
+
+# Tier 2: the backend's views built in the iOS simulator and read back off UIKit
+# (`scripts/ios-sim-runner`).
+[[test]]
+name = "forms"
+harness = false
+
+[[test]]
+name = "chrome"
+harness = false
+
+[[test]]
+name = "images"
+harness = false
+
+[[test]]
+name = "automation"
+harness = false
+
+[[test]]
+name = "navigation"
+harness = false
+
+[[test]]
+name = "lists"
+harness = false
+
+[target.'cfg(target_os = "ios")'.dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

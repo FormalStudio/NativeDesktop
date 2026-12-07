@@ -1,6 +1,6 @@
 # NativeDesktop
 
-NativeDesktop (`nd`) is a Rust toolkit for desktop apps. You describe a window as one tree of views and elements, and each platform's backend turns it into what that OS draws. Your app never names a backend. Desktop only: phones are left to React Native.
+NativeDesktop (`nd`) is a Rust toolkit for desktop apps. You describe a window as one tree of views and elements, and each platform's backend turns it into what that OS draws. Your app never names a backend, and the same tree runs on desktops, phones and tablets.
 
 | Target | Backend |
 | --- | --- |
@@ -8,6 +8,8 @@ NativeDesktop (`nd`) is a Rust toolkit for desktop apps. You describe a window a
 | Linux | GPUI with a libadwaita look and live matugen colors |
 | Windows | GPUI with a Fluent skin (parts of the skin are still missing) |
 | Web | GPUI compiled to WebAssembly |
+| iOS, iPadOS | UIKit: a real `UINavigationBar`, `UITabBarController`, `UISplitViewController`, `UICollectionView` |
+| Android | GPUI with a Material 3 look (builds need the NDK; not yet run on a device) |
 
 Web pages show in a window through `webview()`, on WKWebView or, opt-in, CEF. Apps built on it: messages, formalmusic (YouTube Music on Kopuz) and nativebrowser.
 

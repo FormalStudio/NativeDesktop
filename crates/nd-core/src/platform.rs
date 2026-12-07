@@ -12,12 +12,25 @@ pub enum Target {
     Windows,
     Linux,
     Web,
+    Ios,
+    Android,
+}
+
+impl Target {
+    /// A phone or tablet: one full-screen window, touch first, an on-screen keyboard.
+    pub const fn is_mobile(self) -> bool {
+        matches!(self, Target::Ios | Target::Android)
+    }
 }
 
 /// The target this binary was built for.
 pub const fn target() -> Target {
     if cfg!(target_arch = "wasm32") {
         Target::Web
+    } else if cfg!(target_os = "ios") {
+        Target::Ios
+    } else if cfg!(target_os = "android") {
+        Target::Android
     } else if cfg!(target_os = "macos") {
         Target::MacOs
     } else if cfg!(target_os = "windows") {
@@ -88,6 +101,12 @@ pub enum Feature {
 pub const fn has(feature: Feature) -> bool {
     match target() {
         Target::Web => matches!(feature, Feature::Clipboard),
+        // The app's sandbox is a file system; nd-system has no mobile services yet. UIKit mounts
+        // a widget's `uikit` implementation (`nd::native::uikit`).
+        Target::Ios => {
+            matches!(feature, Feature::FileSystem | Feature::Threads | Feature::Clipboard | Feature::NativeOnlyWidgets)
+        }
+        Target::Android => matches!(feature, Feature::FileSystem | Feature::Threads | Feature::Clipboard),
         Target::MacOs => !matches!(feature, Feature::DragFilesOut),
         _ if matches!(feature, Feature::ToolbarTitle | Feature::FileIcons) => false,
         Target::Linux => !matches!(feature, Feature::MenuBar | Feature::NativeOnlyWidgets),
@@ -128,6 +147,9 @@ mod tests {
         if target() == Target::Web {
             assert!(!has(Feature::MultiWindow));
             assert!(!has(Feature::FileSystem));
+        } else if target().is_mobile() {
+            assert!(!has(Feature::MultiWindow));
+            assert!(has(Feature::FileSystem));
         } else {
             assert!(has(Feature::MultiWindow));
             assert!(has(Feature::FileSystem));

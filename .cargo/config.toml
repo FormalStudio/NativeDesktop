@@ -7,3 +7,8 @@ rustc-wrapper = "scripts/rustc-guard"
 
 [target.aarch64-apple-darwin]
 linker = "/usr/bin/clang"
+
+# Test and example binaries for the simulator run inside it (`cargo test --target
+# aarch64-apple-ios-sim`).
+[target.aarch64-apple-ios-sim]
+runner = "scripts/ios-sim-runner"

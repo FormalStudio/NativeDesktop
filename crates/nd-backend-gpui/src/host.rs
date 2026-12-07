@@ -143,6 +143,10 @@ pub(crate) struct Inner {
     watchdog: RefCell<Option<Watchdog>>,
     /// Every app window draws into the first GPUI window (see [`HostBuilder::single_canvas`]).
     pub(crate) single_canvas: bool,
+    /// The on-screen keyboard's height as the canvas last laid out under it.
+    keyboard: Cell<f32>,
+    /// A touch drag is being replayed as a held mouse button (`touch_drag`).
+    touch_dragging: Cell<bool>,
     /// The tab groups and the group windows showing them.
     pub(crate) groups: RefCell<Groups>,
 }
@@ -169,7 +173,8 @@ impl HostBuilder {
 
     /// Draw every app window into one GPUI window: the first window fills it, later ones float
     /// above it as in-canvas windows and sheets as dialogs with a scrim. On by default on the
-    /// web, where GPUI has one canvas and no second window.
+    /// web, where GPUI has one canvas and no second window, and on iOS and Android, where the
+    /// app has one full-screen window.
     pub fn single_canvas(mut self, single: bool) -> Self {
         self.single_canvas = single;
         self
@@ -208,6 +213,8 @@ impl HostBuilder {
             tasks: RefCell::default(),
             watchdog: RefCell::default(),
             single_canvas: self.single_canvas,
+            keyboard: Cell::new(0.),
+            touch_dragging: Cell::new(false),
             groups: RefCell::default(),
         });
         let weak = Rc::downgrade(&inner);
@@ -254,7 +261,11 @@ pub struct GpuiHost(Rc<Inner>);
 
 impl GpuiHost {
     pub fn builder() -> HostBuilder {
-        HostBuilder { hooks: Rc::new(NoOsHooks), quit_when_empty: true, single_canvas: cfg!(target_arch = "wasm32") }
+        HostBuilder {
+            hooks: Rc::new(NoOsHooks),
+            quit_when_empty: true,
+            single_canvas: cfg!(any(target_arch = "wasm32", target_os = "ios", target_os = "android")),
+        }
     }
 
     pub fn backend(&self) -> &GpuiBackend {
@@ -974,8 +985,20 @@ impl Inner {
     /// The app windows of a single canvas: the oldest normal window fills it, the rest float
     /// above in the order they opened.
     fn render_canvas(self: &Rc<Self>, window: &mut gpui::Window, cx: &mut gpui::App) -> AnyElement {
+        // On a phone the status bar, the home indicator, a camera cutout and the keyboard cover
+        // the canvas's edges: the windows lay out inside them and the background runs under them.
+        let insets = window.insets();
+        let safe = insets.effective();
+        let keyboard = insets.ime.bottom.as_f32();
+        if keyboard > self.keyboard.replace(keyboard) {
+            let backend = self.backend.clone();
+            window.on_next_frame(move |window, cx| backend.reveal_focused(window, cx));
+        }
         let viewport = window.viewport_size();
-        let viewport = Size { width: viewport.width.as_f32(), height: viewport.height.as_f32() };
+        let viewport = Size {
+            width: (viewport.width - safe.left - safe.right).as_f32().max(1.),
+            height: (viewport.height - safe.top - safe.bottom).as_f32().max(1.),
+        };
         let open: Vec<(WindowId, Size)> = self.windows.borrow().iter().map(|(id, w)| (*id, w.requested)).collect();
         let kinds: Vec<(WindowId, Size, nd_ui::WindowKind, SharedString)> = {
             let Ok(app) = self.app.try_borrow() else {
@@ -1065,13 +1088,13 @@ impl Inner {
                 }
             };
             stack = stack.child(if sheet {
-                crate::canvas::sheet(size, element, &look)
+                crate::canvas::sheet(size, viewport, element, &look, self.backend.state.borrow().theme.app_theme())
             } else {
                 floating += 1;
                 crate::canvas::floating(floating, size, viewport, title, element, &look, close)
             });
         }
-        match bar {
+        let canvas = match bar {
             Some(bar) => div()
                 .size_full()
                 .relative()
@@ -1082,7 +1105,19 @@ impl Inner {
                 .children(dropdown)
                 .into_any_element(),
             None => stack.into_any_element(),
+        };
+        if safe == gpui::Edges::default() {
+            return canvas;
         }
+        div()
+            .size_full()
+            .bg(look.background)
+            .pt(safe.top)
+            .pr(safe.right)
+            .pb(safe.bottom)
+            .pl(safe.left)
+            .child(canvas)
+            .into_any_element()
     }
 
     /// An in-canvas window: the app window, or the tab group it is the shown tab of.
@@ -1272,7 +1307,8 @@ impl Inner {
             window.blur(cx);
         }
         let origin = self.origin;
-        let (down, up, moved, wheel, pinch, pressure) = (
+        let (down, up, moved, wheel, pinch, pressure, touch) = (
+            Rc::downgrade(self),
             Rc::downgrade(self),
             Rc::downgrade(self),
             Rc::downgrade(self),
@@ -1408,6 +1444,15 @@ impl Inner {
             .child(gpui::canvas(
                 |_, _, _| (),
                 move |_, (), window, _| {
+                    let touch = touch.clone();
+                    window.on_mouse_event(move |event: &gpui::TouchDragEvent, phase, window, cx| {
+                        if phase != gpui::DispatchPhase::Capture {
+                            return;
+                        }
+                        if let Some(inner) = touch.upgrade() {
+                            inner.touch_drag(id, event, window, cx);
+                        }
+                    });
                     let up = up.clone();
                     window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Capture {
@@ -1473,6 +1518,56 @@ impl Inner {
             .children(key_tips)
             .children(menu)
             .into_any_element()
+    }
+
+    /// A finger that starts moving on a slider, a seek bar or a view that takes pointer drags
+    /// drags it, as a held mouse button would; anywhere else GPUI makes it a scroll. GPUI turns
+    /// taps into mouse presses itself but hands drags over only to a listener that claims them
+    /// when they start, so the claimed drag is replayed here as a press, moves and a release.
+    fn touch_drag(&self, id: WindowId, event: &gpui::TouchDragEvent, window: &mut gpui::Window, cx: &mut gpui::App) {
+        let mouse_move = |position, pressed_button| {
+            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position,
+                pressed_button,
+                modifiers: gpui::Modifiers::default(),
+            })
+        };
+        let mut inputs = Vec::new();
+        match event.phase {
+            gpui::TouchPhase::Started => {
+                if !self.backend.takes_touch_drag(id, point_of(event.start_position)) {
+                    return;
+                }
+                window.prevent_default();
+                self.touch_dragging.set(true);
+                inputs.push(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button: gpui::MouseButton::Left,
+                    position: event.start_position,
+                    modifiers: gpui::Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }));
+            }
+            _ if !self.touch_dragging.get() => return,
+            gpui::TouchPhase::Moved => inputs.push(mouse_move(event.position, Some(gpui::MouseButton::Left))),
+            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => {
+                self.touch_dragging.set(false);
+                inputs.push(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button: gpui::MouseButton::Left,
+                    position: event.position,
+                    modifiers: gpui::Modifiers::default(),
+                    click_count: 1,
+                }));
+                // A lifted finger leaves no pointer behind: off the window, nothing stays hovered.
+                inputs.push(mouse_move(gpui::point(px(-1.), px(-1.)), None));
+            }
+        }
+        // GPUI is still dispatching the drag; the replayed events go through after it.
+        window.defer(cx, move |window, cx| {
+            for input in inputs {
+                window.dispatch_event(input, cx);
+            }
+        });
     }
 
     /// Stamps the frame from the window's display clock, or from the OS crate's measured one.

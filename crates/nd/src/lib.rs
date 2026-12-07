@@ -1,12 +1,19 @@
 //! The one crate apps depend on: `use nd::prelude::*;`.
 //!
-//! The vocabulary, retained tree and layout are `nd-ui`'s, on AppKit (macOS) and GPUI
-//! (elsewhere, and on macOS with the `gpui` feature and `ND_BACKEND=gpui`); the theme is
+//! The vocabulary, retained tree and layout are `nd-ui`'s, on AppKit (macOS), UIKit (iOS) and
+//! GPUI (elsewhere, and on macOS and iOS with the `gpui` feature and `ND_BACKEND=gpui`); the theme is
 //! `nd-theme`'s; the chrome intents, `glass()`, menus and dialogs are `nd-components`'.
 
 /// The GPUI backend, whichever crate brings it on this target (Cargo.toml says why).
 #[cfg(all(target_os = "macos", feature = "gpui"))]
 pub(crate) use nd_backend_gpui as gpui_backend;
+/// `nd::android_main!(main)` exports the entry the Android activity starts the app through.
+#[cfg(all(target_os = "android", feature = "runtime"))]
+pub use nd_os_android::android_main;
+#[cfg(all(target_os = "android", feature = "runtime"))]
+pub(crate) use nd_os_android::nd_backend_gpui as gpui_backend;
+#[cfg(all(target_os = "ios", feature = "gpui"))]
+pub(crate) use nd_os_ios::nd_backend_gpui as gpui_backend;
 #[cfg(all(target_os = "linux", feature = "runtime"))]
 pub(crate) use nd_os_linux::nd_backend_gpui as gpui_backend;
 #[cfg(all(target_arch = "wasm32", feature = "runtime"))]
@@ -78,6 +85,8 @@ pub use nd_webview as webview;
 
 #[cfg(all(feature = "runtime", target_os = "macos"))]
 pub use nd_backend_appkit as appkit;
+#[cfg(all(feature = "runtime", target_os = "ios"))]
+pub use nd_backend_uikit as uikit;
 
 #[cfg(feature = "test")]
 pub use nd_macros::test;

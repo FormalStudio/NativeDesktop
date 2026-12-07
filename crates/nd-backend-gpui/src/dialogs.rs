@@ -237,6 +237,9 @@ pub fn alert_view(
     if theme.preset == nd_theme::Preset::Adwaita {
         return adw_alert(alert, focused, theme, viewport, focus, on_input, marks);
     }
+    if crate::forms::look::is_phone(theme.preset) {
+        return phone_alert(alert, focused, theme, viewport, focus, on_input, marks);
+    }
     let look = FormLook::of(theme);
     let s = &theme.spacing;
     let surface = theme.surface.overlay;
@@ -309,6 +312,166 @@ pub fn alert_view(
     let row = marks.button_row(row, order);
     let card = card(theme, ALERT_WIDTH, viewport, alert.title.clone()).child(message).child(row.children(items));
     layer(theme, viewport, focus, on_input, Some(card.into_any_element()), marks)
+}
+
+/// The surface and scrim of a phone look's dialogs. Material's (md.comp.dialog) is
+/// surfaceContainerHigh over the scrim at 32%; iOS 26's alert is regular glass.
+fn phone_dialog_surface(theme: &Theme) -> (Hsla, Hsla) {
+    match theme.preset {
+        nd_theme::Preset::Material => {
+            let hex = if theme.is_dark() { "#2b2930" } else { "#ece6f0" };
+            (nd_theme::color::parse_hex(hex).expect("hex"), gpui::black().opacity(0.32))
+        }
+        _ => (theme.surface.overlay, theme.scrim),
+    }
+}
+
+/// A phone look's alert. Material 3's basic dialog (md.comp.dialog): 28 dp corners and 24 dp
+/// padding, a Headline Small title over Body Medium supporting text in onSurfaceVariant, both
+/// leading, and text buttons in the primary colour 8 dp apart at the trailing end. iOS 26's alert: a glass card at the extra-large radius with its title and message
+/// leading, over capsule buttons side by side, the default one prominent in the tint, the rest
+/// on the fill, destructive ones in red; three or more stack.
+fn phone_alert(
+    alert: &Alert,
+    focused: Option<usize>,
+    theme: &Theme,
+    viewport: gpui::Size<gpui::Pixels>,
+    focus: Option<&FocusHandle>,
+    on_input: Option<OnInput<DialogInput>>,
+    marks: &Marks,
+) -> AnyElement {
+    let look = FormLook::of(theme);
+    let material = theme.preset == nd_theme::Preset::Material;
+    let (surface, scrim) = phone_dialog_surface(theme);
+    let under = [scrim, surface];
+    marks.fill("alert", surface, &[scrim]);
+    let (title_size, title_weight, title_line) =
+        if material { (px(24.), FontWeight::NORMAL, px(32.)) } else { (px(17.), FontWeight::SEMIBOLD, px(22.)) };
+    let (body_size, body_line) = if material { (px(14.), px(20.)) } else { (px(15.), px(20.)) };
+    let body_ink = if material { theme.text.secondary } else { theme.text.primary };
+    marks.text(&alert.title, theme.text.primary, &under, title_size, title_weight);
+    let pad = if material { px(24.) } else { px(22.) };
+    let mut message = div().flex().flex_col().gap(if material { px(16.) } else { px(6.) }).px(pad).pt(pad).child(
+        div()
+            .text_size(title_size)
+            .line_height(title_line)
+            .font_weight(title_weight)
+            .text_color(theme.text.primary)
+            .child(alert.title.clone()),
+    );
+    if let Some(text) = &alert.message {
+        marks.text(text, body_ink, &under, body_size, FontWeight::NORMAL);
+        message =
+            message.child(div().text_size(body_size).line_height(body_line).text_color(body_ink).child(text.clone()));
+    }
+    let default = default_button(alert);
+    let labels = buttons(alert);
+    let stacked = labels.len() > 2;
+    let mut row = div().flex().px(pad).pb(pad).pt(if material { px(24.) } else { px(18.) });
+    row = match (stacked, material) {
+        (true, true) => row.flex_col().items_end().gap(px(8.)),
+        (true, false) => row.flex_col().gap(px(8.)),
+        (false, true) => row.flex_row().justify_end().gap(px(8.)),
+        (false, false) => row.flex_row().gap(px(8.)),
+    };
+    let mut items: Vec<AnyElement> = Vec::new();
+    for (i, (label, role)) in labels.iter().enumerate() {
+        let destructive = *role == ButtonRole::Destructive;
+        let (fill, ink, weight, what) = if material {
+            let ink = if destructive { theme.text.danger } else { theme.text.accent };
+            (gpui::transparent_black(), ink, FontWeight::MEDIUM, "button")
+        } else if destructive {
+            (look.fill, theme.danger, FontWeight::NORMAL, "destructive button")
+        } else if i == default {
+            (theme.accent, theme.text.on_accent, FontWeight::SEMIBOLD, "suggested button")
+        } else {
+            (look.fill, theme.text.primary, FontWeight::NORMAL, "button")
+        };
+        if fill.a > 0. {
+            marks.fill(what, fill, &under);
+        }
+        let size = if material { px(14.) } else { px(17.) };
+        marks.text(label, ink, &[scrim, surface, fill], size, weight);
+        let layer = |share: f32| {
+            if material { with_alpha(ink, ink.a * share) } else { with_alpha(fill, fill.a * (1. - share * 3.)) }
+        };
+        let (hover, pressed) = (if material { layer(0.08) } else { fill }, layer(0.1));
+        let mut button = div()
+            .id(ElementId::NamedInteger("nd-alert-button".into(), i as u64))
+            .role(gpui::Role::Button)
+            .aria_label(label.clone())
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(if material { px(40.) } else { px(48.) })
+            .px(if material { px(12.) } else { px(16.) })
+            .rounded_full()
+            .bg(fill)
+            .text_color(ink)
+            .text_size(size)
+            .font_weight(weight)
+            .hover(move |st| st.bg(hover))
+            .active(move |st| st.bg(pressed))
+            .child(label.clone());
+        button = match (stacked, material) {
+            (true, false) => button.w_full(),
+            (false, false) => button.flex_1().min_w_0(),
+            _ => button,
+        };
+        if let Some(on_input) = on_input.clone() {
+            button = button.on_click(move |_, window, cx| on_input(DialogInput::Press(i), window, cx));
+        }
+        if focused == Some(i) && material {
+            button = button.child(crate::forms::focus_outline(theme.focus_ring, px(20.), px(2.), false));
+        }
+        items.push(button.into_any_element());
+    }
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    if !stacked {
+        items.reverse();
+        order.reverse();
+    }
+    let row = marks.button_row(row, order);
+    // Material's dialogs size to their content between 280 and 560 dp; a short alert sits near
+    // the narrow end.
+    let (width, radius): (f32, _) = if material { (312., px(28.)) } else { (300., theme.radius.xl) };
+    let card = div()
+        .id("nd-dialog")
+        .role(gpui::Role::AlertDialog)
+        .aria_label(alert.title.clone())
+        .relative()
+        .flex()
+        .flex_col()
+        .w(px(width.min(viewport.width.as_f32() - 2. * theme.spacing.md.as_f32()).max(0.)))
+        .rounded(radius)
+        .text_color(theme.text.primary)
+        .occlude()
+        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+        .child(message)
+        .child(row.children(items));
+    let card = if material {
+        card.bg(surface)
+    } else {
+        let glass = crate::drawn::glass_backdrop(nd_theme::GlassVariant::Regular, None, theme.is_dark(), surface);
+        nd_gpui::backdrop::apply(card, glass).shadow(shadow())
+    };
+    phone_layer(theme, scrim, viewport, focus, on_input, card.into_any_element(), marks)
+}
+
+/// [`layer`] over a phone look's own scrim.
+fn phone_layer(
+    theme: &Theme,
+    scrim: Hsla,
+    viewport: gpui::Size<gpui::Pixels>,
+    focus: Option<&FocusHandle>,
+    on_input: Option<OnInput<DialogInput>>,
+    content: AnyElement,
+    marks: &Marks,
+) -> AnyElement {
+    let mut scrimmed = theme.clone();
+    scrimmed.scrim = scrim;
+    layer(&scrimmed, viewport, focus, on_input, Some(content), marks)
 }
 
 /// AdwAlertDialog (`_message-dialog.scss`): the dialog colour at radius 18 under libadwaita's

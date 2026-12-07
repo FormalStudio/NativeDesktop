@@ -1,5 +1,6 @@
 //! Every icon the controls draw, as alpha masks of `nd-icons`' Lucide shapes (Segoe Fluent
-//! Icons under the Fluent preset on Windows), plus the arcs of spinners and circular progress.
+//! Icons under the Fluent preset on Windows), plus the arcs of spinners and circular progress
+//! and the spokes of the iOS activity indicator.
 
 use std::f32::consts::PI;
 
@@ -184,6 +185,52 @@ pub(crate) fn arc(size: Pixels, start: f32, sweep: f32, color: Hsla, width: Pixe
             let segments = ((sweep.abs() / (2. * PI)) * 48.).ceil().max(4.) as usize;
             let points = arc_points((0.5, 0.5), 0.5 - inset, start, sweep, segments);
             stroke(bounds, &[points], width, color, window);
+        },
+    )
+    .size(size)
+    .flex_none()
+}
+
+/// A sine wave along the middle of its bounds, `amplitude` either side, one period every
+/// `wavelength`, shifted along by `phase` periods.
+pub(crate) fn wave(color: Hsla, width: Pixels, wavelength: f32, amplitude: f32, phase: f32) -> gpui::Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+            let inset = width.as_f32() / 2.;
+            if w <= 2. * inset || h <= 0. {
+                return;
+            }
+            let steps = (w / 2.).ceil().max(2.) as usize;
+            let points = (0..=steps)
+                .map(|i| {
+                    let x = inset + (w - 2. * inset) * i as f32 / steps as f32;
+                    let y = h / 2. + amplitude * (2. * PI * (x / wavelength + phase)).sin();
+                    (x / w, y / h)
+                })
+                .collect();
+            stroke(bounds, &[points], width, color, window);
+        },
+    )
+}
+
+/// `count` spokes round the centre of a `size` square, from 0.25 to 0.5 of it out, the one at
+/// `lit` (clockwise from the top) in `color` and each after it fainter.
+pub(crate) fn spokes(size: Pixels, count: usize, lit: usize, color: Hsla, width: Pixels) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let inset = (width / bounds.size.width) / 2.;
+            for i in 0..count {
+                let a = -PI / 2. + 2. * PI * i as f32 / count as f32;
+                let (sin, cos) = a.sin_cos();
+                let line =
+                    vec![(0.5 + 0.25 * cos, 0.5 + 0.25 * sin), (0.5 + (0.5 - inset) * cos, 0.5 + (0.5 - inset) * sin)];
+                let age = (lit + count - i) % count;
+                let shade = nd_theme::color::with_alpha(color, color.a * (1. - 0.7 * age as f32 / count as f32));
+                stroke(bounds, &[line], width, shade, window);
+            }
         },
     )
     .size(size)

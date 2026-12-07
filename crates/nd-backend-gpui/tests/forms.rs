@@ -863,6 +863,14 @@ mod forms {
                 compare(scheme, &capture.png);
             }
         }
+        // The phone skins, UIKit's and Material 3's, drawn the same way.
+        for (preset, name) in [(Preset::Ios, "ios"), (Preset::Material, "material")] {
+            for (scheme, appearance) in [("light", WindowAppearance::Light), ("dark", WindowAppearance::Dark)] {
+                let rig = open_in(preset, appearance, false);
+                let capture = rig.host.job(|app| app.capture(rig.window)).expect("capture");
+                compare(&format!("{name}-{scheme}"), &capture.png);
+            }
+        }
     }
 
     /// Per channel, out of 255: antialiasing drifts by a few levels.

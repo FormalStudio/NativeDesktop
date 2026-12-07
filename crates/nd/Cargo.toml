@@ -11,19 +11,21 @@ links = "nd-swift"
 default = ["runtime"]
 # The app vocabulary. An app's build script depends on `nd` with `default-features = false,
 # features = ["build"]`, which keeps gpui out of the host build: every platform crate below is
-# optional and comes in with `runtime`. Off macOS the GPUI backend arrives through the OS crate
-# (`nd-os-linux`, `nd-os-windows`, `nd-os-web` re-export it); on macOS only `gpui` brings it, so
-# AppKit apps never link `gpui_macos`. One dependency key cannot be optional per target.
-runtime = ["dep:nd-core", "dep:nd-ui", "dep:nd-virtual", "dep:nd-diag", "dep:nd-gpui", "dep:nd-macros", "dep:nd-backend-appkit", "dep:nd-automation", "dep:nd-theme", "dep:nd-components", "dep:nd-icons", "dep:nd-settings", "dep:nd-update", "dep:nd-system", "dep:futures-channel", "dep:nd-os-linux", "dep:nd-os-windows", "dep:nd-os-web", "dep:serde", "dep:serde_json"]
+# optional and comes in with `runtime`. Off macOS and iOS the GPUI backend arrives through the OS
+# crate (`nd-os-linux`, `nd-os-windows`, `nd-os-web`, `nd-os-android` re-export it); on macOS and
+# iOS only `gpui` brings it (on iOS through `nd-os-ios`), so AppKit and UIKit apps never link
+# GPUI's platform crates. One dependency key cannot be optional per target.
+runtime = ["dep:nd-core", "dep:nd-ui", "dep:nd-virtual", "dep:nd-diag", "dep:nd-gpui", "dep:nd-macros", "dep:nd-backend-appkit", "dep:nd-automation", "dep:nd-theme", "dep:nd-components", "dep:nd-icons", "dep:nd-settings", "dep:nd-update", "dep:nd-system", "dep:futures-channel", "dep:nd-os-linux", "dep:nd-os-windows", "dep:nd-os-web", "dep:nd-backend-uikit", "dep:nd-os-android", "dep:serde", "dep:serde_json"]
 build = ["dep:toml", "dep:image", "dep:embed-resource"]
 # `settings_form::<T>()` over nd-settings' schema.
 settings-ui = ["runtime", "nd-components/settings"]
 test = ["runtime", "nd-ui/test-support", "dep:wasm-bindgen-test"]
 # `nd::audit`, the tier 2 appearance audit: both backend kinds, the GPUI one headless.
 audit = ["test", "gpui", "nd-gpui/platform", "nd-gpui/test-support", "dep:ndshell"]
-# The GPUI backend on macOS as well, picked at launch with `ND_BACKEND=gpui`, for running the
-# Linux and Windows backend on the macbook. Off by default: AppKit apps never link `gpui_macos`.
-gpui = ["dep:nd-backend-gpui", "nd-terminal?/gpui", "nd-webview?/gpui"]
+# The GPUI backend on macOS and iOS as well, picked at launch with `ND_BACKEND=gpui`, for running
+# the Linux and Windows backend on the macbook and the drawn look on a phone. Off by default:
+# AppKit and UIKit apps never link `gpui_macos` or `gpui_ios`.
+gpui = ["dep:nd-backend-gpui", "dep:nd-os-ios", "nd-terminal?/gpui", "nd-webview?/gpui"]
 # `nd::terminal`: the libghostty-vt terminal widget (nd-terminal).
 terminal = ["runtime", "dep:nd-terminal"]
 # `nd::webview`: web pages in a window (nd-webview): WKWebView on macOS, Chromium on Linux, where
@@ -79,6 +81,13 @@ nd-os-linux = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 nd-os-windows = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+nd-backend-uikit = { workspace = true, optional = true }
+nd-os-ios = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+nd-os-android = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 nd-os-web = { workspace = true, optional = true }

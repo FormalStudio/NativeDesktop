@@ -1091,6 +1091,29 @@ impl GpuiBackend {
         }
     }
 
+    /// Whether a touch that starts moving at `at` drags a control instead of scrolling
+    /// ([`crate::gestures::takes_touch_drag`]).
+    pub(crate) fn takes_touch_drag(&self, id: WindowId, at: Point) -> bool {
+        let state = self.state.borrow();
+        if state.menus.contains_key(&id) {
+            return false;
+        }
+        let Some(root) = state.windows.get(&id).and_then(|w| w.root) else { return false };
+        crate::gestures::takes_touch_drag((&state.nodes, &self.bounds.borrow(), root), at)
+    }
+
+    /// Brings the focused drawn control into view, once the window has been laid out again with
+    /// the on-screen keyboard covering its bottom.
+    pub(crate) fn reveal_focused(&self, window: &gpui::Window, cx: &mut gpui::App) {
+        let focused = self.form_drawn.borrow().iter().find(|(_, d)| d.focus.is_focused(window)).map(|(node, _)| *node);
+        if let Some(node) = focused {
+            let backend = self.clone();
+            cx.defer(move |_| {
+                let _ = backend.scroll_into_view(node);
+            });
+        }
+    }
+
     /// Brings `node` into view: its list scrolls to its row, and every scroll view around it
     /// scrolls along the axes it scrolls until the node's last laid-out frame shows whole (its
     /// leading edge where it is larger than the view).

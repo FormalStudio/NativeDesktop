@@ -23,6 +23,10 @@ pub enum Preset {
     Adwaita,
     /// The web target: plain GPUI.
     Plain,
+    /// iOS and iPadOS: the GPUI look with UIKit's metrics and Dynamic Type's default sizes.
+    Ios,
+    /// Android: Material 3.
+    Material,
 }
 
 impl Preset {
@@ -31,7 +35,7 @@ impl Preset {
         Preset::forced().unwrap_or_else(Preset::native)
     }
 
-    /// The preset `ND_PRESET` names (`macos`, `fluent`, `adwaita`, `plain`), read once. It lets a
+    /// The preset `ND_PRESET` names (`macos`, `fluent`, `adwaita`, `plain`, `ios`, `material`), read once. It lets a
     /// GPUI build draw another platform's look, the Fluent skin on Linux, without its OS
     /// materials or captions. The AppKit backend is native and ignores it.
     pub fn forced() -> Option<Preset> {
@@ -40,7 +44,7 @@ impl Preset {
             let name = std::env::var("ND_PRESET").ok().filter(|n| !n.is_empty())?;
             let preset = Preset::parse(&name);
             if preset.is_none() {
-                eprintln!("nd: ND_PRESET={name} is not one of macos, fluent, adwaita, plain");
+                eprintln!("nd: ND_PRESET={name} is not one of macos, fluent, adwaita, plain, ios, material");
             }
             preset
         })
@@ -52,6 +56,8 @@ impl Preset {
             "fluent" | "windows" => Some(Preset::Fluent),
             "adwaita" | "linux" => Some(Preset::Adwaita),
             "plain" | "web" => Some(Preset::Plain),
+            "ios" => Some(Preset::Ios),
+            "material" | "android" => Some(Preset::Material),
             _ => None,
         }
     }
@@ -60,6 +66,10 @@ impl Preset {
     pub fn native() -> Preset {
         if cfg!(target_os = "macos") {
             Preset::MacOs
+        } else if cfg!(target_os = "ios") {
+            Preset::Ios
+        } else if cfg!(target_os = "android") {
+            Preset::Material
         } else if cfg!(target_os = "windows") {
             Preset::Fluent
         } else if cfg!(target_family = "wasm") {
@@ -449,6 +459,89 @@ impl Metrics {
                     glass: Material::Opaque,
                 },
             },
+            Preset::Ios => Metrics {
+                spacing: spacing(4., 8., 12., 16., 24., 16., 680.),
+                // iOS 26's concentric shapes: small fills, rounded-rect fields, inset grouped
+                // sections and menus, and alerts.
+                radius: radii(10., 12., 26., 34.),
+                // UIButton's small, medium and large configurations, and iOS 26's taller list row.
+                control: controls(28., 34., 50., 52.),
+                type_scale: scale(12., 13., 17., 17., 28., 34.),
+                // Dynamic Type at its default size (Large).
+                text_styles: TextStyles::from_rows([
+                    (34., 400., 41.),
+                    (28., 400., 34.),
+                    (22., 400., 28.),
+                    (20., 400., 25.),
+                    (17., 600., 22.),
+                    (15., 400., 20.),
+                    (17., 400., 22.),
+                    (16., 400., 21.),
+                    (13., 400., 18.),
+                    (12., 400., 16.),
+                    (11., 400., 13.),
+                ]),
+                fonts: Fonts {
+                    body: font(".AppleSystemUIFont"),
+                    rounded: font(".AppleSystemUIFontRounded"),
+                    mono: font(".AppleSystemUIFontMonospaced"),
+                },
+                motion: Motion {
+                    fast: ms(200),
+                    normal: ms(350),
+                    slow: ms(500),
+                    // UIKit's navigation push and sheet presentation spring.
+                    spring: Spring { response: 0.5, damping: 0.86 },
+                    ease: [0.25, 0.1, 0.25, 1.],
+                },
+                materials: Materials {
+                    sidebar: Material::Opaque,
+                    toolbar: Material::Glass,
+                    overlay: Material::Glass,
+                    glass: Material::Glass,
+                },
+            },
+            Preset::Material => Metrics {
+                spacing: spacing(4., 8., 12., 16., 24., 16., 840.),
+                // Material 3 Expressive's corner scale (md.sys.shape.corner): extra small (fields),
+                // small, large (menus, list groups) and extra large (dialogs, bottom sheets).
+                radius: radii(4., 8., 16., 28.),
+                // The extra small, small and medium buttons (32, 40, 56) inside a 48 touch target;
+                // a one-line list item is 56.
+                control: controls(32., 40., 56., 56.),
+                type_scale: scale(12., 12., 16., 14., 24., 32.),
+                // Material 3's type scale: Headline Large, Headline Small, Title Large, Title
+                // Medium, Title Small, Body Medium, Body Large, Body Medium, Body Small, Label
+                // Medium, Label Small.
+                text_styles: TextStyles::from_rows([
+                    (32., 400., 40.),
+                    (24., 400., 32.),
+                    (22., 400., 28.),
+                    (16., 500., 24.),
+                    (14., 500., 20.),
+                    (14., 400., 20.),
+                    (16., 400., 24.),
+                    (14., 400., 20.),
+                    (12., 400., 16.),
+                    (12., 500., 16.),
+                    (11., 500., 16.),
+                ]),
+                fonts: Fonts { body: font("Roboto"), rounded: font("Roboto"), mono: font("Roboto Mono") },
+                // Material 3's short4, medium2 and long2 durations and its emphasized easing.
+                motion: Motion {
+                    fast: ms(200),
+                    normal: ms(300),
+                    slow: ms(500),
+                    spring: Spring { response: 0.3, damping: 0.9 },
+                    ease: [0.2, 0., 0., 1.],
+                },
+                materials: Materials {
+                    sidebar: Material::Opaque,
+                    toolbar: Material::Opaque,
+                    overlay: Material::Opaque,
+                    glass: Material::Opaque,
+                },
+            },
         }
     }
 
@@ -529,6 +622,8 @@ mod tests {
         assert_eq!(Preset::parse("adwaita"), Some(Preset::Adwaita));
         assert_eq!(Preset::parse("macos"), Some(Preset::MacOs));
         assert_eq!(Preset::parse("plain"), Some(Preset::Plain));
+        assert_eq!(Preset::parse("ios"), Some(Preset::Ios));
+        assert_eq!(Preset::parse("Android"), Some(Preset::Material));
         assert_eq!(Preset::parse("aqua"), None);
     }
 }

@@ -7,13 +7,13 @@
 //! and read back with [`build_config!`]. Builds made with `ND_NO_UPDATES=1` (Nix) carry neither,
 //! a binary running from `/nix/store` refuses to update, and wasm builds compile the client out.
 
-#[cfg(all(feature = "client", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "client", not(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))))]
 mod client;
 pub mod feed;
-#[cfg(all(feature = "client", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "client", not(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))))]
 pub mod source;
 
-#[cfg(all(feature = "client", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "client", not(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))))]
 pub use client::{Error, Update, Updater, WhatsNew, mark_whats_new_seen, startup, whats_new};
 
 /// Feed and key the app was built with.
@@ -47,6 +47,8 @@ pub enum Unavailable {
     Nix,
     /// The web build has nothing to update.
     Web,
+    /// iOS and Android: the app store installs updates.
+    Store,
     /// Not inside a Velopack-packed bundle (`cargo run`, tests).
     NotInstalled(String),
     Misconfigured(String),
@@ -58,6 +60,7 @@ impl std::fmt::Display for Unavailable {
             Self::NotConfigured => f.write_str("updates are not configured"),
             Self::Nix => f.write_str("installed through Nix, which owns updates"),
             Self::Web => f.write_str("web builds do not update"),
+            Self::Store => f.write_str("the app store installs updates"),
             Self::NotInstalled(why) => write!(f, "not a packaged install: {why}"),
             Self::Misconfigured(why) => write!(f, "update configuration: {why}"),
         }
@@ -83,6 +86,9 @@ pub fn velopack_channel(channel: &str) -> String {
 pub fn compiled_out() -> Option<Unavailable> {
     if cfg!(target_arch = "wasm32") {
         return Some(Unavailable::Web);
+    }
+    if cfg!(any(target_os = "ios", target_os = "android")) {
+        return Some(Unavailable::Store);
     }
     let exe = std::env::current_exe().ok()?;
     exe.starts_with("/nix/store").then_some(Unavailable::Nix)

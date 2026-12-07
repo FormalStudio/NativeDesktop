@@ -40,3 +40,8 @@ pub fn open(cx: &mut App) -> WindowHandle<Counter> {
     cx.open_window(WindowOptions::main("main").title("Hello"), |_window, cx| cx.new(|_cx| Counter { count: 0 }))
 }
 // docs:end open
+
+#[cfg(target_os = "android")]
+nd::android_main!(|| app().run(|cx| {
+    open(cx);
+}));

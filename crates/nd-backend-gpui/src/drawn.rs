@@ -136,7 +136,8 @@ impl Build<'_> {
             // Content held wide while a sidebar slides runs past the row's far edge.
             let row = if self.overhangs(&node.children) { row.overflow_hidden() } else { row };
             let row = if grabs.is_empty() { row } else { row.relative().children(grabs) };
-            div().size_full().flex().flex_col().children(bars).child(row).into_any_element()
+            let row = self.beside_phone_bar(row.into_any_element());
+            div().size_full().flex().flex_col().children(bars).children(row).into_any_element()
         } else if is::<Pane>(kind) {
             let p = props::<PaneProps>(node)?;
             let fluent = theme.preset == nd_theme::Preset::Fluent;
@@ -154,6 +155,10 @@ impl Build<'_> {
                 && node.parent.is_some_and(|s| self.backend.narrow_sidebars.borrow().contains(&s))
             {
                 return Some(self.overlaid_sidebar(id, node, p, window, cx));
+            }
+            if p.role == PaneRole::Content && self.stack_root_shown(node) {
+                self.forget_bounds(node);
+                return Some(div().into_any_element());
             }
             // Hidden by the toolbar toggle: WinUI's navigation pane folds to an icon rail,
             // elsewhere the sidebar goes.
@@ -289,11 +294,13 @@ impl Build<'_> {
                 centered = Some((at, Center::Search { min }));
             }
             let over_sidebar = self.over_sidebar(node);
-            let tabbed = self.group_tabs(node, &mut items, &mut centered);
+            let tabbed = self.group_tabs(node, &mut items, &mut centered, window.viewport_size().width.as_f32());
             // libadwaita's view switcher takes the title's place in the header bar, and a macOS
             // preferences toolbar shows its tabs where the title would be. A WinUI title bar
-            // keeps its caption at the leading edge, ahead of the tabs and set apart from them.
-            let title = if tabbed && preset != nd_theme::Preset::Fluent { None } else { self.toolbar_title(id, node) };
+            // keeps its caption at the leading edge, ahead of the tabs and set apart from them,
+            // and a phone look's top bar keeps its title over tabs it moved out of the row.
+            let keeps_title = preset == nd_theme::Preset::Fluent || crate::forms::look::is_phone(preset);
+            let title = if tabbed && !keeps_title { None } else { self.toolbar_title(id, node) };
             if let Some((at, title)) = title {
                 // libadwaita centres the title widget between the start and end widgets; the
                 // start ones run up to the first flexible space.
@@ -511,13 +518,15 @@ impl Build<'_> {
             } else {
                 look.border
             };
+            // iOS 26's inset grouped sections and Material 3 Expressive's list groups have no
+            // outline.
+            let outlined = !matches!(theme.preset, nd_theme::Preset::Ios | nd_theme::Preset::Material);
             let rows = self.painted(id, Some(look.control), None, "form section", || {
                 div()
                     .flex()
                     .flex_col()
                     .rounded(theme.radius.lg)
-                    .border_1()
-                    .border_color(edge)
+                    .when(outlined, |d| d.border_1().border_color(edge))
                     .bg(look.control)
                     .children(children(window, cx))
             });
@@ -528,10 +537,21 @@ impl Build<'_> {
             div().flex().flex_col().flex_none().children(title).child(rows).children(footer).into_any_element()
         } else if is::<FormRow>(kind) {
             let p = props::<FormRowProps>(node)?;
-            let label = self.text_run(id, &p.label, Run::BODY, None, None);
+            // A phone look's rows set their label at the controls' size beside them (iOS's 17 pt
+            // body, Material's Body Large) over a smaller supporting line.
+            let phone = crate::forms::look::is_phone(theme.preset);
+            let (label_size, help_size) = if phone {
+                let look = crate::forms::FormLook::of(&theme);
+                (Some(look.text_size), if theme.preset == nd_theme::Preset::Ios { 15. } else { 14. })
+            } else {
+                (None, 14.)
+            };
+            let label_run = label_size.map_or(Run::BODY, |s| Run::sized(s.as_f32()));
+            let label = self.text_run(id, &p.label, label_run, None, None);
             let help = p.help.clone().map(|h| {
-                let color = self.text_run(id, &h, Run::sized(14.), Some(theme.text.secondary), None);
-                div().text_sm().text_color(color).child(h)
+                let color = self.text_run(id, &h, Run::sized(help_size), Some(theme.text.secondary), None);
+                let help = div().text_color(color).child(h);
+                if phone { help.text_size(px(help_size)) } else { help.text_sm() }
             });
             let s = &theme.spacing;
             // The text column may shrink below its unwrapped width, so help wraps and leaves the
@@ -550,7 +570,9 @@ impl Build<'_> {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().text_color(label).child(p.label.clone()))
+                        .child(
+                            div().text_color(label).when_some(label_size, |d, s| d.text_size(s)).child(p.label.clone()),
+                        )
                         .children(help),
                 )
                 .children(children(window, cx))
@@ -595,7 +617,8 @@ impl Build<'_> {
         style.justify_content = own.justify_content;
         style.gap = own.gap.clone();
         style.padding = own.padding.clone();
-        column.push(body.children(rest).into_any_element());
+        let body = body.children(rest).into_any_element();
+        column.extend(self.beside_phone_bar(body));
         let mut headed = props.clone();
         let style = &mut headed.style;
         style.display = Some(gpui::Display::Flex);
@@ -609,6 +632,26 @@ impl Build<'_> {
         Ok((headed, column))
     }
 
+    /// `body` with the tabs a phone look took out of the toolbar built just before it: the
+    /// navigation bar or tab bar under it, or the rail beside it.
+    fn beside_phone_bar(&self, body: AnyElement) -> Vec<AnyElement> {
+        match self.phone_bar.take() {
+            None => vec![body],
+            Some((crate::forms::look::PhoneTabs::Rail, rail)) => vec![
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .child(rail)
+                    .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(body))
+                    .into_any_element(),
+            ],
+            Some((_, bar)) => vec![body, bar],
+        }
+    }
+
     /// Marks `scaffold` narrow while its window leaves the content less than [`NARROW_CONTENT`]
     /// beside the sidebar among `panes` at its narrowest. Folding and unfolding is immediate, as at a libadwaita
     /// breakpoint; widening past it drops an overlaid sidebar back into the row.
@@ -619,15 +662,23 @@ impl Build<'_> {
         });
         // The breakpoint is the window's width, as libadwaita's are: against the narrowest the
         // sidebar goes, so dragging it wider never folds it.
-        let narrow = sidebar.is_some_and(|(_, p)| {
-            window.viewport_size().width.as_f32() < p.min_width.unwrap_or(PANE_MIN_WIDTH) + NARROW_CONTENT
-        });
+        // A phone look's compact window never holds the sidebar beside the content.
+        let width = window.viewport_size().width.as_f32();
+        let preset = self.theme().preset;
+        let compact = crate::forms::look::is_phone(preset)
+            && crate::forms::look::SizeClass::of(width) == crate::forms::look::SizeClass::Compact;
+        let narrow =
+            sidebar.is_some_and(|(_, p)| compact || width < p.min_width.unwrap_or(PANE_MIN_WIDTH) + NARROW_CONTENT);
         let was = self.backend.narrow_sidebars.borrow().contains(&scaffold);
         if narrow == was {
             return;
         }
         if narrow {
             self.backend.narrow_sidebars.borrow_mut().insert(scaffold);
+            // iOS's compact split view collapses to a navigation stack rooted at the sidebar.
+            if preset == nd_theme::Preset::Ios {
+                self.backend.overlaid_sidebars.borrow_mut().insert(scaffold);
+            }
         } else {
             self.backend.narrow_sidebars.borrow_mut().remove(&scaffold);
             self.backend.overlaid_sidebars.borrow_mut().remove(&scaffold);
@@ -655,6 +706,25 @@ impl Build<'_> {
         let Some(scaffold) = node.parent else { return div().into_any_element() };
         let open = self.backend.overlaid_sidebars.borrow().contains(&scaffold);
         let theme = self.theme();
+        if theme.preset == nd_theme::Preset::Ios {
+            // The stack's root: the sidebar in the whole row until a row pushes the content.
+            if !open {
+                self.forget_bounds(node);
+                return div().into_any_element();
+            }
+            let content = node.children.iter().map(|c| self.node(*c, window, cx)).collect::<Vec<_>>();
+            return self.painted(id, Some(theme.surface.sidebar), None, "pane", || {
+                styled(&p.style)
+                    .flex_1()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .bg(theme.surface.sidebar)
+                    .children(content)
+                    .into_any_element()
+            });
+        }
         let shown = match self.pane_slide(id, open, &theme) {
             Some((shown, _)) => {
                 window.request_animation_frame();
@@ -668,7 +738,16 @@ impl Build<'_> {
             self.forget_bounds(node);
             return slot.into_any_element();
         }
-        let width = self.dragged_width(id, p).or(p.width).or(p.min_width).unwrap_or(220.);
+        let viewport = window.viewport_size();
+        let material = theme.preset == nd_theme::Preset::Material;
+        // Material's modal navigation drawer (md.comp.navigation-drawer.modal): up to 360 dp,
+        // leaving 56 dp of the window beside it, on surfaceContainerLow with the large corner at
+        // its trailing end, over a scrim of 32%.
+        let width = if material {
+            (viewport.width.as_f32() - 56.).min(360.)
+        } else {
+            self.dragged_width(id, p).or(p.width).or(p.min_width).unwrap_or(220.)
+        };
         let look = self.look();
         let content = node.children.iter().map(|c| self.node(*c, window, cx)).collect::<Vec<_>>();
         let panel = styled(&p.style)
@@ -679,19 +758,19 @@ impl Build<'_> {
             .h_full()
             .w(px(width))
             .flex()
-            .flex_col()
-            .bg(theme.surface.sidebar)
-            .border_r_1()
-            .border_color(look.border)
-            .shadow(vec![gpui::BoxShadow {
+            .flex_col();
+        let panel = if material {
+            panel.pt(theme.spacing.md).bg(theme.surface.raised).rounded_r(px(16.))
+        } else {
+            panel.bg(theme.surface.sidebar).border_r_1().border_color(look.border).shadow(vec![gpui::BoxShadow {
                 color: gpui::black().opacity(0.12 * shown),
                 offset: gpui::point(px(0.), px(0.)),
                 blur_radius: px(12.),
                 spread_radius: px(0.),
                 inset: false,
             }])
-            .occlude()
-            .children(content);
+        };
+        let panel = panel.occlude().children(content);
         let (overlaid, wake) = (self.backend.overlaid_sidebars.clone(), self.wake.clone());
         let catcher = div()
             .id(ElementId::NamedInteger("nd-overlaid-sidebar-dismiss".into(), id.0))
@@ -699,7 +778,8 @@ impl Build<'_> {
             .top_0()
             .left_0()
             .h_full()
-            .w(window.viewport_size().width)
+            .w(viewport.width)
+            .when(material, |c| c.bg(gpui::black().opacity(0.32 * shown)))
             .occlude()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 overlaid.borrow_mut().remove(&scaffold);
@@ -707,7 +787,11 @@ impl Build<'_> {
                 wake(cx);
                 window.refresh();
             });
-        let layer = div().absolute().top_0().left_0().h_full().when(open, |l| l.child(catcher)).child(panel);
+        // Material's drawer covers the whole window, its top app bar included.
+        let layer = div().absolute().left_0();
+        let layer =
+            if material { layer.top(px(-self.title_bottom.get())).h(viewport.height) } else { layer.top_0().h_full() };
+        let layer = layer.when(open, |l| l.child(catcher)).child(panel);
         slot.child(gpui::deferred(layer).with_priority(1)).into_any_element()
     }
 
@@ -827,6 +911,16 @@ impl Build<'_> {
     /// Whether a surface of `material` shows the window's OS backdrop (Mica) through.
     fn backdrop_shows(&self, material: Material) -> bool {
         material != Material::Opaque && self.hooks.backdrop(self.window_id)
+    }
+
+    /// Whether `content` sits under the root of iOS's navigation stack, which shows the sidebar
+    /// in its place until a row pushes it.
+    fn stack_root_shown(&self, content: &Node) -> bool {
+        self.theme().preset == nd_theme::Preset::Ios
+            && content.parent.is_some_and(|s| {
+                self.backend.narrow_sidebars.borrow().contains(&s)
+                    && self.backend.overlaid_sidebars.borrow().contains(&s)
+            })
     }
 
     /// Whether a pane has an open sidebar beside it in its scaffold.
@@ -976,6 +1070,9 @@ impl Build<'_> {
         let scaffold = node.parent.and_then(|toolbar| self.nodes.get(&toolbar)).and_then(|toolbar| toolbar.parent);
         let hidden = self.backend.hidden_sidebars.clone();
         let (narrow, overlaid) = (self.backend.narrow_sidebars.clone(), self.backend.overlaid_sidebars.clone());
+        if let Some(phone) = self.phone_sidebar_toggle(id, scaffold, theme) {
+            return phone;
+        }
         // WinUI's TitleBar pane toggle: 40 wide, 2 px clear of the 48 px bar's edges.
         let (width, height) = match theme.preset {
             nd_theme::Preset::Fluent => (px(40.), px(44.)),
@@ -1009,6 +1106,84 @@ impl Build<'_> {
             .into_any_element()
     }
 
+    /// The sidebar toggle of a phone look. Material's top app bar leads with a menu icon button
+    /// (md.comp.icon-button.standard: a 24 dp icon in a 48 dp target, a 40 dp state layer) that
+    /// opens the drawer in a compact window. iOS's navigation bar shows no toggle at the stack's
+    /// root and a back button, a 44 pt glass circle with the chevron, once a row pushed the
+    /// content. `None` off the phone looks.
+    fn phone_sidebar_toggle(
+        &self,
+        id: NodeId,
+        scaffold: Option<NodeId>,
+        theme: &nd_theme::Theme,
+    ) -> Option<AnyElement> {
+        let ink = self.ink_text();
+        let toggle = |hidden: &Scaffolds, narrow: &Scaffolds, overlaid: &Scaffolds| {
+            let (hidden, narrow, overlaid) = (hidden.clone(), narrow.clone(), overlaid.clone());
+            move |_: &gpui::ClickEvent, window: &mut gpui::Window, _: &mut gpui::App| {
+                if let Some(scaffold) = scaffold {
+                    toggle_sidebar(scaffold, &hidden, &narrow, &overlaid);
+                }
+                window.refresh();
+            }
+        };
+        let on_click =
+            toggle(&self.backend.hidden_sidebars, &self.backend.narrow_sidebars, &self.backend.overlaid_sidebars);
+        let button =
+            div().id(ElementId::Integer(id.0)).flex_none().flex().items_center().justify_center().rounded_full();
+        match theme.preset {
+            nd_theme::Preset::Material => {
+                let look = crate::forms::FormLook::of(theme);
+                let (hover, pressed) = (look.fill_hover, look.fill_active);
+                Some(
+                    button
+                        .size(px(48.))
+                        .group("nd-phone-toggle")
+                        .on_click(on_click)
+                        .child(
+                            div()
+                                .id("nd-phone-toggle-layer")
+                                .size(px(40.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .group_hover("nd-phone-toggle", move |s| s.bg(hover))
+                                .group_active("nd-phone-toggle", move |s| s.bg(pressed))
+                                .child(glyph(Glyph::of(Icon::Menu), px(24.), ink, px(1.75))),
+                        )
+                        .into_any_element(),
+                )
+            }
+            nd_theme::Preset::Ios => {
+                let narrow = scaffold.is_some_and(|s| self.backend.narrow_sidebars.borrow().contains(&s));
+                let root = scaffold.is_some_and(|s| self.backend.overlaid_sidebars.borrow().contains(&s));
+                if !narrow {
+                    return None;
+                }
+                if root {
+                    return Some(div().into_any_element());
+                }
+                let glass = glass_backdrop(GlassVariant::Regular, None, theme.is_dark(), theme.surface.raised);
+                let button = nd_gpui::backdrop::apply(button.size(px(44.)), glass)
+                    .role(gpui::Role::Button)
+                    .aria_label("Back")
+                    .shadow(vec![gpui::BoxShadow {
+                        color: gpui::black().opacity(0.1),
+                        offset: gpui::point(px(0.), px(3.)),
+                        blur_radius: px(12.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }])
+                    .active(|s| s.opacity(0.6))
+                    .on_click(on_click)
+                    .child(glyph(Glyph::ChevronLeft, px(22.), ink, px(2.)));
+                Some(button.into_any_element())
+            }
+            _ => None,
+        }
+    }
+
     /// A toolbar tab in the platform's own selector: libadwaita's view switcher button (icon and
     /// label on a flat toggle, checked at a 10% tint), WinUI's `SelectorBar` item (secondary
     /// text at rest, an accent pill under the selected one), a macOS preferences toolbar item
@@ -1026,7 +1201,8 @@ impl Build<'_> {
         // hovered, 19% pressed.
         let tint = |share: f32| nd_theme::color::with_alpha(ink, ink.a * share);
         let fluent = preset == nd_theme::Preset::Fluent;
-        let (rest, hover, active) = match (selected, fluent) {
+        let flat = fluent || crate::forms::look::is_phone(preset);
+        let (rest, hover, active) = match (selected, flat) {
             (true, false) => (tint(0.10), tint(0.13), tint(0.19)),
             _ => (gpui::transparent_black(), tint(0.07), tint(0.16)),
         };
@@ -1044,8 +1220,10 @@ impl Build<'_> {
             .justify_center()
             .rounded(theme.radius.md)
             .bg(rest)
-            .hover(move |s| s.bg(hover))
-            .active(move |s| s.bg(active))
+            // The phone looks draw their own pressed states.
+            .when(!crate::forms::look::is_phone(preset), |t| {
+                t.hover(move |s| s.bg(hover)).active(move |s| s.bg(active))
+            })
             .occlude()
             .on_click(move |_, _, cx| {
                 emit.emit(TabSelected { id: tab_id.clone() });
@@ -1086,6 +1264,12 @@ impl Build<'_> {
                     label(text, Run::sized(theme.type_scale.footnote.as_f32())).text_size(theme.type_scale.footnote),
                 )
             }),
+            nd_theme::Preset::Ios | nd_theme::Preset::Material => {
+                let marks = crate::nav::Marks::default();
+                let tab = crate::tab_bar::phone_tab(tab, &theme, p.icon, &p.label, selected, &marks);
+                self.record_marks(id, marks.take());
+                tab
+            }
             nd_theme::Preset::Adwaita | nd_theme::Preset::Plain => {
                 self.painted(id, selected.then_some(rest), None, "selected tab", || {
                     tab.h(theme.control.regular)
@@ -1103,7 +1287,13 @@ impl Build<'_> {
     /// libadwaita's view switcher and a macOS preferences toolbar sit, unless the row centres
     /// something else, and set apart from the caption before it on Windows. Whether the toolbar
     /// has tabs.
-    fn group_tabs(&self, node: &Node, items: &mut Vec<AnyElement>, centered: &mut Option<(usize, Center)>) -> bool {
+    fn group_tabs(
+        &self,
+        node: &Node,
+        items: &mut Vec<AnyElement>,
+        centered: &mut Option<(usize, Center)>,
+        width: f32,
+    ) -> bool {
         let tabs: Vec<usize> = node
             .children
             .iter()
@@ -1117,6 +1307,17 @@ impl Build<'_> {
         }
         let theme = self.theme();
         let group: Vec<AnyElement> = items.drain(first..=last).collect();
+        // A phone look's tabs leave the title row for its navigation bar, rail or tab bar.
+        if let Some(place) = crate::forms::look::PhoneTabs::of(&theme, width) {
+            let bar = crate::tab_bar::phone_tab_bar(&theme, place, width, group);
+            self.phone_bar.replace(Some((place, bar)));
+            if let Some((c, _)) = centered.as_mut()
+                && *c > last
+            {
+                *c -= last + 1 - first;
+            }
+            return true;
+        }
         let selector = div().flex().flex_row().items_center().gap(theme.spacing.xs).children(group);
         let selector = match theme.preset {
             nd_theme::Preset::Fluent => selector.ml(theme.spacing.md),
@@ -1152,8 +1353,11 @@ impl Build<'_> {
         // pad out from whatever padding the row ends up with.
         let s = &theme.spacing;
         // libadwaita's header bar is 47 px whether or not it draws its shade.
+        // UINavigationBar's 44 pt and Material's 64 dp top app bar.
         let min_h = match theme.preset {
             nd_theme::Preset::Adwaita => px(47.),
+            nd_theme::Preset::Ios => px(44.),
+            nd_theme::Preset::Material => px(64.),
             _ => theme.control.regular + s.sm * 2.,
         };
         let mut row = div().id(element_id).p(s.sm).min_h(min_h);
@@ -1201,27 +1405,31 @@ impl Build<'_> {
             _ => items,
         };
         // libadwaita's title row is a toolbar view's flat top bar, with no shade under it.
-        let edge = theme.preset != nd_theme::Preset::Adwaita && !self.backdrop_shows(theme.materials.toolbar);
+        // iOS 26's navigation bar and Material's top app bar draw no line under them either.
+        let edge =
+            !matches!(theme.preset, nd_theme::Preset::Adwaita | nd_theme::Preset::Ios | nd_theme::Preset::Material)
+                && !self.backdrop_shows(theme.materials.toolbar);
         // In an inactive window libadwaita draws a title row's content at half opacity, as
         // WinUI draws its deactivated title bar's.
         let content = 1. - 0.5 * self.inactive(id, window);
-        let row = row
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(s.sm)
-            .w_full()
-            .opacity(content)
-            .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                if event.click_count >= 2 {
-                    window.zoom_window();
-                } else {
-                    crate::render::start_window_move(window);
-                }
-            })
-            .children(items);
+        let row = row.flex().flex_row().items_center().gap(s.sm).w_full().opacity(content);
+        // A phone look's window fills the screen and never moves.
+        let row = if crate::forms::look::is_phone(theme.preset) {
+            row
+        } else {
+            row.window_control_area(WindowControlArea::Drag).on_mouse_down(
+                MouseButton::Left,
+                |event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if event.click_count >= 2 {
+                        window.zoom_window();
+                    } else {
+                        crate::render::start_window_move(window);
+                    }
+                },
+            )
+        };
+        let row = row.children(items);
         div()
             .w_full()
             .flex_none()
@@ -1460,9 +1668,23 @@ impl Build<'_> {
         // A WinUI title bar sets the title in the 12 pt Caption style, regular weight.
         let theme = self.theme();
         let fluent = theme.preset == nd_theme::Preset::Fluent;
-        let weight = if fluent { FontWeight::NORMAL } else { FontWeight::BOLD };
-        let color = self.text_run(id, &title, Run::BODY.weight(weight), None, None);
-        let label = div().min_w_0().truncate().font_weight(weight).text_color(color).child(title);
+        // iOS 26's navigation bar leads with its large title, 34 pt bold; Material's small top
+        // app bar title is Title Large (md.comp.top-app-bar.small.headline), 22 sp regular.
+        let (weight, size) = match theme.preset {
+            nd_theme::Preset::Fluent => (FontWeight::NORMAL, None),
+            nd_theme::Preset::Ios => (FontWeight::BOLD, Some(px(34.))),
+            nd_theme::Preset::Material => (FontWeight::NORMAL, Some(px(22.))),
+            _ => (FontWeight::BOLD, None),
+        };
+        let run = size.map_or(Run::BODY, |s| Run::sized(s.as_f32())).weight(weight);
+        let color = self.text_run(id, &title, run, None, None);
+        let label = div()
+            .min_w_0()
+            .truncate()
+            .font_weight(weight)
+            .text_color(color)
+            .when_some(size, |l, size| l.text_size(size))
+            .child(title);
         // TitleBarLeftHeaderPaddingWidth: 14 px after the buttons' margin, 16 from the edge
         // when the title leads.
         let label = if fluent {
@@ -1523,7 +1745,7 @@ const SEARCH_MIN: f32 = 200.;
 /// What `glass()` draws: macOS 27's `NSGlassEffectView` fitted over a known backdrop (atoll's
 /// chrome-glass fixture). Clear glass is the same in both appearances. `fallback` fills it
 /// under gpui-fast, which cannot blur.
-fn glass_backdrop(
+pub(crate) fn glass_backdrop(
     variant: GlassVariant,
     tint: Option<gpui::Hsla>,
     dark: bool,

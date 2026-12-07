@@ -60,7 +60,7 @@ pub(crate) fn sync(cx: &mut App) {
             spring: (f64::from(m.spring.response), f64::from(m.spring.damping)),
         });
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     if let Some(state) = cx.try_global::<ThemeState>() {
         let registry = &state.0;
         // A window being built (its override set inside `open_window`) is not listed by the app
@@ -70,7 +70,11 @@ pub(crate) fn sync(cx: &mut App) {
         let natives: Vec<(WindowId, NativeTheme)> = windows.iter().map(|w| (*w, registry.window_native(*w))).collect();
         let app = registry.app_native();
         let system = registry.system_scheme();
-        if let Some(backend) = cx.backend_as::<nd_backend_appkit::AppKitBackend>() {
+        #[cfg(target_os = "macos")]
+        let backend = cx.backend_as::<nd_backend_appkit::AppKitBackend>();
+        #[cfg(target_os = "ios")]
+        let backend = cx.backend_as::<nd_backend_uikit::UiKitBackend>();
+        if let Some(backend) = backend {
             backend.set_theme_registry(registry.clone());
             backend.set_system_scheme(system);
             backend.set_default_theme(app.clone());
@@ -80,7 +84,7 @@ pub(crate) fn sync(cx: &mut App) {
             }
         }
     }
-    #[cfg(any(not(target_os = "macos"), feature = "gpui"))]
+    #[cfg(any(not(any(target_os = "macos", target_os = "ios")), feature = "gpui"))]
     if let Some(state) = cx.try_global::<ThemeState>()
         && let Some(backend) = cx.backend_as::<crate::gpui_backend::GpuiBackend>()
     {

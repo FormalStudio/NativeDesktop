@@ -80,6 +80,8 @@ enum Kind {
     /// A settings window: a toolbar of tabs over a padded body holding a form longer than the
     /// window, its rows holding text fields, steppers, combo boxes and pickers.
     Settings,
+    /// A tab view of three pages with icons, the second selected.
+    Tabs,
 }
 
 #[derive(Default)]
@@ -327,6 +329,18 @@ impl Render for Scene {
                     .child(div().id("body").size_full().p(px(24.)).child(form().children(sections)))
                     .into_any_element();
             }
+            Kind::Tabs => {
+                let page = |id: &'static str, title: &'static str, icon: Icon| {
+                    tab_page(id, title).icon(icon).child(div().p(px(16.)).child(text(format!("{title} page"))))
+                };
+                return tab_view("views")
+                    .size_full()
+                    .tab(page("inbox", "Inbox", Icon::Inbox))
+                    .tab(page("files", "Files", Icon::Folder))
+                    .tab(page("settings", "Settings", Icon::Settings))
+                    .selected("files")
+                    .into_any_element();
+            }
             Kind::Bar { title, leading_item } => {
                 let bar = toolbar().sidebar_toggle();
                 let bar = match title {
@@ -383,6 +397,10 @@ fn open_in(kind: Kind, preset: Preset, scheme: Scheme) -> Opened {
 }
 
 fn open_hooked(kind: Kind, preset: Preset, scheme: Scheme, end_controls: bool, width: f32) -> Opened {
+    open_sized(kind, preset, scheme, end_controls, (width, 560.))
+}
+
+fn open_sized(kind: Kind, preset: Preset, scheme: Scheme, end_controls: bool, (width, height): (f32, f32)) -> Opened {
     let mut cx = headless();
     let log: Rc<RefCell<Log>> = Rc::default();
     let l = log.clone();
@@ -394,7 +412,7 @@ fn open_hooked(kind: Kind, preset: Preset, scheme: Scheme, end_controls: bool, w
             let backend = app.backend_as::<GpuiBackend>().expect("GPUI backend").clone();
             backend.set_theme(registry_in(preset, scheme));
             app.set_global(Chrome(GpuiChrome::new(backend)));
-            let options = WindowOptions::main("layout").size(size(px(width), px(560.)));
+            let options = WindowOptions::main("layout").size(size(px(width), px(height)));
             let options = match kind {
                 Kind::Bar { .. } => options.title("Notes"),
                 Kind::Settings => options.title("Settings"),
@@ -1083,7 +1101,7 @@ mod gate_m6 {
     /// among the tabs: libadwaita's view switcher and a macOS preferences toolbar take the
     /// title's place in the middle of the row, a WinUI title bar keeps its caption ahead of them.
     pub fn gpui_toolbar_tabs_mark_the_selected_one() {
-        for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs, Preset::Plain] {
+        for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs, Preset::Plain, Preset::Ios, Preset::Material] {
             let o = open_in(Kind::Settings, preset, Scheme::Light);
             let paints = o.host.backend().paints(o.window).expect("paints");
             let marked: Vec<_> = paints.iter().filter(|p| p.label == "selected tab").collect();
@@ -1098,6 +1116,16 @@ mod gate_m6 {
                 Preset::Fluent => {
                     assert!(title, "the caption stays in a WinUI title bar");
                     assert!(general.origin.x > 60., "the tabs follow the caption: {general:?}");
+                }
+                // A phone look's top bar keeps its title; the tabs go to its navigation bar,
+                // or at this width Material's rail.
+                Preset::Ios => {
+                    assert!(title, "the title stays in iOS's navigation bar");
+                    assert!(general.origin.y > 400., "the tab bar floats at the bottom: {general:?}");
+                }
+                Preset::Material => {
+                    assert!(title, "the title stays in Material's top app bar");
+                    assert!(general.origin.x < 96. && account.origin.y > general.origin.y, "a rail: {general:?}");
                 }
                 _ => assert!(!title, "{preset:?}: the tabs take the title's place"),
             }
@@ -1275,6 +1303,31 @@ mod gate_m6 {
                     }
                 }
             }
+            // The phone looks, UIKit's and Material 3's, forced the same way, at a desktop
+            // window's width and at a phone's (`-compact`): an iPhone 17's 393x852 and a common
+            // Android phone's 412x915. `-open` opens Material's drawer and pushes iOS's content.
+            for view in [
+                "alert-ios",
+                "chrome-ios",
+                "settings-ios",
+                "tabs-ios",
+                "chrome-compact-ios",
+                "chrome-compact-open-ios",
+                "settings-compact-ios",
+                "tabs-compact-ios",
+                "alert-material",
+                "chrome-material",
+                "settings-material",
+                "tabs-material",
+                "chrome-compact-material",
+                "chrome-compact-open-material",
+                "settings-compact-material",
+                "tabs-compact-material",
+            ] {
+                if let Err(e) = golden(view, scheme) {
+                    failed.push(e);
+                }
+            }
         }
         assert!(failed.is_empty(), "{failed:#?}");
     }
@@ -1298,15 +1351,26 @@ fn golden(view: &str, scheme: Scheme) -> Result<(), String> {
         v if v.starts_with("chrome") => Kind::Chrome,
         v if v.starts_with("search") => Kind::Search,
         v if v.starts_with("settings") => Kind::Settings,
+        v if v.starts_with("tabs") => Kind::Tabs,
         _ => Kind::Plain,
     };
-    let (shown, preset) = match view.strip_suffix("-fluent") {
-        Some(shown) => (shown, Preset::Fluent),
-        None => (view, Preset::Adwaita),
+    let (shown, preset) = [("-fluent", Preset::Fluent), ("-ios", Preset::Ios), ("-material", Preset::Material)]
+        .into_iter()
+        .find_map(|(suffix, preset)| Some((view.strip_suffix(suffix)?, preset)))
+        .unwrap_or((view, Preset::Adwaita));
+    let (shown, opened) = match shown.strip_suffix("-open") {
+        Some(compact) if compact.ends_with("-compact") => (compact, true),
+        _ => (shown, false),
     };
-    let mut o = open_in(kind, preset, scheme);
+    let (shown, compact) = shown.strip_suffix("-compact").map_or((shown, false), |s| (s, true));
+    let window = match (compact, preset) {
+        (false, _) => (800., 560.),
+        (true, Preset::Ios) => (393., 852.),
+        (true, _) => (412., 915.),
+    };
+    let mut o = open_sized(kind, preset, scheme, false, window);
     match shown {
-        "chrome" | "search" | "search-open" | "settings" => o.activate(),
+        "chrome" | "search" | "search-open" | "settings" | "tabs" => o.activate(),
         "chrome-backdrop" => o.deactivate(),
         "alert" => o.alert(
             Alert::confirm("Delete the note?", "Delete").message("The note and its attachments are removed for good."),
@@ -1320,6 +1384,20 @@ fn golden(view: &str, scheme: Scheme) -> Result<(), String> {
                 .copyright("© 2026 CanaryCoders"),
         ),
         _ => {}
+    }
+    if opened {
+        // Material's menu button opens the drawer; on iOS's stack root a row pushes the content.
+        let ios = preset == Preset::Ios;
+        let target = o.host.read(|app| {
+            let tree = app.semantic_window(o.window).expect("window");
+            let hit = |n: &SemanticNode| {
+                n.bounds.is_some() && if ios { n.name == "Work" } else { n.kind.contains("SystemItem") }
+            };
+            find(&tree.root, &hit).and_then(|n| n.bounds)
+        });
+        let at = target.ok_or("nothing to press")?;
+        o.click(Point { x: at.origin.x + at.size.width / 2., y: at.origin.y + at.size.height / 2. });
+        o.past_backdrop_fade();
     }
     if shown == "search-open" {
         let toggle = o.node("nd-toolbar-item-1").bounds.ok_or("no search toggle")?;

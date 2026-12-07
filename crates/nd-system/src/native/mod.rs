@@ -2,12 +2,14 @@
 
 use crate::{AppIdentity, Backend};
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 mod desktop;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+mod mobile;
 #[cfg(any(target_os = "linux", windows))]
 mod notify_rust;
 #[cfg(target_arch = "wasm32")]
@@ -38,4 +40,9 @@ pub fn backend(app: &AppIdentity) -> impl Backend {
 #[cfg(target_arch = "wasm32")]
 pub fn backend(_app: &AppIdentity) -> impl Backend {
     web::WebBackend
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub fn backend(_app: &AppIdentity) -> impl Backend {
+    mobile::MobileBackend
 }

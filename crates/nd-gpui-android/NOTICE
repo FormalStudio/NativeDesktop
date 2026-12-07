@@ -1,0 +1,14 @@
+nd-gpui-android
+Copyright Balamurali Pandranki and the gpui-mobile contributors.
+
+This crate is the Android platform of gpui-mobile
+(https://github.com/itsbalamurali/gpui-mobile, commit
+5f6afdb570ac2d14f239c8b1e81e483392e9afdd), taken under the Apache License,
+Version 2.0, one of the licences that project is offered under, and ported
+onto gpui-pre 0.3.11 for NativeDesktop. The iOS platform, the plugin
+packages, the Material components and the platform-view registry of the
+original are not included.
+
+The Java activity that nd-cli generates for Android apps
+(crates/nd-cli/src/android/template) derives from the same project's
+GpuiInputActivity.java and is covered by the same licence.

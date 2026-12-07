@@ -1,0 +1,47 @@
+#!/bin/sh
+# Cargo's runner for aarch64-apple-ios-sim (.cargo/config.toml): runs a test or example binary
+# inside the booted iOS simulator with `simctl spawn`, booting the first available iPhone when
+# none is. The spawned process shares the host file system, so tests write their renders to
+# host paths. Env for the child goes through simctl's SIMCTL_CHILD_ prefix: ND_*, RUST_* and
+# NEXTEST* pass through.
+#
+# UIApplicationMain refuses a process whose main bundle has no identifier, so the binary runs
+# from a bundle beside it: `<binary>.app` holding a copy and an Info.plist.
+set -eu
+bin="$1"
+shift
+
+udid="${ND_SIM_UDID:-}"
+if [ -z "$udid" ]; then
+  udid=$(xcrun simctl list devices booted | sed -n 's/.*(\([0-9A-F-]\{36\}\)) (Booted).*/\1/p' | head -n 1)
+fi
+if [ -z "$udid" ]; then
+  udid=$(xcrun simctl list devices available | sed -n 's/.*iPhone.*(\([0-9A-F-]\{36\}\)) (Shutdown).*/\1/p' | head -n 1)
+  [ -n "$udid" ] || { echo "ios-sim-runner: no iPhone simulator is available" >&2; exit 1; }
+  xcrun simctl bootstatus "$udid" -b >/dev/null
+fi
+
+for name in $(env | grep -E '^(ND_|RUST_|NEXTEST)[A-Za-z0-9_]*=' | cut -d= -f1); do
+  eval "export SIMCTL_CHILD_$name=\"\${$name}\""
+done
+
+name=$(basename "$bin")
+app="$bin.app"
+mkdir -p "$app"
+cp "$bin" "$app/$name"
+cat > "$app/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>$name</string>
+    <key>CFBundleIdentifier</key><string>dev.nativedesktop.test.$(echo "$name" | tr -c 'A-Za-z0-9.\n' '-')</string>
+    <key>CFBundleName</key><string>$name</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>UILaunchScreen</key><dict/>
+</dict>
+</plist>
+PLIST
+
+exec xcrun simctl spawn "$udid" "$app/$name" "$@"

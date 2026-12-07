@@ -14,7 +14,7 @@ use nd_gpui::gpui::{
 
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 
-use super::glyph::arc;
+use super::glyph::{arc, spokes, wave};
 use super::toggle::{pressable, ring};
 use super::{FormLook, with_style};
 use crate::render::Build;
@@ -55,6 +55,30 @@ pub(crate) fn progress(b: &Build, id: NodeId, p: &ProgressProps, window: &mut Wi
                     })
                     .child(fill)
                     .into_any_element(),
+                // Material 3 Expressive's wavy linear indicator (md.comp.progress-indicator): the
+                // indicator a 4 dp stroke waving 3 dp either side every 40 dp, travelling one
+                // wavelength a second, 4 dp from the flat track, with a 4 dp stop in the primary
+                // at the track's end.
+                None if look.preset == nd_theme::Preset::Material && value.is_some() => {
+                    const AMPLITUDE: f32 = 3.;
+                    const WAVELENGTH: f32 = 40.;
+                    if p.enabled {
+                        window.request_animation_frame();
+                    }
+                    let (v, t) = (value.unwrap_or_default(), look.progress_thickness);
+                    let height = t + px(2. * AMPLITUDE);
+                    let middle = (height - t) / 2.;
+                    let rest = div().size_full().rounded_full().bg(look.track);
+                    let wave = wave(look.accent, t, WAVELENGTH, AMPLITUDE, -phase(b.time, 1.));
+                    div()
+                        .relative()
+                        .h(height)
+                        .min_w(look.slider_min_length)
+                        .child(div().absolute().top_0().bottom_0().left_0().w(relative(v)).child(wave.size_full()))
+                        .child(div().absolute().top(middle).h(t).right_0().w(relative(1. - v)).pl(t).child(rest))
+                        .child(div().absolute().top(middle).right_0().size(t).rounded_full().bg(look.accent))
+                        .into_any_element()
+                }
                 None => div()
                     .relative()
                     .overflow_hidden()
@@ -65,6 +89,11 @@ pub(crate) fn progress(b: &Build, id: NodeId, p: &ProgressProps, window: &mut Wi
                     .child(fill)
                     .into_any_element(),
             }
+        }
+        // UIActivityIndicatorView: eight spokes in systemGray, the lit one stepping round.
+        ProgressStyle::Spinner if look.preset == nd_theme::Preset::Ios => {
+            let lit = (phase(b.time, look.spinner_seconds) * 8.) as usize;
+            spokes(look.spinner_size, 8, lit, look.secondary_text, look.spinner_stroke).into_any_element()
         }
         ProgressStyle::Spinner => {
             let start = phase(b.time, look.spinner_seconds) * 2. * PI;

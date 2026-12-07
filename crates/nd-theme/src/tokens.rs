@@ -371,6 +371,29 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_palettes_carry_their_inks() {
+        use crate::palette::{Palette, Scheme};
+        use crate::preset::{Metrics, Preset};
+        use crate::tokens::{FillRole, Theme};
+        for preset in [Preset::Ios, Preset::Material] {
+            for scheme in [Scheme::Light, Scheme::Dark] {
+                let palette = Palette::baked_for(preset, scheme);
+                assert_ne!(palette, Palette::baked(scheme), "{preset:?} bakes its own colours");
+                let theme = Theme::derive(preset, scheme, palette, Metrics::preset(preset), 1.);
+                for role in [FillRole::Accent, FillRole::Success, FillRole::Danger] {
+                    let (fill, ink) = theme.fill(role);
+                    let fill = crate::color::over(fill, theme.surface.base);
+                    assert!(contrast(ink, fill) >= 4.5, "{scheme:?} {preset:?} {role:?}");
+                }
+                for surface in [theme.surface.base, theme.surface.raised] {
+                    assert!(contrast(theme.text.primary, surface) >= 4.5, "{scheme:?} {preset:?}");
+                    assert!(contrast(theme.text.accent, surface) >= 4.5, "{scheme:?} {preset:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_fill_under_white_text_darkens_until_the_text_reads() {
         let blue = parse_hex("#007aff").unwrap();
         let white = parse_hex("#ffffff").unwrap();

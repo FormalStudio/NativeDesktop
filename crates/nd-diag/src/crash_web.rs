@@ -1,5 +1,6 @@
-//! The web has no second process to catch a crash in: a wasm trap ends the tab's app and the
-//! browser console keeps the panic message.
+//! No second process to catch a crash in. On the web a wasm trap ends the tab's app and the
+//! browser console keeps the panic message; iOS and Android do not let an app start a helper,
+//! and the OS keeps its own crash report.
 
 use std::path::Path;
 

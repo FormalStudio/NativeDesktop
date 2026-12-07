@@ -910,10 +910,211 @@ pub fn drag_preview(title: &SharedString, theme: &Theme, at: gpui::Point<Pixels>
 
 use gpui::prelude::FluentBuilder as _;
 
+use crate::forms::look::PhoneTabs;
+
+/// One destination of a phone look's tabs, drawn into `tab`, recording its marks as "selected
+/// tab" and its label. Material 3 Expressive's navigation bar and rail item (md.comp.nav-bar.item,
+/// md.comp.nav-rail.item): the 24 dp icon in a 56x32 pill of secondaryContainer when active,
+/// carrying the state layer, over its Label Medium title, onSurface when active and
+/// onSurfaceVariant otherwise. iOS 26's tab bar item: the symbol over a 10 pt medium title, both
+/// in the tint on a capsule of fill when selected and secondaryLabel otherwise, dimmed while
+/// pressed, with no hover.
+pub(crate) fn phone_tab(
+    tab: gpui::Stateful<gpui::Div>,
+    theme: &Theme,
+    icon: Option<nd_components::icon::Icon>,
+    label: &SharedString,
+    selected: bool,
+    marks: &Marks,
+) -> gpui::Stateful<gpui::Div> {
+    use crate::forms::glyph::{Glyph, glyph};
+    let look = crate::forms::FormLook::of(theme);
+    let secondary = theme.text.secondary;
+    let icon = |color: Hsla| icon.map(|i| glyph(Glyph::of(i), px(24.), color, px(1.75)));
+    if theme.preset == nd_theme::Preset::Ios {
+        let color = if selected { theme.accent } else { secondary };
+        let fill = if selected { look.fill } else { gpui::transparent_black() };
+        if selected {
+            marks.fill("selected tab", fill, &[]);
+        }
+        marks.text(label, color, &[fill], px(10.), FontWeight::MEDIUM);
+        return tab
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(2.))
+            .px(px(12.))
+            .min_w(px(56.))
+            .min_h(px(54.))
+            .rounded_full()
+            .bg(fill)
+            .active(|s| s.opacity(0.6))
+            .children(icon(color))
+            .child(div().text_size(px(10.)).font_weight(FontWeight::MEDIUM).text_color(color).child(label.clone()));
+    }
+    let color = if selected { theme.text.primary } else { secondary };
+    let pill = if selected { look.raised } else { gpui::transparent_black() };
+    if selected {
+        marks.fill("selected tab", pill, &[]);
+    }
+    marks.text(label, color, &[], px(12.), FontWeight::MEDIUM);
+    let (hover, pressed) = (look.fill_hover, look.fill_active);
+    let layer =
+        |base: Hsla, over: Hsla| if base.a == 0. { over } else { nd_theme::color::mix(base, over.opacity(1.), over.a) };
+    let (hover, pressed) = (layer(pill, hover), layer(pill, pressed));
+    tab.group("nd-phone-tab")
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(4.))
+        .min_w(px(64.))
+        .min_h(px(64.))
+        .child(
+            div()
+                .id("nd-phone-tab-pill")
+                .w(px(56.))
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(pill)
+                .group_hover("nd-phone-tab", move |s| s.bg(hover))
+                .group_active("nd-phone-tab", move |s| s.bg(pressed))
+                .children(icon(color)),
+        )
+        .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(color).child(label.clone()))
+}
+
+/// The tabs of a phone look gathered where it puts them ([`PhoneTabs`]). Material's navigation
+/// bar (md.comp.nav-bar, the Expressive flexible bar): 64 dp on surfaceContainer, its items
+/// sharing the width. Its navigation rail (md.comp.nav-rail, collapsed): 96 dp wide on the
+/// surface, items stacked from the top. iOS 26's tab bar: one floating capsule of regular glass,
+/// inset from the window's edges, as wide as a compact window allows.
+pub(crate) fn phone_tab_bar(theme: &Theme, place: PhoneTabs, width: f32, items: Vec<AnyElement>) -> AnyElement {
+    let compact = crate::forms::look::SizeClass::of(width) == crate::forms::look::SizeClass::Compact;
+    match place {
+        PhoneTabs::Bar => div()
+            .w_full()
+            .flex_none()
+            .h(px(64.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .bg(theme.surface.overlay)
+            .children(items.into_iter().map(|item| div().flex_1().flex().justify_center().child(item)))
+            .into_any_element(),
+        PhoneTabs::Rail => div()
+            .h_full()
+            .w(px(96.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(44.))
+            .gap(px(4.))
+            .bg(theme.surface.base)
+            .children(items)
+            .into_any_element(),
+        PhoneTabs::Floating => {
+            let glass = crate::drawn::glass_backdrop(
+                nd_theme::GlassVariant::Regular,
+                None,
+                theme.is_dark(),
+                theme.surface.raised,
+            );
+            let items: Vec<AnyElement> = if compact {
+                items
+                    .into_iter()
+                    .map(|item| div().flex_1().flex().justify_center().child(item).into_any_element())
+                    .collect()
+            } else {
+                items
+            };
+            let capsule =
+                nd_gpui::backdrop::apply(div().flex().flex_row().items_center().p(px(4.)).rounded_full(), glass)
+                    .when(compact, |c| c.w_full())
+                    .shadow(vec![BoxShadow {
+                        color: gpui::black().opacity(0.1),
+                        offset: point(px(0.), px(3.)),
+                        blur_radius: px(12.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }])
+                    .children(items);
+            div()
+                .w_full()
+                .flex_none()
+                .flex()
+                .justify_center()
+                .px(px(21.))
+                .pt(px(4.))
+                .pb(px(8.))
+                .child(capsule)
+                .into_any_element()
+        }
+    }
+}
+
 impl Build<'_> {
-    /// `tab_strip` on GPUI: a view switcher, or the document tab bar for `TabStyle::Strip`.
-    pub(crate) fn tab_strip(&self, id: NodeId, props: &TabStripProps) -> AnyElement {
+    /// Where a phone look puts the strip of the tab view `node` is the root of: a `tab_view`'s
+    /// column whose first child is its switcher. Document tabs stay where they are.
+    pub(crate) fn phone_tab_view(&self, node: &crate::backend::Node, window: &gpui::Window) -> Option<PhoneTabs> {
+        let [strip, _] = node.children.as_slice() else { return None };
+        let strip = self.nodes.get(strip)?;
+        let props = strip.props.downcast_ref::<TabStripProps>()?;
+        if props.presentation == TabStyle::Strip {
+            return None;
+        }
+        PhoneTabs::of(&self.theme(), window.viewport_size().width.as_f32())
+    }
+
+    /// A `tab_view`'s switcher drawn as a phone look's tabs.
+    fn phone_strip(&self, id: NodeId, props: &TabStripProps, place: PhoneTabs, width: f32) -> AnyElement {
         let theme = self.theme();
+        let marks = Marks::default();
+        let selected = props.selected_index();
+        let items = props
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, spec)| {
+                let tab = div()
+                    .id(ElementId::Name(format!("nd-strip-{}-view-{i}", id.0).into()))
+                    .role(gpui::Role::Tab)
+                    .aria_label(spec.title.clone())
+                    .aria_selected(selected == Some(i));
+                let mut tab = phone_tab(tab, &theme, spec.icon, &spec.title, selected == Some(i), &marks);
+                if props.enabled && selected != Some(i) {
+                    let emit = self.backend.state.borrow().events.emitter(id);
+                    let (wake, tab_id) = (self.wake.clone(), spec.id.clone());
+                    tab = tab.on_click(move |_, _, cx| {
+                        emit.emit(TabChanged { id: tab_id.clone() });
+                        wake(cx);
+                    });
+                }
+                tab.into_any_element()
+            })
+            .collect();
+        self.record_marks(id, marks.take());
+        let bar = phone_tab_bar(&theme, place, width, items);
+        let mut wrapper = div();
+        wrapper.style().refine(&props.style);
+        wrapper.style().align_self = Some(gpui::AlignSelf::Stretch);
+        wrapper.flex().flex_col().child(bar).into_any_element()
+    }
+
+    /// `tab_strip` on GPUI: a view switcher, or the document tab bar for `TabStyle::Strip`.
+    pub(crate) fn tab_strip(&self, id: NodeId, props: &TabStripProps, window: &gpui::Window) -> AnyElement {
+        let theme = self.theme();
+        let width = window.viewport_size().width.as_f32();
+        if props.presentation != TabStyle::Strip
+            && let Some(place) = PhoneTabs::of(&theme, width)
+        {
+            return self.phone_strip(id, props, place, width);
+        }
         let marks = Marks::default();
         let emit = self.backend.state.borrow().events.emitter(id);
         let wake = self.wake.clone();

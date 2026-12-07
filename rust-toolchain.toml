@@ -1,5 +1,12 @@
 [toolchain]
 channel = "1.98.1"
 components = ["rustfmt", "clippy"]
-# The web target (ARCHITECTURE.md 12).
-targets = ["wasm32-unknown-unknown"]
+# The web target (ARCHITECTURE.md 12), then iOS on a device and in the simulator, and Android on
+# a device and in an x86_64 emulator.
+targets = [
+    "wasm32-unknown-unknown",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+    "aarch64-linux-android",
+    "x86_64-linux-android",
+]

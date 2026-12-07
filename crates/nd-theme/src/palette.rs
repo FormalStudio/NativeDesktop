@@ -126,7 +126,8 @@ impl Palette {
     /// The baked-in palette of `preset`: Fluent's are WinUI 3's theme resources (Mica base
     /// under the sidebar, the layer fill under content, cards, the default accent, the system
     /// fill colours), so the Windows skin reads as Windows where the OS gives no colour and
-    /// where it is drawn off Windows (`ND_PRESET=fluent`). Every other preset takes [`Palette::baked`].
+    /// where it is drawn off Windows (`ND_PRESET=fluent`). libadwaita, UIKit and Material 3 bake
+    /// their own named colours the same way. Every other preset takes [`Palette::baked`].
     pub fn baked_for(preset: crate::Preset, scheme: Scheme) -> Palette {
         match (preset, scheme) {
             (crate::Preset::Fluent, Scheme::Light) => Palette {
@@ -214,6 +215,96 @@ impl Palette {
                 danger: hex("#c01c28"),
                 success: hex("#26a269"),
                 warning: hex("#cd9309"),
+            },
+            // UIKit's semantic colours: systemBackground under content, systemGroupedBackground
+            // under the sidebar, secondarySystemBackground for what is layered on content, the
+            // label, secondaryLabel and tertiaryLabel inks, separator, systemBlue, and
+            // systemRed, systemGreen and systemOrange.
+            (crate::Preset::Ios, Scheme::Light) => Palette {
+                surface: hex("#ffffff"),
+                surface_sidebar: hex("#f2f2f7"),
+                surface_raised: hex("#f2f2f7"),
+                surface_overlay: hex("#ffffff"),
+                text_primary: hex("#000000"),
+                text_secondary: hex("#3c3c4399"),
+                text_tertiary: hex("#3c3c434c"),
+                accent: hex("#007aff"),
+                on_accent: hex("#ffffff"),
+                // systemBlue at 15% over white, the tinted button's fill, under its
+                // accessible dark variant.
+                accent_container: hex("#d9ebff"),
+                on_accent_container: hex("#0040dd"),
+                accent_text: None,
+                separator: hex("#3c3c434a"),
+                selection: hex("#007aff33"),
+                danger: hex("#ff3b30"),
+                success: hex("#34c759"),
+                warning: hex("#ff9500"),
+            },
+            (crate::Preset::Ios, Scheme::Dark) => Palette {
+                surface: hex("#000000"),
+                surface_sidebar: hex("#000000"),
+                surface_raised: hex("#1c1c1e"),
+                // tertiarySystemBackground: popovers and menus over secondary content.
+                surface_overlay: hex("#2c2c2e"),
+                text_primary: hex("#ffffff"),
+                text_secondary: hex("#ebebf599"),
+                text_tertiary: hex("#ebebf54c"),
+                accent: hex("#0a84ff"),
+                on_accent: hex("#ffffff"),
+                accent_container: hex("#002a52"),
+                on_accent_container: hex("#ffffff"),
+                accent_text: None,
+                separator: hex("#54545899"),
+                selection: hex("#0a84ff4d"),
+                danger: hex("#ff453a"),
+                success: hex("#30d158"),
+                warning: hex("#ff9f0a"),
+            },
+            // Material 3's baseline scheme (material-color-utilities, Compose `ColorLightTokens`
+            // and `ColorDarkTokens`): surface under content, surfaceContainer under the sidebar
+            // and menus, surfaceContainerLow under cards, onSurface and onSurfaceVariant inks
+            // with onSurface at 38% for disabled text, primary and primaryContainer,
+            // outlineVariant for dividers, error. M3 has no success or warning role, so those
+            // keep the baked palette's.
+            (crate::Preset::Material, Scheme::Light) => Palette {
+                surface: hex("#fef7ff"),
+                surface_sidebar: hex("#f3edf7"),
+                surface_raised: hex("#f7f2fa"),
+                surface_overlay: hex("#f3edf7"),
+                text_primary: hex("#1d1b20"),
+                text_secondary: hex("#49454f"),
+                text_tertiary: hex("#1d1b2061"),
+                accent: hex("#6750a4"),
+                on_accent: hex("#ffffff"),
+                accent_container: hex("#eaddff"),
+                on_accent_container: hex("#4f378b"),
+                accent_text: None,
+                separator: hex("#cac4d0"),
+                // TextSelectionColors: the primary at 40%.
+                selection: hex("#6750a466"),
+                danger: hex("#b3261e"),
+                success: hex("#1e8e3e"),
+                warning: hex("#c98a00"),
+            },
+            (crate::Preset::Material, Scheme::Dark) => Palette {
+                surface: hex("#141218"),
+                surface_sidebar: hex("#211f26"),
+                surface_raised: hex("#1d1b20"),
+                surface_overlay: hex("#211f26"),
+                text_primary: hex("#e6e0e9"),
+                text_secondary: hex("#cac4d0"),
+                text_tertiary: hex("#e6e0e961"),
+                accent: hex("#d0bcff"),
+                on_accent: hex("#381e72"),
+                accent_container: hex("#4f378b"),
+                on_accent_container: hex("#eaddff"),
+                accent_text: None,
+                separator: hex("#49454f"),
+                selection: hex("#d0bcff66"),
+                danger: hex("#f2b8b5"),
+                success: hex("#4cc46a"),
+                warning: hex("#ffbf3c"),
             },
             _ => Palette::baked(scheme),
         }

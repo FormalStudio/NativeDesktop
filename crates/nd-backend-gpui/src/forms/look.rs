@@ -220,6 +220,23 @@ pub struct FormLook {
     pub progress_rail: Option<(Pixels, Pixels)>,
     /// Whether the spinner draws a track ring under its arc.
     pub spinner_track: bool,
+    /// Track of a switch that is on (UISwitch's systemGreen, the accent elsewhere) and off.
+    pub switch_on: Hsla,
+    pub switch_off: Hsla,
+    /// Diameter of the switch knob off, on and pressed: Material 3's handle grows from 16 to 24
+    /// to 28 with its centre held clear of the track's ends. `None` keeps one knob size.
+    pub knob_states: Option<[Pixels; 3]>,
+    /// Height of single-line text fields: `control_height`, except Material's 56.
+    pub field_height: Pixels,
+    /// Least height of a control's hit area, however small it draws: UIKit's 44 pt and
+    /// Material's 48 dp touch targets; nothing on a pointer look.
+    pub touch_target: Pixels,
+    /// The text caret: the ink on the desktop, the tint on iOS and Material.
+    pub caret: Hsla,
+    /// Length along the track of the switch knob and the slider thumb, where they are capsules
+    /// rather than circles (iOS 26); `None` keeps them round.
+    pub switch_knob_length: Option<Pixels>,
+    pub slider_knob_length: Option<Pixels>,
 }
 
 impl FormLook {
@@ -344,6 +361,14 @@ impl FormLook {
             knob_press: px(0.),
             progress_rail: None,
             spinner_track: true,
+            switch_on: theme.accent,
+            switch_off: tint(0.15),
+            knob_states: None,
+            field_height: px(34.),
+            touch_target: px(0.),
+            caret: theme.text.primary,
+            switch_knob_length: None,
+            slider_knob_length: None,
         }
     }
 
@@ -352,6 +377,8 @@ impl FormLook {
         match theme.preset {
             nd_theme::Preset::Fluent => Self::fluent(theme),
             nd_theme::Preset::Adwaita => Self::adwaita(theme),
+            nd_theme::Preset::Ios => Self::ios(theme),
+            nd_theme::Preset::Material => Self::material(theme),
             nd_theme::Preset::MacOs | nd_theme::Preset::Plain => Self::plain(theme),
         }
     }
@@ -368,6 +395,7 @@ impl FormLook {
             track: theme.border.strong,
             track_hover: theme.border.strong,
             track_active: theme.border.strong,
+            switch_off: theme.border.strong,
             knob: theme.text.on_accent,
             knob_hover: theme.text.on_accent,
             knob_off: theme.text.on_accent,
@@ -463,6 +491,7 @@ impl FormLook {
         let accent = theme.accent;
         Self {
             control_height: px(32.),
+            field_height: px(32.),
             radius: theme.radius.md,
             popover_radius: theme.radius.lg,
             popover_inset: px(4.),
@@ -564,6 +593,195 @@ impl FormLook {
         }
     }
 
+    /// UIKit's controls in the iOS 26 design at Dynamic Type's default size: 17 pt body text,
+    /// capsule buttons and segmented controls, rounded-rect fields on tertiarySystemFill, the
+    /// elongated 63x28 UISwitch with a 37x24 capsule knob over secondarySystemFill (systemGreen
+    /// when on), a 6 pt UISlider track under a 38x24 capsule thumb, 22 pt checkmark circles and
+    /// the spoked UIActivityIndicatorView. Touch has no hover and no focus ring: a press dims,
+    /// and every hit area is at least 44 pt tall. Apple publishes none of these sizes.
+    pub fn ios(theme: &Theme) -> Self {
+        let dark = theme.is_dark();
+        let gray = |hex: u32| -> Hsla { gpui::rgba(hex).into() };
+        // tertiarySystemFill, secondarySystemFill and systemFill.
+        let fill = gray(if dark { 0x7676803d } else { 0x7676801f });
+        let secondary_fill = gray(if dark { 0x78788052 } else { 0x78788029 });
+        let system_fill = gray(if dark { 0x7878805c } else { 0x78788033 });
+        let white = gpui::white();
+        let accent = theme.accent;
+        let pressed = with_alpha(accent, accent.a * 0.7);
+        Self {
+            control_height: theme.control.regular,
+            field_height: theme.control.regular,
+            radius: theme.radius.md,
+            popover_radius: theme.radius.lg,
+            popover_inset: px(0.),
+            padding_x: px(14.),
+            // UITextField's 8 pt inset, less the ring border every field keeps.
+            field_padding_x: px(6.),
+            padding_y: px(7.),
+            gap: px(8.),
+            text_size: px(17.),
+            line_height: px(22.),
+            icon_size: px(17.),
+            glyph_stroke: px(2.),
+            fill,
+            fill_hover: fill,
+            fill_active: system_fill,
+            border: theme.separator,
+            // UISegmentedControl's selected segment: white, or systemGray in dark.
+            raised: if dark { gpui::rgb(0x636366).into() } else { white },
+            accent_text: theme.text.accent,
+            focus_ring: gpui::transparent_black(),
+            track: secondary_fill,
+            track_hover: secondary_fill,
+            track_active: secondary_fill,
+            knob: white,
+            knob_hover: white,
+            knob_off: white,
+            knob_edge: gpui::transparent_black(),
+            knob_shadow: Some(gpui::hsla(0., 0., 0., 0.2)),
+            check_size: px(22.),
+            check_radius: px(11.),
+            // systemGray3: the empty circle of a selectable row.
+            check_stroke: if dark { gpui::rgb(0x48484a).into() } else { gpui::rgb(0xc7c7cc).into() },
+            check_stroke_width: px(1.5),
+            check_glyph: px(13.),
+            switch_width: px(63.),
+            switch_height: px(28.),
+            switch_inset: px(2.),
+            switch_knob_length: Some(px(37.)),
+            switch_on: theme.success,
+            switch_off: secondary_fill,
+            track_thickness: px(6.),
+            progress_thickness: px(4.),
+            slider_knob: px(24.),
+            slider_knob_length: Some(px(38.)),
+            tick_length: px(4.),
+            slider_min_length: px(140.),
+            // UIActivityIndicatorView.Style.medium.
+            spinner_size: px(20.),
+            spinner_stroke: px(2.),
+            spinner_seconds: 1.,
+            spinner_track: false,
+            disabled_opacity: 0.4,
+            toggle_seconds: 0.25,
+            toggle_ease: theme.motion.ease,
+            // UIMenu rows.
+            menu_row_height: px(44.),
+            menu_hover: system_fill,
+            menu_highlight: system_fill,
+            ring_settles: false,
+            trough_states: false,
+            chevron_color: theme.text.secondary,
+            subtle_hover: fill,
+            subtle_active: system_fill,
+            cursor: gpui::CursorStyle::Arrow,
+            popover_stroke: gpui::transparent_black(),
+            popover_shadow: (gpui::hsla(0., 0., 0., if dark { 0.4 } else { 0.15 }), px(8.), px(32.)),
+            accent_hover: accent,
+            accent_active: pressed,
+            toggle_row: px(44.),
+            touch_target: px(44.),
+            caret: accent,
+            ..Self::plain(theme)
+        }
+    }
+
+    /// Material 3 Expressive's components (m3.material.io, `md.comp.*` tokens): 40 dp small
+    /// buttons and connected button groups, 56 dp outlined text fields at the extra-small
+    /// corner, a 52x32 switch whose handle grows 16, 24, 28 off, on and pressed, 18 dp checkboxes
+    /// outlined 2 dp in onSurfaceVariant, the slider's 16 dp track split around a 4 dp handle,
+    /// 4 dp linear progress with its stop, state layers of the content colour at 8% hovered and
+    /// 10% pressed, 38% opacity disabled, and 48 dp touch targets.
+    pub fn material(theme: &Theme) -> Self {
+        let dark = theme.is_dark();
+        let color = |light: u32, night: u32| -> Hsla { gpui::rgb(if dark { night } else { light }).into() };
+        let ink = theme.text.primary;
+        let layer = |share: f32| with_alpha(ink, ink.a * share);
+        let (accent, on_accent) = (theme.accent, theme.text.on_accent);
+        let outline = color(0x79747e, 0x938f99);
+        let surface_highest = color(0xe6e0e9, 0x36343b);
+        let secondary_container = color(0xe8def8, 0x4a4458);
+        Self {
+            control_height: theme.control.regular,
+            field_height: px(56.),
+            radius: theme.radius.sm,
+            popover_radius: theme.radius.lg,
+            popover_inset: px(0.),
+            padding_x: px(24.),
+            // OutlinedTextField's 16 dp inset, less its 1 dp outline.
+            field_padding_x: px(15.),
+            padding_y: px(15.),
+            gap: px(8.),
+            text_size: px(16.),
+            line_height: px(24.),
+            icon_size: px(24.),
+            glyph_stroke: px(2.),
+            fill: gpui::transparent_black(),
+            fill_hover: layer(0.08),
+            fill_active: layer(0.1),
+            border: color(0xcac4d0, 0x49454f),
+            raised: secondary_container,
+            accent_text: theme.text.accent,
+            focus_ring: accent,
+            track: secondary_container,
+            track_hover: secondary_container,
+            track_active: secondary_container,
+            knob: on_accent,
+            knob_hover: on_accent,
+            knob_off: outline,
+            knob_edge: gpui::transparent_black(),
+            knob_shadow: None,
+            check_size: px(18.),
+            check_radius: px(2.),
+            check_stroke: theme.text.secondary,
+            check_stroke_width: px(2.),
+            check_glyph: px(14.),
+            check_fill: [gpui::transparent_black(); 3],
+            switch_width: px(52.),
+            switch_height: px(32.),
+            switch_inset: px(2.),
+            switch_outline: Some(outline),
+            switch_on: accent,
+            switch_off: surface_highest,
+            knob_states: Some([px(16.), px(24.), px(28.)]),
+            // The 2024 slider's track; the handle is 4 dp wide.
+            track_thickness: px(16.),
+            progress_thickness: px(4.),
+            slider_knob: px(4.),
+            tick_length: px(4.),
+            slider_min_length: px(140.),
+            // CircularProgressIndicator: 40 dp inside its 48 dp box, a 4 dp stroke.
+            spinner_size: px(40.),
+            spinner_stroke: px(4.),
+            spinner_seconds: 1.333,
+            spinner_track: false,
+            disabled_opacity: 0.38,
+            toggle_seconds: theme.motion.normal.as_secs_f64(),
+            toggle_ease: theme.motion.ease,
+            menu_row_height: px(48.),
+            menu_hover: layer(0.08),
+            menu_highlight: layer(0.1),
+            ring_settles: false,
+            trough_states: false,
+            field_stroke: Some(outline),
+            chevron_color: theme.text.secondary,
+            subtle_hover: layer(0.08),
+            subtle_active: layer(0.1),
+            cursor: gpui::CursorStyle::Arrow,
+            popover_stroke: gpui::transparent_black(),
+            // Elevation level 2.
+            popover_shadow: (gpui::hsla(0., 0., 0., if dark { 0.4 } else { 0.2 }), px(2.), px(6.)),
+            accent_hover: nd_theme::color::mix(accent, on_accent, 0.08),
+            accent_active: nd_theme::color::mix(accent, on_accent, 0.1),
+            radio_spacing: (px(0.), px(8.)),
+            toggle_row: px(48.),
+            touch_target: px(48.),
+            caret: accent,
+            ..Self::plain(theme)
+        }
+    }
+
     /// A popover's shadow: libadwaita's near 9% and far 5% layers, elsewhere `popover_shadow`.
     pub fn popover_shadows(&self) -> Vec<nd_gpui::gpui::BoxShadow> {
         use nd_gpui::gpui::{BoxShadow, hsla, point};
@@ -643,6 +861,164 @@ impl AdwButton {
             }
         }
     }
+}
+
+/// A push button on a phone look: UIButton.Configuration's glass, prominent glass, tinted and
+/// plain styles (iOS 26), or Material 3 Expressive's filled, tonal, outlined and text buttons.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhoneButton {
+    pub fills: ButtonFills,
+    pub outline: Option<Hsla>,
+    /// Liquid Glass under the label, through the same backdrop `glass()` draws.
+    pub glass: Option<nd_gpui::backdrop::Backdrop>,
+    /// The corner radius while pressed: Material 3 Expressive's buttons morph from round
+    /// towards square under the finger. `None` keeps the capsule.
+    pub pressed_radius: Option<Pixels>,
+    pub height: Pixels,
+    pub padding: Pixels,
+    pub text_size: Pixels,
+    pub weight: FontWeight,
+}
+
+impl PhoneButton {
+    /// The button for `variant` (`flat` for a borderless bezel) under `theme`'s preset, `None`
+    /// off iOS and Material.
+    pub fn of(theme: &Theme, variant: nd_ui::ButtonVariant, flat: bool) -> Option<Self> {
+        use nd_ui::ButtonVariant as V;
+        let none = gpui::transparent_black();
+        let look = FormLook::of(theme);
+        match theme.preset {
+            nd_theme::Preset::Ios => {
+                // A press dims the button rather than shading it; there is no hover.
+                let fills = |rest: Hsla, ink: Hsla| ButtonFills {
+                    rest,
+                    hover: rest,
+                    active: with_alpha(rest, rest.a * 0.7),
+                    ink,
+                };
+                // A glass button's press darkens the glass with a fill over it.
+                let over_glass = |ink: Hsla| ButtonFills { rest: none, hover: none, active: look.fill, ink };
+                let dark = theme.is_dark();
+                let glass = |tint: Option<Hsla>| {
+                    crate::drawn::glass_backdrop(nd_theme::GlassVariant::Regular, tint, dark, theme.surface.raised)
+                };
+                let (fills, glass, weight) = match variant {
+                    // `.prominentGlass()`: glass tinted with the accent under white text.
+                    V::Accent | V::Primary => {
+                        (over_glass(theme.text.on_accent), Some(glass(Some(theme.accent))), FontWeight::SEMIBOLD)
+                    }
+                    // `.tinted()`: the tint at 15% under tinted text.
+                    V::Outline => (fills(with_alpha(theme.accent, 0.15), theme.accent), None, FontWeight::NORMAL),
+                    V::Destructive if flat => (fills(none, theme.danger), None, FontWeight::NORMAL),
+                    V::Destructive => (fills(with_alpha(theme.danger, 0.15), theme.danger), None, FontWeight::NORMAL),
+                    // `.plain()`: tinted text alone, its press a dimmed fill.
+                    _ if flat => (over_glass(theme.accent), None, FontWeight::NORMAL),
+                    // `.glass()`: regular glass under the label colour.
+                    _ => (over_glass(theme.text.primary), Some(glass(None)), FontWeight::NORMAL),
+                };
+                Some(Self {
+                    fills,
+                    outline: None,
+                    glass,
+                    pressed_radius: None,
+                    height: theme.control.regular,
+                    padding: px(14.),
+                    text_size: px(17.),
+                    weight,
+                })
+            }
+            nd_theme::Preset::Material => {
+                // State layers of the ink: 8% hovered, 10% pressed.
+                let layer = |rest: Hsla, ink: Hsla, share: f32| {
+                    if rest.a == 0. {
+                        with_alpha(ink, ink.a * share)
+                    } else {
+                        nd_theme::color::mix(rest, with_alpha(ink, rest.a), share)
+                    }
+                };
+                let fills = |rest: Hsla, ink: Hsla| ButtonFills {
+                    rest,
+                    hover: layer(rest, ink, 0.08),
+                    active: layer(rest, ink, 0.1),
+                    ink,
+                };
+                let (fills, outline) = match variant {
+                    V::Accent | V::Primary => (fills(theme.accent, theme.text.on_accent), None),
+                    V::Outline => (fills(none, theme.accent), look.field_stroke),
+                    V::Destructive => (fills(none, theme.text.danger), None),
+                    _ if flat => (fills(none, theme.accent), None),
+                    // Tonal: secondaryContainer under onSecondaryContainer.
+                    _ => (fills(look.raised, theme.text.primary), None),
+                };
+                let (size, weight, _) = look.type_of(TextStyle::Headline);
+                // The small button (md.comp.button.small): 40 dp tall, 16 dp of leading and trailing
+                // space, Label Large, round at rest and `pressed.container.shape` 8 dp pressed.
+                Some(Self {
+                    fills,
+                    outline,
+                    glass: None,
+                    pressed_radius: Some(px(8.)),
+                    height: theme.control.regular,
+                    padding: px(16.),
+                    text_size: size,
+                    weight,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Material 3's window size classes (m3.material.io/foundations/layout/applying-layout/window-size-classes),
+/// which both phone looks lay their navigation out by: compact below 600 dp, medium from 600,
+/// expanded from 840.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SizeClass {
+    Compact,
+    Medium,
+    Expanded,
+}
+
+impl SizeClass {
+    pub const MEDIUM: f32 = 600.;
+    pub const EXPANDED: f32 = 840.;
+
+    pub fn of(width: f32) -> Self {
+        if width < Self::MEDIUM {
+            Self::Compact
+        } else if width < Self::EXPANDED {
+            Self::Medium
+        } else {
+            Self::Expanded
+        }
+    }
+}
+
+/// Where a phone look puts a window's tabs: Material's navigation bar along the bottom of a
+/// compact window and its navigation rail on the leading edge of a wider one, and iOS 26's
+/// floating tab bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhoneTabs {
+    Bar,
+    Rail,
+    Floating,
+}
+
+impl PhoneTabs {
+    /// `None` off the phone looks, where tabs stay where the app put them.
+    pub fn of(theme: &Theme, width: f32) -> Option<Self> {
+        match theme.preset {
+            nd_theme::Preset::Ios => Some(Self::Floating),
+            nd_theme::Preset::Material if SizeClass::of(width) == SizeClass::Compact => Some(Self::Bar),
+            nd_theme::Preset::Material => Some(Self::Rail),
+            _ => None,
+        }
+    }
+}
+
+/// The phone looks, whose windows fill the screen: no window controls and no drag region.
+pub fn is_phone(preset: nd_theme::Preset) -> bool {
+    matches!(preset, nd_theme::Preset::Ios | nd_theme::Preset::Material)
 }
 
 /// libadwaita's `$ease_out_quad`, the curve of its state and focus transitions.

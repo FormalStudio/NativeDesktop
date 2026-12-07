@@ -11,8 +11,12 @@ pub use gpui_fast as gpui;
 
 #[cfg(feature = "fast")]
 pub use gpui_fast_platform as gpui_platform;
-#[cfg(all(feature = "platform", not(feature = "fast")))]
+#[cfg(all(target_os = "ios", feature = "platform", not(feature = "fast")))]
+pub use gpui_ios;
+#[cfg(all(feature = "platform", not(feature = "fast"), not(target_os = "android")))]
 pub use gpui_platform;
+#[cfg(all(feature = "platform", not(feature = "fast"), target_os = "android"))]
+pub use nd_gpui_android as gpui_platform;
 
 pub use taffy;
 

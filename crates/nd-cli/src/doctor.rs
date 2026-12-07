@@ -1,6 +1,7 @@
 //! `nd doctor`: whether what the app in the current project needs at run time is in place. Today
 //! that is its web engine: Chromium's runtime beside the Linux or Windows executable (and the
-//! system libraries `libcef.so` links), or the CEF distribution a macOS package bundles.
+//! system libraries `libcef.so` links), or the CEF distribution a macOS package bundles. With
+//! `--android`, also the toolchain `nd run --android` builds with.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -16,11 +17,17 @@ pub struct DoctorArgs {
     /// The app's directory, when not the current one.
     #[arg(long, default_value = ".")]
     pub path: PathBuf,
+    /// Also check the Android SDK, NDK, Gradle, JDK and Rust target `nd run --android` uses.
+    #[arg(long)]
+    pub android: bool,
 }
 
 pub fn run(args: DoctorArgs) -> Result<ExitCode> {
     let project = Project::load(&args.path)?;
-    let problems = web_engine(&project);
+    let mut problems = web_engine(&project);
+    if args.android {
+        problems.extend(crate::android::problems());
+    }
     if problems.is_empty() {
         println!("nd doctor: {} is ready", project.name);
         return Ok(ExitCode::SUCCESS);

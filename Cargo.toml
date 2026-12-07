@@ -19,6 +19,7 @@ nd-gpui = { path = "crates/nd-gpui" }
 nd-macros = { path = "crates/nd-macros" }
 nd-ui = { path = "crates/nd-ui" }
 nd-backend-appkit = { path = "crates/nd-backend-appkit" }
+nd-backend-uikit = { path = "crates/nd-backend-uikit" }
 nd-backend-gpui = { path = "crates/nd-backend-gpui" }
 ndshell = { path = "crates/ndshell" }
 nd-automation = { path = "crates/nd-automation", default-features = false }
@@ -31,6 +32,9 @@ nd-virtual = { path = "crates/nd-virtual" }
 nd-os-linux = { path = "crates/nd-os-linux" }
 nd-os-windows = { path = "crates/nd-os-windows" }
 nd-os-web = { path = "crates/nd-os-web" }
+nd-os-ios = { path = "crates/nd-os-ios" }
+nd-os-android = { path = "crates/nd-os-android" }
+nd-gpui-android = { path = "crates/nd-gpui-android" }
 nd-update = { path = "crates/nd-update", default-features = false }
 nd-config = { path = "crates/nd-config" }
 nd-terminal = { path = "crates/nd-terminal" }
@@ -40,12 +44,14 @@ nd-cef = { path = "crates/nd-cef" }
 nd-docs = { path = "crates/nd-docs" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-# The pinned GPUI snapshot (zed@f816e1f). Bumped by `scripts/gpui-fork bump`; only nd-gpui names these.
+# The pinned GPUI snapshot (zed@f816e1f). Bumped by `scripts/gpui-fork bump`; only nd-gpui and nd-gpui-android name these.
 gpui = { package = "gpui-pre", version = "=0.3.11", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", default-features = false }
 gpui_fast = { package = "gpui-fast", version = "=0.1.13", default-features = false }
 gpui_fast_platform = { package = "gpui-fast-platform", version = "=0.1.13", default-features = false }
 gpui_linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features = false }
+gpui_ios = { package = "gpui-pre-ios", version = "=0.3.11" }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.11", default-features = false }
 gpui_fast_linux = { package = "gpui-fast-linux", version = "=0.1.13", default-features = false }
 # Same version and features as gpui-pre and gpui-fast, so their style enums convert into these types.
 taffy = { version = "0.15.0", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "float_layout", "content_size"] }

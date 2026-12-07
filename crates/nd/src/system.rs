@@ -257,6 +257,7 @@ pub(crate) fn connect(send: impl Fn(Job) + Send + Sync + 'static) {
 }
 
 /// Reports file drops from the window host with the window they landed on.
+#[cfg_attr(all(target_os = "ios", not(feature = "gpui")), allow(dead_code))]
 pub(crate) fn file_dropped(window: WindowId, paths: Vec<std::path::PathBuf>, at: (f32, f32)) {
     system().emit(SystemEvent::FileDrop { window, paths, position: Some(at) });
 }
@@ -350,10 +351,10 @@ pub mod window {
 
 /// The drawn chrome's file pickers: GPUI has none of its own, so they are the platform's (the
 /// portal on Linux, `IFileDialog` on Windows) through [`Dialogs`], and the rest is the chrome's.
-#[cfg(all(not(target_arch = "wasm32"), any(not(target_os = "macos"), feature = "gpui")))]
+#[cfg(all(not(target_arch = "wasm32"), any(not(any(target_os = "macos", target_os = "ios")), feature = "gpui")))]
 pub(crate) struct PlatformFileDialogs(pub Rc<dyn nd_components::services::ChromeServices>);
 
-#[cfg(all(not(target_arch = "wasm32"), any(not(target_os = "macos"), feature = "gpui")))]
+#[cfg(all(not(target_arch = "wasm32"), any(not(any(target_os = "macos", target_os = "ios")), feature = "gpui")))]
 impl nd_components::services::ChromeServices for PlatformFileDialogs {
     fn set_menus(&self, cx: &mut App, menus: Vec<nd_components::Menu>) {
         self.0.set_menus(cx, menus);
@@ -427,7 +428,7 @@ impl nd_components::services::ChromeServices for PlatformFileDialogs {
 }
 
 /// A picker that could not show answers as a cancel; the reason goes to stderr.
-#[cfg(all(not(target_arch = "wasm32"), any(not(target_os = "macos"), feature = "gpui")))]
+#[cfg(all(not(target_arch = "wasm32"), any(not(any(target_os = "macos", target_os = "ios")), feature = "gpui")))]
 fn dialog_failed<T>(which: &str, error: Error) -> Option<T> {
     eprintln!("nd: the {which} dialog failed: {error}");
     None

@@ -80,7 +80,7 @@ fn popup(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
         .flex_row()
         .items_center()
         .gap(look.gap)
-        .h(look.control_height)
+        .h(look.field_height)
         .px(look.padding_x)
         .rounded(look.radius)
         .bg(look.fill)
@@ -104,7 +104,11 @@ fn popup(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
                     .group_active(SELECT_GROUP, |s| s.border_color(gpui::transparent_black())),
             )
             .when(ctl.ring(), |b| b.child(focus_visual(look, look.radius))),
-        None => button.border_2().border_color(if ctl.ring() { look.focus_ring } else { gpui::transparent_black() }),
+        // Material's exposed dropdown is an outlined field: 1 dp of `outline` at rest.
+        None => match look.field_stroke {
+            Some(stroke) if !ctl.ring() => button.border_1().border_color(stroke).p(px(1.)).px(look.padding_x + px(1.)),
+            _ => button.border_2().border_color(if ctl.ring() { look.focus_ring } else { gpui::transparent_black() }),
+        },
     };
     if !p.enabled {
         return with_style(button.opacity(look.disabled_opacity), &p.style).into_any_element();
@@ -193,7 +197,7 @@ fn popup(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
         // Over the button with the current item on it (WinUI), or below it.
         let (lift, width) = if look.menu_over {
             let row = look.menu_row_height + look.item_gap;
-            let lift = look.control_height + px(4.) + px(1.) + look.popover_pad.1 + row * p.selected as f32;
+            let lift = look.field_height + px(4.) + px(1.) + look.popover_pad.1 + row * p.selected as f32;
             (lift, ctl.bounds.borrow().get(&id).map(|r| px(r.size.width)))
         } else {
             (px(0.), None)
@@ -310,25 +314,36 @@ fn segmented(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &m
     if look.preset == nd_theme::Preset::Fluent {
         return selector_bar(id, p, ctl, &b.theme());
     }
+    if look.preset == nd_theme::Preset::Material {
+        return segmented_buttons(id, p, ctl, &b.theme());
+    }
     let inset = px(3.);
-    // AdwToggleGroup nests its toggles inside its own 9 px corners; elsewhere the group grows
-    // around the control radius.
+    // AdwToggleGroup nests its toggles inside its own 9 px corners; iOS 26's UISegmentedControl
+    // is a capsule around a floating capsule; elsewhere the group grows around the control radius.
     let adwaita = look.preset == nd_theme::Preset::Adwaita;
-    let (group_radius, segment_radius) =
-        if adwaita { (look.radius, look.radius - inset) } else { (look.radius + inset, look.radius) };
+    let ios = look.preset == nd_theme::Preset::Ios;
+    // UISegmentedControl: 36 pt tall, its titles at 13 pt, the selected one semibold.
+    let (height, text_size) = if ios { (px(36.), px(13.)) } else { (look.control_height, look.text_size) };
+    let (group_radius, segment_radius) = if ios {
+        (height / 2., height / 2. - inset)
+    } else if adwaita {
+        (look.radius, look.radius - inset)
+    } else {
+        (look.radius + inset, look.radius)
+    };
     let mut group = div()
         .id(ElementId::Integer(id.0))
         .role(gpui::Role::RadioGroup)
         .aria_label(name(p))
         .flex()
         .flex_row()
-        .h(look.control_height)
+        .h(height)
         .p(inset - px(2.))
         .rounded(group_radius)
         .bg(look.fill)
         .border_2()
         .border_color(if ctl.ring() { look.focus_ring } else { gpui::transparent_black() })
-        .text_size(look.text_size)
+        .text_size(text_size)
         .line_height(look.line_height)
         .text_color(look.text);
     for (index, option) in p.options.iter().enumerate() {
@@ -350,6 +365,8 @@ fn segmented(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &m
         if adwaita {
             // AdwToggleGroup's toggles are bold buttons.
             segment = segment.font_weight(gpui::FontWeight::BOLD);
+        } else if ios && selected {
+            segment = segment.font_weight(gpui::FontWeight::SEMIBOLD);
         }
         if selected && adwaita {
             // The active toggle: the card colour (white, or 20% white on dark) under the
@@ -410,6 +427,74 @@ fn segmented(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &m
     with_style(group, &p.style).into_any_element()
 }
 
+/// Material 3 Expressive's connected button group (md.comp.button-group.connected), which
+/// replaces the segmented button: small 40 dp toggle buttons 2 dp apart, round at the group's
+/// ends and 8 dp at the inner corners, the selected one fully round in the primary under
+/// onPrimary and the rest on surfaceContainer, labels in Label Large.
+fn segmented_buttons(id: NodeId, p: &SelectProps, ctl: Ctl, theme: &nd_theme::Theme) -> gpui::AnyElement {
+    let look = ctl.look;
+    let (size, _, line_height) = look.type_of(TextStyle::Headline);
+    let (round, inner) = (look.control_height / 2., px(8.));
+    let mut group = div()
+        .id(ElementId::Integer(id.0))
+        .role(gpui::Role::RadioGroup)
+        .aria_label(name(p))
+        .flex()
+        .flex_row()
+        .gap(px(2.))
+        .h(look.control_height)
+        .my((look.touch_target - look.control_height).max(px(0.)) / 2.)
+        .text_size(size)
+        .line_height(line_height)
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(look.text);
+    let count = p.options.len();
+    for (index, option) in p.options.iter().enumerate() {
+        let selected = index == p.selected;
+        let (fill, ink) = if selected { (look.accent, look.on_accent) } else { (theme.surface.overlay, look.text) };
+        let (start, end) = if selected {
+            (round, round)
+        } else {
+            (if index == 0 { round } else { inner }, if index + 1 == count { round } else { inner })
+        };
+        let mut segment = div()
+            .id(ElementId::Integer(index as u64))
+            .role(gpui::Role::RadioButton)
+            .aria_label(option.clone())
+            .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .px(px(16.))
+            .whitespace_nowrap()
+            .rounded_l(start)
+            .rounded_r(end)
+            .bg(fill)
+            .text_color(ink)
+            .when(ctl.ring() && selected, |s| s.border_2().border_color(look.focus_ring))
+            .child(face(p, index, ink));
+        segment = titled(segment, p, index, theme);
+        if p.enabled {
+            let sink = ctl.sink.clone();
+            let layer = |share: f32| nd_theme::color::mix(fill, with_alpha(ink, fill.a), share);
+            let (hover, pressed) = (layer(0.08), layer(0.1));
+            segment =
+                segment.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)).on_click(move |_, window, cx| {
+                    sink.take_focus(window, cx);
+                    sink.send(SelectChanged { index }, cx);
+                });
+        }
+        group = group.child(segment);
+    }
+    let group = if p.enabled {
+        group.track_focus(ctl.focus()).on_key_down(arrows(ctl.sink.clone(), p.selected, p.options.len()))
+    } else {
+        group.opacity(look.disabled_opacity)
+    };
+    with_style(group, &p.style).into_any_element()
+}
+
 fn radio(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
     let (ctl, _) = b.ctl(id, p.enabled, window, cx, || ());
     let look = ctl.look;
@@ -425,20 +510,24 @@ fn radio(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
     group = if p.horizontal { group.flex_row().flex_wrap() } else { group.flex_col() };
     // RadioButtonCheckGlyphFillDisabled is TextOnAccentFillColorPrimary, not its disabled shade.
     let ink = if p.enabled { look.on_accent } else { FormLook::of(&b.theme()).on_accent };
+    let (material, ios) = (look.preset == nd_theme::Preset::Material, look.preset == nd_theme::Preset::Ios);
     for (index, option) in p.options.iter().enumerate() {
         let selected = index == p.selected;
         let hover_group = format!("nd-radio-{index}");
         let [rest, hover, pressed] = look.radio_mark.unwrap_or([px(6.); 3]);
-        let (fill, fill_hover, fill_active) = if selected {
+        let (fill, fill_hover, fill_active) = if selected && !material {
             (look.accent, look.accent_hover, look.accent_active)
         } else {
             (look.check_fill[0], look.check_fill[1], look.check_fill[2])
         };
+        // Material's RadioButton: the ring in the primary around a 10 dp dot of it, no fill.
+        let (rest, ink) = if material { (px(10.), look.accent) } else { (rest, ink) };
         // An unselected button's mark is there at no size, for the press to grow.
         let mut mark = div().id("mark").size(if selected { rest } else { px(0.) }).rounded_full().bg(ink);
+        let side = if material { px(20.) } else { look.check_size };
         let mut dot = div()
             .id("dot")
-            .size(look.check_size)
+            .size(side)
             .flex()
             .items_center()
             .justify_center()
@@ -466,7 +555,12 @@ fn radio(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
                 dot = dot.group_active(hover_group.clone(), move |s| s.bg(fill_active).border_color(ring));
             }
         }
-        let dot = dot.children((selected || look.radio_mark.is_some()).then_some(mark));
+        // iOS has no radio button: a picked row shows the checkmark circle.
+        let dot = if ios {
+            dot.children(selected.then(|| glyph(Glyph::Check, look.check_glyph, look.on_accent, look.glyph_stroke)))
+        } else {
+            dot.children((selected || look.radio_mark.is_some()).then_some(mark))
+        };
         let mut item = div()
             .id(ElementId::Integer(index as u64))
             .group(hover_group)
@@ -478,7 +572,7 @@ fn radio(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
             .items_center()
             .min_h(look.toggle_row)
             .gap(check_label_gap(&look))
-            .child(ring(look, selected && ctl.ring(), look.check_size / 2., dot))
+            .child(ring(look, selected && ctl.ring(), side / 2., dot))
             .child(option.clone());
         if p.enabled {
             let sink = ctl.sink.clone();

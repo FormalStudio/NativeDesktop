@@ -125,6 +125,8 @@ type ToJson<P> = fn(&P) -> String;
 pub struct Backends<W: NativeWidget> {
     #[cfg(target_os = "macos")]
     appkit: Option<Rc<dyn appkit::AnyAppKitWidget<W>>>,
+    #[cfg(target_os = "ios")]
+    uikit: Option<Rc<dyn uikit::AnyUiKitWidget<W>>>,
     swift: Option<(SwiftWidget, ToJson<W::Props>)>,
     _widget: PhantomData<fn() -> W>,
 }
@@ -134,6 +136,8 @@ impl<W: NativeWidget> Backends<W> {
         Self {
             #[cfg(target_os = "macos")]
             appkit: None,
+            #[cfg(target_os = "ios")]
+            uikit: None,
             swift: None,
             _widget: PhantomData,
         }
@@ -165,6 +169,17 @@ impl<W: NativeWidget> Backends<W> {
     #[cfg(target_os = "macos")]
     pub fn has_appkit(&self) -> bool {
         self.appkit.is_some()
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn uikit(mut self, widget: impl uikit::UiKitWidget<W> + 'static) -> Self {
+        self.uikit = Some(Rc::new(widget));
+        self
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn has_uikit(&self) -> bool {
+        self.uikit.is_some()
     }
 }
 
@@ -278,11 +293,15 @@ pub fn into_any_element<T: NativeElement>(element: T) -> AnyElement {
         if cx.backend_as::<nd_backend_appkit::AppKitBackend>().is_some() && appkit::mounts::<T::Widget>() {
             return leaf(base, props);
         }
+        #[cfg(target_os = "ios")]
+        if cx.backend_as::<nd_backend_uikit::UiKitBackend>().is_some() && uikit::mounts::<T::Widget>() {
+            return leaf(base, props);
+        }
         drawn(base, props, window, cx)
     })
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "ios")), allow(dead_code))]
 fn leaf<W: NativeWidget>(base: NativeBase<W>, props: W::Props) -> AnyElement {
     let mut leaf = Leaf::described::<W>(Key::Id(base.id), WidgetProps::<W>(props));
     *leaf.style() = base.style;
@@ -594,6 +613,161 @@ pub mod appkit {
             }
         } else {
             false
+        };
+        MOUNTS.with(|m| m.borrow_mut().insert(TypeId::of::<W>(), mounts));
+        mounts
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub mod uikit {
+    //! The UIKit side of a native widget: a UIView the widget creates, updates and measures,
+    //! mounted through the backend's custom widget hook.
+
+    use std::any::TypeId;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use nd_backend_uikit::custom::{CustomCx, CustomNative, CustomWidget};
+    pub use nd_backend_uikit::{objc2, objc2_foundation, objc2_ui_kit};
+    use nd_gpui::gpui::{Pixels, Size, px};
+    use objc2::Message;
+    use objc2::rc::Retained;
+    use objc2_foundation::MainThreadMarker;
+    use objc2_ui_kit::UIView;
+
+    use super::{Emit, NativeWidget, WidgetProps};
+
+    /// The space a container offers a measured view; `None` is unbounded.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct AvailableSize {
+        pub width: Option<Pixels>,
+        pub height: Option<Pixels>,
+    }
+
+    /// What a widget's UIKit side gets while it creates or updates its view.
+    pub struct UiKitCx<W: NativeWidget> {
+        mtm: MainThreadMarker,
+        emit: Emit<W::Event>,
+        events: nd_ui::events::Emit,
+    }
+
+    impl<W: NativeWidget> UiKitCx<W> {
+        fn of(cx: &CustomCx<'_>) -> Self {
+            let (events, waker) = (cx.emitter(), cx.waker());
+            let queue = events.clone();
+            // A target or delegate emits from the run loop, outside nd's dispatch, so the host
+            // must be woken to drain the queue.
+            let emit = Emit::from_fn(move |event: W::Event| {
+                queue.emit(event);
+                waker.wake();
+            });
+            Self { mtm: cx.mtm(), emit, events }
+        }
+
+        pub fn mtm(&self) -> MainThreadMarker {
+            self.mtm
+        }
+
+        /// An emitter for targets and delegates the view installs.
+        pub fn emitter(&self) -> Emit<W::Event> {
+            self.emit.clone()
+        }
+
+        /// Runs a setter whose synchronous callbacks must not reach the app (3.13 rule 2).
+        pub fn programmatic<R>(&self, f: impl FnOnce() -> R) -> R {
+            self.events.programmatic(f)
+        }
+    }
+
+    pub trait UiKitWidget<W: NativeWidget> {
+        type View: Message + AsRef<UIView> + 'static;
+        /// Per-node state the framework keeps beside the view: delegates, `Synced<T>` slots (3.13).
+        type State: 'static;
+
+        fn create(&self, props: &W::Props, cx: &mut UiKitCx<W>) -> (Retained<Self::View>, Self::State);
+
+        fn update(
+            &self,
+            view: &Self::View,
+            state: &mut Self::State,
+            old: &W::Props,
+            new: &W::Props,
+            cx: &mut UiKitCx<W>,
+        );
+
+        fn measure(&self, view: &Self::View, props: &W::Props, available: AvailableSize) -> Size<Pixels>;
+    }
+
+    /// A [`UiKitWidget`] with its view and state types erased, as [`super::Backends`] keeps it.
+    pub(super) trait AnyUiKitWidget<W: NativeWidget> {
+        fn create_node(self: Rc<Self>, cx: &CustomCx<'_>) -> Box<dyn CustomNative>;
+    }
+
+    impl<W: NativeWidget, U: UiKitWidget<W> + 'static> AnyUiKitWidget<W> for U {
+        fn create_node(self: Rc<Self>, cx: &CustomCx<'_>) -> Box<dyn CustomNative> {
+            let props = props_of::<W>(cx).clone();
+            let (view, state) = self.create(&props, &mut UiKitCx::of(cx));
+            Box::new(UiKitNode { widget: self, view, state, props })
+        }
+    }
+
+    fn props_of<'a, W: NativeWidget>(cx: &'a CustomCx<'_>) -> &'a W::Props {
+        let props = cx.props().downcast_ref::<WidgetProps<W>>();
+        &props.unwrap_or_else(|| panic!("{} node without its props", std::any::type_name::<W>())).0
+    }
+
+    struct UiKitNode<W: NativeWidget, U: UiKitWidget<W>> {
+        widget: Rc<U>,
+        view: Retained<U::View>,
+        state: U::State,
+        props: W::Props,
+    }
+
+    impl<W: NativeWidget, U: UiKitWidget<W>> CustomNative for UiKitNode<W, U> {
+        fn view(&self) -> &UIView {
+            (*self.view).as_ref()
+        }
+
+        fn update(&mut self, cx: &CustomCx<'_>) {
+            let new = props_of::<W>(cx);
+            if *new != self.props {
+                self.widget.update(&self.view, &mut self.state, &self.props, new, &mut UiKitCx::of(cx));
+                self.props = new.clone();
+            }
+        }
+
+        fn set_theme(&mut self, _theme: &nd_theme::Theme) {}
+
+        fn measure(&self, width: Option<f32>) -> nd_core::Size {
+            let available = AvailableSize { width: width.map(px), height: None };
+            let size = self.widget.measure(&self.view, &self.props, available);
+            nd_core::Size { width: f32::from(size.width), height: f32::from(size.height) }
+        }
+    }
+
+    struct Registered<W: NativeWidget>(Rc<dyn AnyUiKitWidget<W>>);
+
+    impl<W: NativeWidget> CustomWidget for Registered<W> {
+        fn create(&self, cx: &CustomCx<'_>) -> Box<dyn CustomNative> {
+            self.0.clone().create_node(cx)
+        }
+    }
+
+    /// Whether `W` mounts as a native leaf on UIKit, registering its implementation with the
+    /// backend the first time.
+    pub(super) fn mounts<W: NativeWidget>() -> bool {
+        thread_local!(static MOUNTS: RefCell<HashMap<TypeId, bool>> = RefCell::default());
+        if let Some(mounts) = MOUNTS.with(|m| m.borrow().get(&TypeId::of::<W>()).copied()) {
+            return mounts;
+        }
+        let mounts = match W::backends().uikit {
+            Some(widget) => {
+                nd_backend_uikit::custom::register::<W>(Registered(widget));
+                true
+            }
+            None => false,
         };
         MOUNTS.with(|m| m.borrow_mut().insert(TypeId::of::<W>(), mounts));
         mounts

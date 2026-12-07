@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+# The library is the whole app on Android, where the activity loads it as `libhello.so`.
+[lib]
+crate-type = ["lib", "cdylib"]
+
 [features]
 # The GPUI backend on macOS, picked with `ND_BACKEND=gpui`.
 gpui = ["nd/gpui"]

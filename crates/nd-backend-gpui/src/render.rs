@@ -418,6 +418,9 @@ pub(crate) struct Build<'a> {
     /// The toolbar search field being built to fill its title bar slot (WinUI's TitleBar
     /// content), whatever width the app gave it.
     pub(crate) fill_field: Cell<Option<NodeId>>,
+    /// A toolbar's tabs a phone look took out of the title row, for the view or scaffold that
+    /// holds the toolbar to place along its bottom or leading edge.
+    pub(crate) phone_bar: RefCell<Option<(crate::forms::look::PhoneTabs, AnyElement)>>,
     /// Drawing a closed overlay's last subtree as it animates out: its nodes are released, so
     /// controls keep no state for them and start nothing (a video would play on unheard).
     pub(crate) ghost: bool,
@@ -438,6 +441,12 @@ impl<'a> Build<'a> {
     ) -> Self {
         let theme = registry.window_theme(window_id).clone();
         crate::forms::glyph::set_icon_font(&theme);
+        // A phone look's window fills the screen: nothing of the title row is the OS's.
+        let insets = if crate::forms::look::is_phone(theme.preset) {
+            TitlebarInsets { leading: 0., trailing: 0., ..insets }
+        } else {
+            insets
+        };
         let ink = Ink {
             text: theme.text.primary,
             background: theme.surface.base,
@@ -463,6 +472,7 @@ impl<'a> Build<'a> {
             title_bottom: Cell::default(),
             split: RefCell::default(),
             fill_field: Cell::default(),
+            phone_bar: RefCell::default(),
             ghost: false,
             picture: false,
         }
@@ -719,6 +729,19 @@ impl<'a> Build<'a> {
                 // a flipped scope paints, as on AppKit.
                 let surface = props.style.background.is_none().then(|| self.top().surface).flatten();
                 let painted = self.paints.borrow().len();
+                // A tab view's switcher moves to a phone look's navigation bar or rail.
+                let tabs = self.phone_tab_view(node, window);
+                let mut placed = props.clone();
+                let props = match tabs {
+                    Some(place) => {
+                        placed.style.flex_direction = Some(match place {
+                            crate::forms::look::PhoneTabs::Rail => gpui::FlexDirection::Row,
+                            _ => gpui::FlexDirection::ColumnReverse,
+                        });
+                        &placed
+                    }
+                    None => props,
+                };
                 let element = self.painted(id, own.or(surface), props.style.text.color, "view", || {
                     match self.headed_by_toolbar(node, props, children(window, cx)) {
                         Ok((headed, children)) => self.view(id, &headed, surface, children, window),
@@ -780,7 +803,7 @@ impl<'a> Build<'a> {
             }
             NodeKind::Widget(w) if w.type_id == std::any::TypeId::of::<nd_components::TabStripKind>() => {
                 let props = node.props.downcast_ref::<nd_components::TabStripProps>().expect("TabStripProps");
-                self.tab_strip(id, props)
+                self.tab_strip(id, props, window)
             }
             NodeKind::Widget(w) if let Some(layout) = self.layout_widget(id, w, node, window, cx) => layout,
             NodeKind::Widget(w) if let Some(intent) = self.intent(id, w, node, window, cx) => intent,
@@ -1171,6 +1194,15 @@ impl<'a> Build<'a> {
             kind.fills(&theme)
         });
         let (fill, ink) = adwaita.map_or((fill, ink), |a| (a.rest, a.ink));
+        // UIButton.Configuration's and Material 3's buttons: capsules in the look's styles.
+        let phone = explicit
+            .is_none()
+            .then(|| {
+                let flat = matches!(props.bezel, Bezel::Borderless | Bezel::Plain);
+                crate::forms::look::PhoneButton::of(&theme, props.variant, flat)
+            })
+            .flatten();
+        let (fill, ink) = phone.map_or((fill, ink), |b| (b.fills.rest, b.fills.ink));
         // A toggle that is on sits pressed in with an accent glyph, as libadwaita's flat
         // toggle buttons and WinUI's toggle states draw it; libadwaita's checked fill is the
         // pressed 30%.
@@ -1272,7 +1304,12 @@ impl<'a> Build<'a> {
             }
             // WinUI's ButtonPadding (11, 5, 11, 6) inside a 1 px border, 32 px tall.
             (None, None) if fluent.is_some() => button.px(px(11.)).min_h(px(32.)).child(label),
-            (None, None) => button.px(px(12.)).py(px(4.)).child(label),
+            (None, None) => match phone {
+                Some(b) => {
+                    button.min_h(b.height).px(b.padding).text_size(b.text_size).font_weight(b.weight).child(label)
+                }
+                None => button.px(px(12.)).py(px(4.)).child(label),
+            },
         };
         let circle = props.bezel == Bezel::Circle || filled_circle;
         // The elevation edge follows the button's outline, which a circle rounds fully.
@@ -1282,13 +1319,23 @@ impl<'a> Build<'a> {
                 Some(f) => fluent_bezel(button, f, accent, settled, fill, edge_radius, dark),
                 // libadwaita's buttons have no border.
                 None if adwaita.is_some() => button.bg(fill),
-                None => button.border_1().border_color(look.border).bg(fill),
+                None => match phone {
+                    Some(b) => match (b.glass, b.outline) {
+                        (Some(glass), _) => nd_gpui::backdrop::apply(button, glass),
+                        (None, Some(outline)) => button.border_1().border_color(outline).bg(fill),
+                        (None, None) => button.bg(fill),
+                    },
+                    None => button.border_1().border_color(look.border).bg(fill),
+                },
             };
         } else if checked {
             button = button.bg(fill);
         }
-        if circle {
+        if circle || phone.is_some() {
             button = button.rounded_full();
+        }
+        if let Some(radius) = phone.and_then(|b| b.pressed_radius).filter(|_| props.enabled && !circle) {
+            button = button.active(move |s| s.rounded(radius));
         }
         let mut button = crate::forms::with_style(button, &props.style);
         // WinUI's ToolTipService: a button's tooltip shows on hover.
@@ -1331,7 +1378,7 @@ impl<'a> Build<'a> {
                 (with_alpha(t, t.a * 0.35), with_alpha(t, t.a * 0.4))
             }
             (_, Some(a)) => (a.hover, a.active),
-            _ => (theme.hover(fill), theme.pressed(fill)),
+            _ => phone.map_or_else(|| (theme.hover(fill), theme.pressed(fill)), |b| (b.fills.hover, b.fills.active)),
         };
         let duration =
             if self.backend.platform_reduce_motion() == Some(true) { 0. } else { theme.motion.fast.as_secs_f64() };
@@ -1381,6 +1428,9 @@ impl<'a> Build<'a> {
     /// The OS's own controls where it draws them (macOS traffic lights, server decorations);
     /// drawn buttons only under client-side decorations, for the actions the compositor offers.
     fn window_controls(&self, props: &WindowControlsProps, window: &mut gpui::Window) -> AnyElement {
+        if crate::forms::look::is_phone(self.theme().preset) {
+            return div().absolute().into_any_element();
+        }
         let cx = ChromeContext { window: self.window_id, at: props.at, look: self.look() };
         if let Some(custom) = self.hooks.window_controls(&cx, window) {
             return custom;

@@ -20,6 +20,8 @@ tempfile = "3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 futures-executor = { version = "0.3.34", features = ["thread-pool"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))'.dependencies]
 arboard = { version = "3.6.1", features = ["wayland-data-control"] }
 # Keychain, the Secret Service over zbus (pure Rust crypto), Credential Manager.
 keyring = "4.2.0"

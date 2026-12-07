@@ -200,6 +200,29 @@ fn descend(nodes: &HashMap<NodeId, Node>, bounds: &HashMap<NodeId, Rect>, node: 
 /// A window's retained tree as the hit test reads it: nodes, painted bounds, root.
 pub(crate) type Tree<'a> = (&'a HashMap<NodeId, Node>, &'a HashMap<NodeId, Rect>, NodeId);
 
+/// Whether a finger that starts moving at `at` drags what it landed on instead of scrolling:
+/// it is on a slider, a seek bar or a view that takes pointer drags, with no scroll view
+/// between it and that node.
+pub(crate) fn takes_touch_drag((nodes, bounds, root): Tree<'_>, at: Point) -> bool {
+    for id in hit_path(nodes, bounds, root, at, false) {
+        let Some(node) = nodes.get(&id) else { continue };
+        if node.props.downcast_ref::<nd_components::SliderProps>().is_some()
+            || node.props.downcast_ref::<nd_components::SeekBarProps>().is_some()
+        {
+            return true;
+        }
+        if let Some(set) = gestures_of(node) {
+            if set.drag.is_some() {
+                return true;
+            }
+            if set.scroll.any() {
+                return false;
+            }
+        }
+    }
+    false
+}
+
 impl Gestures {
     pub(crate) fn set_reduce_motion(&self, reduce: bool) {
         self.reduce_motion.set(reduce);

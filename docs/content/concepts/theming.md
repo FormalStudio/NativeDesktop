@@ -60,9 +60,10 @@ Adwaita). On the Fluent preset, the last color source, the baked palette, is Flu
 Mica base, layer, and card fills, its text opacities, and the default accent. A Windows build with
 no system accent and the Fluent look drawn on another OS both read as Windows.
 
-`ND_PRESET=fluent` (or `adwaita`, `macos`, `plain`) makes a GPUI build draw another platform's
-look. For example, it draws the Fluent skin on Linux, without Mica or caption buttons, so that you
-can check it without a Windows machine. That look's palette comes with it (on Linux, a forced preset
+`ND_PRESET=fluent` (or `adwaita`, `macos`, `plain`, `ios`, `material`) makes a GPUI build draw
+another platform's look. For example, it draws the Fluent skin on Linux, without Mica or caption
+buttons, so that you can check it without a Windows machine, and `ios` and `material` draw the
+UIKit and Material 3 controls on the desktop. That look's palette comes with it (on Linux, a forced preset
 reads no matugen file), `on_windows`/`on_linux` follow it, and `appearance = "dark"` in the
 `theme.toml` that `ND_THEME_TOML` names picks the scheme. The AppKit backend ignores `ND_PRESET`.
 

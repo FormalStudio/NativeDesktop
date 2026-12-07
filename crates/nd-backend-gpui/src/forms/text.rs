@@ -974,7 +974,7 @@ impl gpui::Element for EditorElement {
                 let _ = line.paint(origin, look.line_height, gpui::TextAlign::Left, None, window, cx);
             }
             if let Some(caret) = prepainted.caret {
-                window.paint_quad(fill(caret, look.text));
+                window.paint_quad(fill(caret, look.caret));
             }
         });
     }
@@ -1165,16 +1165,22 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
                 .border_color(look.field_stroke.unwrap_or(look.border))
                 .child(bottom)
         }
-        None => chrome.bg(look.fill).border_2().border_color(if ctl.focused {
-            look.focus_ring
-        } else {
-            look.field_stroke.unwrap_or(gpui::transparent_black())
-        }),
+        // Material's outlined text field: 1 dp of `outline` at rest, 2 dp of the primary focused.
+        None => match look.field_stroke {
+            Some(stroke) if !ctl.focused => {
+                chrome.bg(look.fill).border_1().border_color(stroke).px(look.field_padding_x + px(1.))
+            }
+            stroke => chrome.bg(look.fill).border_2().border_color(if ctl.focused {
+                look.focus_ring
+            } else {
+                stroke.unwrap_or(gpui::transparent_black())
+            }),
+        },
     };
     chrome = if f.multiline {
         chrome.flex_col().py(look.padding_y).overflow_hidden()
     } else {
-        chrome.flex_row().items_center().h(look.control_height).min_w(look.field_min_width)
+        chrome.flex_row().items_center().h(look.field_height).min_w(look.field_min_width)
     };
     if !f.enabled {
         return chrome.opacity(look.disabled_opacity);
@@ -1433,6 +1439,15 @@ pub(crate) fn text_field(
     // (a sidebar's search) stay at the control height and radius.
     if p.large && b.theme().preset == nd_theme::Preset::MacOs {
         field = field.h(look.control_height * 1.5).rounded_full();
+    }
+    // iOS 26's search field is a capsule; Material's search bar a 56 dp pill on a surface
+    // container, outlined only while focused.
+    let preset = b.theme().preset;
+    if p.field == FieldStyle::Search && matches!(preset, nd_theme::Preset::Ios | nd_theme::Preset::Material) {
+        field = field.rounded_full();
+        if preset == nd_theme::Preset::Material && !ctl.focused {
+            field = field.bg(b.theme().surface.overlay).border_color(gpui::transparent_black());
+        }
     }
     if p.field != FieldStyle::Secure {
         field = field.aria_value(p.text.clone());
