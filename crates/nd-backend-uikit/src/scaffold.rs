@@ -426,6 +426,14 @@ impl ScaffoldNative {
             self.split.setPreferredDisplayMode(UISplitViewControllerDisplayMode::SecondaryOnly);
             self.delegate.ivars().sidebar_on_top.set(false);
         }
+        // Collapsed, the placeholder is still the root of the stack under the content: without a
+        // sidebar nothing leads back to it.
+        if let Some(content) = self.split.viewControllerForColumn(UISplitViewControllerColumn::Secondary) {
+            content.navigationItem().setHidesBackButton(!sidebar);
+            if let Some(pop) = content.navigationController().and_then(|nav| nav.interactivePopGestureRecognizer()) {
+                pop.setEnabled(sidebar);
+            }
+        }
         self.split.setPresentsWithGesture(sidebar);
         self.split.setDisplayModeButtonVisibility(if sidebar {
             UISplitViewControllerDisplayModeButtonVisibility::Automatic

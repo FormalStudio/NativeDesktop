@@ -1,0 +1,21 @@
+[package]
+name = "mobile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The library is the whole app on Android, where the activity loads it as `libmobile.so`.
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[features]
+# The GPUI backend on macOS and iOS, picked with `ND_BACKEND=gpui`.
+gpui = ["nd/gpui"]
+
+[dependencies]
+nd = { path = "../../crates/nd" }
+
+[build-dependencies]
+nd = { path = "../../crates/nd", default-features = false, features = ["build"] }
