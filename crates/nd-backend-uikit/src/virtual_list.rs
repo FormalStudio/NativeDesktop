@@ -48,8 +48,8 @@ use objc2_ui_kit::{
     UICollectionViewCell, UICollectionViewCompositionalLayout, UICollectionViewDelegate,
     UICollectionViewDiffableDataSource, UICollectionViewLayoutAttributes, UICollectionViewListCell,
     UICollectionViewScrollPosition, UICollectionViewSelfSizingInvalidation, UIColor, UIContextMenuConfiguration,
-    UIContextMenuInteraction, UIListContentConfiguration, UIResponder, UIScrollView,
-    UIScrollViewContentInsetAdjustmentBehavior, UIScrollViewDelegate, UIView, UIViewAutoresizing,
+    UIContextMenuInteraction, UIListContentConfiguration, UIResponder, UIScrollView, UIScrollViewDelegate, UIView,
+    UIViewAutoresizing,
 };
 
 use crate::events::Wake;
@@ -706,8 +706,6 @@ impl ListNative {
         let collection =
             UICollectionView::initWithFrame_collectionViewLayout(UICollectionView::alloc(mtm), CGRect::ZERO, &layout);
         let _ = shared.collection.set(objc2::rc::Weak::from_retained(&collection));
-        // The window's content already sits inside the safe area.
-        collection.setContentInsetAdjustmentBehavior(UIScrollViewContentInsetAdjustmentBehavior::Never);
         collection.setBackgroundColor(Some(&UIColor::clearColor()));
         collection.setSelfSizingInvalidation(UICollectionViewSelfSizingInvalidation::Enabled);
         collection.setAllowsMultipleSelection(props.selection == Selection::Multiple);

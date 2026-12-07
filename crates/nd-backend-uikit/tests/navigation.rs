@@ -27,8 +27,11 @@ mod navigation {
     use nd_backend_uikit::objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use nd_backend_uikit::objc2_foundation::{NSIndexPath, NSString};
     use nd_backend_uikit::objc2_ui_kit::{
+        NSDirectionalRectEdge, UICollectionView, UINavigationItemLargeTitleDisplayMode,
+    };
+    use nd_backend_uikit::objc2_ui_kit::{
         NSIndexPathUIKitAdditions, UIButton, UIControl, UIControlEvents, UIDocumentPickerViewController, UILabel,
-        UITableView, UITableViewDelegate, UITextField, UIVisualEffectView,
+        UITableView, UITableViewDelegate, UITextField, UIView, UIVisualEffectView,
     };
     use nd_backend_uikit::objc2_ui_kit::{
         UINavigationController, UISplitViewController, UISplitViewControllerColumn, UITraitCollection,
@@ -36,8 +39,8 @@ mod navigation {
     };
     use nd_backend_uikit::objc2_ui_kit::{UITabBarController, UITabBarControllerDelegate};
     use nd_components::{
-        DismissReason, Icon, PaneCollapsed, TabChanged, ToastActionClicked, ToastDismissed, inspector, scaffold,
-        sidebar, tab_page, tab_view, toast, toast_overlay, toolbar,
+        DismissReason, Icon, PaneCollapsed, TabChanged, ToastActionClicked, ToastDismissed, form, form_row,
+        form_section, inspector, label, scaffold, sidebar, tab_page, tab_view, toast, toast_overlay, toolbar,
     };
     use nd_components::{
         PaletteActivated, PaletteCancelled, PaletteQueryChanged, TextChanged, combo_box, command_palette, palette_item,
@@ -427,6 +430,136 @@ mod navigation {
         rig.close(opened);
     }
 
+    /// A scaffold with only content: hello's shape.
+    struct Single;
+
+    impl Render for Single {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            scaffold()
+                .toolbar(toolbar().item(button("add", "Add one")))
+                .content(v_flex().size_full().items_center().justify_center().child(button("count", "0")))
+        }
+    }
+
+    fn single(rig: &Rig, c: &mut Checks) {
+        let opened = rig.open("Hello", |_| Single);
+        rig.pump();
+        rig.pump();
+        let Some(split) = split_of(rig) else {
+            c.check(false, "a scaffold is a split view controller");
+            return;
+        };
+        let content = column(&split, UISplitViewControllerColumn::Secondary);
+        let item = content.as_ref().map(|c| c.navigationItem());
+        let bar = content.as_ref().and_then(|c| c.navigationController()).map(|n| n.navigationBar());
+        c.check(
+            item.as_ref()
+                .is_some_and(|i| i.largeTitleDisplayMode() == UINavigationItemLargeTitleDisplayMode::Automatic)
+                && bar.is_some_and(|b| b.prefersLargeTitles()),
+            "a scaffold without a sidebar shows its content's title large",
+        );
+        c.check(
+            item.is_some_and(|i| i.hidesBackButton() && i.title().is_some_and(|t| t.to_string() == "Hello")),
+            "the content has the window's title and no back button to the empty primary column",
+        );
+        rig.close(opened);
+    }
+
+    /// A tab whose page is a titled form, beside one whose page is padded content.
+    struct Phone {
+        selected: SharedString,
+    }
+
+    impl Render for Phone {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            tab_view("tabs")
+                .size_full()
+                .selected(self.selected.clone())
+                .on_select(cx.listener(|this, e: &TabChanged, _, cx| {
+                    this.selected = e.id.clone();
+                    cx.notify();
+                }))
+                .tab(
+                    tab_page("prefs", "Settings").icon(Icon::Settings).child(
+                        form()
+                            .title("Preferences")
+                            .child(form_section().title("Network").child(form_row("Version").child(label("1.0")))),
+                    ),
+                )
+                .tab(
+                    tab_page("home", "Home")
+                        .icon(Icon::House)
+                        .child(v_flex().size_full().p(px(16.)).child(button("home-body", "Continue"))),
+                )
+        }
+    }
+
+    fn scrolling_tab(rig: &Rig, c: &mut Checks) {
+        let opened = rig.open("Phone", |_| Phone { selected: "prefs".into() });
+        rig.pump();
+        rig.pump();
+        let Some(bar) = tab_bar_of(rig) else {
+            c.check(false, "a tab view that is the window is a UITabBarController");
+            return;
+        };
+        let page = unsafe { bar.selectedViewController() }
+            .and_then(|h| h.downcast::<UINavigationController>().ok())
+            .and_then(|n| n.viewControllers().firstObject());
+        let Some(page) = page else {
+            c.check(false, "the selected tab has a page");
+            return;
+        };
+        let view = page.view().expect("a page view");
+        let list = find::<UICollectionView>(&view);
+        let frame = list.as_ref().map(|l| l.convertRect_toView(l.bounds(), Some(&view)));
+        c.check(
+            frame.is_some_and(|f| f.origin.y == 0. && f.size == view.bounds().size),
+            &format!("a form filling its tab spans the tab's whole view ({frame:?} in {:?})", view.bounds()),
+        );
+        let inset = list.as_ref().map(|l| l.adjustedContentInset());
+        c.check(
+            inset.is_some_and(|i| i.top > 0. && i.bottom > 0.),
+            &format!("the bars inset the form's content ({inset:?})"),
+        );
+        let tracked = page.contentScrollViewForEdge(NSDirectionalRectEdge::Top);
+        c.check(
+            tracked.as_ref().zip(list.as_ref()).is_some_and(|(t, l)| {
+                let (t, l): (&UIView, &UIView) = (t, l);
+                std::ptr::eq(t, l)
+            }),
+            "the form is the tab's tracked scroll view",
+        );
+        let item = page.navigationItem();
+        let title = item.title().map(|t| t.to_string());
+        c.check(title.as_deref() == Some("Preferences"), &format!("the form's title is the bar's ({title:?})"));
+        c.check(
+            item.largeTitleDisplayMode() == UINavigationItemLargeTitleDisplayMode::Automatic
+                && page.navigationController().is_some_and(|n| n.navigationBar().prefersLargeTitles()),
+            "a tab's root shows its title large",
+        );
+        let sections = list.as_ref().map(|l| l.numberOfSections());
+        c.check(sections == Some(1), &format!("the form shows no title header under the bar ({sections:?})"));
+        rig.shot("tabs-form");
+
+        if let (Some(delegate), Some(home)) = (bar.delegate(), bar.tabs().iter().nth(1)) {
+            delegate.tabBarController_shouldSelectTab(&bar, &home);
+        }
+        rig.pump();
+        rig.pump();
+        let body = rig.frame_in_window(&rig.view(opened.id(), "home-body"));
+        c.check(body.origin.y > 62., &format!("padded content stays inside the safe area ({body:?})"));
+        rig.close(opened);
+    }
+
+    fn find<T: nd_backend_uikit::objc2::DowncastTarget + nd_backend_uikit::objc2::Message>(
+        view: &UIView,
+    ) -> Option<Retained<T>> {
+        if let Some(found) = view.downcast_ref::<T>() {
+            return Some(found.retain());
+        }
+        view.subviews().iter().find_map(|sub| find::<T>(&sub))
+    }
+
     fn tab_bar_of(rig: &Rig) -> Option<Retained<UITabBarController>> {
         let nav = rig.window.rootViewController()?.downcast::<UINavigationController>().ok()?;
         let top = nav.topViewController()?;
@@ -606,6 +739,9 @@ mod navigation {
 
         rig.close(opened);
 
+        rig.window.setFrame(CGRect::new(CGPoint::ZERO, CGSize::new(402., 874.)));
+        single(&rig, &mut c);
+        scrolling_tab(&rig, &mut c);
         rig.window.setFrame(CGRect::new(CGPoint::ZERO, CGSize::new(402., 874.)));
         tabs(&rig, &mut c);
         rig.window.setFrame(CGRect::new(CGPoint::ZERO, CGSize::new(402., 874.)));

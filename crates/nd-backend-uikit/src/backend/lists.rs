@@ -115,8 +115,11 @@ impl State {
                 self.mark_form(parent);
             }
             // The row's control is its cell's accessory, placed when the form rebuilds.
-            [Some(Native::FormRow(_, child)), Some(_)] => {
+            [Some(Native::FormRow(_, child)), Some(control)] => {
                 *child = Some(node);
+                if let Native::Control(c) = control {
+                    c.control.in_row(true);
+                }
                 self.mark_form(parent);
             }
             [Some(Native::SourceTree(tree)), Some(_)] => tree.set_editor(editor),
@@ -144,8 +147,11 @@ impl State {
                 rows.retain(|n| *n != node);
                 self.mark_form(parent);
             }
-            [Some(Native::FormRow(_, child)), Some(_)] => {
+            [Some(Native::FormRow(_, child)), Some(control)] => {
                 *child = None;
+                if let Native::Control(c) = control {
+                    c.control.in_row(false);
+                }
                 self.mark_form(parent);
                 if let Some(view) = self.nodes.get(&node).and_then(Native::view) {
                     view.removeFromSuperview();
@@ -190,7 +196,7 @@ impl State {
     }
 
     /// Marks the form `node` belongs to (a section, row or row control of it, or the form).
-    fn mark_form(&mut self, node: NodeId) {
+    pub(super) fn mark_form(&mut self, node: NodeId) {
         let mut at = Some(node);
         while let Some(n) = at {
             if matches!(self.nodes.get(&n), Some(Native::Form(_))) {
@@ -205,6 +211,9 @@ impl State {
         let Some(child) = child else { return Trailing::None };
         match self.nodes.get(&child) {
             Some(Native::Button(b)) if navigates(&b.props()) => Trailing::Navigate(self.events.emitter(child)),
+            Some(Native::Control(c)) => {
+                Trailing::View(c.control.row_view().retain(), self.form_sizes.get(&child).copied().unwrap_or_default())
+            }
             Some(native) => match native.view() {
                 Some(view) => Trailing::View(view.retain(), self.form_sizes.get(&child).copied().unwrap_or_default()),
                 None => Trailing::None,

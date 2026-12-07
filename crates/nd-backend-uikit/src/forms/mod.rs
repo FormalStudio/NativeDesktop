@@ -14,6 +14,7 @@ mod choice;
 mod combo;
 mod date;
 mod display;
+mod labeled;
 mod text;
 mod toggle;
 mod value;
@@ -56,6 +57,12 @@ pub(crate) trait FormControl {
     fn appearance_changed(&self) {}
     /// nd focus just made [`Self::focus_view`] first responder.
     fn focused(&self) {}
+    /// The control is (or no longer is) a `form_row`'s, whose cell shows its label.
+    fn in_row(&self, _in_row: bool) {}
+    /// The view a `form_row`'s cell holds as its accessory.
+    fn row_view(&self) -> &UIView {
+        self.view()
+    }
 }
 
 /// What a control needs to report user changes.
@@ -91,6 +98,43 @@ fn props<T: 'static>(p: &Props) -> &T {
 
 /// The forms control for `kind`, or `None` when `kind` is not one UIKit has here.
 pub(crate) fn create(kind: WidgetKind, p: &Props, cx: Ctx) -> Option<Box<dyn FormControl>> {
+    let mtm = cx.mtm;
+    let control = bare(kind, p, cx)?;
+    match label_reader(kind) {
+        Some((label_of, fill)) if label_of(p).is_some() => {
+            Some(Box::new(labeled::Labeled::new(mtm, control, p, label_of, fill)))
+        }
+        _ => Some(control),
+    }
+}
+
+/// A control `p` shows a label beside: one built with a label or without must be built again
+/// when that changes.
+pub(crate) fn labeled(kind: WidgetKind, p: &Props) -> bool {
+    label_reader(kind).is_some_and(|(label_of, _)| label_of(p).is_some())
+}
+
+/// How to read the `.label(..)` a kind shows beside the control, and whether the control takes
+/// the width the label leaves.
+type LabelReader = (fn(&Props) -> Option<SharedString>, bool);
+
+fn label_reader(kind: WidgetKind) -> Option<LabelReader> {
+    use nd_components::forms::*;
+    if is::<SwitchKind>(kind) {
+        Some((|p| props::<SwitchProps>(p).label.clone(), false))
+    } else if is::<SliderKind>(kind) {
+        Some((|p| props::<SliderProps>(p).label.clone(), true))
+    } else if is::<StepperKind>(kind) {
+        Some((|p| props::<StepperProps>(p).label.clone(), false))
+    } else if is::<SelectKind>(kind) {
+        Some((|p| props::<SelectProps>(p).label.clone(), false))
+    } else {
+        None
+    }
+}
+
+/// The control alone, without a label beside it.
+fn bare(kind: WidgetKind, p: &Props, cx: Ctx) -> Option<Box<dyn FormControl>> {
     use nd_components::forms::*;
     let control: Box<dyn FormControl> = if is::<SelectKind>(kind) {
         Box::new(choice::SelectControl::new(cx, props(p)))

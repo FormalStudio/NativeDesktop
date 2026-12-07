@@ -206,11 +206,15 @@ impl UiKitBackend {
                     }
                 };
                 drop(state);
-                let max = |content: f64, bounds: f64| (content - bounds).max(0.);
+                // The offsets run from the top inset (the bars a scroller sits under) to the end
+                // of the content plus the bottom inset.
                 let (size, bounds, offset) = (scroll.contentSize(), scroll.bounds().size, scroll.contentOffset());
+                let inset = scroll.adjustedContentInset();
+                let x_end = (size.width + inset.right - bounds.width).max(-inset.left);
+                let y_end = (size.height + inset.bottom - bounds.height).max(-inset.top);
                 let to = CGPoint::new(
-                    (offset.x + f64::from(*dx)).clamp(0., max(size.width, bounds.width)),
-                    (offset.y + f64::from(*dy)).clamp(0., max(size.height, bounds.height)),
+                    (offset.x + f64::from(*dx)).clamp(-inset.left, x_end),
+                    (offset.y + f64::from(*dy)).clamp(-inset.top, y_end),
                 );
                 scroll.setContentOffset_animated(to, false);
                 Ok(())

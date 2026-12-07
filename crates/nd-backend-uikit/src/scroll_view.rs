@@ -8,7 +8,7 @@ use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::MainThreadMarker;
-use objc2_ui_kit::{UIScrollView, UIScrollViewContentInsetAdjustmentBehavior, UIViewAutoresizing};
+use objc2_ui_kit::{UIScrollView, UIViewAutoresizing};
 
 use crate::look::ViewLook;
 use crate::views::NdLayerView;
@@ -22,8 +22,6 @@ pub(crate) struct ScrollBox {
 impl ScrollBox {
     pub fn new(mtm: MainThreadMarker, outer: &NdLayerView, axes: Axes) -> Self {
         let scroll = UIScrollView::initWithFrame(UIScrollView::alloc(mtm), outer.bounds());
-        // The window's content already sits inside the safe area.
-        scroll.setContentInsetAdjustmentBehavior(UIScrollViewContentInsetAdjustmentBehavior::Never);
         scroll.setAutoresizingMask(UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight);
         let document = NdLayerView::new(mtm, &ViewLook::default());
         scroll.addSubview(&document);

@@ -113,7 +113,7 @@ pub(crate) fn run_font(run: &RunLook, tabular: bool, family: Option<&str>) -> Re
     } else if tabular {
         UIFont::monospacedDigitSystemFontOfSize_weight(size, weight)
     } else {
-        UIFont::systemFontOfSize_weight(size, weight)
+        crate::look::system_font(size, weight)
     };
     if !run.italic {
         return font;

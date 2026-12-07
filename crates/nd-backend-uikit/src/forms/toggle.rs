@@ -55,6 +55,11 @@ fn show_mark(button: &UIButton, label: &str, mark: Mark, accent: Option<Hsla>) {
     let image = UIImage::systemImageNamed(&NSString::from_str(symbol));
     config.setImage(image.as_deref());
     config.setImagePadding(8.);
+    // The mark lines up with the leading edge of the controls around it, as a cell's image does.
+    let mut insets = config.contentInsets();
+    insets.leading = 0.;
+    insets.trailing = 0.;
+    config.setContentInsets(insets);
     let title = NSString::from_str(label);
     config.setTitle((!label.is_empty()).then_some(&*title));
     config.setBaseForegroundColor(Some(&UIColor::labelColor()));

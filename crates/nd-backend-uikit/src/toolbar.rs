@@ -10,7 +10,8 @@
 //! Under a `scaffold()` each column has its own bar ([`apply_columns`]): leading items, which
 //! sit over the sidebar on the Mac, go in the sidebar's bar under the window's title as a large
 //! title; the toolbar's title and the rest go in the content's bar, whose system sidebar button
-//! and back button stay; the inspector toggle shows or hides the inspector column.
+//! and back button stay; the inspector toggle shows or hides the inspector column. A top-level
+//! screen (the window's, a tab's root, a scaffold's content with no sidebar) has a large title.
 
 use std::cell::{Cell, RefCell};
 
@@ -100,6 +101,7 @@ pub(crate) fn apply(
         return;
     };
     fill(&item, None, props, entries);
+    top_level(nav, &item);
     if nav.isNavigationBarHidden() {
         nav.setNavigationBarHidden_animated(false, false);
     }
@@ -111,6 +113,19 @@ pub(crate) struct Columns {
     pub content: Option<Retained<UIViewController>>,
     /// The window's title, the sidebar's large title.
     pub title: Option<Retained<NSString>>,
+    /// The content column is a top-level screen (a tab's root, a scaffold without a sidebar),
+    /// whose title is large until its content scrolls; beside a sidebar it is a detail, inline.
+    pub large: bool,
+}
+
+/// A top-level screen's title: large at the top, collapsing into the bar as its tracked scroll
+/// view scrolls, as Settings, Mail and Files show theirs.
+fn top_level(nav: &UINavigationController, item: &UINavigationItem) {
+    item.setLargeTitleDisplayMode(UINavigationItemLargeTitleDisplayMode::Automatic);
+    let bar = nav.navigationBar();
+    if !bar.prefersLargeTitles() {
+        bar.setPrefersLargeTitles(true);
+    }
 }
 
 /// Shows the toolbar in the scaffold's column bars; `None` leaves them with titles alone.
@@ -123,8 +138,14 @@ pub(crate) fn apply_columns(columns: &Columns, toolbar: Option<(&ToolbarProps, V
             nav.navigationBar().setPrefersLargeTitles(true);
         }
     }
-    let Some(content) = columns.content.as_ref().map(|c| c.navigationItem()) else { return };
-    content.setLargeTitleDisplayMode(UINavigationItemLargeTitleDisplayMode::Never);
+    let Some(controller) = columns.content.as_ref() else { return };
+    let content = controller.navigationItem();
+    match controller.navigationController() {
+        Some(nav) if columns.large => top_level(&nav, &content),
+        // Not in its stack yet: the column's navigation controller prefers large titles itself.
+        None if columns.large => content.setLargeTitleDisplayMode(UINavigationItemLargeTitleDisplayMode::Automatic),
+        _ => content.setLargeTitleDisplayMode(UINavigationItemLargeTitleDisplayMode::Never),
+    }
     // The column's own buttons (the sidebar button, the back button on an iPhone) stay
     // beside the app's leading items.
     content.setLeftItemsSupplementBackButton(true);

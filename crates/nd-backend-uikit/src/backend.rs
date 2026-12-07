@@ -21,9 +21,11 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 use nd_components::{
-    Glass, GlassGroup, GlassGroupProps, GlassProps, Pane, PaneProps, PaneRole, Scaffold, ScaffoldProps, SeparatorKind,
-    SeparatorProps, SubtreeScope, SystemItem, SystemItemProps, TabStripKind, TabStripProps, TabStyle, Titlebar, TitlebarInset, TitlebarProps, SplitKind, SplitPaneKind, SplitPaneProps, SplitProps, ToastOverlayKind, ToastOverlayProps, CommandPaletteKind, CommandPaletteProps, Toolbar,
-    ToolbarItem, ToolbarItemProps, ToolbarProps, ToolbarSystemItem, ToolbarTab,
+    CommandPaletteKind, CommandPaletteProps, Glass, GlassGroup, GlassGroupProps, GlassProps, Pane, PaneProps, PaneRole,
+    Scaffold, ScaffoldProps, SeparatorKind, SeparatorProps, SplitKind, SplitPaneKind, SplitPaneProps, SplitProps,
+    SubtreeScope, SystemItem, SystemItemProps, TabStripKind, TabStripProps, TabStyle, Titlebar, TitlebarInset,
+    TitlebarProps, ToastOverlayKind, ToastOverlayProps, Toolbar, ToolbarItem, ToolbarItemProps, ToolbarProps,
+    ToolbarSystemItem, ToolbarTab,
 };
 use nd_core::{NodeId, Rect, Size, WindowId};
 use nd_theme::{NativeTheme, Scheme, Theme, ThemeRefinement, ThemeRegistry};
@@ -39,6 +41,7 @@ use objc2_ui_kit::{UIBarButtonItem, UIColor, UINavigationController, UIView, UIV
 
 mod automation;
 mod lists;
+mod screens;
 
 use crate::button::NativeButton;
 use crate::events::Wake;
@@ -46,11 +49,11 @@ use crate::forms::FormControl;
 use crate::glass::{GlassGroupNative, GlassNative};
 use crate::look::{Color, TextLook, ViewLook};
 use crate::overlay::OverlayNative;
+use crate::palette::PaletteNative;
 use crate::scaffold::{PaneNative, ScaffoldNative};
+use crate::system_colors::style_for;
 use crate::tabs::TabsNative;
 use crate::toast::ToastNative;
-use crate::palette::PaletteNative;
-use crate::system_colors::style_for;
 use crate::toolbar::{Entry, ToolbarItemNative, ToolbarNative};
 use crate::views::{NdLayerView, NdRootView, NdTextView, cg_rect, place};
 
@@ -457,8 +460,10 @@ impl State {
                 _ => None,
             })
         };
+        let sidebar = column(PaneRole::Sidebar);
         crate::toolbar::Columns {
-            sidebar: column(PaneRole::Sidebar),
+            large: sidebar.is_none(),
+            sidebar,
             content: column(PaneRole::Content),
             title: record.controller.title(),
         }
@@ -648,6 +653,7 @@ impl State {
                         sidebar: None,
                         title: controller.title(),
                         content: Some(controller.clone()),
+                        large: true,
                     };
                     crate::toolbar::apply_columns(&columns, Some((&t.props, self.bar_entries(t, None))));
                     tabbed.push(controller);
@@ -663,6 +669,7 @@ impl State {
                         sidebar: None,
                         title: column.controller.title(),
                         content: Some(column.controller.clone()),
+                        large: true,
                     };
                     crate::toolbar::apply_columns(&columns, None);
                 }
@@ -737,9 +744,10 @@ impl State {
                 .subviews()
                 .iter()
                 .filter_map(|sub| {
-                    let node = self.parents.iter().filter(|(_, p)| **p == stack).map(|(n, _)| *n).find(|n| {
-                        self.nodes.get(n).and_then(Native::view).is_some_and(|v| std::ptr::eq(v, &*sub))
-                    })?;
+                    let node =
+                        self.parents.iter().filter(|(_, p)| **p == stack).map(|(n, _)| *n).find(|n| {
+                            self.nodes.get(n).and_then(Native::view).is_some_and(|v| std::ptr::eq(v, &*sub))
+                        })?;
                     Some((node, sub.retain()))
                 })
                 .collect();
@@ -1098,8 +1106,7 @@ impl Backend for UiKitBackend {
                 Native::Control(ControlNode { control, kind: w, props: p.clone() })
             }
             NodeKind::Widget(w)
-                if is::<TabStripKind>(w)
-                    && props::<TabStripProps>(p, "TabStrip").presentation != TabStyle::Strip =>
+                if is::<TabStripKind>(w) && props::<TabStripProps>(p, "TabStrip").presentation != TabStyle::Strip =>
             {
                 Native::Tabs(Box::new(TabsNative::new(mtm, emit, wake, props(p, "TabStrip"))))
             }
@@ -1228,7 +1235,9 @@ impl Backend for UiKitBackend {
                 bar = true;
             }
             Native::Control(c) => {
-                recreate_control = !c.control.update(&patch.old, &patch.new);
+                recreate_control = crate::forms::labeled(c.kind, &patch.old)
+                    != crate::forms::labeled(c.kind, &patch.new)
+                    || !c.control.update(&patch.old, &patch.new);
                 c.props = patch.new.clone();
             }
             Native::Separator(_, vertical) => *vertical = props::<SeparatorProps>(&patch.new, "Separator").vertical,
@@ -1238,7 +1247,11 @@ impl Backend for UiKitBackend {
                 bar = true;
             }
             Native::Root(_) | Native::Scaffold(_) | Native::SystemItem(_) | Native::Nothing | Native::Unmapped(_) => {}
-            Native::List(_) | Native::SourceTree(_) | Native::Form(_) | Native::FormSection(..) | Native::FormRow(..) => {}
+            Native::List(_)
+            | Native::SourceTree(_)
+            | Native::Form(_)
+            | Native::FormSection(..)
+            | Native::FormRow(..) => {}
         });
         state.update_widget(node, &patch.new);
         state.updated(node, &patch.new);
@@ -1287,6 +1300,14 @@ impl Backend for UiKitBackend {
             }
             if in_item {
                 state.mark_bar(node);
+            }
+            let row =
+                state.parents.get(&node).copied().filter(|p| matches!(state.nodes.get(p), Some(Native::FormRow(..))));
+            if let Some(row) = row {
+                if let Some(Native::Control(c)) = state.nodes.get(&node) {
+                    c.control.in_row(true);
+                }
+                state.mark_form(row);
             }
         }
         if let Some(window) = window {
@@ -1415,6 +1436,7 @@ impl Backend for UiKitBackend {
             }
         }
         state.commit_widgets(window);
+        state.track_scrollers(window);
         state.paint_edges(window);
         state.apply_dirty_themes();
         CATransaction::commit();

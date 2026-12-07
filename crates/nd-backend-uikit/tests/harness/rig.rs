@@ -13,8 +13,8 @@ use nd_backend_uikit::objc2::rc::Retained;
 use nd_backend_uikit::objc2::{AnyThread, MainThreadOnly};
 use nd_backend_uikit::objc2_foundation::{MainThreadMarker, NSDate, NSRunLoop};
 use nd_backend_uikit::objc2_ui_kit::{
-    UIApplication, UIEdgeInsets, UIGraphicsImageRenderer, UIGraphicsImageRendererContext, UINavigationController,
-    UIScreen, UIUserInterfaceStyle, UIView, UIWindow, UIWindowScene,
+    UIApplication, UIControl, UIEdgeInsets, UIGraphicsImageRenderer, UIGraphicsImageRendererContext,
+    UINavigationController, UIScreen, UIUserInterfaceStyle, UIView, UIWindow, UIWindowScene,
 };
 use nd_backend_uikit::{Place, UiKitBackend, WindowHost};
 use nd_ui::prelude::*;
@@ -153,6 +153,17 @@ impl Rig {
     pub fn view(&self, window: WindowId, test_id: &str) -> Retained<UIView> {
         let id = self.node_id(window, test_id);
         self.backend.view(id).unwrap_or_else(|| panic!("{test_id} has no view"))
+    }
+
+    /// The UIKit control a forms node shows: its view, or the control beside the label of a
+    /// labelled one.
+    pub fn control(&self, window: WindowId, test_id: &str) -> Retained<UIView> {
+        let view = self.view(window, test_id);
+        if view.downcast_ref::<UIControl>().is_some() {
+            return view;
+        }
+        let control = view.subviews().iter().find(|v| v.downcast_ref::<UIControl>().is_some());
+        control.unwrap_or(view)
     }
 
     /// `view`'s frame in window coordinates.

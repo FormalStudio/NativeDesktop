@@ -4,8 +4,9 @@
 //! button or a stepper sits where iOS puts it. A row whose control is a label is a value cell
 //! (the value in secondary colour on the trailing side); a navigation row (a borderless chevron
 //! button with no title) is a disclosure-indicator row the whole of which taps. Section titles and
-//! footers are the system's grouped header and footer configurations; the form's title is a
-//! prominent header above the first section.
+//! footers are the system's grouped header and footer configurations. The form's title is its
+//! navigation bar's (large) title when a bar shows above it, else a prominent header above the
+//! first section.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -28,9 +29,8 @@ use objc2_ui_kit::{
     UICollectionElementKindSectionFooter, UICollectionElementKindSectionHeader, UICollectionLayoutListAppearance,
     UICollectionLayoutListConfiguration, UICollectionLayoutListFooterMode, UICollectionLayoutListHeaderMode,
     UICollectionReusableView, UICollectionView, UICollectionViewCell, UICollectionViewCompositionalLayout,
-    UICollectionViewDelegate, UICollectionViewDiffableDataSource, UICollectionViewListCell, UIFont,
-    UIFontTextStyleTitle1, UILabel, UIListContentConfiguration, UIScrollViewContentInsetAdjustmentBehavior,
-    UIScrollViewDelegate, UIView,
+    UICollectionViewDelegate, UICollectionViewDiffableDataSource, UICollectionViewListCell, UILabel,
+    UIListContentConfiguration, UIScrollViewDelegate, UIView,
 };
 
 use crate::events::Wake;
@@ -160,7 +160,6 @@ impl Shared {
         let config = match (&title, section, header) {
             (Some(title), 0, true) => {
                 let config = UIListContentConfiguration::prominentInsetGroupedHeaderConfiguration(mtm);
-                config.textProperties().setFont(&UIFont::preferredFontForTextStyle(unsafe { UIFontTextStyleTitle1 }));
                 config.setText(Some(&NSString::from_str(title)));
                 config
             }
@@ -282,6 +281,8 @@ pub(crate) struct FormNative {
     shown: HashSet<u64>,
     pub sections: Vec<NodeId>,
     pub props: FormProps,
+    /// A navigation bar above the form shows its title, so the form shows no header.
+    titled_by_bar: bool,
 }
 
 impl FormNative {
@@ -292,7 +293,6 @@ impl FormNative {
             CGRect::ZERO,
             &layout(mtm, &shared),
         );
-        collection.setContentInsetAdjustmentBehavior(UIScrollViewContentInsetAdjustmentBehavior::Never);
         let list = UICollectionViewListCell::class();
         unsafe {
             collection.registerClass_forCellWithReuseIdentifier(Some(list), &NSString::from_str(CELL));
@@ -335,7 +335,16 @@ impl FormNative {
         let delegate = NdFormDelegate::alloc(mtm).set_ivars(DelegateIvars { shared: shared.clone() });
         let delegate: Retained<NdFormDelegate> = unsafe { msg_send![super(delegate), init] };
         unsafe { collection.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
-        Self { collection, source, delegate, shared, shown: HashSet::new(), sections: Vec::new(), props: props.clone() }
+        Self {
+            collection,
+            source,
+            delegate,
+            shared,
+            shown: HashSet::new(),
+            sections: Vec::new(),
+            props: props.clone(),
+            titled_by_bar: false,
+        }
     }
 
     pub fn view(&self) -> &UIView {
@@ -352,7 +361,8 @@ impl FormNative {
         let first = self.shown.is_empty() && self.source.snapshot().numberOfSections() == 0;
         let items = Items::new();
         let mut rows: Vec<Retained<NSNumber>> = Vec::new();
-        if self.props.title.is_some() {
+        let title = self.props.title.as_ref().filter(|_| !self.titled_by_bar).map(|t| t.to_string());
+        if title.is_some() {
             items.appendSectionsWithIdentifiers(&NSArray::from_retained_slice(&[id(TITLE)]));
         }
         let mut shown = HashSet::new();
@@ -371,7 +381,7 @@ impl FormNative {
         if !rows.is_empty() {
             items.reconfigureItemsWithIdentifiers(&NSArray::from_retained_slice(&rows));
         }
-        *self.shared.title.borrow_mut() = self.props.title.as_ref().map(|t| t.to_string());
+        *self.shared.title.borrow_mut() = title;
         *self.shared.sections.borrow_mut() = sections;
         self.shown = shown;
         if first {
@@ -380,6 +390,20 @@ impl FormNative {
             self.source.applySnapshot_animatingDifferences(&items, false);
             self.refresh_supplementary();
         }
+    }
+
+    pub fn titled_by_bar(&self) -> bool {
+        self.titled_by_bar
+    }
+
+    /// Hands the title to the navigation bar above the form, or takes it back as a header.
+    pub fn set_titled_by_bar(&mut self, titled: bool) {
+        if self.titled_by_bar == titled {
+            return;
+        }
+        self.titled_by_bar = titled;
+        let sections = std::mem::take(&mut *self.shared.sections.borrow_mut());
+        self.apply(sections);
     }
 
     /// Section titles and footers on screen show what the sections now say: a snapshot

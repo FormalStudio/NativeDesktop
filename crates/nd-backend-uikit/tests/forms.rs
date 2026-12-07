@@ -28,7 +28,8 @@ fn run() -> u32 {
 #[cfg(target_os = "ios")]
 mod forms {
     use nd_backend_uikit::objc2_ui_kit::{
-        UIButton, UIControlEvents, UISegmentedControl, UISlider, UIStepper, UISwitch, UITextField,
+        NSObjectUIAccessibility, UIButton, UIControlEvents, UILabel, UISegmentedControl, UISlider, UIStepper, UISwitch,
+        UITextField,
     };
     use nd_components::{
         SliderChanged, StepperChanged, Toggled, checkbox, progress, segmented, select, slider, spinner, stepper,
@@ -95,20 +96,34 @@ mod forms {
         let opened = rig.open("Forms", |_| Form { on: true, checked: false, level: 0.4, count: 3., log: Vec::new() });
         let id = opened.id();
 
-        let sw = rig.view(id, "sw");
+        let sw = rig.control(id, "sw");
         let switch = sw.downcast_ref::<UISwitch>();
         c.check(switch.is_some(), "switch is a UISwitch");
         c.check(switch.is_some_and(|s| s.isOn()), "switch shows checked");
+        let row = rig.view(id, "sw");
+        let label = row.subviews().iter().find_map(|v| v.downcast::<UILabel>().ok());
+        let switch_frame = sw.frame();
+        c.check(
+            label.as_ref().is_some_and(|l| {
+                l.text().is_some_and(|t| t.to_string() == "Wi-Fi")
+                    && !l.isAccessibilityElement(nd_backend_uikit::objc2_foundation::MainThreadMarker::from(&**l))
+                    && l.frame().origin.x == 0.
+                    && switch_frame.origin.x + switch_frame.size.width == row.bounds().size.width
+            }),
+            &format!("the switch's label leads its row and the switch trails it ({switch_frame:?})"),
+        );
 
         let cb = rig.view(id, "cb");
         let check = cb.downcast_ref::<UIButton>();
         c.check(check.is_some_and(|b| b.configuration().is_some()), "checkbox is a configured UIButton");
+        let leading = check.and_then(|b| b.configuration()).map(|c| c.contentInsets().leading);
+        c.check(leading == Some(0.), &format!("the checkbox's mark lines up with the leading edge ({leading:?})"));
 
-        let sl = rig.view(id, "sl");
+        let sl = rig.control(id, "sl");
         let slider = sl.downcast_ref::<UISlider>();
         c.check(slider.is_some_and(|s| (s.value() - 0.4).abs() < 1e-4), "slider is a UISlider at 0.4");
 
-        let st = rig.view(id, "st");
+        let st = rig.control(id, "st");
         let stepper = st.downcast_ref::<UIStepper>();
         c.check(
             stepper.is_some_and(|s| s.value() == 3. && s.maximumValue() == 10.),
@@ -122,7 +137,7 @@ mod forms {
             "segmented is a UISegmentedControl on its second segment",
         );
 
-        let menu = rig.view(id, "menu");
+        let menu = rig.control(id, "menu");
         let menu_button = menu.downcast_ref::<UIButton>();
         c.check(
             menu_button.is_some_and(|b| b.showsMenuAsPrimaryAction() && b.menu().is_some()),

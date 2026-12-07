@@ -8,7 +8,9 @@
 //! The split view controller is a child of the window's controller, its view over the window's
 //! whole bounds. Panes are layout boundaries: each column's view holds the pane's nd content,
 //! nd lays it out at the column's size with the column's safe area (its bars, the home
-//! indicator) as insets, and every change of either asks the window for a layout pass.
+//! indicator) as insets, and every change of either asks the window for a layout pass. Content
+//! that is one scroll view (a form, a list) gets no insets: it spans the column under the bars,
+//! which inset its content and track its scrolling, as a table view controller's does.
 
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
@@ -26,10 +28,10 @@ use objc2_core_foundation::CGRect;
 use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSString};
 use objc2_ui_kit::{
     UIAction, UIAdaptivePresentationControllerDelegate, UIBarButtonItem, UIColor, UIImage, UIModalPresentationStyle,
-    UIPresentationController, UIResponder, UISheetPresentationControllerDetent, UISplitViewController,
-    UISplitViewControllerBackgroundStyle, UISplitViewControllerColumn, UISplitViewControllerDelegate,
-    UISplitViewControllerDisplayMode, UISplitViewControllerDisplayModeButtonVisibility, UISplitViewControllerStyle,
-    UIView, UIViewAutoresizing, UIViewController,
+    UINavigationController, UIPresentationController, UIResponder, UIScrollView, UISheetPresentationControllerDetent,
+    UISplitViewController, UISplitViewControllerBackgroundStyle, UISplitViewControllerColumn,
+    UISplitViewControllerDelegate, UISplitViewControllerDisplayMode, UISplitViewControllerDisplayModeButtonVisibility,
+    UISplitViewControllerStyle, UIView, UIViewAutoresizing, UIViewController,
 };
 
 use crate::events::Wake;
@@ -43,6 +45,8 @@ pub struct ColumnIvars {
     hook: RefCell<Option<Hook>>,
     /// The size and safe area last reported, so a pass that changes neither reports nothing.
     last: Cell<[f64; 6]>,
+    /// The scroll view the column's content is, which spans the column under its bars.
+    scroller: RefCell<Option<Retained<UIScrollView>>>,
 }
 
 define_class!(
@@ -92,6 +96,14 @@ impl NdColumnView {
     pub(crate) fn set_hook(&self, hook: Option<Hook>) {
         *self.ivars().hook.borrow_mut() = hook;
     }
+
+    pub(crate) fn scroller(&self) -> Option<Retained<UIScrollView>> {
+        self.ivars().scroller.borrow().clone()
+    }
+
+    pub(crate) fn set_scroller(&self, scroller: Option<Retained<UIScrollView>>) {
+        *self.ivars().scroller.borrow_mut() = scroller;
+    }
 }
 
 /// One column: a view controller whose view holds a pane's (or a tab page's) nd content. The
@@ -118,8 +130,12 @@ impl Column {
     }
 
     /// The column's safe area (its bars, the home indicator), which nd adds to the content's
-    /// padding so the background still reaches under them.
+    /// padding so the background still reaches under them. Content that is one scroll view
+    /// fills the column instead: the scroll view insets its content by the bars itself.
     pub fn insets(&self) -> nd_ui::backend::BoundaryInsets {
+        if self.view.scroller().is_some() {
+            return nd_ui::backend::BoundaryInsets::default();
+        }
         let i = self.view.safeAreaInsets();
         nd_ui::backend::BoundaryInsets {
             top: i.top as f32,
@@ -325,6 +341,15 @@ impl NdSplitDelegate {
     }
 }
 
+/// `controller` in the navigation controller the split shows as its column, made here rather
+/// than by the split so the column's bar can be set up before UIKit lays the split out.
+fn in_stack(controller: &UIViewController) -> Retained<UINavigationController> {
+    controller.navigationController().unwrap_or_else(|| {
+        let mtm = MainThreadMarker::from(controller);
+        UINavigationController::initWithRootViewController(UINavigationController::alloc(mtm), controller)
+    })
+}
+
 /// The scaffold: the node's view (an empty placeholder nd frames in the content) and the split
 /// view controller over the window.
 pub(crate) struct ScaffoldNative {
@@ -333,7 +358,7 @@ pub(crate) struct ScaffoldNative {
     delegate: Retained<NdSplitDelegate>,
     /// The primary column while the scaffold has no sidebar: the split view controller needs
     /// one, and shows only the content.
-    placeholder: Retained<UIViewController>,
+    placeholder: Retained<UINavigationController>,
     /// Pane nodes with their role.
     pub panes: Vec<(NodeId, PaneRole)>,
     /// The inspector's controller below iOS 26, presented as a sheet.
@@ -350,7 +375,7 @@ impl ScaffoldNative {
         split.setPrimaryBackgroundStyle(UISplitViewControllerBackgroundStyle::Sidebar);
         let delegate = NdSplitDelegate::new(mtm, wake);
         split.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        let placeholder = UIViewController::new(mtm);
+        let placeholder = in_stack(&UIViewController::new(mtm));
         let this = Self { host, split, delegate, placeholder, panes: Vec::new(), sheet: Rc::default() };
         this.sync();
         this
@@ -380,7 +405,9 @@ impl ScaffoldNative {
             (PaneRole::Inspector, Some(column)) if !has_inspector_column() => {
                 *self.sheet.borrow_mut() = Some(column.controller.clone());
             }
-            (role, Some(column)) => self.split.setViewController_forColumn(Some(&column.controller), column_of(role)),
+            (role, Some(column)) => {
+                self.split.setViewController_forColumn(Some(&in_stack(&column.controller)), column_of(role))
+            }
             (_, None) => {}
         }
         if matches!(pane.role, PaneRole::Sidebar | PaneRole::Inspector) {
@@ -425,13 +452,20 @@ impl ScaffoldNative {
             self.split.setViewController_forColumn(Some(&self.placeholder), UISplitViewControllerColumn::Primary);
             self.split.setPreferredDisplayMode(UISplitViewControllerDisplayMode::SecondaryOnly);
             self.delegate.ivars().sidebar_on_top.set(false);
+            // Under the placeholder's bar, which shows the collapsed stack, the content is a
+            // top-level screen: its title is large, and nothing leads back to the placeholder.
+            self.placeholder.navigationBar().setPrefersLargeTitles(true);
+            if let Some(pop) = self.placeholder.interactivePopGestureRecognizer() {
+                pop.setEnabled(false);
+            }
         }
-        // Collapsed, the placeholder is still the root of the stack under the content: without a
-        // sidebar nothing leads back to it.
-        if let Some(content) = self.split.viewControllerForColumn(UISplitViewControllerColumn::Secondary) {
-            content.navigationItem().setHidesBackButton(!sidebar);
-            if let Some(pop) = content.navigationController().and_then(|nav| nav.interactivePopGestureRecognizer()) {
-                pop.setEnabled(sidebar);
+        let content = self.split.viewControllerForColumn(UISplitViewControllerColumn::Secondary);
+        if let Some(nav) = content.and_then(|c| c.downcast::<UINavigationController>().ok()) {
+            if !sidebar {
+                nav.navigationBar().setPrefersLargeTitles(true);
+            }
+            if let Some(content) = nav.viewControllers().firstObject() {
+                content.navigationItem().setHidesBackButton(!sidebar);
             }
         }
         self.split.setPresentsWithGesture(sidebar);

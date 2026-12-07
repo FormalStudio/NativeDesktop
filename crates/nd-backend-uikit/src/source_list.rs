@@ -40,8 +40,8 @@ use objc2_ui_kit::{
     UICollectionViewCompositionalLayout, UICollectionViewDelegate, UICollectionViewDiffableDataSource,
     UICollectionViewListCell, UICollectionViewScrollPosition, UIColor, UIContentUnavailableConfiguration,
     UIContentUnavailableView, UIContextMenuConfiguration, UIContextualAction, UIContextualActionStyle,
-    UIListContentConfiguration, UIResponder, UIScrollViewContentInsetAdjustmentBehavior, UIScrollViewDelegate,
-    UISwipeActionsConfiguration, UIView, UIViewAutoresizing,
+    UIListContentConfiguration, UIResponder, UIScrollViewDelegate, UISwipeActionsConfiguration, UIView,
+    UIViewAutoresizing,
 };
 
 use crate::events::Wake;
@@ -451,7 +451,6 @@ impl SourceTreeNative {
             CGRect::ZERO,
             &layout(mtm, &shared),
         );
-        collection.setContentInsetAdjustmentBehavior(UIScrollViewContentInsetAdjustmentBehavior::Never);
         collection.setBackgroundColor(Some(&UIColor::clearColor()));
         unsafe {
             collection.registerClass_forCellWithReuseIdentifier(Some(NdSourceCell::class()), &NSString::from_str(CELL))

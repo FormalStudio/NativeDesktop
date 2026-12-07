@@ -102,9 +102,10 @@ mod automation {
             &format!("SetValue moves the slider ({r:?})"),
         );
 
-        // A synthetic tap on the switch's center reaches the UISwitch under it.
+        // A synthetic tap on the switch, at the trailing end of its labelled row, reaches the
+        // UISwitch under it.
         let sw = rig.node(id, "sw").and_then(|n| n.bounds).expect("switch bounds");
-        let at = nd_core::Point { x: sw.origin.x + 20., y: sw.origin.y + sw.size.height / 2. };
+        let at = nd_core::Point { x: sw.origin.x + sw.size.width - 20., y: sw.origin.y + sw.size.height / 2. };
         for phase in [PointerPhase::Down, PointerPhase::Up] {
             let input = SyntheticInput::Pointer { phase, at, button: MouseButton::Left, click_count: 1 };
             let r = rig.app.borrow_mut().synthesize(id, &input);
@@ -112,7 +113,7 @@ mod automation {
         }
         rig.pump();
         c.check(rig.read(&opened, |p| p.on), "a synthetic tap toggles the switch");
-        let native_on = rig.view(id, "sw").downcast_ref::<UISwitch>().is_some_and(|s| s.isOn());
+        let native_on = rig.control(id, "sw").downcast_ref::<UISwitch>().is_some_and(|s| s.isOn());
         c.check(native_on, "and the UISwitch shows it");
 
         let r = perform("tf", SemanticAction::Focus);

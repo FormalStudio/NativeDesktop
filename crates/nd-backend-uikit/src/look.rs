@@ -174,6 +174,52 @@ pub(crate) fn body_size() -> f64 {
     unsafe { UIFont::preferredFontForTextStyle(UIFontTextStyleBody).pointSize() }
 }
 
+/// The system font at `size` points and `weight`. A size one of the text styles has at the
+/// user's Dynamic Type setting (the theme's type scale is read from them) is that style's font,
+/// with the line height and tracking UIKit's own labels and cells use; any other size scales
+/// with Dynamic Type as body text does.
+pub(crate) fn system_font(size: f64, weight: UIFontWeight) -> Retained<UIFont> {
+    use objc2_ui_kit::{
+        UIFontDescriptorTraitsAttribute, UIFontMetrics, UIFontTextStyleCallout, UIFontTextStyleCaption1,
+        UIFontTextStyleCaption2, UIFontTextStyleFootnote, UIFontTextStyleLargeTitle, UIFontTextStyleSubheadline,
+        UIFontTextStyleTitle1, UIFontTextStyleTitle2, UIFontTextStyleTitle3, UIFontWeightRegular, UIFontWeightTrait,
+    };
+    let styles = unsafe {
+        [
+            UIFontTextStyleBody,
+            UIFontTextStyleCallout,
+            UIFontTextStyleSubheadline,
+            UIFontTextStyleFootnote,
+            UIFontTextStyleCaption1,
+            UIFontTextStyleCaption2,
+            UIFontTextStyleTitle3,
+            UIFontTextStyleTitle2,
+            UIFontTextStyleTitle1,
+            UIFontTextStyleLargeTitle,
+        ]
+    };
+    let styled = styles
+        .into_iter()
+        .map(UIFont::preferredFontForTextStyle)
+        .find(|f| (unsafe { f.pointSize() } - size).abs() < 0.01);
+    let Some(font) = styled else {
+        let font = UIFont::systemFontOfSize_weight(size, weight);
+        return UIFontMetrics::defaultMetrics().scaledFontForFont(&font);
+    };
+    if weight == unsafe { UIFontWeightRegular } {
+        return font;
+    }
+    let weight = objc2_foundation::NSNumber::new_f64(weight);
+    let traits = objc2_foundation::NSDictionary::from_slices(&[unsafe { UIFontWeightTrait }], &[&*weight]);
+    let attributes = objc2_foundation::NSDictionary::from_slices(
+        &[unsafe { UIFontDescriptorTraitsAttribute }],
+        &[traits.as_ref() as &objc2::runtime::AnyObject],
+    );
+    // SAFETY: the traits attribute takes a dictionary of trait keys to numbers.
+    let descriptor = unsafe { font.fontDescriptor().fontDescriptorByAddingAttributes(&attributes) };
+    UIFont::fontWithDescriptor_size(&descriptor, 0.)
+}
+
 impl TextLook {
     /// `theme` is the node's, which rich text resolves its colour tokens under; plain text
     /// needs none.
@@ -219,7 +265,7 @@ pub(crate) fn ui_font(style: &StyleRefinement, default_size: f64) -> Option<Reta
     }
     let size = text.font_size.map_or(default_size, |s| f64::from(length(s)));
     let weight = crate::rich::ui_weight(text.font_weight.map_or(400., |w| w.0));
-    let system = UIFont::systemFontOfSize_weight(size, weight);
+    let system = system_font(size, weight);
     // The system's families are private (`.AppleSystemUIFont`, `..Rounded`, `..Monospaced`, as
     // the theme's font tokens name them): UIFont builds them from a design, never by name.
     let design = match text.font_family.as_deref() {
@@ -233,4 +279,29 @@ pub(crate) fn ui_font(style: &StyleRefinement, default_size: f64) -> Option<Reta
     };
     let descriptor = unsafe { system.fontDescriptor() }.fontDescriptorWithDesign(design)?;
     Some(UIFont::fontWithDescriptor_size(&descriptor, size))
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_ui_kit::{UIFontTextStyleSubheadline, UIFontWeightRegular, UIFontWeightSemibold};
+
+    use super::*;
+
+    #[test]
+    fn text_style_sizes_take_the_text_styles_fonts() {
+        // SAFETY: UIFont's metrics are plain reads of an immutable font.
+        unsafe {
+            let body = UIFont::preferredFontForTextStyle(UIFontTextStyleBody);
+            let regular = system_font(body_size(), UIFontWeightRegular);
+            assert_eq!(regular.fontName(), body.fontName());
+            assert_eq!(regular.lineHeight(), body.lineHeight());
+            let semibold = system_font(body_size(), UIFontWeightSemibold);
+            assert_eq!(semibold.pointSize(), body.pointSize());
+            assert_eq!(semibold.lineHeight(), body.lineHeight());
+            assert_ne!(semibold.fontName(), body.fontName());
+            let sub = UIFont::preferredFontForTextStyle(UIFontTextStyleSubheadline);
+            let small = system_font(sub.pointSize(), UIFontWeightRegular);
+            assert_eq!(small.lineHeight(), sub.lineHeight());
+        }
+    }
 }

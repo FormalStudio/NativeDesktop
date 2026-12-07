@@ -15,8 +15,8 @@ use objc2_foundation::{MainThreadMarker, NSAttributedString, NSDictionary, NSSet
 use objc2_quartz_core::{CALayer, CAShapeLayer, CATransaction};
 use objc2_ui_kit::{
     NSAttributedStringNSExtendedStringDrawing, NSFontAttributeName, NSForegroundColorAttributeName,
-    NSStringDrawingOptions, UIAccessibilityTraitStaticText, UIAccessibilityTraits, UIColor, UIEvent, UIFont,
-    UIResponder, UITouch, UITraitCollection, UITraitEnvironment, UIView,
+    NSStringDrawingOptions, UIAccessibilityTraitStaticText, UIAccessibilityTraits, UIColor, UIEdgeInsets, UIEvent,
+    UIFont, UIResponder, UIScrollView, UITouch, UITraitCollection, UITraitEnvironment, UIView,
 };
 
 use crate::look::{Color, TextLook, ViewLook};
@@ -30,6 +30,8 @@ const PRESS_SLOP: f64 = 10.;
 pub struct RootIvars {
     on_layout: RefCell<Option<LayoutHook>>,
     content: OnceCell<Retained<NdLayerView>>,
+    /// The scroll view the window's content is, which spans the window under its bars.
+    scroller: RefCell<Option<Retained<UIScrollView>>>,
 }
 
 define_class!(
@@ -72,18 +74,35 @@ impl NdRootView {
     }
 
     /// The view the window's root node is: inside the safe area and above the keyboard, so app
-    /// content never sits under the bars, the home indicator or the keyboard.
+    /// content never sits under the bars, the home indicator or the keyboard. Content that is
+    /// one scroll view spans the bars too, and the scroll view insets its content by them.
     pub(crate) fn content(&self) -> &NdLayerView {
         self.ivars().content.get().expect("content view")
+    }
+
+    pub(crate) fn scroller(&self) -> Option<Retained<UIScrollView>> {
+        self.ivars().scroller.borrow().clone()
+    }
+
+    pub(crate) fn set_scroller(&self, scroller: Option<Retained<UIScrollView>>) {
+        *self.ivars().scroller.borrow_mut() = scroller;
+        self.setNeedsLayout();
     }
 
     /// The bounds inset by the safe area, cut at the top of the keyboard's layout guide.
     fn safe_rect(&self) -> CGRect {
         let bounds = self.bounds();
-        let insets = self.safeAreaInsets();
-        let keyboard = self.keyboardLayoutGuide().layoutFrame();
+        let mut insets = self.safeAreaInsets();
+        let mut keyboard = self.keyboardLayoutGuide().layoutFrame().origin.y;
+        if self.ivars().scroller.borrow().is_some() {
+            // The hidden keyboard's guide is the bottom safe area, which the scroll view clears.
+            if keyboard >= bounds.size.height - insets.bottom {
+                keyboard = bounds.size.height;
+            }
+            insets = UIEdgeInsets { top: 0., left: 0., bottom: 0., right: 0. };
+        }
         let top = insets.top;
-        let bottom = (bounds.size.height - insets.bottom).min(keyboard.origin.y).max(top);
+        let bottom = (bounds.size.height - insets.bottom).min(keyboard).max(top);
         CGRect::new(
             CGPoint::new(insets.left, top),
             CGSize::new((bounds.size.width - insets.left - insets.right).max(0.), bottom - top),
@@ -655,7 +674,7 @@ fn attributed(props: &TextLook, family: Option<&str>) -> Retained<NSAttributedSt
     } else if props.tabular_nums {
         UIFont::monospacedDigitSystemFontOfSize_weight(size, props.ui_weight())
     } else {
-        UIFont::systemFontOfSize_weight(size, props.ui_weight())
+        crate::look::system_font(size, props.ui_weight())
     };
     let color = props.color.ui_color();
     let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };

@@ -253,6 +253,15 @@ mod lists {
         c.check(cv.numberOfItemsInSection(1) == 2, "the first section holds its two rows");
         let switch = find::<UISwitch>(&cv);
         c.check(switch.as_ref().is_some_and(|s| s.isOn()), "the switch row carries an on UISwitch");
+        let edge = switch.as_ref().map(|s| {
+            let f = s.convertRect_toView(s.bounds(), Some(&cv));
+            f.origin.x + f.size.width
+        });
+        let width = cv.bounds().size.width;
+        c.check(
+            edge.is_some_and(|e| e < width - 16. && e > width - 60.),
+            &format!("the switch sits inside the row's trailing margin ({edge:?} of {width})"),
+        );
         let texts = all_texts(&cv);
         for text in ["Settings", "Network", "Wi-Fi", "Version", "26.1", "General", "About"] {
             c.check(texts.iter().any(|t| t == text), &format!("the form shows \"{text}\""));
