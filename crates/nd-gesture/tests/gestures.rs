@@ -193,19 +193,19 @@ mod gate_m4 {
         let page = GestureSet { swipe_page: true, ..GestureSet::default() };
         let hit = [HitEntry { node: NodeId(1), gestures: &page, bounds: BOUNDS }];
         let swipe = |count, phase, x| native(TrackpadGesture::Swipe { delta: p(x, 0.) }, count, phase, 0.);
-        for count in [3, 4] {
+        for count in [2, 3, 4] {
             for phase in [GesturePhase::Began, GesturePhase::Changed, GesturePhase::Ended] {
                 assert!(router.trackpad(&swipe(count, phase, 300.), &hit).is_empty());
             }
         }
-        router.trackpad(&swipe(2, GesturePhase::Began, 0.), &hit);
+        router.scroll(&scroll(ScrollPhase::Began, Point::default(), 0.), &hit);
         for (x, progress, phase) in
             [(100., 0.25, GesturePhase::Began), (200., 0.75, GesturePhase::Changed), (0., 0., GesturePhase::Cancelled)]
         {
-            let input_phase = if x == 0. { GesturePhase::Cancelled } else { GesturePhase::Changed };
+            let input_phase = if x == 0. { ScrollPhase::Cancelled } else { ScrollPhase::Changed };
             let event = SwipePageEvent { direction: SwipeDirection::Back, progress, phase };
             assert_eq!(
-                router.trackpad(&swipe(2, input_phase, x), &[]),
+                router.scroll(&scroll(input_phase, p(-x, 0.), 0.), &[]),
                 [Output::Event(NodeId(1), GestureEvent::SwipePage(event))]
             );
         }
@@ -220,8 +220,7 @@ mod gate_m4 {
         router.set_row_config(row, &set, 400.);
         let hit = [HitEntry { node: row, gestures: &set, bounds: BOUNDS }];
         let t = fingers(&mut router, &hit, p(30., 0.), 10, 0.);
-        let input = native(TrackpadGesture::Swipe { delta: Point::default() }, 2, GesturePhase::Cancelled, t);
-        let out = router.trackpad(&input, &hit);
+        let out = router.scroll(&scroll(ScrollPhase::Cancelled, Point::default(), t), &hit);
         assert!(matches!(
             out.as_slice(),
             [Output::Event(

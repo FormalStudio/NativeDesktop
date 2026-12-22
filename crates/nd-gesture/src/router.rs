@@ -323,7 +323,7 @@ impl GestureRouter {
     /// A native gesture. Pinch and rotation share a sequence, but can have different owners.
     pub fn trackpad(&mut self, input: &crate::TrackpadInput, hit: &[HitEntry<'_>]) -> Vec<Output> {
         use crate::{GesturePhase, PinchEvent, RotateEvent, TrackpadGesture};
-        let crate::TrackpadInput { gesture, fingers, phase, position, time, modifiers } = *input;
+        let crate::TrackpadInput { gesture, fingers, phase, position, .. } = *input;
         match gesture {
             TrackpadGesture::Pinch { scale, degrees } => {
                 if phase == GesturePhase::Began {
@@ -352,17 +352,6 @@ impl GestureRouter {
                     }
                 }
                 Vec::new()
-            }
-            TrackpadGesture::Swipe { delta } if fingers == 2 => {
-                let phase = match phase {
-                    GesturePhase::Began => ScrollPhase::Began,
-                    GesturePhase::Changed => ScrollPhase::Changed,
-                    GesturePhase::Ended => ScrollPhase::Ended,
-                    GesturePhase::Cancelled => ScrollPhase::Cancelled,
-                };
-                let delta = Point { x: -delta.x, y: -delta.y };
-                let input = ScrollInput { position, delta, phase, momentum: MomentumPhase::None, time, modifiers };
-                self.scroll(&input, hit)
             }
             TrackpadGesture::Swipe { .. } | TrackpadGesture::Hold => Vec::new(),
         }

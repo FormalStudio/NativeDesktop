@@ -45,6 +45,7 @@ grep -q 'nd: trackpad .*Swipe .*fingers: 3, phase: Changed' "$run/protocol.log"
 grep -q 'nd: trackpad .*Hold, fingers: 1, phase: Began' "$run/protocol.log"
 grep -q 'nd: trackpad .*Hold, fingers: 1, phase: Ended' "$run/protocol.log"
 grep -q 'nd: scroll .*Began Point { x: -80[.]25' "$run/protocol.log"
+grep -q 'nd: scroll .*Cancelled' "$run/protocol.log"
 grep -q 'nd: scroll .*Changed Point { .*y: 22[.]5' "$run/protocol.log"
 test "$(grep -c 'nd: scroll .*Ended' "$run/protocol.log")" = 2
 echo ND_M4_GESTURES_OK

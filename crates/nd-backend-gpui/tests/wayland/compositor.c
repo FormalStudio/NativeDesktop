@@ -45,9 +45,15 @@ static int tick(void *unused) {
     case 11: wlr_pointer_gestures_v1_send_swipe_end(gestures, seat, t, false); break;
     case 12: case 13: case 14: axis(t, WL_POINTER_AXIS_HORIZONTAL_SCROLL, -80.25); break;
     case 15: axis(t, WL_POINTER_AXIS_HORIZONTAL_SCROLL, 0); break;
-    case 16: wlr_pointer_gestures_v1_send_swipe_begin(gestures, seat, t, 2); break;
-    case 17: wlr_pointer_gestures_v1_send_swipe_update(gestures, seat, t, -300, 0); break;
-    case 18: wlr_pointer_gestures_v1_send_swipe_end(gestures, seat, t, true); break;
+    case 16: axis(t, WL_POINTER_AXIS_HORIZONTAL_SCROLL, 300); break;
+    case 17:
+        wlr_seat_pointer_notify_clear_focus(seat);
+        wlr_seat_pointer_notify_frame(seat);
+        break;
+    case 18:
+        wlr_seat_pointer_notify_enter(seat, view->base->surface, 150, 150);
+        wlr_seat_pointer_notify_frame(seat);
+        break;
     case 19: case 20: case 21: case 22: axis(t, WL_POINTER_AXIS_VERTICAL_SCROLL, 22.5); break;
     case 23: axis(t, WL_POINTER_AXIS_VERTICAL_SCROLL, 0); break;
     case 27: wlr_pointer_gestures_v1_send_hold_begin(gestures, seat, t, 1); break;
