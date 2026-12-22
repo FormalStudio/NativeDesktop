@@ -81,8 +81,8 @@ pub mod prelude {
     pub use nd_settings::schemars::JsonSchema;
     pub use nd_virtual::{
         ActivateEvent, Align, Alignment, Column, ColumnResized, ExpandEvent, Follow, ListState, RowAction, RowActions,
-        RowEdge, SelectEvent, Selection, SortChanged, SortDirection, TreeNode, column, grid, list, row_action, table,
-        tree,
+        RowEdge, SelectEvent, Selection, SortChanged, SortDirection, TreeNode, column, grid, list,
+        list_selection_target, row_action, table, tree,
     };
 }
 

@@ -87,7 +87,24 @@ For everything else, use `scroll_to_top`, `scroll_to_end`, and `scroll_by`.
 
 ## Selection, activation, and row actions
 
-To turn on selection, pass `.selection(Selection::single())` or `Selection::multiple()`.
+When the app already holds the active key, pass `.selected(key)` or `.selected_opt(option)`
+on each render. Both turn on single selection. A missing key or `None` clears the highlight.
+
+```rust
+list("chats", &self.chats, cx.processor(Self::row))
+    .inset()
+    .selected_opt(self.open_chat.clone())
+    .on_select(cx.listener(|this, e: &SelectEvent<ChatId>, _, cx| this.open(e.key.clone(), cx)))
+```
+
+On GPUI the highlight slides from its last visible position to the measured row, including
+after a reorder or a keyboard scroll. Once the selection leaves the viewport, it reappears
+in place. If one row holds several tiles, put `list_selection_target()` inside the active
+tile of that row to give the highlight the tile's bounds on GPUI. Position and inset the
+tile itself, and update the row version when the active tile changes.
+Reduced motion skips the slide. Use `.own_highlight()` to paint the rows yourself.
+
+To keep the selection in `ListState`, pass `.selection(Selection::single())` or `Selection::multiple()`.
 `.on_select` reports the key the click or key landed on and the whole selected set, in list
 order. `.on_selection_change` reports every change, including a click on empty space that clears
 the selection, which `.on_select` skips because there is no key to report. `.on_activate` fires on

@@ -145,3 +145,43 @@ fn the_app_sees_the_cursor_an_emptied_selection_and_no_unselectable_row() {
     assert_eq!(seen.borrow().last(), Some(&SelectionChanged { keys: Vec::new(), cursor: None }));
     assert_eq!(picked.borrow().len(), 1, "on_select has no key to report for an empty selection");
 }
+
+#[test]
+fn the_active_key_survives_reordering_and_clears_when_absent() {
+    struct Active {
+        state: ListState<u64>,
+        key: Option<u64>,
+    }
+
+    impl Render for Active {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            list("chats", &self.state, |_, _, _| div().h(px(20.))).selected_opt(self.key)
+        }
+    }
+
+    let mut cx = TestApp::new();
+    let handle = cx.open_window(nd_ui::Size { width: 300., height: 200. }, |_, cx| {
+        cx.new(|cx| {
+            let mut state = ListState::new(cx);
+            state.set_items([1, 2], cx);
+            Active { state, key: Some(2) }
+        })
+    });
+    let mut state = handle.root().read(&cx).state.clone();
+    assert_eq!(state.selected(), [2]);
+    state.set_items([2, 1], &mut cx);
+    cx.run_until_idle();
+    assert_eq!(state.selected(), [2]);
+    state.set_items([1], &mut cx);
+    cx.run_until_idle();
+    assert!(state.selected().is_empty());
+    state.set_items([1, 2], &mut cx);
+    cx.run_until_idle();
+    assert_eq!(state.selected(), [2]);
+    handle.root().update(&mut cx, |view, cx| {
+        view.key = None;
+        cx.notify();
+    });
+    cx.run_until_idle();
+    assert!(state.selected().is_empty());
+}

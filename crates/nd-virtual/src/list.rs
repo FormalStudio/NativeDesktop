@@ -137,6 +137,16 @@ impl Selection {
     }
 }
 
+/// Marks the area a drawn list highlights inside a composite row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionTarget;
+
+/// Place this inside the active tile of a selected row to highlight just that tile on GPUI.
+/// Its parent should be positioned and already inset from the list edges.
+pub fn list_selection_target() -> nd_ui::Div {
+    div().absolute().left_0().top_0().size_full().scope(Scope::new(SelectionTarget))
+}
+
 /// Props of the list's container node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListProps {
@@ -1075,6 +1085,7 @@ pub struct List<K: RowKey> {
     renderer: Renderer<K>,
     style: StyleRefinement,
     selection: Selection,
+    selected: Option<Option<K>>,
     inset: bool,
     own_highlight: bool,
     empty: Option<AnyElement>,
@@ -1105,6 +1116,7 @@ fn build<K: RowKey>(id: SharedString, state: &ListState<K>, kind: ListKind, rend
         renderer,
         style: StyleRefinement::default(),
         selection: Selection::None,
+        selected: None,
         inset: false,
         own_highlight: false,
         empty: None,
@@ -1177,8 +1189,21 @@ pub fn tree<K: RowKey, E: IntoElement>(
 }
 
 impl<K: RowKey> List<K> {
+    /// Selects one row by key on each render. Use [`Self::on_select`] to update the key.
+    pub fn selected(self, key: K) -> Self {
+        self.selected_opt(Some(key))
+    }
+
+    /// Like [`Self::selected`], clearing the selection for `None` or a missing key.
+    pub fn selected_opt(mut self, key: Option<K>) -> Self {
+        self.selection = Selection::Single;
+        self.selected = Some(key);
+        self
+    }
+
     pub fn selection(mut self, selection: Selection) -> Self {
         self.selection = selection;
+        self.selected = None;
         self
     }
 
@@ -1346,6 +1371,13 @@ impl<K: RowKey> IntoElement for List<K> {
             let mut d = div().id(format!("{}-empty", self.id)).flex().flex_col().items_center().justify_center();
             *d.style() = self.style.clone();
             return d.flex().flex_col().items_center().justify_center().child(empty).into_any_element();
+        }
+        if let Some(selected) = self.selected {
+            let mut inner = state.inner.borrow_mut();
+            inner.selected.clear();
+            if let Some(key) = selected.filter(|k| inner.rows.contains_key(k)) {
+                inner.selected.push(key);
+            }
         }
         state.inner.borrow_mut().renderer = Some(self.renderer);
         let mut props = state.props(self.kind, self.selection, self.style.clone(), self.inset);
