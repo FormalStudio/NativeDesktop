@@ -210,7 +210,7 @@ impl TabScroll {
         if *self.revealed.borrow() == now {
             return;
         }
-        let x = self.handle.offset().x.max(room - right).min(-left);
+        let x = self.handle.offset().x.min(room - right).max(-left);
         self.handle.set_offset(point(x, px(0.)));
         self.revealed.replace(now);
     }

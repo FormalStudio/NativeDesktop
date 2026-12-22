@@ -1084,6 +1084,27 @@ mod gate_m6 {
         assert_eq!(s.layout().tabs.iter().filter(|t| t.size.width > 100.).count(), 3, "all fit again");
     }
 
+    /// Selecting a tab that shows whole scrolls nothing: a second press at the same place lands
+    /// on the same part of the same tab.
+    pub fn selecting_a_whole_fluent_tab_keeps_the_scroll() {
+        for width in [340., 330.] {
+            let mut s = strip(TabStyle::Strip);
+            s.host.backend().set_theme(theme(nd_theme::Preset::Fluent, false));
+            let handle = s.host.window_handle(s.window).expect("open");
+            resize(&mut s.cx, handle, width);
+            s.settle();
+            let before = s.layout().tabs;
+            assert!(before[2].size.width < 100., "the tabs do not fit: {before:?}");
+            let at = Point { x: before[1].origin.x + 80., y: before[1].origin.y + 3. };
+            s.click(at);
+            assert_eq!(s.take(), ["select b"]);
+            // The selected tab reaches 1 px over its neighbours.
+            assert_eq!(s.layout().tabs[1].origin.x, before[1].origin.x - 1., "{width} wide");
+            s.click(at);
+            assert_eq!(s.take(), Vec::<String>::new(), "{width} wide: the second press selects nothing");
+        }
+    }
+
     /// The selected tab gives up the space before its title, then its padding, for its close
     /// button, down to the button's own width.
     pub fn a_narrow_selected_tab_keeps_its_close_button() {
@@ -1855,6 +1876,10 @@ fn main() {
         (
             "gate_m6::a_crowded_fluent_strip_scrolls_to_its_selected_tab",
             gate_m6::a_crowded_fluent_strip_scrolls_to_its_selected_tab,
+        ),
+        (
+            "gate_m6::selecting_a_whole_fluent_tab_keeps_the_scroll",
+            gate_m6::selecting_a_whole_fluent_tab_keeps_the_scroll,
         ),
         (
             "gate_m6::a_narrow_selected_tab_keeps_its_close_button",
