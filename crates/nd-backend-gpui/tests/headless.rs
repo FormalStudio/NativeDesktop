@@ -829,6 +829,90 @@ mod gate_m4 {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn adwaita_held_glow_clears_on_the_first_frame_that_fits() {
+        use nd_components::{ShelfHandle, form, shelf, source_node, source_tree};
+
+        struct Views {
+            count: usize,
+            cards: ShelfHandle,
+        }
+        impl Render for Views {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let slot = || div().w_full().h(px(100.)).flex_none();
+                v_flex()
+                    .size_full()
+                    .bg(rgb(0xfafafb))
+                    .child(slot().child(
+                        source_tree("tree").nodes((0..self.count).map(|i| source_node(format!("item-{i}"), "Row"))),
+                    ))
+                    .child(slot().child(form().child(div().h(px(self.count as f32 * 40.)).flex_none())))
+                    .child(
+                        shelf("cards", &self.cards)
+                            .free_scrolling()
+                            .h(px(100.))
+                            .flex_none()
+                            .children((0..self.count).map(|_| div().size(px(100.)).flex_none())),
+                    )
+            }
+        }
+        let mut cx = headless();
+        let host = cx.update(|cx| GpuiHost::builder().quit_when_empty(false).start(cx, |_| {}));
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        let mut stale = Vec::new();
+        for (row, name) in ["tree", "form", "shelf"].into_iter().enumerate() {
+            let view = cx.update(|cx| {
+                host.update(cx, |app| {
+                    let opts = WindowOptions::main(name).size(size(px(320.), px(300.)));
+                    app.open_window(opts, |_, cx| cx.new(|_| Views { count: 20, cards: ShelfHandle::new() }))
+                })
+            });
+            settle(&mut cx, &host);
+            let y = row as u32 * 100;
+            let horizontal = name == "shelf";
+            let handle = host.window_handle(view.id()).unwrap();
+            let rim = |w: &gpui::Window| {
+                let image = w.render_to_image().unwrap();
+                let scale = image.width() / 320;
+                let (x, y) = if horizontal { (0, y + 50) } else { (160, y) };
+                image.get_pixel(x * scale, y * scale)[0]
+            };
+            let idle = cx.update_window(handle, |_, w, _| rim(w)).unwrap();
+            let (dx, dy) = if horizontal { (40., 0.) } else { (0., 40.) };
+            send(
+                &mut cx,
+                &host,
+                view.id(),
+                PlatformInput::Scroll(ScrollEvent {
+                    position: point(px(160.), px(y as f32 + 50.)),
+                    delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                    modifiers: Default::default(),
+                    touch_phase: TouchPhase::Started,
+                    source: ScrollSource::Pointer,
+                }),
+            );
+            settle(&mut cx, &host);
+            assert!(idle.abs_diff(cx.update_window(handle, |_, w, _| rim(w)).unwrap()) > 24, "{name} did not glow");
+            host.job(|app| {
+                view.root().update(app, |v, cx| {
+                    v.count = 1;
+                    cx.notify();
+                })
+            });
+            // Read back before GPUI can flush effects and draw a second frame.
+            let first = cx
+                .update_window(handle, |_, w, cx| {
+                    w.draw(cx).clear(cx);
+                    rim(w)
+                })
+                .unwrap();
+            if first != idle {
+                stale.push(name);
+            }
+        }
+        assert!(stale.is_empty(), "held glow survived the new layout on {stale:?}");
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn adwaita_overshoot() {
         use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
         struct Canvas(bool);
@@ -1756,6 +1840,11 @@ fn main() {
         ("gate_m4::adwaita_revealed_sidebar_scrolls", gate_m4::adwaita_revealed_sidebar_scrolls),
         #[cfg(target_os = "linux")]
         ("gate_m4::fluent_sidebar_scrolls", gate_m4::fluent_sidebar_scrolls),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m4::adwaita_held_glow_clears_on_the_first_frame_that_fits",
+            gate_m4::adwaita_held_glow_clears_on_the_first_frame_that_fits,
+        ),
         #[cfg(target_os = "linux")]
         ("gate_m4::adwaita_overshoot", gate_m4::adwaita_overshoot),
         #[cfg(target_os = "linux")]

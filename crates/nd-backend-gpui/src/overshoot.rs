@@ -112,19 +112,26 @@ impl crate::render::Build<'_> {
         window: &Window,
     ) -> Option<gpui::AnyElement> {
         use gpui::{IntoElement, Styled};
-        let pull = self.backend.gestures.overshoot(self.window_id, id);
-        if pull == Point::default() {
+        let win = self.window_id;
+        if self.backend.gestures.overshoot(win, id) == Point::default() {
             return None;
         }
+        let gestures = self.backend.gestures.clone();
         let dark = self.theme().is_dark();
         let corners = radii(style, window);
         Some(
-            gpui::canvas(|_, _, _| (), move |bounds, _, window, _| paint(window, bounds, corners, dark, pull))
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .into_any_element(),
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    // Binding the laid-out extent earlier in this paint can clear a held pull.
+                    paint(window, bounds, corners, dark, gestures.overshoot(win, id));
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .into_any_element(),
         )
     }
 }
