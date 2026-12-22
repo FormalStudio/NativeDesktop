@@ -191,8 +191,11 @@ its narrower margins and neutral selection. A sorted table column shows a direct
 
 Size columns to the view width minus twice `theme.spacing.list_gutter` and leave the cell
 padding to nd. Use `.narrow_inset()` in a compact pane for a 6 px gutter on each side and
-subtract twice `theme.spacing.narrow_list_gutter` instead. Both styles leave their gutters
-available to start a rubber band. On other presets `.narrow_inset()` behaves like `.inset()`.
+subtract twice `theme.spacing.narrow_list_gutter` instead. On other presets
+`.narrow_inset()` behaves like `.inset()`.
+
+Tables and grids support rubber-band selection. In an inset table, drag from either gutter
+into the rows to select them. A drag that stays in the gutter selects no rows.
 
 <!-- docs:snippet examples/scroll/src/lib.rs#table -->
 
