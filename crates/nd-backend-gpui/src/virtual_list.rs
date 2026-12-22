@@ -1001,18 +1001,23 @@ impl gpui::Element for VirtualList {
                 let line = Bounds::new(at, size(view.size.width - inset * 2., px(2.)));
                 window.paint_quad(fill(line, self.accent).corner_radii(px(1.)));
             }
+            let row_ring = |b: Bounds<Pixels>, color, radius| {
+                let b = if grid {
+                    b
+                } else {
+                    Bounds::new(point(view.origin.x, b.origin.y), size(view.size.width, b.size.height))
+                };
+                let (bounds, radius) =
+                    if self.props.inset { (self.sidebar.inner(b), self.selection_radius) } else { (b, radius) };
+                let mut ring = gpui::outline(bounds, color, gpui::BorderStyle::Solid).corner_radii(radius);
+                ring.border_widths = px(2.).into();
+                ring
+            };
             let target = self.presenters.borrow().get(&self.node).and_then(|p| p.drop_row);
             if let Some((_, b)) =
                 target.and_then(|t| prepainted.placed.iter().find(|(i, _)| self.rows[*i].tag.row == t))
             {
-                let b = if self.props.kind == ListKind::Grid {
-                    *b
-                } else {
-                    Bounds::new(point(view.origin.x, b.origin.y), size(view.size.width, b.size.height))
-                };
-                let mut ring = gpui::outline(b, self.accent, gpui::BorderStyle::Solid).corner_radii(px(6.));
-                ring.border_widths = (px(2.)).into();
-                window.paint_quad(ring);
+                window.paint_quad(row_ring(*b, self.accent, px(6.)));
             }
             // The keyboard's row carries the ring only where the selection does not already mark
             // it (a Ctrl+arrow walk), as in Finder: a focused list's selection is its tint, and a

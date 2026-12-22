@@ -368,6 +368,7 @@ fn rows_carry_files_out_of_the_window() {
 
 /// Three rows in a sidebar's list that takes files.
 struct Slots {
+    onto: bool,
     list: ListState<u32>,
     log: Log,
 }
@@ -378,6 +379,7 @@ impl Render for Slots {
         div().size_full().child(
             list("slots", &self.list, |row: u32, _, _| div().h(px(32.)).px(px(12.)).child(format!("Tab {row}")))
                 .inset()
+                .when(self.onto, |list| list.drop_on(|row| *row == 2))
                 .accepts_drops([DragItem::FILES])
                 .on_drop(move |e: &RowDropped<u32>, _, _| {
                     log.borrow_mut().push(format!("{:?} at {}", e.key, e.index));
@@ -386,9 +388,7 @@ impl Render for Slots {
     }
 }
 
-/// The lower half of a row is the slot after it: the line sits between it and the next, and the
-/// drop reports that slot with the row it was over.
-fn drag_over_a_list_marks_the_slot() {
+fn open_slots(onto: bool) -> Rig {
     let mut cx = headless();
     let log: Log = Rc::default();
     let l = log.clone();
@@ -405,7 +405,7 @@ fn drag_over_a_list_marks_the_slot() {
                 cx.new(|cx| {
                     let mut list = ListState::new(cx);
                     list.set_items(0..3, cx);
-                    Slots { list, log: l }
+                    Slots { list, log: l, onto }
                 })
             });
             opened = Some((handle.id(), handle.root().clone()));
@@ -414,7 +414,13 @@ fn drag_over_a_list_marks_the_slot() {
     frames(&mut cx, &host, 6);
     let (window, view) = opened.expect("window");
     let list = host.read(|app| view.read(app).list.clone());
-    let mut r = Rig { cx, host, window, list, log, fallback: Rc::default(), over: Rc::default() };
+    Rig { cx, host, window, list, log, fallback: Rc::default(), over: Rc::default() }
+}
+
+/// The lower half of a row is the slot after it: the line sits between it and the next, and the
+/// drop reports that slot with the row it was over.
+fn drag_over_a_list_marks_the_slot() {
+    let mut r = open_slots(false);
     let slots = r.bounds("slots", None);
     let (x, y) = (slots.origin.x + 40., slots.origin.y + 24.);
     let paths = ExternalPaths(vec![PathBuf::from("/tmp/a.txt")].into());
@@ -435,6 +441,26 @@ fn drag_over_a_list_marks_the_slot() {
     assert_eq!(r.take(), ["Some(1) at 1"], "the upper half of a row is the slot before it");
     r.files(&["/tmp/a.txt"], (x, slots.origin.y + 120.));
     assert_eq!(r.take(), ["None at 3"], "past the last row");
+    let mut r = open_slots(true);
+    let position = point(px(x), px(slots.origin.y + 80.));
+    let paths = ExternalPaths(vec![PathBuf::from("/tmp/a.txt")].into());
+    r.dispatch(vec![
+        PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
+        PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+    ]);
+    if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_some() {
+        let handle = r.host.window_handle(r.window).unwrap();
+        let image = r.cx.capture_screenshot(handle).unwrap();
+        let scale = image.width() / 240;
+        let ink = |x: u32, y: u32| *image.get_pixel(x * scale, y * scale);
+        let bg = ink(12, 80);
+        let ring = ink(24, 80);
+        assert_ne!(ring, bg);
+        assert_eq!(ink(0, 80), bg);
+        assert_eq!(ink(120, 64), bg);
+        assert_eq!(ink(120, 65), ring);
+        assert_eq!(ink(26, 66), bg);
+    }
 }
 
 struct Pins {
