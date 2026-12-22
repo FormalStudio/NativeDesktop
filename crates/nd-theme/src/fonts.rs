@@ -190,7 +190,7 @@ mod desktop {
         if let Some(ratio) = line_ratio {
             let body = &mut styles[TextStyle::Body];
             let height = body.size * ratio;
-            body.line_height = (height - height * f32::EPSILON).ceil();
+            body.line_height = (height - height * (4. * f32::EPSILON)).ceil();
         }
         styles
     }
@@ -381,11 +381,20 @@ mod tests {
     #[test]
     fn integral_body_line_height_does_not_gain_a_pixel() {
         use crate::{Metrics, Preset, TextStyle::Body};
-        let styles = scaled_styles(Some("Sans 13"), 1.25, Some(1.2));
-        assert_eq!(styles[Body].line_height.as_f32(), 26.);
-        let mut metrics = Metrics::preset(Preset::Adwaita);
-        metrics.scale_adwaita_controls(styles);
-        assert_eq!(metrics.control.regular.as_f32(), 36.);
+        for (font, scale, ratio, line) in [("Sans 13", 1.25, 1.2, 26.), ("Sans 22", 1.2, 1.25, 44.)] {
+            let styles = scaled_styles(Some(font), scale, Some(ratio));
+            assert_eq!(styles[Body].line_height.as_f32(), line);
+            let mut metrics = Metrics::preset(Preset::Adwaita);
+            metrics.scale_adwaita_controls(styles);
+            assert_eq!(metrics.control.regular.as_f32(), line + 10.);
+        }
+    }
+
+    #[test]
+    fn fractional_body_line_height_rounds_up() {
+        use crate::TextStyle::Body;
+        let styles = scaled_styles(Some("Sans 22px"), 1., Some(1.2));
+        assert_eq!(styles[Body].line_height.as_f32(), 27.);
     }
 
     #[test]
