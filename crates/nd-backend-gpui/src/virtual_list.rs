@@ -1245,10 +1245,7 @@ pub(crate) fn header(
                 .w(px(c.width))
                 .flex_shrink_0()
                 .px(px(6.))
-                .when(caption.is_some(), |d| {
-                    // Files adds a 24 px gutter before GtkColumnView's 6 px label padding.
-                    d.pl(px(if i == 0 { 30. } else { 7. }))
-                })
+                .when(caption.is_some() && i > 0, |d| d.pl(px(7.)))
                 .flex()
                 .items_center()
                 .overflow_hidden()

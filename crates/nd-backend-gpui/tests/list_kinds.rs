@@ -155,8 +155,18 @@ fn table_header_follows_the_preset() {
                 let image = image::load_from_memory(&capture.png).unwrap().to_rgb8();
                 let scale = image.width() / 400;
                 let bg = image.get_pixel(0, 0);
-                let first = (0..150 * scale).find(|&x| (0..30 * scale).any(|y| image.get_pixel(x, y) != bg));
-                assert!((30 * scale..34 * scale).contains(&first.unwrap()), "label starts at {first:?}");
+                for (column, inset) in [6, 7, 7].into_iter().enumerate() {
+                    let id = host.read(|app| app.node_with_id(window, &format!("cell-{column}")).unwrap().0);
+                    let cell = host.backend().bounds(id).unwrap();
+                    let left = cell.origin.x as u32 * scale;
+                    let right = left + cell.size.width as u32 * scale;
+                    let first = (left..right).find(|&x| (0..30 * scale).any(|y| image.get_pixel(x, y) != bg)).unwrap();
+                    let expected = left + inset * scale;
+                    assert!(
+                        (expected..expected + 3 * scale).contains(&first),
+                        "column {column}: title {first}, cell {left}"
+                    );
+                }
                 assert!((0..image.width()).all(|x| image.get_pixel(x, 30 * scale - 1) == bg));
             }
         } else {
