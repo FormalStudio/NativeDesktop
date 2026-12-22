@@ -52,8 +52,9 @@ The Gallery shows one page per component. Select a component in its source list,
 - `button`, `icon_button`, `button_group`: the system bezel on macOS, adjustable with
   [overrides](../concepts/overrides.md). Use `.tooltip("Grid View")` to name an icon button,
   including one in a toolbar. On Adwaita the tooltip appears after half a second, centered
-  below the control or above it when there is too little space below. Source list actions
-  also show their tooltips on hover.
+  below the control or above it when there is too little space below. Long tips wrap at
+  50 characters or the available width, with 6 px clear at the window edges. Source list
+  actions also show their tooltips on hover.
   For a path bar, use `button("home", "Home").flat()`. It draws a borderless button with
   regular-weight text and 10 px of padding on each side on GPUI. AppKit uses its native
   borderless button. Use `.borderless()` to keep the usual text weight and padding.

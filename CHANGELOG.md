@@ -11,7 +11,8 @@ and the one it moves to.
 - `button("home", "Home").flat()` makes a compact, regular-weight text button for path bars.
 
 - On Adwaita, buttons, toolbar items, source list actions and tab strips show their tooltips
-  on hover. The sidebar toggle and icon segments use the same tooltip style.
+  on hover. The sidebar toggle and icon segments use the same tooltip style. Long tips wrap
+  and stay at least 6 px from the window edges.
 
 - On Adwaita, selected grid items have rounded corners like `GtkGridView`. Full-width list
   and table selections stay square.

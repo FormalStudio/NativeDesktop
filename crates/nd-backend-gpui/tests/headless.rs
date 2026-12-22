@@ -320,7 +320,10 @@ mod gate_m2 {
                         .pt(px(48.))
                         .gap(px(48.))
                         .child(button("home", "Home").tooltip("Go Home"))
-                        .child(tab_strip("tabs").tab("one", "One").tab("two", "Two").tooltip("Switch Tab")),
+                        .child(tab_strip("tabs").tab("one", "One").tab("two", "Two").tooltip("Switch Tab"))
+                        .child(h_flex().w_full().child(icon_button("back", Icon::ArrowLeft).tooltip(
+                            "Return to the folder you were viewing before you opened the current folder. This also works if you navigated there from another tab or window.",
+                        ))),
                 )
             }
         }
@@ -372,6 +375,28 @@ mod gate_m2 {
             move_to(&mut cx, 20., 315.);
             assert_eq!(tip(), None, "{id} after leaving");
         }
+        let back = by_test_id(&host, window, "back").bounds.unwrap();
+        move_to(&mut cx, back.origin.x + 10., back.origin.y + 10.);
+        let frame = || image::load_from_memory(&host.job(|app| app.capture(window)).unwrap().png).unwrap().to_luma8();
+        let before = frame();
+        cx.advance_clock(Duration::from_millis(500));
+        settle(&mut cx, &host);
+        let after = frame();
+        let scale = after.width() as f32 / 400.;
+        let mut edges = (after.width(), after.height(), 0, 0);
+        for (x, y, pixel) in after.enumerate_pixels() {
+            if pixel[0] < 110 && before.get_pixel(x, y)[0] > 150 {
+                edges.0 = edges.0.min(x);
+                edges.1 = edges.1.min(y);
+                edges.2 = edges.2.max(x + 1);
+                edges.3 = edges.3.max(y + 1);
+            }
+        }
+        let (left, top, right, bottom) = edges;
+        assert!(bottom > top && (bottom - top) as f32 >= 64. * scale, "wrapped tip at {edges:?}, owner {back:?}");
+        assert!(left as f32 >= 6. * scale && (after.width() - right) as f32 >= 6. * scale, "{edges:?}");
+        assert!(top as f32 >= 6. * scale && bottom as f32 <= (back.origin.y - 4.) * scale, "{edges:?}");
+        assert!(after.get_pixel(left, top)[0] > 150, "rounded corner");
     }
 
     pub fn keys_reach_nd_dispatch_before_gpui() {

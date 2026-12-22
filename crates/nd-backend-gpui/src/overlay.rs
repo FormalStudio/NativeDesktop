@@ -80,22 +80,48 @@ struct AdwaitaTip {
 
 impl gpui::Render for AdwaitaTip {
     fn render(&mut self, window: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        let gap = point(px(0.), px(4.));
-        let below = self.owner.bottom_center() + gap;
-        let (position, anchor) = if below.y + px(32.) <= window.viewport_size().height {
-            (below, Anchor::TopCenter)
-        } else {
-            (self.owner.top_center() - gap, Anchor::BottomCenter)
-        };
-        let label = self
+        let owner = self.owner;
+        let viewport = window.viewport_size();
+        let margin = window.client_inset().unwrap_or_default() + px(6.);
+        let room = viewport - gpui::size(margin * 2., margin * 2.);
+        let text = window.text_system();
+        let font = text.resolve_font(&gpui::font(self.family.clone()));
+        let ch = text.ch_advance(font, self.size).unwrap_or(self.size * 0.5);
+        let mut label = self
             .style
             .apply(div())
             .font_family(self.family.clone())
             .text_size(self.size)
             .line_height(px(18.))
-            .whitespace_nowrap()
-            .child(self.text.clone());
-        anchored().position(position).anchor(anchor).snap_to_window().child(label)
+            .max_w((ch * 50. + px(22.)).min(room.width.max(px(0.))))
+            .max_h(room.height.max(px(0.)))
+            .overflow_hidden()
+            .child(self.text.clone())
+            .into_any_element();
+        canvas(
+            move |_, window, cx| {
+                let size = label.layout_as_root(
+                    gpui::size(gpui::AvailableSpace::MaxContent, gpui::AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                );
+                let x = owner.center().x - size.width / 2.;
+                let below = owner.bottom() + px(4.);
+                let above = owner.top() - px(4.) - size.height;
+                let y = if below + size.height <= viewport.height - margin
+                    || above < margin && owner.center().y < viewport.height / 2.
+                {
+                    below
+                } else {
+                    above
+                };
+                let x = x.min(viewport.width - margin - size.width).max(margin);
+                let y = y.min(viewport.height - margin - size.height).max(margin);
+                label.prepaint_at(point(x.round(), y.round()), window, cx);
+                label
+            },
+            |_, mut label, window, cx| label.paint(window, cx),
+        )
     }
 }
 
