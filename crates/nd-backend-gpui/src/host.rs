@@ -892,13 +892,16 @@ impl Inner {
             if !self.single_canvas {
                 let weak = Rc::downgrade(self);
                 let mut last_origin = window.bounds().origin;
+                if let Ok(mut app) = self.app.try_borrow_mut() {
+                    app.set_window_origin(id, point_of(last_origin));
+                }
                 let moved = cx.observe_window_bounds(window, move |_, window, cx| {
                     let b = window.bounds();
                     if b.origin == last_origin {
                         return;
                     }
                     last_origin = b.origin;
-                    let origin = nd_ui::Point { x: b.origin.x.as_f32(), y: b.origin.y.as_f32() };
+                    let origin = point_of(b.origin);
                     let weak = weak.clone();
                     cx.defer(move |cx| {
                         let Some(inner) = weak.upgrade() else { return };

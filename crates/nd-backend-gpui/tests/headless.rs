@@ -408,6 +408,38 @@ mod gate_m2 {
         assert_eq!(count_text(&host, window), "0", "the other window is untouched");
     }
 
+    pub fn resizing_a_centred_window_reports_its_origin() {
+        let mut cx = headless();
+        let mut id = None;
+        let reported = Rc::new(Cell::new(None));
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let observed = reported.clone();
+                let handle = app.open_window(WindowOptions::main("main").size(size(px(400.), px(200.))), |w, cx| {
+                    w.on_frame_changed(move |w, _| observed.set(Some(w.origin())));
+                    cx.new(|_| TitleRow)
+                });
+                id = Some(handle.id());
+            })
+        });
+        settle(&mut cx, &host);
+        assert_eq!(reported.get(), None, "opening is not a frame change");
+        let handle = host.window_handle(id.expect("window")).expect("handle");
+        let origin = cx.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    let origin = window.bounds().origin;
+                    window.resize(size(px(500.), px(300.)));
+                    window.bounds_changed(cx);
+                    assert_eq!(window.bounds().origin, origin);
+                    nd_ui::Point { x: origin.x.as_f32(), y: origin.y.as_f32() }
+                })
+                .expect("window")
+        });
+        settle(&mut cx, &host);
+        assert_eq!(reported.get(), Some(Some(origin)));
+    }
+
     pub fn titlebar_insets_come_from_the_os_hooks() {
         let mut cx = headless();
         let mut window = None;
@@ -1107,6 +1139,10 @@ fn main() {
         ("gate_m2::fluent_access_keys_press_buttons", gate_m2::fluent_access_keys_press_buttons),
         ("gate_m2::fluent_pressed_button_drops_its_elevation", gate_m2::fluent_pressed_button_drops_its_elevation),
         ("gate_m2::windows_open_and_close_with_the_app", gate_m2::windows_open_and_close_with_the_app),
+        (
+            "gate_m2::resizing_a_centred_window_reports_its_origin",
+            gate_m2::resizing_a_centred_window_reports_its_origin,
+        ),
         ("gate_m2::titlebar_insets_come_from_the_os_hooks", gate_m2::titlebar_insets_come_from_the_os_hooks),
         (
             "gate_m2::embedded_controls_inherit_the_title_rows_opacity",
