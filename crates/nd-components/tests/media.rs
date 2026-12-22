@@ -749,6 +749,20 @@ fn chat_view(s: &Chat, cx: &mut Context<Host<Chat>>) -> AnyElement {
 }
 
 #[test]
+fn composer_uses_the_platform_send_mark_for_a_missing_symbol() {
+    let mut draft = Draft::default();
+    draft.text = "hello".into();
+    let rig = Rig::new(draft, |draft, _| {
+        let icon = Icon::symbolic("nd-missing-symbolic", Icon::CircleArrowUp);
+        composer("composer", draft).send_icon(icon, "Send").into_any_element()
+    });
+    let props = rig.props::<nd_ui::ButtonProps>("composer.send");
+    let fallback =
+        if nd_theme::Preset::current() == nd_theme::Preset::MacOs { Icon::CircleArrowUp } else { Icon::Send };
+    assert_eq!(props.icon.as_deref(), Some(Icon::symbolic("nd-missing-symbolic", fallback).lucide()));
+}
+
+#[test]
 fn composer_field_grows_submits_on_return_and_takes_media() {
     let mut rig = Rig::new(Chat::default(), chat_view);
     let field = rig.props::<TextAreaProps>("composer.field");

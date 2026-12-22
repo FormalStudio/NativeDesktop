@@ -1267,16 +1267,15 @@ impl<'a> Build<'a> {
         // An icon-only button draws its glyph; one with no glyph here shows its tooltip. An
         // accent button with a circled icon (the composer's send) is the filled circle itself,
         // with the bare mark in it, as Messages draws it.
-        let explicit_fill = props.style.background.as_ref().and_then(|f| f.color()).and_then(|b| b.as_solid());
-        let filled_circle = (props.variant == ButtonVariant::Accent || explicit_fill.is_some())
-            && props.label.is_empty()
-            && props.icon.as_deref().is_some_and(|i| i.strip_prefix("circle-").and_then(Glyph::named).is_some());
+        let explicit = props.style.background.as_ref().and_then(|f| f.color()).and_then(|b| b.as_solid());
+        let accent = props.variant == ButtonVariant::Accent || explicit.is_some();
+        // A text size on an icon-only button sizes its glyph, as AppKit sizes a symbol from the
+        // button's font: a player's play button over its skips.
+        let icon = props.style.text.font_size.map_or(px(16.), |s| s.to_pixels(px(16.)));
         let button_icon = props.icon.as_deref().and_then(nd_icons::Icon::from_name);
-        let glyph = match props.icon.as_deref() {
-            _ if !props.label.is_empty() => None,
-            Some(icon) if filled_circle => icon.strip_prefix("circle-").and_then(Glyph::named),
-            _ => button_icon.map(Glyph::of),
-        };
+        let glyph = button_icon.filter(|_| props.label.is_empty()).map(Glyph::of);
+        let mark = glyph.filter(|_| accent).and_then(|g| g.bare_mark(icon, window.scale_factor()));
+        let glyph = mark.or(glyph);
         let label = if props.label.is_empty() {
             props
                 .tooltip
@@ -1287,9 +1286,6 @@ impl<'a> Build<'a> {
         } else {
             props.label.clone()
         };
-        // A background the element sets is the bezel colour, as on AppKit.
-        let explicit = explicit_fill;
-        let accent = props.variant == ButtonVariant::Accent || explicit.is_some();
         let (fill, ink) = match explicit {
             Some(fill) => (fill, props.style.text.color.unwrap_or_else(|| readable_ink(fill))),
             None if accent => (theme.accent, theme.text.on_accent),
@@ -1381,9 +1377,6 @@ impl<'a> Build<'a> {
             .on_mouse_up(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
         // A labelled button with an icon leads with it, as libadwaita's button content does.
         let leading = button_icon.filter(|_| !props.label.is_empty()).map(Glyph::of);
-        // A text size on an icon-only button sizes its glyph, as AppKit sizes a symbol from the
-        // button's font: a player's play button over its skips.
-        let icon = props.style.text.font_size.map_or(px(16.), |s| s.to_pixels(px(16.)));
         button = match (glyph, leading) {
             (Some(g), _) if adwaita.is_some() => {
                 button.size(px(34.)).child(crate::forms::glyph::glyph(g, icon, ink, px(1.75)))
@@ -1410,7 +1403,7 @@ impl<'a> Build<'a> {
             (None, None) if fluent.is_some() => button.px(px(11.)).min_h(px(32.)).child(label),
             (None, None) => button.px(px(12.)).py(px(4.)).child(label),
         };
-        let circle = props.bezel == Bezel::Circle || filled_circle;
+        let circle = props.bezel == Bezel::Circle || mark.is_some();
         // The elevation edge follows the button's outline, which a circle rounds fully.
         let edge_radius = if circle { px(999.) } else { theme.radius.md };
         if bezel {

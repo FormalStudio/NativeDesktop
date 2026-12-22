@@ -33,6 +33,24 @@ impl Glyph {
         Glyph(icon, None)
     }
 
+    #[cfg(target_os = "linux")]
+    fn symbol(self, size: Pixels, scale: f32) -> Option<(std::sync::Arc<str>, std::sync::Arc<[u8]>)> {
+        if !ADWAITA.get() {
+            return None;
+        }
+        nd_icons::symbolic(self.0, self.1, size.as_f32().round().max(1.) as u32, scale.ceil() as u32)
+    }
+
+    pub(crate) fn bare_mark(self, _size: Pixels, _scale: f32) -> Option<Self> {
+        let fallback = self.0.fallback();
+        let mark = Self::named(fallback.lucide().strip_prefix("circle-")?)?;
+        #[cfg(target_os = "linux")]
+        if self.0 != fallback && self.symbol(_size, _scale).is_some() {
+            return None;
+        }
+        Some(mark)
+    }
+
     /// The glyph for a Lucide icon name (what a button's `icon` carries), when nd or the app
     /// has an icon by that name.
     pub fn named(name: &str) -> Option<Self> {
@@ -116,13 +134,7 @@ fn paint_glyph(
             .translate(centre.scale(-scale))
     };
     #[cfg(target_os = "linux")]
-    if ADWAITA.get()
-        && let Some((key, bytes)) = nd_icons::symbolic(
-            glyph.0,
-            glyph.1,
-            bounds.size.width.as_f32().round().max(1.) as u32,
-            window.scale_factor().ceil() as u32,
-        )
+    if let Some((key, bytes)) = glyph.symbol(bounds.size.width, window.scale_factor())
         && window.paint_svg_with_fit(bounds, key.into(), Some(&bytes), transformation, color, true, cx).is_ok()
     {
         return;

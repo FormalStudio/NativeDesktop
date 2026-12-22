@@ -332,10 +332,7 @@ impl IntoElement for Composer {
         // WinUI's accent button and libadwaita's suggested circular one carry a paper plane beside
         // the field, as Phone Link and Fractal send; Messages' arrow sits inside it.
         let inside = look == Preset::MacOs;
-        let send_icon = match (inside, send_icon) {
-            (false, Icon::CircleArrowUp) => Icon::Send,
-            (_, icon) => icon,
-        };
+        let send_icon = if inside { send_icon } else { send_icon.replace_fallback(Icon::CircleArrowUp, Icon::Send) };
         let send_button = has_send.then(|| {
             let button = icon_button(child("send"), send_icon).size(px(COMPOSER_ROW)).flex_none();
             match look {

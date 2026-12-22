@@ -25,6 +25,8 @@ struct Symbols;
 impl Render for Symbols {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let grid = Icon::symbolic("view-grid-symbolic", Icon::Image);
+        let missing = Icon::symbolic("nd-missing-symbolic", Icon::CircleCheck);
+        let circled = Icon::symbolic("view-grid-symbolic", Icon::CircleCheck);
         h_flex()
             .size_full()
             .items_start()
@@ -34,6 +36,10 @@ impl Render for Symbols {
             )
             .child(icon_button("grid", grid))
             .child(icon_button("toggle", grid).tooltip("Grid View"))
+            .child(icon_button("missing", missing).accent())
+            .child(icon_button("check", Icon::CircleCheck).accent())
+            .child(icon_button("circled", circled).accent())
+            .child(icon_button("regular", grid).accent())
     }
 }
 
@@ -74,6 +80,22 @@ fn desktop_symbols_match_librsvg_across_theme_changes() {
         let capture = host.job(|app| app.capture(window)).unwrap();
         let image = image::load_from_memory(&capture.png).unwrap().to_rgb8();
         let scale = image.width() / 320;
+        let button = |name| {
+            let id = host.read(|app| app.node_with_id(window, name).unwrap().0);
+            let bounds = host.backend().bounds(id).unwrap();
+            image::imageops::crop_imm(
+                &image,
+                bounds.origin.x as u32 * scale,
+                bounds.origin.y as u32 * scale,
+                bounds.size.width as u32 * scale,
+                bounds.size.height as u32 * scale,
+            )
+            .to_image()
+        };
+        assert!(button("missing") == button("check"), "{theme}: missing symbol uses the circled fallback");
+        if nd_icons::symbolic(Icon::Image, Some("view-grid-symbolic"), 16, scale).is_some() {
+            assert!(button("circled") == button("regular"), "{theme}: found symbol keeps its own shape");
+        }
         let edge = 16 * scale;
         for (i, name) in NAMES.iter().enumerate() {
             let Some(path) = nd_icons::themed(name, 16, scale) else { continue };
