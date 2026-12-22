@@ -136,12 +136,15 @@ too, so give each action a button or a key as well.
 
 `div().overflow_y_scroll()` (and `overflow_x_scroll`, `overflow_scroll`) makes a scroll view.
 On macOS, it's an `NSScrollView` with native momentum and elastic overscroll. On the GPUI
-backends, the framework provides both:
+backends, the framework handles momentum and the response at an edge.
 
 - Momentum decays exponentially. Linux uses GTK's friction of 4 per second. Other platforms
   retain 0.998 of the velocity per millisecond. The path is the same at 60 Hz and 240 Hz.
-- The rubber band uses `x * d * c / (d + c * x)` with `c = 0.55`, and a critically damped spring
-  brings the content back.
+- On Linux with Adwaita, pushing past an edge with a touchpad or touchscreen leaves the content
+  in place. A glow grows along that edge and fades when you lift your fingers. A fling that
+  reaches the edge does the same. A mouse wheel stops at the edge. An axis that fits shows no glow.
+- On backends with elastic scrolling, the rubber band uses `x * d * c / (d + c * x)` with
+  `c = 0.55`. A critically damped spring brings the content back.
 
 Linux follows the desktop's natural scrolling setting. On Wayland, finger scrolling keeps
 fractional pixel deltas and lift ends the scroll. Resting a finger on the touchpad stops a fling
@@ -154,8 +157,9 @@ delta over the same target. XWayland can combine the touchpad and mouse into a s
 When it does, nd treats scrolling as wheel input, so it never turns a page. Use native Wayland
 for two-finger page swipes in that session.
 
-With reduced motion, Linux skips flings, rubber-banding and the built-in page slide. A custom
-page handler still gets progress and the final outcome.
+With reduced motion, Linux skips flings, rubber-banding and the built-in page slide. Adwaita
+shows the glow during the pull and clears it on release. A custom page handler still gets
+progress and the final outcome.
 
 Lists scroll the same way. For details, see [virtualization](virtualization.md).
 
@@ -166,7 +170,8 @@ that axis wins: a scroller with room, a row swipe, or a page swipe. So a row swi
 vertical list never fights the list, and a horizontal scroller inside a vertical one keeps its
 own axis. On Linux, a shelf takes a horizontal swipe only if it can scroll in that direction.
 At the first card a back swipe reaches the page. At the last card a forward swipe does the
-same. Reversing direction after the axis locks keeps the swipe with its original owner.
+same. When no page or outer view takes the swipe, the shelf can show the edge glow.
+Reversing direction after the axis locks keeps the swipe with its original owner.
 
 A row of lists wider than the window, as a column browser lays them out, is an `h_flex` with
 `overflow_x_scroll()` around fixed-width, `flex_shrink_0()` columns. A sideways wheel or swipe
