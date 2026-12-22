@@ -5,6 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
+- On Adwaita, `.inset()` lists and tables in the content pane give rows a 24 px side margin
+  and align padded cells with their column titles.
+
 - On Adwaita and Fluent, pressing a button or scrolling cancels a pending tooltip.
   Leaving the window or switching to another window also dismisses visible and pending tooltips.
 

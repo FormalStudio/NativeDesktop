@@ -178,9 +178,11 @@ details, see [gestures](gestures.md).
 
 ## Tables, grids, and trees
 
-The other three elements take the same state. With the Adwaita preset, an `.inset()` list
-in the content pane shows the accent on selected rows while it has keyboard focus. A sidebar
-keeps its neutral selection. A sorted table column shows a direction icon beside its title.
+The other three elements take the same state. On Adwaita, use `.inset()` on a list or table
+in the content pane to give rows a 24 px side margin. Row content and the first column
+title start 6 px inside that margin. Cells include their own padding, so the titles line up
+with the content. Keyboard focus gives the selection the accent colour. A sidebar keeps
+its narrower margins and neutral selection. A sorted table column shows a direction icon beside its title.
 
 <!-- docs:snippet examples/scroll/src/lib.rs#table -->
 

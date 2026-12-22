@@ -1208,17 +1208,22 @@ fn paint_disclosure(window: &mut gpui::Window, b: Bounds<Pixels>, expanded: bool
     window.paint_path(path, color);
 }
 
+pub(crate) fn cell_leading(column: usize) -> Pixels {
+    px(if column == 0 { 6. } else { 7. })
+}
+
 /// A table's header: column titles, clicking a sortable one reports `SortChanged`.
 pub(crate) fn header(
     columns: &[nd_virtual::Column],
     look: &crate::render::Look,
     text: gpui::Hsla,
     caption: Option<nd_theme::TypeStyle>,
+    gutter: Pixels,
     emit: Emit,
     wake: Wake,
 ) -> AnyElement {
     use gpui::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div};
-    let row = div().flex().flex_row().w_full().text_color(text);
+    let row = div().flex().flex_row().w_full().px(gutter).text_color(text);
     let mut row = match caption {
         Some(style) => row
             .h(style.line_height.max(px(24.)) + px(6.))
@@ -1243,7 +1248,7 @@ pub(crate) fn header(
                 .w(px(c.width))
                 .flex_shrink_0()
                 .px(px(6.))
-                .when(caption.is_some() && i > 0, |d| d.pl(px(7.)))
+                .when(caption.is_some(), |d| d.pl(cell_leading(i)))
                 .flex()
                 .items_center()
                 .overflow_hidden()

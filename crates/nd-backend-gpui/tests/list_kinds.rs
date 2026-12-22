@@ -252,6 +252,59 @@ pub fn grid_fills_lanes_and_reaches_the_end() {
     assert!(bottom <= viewport.origin.y + viewport.size.height + 0.5, "last item fully in view: {last:?}");
 }
 
+struct Inset(ListState<u32>, bool);
+
+impl Render for Inset {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let view = if self.1 {
+            let columns = vec![column("name", "Name").width(208.), column("size", "Size").width(96.)];
+            table("files", &self.0, columns, |row, col, _, _| {
+                let name = ["Documents", "Music", "Pictures", "Videos"][row as usize];
+                let content = if col == 0 { name.to_owned() } else { format!("{} items", row + 2) };
+                div().id(format!("value-{row}-{col}")).h(px(40.)).flex().items_center().child(content)
+            })
+        } else {
+            list("files", &self.0, |row, _, _| div().id(format!("value-{row}-0")).w_full().h(px(40.)))
+        };
+        div().size_full().bg(rgb(0xffffff)).child(view.inset().selection(nd_virtual::Selection::multiple()))
+    }
+}
+
+fn inset_view(table: bool) -> (HeadlessAppContext, GpuiHost, WindowId) {
+    let (mut cx, host, window, _) = open(352., move |cx| {
+        let mut list = ListState::new(cx);
+        list.set_items(vec![0, 1, 2, 3], cx);
+        list.set_selected(vec![1, 2], cx);
+        Inset(list, table)
+    });
+    host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+    frames(&mut cx, &host, 6);
+    (cx, host, window)
+}
+
+fn inset_content_lines_up_with_titles() {
+    for table in [false, true] {
+        let (_cx, host, window) = inset_view(table);
+        let x = |id: &str| {
+            let node = host.read(|app| app.node_with_id(window, id).unwrap().0);
+            host.backend().bounds(node).unwrap().origin.x
+        };
+        assert_eq!(x("value-1-0"), 30.);
+        if table {
+            assert_eq!(x("value-1-1"), 24. + 208. + 7.);
+            let Ok(capture) = host.job(|app| app.capture(window)) else { return };
+            let image = image::load_from_memory(&capture.png).unwrap().to_rgb8();
+            let scale = image.width() / 352;
+            for (id, edge) in [("value-1-0", 0), ("value-1-1", 232)] {
+                let first = (edge * scale..image.width())
+                    .find(|&x| (0..30 * scale).any(|y| image.get_pixel(x, y) != image.get_pixel(0, 0)))
+                    .unwrap();
+                assert!((first as f32 / scale as f32 - x(id)).abs() < 3.);
+            }
+        }
+    }
+}
+
 fn selection_corners_follow_the_view() {
     use nd_theme::{Preset, ThemeRegistry};
 
@@ -615,7 +668,8 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
 }
 
 fn main() {
-    let tests: [(&str, fn()); 10] = [
+    let tests: [(&str, fn()); 11] = [
+        ("gate_m5::gpui_kinds::inset_content_lines_up_with_titles", inset_content_lines_up_with_titles),
         ("gate_m5::gpui_kinds::selection_corners_follow_the_view", selection_corners_follow_the_view),
         ("gate_m5::gpui_kinds::table_header_follows_the_preset", table_header_follows_the_preset),
         (

@@ -415,6 +415,7 @@ pub(crate) struct Build<'a> {
     registry: &'a ThemeRegistry,
     ink: RefCell<Vec<Ink>>,
     tile_ink: RefCell<Option<TileInk>>,
+    inset_cells: Cell<bool>,
     paints: RefCell<Vec<Paint>>,
     /// What covers each node built so far once its fill and its children have painted.
     covers: RefCell<HashMap<NodeId, Hsla>>,
@@ -474,6 +475,7 @@ impl<'a> Build<'a> {
             registry,
             ink: RefCell::new(vec![ink]),
             tile_ink: RefCell::default(),
+            inset_cells: Cell::default(),
             paints: RefCell::default(),
             covers: RefCell::default(),
             under_title: RefCell::default(),
@@ -945,6 +947,11 @@ impl<'a> Build<'a> {
         // colour, WinUI's navigation view with its subtle fill and an accent pill. Other lists
         // keep the pressed control fill.
         let focus = self.ctl(id, true, window, cx, || ()).0.sink;
+        let gutter = (props.inset
+            && matches!(props.kind, nd_virtual::ListKind::List | nd_virtual::ListKind::Table(_))
+            && theme.preset == Preset::Adwaita
+            && !self.in_source_pane(node))
+        .then_some(px(24.));
         let rest = if props.inset { theme.hover(self.top().background) } else { look.control_active };
         let emphasized = if props.inset {
             theme.preset == Preset::Adwaita && focus.ring(window) && !self.in_source_pane(node)
@@ -963,6 +970,7 @@ impl<'a> Build<'a> {
             pill: fluent.then_some(theme.accent),
         };
         let mut target = None;
+        let outer_cells = self.inset_cells.replace(gutter.is_some());
         let rows = node
             .children
             .iter()
@@ -1013,9 +1021,20 @@ impl<'a> Build<'a> {
                     self.node(*c, window, cx)
                 });
                 self.tile_ink.replace(outer);
+                let element = if let Some(gutter) = gutter {
+                    let padding = if props.kind == nd_virtual::ListKind::List { px(6.) } else { px(0.) };
+                    div()
+                        .w_full()
+                        .px(gutter + padding)
+                        .child(div().w_full().overflow_x_hidden().child(element))
+                        .into_any_element()
+                } else {
+                    element
+                };
                 Some(crate::virtual_list::Row { tag, node: *c, element })
             })
             .collect();
+        self.inset_cells.set(outer_cells);
         let header = match &props.kind {
             nd_virtual::ListKind::Table(columns) => {
                 let caption =
@@ -1027,7 +1046,15 @@ impl<'a> Build<'a> {
                 for column in columns {
                     self.text_run(id, &column.title, run, Some(text), None);
                 }
-                Some(crate::virtual_list::header(columns, &look, text, caption, emit.clone(), self.wake.clone()))
+                Some(crate::virtual_list::header(
+                    columns,
+                    &look,
+                    text,
+                    caption,
+                    gutter.unwrap_or_default(),
+                    emit.clone(),
+                    self.wake.clone(),
+                ))
             }
             _ => None,
         };
@@ -1073,6 +1100,12 @@ impl<'a> Build<'a> {
     ) -> AnyElement {
         let mut style =
             if props.titlebar_insets { with_titlebar_insets(&props.style, self.insets) } else { props.style.clone() };
+        if self.inset_cells.get()
+            && let Some(cell) = props.scope.as_ref().and_then(|scope| scope.get::<nd_virtual::CellTag>())
+        {
+            style.padding.left = Some(crate::virtual_list::cell_leading(cell.0).into());
+            style.padding.right = Some(px(6.).into());
+        }
         if let Some(surface) = surface {
             style.background = Some(surface.into());
         }
