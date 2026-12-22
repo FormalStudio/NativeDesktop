@@ -211,6 +211,139 @@ impl Rig {
 
 use nd_backend_gpui::TabGroup as TabGroupInfo;
 
+/// OS chrome that draws nothing and keeps what the backend tells it.
+#[derive(Clone, Default)]
+struct Frame {
+    insets: TitlebarInsets,
+    /// The row the window controls centre in.
+    row: Rc<Cell<Rect>>,
+    title_height: Rc<Cell<f32>>,
+}
+
+impl nd_backend_gpui::OsHooks for Frame {
+    fn titlebar_insets(&self, _: WindowId, _: &gpui::Window) -> Option<TitlebarInsets> {
+        Some(self.insets)
+    }
+
+    fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+        Some(47.)
+    }
+
+    fn window_controls(&self, cx: &nd_backend_gpui::ChromeContext, _: &mut gpui::Window) -> Option<gpui::AnyElement> {
+        use gpui::{IntoElement as _, Styled as _};
+        let row = self.row.clone();
+        let place = gpui::canvas(
+            move |b, _, _| {
+                let (at, size) = (b.origin, b.size);
+                row.set(Rect::new(at.x.as_f32(), at.y.as_f32(), size.width.as_f32(), size.height.as_f32()));
+            },
+            |_, (), _, _| {},
+        );
+        let place = place.absolute().top_0().left_0().right_0();
+        Some(if cx.fills_title_row { place.bottom(px(1.)) } else { place.h(px(46.)) }.into_any_element())
+    }
+
+    fn window_overlay(
+        &self,
+        _: WindowId,
+        _: nd_backend_gpui::Look,
+        title_height: f32,
+        _: &mut gpui::Window,
+    ) -> Option<gpui::AnyElement> {
+        self.title_height.set(title_height);
+        None
+    }
+}
+
+/// A window whose only title row is its sidebar's, and a panel with one of its own.
+struct Folding {
+    edge: bool,
+    panel: bool,
+}
+
+impl Render for Folding {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let panel = self.panel.then(|| panel("panel").child(titlebar().title("Panel")));
+        let places = sidebar().width(px(220.)).child(titlebar().title("Places")).child(div().id("places").h(px(40.)));
+        scaffold()
+            .sidebar(if self.edge { places.collapsed(true).edge_reveal() } else { places })
+            .content(div().id("page").size_full().children(panel))
+    }
+}
+
+struct FoldingRig {
+    r: Rig,
+    frame: Frame,
+    shown: WindowId,
+    view: Entity<Folding>,
+}
+
+/// `count` tabs of [`Folding`] at 800x600, the last one shown.
+fn open_folding(insets: TitlebarInsets, preset: nd_theme::Preset, count: usize, edge: bool) -> FoldingRig {
+    let mut cx = headless();
+    let frame = Frame { insets, ..Frame::default() };
+    let mut views = Vec::new();
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).hooks(frame.clone()).start(cx, |app| {
+            for n in 0..count {
+                let options = WindowOptions::main(format!("t{n}")).size(gpui::size(px(800.), px(600.)));
+                let handle = app.open_window(options.tab_group("t"), |window, cx| {
+                    if count == 2 {
+                        window.on_new_tab(|_, _| {});
+                    }
+                    cx.new(|_| Folding { edge, panel: false })
+                });
+                views.push((handle.id(), handle.root().clone()));
+            }
+        })
+    });
+    let mut theme = nd_theme::ThemeRegistry::new(preset);
+    let mut os = theme.os().clone();
+    os.metrics.reduce_motion = Some(true);
+    theme.set_os(os);
+    host.backend().set_theme(theme);
+    let t = views.iter().map(|(id, _)| *id).collect();
+    let (shown, view) = views.pop().expect("tabs");
+    let mut r = Rig { cx, host, log: Shared::default(), t, u: vec![] };
+    r.settle();
+    FoldingRig { r, frame, shown, view }
+}
+
+impl FoldingRig {
+    fn resize(&mut self, width: f32) {
+        let handle = self.r.handle(self.shown);
+        resize(&mut self.r.cx, handle, width);
+        self.r.settle();
+    }
+
+    fn toggle_sidebar(&mut self) {
+        let (r, shown) = (&mut self.r, self.shown);
+        r.cx.update(|cx| r.host.update(cx, |app| app.window_command(shown, WindowCommand::ToggleSidebar)));
+        r.settle();
+    }
+
+    fn show_panel(&mut self, on: bool) {
+        let (r, view) = (&mut self.r, &self.view);
+        r.cx.update(|cx| r.host.update(cx, |app| view.update(app, |v, cx| (v.panel = on, cx.notify()).1)));
+        r.settle();
+    }
+
+    /// Takes the pointer to the window's leading edge, or off it and the sidebar it revealed.
+    fn reveal_sidebar(&mut self, on: bool) {
+        // The headless pointer starts on the edge, and hiding waits out a grace.
+        for (x, y) in if on { [(290., 300.), (2., 300.)] } else { [(290., 300.), (290., 301.)] } {
+            let at = Point { x, y };
+            let input =
+                SyntheticInput::Pointer { phase: PointerPhase::Move, at, button: MouseButton::Left, click_count: 0 };
+            self.r.input(self.shown, vec![input]);
+            std::thread::sleep(std::time::Duration::from_millis(270));
+            self.r.settle();
+        }
+        let places = by_test_id(&self.r.host, self.shown, "places").is_some_and(|n| n.visible);
+        assert_eq!(places, on, "the edge reveals the sidebar");
+    }
+}
+
 mod gate_m6 {
     use super::*;
 
@@ -448,6 +581,38 @@ mod gate_m6 {
             r.click(shown, first);
             assert_eq!(r.group(shown).selected, r.t[0], "a tab beside the controls takes the press");
         }
+    }
+
+    /// A title row on a panel over the content is not the window's: OS chrome sizes its caption
+    /// buttons by the height it is given.
+    pub fn a_panels_title_row_stays_out_of_the_windows_title_height() {
+        use nd_theme::Preset::{Adwaita, Fluent};
+        let mut failed = Vec::new();
+        for (preset, count) in [(Fluent, 1), (Fluent, 2), (Adwaita, 1), (Adwaita, 2)] {
+            let mut check = |f: &FoldingRig, when: &str| {
+                let height = f.frame.title_height.get();
+                if height != 0. {
+                    failed.push(format!("{preset:?}, {count} tabs, {when}: {height}"));
+                }
+            };
+            let mut f = open_folding(TitlebarInsets::default(), preset, count, false);
+            assert!(f.frame.title_height.get() >= 46., "{preset:?}: the docked sidebar's row is the window's");
+            f.resize(480.);
+            check(&f, "sidebar away");
+            f.toggle_sidebar();
+            assert!(by_test_id(&f.r.host, f.shown, "places").is_some_and(|n| n.visible));
+            check(&f, "sidebar over the content");
+            f.toggle_sidebar();
+            f.show_panel(true);
+            check(&f, "panel open");
+
+            let mut f = open_folding(TitlebarInsets::default(), preset, count, true);
+            f.reveal_sidebar(false);
+            check(&f, "edge sidebar away");
+            f.reveal_sidebar(true);
+            check(&f, "edge sidebar revealed");
+        }
+        assert!(failed.is_empty(), "{} wrong:\n{}", failed.len(), failed.join("\n"));
     }
 
     pub fn every_tab_knows_the_windows_origin() {
@@ -1169,6 +1334,10 @@ fn main() {
         (
             "gate_m6::tabs_keep_clear_of_the_controls_when_the_title_row_folds",
             gate_m6::tabs_keep_clear_of_the_controls_when_the_title_row_folds,
+        ),
+        (
+            "gate_m6::a_panels_title_row_stays_out_of_the_windows_title_height",
+            gate_m6::a_panels_title_row_stays_out_of_the_windows_title_height,
         ),
         ("gate_m6::every_tab_knows_the_windows_origin", gate_m6::every_tab_knows_the_windows_origin),
         ("gate_m6::crowded_tabs_take_their_own_presses", gate_m6::crowded_tabs_take_their_own_presses),

@@ -81,7 +81,8 @@ pub trait OsHooks: 'static {
     /// Drawn above the window's content and below its menus on every frame, whether or not the
     /// app placed a `window_controls()` node: chrome the OS expects on every window, such as the
     /// caption buttons of a window whose title bar the app draws (Windows). `title_height` is
-    /// the bottom of the app's title rows as last laid out, 0 when it has none.
+    /// the bottom of the app's title rows as last laid out, 0 when it has none; one on a panel
+    /// over the content does not count.
     fn window_overlay(
         &self,
         _window: WindowId,

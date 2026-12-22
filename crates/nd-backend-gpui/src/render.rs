@@ -412,6 +412,9 @@ pub(crate) struct Build<'a> {
     covers: RefCell<HashMap<NodeId, Hsla>>,
     /// A group window's tab bar, placed under the first title row (toolbar or titlebar) built.
     pub(crate) under_title: RefCell<Option<crate::window_tabs::PlaceBar>>,
+    /// Building a panel over the window's content: a title row in there is the panel's, not one
+    /// the window's tab bar, controls and OS chrome go by.
+    pub(crate) in_panel: Cell<bool>,
     /// Bottom edge of the title rows (toolbar or titlebar) as last laid out, 0 without one.
     pub(crate) title_bottom: Cell<f32>,
     pub(crate) placed_controls: Cell<bool>,
@@ -465,6 +468,7 @@ impl<'a> Build<'a> {
             paints: RefCell::default(),
             covers: RefCell::default(),
             under_title: RefCell::default(),
+            in_panel: Cell::default(),
             title_bottom: Cell::default(),
             placed_controls: Cell::default(),
             split: RefCell::default(),
@@ -640,14 +644,11 @@ impl<'a> Build<'a> {
             glides,
         }
         .into_any_element();
-        if crate::window_tabs::is_title_row(node)
-            && let Some(b) = self.backend.bounds.borrow().get(&id)
-        {
+        let title_row = crate::window_tabs::is_title_row(node) && !self.in_panel.get();
+        if title_row && let Some(b) = self.backend.bounds.borrow().get(&id) {
             self.title_bottom.set(self.title_bottom.get().max(b.origin.y + b.size.height));
         }
-        if crate::window_tabs::is_title_row(node)
-            && let Some(bar) = self.take_tab_bar(id, window)
-        {
+        if title_row && let Some(bar) = self.take_tab_bar(id, window) {
             return div().w_full().flex_none().flex().flex_col().child(tracked).child(bar).into_any_element();
         }
         tracked
@@ -656,16 +657,15 @@ impl<'a> Build<'a> {
     /// The group window's tab bar for the title row `id`, once. It dims with the row in an
     /// inactive window, as libadwaita's tab bar does.
     pub(crate) fn take_tab_bar(&self, id: NodeId, window: &mut gpui::Window) -> Option<AnyElement> {
-        let place = self.under_title.borrow_mut().take()?;
+        let place = if self.in_panel.get() { None } else { self.under_title.take() }?;
         Some(div().w_full().opacity(1. - 0.5 * self.inactive(id, window)).child(place(false)).into_any_element())
     }
 
-    /// The children of a panel over the window's content. A title row in there is the panel's,
-    /// so the group window's tab bar stays out of it.
+    /// The children of a panel over the window's content.
     pub(crate) fn panel_children(&self, node: &Node, window: &mut gpui::Window, cx: &mut App) -> Vec<AnyElement> {
-        let bar = self.under_title.take();
+        let outer = self.in_panel.replace(true);
         let children = node.children.iter().map(|c| self.node(*c, window, cx)).collect();
-        self.under_title.replace(bar);
+        self.in_panel.set(outer);
         children
     }
 

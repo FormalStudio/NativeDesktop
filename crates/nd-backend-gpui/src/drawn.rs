@@ -1400,7 +1400,7 @@ impl Build<'_> {
             .on_mouse_down(MouseButton::Left, crate::render::press_title_bar)
             .children(items);
         let row = div().w_full().flex_none().when(edge, |d| d.border_b_1().border_color(look.border)).child(row);
-        if self.ghost || self.picture {
+        if self.ghost || self.picture || self.in_panel.get() {
             return row.into_any_element();
         }
         let (rows, window_id) = (self.backend.header_rows.clone(), self.window_id);
