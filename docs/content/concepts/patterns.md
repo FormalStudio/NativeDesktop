@@ -68,6 +68,9 @@ Widening it again reports the matching expansion. In a narrow window the toggles
 or close a temporary panel over the content. Use `.on_reveal_change(..)` to follow that panel
 without changing the app's saved sidebar preference.
 
+When an Adwaita sidebar closes, its leading text heading and centering spaces leave
+the shared header. The buttons stay available.
+
 On GPUI and AppKit the semantic button named `Toggle Sidebar` supports a click and
 reports its expanded state. On GPUI an open overlay also counts as expanded.
 

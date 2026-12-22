@@ -369,6 +369,7 @@ impl Build<'_> {
                 && node.parent.is_some_and(|s| {
                     self.backend.narrow_sidebars.borrow().contains_key(&s)
                         || self.backend.hidden_sidebars.borrow().contains(&s)
+                        || self.backend.state.borrow().sidebar(s).is_some_and(|(_, p)| p.collapsed)
                 }) {
                 folded = self.folded_toolbar(node);
                 &folded

@@ -22,7 +22,8 @@ and the one it moves to.
   opening and closing the panel reports `SidebarRevealed` separately. Widening the window
   restores a sidebar that folded automatically. The GPUI button shows a tooltip.
   On GPUI and AppKit the semantic button reports its expanded state and accepts clicks.
-  The folded header drops the sidebar heading.
+  Adwaita keeps sidebar buttons in the shared header and drops the heading when the app
+  collapses the sidebar or the window folds it.
 
 - Escape in a GPUI toolbar search bar closes it even when an app shortcut handles the key.
   `App::dismiss_search(window)` clears the query and releases focus on GPUI and AppKit.

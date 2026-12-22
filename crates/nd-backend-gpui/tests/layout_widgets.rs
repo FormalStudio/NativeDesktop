@@ -66,7 +66,7 @@ enum Kind {
     Centered,
     /// A window's chrome: a titled toolbar over a sidebar with a source list and the content.
     Chrome,
-    SidebarHeading,
+    SidebarHeading(bool),
     Controlled(bool),
     /// A sidebar whose list overflows, with Trash pinned in its footer.
     Footer,
@@ -269,7 +269,7 @@ impl Render for Scene {
                     )
                     .into_any_element();
             }
-            Kind::SidebarHeading => {
+            Kind::SidebarHeading(collapsed) => {
                 return scaffold()
                     .toolbar(
                         toolbar()
@@ -280,7 +280,7 @@ impl Render for Scene {
                             .leading(button("more", "More"))
                             .navigation(button("back", "Back")),
                     )
-                    .sidebar(sidebar().min_w(px(220.)).child(text("Folders")))
+                    .sidebar(sidebar().min_w(px(220.)).collapsed(collapsed).child(text("Folders")))
                     .content(text("Body"))
                     .into_any_element();
             }
@@ -1330,6 +1330,13 @@ mod gate_m6 {
         }
     }
 
+    pub fn gpui_collapsed_sidebar_drops_its_heading_in_a_wide_window() {
+        let o = open(Kind::SidebarHeading(true));
+        assert!(!o.node("heading").visible);
+        assert!(o.node("more").visible && o.node("back").visible);
+        assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 0.);
+    }
+
     fn sidebar_button(o: &Opened) -> SemanticNode {
         o.host.read(|app| {
             let tree = app.semantic_window(o.window).unwrap();
@@ -1357,7 +1364,7 @@ mod gate_m6 {
     /// folds it away, the toggle lays it over the content, and a press on the content beside it
     /// takes it away again.
     pub fn gpui_narrow_window_folds_the_sidebar_over_the_content() {
-        let folded = open_hooked(Kind::SidebarHeading, Preset::Adwaita, Scheme::Light, false, 520.);
+        let folded = open_hooked(Kind::SidebarHeading(false), Preset::Adwaita, Scheme::Light, false, 520.);
         assert!(!folded.node("heading").visible);
         assert!(folded.node("more").visible && folded.node("back").visible);
         drop(folded);
@@ -1644,6 +1651,10 @@ fn main() {
         (
             "gate_m6::gpui_dismiss_search_clears_inline_toolbar_fields",
             gate_m6::gpui_dismiss_search_clears_inline_toolbar_fields,
+        ),
+        (
+            "gate_m6::gpui_collapsed_sidebar_drops_its_heading_in_a_wide_window",
+            gate_m6::gpui_collapsed_sidebar_drops_its_heading_in_a_wide_window,
         ),
         (
             "gate_m6::gpui_pointer_and_shortcut_report_sidebar_visibility",
