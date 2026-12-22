@@ -43,7 +43,9 @@ pub fn directive(line: &str) -> Option<(&str, &str)> {
 
 /// Parses `text`, the file of page `id`.
 pub fn page(id: &str, text: &str, cx: &PageContext<'_>) -> Result<Page> {
-    let (front, body) = split_front(text).with_context(|| format!("{id}: front matter"))?;
+    // Git for Windows checks text files out with CRLF by default.
+    let text = text.replace("\r\n", "\n");
+    let (front, body) = split_front(&text).with_context(|| format!("{id}: front matter"))?;
     let base = match id.rsplit_once('/') {
         Some((dir, _)) => format!("docs/content/{dir}"),
         None => "docs/content".to_owned(),
@@ -440,6 +442,17 @@ mod tests {
         assert!(p.markdown.contains("fn a() {}"));
         assert!(p.markdown.contains("examples/hello"));
         assert!(page("x", "<!-- docs:example nope -->\n", &cx(dir.path(), &examples)).is_err());
+    }
+
+    #[test]
+    fn a_crlf_page_reads_as_an_lf_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "+++\ntitle = \"Rules\"\ndescription = \"What to do\"\n+++\n\nIntro.\n\n```sh\nnd check\n```\n";
+        let lf = page("rules", text, &cx(dir.path(), &[])).unwrap();
+        let crlf = page("rules", &text.replace('\n', "\r\n"), &cx(dir.path(), &[])).unwrap();
+        assert_eq!((crlf.title.as_str(), crlf.description.as_str()), ("Rules", "What to do"));
+        assert_eq!(crlf.blocks, lf.blocks);
+        assert_eq!(crlf.markdown, lf.markdown);
     }
 
     #[test]

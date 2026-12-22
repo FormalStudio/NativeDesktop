@@ -33,6 +33,20 @@ and the one it moves to.
 - On Adwaita, selected grid items have rounded corners like `GtkGridView`. Full-width list
   and table selections stay square.
 
+- On the Fluent preset, tabs of a `TabStyle::Strip` that don't fit scroll with the wheel or the
+  two scroll buttons beside them, and a tab selected out of sight scrolls into view. Before,
+  they could not be reached.
+
+- Ctrl+Tab and Ctrl+Shift+Tab cycle the tabs of the `TabStyle::Strip` the focus is in, on every
+  GPUI look but the macOS one. Your own bindings, grouped window tabs and a focused view that
+  takes the key, such as a terminal, come first.
+
+- Ctrl+Shift+Page Up and Ctrl+Shift+Page Down no longer switch between grouped window tabs on
+  GPUI backends. GNOME's tab views move the tab with them.
+
+- With an Icon Composer bundle in `app.icon`, Windows builds and Linux and Windows packages use
+  the PNG of the same name beside it.
+
 - `Icon::symbolic("view-grid-symbolic", Icon::Image)` works anywhere an `Icon` does.
   On Linux the Adwaita preset fits and tints the desktop theme's SVG. Other platforms and
   presets use the fallback icon, as does a theme missing the symbol.

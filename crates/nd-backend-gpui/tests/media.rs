@@ -5,6 +5,8 @@
 //! records them; a mismatch writes `<golden>.actual.png`). Image content is PNG bytes made here
 //! and every clock is paused, so the board is the same on every run.
 
+mod common;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -578,8 +580,7 @@ mod media {
     /// A wide picture in a square box: `Contain` shows all of it between bands of what is
     /// behind, `Cover` fills the box with its middle, neither one stretched.
     pub fn image_fit_letterboxes_and_crops() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bands.jpg");
@@ -744,11 +745,8 @@ mod media {
             assert!(rig.log.borrow().iter().any(|l| l == "composer:EmojiPicker"), "the button asked for the picker");
             rig.keys(&["c", "a", "t"]);
             assert_eq!(edited(&rig), "composer:Edited(\"Two photos from today \")", "the search took the keys");
-            if let Some(png) = nd_gpui::gpui_platform::current_headless_renderer()
-                .ok()
-                .flatten()
-                .map(|_| rig.host.job(|app| app.capture(rig.window)).expect("capture").png)
-            {
+            if !crate::common::no_captures() {
+                let png = rig.host.job(|app| app.capture(rig.window)).expect("capture").png;
                 let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("emoji-picker-{preset:?}.png"));
                 std::fs::write(&out, png).expect("write capture");
                 println!("picker capture: {}", out.display());
@@ -906,7 +904,7 @@ mod media {
         }
         // `ND_SHOT=<dir>` keeps a picture of the bars for review.
         if let Some(dir) = std::env::var_os("ND_SHOT")
-            && nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_some()
+            && !crate::common::no_captures()
         {
             let capture = host.job(|app| app.capture(window)).expect("capture");
             let path = PathBuf::from(dir).join("narrow-bars.png");
@@ -918,8 +916,7 @@ mod media {
     /// FormalMusic's bar as each drawn platform lays it out, in light and dark, against
     /// `media-bar-<preset>-<scheme>.png`.
     pub fn app_bar_goldens() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let looks = [
@@ -942,8 +939,7 @@ mod media {
     pub fn goldens() {
         // GPUI renders headless only on macOS (Metal) and Linux (wgpu); Windows captures arrive
         // with the Fluent goldens (M3).
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         for (scheme, appearance) in [("light", WindowAppearance::Light), ("dark", WindowAppearance::Dark)] {

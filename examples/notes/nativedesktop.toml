@@ -2,7 +2,6 @@
 [app]
 id = "dev.formalsnake.notes"
 display_name = "Notes"
-icon = "assets/icon.icon"
 categories = ["Office", "Utility"]
 url_schemes = ["notes"]
 

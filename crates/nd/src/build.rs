@@ -79,11 +79,8 @@ fn windows_icon(out_dir: &Path) -> Result<Option<PathBuf>, String> {
     let Ok(text) = fs::read_to_string(&config) else { return Ok(None) };
     let table: toml::Table = text.parse().map_err(|e| format!("{}: {e}", config.display()))?;
     let Some(icon) = table.get("app").and_then(|a| a.get("icon")).and_then(|v| v.as_str()) else { return Ok(None) };
-    let source = manifest_dir.join(icon);
+    let source = png_source(&manifest_dir.join(icon))?;
     println!("cargo::rerun-if-changed={}", source.display());
-    if source.extension().is_some_and(|e| e == "icon") {
-        return Err(format!("{}: Icon Composer bundles cannot be embedded; point app.icon at a PNG", source.display()));
-    }
     let image = image::open(&source).map_err(|e| format!("{}: {e}", source.display()))?.into_rgba8();
     let frames = [16u32, 20, 24, 32, 40, 48, 64, 256]
         .iter()
@@ -97,6 +94,19 @@ fn windows_icon(out_dir: &Path) -> Result<Option<PathBuf>, String> {
     let file = fs::File::create(&ico).map_err(|e| format!("{}: {e}", ico.display()))?;
     IcoEncoder::new(std::io::BufWriter::new(file)).encode_images(&frames).map_err(|e| e.to_string())?;
     Ok(Some(ico))
+}
+
+/// The PNG to draw `icon` from: itself, or beside an Icon Composer bundle the PNG of the same
+/// name (`icon.png` for `icon.icon`). `nd package` picks it the same way.
+fn png_source(icon: &Path) -> Result<PathBuf, String> {
+    if icon.extension().is_none_or(|e| e != "icon") {
+        return Ok(icon.to_owned());
+    }
+    let png = icon.with_extension("png");
+    if png.is_file() {
+        return Ok(png);
+    }
+    Err(format!("{}: Icon Composer bundles cannot be embedded; add {}", icon.display(), png.display()))
 }
 
 fn build() -> Result<(), String> {
@@ -369,4 +379,20 @@ fn exported_symbols(lib: &Path) -> Result<Vec<String>, String> {
         }
     }
     Ok(symbols.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bundle_icon_falls_back_to_the_png_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bundle, png) = (dir.path().join("icon.icon"), dir.path().join("icon.png"));
+        let missing = png_source(&bundle).unwrap_err();
+        assert!(missing.contains("icon.png"), "names the file to add: {missing}");
+        fs::write(&png, b"").unwrap();
+        assert_eq!(png_source(&bundle).unwrap(), png);
+        assert_eq!(png_source(&png).unwrap(), png, "a PNG is its own source");
+    }
 }

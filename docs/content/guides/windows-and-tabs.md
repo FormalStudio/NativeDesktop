@@ -180,7 +180,17 @@ pass the id back with `.selected(..)`.
   tabs. macOS has no in-window document tab bar, so on macOS it's a
   segmented control, and closing a tab goes through your own command. For document tabs on
   macOS, use window tabs.
+  On Fluent, tabs keep a least width. When they don't fit, the strip scrolls with the wheel or
+  with a button at each end, and a tab you select scrolls into view.
 - On Adwaita, `tab_strip(..).tooltip("Switch View")` shows one hint for the whole strip on hover.
+- Ctrl+Tab and Ctrl+Shift+Tab select the next and the previous tab of a `TabStyle::Strip` on GPUI
+  backends, around its ends, and report `TabChanged`. The focus has to be in one of the strip's
+  pages, or beside or below the strip in the same container. The innermost visible strip takes
+  the key. With no focus there, or with two strips in that container, no strip does.
+  Your own bindings come first, then the tabs of a grouped window, then the focused view: a
+  terminal or web page that takes Ctrl+Tab keeps it. On Adwaita, Ctrl+Page Up and Ctrl+Page Down
+  do the same, as in GNOME's tab views. The macOS look and the segmented control on macOS leave
+  Ctrl+Tab to window tabs, as AppKit does. View switchers don't take it on any platform.
 - `tab_page(id, title)` takes `.icon(..)` and `.closable()`.
 - `.context_menu(|id, menu, _, _| menu.item("Close Others", CloseOthers))` gives each tab its
   own menu. The right click does not select the tab, as browsers and GNOME's tab bars leave it.

@@ -32,7 +32,8 @@ pub struct App {
     pub id: String,
     /// Name shown in the Dock, window lists and installers. Defaults to the Cargo package name.
     pub display_name: Option<String>,
-    /// Icon source, relative to this file. A `.icon` bundle or a 1024 px PNG.
+    /// Icon source, relative to this file: a 1024 px PNG, or a `.icon` bundle with a PNG of the
+    /// same name beside it for Linux and Windows.
     pub icon: Option<String>,
     /// freedesktop menu categories, for example `Office`.
     pub categories: Vec<String>,

@@ -5,6 +5,8 @@
 //! `ND_UPDATE_GOLDENS=1` rewrites the goldens. Goldens are per OS (text is shaped by the
 //! platform's text system): `tests/goldens/<os>/nav-<view>-<scheme>.png`.
 
+mod common;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -215,8 +217,7 @@ mod gate_m6 {
     /// A long address stays inside the field: the strips beside the card, at the field's
     /// height, look as they do with a short query.
     pub fn gpui_palette_long_address_stays_in_its_field() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         for scheme in [Scheme::Light, Scheme::Dark] {
@@ -262,8 +263,7 @@ mod gate_m6 {
     /// WinUI's icon rail: a row with artwork keeps its cover there, as it does expanded.
     pub fn gpui_rail_rows_keep_their_artwork() {
         use gpui::AppContext as _;
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut cx = headless();
@@ -278,8 +278,7 @@ mod gate_m6 {
     /// A row's capacity meter fills its track in proportion, in the accent.
     pub fn gpui_source_row_meter_fills_in_proportion() {
         use gpui::AppContext as _;
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let accent = |fraction: f32| {
@@ -302,8 +301,7 @@ mod gate_m6 {
     /// whatever the title's and the badge's widths.
     pub fn gpui_source_row_meters_share_one_width() {
         use gpui::AppContext as _;
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut cx = headless();
@@ -539,8 +537,7 @@ mod gate_m6 {
 
     pub fn gpui_source_row_fits_a_caption_over_a_meter() {
         use gpui::AppContext as _;
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut cx = headless();
@@ -582,8 +579,7 @@ mod gate_m6 {
     /// over a meter never lands on the meter of the row above.
     pub fn gpui_source_list_overflow_scrolls_instead_of_squashing() {
         use gpui::AppContext as _;
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut cx = headless();
@@ -612,8 +608,7 @@ mod gate_m6 {
     /// A folder opening slides the rows below it down as its drawer opens and lands them where
     /// a tree drawn open puts them; closing slides them back and removes the folder's rows.
     pub fn gpui_tree_expand_settles_on_the_open_layout() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         // Long enough to catch the drawer between frames on a loaded machine. Each test runs in a
@@ -699,8 +694,7 @@ mod gate_m6 {
     /// A card opening into its detail and closing back, frame by frame as GPUI paints it: every
     /// frame shows the card's content or the detail, and the card's ring is gone once open.
     pub fn gpui_container_transform_never_shows_an_empty_container() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         unsafe { std::env::set_var("ND_ANIMATION_SLOWDOWN", "4") };
@@ -789,8 +783,7 @@ mod gate_m6 {
     pub fn gpui_nav_goldens() {
         // GPUI renders headless only on macOS (Metal) and Linux (wgpu); Windows captures arrive
         // with the Fluent goldens (M3).
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut failed = Vec::new();

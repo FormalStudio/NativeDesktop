@@ -463,6 +463,22 @@ impl Inner {
             (inner.wake())(cx);
         });
         let weak = Rc::downgrade(self);
+        // GPUI observes a key once the focused view and what holds it have let it through.
+        let unhandled = cx.observe_keystrokes(move |event, window, cx| {
+            let Some(inner) = weak.upgrade().filter(|_| event.action.is_none()) else { return };
+            let Some(id) = inner.backend.window_for(window.window_handle()) else { return };
+            // nd's focus stays in the content under a palette or a dialog GPUI draws.
+            if inner.backend.palette_covers(id) {
+                return;
+            }
+            let focused = inner.app.try_borrow().ok().and_then(|app| app.focused(id));
+            if focused.is_some_and(|node| inner.backend.strip_key(id, node, &event.keystroke)) {
+                cx.stop_propagation();
+                window.refresh();
+                (inner.wake())(cx);
+            }
+        });
+        let weak = Rc::downgrade(self);
         let closed = cx.on_window_closed(move |cx, closed| {
             let Some(inner) = weak.upgrade() else { return };
             let ids: Vec<WindowId> = inner
@@ -486,7 +502,7 @@ impl Inner {
             inner.refresh_hidden();
             inner.pump(cx);
         });
-        self.subscriptions.borrow_mut().extend([keys, closed]);
+        self.subscriptions.borrow_mut().extend([keys, unhandled, closed]);
     }
 
     fn os_settings(self: &Rc<Self>, cx: &mut gpui::App) {

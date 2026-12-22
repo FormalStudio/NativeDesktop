@@ -4,6 +4,7 @@
 //! receives, and skip `on_file_drop`. A drag over a list marks the slot between rows it would drop
 //! into: `tests/goldens/<os>/list-drop-slot-light.png` (`ND_UPDATE_GOLDENS=1` rewrites it).
 
+mod common;
 #[path = "common/golden.rs"]
 mod golden;
 
@@ -428,7 +429,7 @@ fn drag_over_a_list_marks_the_slot() {
         PlatformInput::FileDrop(FileDropEvent::Entered { position: point(px(x), px(y)), paths }),
         PlatformInput::FileDrop(FileDropEvent::Pending { position: point(px(x), px(y)) }),
     ]);
-    if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_some() {
+    if !crate::common::no_captures() {
         let handle = r.host.window_handle(r.window).expect("gpui window");
         let image = r.cx.capture_screenshot(handle).expect("capture");
         if let Err(e) = golden::golden(&image, "list-drop-slot-light") {
@@ -449,7 +450,7 @@ fn drag_over_a_list_marks_the_slot() {
             PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
             PlatformInput::FileDrop(FileDropEvent::Pending { position }),
         ]);
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_some() {
+        if !crate::common::no_captures() {
             let handle = r.host.window_handle(r.window).unwrap();
             let image = r.cx.capture_screenshot(handle).unwrap();
             let scale = image.width() / 240;

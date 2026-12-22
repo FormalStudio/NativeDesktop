@@ -3,6 +3,8 @@
 //! space clearing, keys moving and extending, select all, a marquee from empty space, a right
 //! click selecting the row under it, and a middle click reaching the row's own handler.
 
+mod common;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -249,6 +251,9 @@ pub fn a_list_takes_focus_by_id_and_its_selection_marks_it() {
     dispatch(&mut cx, &host, window, key("down"));
     assert_eq!(list.selected(), vec![0], "keys reach the list focused from code");
 
+    if crate::common::no_captures() {
+        return;
+    }
     let shot = |cx: &mut HeadlessAppContext| {
         let handle = host.window_handle(window).expect("gpui window");
         cx.capture_screenshot(handle).expect("screenshot")
@@ -467,6 +472,9 @@ impl Render for Chats {
 }
 
 fn adwaita_selection_moves_between_measured_rows() {
+    if crate::common::no_captures() {
+        return;
+    }
     let time = Rc::new(std::cell::Cell::new(1000.));
     let mut cx = headless();
     let mut opened = None;

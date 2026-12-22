@@ -2,7 +2,6 @@
 [app]
 id = "dev.formalsnake.overrides"
 display_name = "Overrides"
-icon = "assets/icon.icon"
 
 # Project-wide pattern overrides. Code can override these again per app, window or element.
 [patterns]

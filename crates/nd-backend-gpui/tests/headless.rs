@@ -3,6 +3,8 @@
 //! the seam exactly as `nd::Application::run` does; checks read GPUI's laid-out bounds, its input
 //! path and rendered pixels back.
 
+mod common;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -306,7 +308,7 @@ mod gate_m2 {
         use nd_components::{ButtonExt, Icon, icon_button, scaffold, tab_strip, toolbar};
         use std::time::Duration;
 
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
+        if crate::common::no_captures() {
             return;
         }
         struct Tips;
@@ -439,7 +441,9 @@ mod gate_m2 {
         settle(&mut cx, &host);
         let b = by_test_id(&host, window, "add").bounds.expect("add");
         let edges = |host: &GpuiHost| {
-            nd_gpui::gpui_platform::current_headless_renderer().ok().flatten()?;
+            if crate::common::no_captures() {
+                return None;
+            }
             let capture = host.job(|app| app.capture(window)).expect("capture");
             let image = image::load_from_memory(&capture.png).expect("png").to_luma8();
             let scale = capture.width as f32 / 320.;
@@ -474,6 +478,8 @@ mod gate_m2 {
             settle(cx, &host);
         };
         let key = |k: &'static str| Keystroke::parse(k).expect("keystroke");
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        settle(&mut cx, &host);
         send(&mut cx, &[key("alt-a")]);
         assert_eq!(count_text(&host, window), "0", "access keys are the Fluent look's");
 
@@ -483,7 +489,9 @@ mod gate_m2 {
         let add = by_test_id(&host, window, "add").bounds.expect("add");
         let tip = (add.origin.x + add.size.width / 2., add.origin.y + add.size.height + 3.);
         let fill = |host: &GpuiHost| {
-            nd_gpui::gpui_platform::current_headless_renderer().ok().flatten()?;
+            if crate::common::no_captures() {
+                return None;
+            }
             let capture = host.job(|app| app.capture(window)).expect("capture");
             let image = image::load_from_memory(&capture.png).expect("png").to_rgba8();
             let scale = capture.width as f32 / 320.;
@@ -745,8 +753,7 @@ mod gate_m2 {
     pub fn capture_renders_the_window() {
         // GPUI renders headless only on macOS (Metal) and Linux (wgpu); Windows captures arrive
         // with the Fluent goldens (M3).
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         // The headless app has to outlive the capture.
@@ -767,8 +774,7 @@ mod gate_m2 {
     /// `.scale(0.5)` draws the box at half its size about its centre, its corners with it, and
     /// a tap lands only on what is drawn; its layout box stays where it was.
     pub fn a_scaled_element_paints_at_its_scaled_bounds() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut cx = headless();
@@ -2041,8 +2047,7 @@ mod motion {
     /// A row on its way out (`exit_to`) is drawn where it stood, but GPUI hit-tests nothing in
     /// it: the pointer over it no longer lights its hover style.
     pub fn a_leaving_element_takes_no_pointer() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut cx = headless();
@@ -2111,8 +2116,7 @@ mod motion {
 
     /// GPUI reports a press on an `.active` div down and up, so its pose shows while it is held.
     pub fn an_active_pose_shows_while_a_press_is_held() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut cx = headless();

@@ -89,6 +89,9 @@ impl Render for Demo {
 }
 
 fn check(kind: Kind) {
+    if crate::common::no_captures() {
+        return;
+    }
     let time = Rc::new(Cell::new(1000.));
     let mut cx = headless();
     let mut opened = None;

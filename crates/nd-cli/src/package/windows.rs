@@ -35,7 +35,7 @@ pub fn package(project: &Project, opts: &Options) -> Result<Packed> {
     let ico = match &project.config.app.icon {
         Some(source) => {
             let path = work.join("app.ico");
-            icon::write_ico(&icon::load(&project.resolve(source))?, &path)?;
+            icon::write_ico(&icon::load(&icon::png_source(&project.resolve(source))?)?, &path)?;
             Some(path)
         }
         None => None,

@@ -51,6 +51,7 @@ pub(crate) struct TabSeam {
     pub detached: HashMap<NodeId, WindowId>,
     /// Where each drawn tab strip's parts were painted.
     pub strips: HashMap<NodeId, LayoutSink>,
+    pub scrolls: HashMap<NodeId, crate::tab_bar::TabScroll>,
     /// The tab a drag over each strip would drop on.
     pub drop_on: HashMap<NodeId, usize>,
 }
@@ -395,7 +396,7 @@ impl Inner {
                 }
                 let moves = inner.backend.platform_reduce_motion() != Some(true);
                 let time = inner.windows.borrow().get(&selected).filter(|_| moves).map(|w| w.clock.last().target);
-                let motion = Motion { time, key, kept };
+                let motion = Motion { time, key, kept, ..Motion::default() };
                 tab_bar_at("nd-tabbar", &bar, &theme, Some(on_input), Some(layout), &marks, motion)
             })
         });
@@ -670,17 +671,7 @@ impl Inner {
     /// Ctrl-Tab, Ctrl-Shift-Tab and Ctrl-Page Up/Down cycle a group window's tabs, when nd's
     /// bindings left the key alone.
     pub(crate) fn tab_key_last(&self, window: WindowId, keystroke: &Keystroke) -> bool {
-        let m = &keystroke.modifiers;
-        if !m.control || m.alt || m.platform {
-            return false;
-        }
-        let step: isize = match keystroke.key.as_str() {
-            "tab" if m.shift => -1,
-            "tab" => 1,
-            "pageup" => -1,
-            "pagedown" => 1,
-            _ => return false,
-        };
+        let Some(step) = crate::strip_keys::tab_step(keystroke) else { return false };
         let mut groups = self.groups.borrow_mut();
         let Some(id) = groups.surface_of(window) else { return false };
         let s = &groups.surfaces[&id];

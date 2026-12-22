@@ -4,6 +4,8 @@
 //! gallery in light and dark with `tests/goldens/<os>/forms-{light,dark}.png` (`ND_UPDATE_GOLDENS=1`
 //! records them; a mismatch writes `<golden>.actual.png`).
 
+mod common;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -541,6 +543,9 @@ mod forms {
     /// WinUI sets the off knob 4 px in from the track's outer edge on every side; the track's
     /// outline once pushed it a pixel right and down.
     pub fn fluent_switch_knob_is_centred() {
+        if crate::common::no_captures() {
+            return;
+        }
         let rig = open_in(Preset::Fluent, WindowAppearance::Light, false);
         let b = rig.node("switch").bounds.expect("switch laid out");
         let capture = rig.host.job(|app| app.capture(rig.window)).expect("capture");
@@ -563,6 +568,9 @@ mod forms {
     /// WinUI shows a focus visual for keyboard focus only: a click on a switch draws no ring,
     /// a key on it then does.
     pub fn a_click_draws_no_focus_ring() {
+        if crate::common::no_captures() {
+            return;
+        }
         let mut rig = open_in(Preset::Fluent, WindowAppearance::Light, false);
         let ring = |rig: &Rig| {
             let b = rig.node("switch").bounds.expect("switch laid out");
@@ -618,6 +626,17 @@ mod forms {
         assert_eq!(rig.take(), ["text:zy"], "the caret was clamped to the new text's end");
     }
 
+    /// Where a search field's clear button is across its width: at the trailing edge, before the
+    /// query glyph on Fluent.
+    fn clear_at(preset: Preset) -> f32 {
+        if preset == Preset::Fluent { 0.7 } else { 0.9 }
+    }
+
+    /// Where a stepper's increment is across its width: minus then plus, up then down on Fluent.
+    fn increment_at(preset: Preset) -> f32 {
+        if preset == Preset::Fluent { 0.25 } else { 0.75 }
+    }
+
     pub fn secure_and_search_fields() {
         let mut rig = open();
         rig.click("secure");
@@ -627,9 +646,17 @@ mod forms {
         rig.click("search");
         rig.keys(&["q"]);
         assert_eq!(rig.take(), ["search:q"]);
-        // The clear button sits at the trailing edge.
-        rig.click_at("search", 0.9, 0.5);
+        rig.click_at("search", clear_at(Preset::current()), 0.5);
         assert_eq!(rig.take(), ["search:"]);
+
+        let mut fluent = open_in(Preset::Fluent, WindowAppearance::Light, false);
+        fluent.click("search");
+        fluent.keys(&["q"]);
+        fluent.take();
+        fluent.click_at("search", 0.9, 0.5);
+        assert_eq!(fluent.take(), Vec::<String>::new(), "the query glyph takes no press");
+        fluent.click_at("search", clear_at(Preset::Fluent), 0.5);
+        assert_eq!(fluent.take(), ["search:"]);
     }
 
     pub fn text_area_takes_newlines() {
@@ -802,8 +829,11 @@ mod forms {
     }
 
     pub fn stepper_and_pickers() {
+        let mut fluent = open_in(Preset::Fluent, WindowAppearance::Light, false);
+        fluent.click_at("stepper", increment_at(Preset::Fluent), 0.5);
+        assert_eq!(fluent.take(), ["stepper:4"]);
         let mut rig = open();
-        rig.click_at("stepper", 0.75, 0.5);
+        rig.click_at("stepper", increment_at(Preset::current()), 0.5);
         assert_eq!(rig.take(), ["stepper:4"]);
         rig.keys(&["up"]);
         assert_eq!(rig.take(), ["stepper:5"]);
@@ -882,8 +912,7 @@ mod forms {
     /// Focused, a borderless area still draws nothing of its own on its edge or inside it: no
     /// fill, outline or focus ring. Focused, the bordered one beside it draws its ring.
     pub fn borderless_area_draws_no_chrome() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut rig = open_pages();
@@ -910,8 +939,7 @@ mod forms {
     pub fn goldens() {
         // GPUI renders headless only on macOS (Metal) and Linux (wgpu); Windows captures arrive
         // with the Fluent goldens (M3).
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         for (scheme, appearance) in [("light", WindowAppearance::Light), ("dark", WindowAppearance::Dark)] {
