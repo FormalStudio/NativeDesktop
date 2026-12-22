@@ -1,20 +1,20 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
-Date: Tue, 22 Dec 2026 11:17:09 +0000
+Date: Tue, 22 Dec 2026 12:26:54 +0000
 Subject: [PATCH 44/45] gpui: define a client frame and draw its shadow and
  corners
 
 ---
- crates/gpui/src/platform.rs                  |  17 +-
- crates/gpui/src/window.rs                    |   8 +
+ crates/gpui/src/platform.rs                  |  22 +-
+ crates/gpui/src/window.rs                    |  24 +
  crates/gpui_linux/src/linux/wayland/frame.rs | 540 +++++++++++++++++++
  crates/gpui_wgpu/src/window_corners.rs       | 144 +++++
- 4 files changed, 708 insertions(+), 1 deletion(-)
+ 4 files changed, 729 insertions(+), 1 deletion(-)
  create mode 100644 crates/gpui_linux/src/linux/wayland/frame.rs
  create mode 100644 crates/gpui_wgpu/src/window_corners.rs
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index d4048f1..e57397f 100644
+index d4048f1..7ee8be7 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -37,7 +37,7 @@ pub(crate) type PlatformScreenCaptureFrame =
@@ -47,19 +47,40 @@ index d4048f1..e57397f 100644
  /// What window controls this platform supports
  #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
  pub struct WindowControls {
-@@ -1454,6 +1468,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -1454,6 +1468,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      fn set_client_inset(&self, _inset: Pixels) {}
      fn on_configure(&self, _callback: Box<dyn FnMut(Configure)>) {}
      fn set_client_corner_radii(&self, _radii: Corners<Pixels>) {}
 +    fn set_client_frame(&self, _frame: Option<ClientFrame>) {}
++
++    /// Resize for a header outside the app's content, including the platform's size hints.
++    fn set_client_titlebar_height(&mut self, _height: Pixels, size: Size<Pixels>) {
++        self.resize(size);
++    }
      fn gpu_specs(&self) -> Option<GpuSpecs>;
  
      /// When the compositor presented this window's latest frame, where the platform measures
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 276c906..dd217fd 100644
+index 276c906..6266776 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
-@@ -3340,6 +3340,14 @@ impl Window {
+@@ -1374,6 +1374,7 @@ pub struct Window {
+     pub(crate) pending_input_observers: SingleSubscriberSet<AnyObserver>,
+     prompt: Option<RenderablePromptHandle>,
+     pub(crate) client_inset: Option<Pixels>,
++    client_titlebar_height: Pixels,
+     /// The hitbox that has captured the pointer, if any.
+     /// While captured, mouse events route to this hitbox regardless of hit testing.
+     captured_hitbox: Option<HitboxId>,
+@@ -2513,6 +2514,7 @@ impl Window {
+             pending_input_observers: SingleSubscriberSet::new(),
+             prompt: None,
+             client_inset: None,
++            client_titlebar_height: px(0.),
+             image_cache_stack: Vec::new(),
+             captured_hitbox: None,
+             #[cfg(any(feature = "inspector", debug_assertions))]
+@@ -3340,6 +3342,28 @@ impl Window {
          self.platform_window.set_client_corner_radii(radii);
      }
  
@@ -69,6 +90,20 @@ index 276c906..dd217fd 100644
 +    /// under server-side decorations.
 +    pub fn set_client_frame(&mut self, frame: Option<crate::ClientFrame>) {
 +        self.platform_window.set_client_frame(frame);
++    }
++
++    /// Keep a floating window's content size when its client draws or removes a header.
++    pub fn set_client_titlebar_height(&mut self, height: Pixels) {
++        let delta = height - self.client_titlebar_height;
++        if delta == px(0.) || self.is_fullscreen() || self.is_maximized()
++            || matches!(self.window_decorations(), Decorations::Client { tiling } if tiling.is_tiled())
++        {
++            return;
++        }
++        self.client_titlebar_height = height;
++        self.viewport_size.height = (self.viewport_size.height + delta).max(px(1.));
++        self.platform_window.set_client_titlebar_height(height, self.viewport_size);
++        self.request_animation_frame();
 +    }
 +
      /// Returns the client_inset value by [`Self::set_client_inset`].

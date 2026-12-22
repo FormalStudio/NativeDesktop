@@ -436,20 +436,41 @@ mod gate_m2 {
     pub fn a_window_without_a_title_row_goes_under_a_title_bar() {
         let mut cx = headless();
         let mut windows = Vec::new();
+        let changes = Rc::new(Cell::new(0));
         let host = cx.update(|cx| {
             GpuiHost::builder().quit_when_empty(false).hooks(ClientDecorated).start(cx, |app| {
                 let options = |id: &'static str| WindowOptions::main(id).size(size(px(400.), px(200.)));
                 let bare = |_: &mut Window, cx: &mut nd_ui::App| {
                     cx.new(|_| RowWithButton { hovered: Rc::default(), row_taps: Rc::default(), clicks: Rc::default() })
                 };
-                windows.push(app.open_window(options("bare"), bare).id());
+                let observed = changes.clone();
+                windows.push(
+                    app.open_window(options("bare"), |window, cx| {
+                        window.on_frame_changed(move |_, _| observed.set(observed.get() + 1));
+                        bare(window, cx)
+                    })
+                    .id(),
+                );
                 windows.push(app.open_window(options("custom").titlebar(nd_ui::Titlebar::Custom), bare).id());
                 windows.push(app.open_window(options("titled"), |_, cx| cx.new(|_| TitleRow)).id());
             })
         });
+        let row_y = || by_test_id(&host, windows[0], "row").bounds.expect("row").origin.y;
+        assert_eq!(row_y(), 67., "the first draw includes the header");
         settle(&mut cx, &host);
         let height = |w: WindowId| host.read(|app| app.window(w).expect("window").viewport_size().height);
-        assert_eq!(height(windows[0]), 153., "the title bar's height is not the content's");
+        assert_eq!(height(windows[0]), 200., "restoring the viewport must preserve the content");
+        let handle = host.window_handle(windows[0]).expect("bare window");
+        let outer = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| handle.update(cx, |_, window, _| window.bounds().size.height).expect("bounds"))
+        };
+        assert_eq!(outer(&mut cx), px(247.));
+        host.job(|_| cx.update(|cx| host.draw(cx)));
+        assert_eq!(outer(&mut cx), px(247.));
+        assert_eq!(row_y(), 67., "automation kept the header");
+        cx.update(|cx| handle.update(cx, |_, window, cx| window.bounds_changed(cx)).unwrap());
+        settle(&mut cx, &host);
+        assert_eq!(changes.get(), 0, "the header was neither a move nor a content resize");
         assert_eq!(height(windows[1]), 200., "a custom title bar is the app's to draw");
         assert_eq!(height(windows[2]), 200., "the app drew a title row");
         let insets = host.read(|app| app.window(windows[0]).expect("window").titlebar_insets());

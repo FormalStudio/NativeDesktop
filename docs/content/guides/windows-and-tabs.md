@@ -81,8 +81,9 @@ The close, minimize, and zoom controls belong to the OS. You choose where they s
 On Wayland, nd leaves server-side decorations entirely to the compositor.
 On GNOME, nd draws the frame and places the controls over the title row. If you already placed
 `window_controls()`, nd uses that placement. A `Titlebar::Native` window with no title row gets
-a header bar with the window title. Drag the bar to move the window or double-click to maximize
-and restore it.
+a header bar with the window title. In a floating window, the bar sits above the requested
+content size and minimum size. You can save `viewport_size()` and restore it with `size` on
+the next launch. Drag the bar to move the window or double-click to maximize and restore it.
 
 The controls follow changes to the desktop's `button-layout` while the window is open. Close
 goes through the app's close handler. Minimize and maximize appear only when the window and

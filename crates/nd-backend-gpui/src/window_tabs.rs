@@ -275,14 +275,16 @@ impl Inner {
 
     /// Wait for the first tree before reserving space for a header.
     pub(crate) fn needs_title_bar(&self, window: WindowId) -> bool {
-        let native =
-            |app: &nd_ui::App| app.window(window).is_some_and(|w| w.options().titlebar == nd_ui::Titlebar::Native);
-        self.app.try_borrow().is_ok_and(|app| native(&app))
+        let mut windows = self.windows.borrow_mut();
+        let Some(host) = windows.get_mut(&window) else { return false };
+        let Ok(app) = self.app.try_borrow() else { return host.needs_title_bar };
+        host.needs_title_bar = app.window(window).is_some_and(|w| w.options().titlebar == nd_ui::Titlebar::Native)
             && self.tree_has(window, |node| {
                 is_title_row(node)
                     || node.props.downcast_ref::<nd_ui::WindowControlsProps>().is_some()
                     || node.props.downcast_ref::<nd_ui::DivProps>().is_some_and(|d| d.titlebar_insets)
-            }) == Some(false)
+            }) == Some(false);
+        host.needs_title_bar
     }
 
     /// A group window's GPUI root.
@@ -384,6 +386,12 @@ impl Inner {
         if !shown {
             *layout.borrow_mut() = BarLayout::default();
         }
+        let size = if shown && !self.single_canvas {
+            window.set_client_titlebar_height(px(0.));
+            Size { height: window.viewport_size().height.as_f32(), ..size }
+        } else {
+            size
+        };
         let (content, top) = if under_title {
             (self.render_window_at(selected, size, insets, bar, window, cx), None)
         } else if shown {

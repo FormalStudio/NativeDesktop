@@ -102,6 +102,7 @@ pub(crate) struct HostWindow {
     resized: Option<Instant>,
     /// The size the app asked for, which an in-canvas window keeps while the canvas has room.
     requested: Size,
+    pub(crate) needs_title_bar: bool,
 }
 
 /// The resize gate's environment switches (module docs).
@@ -779,6 +780,7 @@ impl Inner {
             reported: None,
             resized: None,
             requested: size,
+            needs_title_bar: false,
         }
     }
 
@@ -889,8 +891,13 @@ impl Inner {
             self.subscriptions.borrow_mut().push(activation);
             if !self.single_canvas {
                 let weak = Rc::downgrade(self);
+                let mut last_origin = window.bounds().origin;
                 let moved = cx.observe_window_bounds(window, move |_, window, cx| {
                     let b = window.bounds();
+                    if b.origin == last_origin {
+                        return;
+                    }
+                    last_origin = b.origin;
                     let origin = nd_ui::Point { x: b.origin.x.as_f32(), y: b.origin.y.as_f32() };
                     let weak = weak.clone();
                     cx.defer(move |cx| {
@@ -980,28 +987,40 @@ impl Inner {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> AnyElement {
-        let height = self.hooks.title_bar(id, window).filter(|_| !self.single_canvas);
-        let Some(height) = height else { return self.render_window_at(id, size, insets, None, window, cx) };
-        let drawn = self.needs_title_bar(id);
-        let element = if drawn {
-            let bar = self.title_bar(id, height, insets, window);
-            let size = Size { width: size.width, height: (size.height - height).max(1.) };
-            let content = self.render_window_at(id, size, TitlebarInsets::default(), None, window, cx);
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(bar)
-                .child(div().flex_1().min_h_0().w_full().child(content))
-                .into_any_element()
-        } else {
-            self.render_window_at(id, size, insets, None, window, cx)
+        if self.single_canvas {
+            return self.render_window_at(id, size, insets, None, window, cx);
+        }
+        let Some(height) = self.hooks.title_bar(id, window) else {
+            window.set_client_titlebar_height(px(0.));
+            let size = Size { height: window.viewport_size().height.as_f32(), ..size };
+            return self.render_window_at(id, size, insets, None, window, cx);
         };
-        // The tree this decided from is the previous frame's.
+        // GPUI can present the first draw before the host's first pump commits the tree.
+        let first = self.backend.state.borrow().windows.get(&id).is_none_or(|w| w.root.is_none());
+        if first && let Ok(mut app) = self.app.try_borrow_mut() {
+            app.set_window_scale(id, window.scale_factor());
+            app.set_titlebar_insets(id, insets);
+            app.frame();
+        }
+        let drawn = self.needs_title_bar(id);
+        let height = if drawn { height } else { 0. };
+        window.set_client_titlebar_height(px(height));
+        let size = Size { height: (window.viewport_size().height.as_f32() - height).max(1.), ..size };
+        let content_insets = if drawn { TitlebarInsets::default() } else { insets };
+        let content = self.render_window_at(id, size, content_insets, None, window, cx);
         if self.needs_title_bar(id) != drawn {
             window.request_animation_frame();
         }
-        element
+        if !drawn {
+            return content;
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.title_bar(id, height, insets, window))
+            .child(div().flex_1().min_h_0().w_full().child(content))
+            .into_any_element()
     }
 
     /// A header bar with the window's title in the middle, which moves the window.

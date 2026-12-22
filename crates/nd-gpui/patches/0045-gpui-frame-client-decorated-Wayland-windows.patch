@@ -1,15 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
-Date: Tue, 22 Dec 2026 11:17:09 +0000
+Date: Tue, 22 Dec 2026 12:26:54 +0000
 Subject: [PATCH 45/45] gpui: frame client-decorated Wayland windows
 
 ---
- crates/gpui_linux/src/linux/wayland.rs        |  1 +
- crates/gpui_linux/src/linux/wayland/client.rs | 86 +++++++++++++++++--
- crates/gpui_linux/src/linux/wayland/window.rs | 45 +++++++++-
- crates/gpui_wgpu/src/gpui_wgpu.rs             |  1 +
- crates/gpui_wgpu/src/wgpu_renderer.rs         | 75 +++++++++++++++-
- 5 files changed, 195 insertions(+), 13 deletions(-)
+ crates/gpui_linux/src/linux/wayland.rs        |   1 +
+ crates/gpui_linux/src/linux/wayland/client.rs |  86 +++++++++++--
+ crates/gpui_linux/src/linux/wayland/window.rs | 120 ++++++++++++++----
+ crates/gpui_wgpu/src/gpui_wgpu.rs             |   1 +
+ crates/gpui_wgpu/src/wgpu_renderer.rs         |  75 ++++++++++-
+ 5 files changed, 248 insertions(+), 35 deletions(-)
 
 diff --git a/crates/gpui_linux/src/linux/wayland.rs b/crates/gpui_linux/src/linux/wayland.rs
 index 6d929e0..2eef7c6 100644
@@ -243,7 +243,7 @@ index ba95034..6888ee4 100644
                          state.click.last_location = state.mouse_location.unwrap();
  
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 71f1502..d556d0c 100644
+index 71f1502..6645b35 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -33,10 +33,10 @@ use wayland_protocols::{
@@ -259,25 +259,58 @@ index 71f1502..d556d0c 100644
      ForeignParent, FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
      PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
      PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
-@@ -281,6 +281,8 @@ pub struct WaylandWindowState {
+@@ -281,6 +281,10 @@ pub struct WaylandWindowState {
      /// The window geometry and the surface size last committed, for `Configure`.
      committed: (Size<Pixels>, Size<Pixels>),
      client_corner_radii: Corners<Pixels>,
++    client_content_min: Option<Size<Pixels>>,
++    fixed_size: bool,
 +    client_frame: Option<ClientFrame>,
 +    client_frame_surfaces: ClientFrameSurfaces,
      accesskit_adapter: Option<accesskit_unix::Adapter>,
  }
  
-@@ -837,6 +839,8 @@ impl WaylandWindowState {
+@@ -837,6 +841,14 @@ impl WaylandWindowState {
              client_inset: None,
              committed: (Size::default(), Size::default()),
              client_corner_radii: Corners::default(),
++            client_content_min: if options.is_resizable {
++                options.window_min_size
++            } else {
++                Some(options.bounds.size)
++            },
++            fixed_size: !options.is_resizable,
 +            client_frame: None,
 +            client_frame_surfaces: ClientFrameSurfaces::default(),
              accesskit_adapter: None,
          })
      }
-@@ -1000,6 +1004,9 @@ impl Drop for WaylandWindow {
+@@ -880,6 +892,24 @@ impl WaylandWindowState {
+         scale
+     }
+ 
++    fn update_geometry(&mut self) {
++        let window_geometry = inset_by_tiling(
++            self.bounds.map_origin(|_| px(0.0)),
++            self.inset(),
++            self.tiling,
++        )
++        .map(|v| f32::from(v) as i32)
++        .map_size(|v| if v <= 0 { 1 } else { v });
++
++        self.surface_state.set_geometry(
++            window_geometry.origin.x,
++            window_geometry.origin.y,
++            window_geometry.size.width,
++            window_geometry.size.height,
++        );
++        self.committed = (window_geometry.size.map(|v| px(v as f32)), self.bounds.size);
++    }
++
+     pub fn inset(&self) -> Pixels {
+         match self.decorations {
+             WindowDecorations::Server => px(0.0),
+@@ -1000,6 +1030,9 @@ impl Drop for WaylandWindow {
          // decorations are gone. layer_surface has no dependencies.
          state.surface_state.destroy();
  
@@ -287,7 +320,7 @@ index 71f1502..d556d0c 100644
          // Viewport must be destroyed before the wl_surface.
          // See https://wayland.app/protocols/viewporter#wp_viewport
          if let Some(viewport) = &state.viewport {
-@@ -1133,6 +1140,13 @@ impl WaylandWindowStatePtr {
+@@ -1133,6 +1166,13 @@ impl WaylandWindowStatePtr {
          state.children.insert(child, blocking);
      }
  
@@ -301,10 +334,90 @@ index 71f1502..d556d0c 100644
      pub fn is_blocked(&self) -> bool {
          let state = self.state.borrow();
          state.children.values().any(|&blocking| blocking)
-@@ -2526,6 +2540,15 @@ impl PlatformWindow for WaylandWindow {
+@@ -1376,21 +1416,7 @@ impl WaylandWindowStatePtr {
+         let mut state = self.state.borrow_mut();
+         state.surface_state.ack_configure(serial);
+ 
+-        let window_geometry = inset_by_tiling(
+-            state.bounds.map_origin(|_| px(0.0)),
+-            state.inset(),
+-            state.tiling,
+-        )
+-        .map(|v| f32::from(v) as i32)
+-        .map_size(|v| if v <= 0 { 1 } else { v });
+-
+-        state.surface_state.set_geometry(
+-            window_geometry.origin.x,
+-            window_geometry.origin.y,
+-            window_geometry.size.width,
+-            window_geometry.size.height,
+-        );
+-        state.committed = (window_geometry.size.map(|v| px(v as f32)), state.bounds.size);
++        state.update_geometry();
+ 
+         let initial_configure = self.frame_loop.get() == FrameLoop::Unconfigured;
+         update_window(state);
+@@ -1738,7 +1764,7 @@ impl WaylandWindowStatePtr {
+         bounds
+     }
+ 
+-    pub fn set_size_and_scale(&self, size: Option<Size<Pixels>>, scale: Option<f32>) {
++    fn set_size_and_scale(&self, size: Option<Size<Pixels>>, scale: Option<f32>, notify: bool) {
+         let (size, scale) = {
+             let mut state = self.state.borrow_mut();
+             if size.is_none_or(|size| size == state.bounds.size)
+@@ -1764,10 +1790,12 @@ impl WaylandWindowStatePtr {
+             (state.bounds.size, state.scale)
+         };
+ 
+-        let callback = self.callbacks.borrow_mut().resize.take();
+-        if let Some(mut fun) = callback {
+-            fun(size, scale);
+-            self.callbacks.borrow_mut().resize = Some(fun);
++        if notify {
++            let callback = self.callbacks.borrow_mut().resize.take();
++            if let Some(mut fun) = callback {
++                fun(size, scale);
++                self.callbacks.borrow_mut().resize = Some(fun);
++            }
+         }
+ 
+         let state = self.state.borrow_mut();
+@@ -1778,11 +1806,11 @@ impl WaylandWindowStatePtr {
+     }
+ 
+     pub fn resize(&self, size: Size<Pixels>) {
+-        self.set_size_and_scale(Some(size), None);
++        self.set_size_and_scale(Some(size), None, true);
+     }
+ 
+     pub fn rescale(&self, scale: f32) {
+-        self.set_size_and_scale(None, Some(scale));
++        self.set_size_and_scale(None, Some(scale), true);
+     }
+ 
+     pub fn close(&self) {
+@@ -2526,6 +2554,32 @@ impl PlatformWindow for WaylandWindow {
          }
      }
  
++    fn set_client_titlebar_height(&mut self, height: Pixels, size: Size<Pixels>) {
++        let mut state = self.borrow_mut();
++        let WaylandSurfaceState::Xdg(xdg) = &state.surface_state else { return };
++        let min = state.client_content_min.unwrap_or_default();
++        let (w, h) = (f32::from(min.width) as i32, f32::from(min.height + height) as i32);
++        xdg.toplevel.set_min_size(w, h);
++        if state.fixed_size {
++            xdg.toplevel.set_max_size(w, h);
++        }
++        state.window_bounds.size = size;
++        drop(state);
++        // The first configure uses our bounds. A deferred resize loses that race, and
++        // notifying GPUI would reenter the draw that already updated its viewport.
++        self.0.set_size_and_scale(Some(size), None, false);
++        self.borrow_mut().update_geometry();
++    }
++
 +    fn set_client_frame(&self, frame: Option<ClientFrame>) {
 +        let mut state = self.borrow_mut();
 +        if frame != state.client_frame {
@@ -317,7 +430,7 @@ index 71f1502..d556d0c 100644
      fn update_ime_position(&self, bounds: Bounds<Pixels>) {
          let state = self.borrow();
          if !state.active {
-@@ -2779,6 +2802,24 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
+@@ -2779,6 +2833,24 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
  
      region.destroy();
      update_background_effect(&mut state);

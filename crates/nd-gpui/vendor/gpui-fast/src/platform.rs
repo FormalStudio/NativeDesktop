@@ -1474,6 +1474,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_configure(&self, _callback: Box<dyn FnMut(Configure)>) {}
     fn set_client_corner_radii(&self, _radii: Corners<Pixels>) {}
     fn set_client_frame(&self, _frame: Option<ClientFrame>) {}
+
+    /// Resize for a header outside the app's content, including the platform's size hints.
+    fn set_client_titlebar_height(&mut self, _height: Pixels, size: Size<Pixels>) {
+        self.resize(size);
+    }
     fn gpu_specs(&self) -> Option<GpuSpecs>;
 
     /// When the compositor presented this window's latest frame, where the platform measures
