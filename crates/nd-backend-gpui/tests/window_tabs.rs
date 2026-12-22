@@ -1105,6 +1105,32 @@ mod gate_m6 {
         }
     }
 
+    /// A tab the strip's edge cuts through the close button of has none: a press on what is left
+    /// of it selects.
+    pub fn a_cut_fluent_close_button_takes_no_press() {
+        for (left, width, shown) in [(false, 216., 72_f32..96.), (true, 160., 6_f32..30.)] {
+            let mut s = strip(TabStyle::Strip);
+            s.host.backend().set_theme(theme(nd_theme::Preset::Fluent, false));
+            let handle = s.host.window_handle(s.window).expect("open");
+            resize(&mut s.cx, handle, width);
+            s.settle();
+            // From whole at one edge to cut by it.
+            s.wheel(if left { -101. } else { 101. });
+            for _ in 0..60 {
+                if shown.contains(&s.layout().tabs[1].size.width) {
+                    break;
+                }
+                s.wheel(-4.);
+            }
+            let layout = s.layout();
+            let tab = layout.tabs[1];
+            assert!(shown.contains(&tab.size.width), "{layout:?}");
+            assert_eq!(layout.closes[1], None, "{layout:?}");
+            s.click(Point { x: tab.origin.x + tab.size.width - 6., y: tab.origin.y + 16. });
+            assert_eq!(s.take(), ["select b"], "cut on the left: {left}");
+        }
+    }
+
     /// The selected tab gives up the space before its title, then its padding, for its close
     /// button, down to the button's own width.
     pub fn a_narrow_selected_tab_keeps_its_close_button() {
@@ -1880,6 +1906,10 @@ fn main() {
         (
             "gate_m6::selecting_a_whole_fluent_tab_keeps_the_scroll",
             gate_m6::selecting_a_whole_fluent_tab_keeps_the_scroll,
+        ),
+        (
+            "gate_m6::a_cut_fluent_close_button_takes_no_press",
+            gate_m6::a_cut_fluent_close_button_takes_no_press,
         ),
         (
             "gate_m6::a_narrow_selected_tab_keeps_its_close_button",

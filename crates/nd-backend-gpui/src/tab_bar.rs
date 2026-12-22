@@ -544,7 +544,7 @@ pub(crate) fn tab_bar_at(
                     *slot = Some(r);
                 }
             });
-            Measured { inner: button.into_any_element(), sink, whole: fluent.is_none() }.into_any_element()
+            Measured { inner: button.into_any_element(), sink, whole: true }.into_any_element()
         });
         let mut element = div()
             .id(ElementId::Name(group.clone()))
