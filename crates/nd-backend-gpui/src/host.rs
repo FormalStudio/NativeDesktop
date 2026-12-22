@@ -1361,15 +1361,18 @@ impl Inner {
             let controls = if build.placed_controls.get() {
                 None
             } else {
+                let title_height = build.title_height.get();
                 let cx = crate::os::ChromeContext {
                     window: id,
                     at: None,
                     embedded: false,
                     look,
                     in_title_row: false,
-                    fills_title_row: false,
+                    fills_title_row: title_height > 0.,
                 };
-                self.hooks.window_controls(&cx, window)
+                self.hooks.window_controls(&cx, window).map(|controls| {
+                    div().absolute().top_0().left_0().right_0().h(px(title_height)).child(controls)
+                })
             };
             Some(
                 div()

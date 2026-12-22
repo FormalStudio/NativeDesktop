@@ -413,6 +413,8 @@ pub(crate) struct Build<'a> {
     pub(crate) under_title: RefCell<Option<AnyElement>>,
     /// Bottom edge of the title rows (toolbar or titlebar) as last laid out, 0 without one.
     pub(crate) title_bottom: Cell<f32>,
+    /// Height of the title row along the window's top edge as last laid out, 0 without one.
+    pub(crate) title_height: Cell<f32>,
     pub(crate) placed_controls: Cell<bool>,
     /// The header bars of the scaffold being built when its toolbar splits over its panes.
     pub(crate) split: RefCell<Option<crate::drawn::SplitHeaders>>,
@@ -462,6 +464,7 @@ impl<'a> Build<'a> {
             covers: RefCell::default(),
             under_title: RefCell::default(),
             title_bottom: Cell::default(),
+            title_height: Cell::default(),
             placed_controls: Cell::default(),
             split: RefCell::default(),
             fill_field: Cell::default(),
@@ -640,6 +643,9 @@ impl<'a> Build<'a> {
             && let Some(b) = self.backend.bounds.borrow().get(&id)
         {
             self.title_bottom.set(self.title_bottom.get().max(b.origin.y + b.size.height));
+            if b.origin.y < 1. {
+                self.title_height.set(self.title_height.get().max(b.size.height));
+            }
         }
         if crate::window_tabs::is_title_row(node)
             && let Some(bar) = self.under_title.borrow_mut().take()
