@@ -411,9 +411,8 @@ pub(crate) struct Build<'a> {
     covers: RefCell<HashMap<NodeId, Hsla>>,
     /// A group window's tab bar, placed under the first title row (toolbar or titlebar) built.
     pub(crate) under_title: RefCell<Option<AnyElement>>,
-    /// Split headers reserve the insets even when the toolbar node itself has zero height.
-    pub(crate) title_bottom: Cell<Option<f32>>,
-    pub(crate) placed_controls: Cell<bool>,
+    /// Bottom edge of the title rows (toolbar or titlebar) as last laid out, 0 without one.
+    pub(crate) title_bottom: Cell<f32>,
     /// The header bars of the scaffold being built when its toolbar splits over its panes.
     pub(crate) split: RefCell<Option<crate::drawn::SplitHeaders>>,
     /// The toolbar search field being built to fill its title bar slot (WinUI's TitleBar
@@ -462,7 +461,6 @@ impl<'a> Build<'a> {
             covers: RefCell::default(),
             under_title: RefCell::default(),
             title_bottom: Cell::default(),
-            placed_controls: Cell::default(),
             split: RefCell::default(),
             fill_field: Cell::default(),
             ghost: false,
@@ -636,14 +634,18 @@ impl<'a> Build<'a> {
             glides,
         }
         .into_any_element();
-        if crate::window_tabs::is_title_row(node) {
-            let previous = self.title_bottom.get().unwrap_or_default();
-            let bottom = self.backend.bounds.borrow().get(&id).map_or(0., |b| b.origin.y + b.size.height);
-            self.title_bottom.set(Some(previous.max(bottom)));
-            if let Some(bar) = self.under_title.borrow_mut().take() {
-                let bar = div().w_full().opacity(1. - 0.5 * self.inactive(id, window)).child(bar);
-                return div().w_full().flex_none().flex().flex_col().child(tracked).child(bar).into_any_element();
-            }
+        if crate::window_tabs::is_title_row(node)
+            && let Some(b) = self.backend.bounds.borrow().get(&id)
+        {
+            self.title_bottom.set(self.title_bottom.get().max(b.origin.y + b.size.height));
+        }
+        if crate::window_tabs::is_title_row(node)
+            && let Some(bar) = self.under_title.borrow_mut().take()
+        {
+            // A tab bar under the title row dims with it in an inactive window, as libadwaita's
+            // tab bar does.
+            let bar = div().w_full().opacity(1. - 0.5 * self.inactive(id, window)).child(bar);
+            return div().w_full().flex_none().flex().flex_col().child(tracked).child(bar).into_any_element();
         }
         tracked
     }
@@ -1379,7 +1381,6 @@ impl<'a> Build<'a> {
     /// The OS's own controls where it draws them (macOS traffic lights, server decorations);
     /// drawn buttons only under client-side decorations, for the actions the compositor offers.
     fn window_controls(&self, props: &WindowControlsProps, window: &mut gpui::Window) -> AnyElement {
-        self.placed_controls.set(true);
         let cx = ChromeContext { window: self.window_id, at: props.at, look: self.look() };
         if let Some(custom) = self.hooks.window_controls(&cx, window) {
             return custom;
