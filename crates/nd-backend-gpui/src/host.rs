@@ -1192,8 +1192,7 @@ impl Inner {
 
         // Flings, springs and gesture timers advance on this window's frames.
         let (outputs, more) = self.backend.gestures.step(id);
-        let events = self.backend.state.borrow().events.clone();
-        if crate::gestures::deliver(&events, outputs).0 {
+        if crate::gestures::deliver(&self.backend, outputs).0 {
             (self.wake())(cx);
         }
         if more {

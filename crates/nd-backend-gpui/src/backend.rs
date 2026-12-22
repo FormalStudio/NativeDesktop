@@ -1081,8 +1081,7 @@ impl GpuiBackend {
             let bounds = self.bounds.borrow();
             f(&self.gestures, (&state.nodes, &bounds, root))
         };
-        let events = self.state.borrow().events.clone();
-        let (queued, scrolled) = crate::gestures::deliver(&events, outputs);
+        let (queued, scrolled) = crate::gestures::deliver(self, outputs);
         if queued {
             wake(cx);
         }

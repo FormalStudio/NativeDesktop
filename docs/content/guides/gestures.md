@@ -163,7 +163,9 @@ Lists scroll the same way. For details, see [virtualization](virtualization.md).
 A two-finger scroll locks to an axis after 8 points. After the lock, the innermost consumer of
 that axis wins: a scroller with room, a row swipe, or a page swipe. So a row swipe inside a
 vertical list never fights the list, and a horizontal scroller inside a vertical one keeps its
-own axis.
+own axis. On Linux, a shelf takes a horizontal swipe only if it can scroll in that direction.
+At the first card a back swipe reaches the page. At the last card a forward swipe does the
+same. Reversing direction after the axis locks keeps the swipe with its original owner.
 
 A row of lists wider than the window, as a column browser lays them out, is an `h_flex` with
 `overflow_x_scroll()` around fixed-width, `flex_shrink_0()` columns. A sideways wheel or swipe

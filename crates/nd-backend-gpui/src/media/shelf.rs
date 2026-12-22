@@ -37,6 +37,26 @@ pub(crate) struct ShelfState {
     wheeled: Option<Instant>,
 }
 
+#[cfg(target_os = "linux")]
+impl crate::backend::GpuiBackend {
+    pub(crate) fn scroll_shelf(&self, node: NodeId, dx: f32) {
+        let drawn = self.form_drawn.borrow();
+        if let Some(state) = drawn.get(&node).and_then(|d| d.state.downcast_ref::<std::cell::RefCell<ShelfState>>()) {
+            state.borrow_mut().scroll_by(dx);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl ShelfState {
+    fn scroll_by(&mut self, dx: f32) {
+        let x = (self.scroll.offset().x - px(dx)).clamp(-self.scroll.max_offset().x, px(0.));
+        self.scroll.set_offset(point(x, px(0.)));
+        self.wheeled = Some(Instant::now());
+        self.glide = None;
+    }
+}
+
 pub(super) fn shelf(
     b: &Build,
     id: NodeId,
@@ -113,8 +133,24 @@ pub(super) fn shelf(
 
     let mut scroller = div().id(ElementId::Integer(id.0)).track_scroll(&scroll);
     gpui::Refineable::refine(scroller.style(), &p.style);
-    scroller.style().restrict_scroll_to_axis = Some(true);
+    #[cfg(target_os = "linux")]
     let wheel = {
+        // GPUI would move the shelf before the page's scroll handler can arbitrate the swipe.
+        scroller.style().overflow.x = Some(gpui::Overflow::Hidden);
+        let state = state.clone();
+        let line_height = window.line_height();
+        move |event: &ScrollEvent, window: &mut Window, _: &mut App| {
+            if let gpui::ScrollDelta::Lines(lines) = event.delta
+                && lines.x != 0.
+            {
+                state.borrow_mut().scroll_by(-lines.x * line_height.as_f32());
+                window.refresh();
+            }
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let wheel = {
+        scroller.style().restrict_scroll_to_axis = Some(true);
         let state = state.clone();
         move |event: &ScrollEvent, window: &mut Window, _: &mut App| {
             if event.delta.pixel_delta(px(20.)).x != px(0.) {

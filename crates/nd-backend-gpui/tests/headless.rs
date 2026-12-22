@@ -723,41 +723,56 @@ mod gate_m4 {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn shelf_keeps_sideways_swipes_and_passes_vertical_scrolls_to_the_page() {
+    fn shelf_swipes(cards: usize, swipes: &[&[(f32, f32)]]) -> (Vec<f32>, Vec<SwipeDirection>, f32) {
         use nd_components::{ShelfHandle, shelf};
 
-        struct Page(ShelfHandle);
+        struct Page {
+            shelf: ShelfHandle,
+            cards: usize,
+            log: Rc<RefCell<Vec<SwipeDirection>>>,
+        }
         impl Render for Page {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let log = self.log.clone();
                 v_flex()
                     .size_full()
                     .overflow_y_scroll()
-                    .on_navigate(|_: &nd_ui::NavigateEvent, _, _| panic!("the shelf owns the swipe"))
+                    .on_navigate(move |e: &nd_ui::NavigateEvent, _, _| log.borrow_mut().push(e.direction))
                     .child(
-                        shelf("cards", &self.0)
+                        shelf("cards", &self.shelf)
                             .free_scrolling()
                             .flex_none()
                             .h(px(120.))
-                            .children((0..6).map(|_| div().size(px(120.)).flex_none())),
+                            .children((0..self.cards).map(|_| div().size(px(120.)).flex_none())),
                     )
                     .child(div().h(px(800.)).flex_none())
             }
         }
         let mut cx = headless();
         let shelf = ShelfHandle::new();
+        let log = Rc::new(RefCell::new(Vec::new()));
         let mut window = None;
         let host = cx.update(|cx| {
             GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
                 let options = WindowOptions::main("page").size(size(px(320.), px(260.)));
-                window = Some(app.open_window(options, |_, cx| cx.new(|_| Page(shelf.clone()))).id());
+                let page = Page { shelf: shelf.clone(), cards, log: log.clone() };
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| page)).id());
             })
         });
         let window = window.expect("window");
         settle(&mut cx, &host);
         let top = || by_test_id(&host, window, "cards").bounds.unwrap().origin.y;
         let y = top();
-        let mut swipe = |dx, dy| {
-            for (touch_phase, x, y) in [(TouchPhase::Started, dx, dy), (TouchPhase::Ended, 0., 0.)] {
+        let mut offsets = Vec::new();
+        for swipe in swipes {
+            for (i, &(x, y)) in swipe.iter().chain([(0., 0.)].iter()).enumerate() {
+                let touch_phase = if i == 0 {
+                    TouchPhase::Started
+                } else if i == swipe.len() {
+                    TouchPhase::Ended
+                } else {
+                    TouchPhase::Moved
+                };
                 let event = ScrollEvent {
                     position: point(px(100.), px(80.)),
                     delta: ScrollDelta::Pixels(point(px(x), px(y))),
@@ -767,13 +782,49 @@ mod gate_m4 {
                 };
                 send(&mut cx, &host, window, PlatformInput::Scroll(event));
                 settle(&mut cx, &host);
+                if touch_phase != TouchPhase::Ended {
+                    offsets.push(shelf.offset());
+                }
             }
-        };
-        swipe(-220., 0.);
-        assert!(shelf.offset() > 0.);
-        assert_eq!(top(), y);
-        swipe(0., -40.);
-        assert!(top() < y);
+        }
+        (offsets, log.take(), top() - y)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn shelf_keeps_sideways_swipes_and_passes_vertical_scrolls_to_the_page() {
+        let (offsets, log, dy) = shelf_swipes(6, &[&[(-3., 0.), (-217., 0.)], &[(100., 0.)], &[(0., -40.)]]);
+        assert_eq!(offsets, [0., 220., 120., 120.]);
+        assert!(log.is_empty());
+        assert!(dy < 0.);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn shelf_yields_at_either_edge() {
+        let (offsets, log, _) = shelf_swipes(6, &[&[(220., 0.)]]);
+        assert_eq!(offsets, [0.]);
+        assert_eq!(log, [SwipeDirection::Back]);
+        let (offsets, log, _) = shelf_swipes(6, &[&[(-600., 0.)], &[(-220., 0.)]]);
+        assert_eq!(offsets, [400., 400.]);
+        assert_eq!(log, [SwipeDirection::Forward]);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn shelf_that_fits_yields_in_both_directions() {
+        for (dx, direction) in [(220., SwipeDirection::Back), (-220., SwipeDirection::Forward)] {
+            let (offsets, log, _) = shelf_swipes(2, &[&[(dx, 0.)]]);
+            assert_eq!(offsets, [0.]);
+            assert_eq!(log, [direction]);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn shelf_and_page_keep_their_swipes_on_reversal() {
+        let (offsets, log, _) = shelf_swipes(6, &[&[(40., 0.), (-260., 0.)]]);
+        assert_eq!(offsets, [0., 0.]);
+        assert_eq!(log, [SwipeDirection::Forward]);
+        let (offsets, log, _) = shelf_swipes(6, &[&[(-40., 0.), (260., 0.)]]);
+        assert_eq!(offsets, [40., 0.]);
+        assert!(log.is_empty());
     }
 
     #[cfg(target_os = "linux")]
@@ -1191,6 +1242,15 @@ fn main() {
         (
             "gate_m4::shelf_keeps_sideways_swipes_and_passes_vertical_scrolls_to_the_page",
             gate_m4::shelf_keeps_sideways_swipes_and_passes_vertical_scrolls_to_the_page,
+        ),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::shelf_yields_at_either_edge", gate_m4::shelf_yields_at_either_edge),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::shelf_that_fits_yields_in_both_directions", gate_m4::shelf_that_fits_yields_in_both_directions),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m4::shelf_and_page_keep_their_swipes_on_reversal",
+            gate_m4::shelf_and_page_keep_their_swipes_on_reversal,
         ),
         #[cfg(target_os = "linux")]
         (

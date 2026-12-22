@@ -45,7 +45,7 @@ pub use input::{
 pub use recognizer::{GestureKind, LongPress, Pan, Recognizer, Tap, Verdict};
 pub use router::{GestureRouter, HitEntry, Output, ScrollArbiter};
 pub use scroll::{DECELERATION_RATE, Scroller, project, rubber_band};
-pub use set::{Axes, Axis, GestureConfig, GestureSet, RowSwipeConfig};
+pub use set::{Axes, Axis, GestureConfig, GestureSet, HorizontalRoom, RowSwipeConfig};
 pub use spring::{Spring, SpringMotion};
 pub use swipe::{PageSwipe, RowSwipe};
 pub use velocity::VelocityTracker;

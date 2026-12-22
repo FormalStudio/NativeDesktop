@@ -35,6 +35,11 @@ pub enum Output {
         node: NodeId,
         offset: Point,
     },
+    #[cfg(target_os = "linux")]
+    ExternalScroll {
+        node: NodeId,
+        dx: f32,
+    },
     Haptic(Haptic),
 }
 
@@ -46,14 +51,16 @@ enum PageHandler {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Candidate {
-    External(crate::Axes),
+    #[cfg(target_os = "linux")]
+    External(NodeId, crate::HorizontalRoom),
     Scroller(NodeId),
     Row(NodeId, f32),
     Page(NodeId, f32, PageHandler),
 }
 
 enum Route {
-    External,
+    #[cfg(target_os = "linux")]
+    External(NodeId),
     Scroller(NodeId),
     Row(NodeId),
     Page(NodeId, PageSwipe, PageHandler),
@@ -454,8 +461,9 @@ impl GestureRouter {
         let mut caught = Vec::new();
         for entry in hit {
             let set = entry.gestures;
-            if set.external_scroll.any() {
-                candidates.push(Candidate::External(set.external_scroll));
+            #[cfg(target_os = "linux")]
+            if let Some(room) = set.external_scroll {
+                candidates.push(Candidate::External(entry.node, room));
             }
             if set.scroll.any() && self.scrollers.contains_key(&entry.node) {
                 candidates.push(Candidate::Scroller(entry.node));
@@ -522,7 +530,11 @@ impl GestureRouter {
                     out.push(Output::Event(*node, GestureEvent::SwipePage(event)));
                 }
             }
-            Some(Route::External) | None => {}
+            #[cfg(target_os = "linux")]
+            Some(Route::External(node)) => {
+                out.extend((delta.x != 0.).then_some(Output::ExternalScroll { node: *node, dx: delta.x }));
+            }
+            None => {}
         }
         self.session = Some(session);
     }
@@ -542,7 +554,13 @@ impl GestureRouter {
         let mut fallback = None;
         for candidate in candidates {
             match *candidate {
-                Candidate::External(axes) if axes.has(axis) => return Some(Route::External),
+                #[cfg(target_os = "linux")]
+                Candidate::External(node, room) => {
+                    let can_scroll = if along < 0. { room.back } else { room.forward };
+                    if axis == Axis::Horizontal && can_scroll {
+                        return Some(Route::External(node));
+                    }
+                }
                 Candidate::Scroller(node) => {
                     let Some(s) = self.scrollers.get_mut(&node) else { continue };
                     if s.has_room(axis, along) {
@@ -562,7 +580,7 @@ impl GestureRouter {
                     let distance = if cfg!(target_os = "linux") { width.min(400.) } else { width };
                     return Some(Route::Page(node, PageSwipe::new(distance), handler));
                 }
-                Candidate::External(_) | Candidate::Row(..) | Candidate::Page(..) => {}
+                Candidate::Row(..) | Candidate::Page(..) => {}
             }
         }
         let node = fallback?;
@@ -650,7 +668,9 @@ impl GestureRouter {
                     out.push(Output::Event(node, GestureEvent::SwipePage(event)));
                 }
             }
-            Some(Route::External) | None => {}
+            #[cfg(target_os = "linux")]
+            Some(Route::External(_)) => {}
+            None => {}
         }
     }
 

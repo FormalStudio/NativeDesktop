@@ -20,7 +20,7 @@ use nd_gpui::gpui::{
     PressureStage, ScrollDelta, TouchPhase, point, px,
 };
 use nd_ui::backend::NodeKind;
-use nd_ui::events::{EventQueue, emit_gesture};
+use nd_ui::events::emit_gesture;
 use nd_ui::{DivProps, Modality, OverlayProps};
 
 use crate::backend::{Node, is_button};
@@ -74,12 +74,16 @@ fn gestures_of(node: &Node) -> Option<&GestureSet> {
         return node.props.downcast_ref::<nd_virtual::ListProps>().map(|l| &l.gestures);
     }
     #[cfg(target_os = "linux")]
-    if node.props.downcast_ref::<nd_components::ShelfProps>().is_some() {
-        static SHELF: std::sync::LazyLock<GestureSet> = std::sync::LazyLock::new(|| GestureSet {
-            external_scroll: nd_gesture::Axes { horizontal: true, vertical: false },
-            ..GestureSet::default()
+    if let Some(shelf) = node.props.downcast_ref::<nd_components::ShelfProps>() {
+        static SHELVES: std::sync::LazyLock<[[GestureSet; 2]; 2]> = std::sync::LazyLock::new(|| {
+            [false, true].map(|back| {
+                [false, true].map(|forward| GestureSet {
+                    external_scroll: Some(nd_gesture::HorizontalRoom { back, forward }),
+                    ..GestureSet::default()
+                })
+            })
         });
-        return Some(&SHELF);
+        return Some(&SHELVES[shelf.handle.can_page_back() as usize][shelf.handle.can_page_forward() as usize]);
     }
     if node.kind != NodeKind::View {
         return None;
@@ -501,7 +505,8 @@ impl Gestures {
 
 /// Applies the router's outputs: events go onto the queue for the app, scroll offsets need a
 /// redraw (the caller's), haptics are a no-op off macOS.
-pub(crate) fn deliver(events: &EventQueue, outputs: Vec<Output>) -> (bool, bool) {
+pub(crate) fn deliver(backend: &crate::backend::GpuiBackend, outputs: Vec<Output>) -> (bool, bool) {
+    let events = backend.state.borrow().events.clone();
     let (mut queued, mut scrolled) = (false, false);
     for output in outputs {
         match output {
@@ -510,6 +515,11 @@ pub(crate) fn deliver(events: &EventQueue, outputs: Vec<Output>) -> (bool, bool)
                 queued = true;
             }
             Output::Scroll { .. } => scrolled = true,
+            #[cfg(target_os = "linux")]
+            Output::ExternalScroll { node, dx } => {
+                backend.scroll_shelf(node, dx);
+                scrolled = true;
+            }
             Output::Haptic(_) => {}
         }
     }

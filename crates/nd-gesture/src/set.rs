@@ -27,6 +27,13 @@ impl Axes {
     }
 }
 
+/// Directions a backend widget can still scroll horizontally.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HorizontalRoom {
+    pub back: bool,
+    pub forward: bool,
+}
+
 /// How far each edge of a row swipes open, in points: the width of its actions.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RowSwipeConfig {
@@ -55,8 +62,8 @@ pub struct GestureSet {
     pub row_swipe: Option<RowSwipeConfig>,
     /// Axes the node scrolls on (its style's `overflow: scroll`).
     pub scroll: Axes,
-    /// Axes handled directly by a backend widget, outside the router's scroll physics.
-    pub external_scroll: Axes,
+    /// A backend widget that manages its own horizontal offset.
+    pub external_scroll: Option<HorizontalRoom>,
     pub middle_click: bool,
     /// Back and forward buttons and platform navigation gestures.
     pub navigate: bool,
@@ -75,7 +82,7 @@ impl GestureSet {
     /// Takes part in two-finger scroll arbitration.
     pub fn has_scroll(&self) -> bool {
         self.scroll.any()
-            || self.external_scroll.any()
+            || self.external_scroll.is_some_and(|room| room.back || room.forward)
             || self.swipe_page
             || self.row_swipe.is_some()
             || (cfg!(target_os = "linux") && self.navigate)
