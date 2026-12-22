@@ -226,6 +226,10 @@ impl OsHooks for LinuxHooks {
         }
         let row = |controls: &[Control]| self.controls(controls, cx, gpui_window);
         let element = match cx.at {
+            None if cx.embedded => {
+                let all: Vec<Control> = plan.controls().collect();
+                row(&all).h_auto().flex_none().into_any_element()
+            }
             Some(at) => {
                 let all: Vec<Control> = plan.controls().collect();
                 row(&all).absolute().left(px(at.x)).top(px(at.y)).into_any_element()

@@ -433,6 +433,37 @@ mod gate_m2 {
         assert!(controls.bounds.is_none_or(|b| b.size.width == 0.), "{:?}", controls.bounds);
     }
 
+    pub fn embedded_controls_inherit_the_title_rows_opacity() {
+        struct Bar;
+        impl Render for Bar {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                nd_components::toolbar().leading(window_controls().embedded()).title("Places")
+            }
+        }
+
+        struct Controls(Rc<Cell<bool>>);
+        impl OsHooks for Controls {
+            fn window_controls(
+                &self,
+                cx: &nd_backend_gpui::ChromeContext,
+                _: &mut gpui::Window,
+            ) -> Option<gpui::AnyElement> {
+                self.0.set(cx.embedded && cx.in_title_row);
+                None
+            }
+        }
+
+        let mut cx = headless();
+        let embedded = Rc::new(Cell::new(false));
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).hooks(Controls(embedded.clone())).start(cx, |app| {
+                app.open_window(WindowOptions::main("places"), |_, cx| cx.new(|_| Bar));
+            })
+        });
+        settle(&mut cx, &host);
+        assert!(embedded.get());
+    }
+
     pub fn a_window_without_a_title_row_goes_under_a_title_bar() {
         let mut cx = headless();
         let mut windows = Vec::new();
@@ -1077,6 +1108,10 @@ fn main() {
         ("gate_m2::fluent_pressed_button_drops_its_elevation", gate_m2::fluent_pressed_button_drops_its_elevation),
         ("gate_m2::windows_open_and_close_with_the_app", gate_m2::windows_open_and_close_with_the_app),
         ("gate_m2::titlebar_insets_come_from_the_os_hooks", gate_m2::titlebar_insets_come_from_the_os_hooks),
+        (
+            "gate_m2::embedded_controls_inherit_the_title_rows_opacity",
+            gate_m2::embedded_controls_inherit_the_title_rows_opacity,
+        ),
         (
             "gate_m2::a_window_without_a_title_row_goes_under_a_title_bar",
             gate_m2::a_window_without_a_title_row_goes_under_a_title_bar,

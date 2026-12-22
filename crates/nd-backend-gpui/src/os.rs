@@ -23,6 +23,8 @@ pub struct ChromeContext {
     pub window: WindowId,
     /// Pinned position (`window_controls().at(..)`); `None` means the OS side.
     pub at: Option<Point>,
+    /// An embedded control group occupies its own slot in the layout.
+    pub embedded: bool,
     pub look: Look,
     /// The enclosing title row already dims its children when inactive.
     pub in_title_row: bool,

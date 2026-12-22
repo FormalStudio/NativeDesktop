@@ -1386,7 +1386,13 @@ impl<'a> Build<'a> {
         self.placed_controls.set(true);
         let parent = |node: &Node| node.parent.and_then(|id| self.nodes.get(&id));
         let in_title_row = std::iter::successors(parent(node), |n| parent(n)).any(crate::window_tabs::is_title_row);
-        let cx = ChromeContext { window: self.window_id, at: props.at, look: self.look(), in_title_row };
+        let cx = ChromeContext {
+            window: self.window_id,
+            at: props.at,
+            embedded: props.embedded,
+            look: self.look(),
+            in_title_row,
+        };
         if let Some(custom) = self.hooks.window_controls(&cx, window) {
             return custom;
         }

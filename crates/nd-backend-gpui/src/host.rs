@@ -1347,7 +1347,7 @@ impl Inner {
                 None
             } else {
                 self.hooks.window_controls(
-                    &crate::os::ChromeContext { window: id, at: None, look, in_title_row: false },
+                    &crate::os::ChromeContext { window: id, at: None, embedded: false, look, in_title_row: false },
                     window,
                 )
             };
