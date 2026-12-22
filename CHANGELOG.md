@@ -7,9 +7,10 @@ and the one it moves to.
 
 - On GNOME Wayland, windows now have rounded corners, a shadow, a dark-style outline and
   resize handles. The controls follow changes to `button-layout` and use the app's close
-  handler. A `Titlebar::Native` window without a title row gets a header bar. Tiled and
-  maximized windows have square corners and no shadow. Compositors that supply their own
-  decorations keep drawing them.
+  handler. A floating `Titlebar::Native` window without a title row gets a header bar above
+  its requested content size. Shadows and dividing lines follow the display scale. Tiled
+  and maximized windows have square corners and no shadow. Compositors that supply their
+  own decorations keep drawing them.
 
 - `source_tree` rows for a browser's tab list, on both backends:
   `ActionVisibility::HoverOrSelected` keeps a row's actions on the selected row; `.busy(true)`

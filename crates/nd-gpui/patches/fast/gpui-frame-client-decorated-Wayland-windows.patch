@@ -285,7 +285,7 @@ index ff719f2c..7f3f6545 100644
                          state.click.last_location = state.mouse_location.unwrap();
  
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
-index b5ee17a4..86befcd2 100644
+index b5ee17a4..784ff369 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
 @@ -34,10 +34,10 @@ use wayland_protocols::{
@@ -472,7 +472,7 @@ index b5ee17a4..86befcd2 100644
      fn update_ime_position(&self, bounds: Bounds<Pixels>) {
          let state = self.borrow();
          if !state.active {
-@@ -2841,6 +2895,24 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
+@@ -2841,6 +2895,25 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
      }
  
      region.destroy();
@@ -490,6 +490,7 @@ index b5ee17a4..86befcd2 100644
 +    state.client_frame_surfaces.show(
 +        frame,
 +        state.bounds.size,
++        state.scale,
 +        state.tiling,
 +        &state.surface,
 +        &state.globals,

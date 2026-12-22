@@ -1,15 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
-Date: Tue, 22 Dec 2026 12:39:34 +0000
+Date: Tue, 22 Dec 2026 12:27:44 +0000
 Subject: [PATCH 44/45] gpui: define a client frame and draw its shadow and
  corners
 
 ---
  crates/gpui/src/platform.rs                  |  22 +-
  crates/gpui/src/window.rs                    |  24 +
- crates/gpui_linux/src/linux/wayland/frame.rs | 540 +++++++++++++++++++
+ crates/gpui_linux/src/linux/wayland/frame.rs | 588 +++++++++++++++++++
  crates/gpui_wgpu/src/window_corners.rs       | 144 +++++
- 4 files changed, 729 insertions(+), 1 deletion(-)
+ 4 files changed, 777 insertions(+), 1 deletion(-)
  create mode 100644 crates/gpui_linux/src/linux/wayland/frame.rs
  create mode 100644 crates/gpui_wgpu/src/window_corners.rs
 
@@ -111,10 +111,10 @@ index 276c906..6266776 100644
          self.client_inset
 diff --git a/crates/gpui_linux/src/linux/wayland/frame.rs b/crates/gpui_linux/src/linux/wayland/frame.rs
 new file mode 100644
-index 0000000..d8763eb
+index 0000000..02128ee
 --- /dev/null
 +++ b/crates/gpui_linux/src/linux/wayland/frame.rs
-@@ -0,0 +1,540 @@
+@@ -0,0 +1,588 @@
 +//! The shadow and resize edges of a client-decorated toplevel ([`gpui::ClientFrame`]), on
 +//! subsurfaces below and around the window's own surface. The window's surface stays exactly its
 +//! window geometry, so nothing the window lays out, hit-tests or anchors has to know of a margin.
@@ -132,7 +132,7 @@ index 0000000..d8763eb
 +use crate::linux::Globals;
 +
 +/// How far each piece reaches under the window, so the two surfaces leave no seam between them.
-+const UNDERLAP: i32 = 1;
++const UNDERLAP: i32 = 2;
 +
 +/// Which end of the window an axis of a piece sits at.
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,9 +169,11 @@ index 0000000..d8763eb
 +            let offset = f32::from(s.offset.x).abs().max(f32::from(s.offset.y).abs());
 +            most.max(f32::from(s.spread_radius) + f32::from(s.blur_radius) + offset)
 +        });
++        // Even offsets keep both ends on device pixels at 1.5x, including the underlap.
++        let even = |v: f32| (v / 2.).ceil() as i32 * 2;
 +        Self {
-+            out: shadow.max(f32::from(frame.resize_edge)).ceil() as i32,
-+            along: (shadow + f32::from(frame.corner_radius)).ceil() as i32 + UNDERLAP,
++            out: even(shadow.max(f32::from(frame.resize_edge))),
++            along: even(shadow + f32::from(frame.corner_radius)) + UNDERLAP,
 +        }
 +    }
 +}
@@ -270,9 +272,9 @@ index 0000000..d8763eb
 +}
 +
 +/// The coverage at `at` of a rounded rectangle centred on the origin, blurred by `sigma`.
-+fn blurred(at: Point<f32>, half: Size<f32>, radius: f32, sigma: f32) -> f32 {
++fn blurred(at: Point<f32>, half: Size<f32>, radius: f32, sigma: f32, scale: f32) -> f32 {
 +    if sigma <= 0. {
-+        return (0.5 - outside(at, half, radius)).clamp(0., 1.);
++        return (0.5 - outside(at, half, radius) * scale).clamp(0., 1.);
 +    }
 +    // Each row of the rectangle blurs along x in closed form; the rows are then summed along y.
 +    // Put the nearer edge on the analytic axis so straight edges have no sampling bands.
@@ -302,11 +304,11 @@ index 0000000..d8763eb
 +
 +/// The frame's colour at `at`, from the centre of a window of `half` size: its shadows composed,
 +/// cut out under the window. Premultiplied.
-+fn shade(at: Point<f32>, half: Size<f32>, radius: f32, shadows: &[(BoxShadow, Rgba)]) -> Rgba {
++fn shade(at: Point<f32>, half: Size<f32>, radius: f32, shadows: &[(BoxShadow, Rgba)], scale: f32) -> Rgba {
 +    let mut out = Rgba { r: 0., g: 0., b: 0., a: 0. };
 +    let under = UNDERLAP as f32;
 +    let inner = size(half.width - under, half.height - under);
-+    let kept = 1. - blurred(at, inner, (radius - under).max(0.), 0.);
++    let kept = 1. - blurred(at, inner, (radius - under).max(0.), 0., scale);
 +    if kept <= 0. {
 +        return out;
 +    }
@@ -316,7 +318,7 @@ index 0000000..d8763eb
 +        let half = size(half.width + spread, half.height + spread);
 +        // CSS leaves a square corner square however far the shadow spreads.
 +        let radius = if radius > 0. { (radius + spread).max(0.) } else { 0. };
-+        let alpha = color.a * kept * blurred(at, half, radius, f32::from(shadow.blur_radius) / 2.);
++        let alpha = color.a * kept * blurred(at, half, radius, f32::from(shadow.blur_radius) / 2., scale);
 +        let behind = (1. - out.a) * alpha;
 +        out.r += color.r * behind;
 +        out.g += color.g * behind;
@@ -326,14 +328,19 @@ index 0000000..d8763eb
 +    out
 +}
 +
++fn raster_size(piece: (Span, Span), reach: Reach, scale: f32) -> Size<i32> {
++    // The fractional viewport source must fit entirely inside the buffer.
++    buffer_size(piece, reach).map(|v| (v as f32 * scale).ceil() as i32)
++}
++
 +/// A piece's pixels, premultiplied little-endian ARGB8888.
-+fn pixels(piece: (Span, Span), frame: &ClientFrame, reach: Reach) -> Vec<u8> {
++fn pixels(piece: (Span, Span), frame: &ClientFrame, reach: Reach, scale: f32) -> Vec<u8> {
 +    let shadows: Vec<(BoxShadow, Rgba)> =
 +        frame.shadow.iter().map(|s| (s.clone(), Rgba::from(s.color))).collect();
 +    // A window just large enough for its corners not to reach each other's.
 +    let window = 2 * reach.along + 3;
 +    let half = window as f32 / 2.;
-+    let area = buffer_size(piece, reach);
++    let area = raster_size(piece, reach, scale);
 +    let corner = piece.0 != Span::Middle && piece.1 != Span::Middle;
 +    let start = |span: Span| match span {
 +        Span::Start => -reach.out,
@@ -345,8 +352,11 @@ index 0000000..d8763eb
 +    let mut out = Vec::with_capacity((area.width * area.height * 4) as usize);
 +    for y in 0..area.height {
 +        for x in 0..area.width {
-+            let at = point((left + x) as f32 + 0.5 - half, (top + y) as f32 + 0.5 - half);
-+            let c = shade(at, size(half, half), f32::from(frame.corner_radius), &shadows);
++            let at = point(
++                left as f32 + (x as f32 + 0.5) / scale - half,
++                top as f32 + (y as f32 + 0.5) / scale - half,
++            );
++            let c = shade(at, size(half, half), f32::from(frame.corner_radius), &shadows, scale);
 +            let byte = |v: f32| (v * 255.).round() as u8;
 +            out.extend([byte(c.b), byte(c.g), byte(c.r), byte(c.a)]);
 +        }
@@ -357,18 +367,19 @@ index 0000000..d8763eb
 +/// The eight pieces' buffers for one look of the frame.
 +struct Drawing {
 +    frame: ClientFrame,
++    scale: f32,
 +    reach: Reach,
 +    buffers: Vec<wl_buffer::WlBuffer>,
 +}
 +
 +impl Drawing {
-+    fn new(frame: &ClientFrame, globals: &Globals) -> std::io::Result<Self> {
++    fn new(frame: &ClientFrame, scale: f32, globals: &Globals) -> std::io::Result<Self> {
 +        let reach = Reach::of(frame);
 +        let mut bytes = Vec::new();
 +        let mut offsets = Vec::new();
 +        for piece in PIECES {
 +            offsets.push(bytes.len() as i32);
-+            bytes.extend(pixels(piece, frame, reach));
++            bytes.extend(pixels(piece, frame, reach, scale));
 +        }
 +        let fd = unsafe { libc::memfd_create(c"gpui-client-frame".as_ptr(), libc::MFD_CLOEXEC) };
 +        if fd < 0 {
@@ -381,7 +392,7 @@ index 0000000..d8763eb
 +            .iter()
 +            .zip(offsets)
 +            .map(|(piece, offset)| {
-+                let area = buffer_size(*piece, reach);
++                let area = raster_size(*piece, reach, scale);
 +                pool.create_buffer(
 +                    offset,
 +                    area.width,
@@ -394,7 +405,7 @@ index 0000000..d8763eb
 +            })
 +            .collect();
 +        pool.destroy();
-+        Ok(Self { frame: frame.clone(), reach, buffers })
++        Ok(Self { frame: frame.clone(), scale, reach, buffers })
 +    }
 +}
 +
@@ -426,6 +437,7 @@ index 0000000..d8763eb
 +#[derive(Clone, PartialEq)]
 +struct Shown {
 +    frame: ClientFrame,
++    scale: f32,
 +    window: Size<i32>,
 +    tiling: Tiling,
 +}
@@ -449,19 +461,22 @@ index 0000000..d8763eb
 +        &mut self,
 +        frame: Option<&ClientFrame>,
 +        window: Size<Pixels>,
++        scale: f32,
 +        tiling: Tiling,
 +        parent: &wl_surface::WlSurface,
 +        globals: &Globals,
 +    ) {
 +        let shown = frame.map(|frame| Shown {
 +            frame: frame.clone(),
++            scale,
 +            window: window.map(|v| f32::from(v) as i32),
 +            tiling,
 +        });
 +        if shown == self.shown {
 +            return;
 +        }
-+        let redrawn = shown.as_ref().map(|s| &s.frame) != self.shown.as_ref().map(|s| &s.frame);
++        let redrawn = shown.as_ref().map(|s| (&s.frame, s.scale))
++            != self.shown.as_ref().map(|s| (&s.frame, s.scale));
 +        self.shown = shown;
 +        let Some(Shown { frame, window, .. }) = &self.shown else {
 +            for piece in &mut self.pieces {
@@ -487,13 +502,13 @@ index 0000000..d8763eb
 +                })
 +                .collect();
 +        }
-+        match self.drawings.iter().position(|d| d.frame == *frame) {
++        match self.drawings.iter().position(|d| d.frame == *frame && d.scale == scale) {
 +            // The one in use goes last, so the first is the one to let go.
 +            Some(at) => {
 +                let drawing = self.drawings.remove(at);
 +                self.drawings.push(drawing);
 +            }
-+            None => match Drawing::new(frame, globals) {
++            None => match Drawing::new(frame, scale, globals) {
 +                Ok(drawing) => {
 +                    self.drawings.push(drawing);
 +                    if self.drawings.len() > DRAWINGS {
@@ -520,11 +535,12 @@ index 0000000..d8763eb
 +                piece.surface.damage(0, 0, i32::MAX, i32::MAX);
 +            }
 +            piece.subsurface.set_position(area.origin.x, area.origin.y);
++            let source = source.map(|v| f64::from(v) * f64::from(scale));
 +            piece.viewport.set_source(
-+                source.origin.x.into(),
-+                source.origin.y.into(),
-+                source.size.width.into(),
-+                source.size.height.into(),
++                source.origin.x,
++                source.origin.y,
++                source.size.width,
++                source.size.height,
 +            );
 +            piece.viewport.set_destination(area.size.width, area.size.height);
 +            let region = globals.compositor.create_region(&globals.qh, ());
@@ -608,11 +624,43 @@ index 0000000..d8763eb
 +    }
 +
 +    #[test]
++    fn the_tiled_line_covers_one_logical_pixel_at_each_scale() {
++        let mut frame = frame();
++        frame.corner_radius = px(0.);
++        frame.shadow = vec![BoxShadow {
++            color: hsla(0., 0., 0., 1.),
++            offset: point(px(0.), px(0.)),
++            spread_radius: px(1.),
++            blur_radius: px(0.),
++            inset: false,
++        }];
++        let reach = Reach::of(&frame);
++        for (scale, expected) in [(1., [255, 0, 0]), (1.5, [255, 128, 0]), (2., [255, 255, 0])] {
++            for span in [Span::Start, Span::End] {
++                let edge = (Span::Middle, span);
++                let buffer = pixels(edge, &frame, reach, scale);
++                let stride = raster_size(edge, reach, scale).width;
++                let alpha = [0, 1, 2].map(|d| {
++                    let y = if span == Span::Start {
++                        (reach.out as f32 * scale) as i32 - 1 - d
++                    } else {
++                        (UNDERLAP as f32 * scale) as i32 + d
++                    };
++                    buffer[((y * stride + 1) * 4 + 3) as usize]
++                });
++                for (a, e) in alpha.into_iter().zip(expected) {
++                    assert!(a.abs_diff(e) <= 1, "{scale}x {span:?}: {alpha:?}");
++                }
++            }
++        }
++    }
++
++    #[test]
 +    fn corners_meet_edges_at_the_same_shade_and_fade_out() {
 +        let (frame, reach) = (frame(), Reach::of(&frame()));
 +        let alpha = |piece: (Span, Span), x: i32, y: i32| {
 +            let area = buffer_size(piece, reach);
-+            pixels(piece, &frame, reach)[((y * area.width + x) * 4 + 3) as usize]
++            pixels(piece, &frame, reach, 1.)[((y * area.width + x) * 4 + 3) as usize]
 +        };
 +        let corner = (Span::Start, Span::Start);
 +        let last = reach.out + reach.along - 1;

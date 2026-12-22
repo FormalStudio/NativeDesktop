@@ -2909,6 +2909,7 @@ fn update_client_frame(state: &mut WaylandWindowState) {
     state.client_frame_surfaces.show(
         frame,
         state.bounds.size,
+        state.scale,
         state.tiling,
         &state.surface,
         &state.globals,
