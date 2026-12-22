@@ -80,6 +80,9 @@ struct ScrollSession {
 /// Seconds without a delta after which a trackpad scroll with no Ended is over.
 pub const IMPLICIT_SCROLL_END: f64 = 0.1;
 
+#[cfg(target_os = "linux")]
+const PENDING_SCROLL_TIMEOUT: f64 = 0.5;
+
 /// A window's gesture state: the pointer arena, the scroll arbiter, every scroller's physics and
 /// every row's swipe state. The backend feeds it raw input with the hit path and applies its
 /// [`Output`]s; it calls [`Self::step`] once per frame while [`Self::needs_frame`].
@@ -91,7 +94,7 @@ pub struct GestureRouter {
     rows: HashMap<NodeId, RowSwipe>,
     session: Option<ScrollSession>,
     #[cfg(target_os = "linux")]
-    pending_scroll: Option<(Vec<Candidate>, Point)>,
+    pending_scroll: Option<(Vec<Candidate>, Point, f64)>,
     #[cfg(target_os = "linux")]
     pending_external: Option<NodeId>,
     momentum_target: Option<NodeId>,
@@ -403,7 +406,8 @@ impl GestureRouter {
                     if let Some(session) = self.session.as_mut() {
                         session.implicit = Some(input.time);
                         #[cfg(target_os = "linux")]
-                        if let Some((candidates, delta)) = pending
+                        if let Some((candidates, delta, last)) = pending
+                            && input.time - last < PENDING_SCROLL_TIMEOUT
                             && session.candidates == candidates
                         {
                             session.accumulated = delta;
@@ -714,7 +718,7 @@ impl GestureRouter {
                 if let Some(Route::External(node)) = session.route {
                     self.pending_external = Some(node);
                 } else if session.lock.is_none() && !session.candidates.is_empty() {
-                    self.pending_scroll = Some((std::mem::take(&mut session.candidates), session.accumulated));
+                    self.pending_scroll = Some((std::mem::take(&mut session.candidates), session.accumulated, last));
                 }
                 self.end_fingers(now, true, out);
             }

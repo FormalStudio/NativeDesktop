@@ -140,6 +140,25 @@ mod gate_m4 {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn xi2_pending_motion_expires_after_a_missed_stop() {
+        let mut router = GestureRouter::default();
+        let list = NodeId(1);
+        let set = vertical();
+        router.set_scroll_extent(list, &set, size(400., 600.), size(400., 1000.));
+        let hit = [HitEntry { node: list, gestures: &set, bounds: BOUNDS }];
+        let moved = |t| scroll(ScrollPhase::Changed, p(0., 5.), t);
+        router.scroll(&moved(0.), &hit);
+        router.step(0.11);
+        router.scroll(&moved(1.), &hit);
+        assert_eq!(router.scroll_offset(list).y, 0.);
+        router.scroll(&moved(2.), &hit);
+        assert_eq!(router.scroll_offset(list).y, 0.);
+        router.scroll(&moved(2.01), &hit);
+        assert_eq!(router.scroll_offset(list).y, 10.);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn xi2_pending_motion_never_crosses_targets_or_an_explicit_stop() {
         let mut router = GestureRouter::default();
         let set = vertical();
