@@ -68,6 +68,9 @@ Widening it again reports the matching expansion. In a narrow window the toggles
 or close a temporary panel over the content. Use `.on_reveal_change(..)` to follow that panel
 without changing the app's saved sidebar preference.
 
+On GPUI and AppKit the semantic button named `Toggle Sidebar` supports a click and
+reports its expanded state. On GPUI an open overlay also counts as expanded.
+
 The sidebar holds a `source_list`: sections of items, each with an icon and a badge. Your state
 owns the selection. On macOS, the list is an `NSOutlineView` in source-list style.
 

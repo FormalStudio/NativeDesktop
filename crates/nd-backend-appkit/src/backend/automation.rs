@@ -48,6 +48,16 @@ fn not_actionable(why: impl Into<String>) -> ActionError {
 }
 
 impl State {
+    fn sidebar_toggle(&self, node: NodeId) -> Option<(&super::ToolbarNative, &super::ScaffoldNative)> {
+        if self.system_items.get(&node)?.item != nd_components::SystemItem::ToggleSidebar {
+            return None;
+        }
+        let parent = self.parents.get(&node)?;
+        let Native::Toolbar(toolbar) = self.nodes.get(parent)? else { return None };
+        let Native::Scaffold(scaffold) = self.nodes.get(self.parents.get(parent)?)? else { return None };
+        scaffold.has_sidebar().then_some((toolbar, scaffold))
+    }
+
     fn record_of_view(&self, view: &NSView) -> Option<&WindowRecord> {
         let window = view.window()?;
         self.windows.values().find(|r| std::ptr::eq::<objc2_app_kit::NSWindow>(&**r.window, &*window))
@@ -126,7 +136,14 @@ impl AppKitBackend {
         let Some(native) = state.nodes.get(&node) else { return Probe::default() };
         let mut probe = Probe::default();
         let mut content = None;
+        let toggle = state.sidebar_toggle(node).and_then(|(toolbar, scaffold)| {
+            let item = scaffold.controller.splitViewItems().firstObject()?;
+            probe.expanded = Some(!item.isCollapsed());
+            let identifier = unsafe { objc2_app_kit::NSToolbarToggleSidebarItemIdentifier };
+            toolbar.toolbar.items().iter().find(|i| &*i.itemIdentifier() == identifier)?.view()
+        });
         let view = match native {
+            Native::SystemItem => toggle.as_deref(),
             Native::Overlay(o) => Some(&*o.content as &NSView),
             _ => native.view(),
         };
@@ -188,6 +205,11 @@ impl AppKitBackend {
     /// The button's own action sent to its own target, as `NSAccessibilityPressAction` does:
     /// no pressed highlight and no tracking loop, about 2 ms.
     fn press(&self, node: NodeId) -> Result<(), ActionError> {
+        let split = self.0.borrow().sidebar_toggle(node).map(|(_, s)| s.controller.clone());
+        if let Some(split) = split {
+            unsafe { split.toggleSidebar(None) };
+            return Ok(());
+        }
         let (button, app) = {
             let state = self.0.borrow();
             let Some(Native::Button(b)) = state.nodes.get(&node) else {

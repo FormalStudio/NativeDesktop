@@ -123,6 +123,7 @@ mod layout {
             scaffold()
                 .toolbar(
                     toolbar()
+                        .sidebar_toggle()
                         .item(search_field("find", &self.query).w(px(150.)))
                         .persistent_search(search_field("persistent", &self.persistent).w(px(150.)))
                         .inspector_toggle(),
@@ -509,6 +510,21 @@ mod layout {
         make_key(&host, &shell_window);
         menu.update();
         c.check(role.title().to_string() == "Show Sidebar", &format!("then the item reads {}", role.title()));
+
+        let sidebar_button = || {
+            host.update(|app| {
+                let tree = app.semantic_window(shell).unwrap();
+                tree.root.iter().find(|n| n.role == nd_ui::Role::Button && n.name == "Toggle Sidebar").cloned().unwrap()
+            })
+        };
+        let button = sidebar_button();
+        c.check(button.expanded == Some(false), "the sidebar button reports the collapsed split item");
+        host.update(|app| app.perform(button.id, &SemanticAction::Click)).expect("click sidebar toggle");
+        pump(&host, Duration::from_millis(1000));
+        c.check(
+            !side.isCollapsed() && sidebar_button().expanded == Some(true),
+            "a semantic click opens the native sidebar and updates the button",
+        );
 
         let find = node_id(&host, shell, "find");
         host.update(|app| assert!(app.focus(shell, find)));
