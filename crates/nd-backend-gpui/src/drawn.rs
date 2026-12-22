@@ -121,10 +121,19 @@ impl crate::GpuiBackend {
     }
 
     pub(crate) fn dismiss_sidebar(&self, scaffold: NodeId) {
+        self.close_sidebar(scaffold, self.platform_reduce_motion() != Some(true));
+    }
+
+    fn close_sidebar(&self, scaffold: NodeId, animate: bool) {
         let state = self.state.borrow();
         let overlaid = self.overlaid_sidebars.borrow_mut().remove(&scaffold);
         let Some((pane, _)) = state.sidebar(scaffold) else { return };
-        let revealed = self.reveals.borrow_mut().remove(&pane).is_some_and(|r| r.shown());
+        let mut reveals = self.reveals.borrow_mut();
+        let revealed = if animate {
+            reveals.get_mut(&pane).is_some_and(|r| r.set(false, nd_core::time::Instant::now()))
+        } else {
+            reveals.remove(&pane).is_some_and(|r| r.shown())
+        };
         if overlaid || revealed {
             state.events.emitter(pane).emit(SidebarRevealed { revealed: false });
         }
@@ -749,7 +758,7 @@ impl Build<'_> {
         if narrow == folds.contains_key(&scaffold) {
             return;
         }
-        self.backend.dismiss_sidebar(scaffold);
+        self.backend.close_sidebar(scaffold, false);
         let report = if narrow {
             let open =
                 sidebar.filter(|(_, p)| !p.collapsed && !self.backend.hidden_sidebars.borrow().contains(&scaffold));

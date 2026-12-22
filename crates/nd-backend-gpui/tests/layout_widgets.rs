@@ -1366,6 +1366,39 @@ mod gate_m6 {
         assert!(o.log.borrow().collapsed.is_empty());
     }
 
+    pub fn gpui_narrow_edge_panel_slides_out_on_toggle_and_selection() {
+        let kind = Kind::Sidebar { collapsed: false, controlled: true, edge: true };
+        let mut o = open_hooked(kind, Preset::Adwaita, Scheme::Light, false, 509.);
+        for (select, reduce) in [(true, false), (false, false), (false, true)] {
+            o.cx.update(|cx| cx.set_reduce_motion(reduce));
+            o.move_to(350.);
+            o.move_to(2.);
+            o.move_to(100.);
+            o.past_slide();
+            let start = o.node("folders").bounds.unwrap().origin.x;
+            if select {
+                let row = o.node("folders.inbox").bounds.unwrap();
+                o.click(Point { x: 100., y: row.origin.y + row.size.height / 2. });
+            } else {
+                o.cx.update(|cx| o.host.update(cx, |app| app.window_command(o.window, WindowCommand::ToggleSidebar)));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            settle(&mut o.cx, &o.host);
+            assert_eq!(std::mem::take(&mut o.log.borrow_mut().revealed), [true, false]);
+            assert_eq!(sidebar_button(&o).expanded, Some(false));
+            let during = o.node("folders").bounds.expect("the panel stays drawn as it closes");
+            if reduce {
+                assert_eq!(during.origin.x, start, "the panel fades in place");
+            } else {
+                assert!(during.origin.x < start && during.origin.x + during.size.width > 0., "{during:?}");
+            }
+            o.past_slide();
+            assert!(!o.node("folders").visible);
+            assert!(o.log.borrow().revealed.is_empty());
+        }
+        assert_eq!(o.log.borrow().collapsed, [true]);
+    }
+
     pub fn gpui_second_window_restores_its_controlled_sidebar() {
         let Opened { mut cx, host, window, .. } = open(Kind::Plain);
         let log = Rc::new(RefCell::new(Log::default()));
@@ -1854,6 +1887,10 @@ fn main() {
         (
             "gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint",
             gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint,
+        ),
+        (
+            "gate_m6::gpui_narrow_edge_panel_slides_out_on_toggle_and_selection",
+            gate_m6::gpui_narrow_edge_panel_slides_out_on_toggle_and_selection,
         ),
         (
             "gate_m6::gpui_second_window_restores_its_controlled_sidebar",
