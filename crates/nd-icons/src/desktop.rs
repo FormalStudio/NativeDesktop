@@ -8,10 +8,27 @@ use lookup::Icons;
 pub use lookup::configured_theme;
 use xdg_mime::SharedMimeInfo;
 
-use crate::Icon;
+use crate::{Custom, Icon, custom};
 
 mod gio;
 mod lookup;
+
+// ButtonProps carries only the registry key. Intern the pair once, independent of the current theme.
+pub(super) fn named(name: &'static str, fallback: Icon) -> Icon {
+    type Names = HashMap<(&'static str, Icon), Icon>;
+    static NAMES: LazyLock<Mutex<Names>> = LazyLock::new(Mutex::default);
+    let mut names = NAMES.lock().expect("symbolic icon lock");
+    *names.entry((name, fallback)).or_insert_with(|| {
+        let mut map = custom().write().expect("icon registry lock");
+        let mut key = format!("nd-symbol/{}/{}", name, fallback.lucide());
+        while map.contains_key(key.as_str()) {
+            key.push('/');
+        }
+        let key = Box::leak(key.into_boxed_str());
+        map.insert(key, Custom::Symbolic { name, fallback });
+        Icon::Custom(key)
+    })
+}
 
 type Symbol = (Arc<str>, Arc<[u8]>);
 type SymbolCache = HashMap<(&'static str, u32, u32), Option<Symbol>>;
@@ -28,15 +45,22 @@ impl Desktop {
         Self { name: name.to_owned(), icons: Icons::load(name), checked: Instant::now(), symbols: Mutex::default() }
     }
 
+    fn resolve(&self, mut icon: Icon, size: u32, scale: u32) -> Option<Symbol> {
+        while let Some(Custom::Symbolic { name, fallback }) = icon.custom() {
+            if let Some(symbol) = self.symbol(name, size, scale) {
+                return Some(symbol);
+            }
+            icon = fallback;
+        }
+        self.symbol(symbolic_name(icon)?, size, scale)
+    }
+
     fn symbol(&self, name: &'static str, size: u32, scale: u32) -> Option<Symbol> {
         let mut cache = self.symbols.lock().ok()?;
         cache
             .entry((name, size, scale))
             .or_insert_with(|| {
-                let path = self.icons.lookup(&[name], size, scale)?;
-                if path.extension()? != "svg" {
-                    return None;
-                }
+                let path = self.icons.svg(name, size, scale)?;
                 let bytes = std::fs::read(path).ok()?;
                 // GPUI keys the atlas by name and size even when a theme replaces a file in place.
                 let mut hash = DefaultHasher::new();
@@ -177,7 +201,10 @@ fn from_name(path: &Path, size: u32, scale: u32) -> Option<PathBuf> {
 
 #[doc(hidden)]
 pub fn symbolic(icon: Icon, name: Option<&'static str>, size: u32, scale: u32) -> Option<Symbol> {
-    current(|desktop| desktop.symbol(name.or_else(|| symbolic_name(icon))?, size, scale))?
+    current(|desktop| match name {
+        Some(name) => desktop.symbol(name, size, scale),
+        None => desktop.resolve(icon, size, scale),
+    })?
 }
 
 fn symbolic_name(icon: Icon) -> Option<&'static str> {
@@ -345,6 +372,8 @@ Type=Scalable
         for dir in ["child/16", "child/16@2", "child/scalable", "parent/16"] {
             fs::write(base.join(dir).join(search), dir).unwrap();
         }
+        fs::write(base.join("child/16/view-grid-symbolic.png"), "raster").unwrap();
+        fs::write(base.join("parent/16/view-grid-symbolic.svg"), "grid").unwrap();
         fs::write(base.join("grandparent/16/go-previous-symbolic.svg"), "ancestor").unwrap();
         fs::write(base.join("hicolor/16/open-menu-symbolic.svg"), "fallback").unwrap();
         fs::write(base.join("child/scalable/folder.png"), "artwork").unwrap();
@@ -355,9 +384,24 @@ Type=Scalable
             icons: Icons::load_from("child", &[base.to_owned()], &[]),
             symbols: Mutex::default(),
         };
-        let symbol = |icon, size, scale| {
-            symbolic_name(icon).and_then(|name| desktop.symbol(name, size, scale)).map(|(_, data)| data)
-        };
+        let symbol = |icon, size, scale| desktop.resolve(icon, size, scale).map(|(_, data)| data);
+        let named = Icon::symbolic("edit-find-symbolic", Icon::Menu);
+        assert_eq!(Icon::from_name(named.lucide()), Some(named));
+        assert_eq!(named, Icon::symbolic("edit-find-symbolic", Icon::Menu));
+        assert_eq!(symbol(named, 16, 2).as_deref(), Some("child/16@2".as_bytes()));
+        let grid = Icon::symbolic("view-grid-symbolic", Icon::Menu);
+        assert_eq!(symbol(grid, 16, 1).as_deref(), Some("grid".as_bytes()));
+        assert_eq!(
+            desktop.icons.lookup(&["view-grid-symbolic"], 16, 1),
+            Some(base.join("child/16/view-grid-symbolic.png"))
+        );
+        let inherited = Icon::symbolic("go-previous-symbolic", Icon::Menu);
+        assert_eq!(symbol(inherited, 16, 1).as_deref(), Some("ancestor".as_bytes()));
+        let hicolor = Icon::symbolic("open-menu-symbolic", Icon::Search);
+        assert_eq!(symbol(hicolor, 16, 1).as_deref(), Some("fallback".as_bytes()));
+        let missing = Icon::symbolic("missing-symbolic", Icon::Search);
+        assert_eq!(symbol(missing, 16, 1), symbol(Icon::Search, 16, 1));
+        assert_eq!(missing.shape(), Icon::Search.shape());
         assert_eq!(symbol(Icon::Search, 16, 1).as_deref(), Some("child/16".as_bytes()));
         assert_eq!(symbol(Icon::Search, 16, 2).as_deref(), Some("child/16@2".as_bytes()));
         assert_eq!(symbol(Icon::Search, 64, 1).as_deref(), Some("child/scalable".as_bytes()));

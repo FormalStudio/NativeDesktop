@@ -5,6 +5,10 @@ and the one it moves to.
 
 ## Unreleased
 
+- `Icon::symbolic("view-grid-symbolic", Icon::Image)` works anywhere an `Icon` does.
+  On Linux the Adwaita preset fits and tints the desktop theme's SVG. Other platforms and
+  presets use the fallback icon, as does a theme missing the symbol.
+
 - `list`, `table`, `tree` and `grid` take `.selected(key)` or `.selected_opt(key)` for a single
   selection the app controls. On GPUI the highlight slides between rows and follows a row
   that moves. Tabs, window tabs, toolbar tabs, view switchers, segmented controls, calendar days,

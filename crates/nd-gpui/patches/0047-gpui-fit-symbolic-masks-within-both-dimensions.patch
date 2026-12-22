@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Tue, 22 Dec 2026 18:21:51 +0000
+Subject: [PATCH] gpui: fit symbolic masks within both dimensions
+
+---
+diff --git a/crates/gpui/src/svg_renderer.rs b/crates/gpui/src/svg_renderer.rs
+index 49f77a17..18411040 100644
+--- a/crates/gpui/src/svg_renderer.rs
++++ b/crates/gpui/src/svg_renderer.rs
+@@ -85,6 +85,7 @@ pub const SMOOTH_SVG_SCALE_FACTOR: f32 = 2.;
+ pub struct RenderSvgParams {
+     pub path: SharedString,
+     pub size: Size<DevicePixels>,
++    pub fit: bool,
+ }
+
+ #[derive(Clone)]
+@@ -107,6 +108,8 @@ pub struct ParsedSvg(usvg::Tree);
+ pub enum SvgSize {
+     /// A width in device pixels. The SVG retains its aspect ratio.
+     Size(Size<DevicePixels>),
++    /// Fit inside this box, keeping the aspect ratio and centering on both axes.
++    Fit(Size<DevicePixels>),
+     /// An exact width and height in device pixels.
+     ExactSize(Size<DevicePixels>),
+     /// A logical scaling factor to apply to the size provided by the SVG.
+@@ -198,8 +201,7 @@ impl SvgRenderer {
+         size: impl Into<SvgSize>,
+     ) -> Result<Arc<RenderImage>, usvg::Error> {
+         let (size, image_scale_factor) = match size.into() {
+-            SvgSize::Size(size) => (SvgSize::Size(size), 1.0),
+-            SvgSize::ExactSize(size) => (SvgSize::ExactSize(size), 1.0),
++            size @ (SvgSize::Size(_) | SvgSize::Fit(_) | SvgSize::ExactSize(_)) => (size, 1.0),
+             SvgSize::ScaleFactor(scale_factor) => (
+                 SvgSize::ScaleFactor(scale_factor * SMOOTH_SVG_SCALE_FACTOR),
+                 SMOOTH_SVG_SCALE_FACTOR,
+@@ -236,7 +238,12 @@ impl SvgRenderer {
+         anyhow::ensure!(!params.size.is_zero(), "can't render at a zero size");
+
+         let render_pixmap = |bytes| {
+-            let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
++            let size = if params.fit {
++                SvgSize::Fit(params.size)
++            } else {
++                SvgSize::Size(params.size)
++            };
++            let pixmap = self.render_pixmap(bytes, size)?;
+
+             // Convert the pixmap's pixels into an alpha mask.
+             let size = Size::new(
+@@ -278,7 +285,9 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
+             let scale = i32::from(size.width) as f32 / svg_size.width();
+             (svg_size.width() * scale, svg_size.height() * scale)
+         }
+-        SvgSize::ExactSize(size) => (i32::from(size.width) as f32, i32::from(size.height) as f32),
++        SvgSize::ExactSize(size) | SvgSize::Fit(size) => {
++            (i32::from(size.width) as f32, i32::from(size.height) as f32)
++        }
+         SvgSize::ScaleFactor(scale) => (svg_size.width() * scale, svg_size.height() * scale),
+     };
+
+@@ -296,10 +305,17 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
+     let mut pixmap = resvg::tiny_skia::Pixmap::new(width as u32, height as u32)
+         .ok_or(usvg::Error::InvalidSize)?;
+
+-    let transform = resvg::tiny_skia::Transform::from_scale(
+-        width / svg_size.width(),
+-        height / svg_size.height(),
+-    );
++    let sx = width / svg_size.width();
++    let sy = height / svg_size.height();
++    let transform = if matches!(size, SvgSize::Fit(_)) {
++        let scale = sx.min(sy);
++        resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(
++            (width - svg_size.width() * scale) * 0.5,
++            (height - svg_size.height() * scale) * 0.5,
++        )
++    } else {
++        resvg::tiny_skia::Transform::from_scale(sx, sy)
++    };
+
+     resvg::render(tree, transform, &mut pixmap.as_mut());
+
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 1b11d65a..012413b6 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -5540,6 +5540,20 @@ impl Window {
+         transformation: TransformationMatrix,
+         color: Hsla,
+         cx: &App,
++    ) -> Result<()> {
++        self.paint_svg_with_fit(bounds, path, data, transformation, color, false, cx)
++    }
++
++    /// Like [`Self::paint_svg`], optionally fitting the whole mask inside both dimensions.
++    pub fn paint_svg_with_fit(
++        &mut self,
++        bounds: Bounds<Pixels>,
++        path: SharedString,
++        data: Option<&[u8]>,
++        transformation: TransformationMatrix,
++        color: Hsla,
++        fit: bool,
++        cx: &App,
+     ) -> Result<()> {
+         self.invalidator.debug_assert_paint();
+
+@@ -5549,6 +5563,7 @@ impl Window {
+
+         let params = RenderSvgParams {
+             path,
++            fit,
+             size: bounds.size.map(|pixels| {
+                 DevicePixels::from((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32)
+             }),

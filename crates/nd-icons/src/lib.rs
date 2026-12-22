@@ -45,11 +45,11 @@ static LUCIDE: &[(&str, &[Path])] = include!(concat!(env!("OUT_DIR"), "/lucide.r
 
 macro_rules! icons {
     ($($variant:ident $lucide:literal [$($sf:literal),+] $segoe:literal;)+) => {
-        /// A named icon: one of nd's own, or an app's registered through [`register`].
+        /// A built-in icon, a desktop [`Icon::symbolic`] or an app icon from [`register`].
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Icon {
             $($variant,)+
-            /// An icon from [`register`], by its Lucide-style name.
+            /// An app or desktop icon by its registry key.
             Custom(&'static str),
         }
 
@@ -182,9 +182,17 @@ icons! {
     X "x" ["xmark"] '\u{E711}';
 }
 
-struct Custom {
-    shape: Shape,
-    symbols: &'static [&'static str],
+#[derive(Clone, Copy)]
+enum Custom {
+    Drawing {
+        shape: Shape,
+        symbols: &'static [&'static str],
+    },
+    #[cfg(target_os = "linux")]
+    Symbolic {
+        name: &'static str,
+        fallback: Icon,
+    },
 }
 
 fn custom() -> &'static RwLock<HashMap<&'static str, Custom>> {
@@ -210,11 +218,35 @@ pub fn register(name: &str, svg: &str, symbols: &[&'static str]) -> Result<Icon,
         pieces.into_iter().map(|p| Path { filled: p.filled, segs: Box::leak(p.segs.into_boxed_slice()) }).collect();
     let shape = Shape { paths: Box::leak(paths.into_boxed_slice()), size };
     let symbols: &'static [&'static str] = Box::leak(symbols.to_vec().into_boxed_slice());
-    map.insert(name, Custom { shape, symbols });
+    map.insert(name, Custom::Drawing { shape, symbols });
     Ok(Icon::Custom(name))
 }
 
 impl Icon {
+    /// Use a freedesktop symbolic icon with the widget's tint on Adwaita. Other presets
+    /// and platforms, and themes missing the icon, draw `fallback`.
+    ///
+    /// ```
+    /// use nd_icons::Icon;
+    /// let grid = Icon::symbolic("view-grid-symbolic", Icon::Image);
+    /// ```
+    pub fn symbolic(name: &'static str, fallback: Icon) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            desktop::named(name, fallback)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = name;
+            fallback
+        }
+    }
+
+    fn custom(self) -> Option<Custom> {
+        let Self::Custom(key) = self else { return None };
+        custom().read().expect("icon registry lock").get(key).copied()
+    }
+
     /// The icon for a Lucide name, ours or registered.
     pub fn from_name(name: &str) -> Option<Icon> {
         Icon::builtin(name)
@@ -223,9 +255,12 @@ impl Icon {
 
     /// The drawing every GPUI backend and the web paints.
     pub fn shape(self) -> Option<Shape> {
-        match self {
-            Icon::Custom(name) => custom().read().expect("icon registry lock").get(name).map(|c| c.shape),
-            _ => {
+        match self.custom() {
+            Some(Custom::Drawing { shape, .. }) => Some(shape),
+            #[cfg(target_os = "linux")]
+            Some(Custom::Symbolic { fallback, .. }) => fallback.shape(),
+            None if matches!(self, Self::Custom(_)) => None,
+            None => {
                 let at = LUCIDE.binary_search_by_key(&self.lucide(), |(n, _)| n).ok()?;
                 Some(Shape { paths: LUCIDE[at].1, size: 24. })
             }
@@ -235,9 +270,11 @@ impl Icon {
     /// SF Symbol names for macOS, best first; the backend uses the first the OS knows. Empty
     /// for a custom icon with no symbol, which macOS then draws from [`Icon::shape`].
     pub fn sf_symbols(self) -> &'static [&'static str] {
-        match self {
-            Icon::Custom(name) => custom().read().expect("icon registry lock").get(name).map_or(&[], |c| c.symbols),
-            _ => self.builtin_symbols(),
+        match self.custom() {
+            Some(Custom::Drawing { symbols, .. }) => symbols,
+            #[cfg(target_os = "linux")]
+            Some(Custom::Symbolic { fallback, .. }) => fallback.sf_symbols(),
+            None => self.builtin_symbols(),
         }
     }
 }

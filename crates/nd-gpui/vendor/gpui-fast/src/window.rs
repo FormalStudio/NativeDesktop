@@ -5505,6 +5505,20 @@ impl Window {
         color: Hsla,
         cx: &App,
     ) -> Result<()> {
+        self.paint_svg_with_fit(bounds, path, data, transformation, color, false, cx)
+    }
+
+    /// Like [`Self::paint_svg`], optionally fitting the whole mask inside both dimensions.
+    pub fn paint_svg_with_fit(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        path: SharedString,
+        data: Option<&[u8]>,
+        transformation: TransformationMatrix,
+        color: Hsla,
+        fit: bool,
+        cx: &App,
+    ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
         let element_opacity = self.element_opacity();
@@ -5513,6 +5527,7 @@ impl Window {
 
         let params = RenderSvgParams {
             path,
+            fit,
             size: bounds.size.map(|pixels| {
                 DevicePixels::from((pixels.0 * SMOOTH_SVG_SCALE_FACTOR).ceil() as i32)
             }),

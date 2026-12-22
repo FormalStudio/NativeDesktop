@@ -123,7 +123,7 @@ fn paint_glyph(
             bounds.size.width.as_f32().round().max(1.) as u32,
             window.scale_factor().ceil() as u32,
         )
-        && window.paint_svg(bounds, key.into(), Some(&bytes), transformation, color, cx).is_ok()
+        && window.paint_svg_with_fit(bounds, key.into(), Some(&bytes), transformation, color, true, cx).is_ok()
     {
         return;
     }
@@ -229,6 +229,42 @@ mod tests {
                 panic!("{}: {e}", icon.lucide());
             }
         }
+    }
+
+    #[test]
+    fn symbolic_masks_fit_and_centre_non_square_view_boxes() {
+        use nd_gpui::gpui::{DevicePixels, SvgSize, size};
+
+        let renderer = SvgRenderer::new(Arc::new(()));
+        let square = include_str!("../../../nd-icons/lucide/icons/square.svg");
+        for (width, height, expected) in
+            [("24", "48", (14, 2, 33, 21)), ("48", "24", (2, 14, 21, 33)), ("24.03125", "24", (4, 4, 43, 43))]
+        {
+            let input = square
+                .replace("0 0 24 24", &format!("0 0 {width} {height}"))
+                .replace(r#"width="24""#, &format!(r#"width="{width}""#))
+                .replace(r#"height="24""#, &format!(r#"height="{height}""#));
+            let svg = renderer.parse_svg(input.as_bytes()).unwrap();
+            let bounds = size(DevicePixels(48), DevicePixels(48));
+            let image = renderer.render_parsed(&svg, SvgSize::Fit(bounds)).unwrap();
+            assert_eq!(image.size(0), bounds);
+            let ink = image.as_bytes(0).unwrap().as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] >= 128);
+            let extent = ink.fold((48, 48, 0, 0), |(l, t, r, b), (i, _)| {
+                let (x, y) = (i % 48, i / 48);
+                (l.min(x), t.min(y), r.max(x), b.max(y))
+            });
+            assert_eq!(extent, expected, "{width} by {height}");
+        }
+    }
+
+    #[test]
+    fn symbolic_button_names_keep_their_fallback() {
+        let icon = Icon::symbolic("view-grid-symbolic", Icon::Image);
+        assert_eq!(Glyph::named(icon.lucide()), Some(Glyph::of(icon)));
+        assert_eq!(icon.shape(), Icon::Image.shape());
+        assert_eq!(icon.sf_symbols(), Icon::Image.sf_symbols());
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(icon, Icon::Image);
     }
 
     #[test]

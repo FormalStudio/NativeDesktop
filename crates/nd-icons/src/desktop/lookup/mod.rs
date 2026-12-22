@@ -104,29 +104,39 @@ impl Icons {
         if let Some(found) = self.cache.lock().ok()?.get(&key) {
             return found.clone();
         }
-        let found = self
-            .themes
-            .iter()
-            .find_map(|theme| names.iter().find_map(|name| theme.lookup(name, size, scale)))
-            .or_else(|| names.iter().find_map(|name| self.flat.iter().find_map(|dir| file(dir, name))));
+        let found = self.find(names, size, scale, &["png", "svg"]);
         self.cache.lock().ok()?.insert(key, found.clone());
         found
     }
+
+    pub(super) fn svg(&self, name: &str, size: u32, scale: u32) -> Option<PathBuf> {
+        if !valid_name(name) {
+            return None;
+        }
+        self.find(&[name], size, scale, &["svg"])
+    }
+
+    fn find(&self, names: &[&str], size: u32, scale: u32, extensions: &[&str]) -> Option<PathBuf> {
+        self.themes
+            .iter()
+            .find_map(|theme| names.iter().find_map(|name| theme.lookup(name, size, scale, extensions)))
+            .or_else(|| names.iter().find_map(|name| self.flat.iter().find_map(|dir| file(dir, name, extensions))))
+    }
 }
 
-fn file(dir: &Path, name: &str) -> Option<PathBuf> {
-    ["png", "svg"].into_iter().map(|ext| dir.join(format!("{name}.{ext}"))).find(|p| p.is_file())
+fn file(dir: &Path, name: &str, extensions: &[&str]) -> Option<PathBuf> {
+    extensions.iter().map(|ext| dir.join(format!("{name}.{ext}"))).find(|p| p.is_file())
 }
 
 impl Theme {
-    fn lookup(&self, name: &str, size: u32, scale: u32) -> Option<PathBuf> {
+    fn lookup(&self, name: &str, size: u32, scale: u32, extensions: &[&str]) -> Option<PathBuf> {
         let mut best = None;
         let mut rank = (true, u64::MAX);
         for dir in &self.dirs {
             let distance = dir.distance(size, scale);
             let candidate = (dir.scale != scale || distance != 0, distance);
             if candidate < rank
-                && let Some(path) = self.roots.iter().find_map(|root| file(&root.join(&dir.path), name))
+                && let Some(path) = self.roots.iter().find_map(|root| file(&root.join(&dir.path), name, extensions))
             {
                 if !candidate.0 {
                     return Some(path);

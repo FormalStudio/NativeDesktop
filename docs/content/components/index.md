@@ -105,6 +105,18 @@ the current text color. For example, `Icon::Search` uses `edit-find-symbolic`, `
 `open-menu-symbolic`, and `Icon::ArrowLeft` uses `go-previous-symbolic`. Missing symbols fall back
 to the bundled Lucide shapes, which the web also uses. An app's registered icon keeps its own SVG.
 
+Pass a freedesktop name including `-symbolic` and a fallback anywhere a widget takes an `Icon`.
+
+```rust
+let grid = Icon::symbolic("view-grid-symbolic", Icon::Image);
+let toggle = icon_button("grid", grid);
+```
+
+On Linux the Adwaita preset looks in the current icon theme, inherited themes and `hicolor`.
+It fits the original SVG into the icon slot, tints it with the widget's foreground color and
+follows changes to the desktop theme. If the symbol is missing, nd draws the fallback icon.
+Other presets, macOS, Windows and the web always draw the fallback.
+
 ## Linux icon files
 
 For full-color artwork, these Linux functions return an `Option<PathBuf>` you can pass to
