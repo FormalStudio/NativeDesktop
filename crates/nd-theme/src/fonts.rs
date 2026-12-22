@@ -169,12 +169,16 @@ mod desktop {
         }
     }
 
+    fn pango_description(description: &str) -> &str {
+        description.split(" @").next().unwrap_or_default().split(" #").next().unwrap_or_default()
+    }
+
     pub(super) fn scaled_styles(description: Option<&str>, scale: f32) -> crate::TextStyles {
         use crate::{Metrics, Preset, TextStyle};
         let mut styles = Metrics::preset(Preset::Adwaita).text_styles;
         let base = styles[TextStyle::Body].size.as_f32();
         let size = description
-            .and_then(|s| s.split_whitespace().next_back())
+            .and_then(|s| pango_description(s).split_whitespace().next_back())
             .and_then(|s| {
                 if let Some(px) = s.strip_suffix("px") {
                     px.parse::<f32>().ok()
@@ -271,7 +275,7 @@ mod desktop {
     /// The family of a Pango font description (`Adwaita Sans Bold 11`): the size and style
     /// words dropped, the first of a comma-separated list kept.
     pub(super) fn pango_family(description: &str) -> Option<String> {
-        let family = description.split(',').next()?;
+        let family = pango_description(description).split(',').next()?;
         let mut words: Vec<&str> = family.split_whitespace().collect();
         if words.last().is_some_and(|w| w.trim_end_matches("px").parse::<f32>().is_ok()) {
             words.pop();
@@ -345,6 +349,15 @@ mod tests {
         assert!(styles[Caption1].size.as_f32() > 18.);
         assert!(styles[Body].line_height.as_f32() > 30.);
         assert_eq!(scaled_styles(Some("Geist 14px"), 1.)[Body].size.as_f32(), 14.);
+    }
+
+    #[test]
+    fn pango_variations_and_features_follow_the_size() {
+        for suffix in [" @wght=400", " #ss01=1", " @wght=400,wdth=90 #liga=0"] {
+            let description = format!("Inter Variable 11{suffix}");
+            assert_eq!(pango_family(&description).as_deref(), Some("Inter Variable"));
+            assert_eq!(scaled_styles(Some(&description), 1.), scaled_styles(Some("Inter Variable 11"), 1.));
+        }
     }
 
     #[test]
