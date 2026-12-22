@@ -290,19 +290,12 @@ impl gpui::RenderOnce for PopupList {
         {
             let mut w = router.borrow_mut();
             w.router.set_reduce_motion(self.reduce);
-            let max = handle.max_offset().y.as_f32();
-            w.router.set_scroll_extent(node, &set, Size::default(), Size { width: 0., height: max });
-            let y = -handle.offset().y.as_f32();
-            if let Some(s) = w.router.scroller_mut(node)
-                && (s.offset().y - y).abs() > 0.5
-            {
-                s.scroll_to(Point { x: 0., y });
+            if !w.router.step(now()).is_empty() {
+                apply(&w, &handle);
             }
-            w.router.step(now());
             if w.router.needs_frame() {
                 window.request_animation_frame();
             }
-            apply(&w, &handle);
         }
         let list = (self.content)(&handle);
         gpui::div().relative().child(list).child(
@@ -310,7 +303,17 @@ impl gpui::RenderOnce for PopupList {
                 |_, _, _| (),
                 move |_, _, window, _| {
                     let bounds = handle.bounds();
-                    let pull = router.borrow().router.scroller(node).expect("popup scroller").overshoot();
+                    let mut w = router.borrow_mut();
+                    let max = handle.max_offset().y.as_f32();
+                    w.router.set_scroll_extent(node, &set, Size::default(), Size { width: 0., height: max });
+                    let y = -handle.offset().y.as_f32();
+                    if let Some(s) = w.router.scroller_mut(node)
+                        && (s.offset().y - y).abs() > 0.5
+                    {
+                        s.scroll_to(Point { x: 0., y });
+                    }
+                    let pull = w.router.scroller(node).expect("popup scroller").overshoot();
+                    drop(w);
                     crate::overshoot::paint(window, bounds, Default::default(), self.dark, pull);
                     window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Bubble || !event.delta.precise() {

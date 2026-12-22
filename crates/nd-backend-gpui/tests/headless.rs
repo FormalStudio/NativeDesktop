@@ -653,6 +653,42 @@ mod gate_m4 {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn adwaita_swipe_starts_at_the_revealed_caret() {
+        struct Editor;
+        impl Render for Editor {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                nd_components::forms::text_area("editor").text(format!("{}Last paragraph", "\n".repeat(80))).size_full()
+            }
+        }
+        let mut cx = headless();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let opts = WindowOptions::main("editor").size(size(px(320.), px(180.)));
+                window = Some(app.open_window(opts, |_, cx| cx.new(|_| Editor)).id());
+            })
+        });
+        let window = window.unwrap();
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        settle(&mut cx, &host);
+        let id = by_test_id(&host, window, "editor").id;
+        assert!(cx.update(|cx| host.update(cx, |app| app.focus(window, id))));
+        settle(&mut cx, &host);
+        let end = SyntheticInput::Key(Keystroke::parse("ctrl-end").unwrap());
+        cx.update(|cx| host.update(cx, |app| app.synthesize(window, &end))).unwrap();
+        cx.update(|cx| host.pump(cx));
+        scroll(&mut cx, &host, window, 5., TouchPhase::Started);
+        scroll(&mut cx, &host, window, 5., TouchPhase::Moved);
+        settle(&mut cx, &host);
+        let image = image::load_from_memory(&host.job(|app| app.capture(window)).unwrap().png).unwrap().to_luma8();
+        let scale = image.width() / 320;
+        let ink = image.enumerate_pixels().filter(|(x, y, p)| {
+            (20 * scale..90 * scale).contains(x) && (145 * scale..170 * scale).contains(y) && p[0] < 140
+        });
+        assert!(ink.count() > 25, "the last paragraph must still be visible after two 5 px deltas");
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn adwaita_overshoot() {
         use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
         struct Canvas(bool);
@@ -1507,6 +1543,8 @@ fn main() {
             "gate_m2::the_backend_releases_what_the_reconciler_drops",
             gate_m2::the_backend_releases_what_the_reconciler_drops,
         ),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::adwaita_swipe_starts_at_the_revealed_caret", gate_m4::adwaita_swipe_starts_at_the_revealed_caret),
         #[cfg(target_os = "linux")]
         ("gate_m4::adwaita_overshoot", gate_m4::adwaita_overshoot),
         #[cfg(target_os = "linux")]

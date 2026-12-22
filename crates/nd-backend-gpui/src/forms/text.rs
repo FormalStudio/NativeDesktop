@@ -1581,19 +1581,33 @@ pub(crate) fn text_area(
     }
     #[cfg(target_os = "linux")]
     if look.preset == nd_theme::Preset::Adwaita {
-        let e = editor.borrow();
-        let height = e.painted.map_or(text_height, |(bounds, _)| bounds.size.height);
-        let target = editor.clone();
-        b.backend.gestures.bind_scroll(
-            b.window_id,
-            id,
-            false,
-            e.scroll.y.as_f32(),
-            (e.content - height).as_f32().max(0.),
-            move |y| target.borrow_mut().scroll.y = px(y),
-        );
-        let glow = b.overshoot(id, area.style(), window);
-        area = area.children(glow);
+        let gestures = b.backend.gestures.clone();
+        let win = b.window_id;
+        let editor = editor.clone();
+        let corners = crate::overshoot::radii(area.style(), window);
+        let dark = b.theme().is_dark();
+        let edge = gpui::canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let e = editor.borrow();
+                let Some((view, _)) = e.painted else { return };
+                let target = editor.clone();
+                gestures.bind_scroll(
+                    win,
+                    id,
+                    false,
+                    e.scroll.y.as_f32(),
+                    (e.content - view.size.height).as_f32().max(0.),
+                    move |y| target.borrow_mut().scroll.y = px(y),
+                );
+                crate::overshoot::paint(window, bounds, corners, dark, gestures.overshoot(win, id));
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        area = area.child(edge);
     }
     let Some(picker) = emoji_popover(b, id, &ctl, &editor, window) else {
         return area.into_any_element();
