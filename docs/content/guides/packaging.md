@@ -42,8 +42,11 @@ a full end-to-end gate (`gate_m10`).
 ## Icons
 
 `app.icon` is a square PNG, at least 512 px. 1024 px is recommended. From it, the packager makes
-the `.icns` for macOS, sized PNGs for Linux, and the `.ico` for Windows. It rejects Icon Composer
-`.icon` bundles for now, so point `app.icon` at a PNG.
+the `.icns` for macOS, sized PNGs for Linux, and the `.ico` for Windows.
+
+With an Icon Composer bundle in `app.icon` (`assets/icon.icon`), Linux packages and Windows builds
+use the PNG of the same name beside it (`assets/icon.png`). The macOS packager rejects bundles for
+now, so a macOS package needs `app.icon` to point at a PNG.
 
 ## macOS
 

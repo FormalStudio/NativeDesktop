@@ -5,6 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
+- With an Icon Composer bundle in `app.icon`, Windows builds and Linux and Windows packages use
+  the PNG of the same name beside it.
+
 - `Icon::symbolic("view-grid-symbolic", Icon::Image)` works anywhere an `Icon` does.
   On Linux the Adwaita preset fits and tints the desktop theme's SVG. Other platforms and
   presets use the fallback icon, as does a theme missing the symbol.

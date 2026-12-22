@@ -1,6 +1,6 @@
 //! App icons from one square source PNG: `.icns` (macOS), sized PNGs (Linux), `.ico` (Windows).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -24,6 +24,13 @@ pub fn load(path: &Path) -> Result<RgbaImage> {
         bail!("{}: icon must be at least 512 px (1024 recommended), is {}", path.display(), image.width());
     }
     Ok(image)
+}
+
+/// What Linux and Windows packages draw `app.icon` from: itself, or beside an Icon Composer bundle
+/// the PNG of the same name (`icon.png` for `icon.icon`), as `nd::build::app()` does.
+pub fn png_source(icon: &Path) -> PathBuf {
+    let png = icon.with_extension("png");
+    if icon.extension().is_some_and(|e| e == "icon") && png.is_file() { png } else { icon.to_owned() }
 }
 
 pub fn resized(image: &RgbaImage, size: u32) -> RgbaImage {
@@ -94,6 +101,16 @@ mod tests {
         test_png(&small, 64);
         assert!(load(&small).unwrap_err().to_string().contains("at least 512"));
         assert!(load(&dir.path().join("a.icon")).unwrap_err().to_string().contains("Icon Composer"));
+    }
+
+    #[test]
+    fn a_bundle_icon_falls_back_to_the_png_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bundle, png) = (dir.path().join("icon.icon"), dir.path().join("icon.png"));
+        assert_eq!(png_source(&bundle), bundle, "no PNG: loading the bundle says so");
+        test_png(&png, 512);
+        assert_eq!(load(&png_source(&bundle)).unwrap().width(), 512);
+        assert_eq!(png_source(&png), png);
     }
 
     #[test]
