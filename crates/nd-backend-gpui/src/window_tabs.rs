@@ -27,9 +27,10 @@ use nd_ui::semantics::{Paint, PaintKind};
 
 use crate::host::{Inner, NdView};
 use crate::nav::{Marks, OnInput};
+use crate::selection::Kept;
 use crate::tab_bar::{
-    Bar, BarInput, BarLayout, BarTab, LayoutSink, OverviewInput, TabLook, contains, drag_preview, overview_view,
-    tab_bar_at,
+    Bar, BarInput, BarLayout, BarTab, LayoutSink, Motion, OverviewInput, TabLook, contains, drag_preview,
+    overview_view, tab_bar_at,
 };
 
 /// Builds a group window's tab bar once its place is known: the window's top row (`true`), or
@@ -73,6 +74,8 @@ pub(crate) struct Surface {
     titles: HashMap<WindowId, SharedString>,
     /// The title the GPUI window was given.
     shown_title: Option<SharedString>,
+    /// The selected tab's fill on its way between tabs. Each tab's tree holds the bar elsewhere.
+    highlight: Kept<SharedString>,
 }
 
 /// A press on a tab, which may become a reorder or a tear-off.
@@ -154,6 +157,7 @@ impl Groups {
                 painted: Vec::new(),
                 titles: HashMap::new(),
                 shown_title: None,
+                highlight: Kept::default(),
             },
         );
         self.touch(id);
@@ -331,7 +335,7 @@ impl Inner {
         cx: &mut gpui::App,
     ) -> AnyElement {
         let b = window.bounds();
-        let (tabs, selected, overview, layout) = {
+        let (tabs, selected, overview, layout, highlight) = {
             let mut groups = self.groups.borrow_mut();
             let Some(s) = groups.surfaces.get_mut(&surface) else { return div().into_any_element() };
             s.bounds = Some(Rect::new(
@@ -341,7 +345,7 @@ impl Inner {
                 b.size.height.as_f32(),
             ));
             s.painted = s.tabs.clone();
-            (s.tabs.clone(), s.selected, s.overview, s.layout.clone())
+            (s.tabs.clone(), s.selected, s.overview, s.layout.clone(), s.highlight.clone())
         };
         let new_tab = match self.app.try_borrow() {
             Ok(app) => {
@@ -382,18 +386,22 @@ impl Inner {
             };
             let (theme, layout, marks) = (theme.clone(), layout.clone(), marks.clone());
             let on_input = self.bar_input(surface, tabs.clone());
-            let time =
-                (self.backend.platform_reduce_motion() != Some(true)).then(|| self.origin.elapsed().as_secs_f64());
+            let (inner, key) = (self.clone(), selected.0.to_string().into());
+            let kept = Some(highlight.clone());
             Box::new(move |top_row| {
                 if top_row {
                     bar.insets = (insets.leading, insets.trailing);
                     bar.drag_region = true;
                 }
-                tab_bar_at("nd-tabbar", &bar, &theme, Some(on_input), Some(layout), &marks, time)
+                let moves = inner.backend.platform_reduce_motion() != Some(true);
+                let time = inner.windows.borrow().get(&selected).filter(|_| moves).map(|w| w.clock.last().target);
+                let motion = Motion { time, key, kept };
+                tab_bar_at("nd-tabbar", &bar, &theme, Some(on_input), Some(layout), &marks, motion)
             })
         });
         if !shown {
             *layout.borrow_mut() = BarLayout::default();
+            highlight.take();
         }
         let size = if shown && !self.single_canvas {
             let header =

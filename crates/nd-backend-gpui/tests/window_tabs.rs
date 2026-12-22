@@ -218,9 +218,15 @@ struct Frame {
     /// The row the window controls centre in.
     row: Rc<Cell<Rect>>,
     title_height: Rc<Cell<f32>>,
+    /// The frame's time, once a test steps it.
+    time: Rc<Cell<Option<f64>>>,
 }
 
 impl nd_backend_gpui::OsHooks for Frame {
+    fn frame_time(&self, _: &nd_backend_gpui::FrameRequest, _: &gpui::Window) -> Option<nd_ui::FrameTime> {
+        self.time.get().map(|target| nd_ui::FrameTime { target, ..Default::default() })
+    }
+
     fn titlebar_insets(&self, _: WindowId, _: &gpui::Window) -> Option<TitlebarInsets> {
         Some(self.insets)
     }
@@ -264,7 +270,9 @@ struct Folding {
 impl Render for Folding {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let panel = self.panel.then(|| panel("panel").child(titlebar().title("Panel")));
-        let places = sidebar().width(px(220.)).child(titlebar().title("Places")).child(div().id("places").h(px(40.)));
+        // Tracking the pointer keeps state under the div's own id, as an app's header may.
+        let top = v_flex().on_hover(|_, _, _| {}).child(titlebar().title("Places"));
+        let places = sidebar().width(px(220.)).child(top).child(div().id("places").h(px(40.)));
         scaffold()
             .sidebar(if self.edge { places.collapsed(true).edge_reveal() } else { places })
             .content(div().id("page").size_full().children(panel))
@@ -276,6 +284,14 @@ struct FoldingRig {
     frame: Frame,
     shown: WindowId,
     view: Entity<Folding>,
+}
+
+fn theme(preset: nd_theme::Preset, reduce_motion: bool) -> nd_theme::ThemeRegistry {
+    let mut theme = nd_theme::ThemeRegistry::new(preset);
+    let mut os = theme.os().clone();
+    os.metrics.reduce_motion = Some(reduce_motion);
+    theme.set_os(os);
+    theme
 }
 
 /// `count` tabs of [`Folding`] at 800x600, the last one shown.
@@ -297,11 +313,7 @@ fn open_folding(insets: TitlebarInsets, preset: nd_theme::Preset, count: usize, 
             }
         })
     });
-    let mut theme = nd_theme::ThemeRegistry::new(preset);
-    let mut os = theme.os().clone();
-    os.metrics.reduce_motion = Some(true);
-    theme.set_os(os);
-    host.backend().set_theme(theme);
+    host.backend().set_theme(theme(preset, true));
     let t = views.iter().map(|(id, _)| *id).collect();
     let (shown, view) = views.pop().expect("tabs");
     let mut r = Rig { cx, host, log: Shared::default(), t, u: vec![] };
@@ -371,6 +383,75 @@ impl FoldingRig {
             wrong.push(format!("the controls centre in {row:?}"));
         }
         wrong
+    }
+
+    /// Lets the tabs' highlight move, from a frame at `at` seconds on.
+    fn animate(&mut self, at: f64) {
+        self.frame.time.set(Some(at));
+        self.r.host.backend().set_theme(theme(nd_theme::Preset::Adwaita, false));
+        self.r.settle();
+    }
+
+    /// Puts the sidebar away in each tab, which leaves the tab bar as the top row of them all.
+    fn fold_every_tab(&mut self) {
+        for tab in self.r.t.clone() {
+            self.select(tab);
+            self.toggle_sidebar();
+        }
+    }
+
+    fn step(&mut self, seconds: f64) {
+        self.frame.time.set(self.frame.time.get().map(|t| t + seconds));
+        self.r.settle();
+    }
+
+    fn select(&mut self, tab: WindowId) {
+        let r = &mut self.r;
+        r.cx.update(|cx| r.host.update(cx, |app| app.activate_window(tab)));
+        r.settle();
+        self.shown = tab;
+    }
+
+    fn close(&mut self, tab: WindowId) {
+        let r = &mut self.r;
+        r.cx.update(|cx| r.host.update(cx, |app| app.close_window(tab)));
+        r.settle();
+        r.t.retain(|t| *t != tab);
+        self.shown = r.group(r.t[0]).selected;
+    }
+
+    fn highlight(&mut self) -> Option<(f32, f32)> {
+        let bar = self.r.group(self.shown).layout.bar.expect("tab bar");
+        let handle = self.r.handle(self.shown);
+        let image = self.r.cx.capture_screenshot(handle).expect("frame");
+        let scale = self.r.cx.update(|cx| handle.update(cx, |_, w, _| w.scale_factor())).expect("window");
+        filled(&image, scale, bar, bar.origin.y + 7.)
+    }
+
+    /// The shown tab, as far as it shows.
+    fn shown_tab(&self) -> Option<(f32, f32)> {
+        let tab = self.r.tab(self.shown, self.shown);
+        (tab.size.width > 0.).then_some((tab.origin.x, tab.origin.x + tab.size.width))
+    }
+}
+
+/// The part of `bar` that is not its background at `y`, which runs above the titles and the
+/// separators. The row over the tabs shows the background, and a docked sidebar's edge the last
+/// column.
+fn filled(image: &image::RgbaImage, scale: f32, bar: Rect, y: f32) -> Option<(f32, f32)> {
+    let row = (y * scale) as u32;
+    let (from, to) = ((bar.origin.x * scale) as u32, ((bar.origin.x + bar.size.width - 1.) * scale) as u32);
+    let background = *image.get_pixel((from + to) / 2, ((bar.origin.y + 1.) * scale) as u32);
+    let mut other = (from..to).filter(|x| *image.get_pixel(*x, row) != background);
+    let first = other.next()?;
+    Some((first as f32 / scale, (other.next_back().unwrap_or(first) + 1) as f32 / scale))
+}
+
+/// Within the corner a rounded fill leaves out.
+fn over(a: Option<(f32, f32)>, b: Option<(f32, f32)>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => (a.0 - b.0).abs() <= 3. && (a.1 - b.1).abs() <= 3.,
+        (a, b) => a.or(b).is_none_or(|(from, to)| to - from <= 6.),
     }
 }
 
@@ -562,6 +643,142 @@ mod gate_m6 {
             check(&f, "edge sidebar away");
             f.reveal_sidebar(true);
             check(&f, "edge sidebar revealed");
+        }
+        assert!(failed.is_empty(), "{} wrong:\n{}", failed.len(), failed.join("\n"));
+    }
+
+    /// The highlight travels between tabs beside the window controls and under a title row, cut
+    /// off where the tabs are.
+    pub fn the_tab_highlight_slides_clear_of_the_controls() {
+        let mut failed = Vec::new();
+        for (leading, trailing) in [(0., 114.), (114., 0.), (40., 80.)] {
+            for (count, width) in [(3, 800.), (3, 300.), (30, 480.), (30, 300.)] {
+                for top_row in [true, false] {
+                    if !top_row && width < 540. {
+                        continue;
+                    }
+                    let insets = TitlebarInsets { leading, trailing, height: 46. };
+                    let mut f = open_folding(insets, nd_theme::Preset::Adwaita, count, false);
+                    if top_row {
+                        f.fold_every_tab();
+                    }
+                    f.resize(width);
+                    f.animate(1000.);
+                    let (first, second, last) = (f.r.t[0], f.r.t[1], f.r.t[count - 1]);
+                    f.select(first);
+                    f.step(1.);
+                    let room = if top_row { (leading, width - trailing) } else { (0., width) };
+                    for to in [last, first, second, last] {
+                        let case = format!(
+                            "controls {leading} and {trailing}, {count} tabs, {width} wide, top row {top_row}, to {:?}",
+                            f.r.t.iter().position(|t| *t == to)
+                        );
+                        let from = f.shown_tab();
+                        f.select(to);
+                        let mut frames = vec![f.highlight()];
+                        for _ in 0..4 {
+                            f.step(0.017);
+                            frames.push(f.highlight());
+                        }
+                        f.step(1.);
+                        let (end, tab) = (f.highlight(), f.shown_tab());
+                        if !over(frames[0], from) {
+                            failed.push(format!("{case}: starts at {:?}, not {from:?}", frames[0]));
+                        }
+                        if !over(end, tab) {
+                            failed.push(format!("{case}: ends at {end:?}, not {tab:?}"));
+                        }
+                        if frames[2] == frames[0] || frames[2] == end {
+                            failed.push(format!("{case}: jumps, {frames:?}"));
+                        }
+                        frames.push(end);
+                        if frames.iter().flatten().any(|(a, b)| *a < room.0 || *b > room.1) {
+                            failed.push(format!("{case}: leaves {room:?}, {frames:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{} wrong:\n{}", failed.len(), failed.join("\n"));
+    }
+
+    /// A tab that moves because another closed takes the highlight along; closing the selected
+    /// one sends it to the tab that takes over.
+    pub fn the_tab_highlight_follows_its_tab_when_others_close() {
+        let mut failed = Vec::new();
+        for (count, width) in [(4, 800.), (4, 300.), (14, 480.)] {
+            let insets = TitlebarInsets { leading: 40., trailing: 80., height: 46. };
+            let mut f = open_folding(insets, nd_theme::Preset::Adwaita, count, false);
+            f.fold_every_tab();
+            f.resize(width);
+            f.animate(1000.);
+            let mut expect = |f: &mut FoldingRig, tab: Option<(f32, f32)>, when: &str| {
+                let at = f.highlight();
+                if tab.is_none() || !over(at, tab) {
+                    failed.push(format!("{count} tabs, {width} wide, {when}: {at:?}, not {tab:?}"));
+                }
+            };
+            f.select(f.r.t[2]);
+            f.step(1.);
+            let tab = f.shown_tab();
+            expect(&mut f, tab, "at rest");
+            f.close(f.r.t[0]);
+            let tab = f.shown_tab();
+            expect(&mut f, tab, "a tab before it closed");
+            f.close(*f.r.t.last().expect("tab"));
+            let tab = f.shown_tab();
+            expect(&mut f, tab, "the last tab closed");
+            while f.r.t.len() > 2 {
+                let before = f.shown_tab();
+                f.close(f.shown);
+                expect(&mut f, before, "leaving the closed tab");
+                f.step(1.);
+                let tab = f.shown_tab();
+                expect(&mut f, tab, "the selected tab closed");
+            }
+            f.close(f.shown);
+            f.step(1.);
+            assert!(f.r.group(f.shown).layout.bar.is_none());
+            let view = &f.view;
+            let (r, view) = (&mut f.r, view.clone());
+            let joined = r.cx.update(|cx| {
+                r.host.update(cx, |app| {
+                    let options = WindowOptions::main("late").size(gpui::size(px(800.), px(600.)));
+                    app.open_window(options.tab_group("t"), |_, _| view).id()
+                })
+            });
+            r.settle();
+            r.t.push(joined);
+            f.shown = joined;
+            let tab = f.shown_tab();
+            expect(&mut f, tab, "a second tab joined");
+        }
+        for (style, preset) in [
+            (TabStyle::Strip, nd_theme::Preset::Adwaita),
+            (TabStyle::Automatic, nd_theme::Preset::Adwaita),
+            (TabStyle::Strip, nd_theme::Preset::Fluent),
+            (TabStyle::Automatic, nd_theme::Preset::Fluent),
+        ] {
+            let mut s = strip(style);
+            s.host.backend().set_theme(theme(preset, false));
+            s.settle();
+            s.click(center(&s.layout().tabs[2]));
+            // The pointer is over no tab, so none shows a hover fill.
+            let away = Point { x: 600., y: 200. };
+            s.press(away, MouseButton::Left);
+            s.time.set(1001.);
+            s.settle();
+            s.state.borrow_mut().closed.push("a");
+            let window = s.host.window_handle(s.window).expect("open");
+            s.cx.update(|cx| s.host.update(cx, |app| app.refresh_window(s.window)));
+            s.settle();
+            let moved = s.cx.capture_screenshot(window).expect("frame");
+            assert_eq!(s.layout().tabs.len(), 2);
+            s.time.set(1003.);
+            s.settle();
+            if moved != s.cx.capture_screenshot(window).expect("frame") {
+                failed.push(format!("{preset:?} {style:?}: the highlight trails its tab"));
+            }
         }
         assert!(failed.is_empty(), "{} wrong:\n{}", failed.len(), failed.join("\n"));
     }
@@ -1081,6 +1298,7 @@ impl Render for Shelf {
 struct StripState {
     selected: SharedString,
     accept: bool,
+    closed: Vec<&'static str>,
     log: Vec<String>,
 }
 
@@ -1092,6 +1310,8 @@ struct StripView {
 impl Render for StripView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = [("a", "Alpha", false), ("b", "Beta", true), ("c", "Gamma", true)]
+            .into_iter()
+            .filter(|(id, ..)| !self.state.borrow().closed.contains(id))
             .map(|(id, title, closable)| TabSpec { id: id.into(), title: title.into(), icon: None, closable });
         let (select, close, add) = (self.state.clone(), self.state.clone(), self.state.clone());
         let menu_log = self.state.clone();
@@ -1141,7 +1361,8 @@ struct StripRig {
 fn strip(presentation: TabStyle) -> StripRig {
     let mut cx = headless();
     let time = Rc::new(std::cell::Cell::new(1000.));
-    let state = Rc::new(RefCell::new(StripState { selected: "a".into(), accept: true, log: Vec::new() }));
+    let state =
+        Rc::new(RefCell::new(StripState { selected: "a".into(), accept: true, closed: Vec::new(), log: Vec::new() }));
     let (s, slot) = (state.clone(), Rc::new(RefCell::new(None)));
     let out = slot.clone();
     let host = cx.update(|cx| {
@@ -1350,6 +1571,14 @@ fn main() {
         (
             "gate_m6::tabs_stay_put_when_the_edge_reveals_the_sidebar",
             gate_m6::tabs_stay_put_when_the_edge_reveals_the_sidebar,
+        ),
+        (
+            "gate_m6::the_tab_highlight_slides_clear_of_the_controls",
+            gate_m6::the_tab_highlight_slides_clear_of_the_controls,
+        ),
+        (
+            "gate_m6::the_tab_highlight_follows_its_tab_when_others_close",
+            gate_m6::the_tab_highlight_follows_its_tab_when_others_close,
         ),
         ("gate_m6::every_tab_knows_the_windows_origin", gate_m6::every_tab_knows_the_windows_origin),
         ("gate_m6::crowded_tabs_take_their_own_presses", gate_m6::crowded_tabs_take_their_own_presses),

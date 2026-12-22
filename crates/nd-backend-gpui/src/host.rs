@@ -95,7 +95,7 @@ pub(crate) struct HostWindow {
     /// Shared by every tab of a group window, and by every window of a single canvas.
     pub(crate) view: Option<gpui::Entity<NdView>>,
     pub(crate) handle: Option<AnyWindowHandle>,
-    clock: DisplayClock,
+    pub(crate) clock: DisplayClock,
     /// When the window last printed its pacing line.
     reported: Option<Instant>,
     /// When the app last laid the window out at a new size.
@@ -129,7 +129,7 @@ pub(crate) struct Inner {
     pub(crate) backend: GpuiBackend,
     pub(crate) windows: RefCell<BTreeMap<WindowId, HostWindow>>,
     pub(crate) hooks: Rc<dyn OsHooks>,
-    pub(crate) origin: Instant,
+    origin: Instant,
     first_frame: Cell<bool>,
     had_windows: Cell<bool>,
     quit_when_empty: bool,

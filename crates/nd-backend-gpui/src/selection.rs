@@ -181,11 +181,25 @@ pub(crate) fn track(selected: Option<usize>, shape: gpui::Div, time: Option<f64>
     track_at(index, shape, time, None, move |items| items.get(index).copied())
 }
 
-pub(crate) fn track_at<K: Copy + Eq + 'static>(
+pub(crate) fn track_at<K: Clone + Eq + 'static>(
     key: K,
     shape: gpui::Div,
     time: Option<f64>,
     coverage: Option<Coverage>,
+    selected: impl Fn(&[Bounds<Pixels>]) -> Option<Bounds<Pixels>> + 'static,
+) -> gpui::Div {
+    track_in(key, shape, time, coverage, None, selected)
+}
+
+/// A slide kept outside the element tree, for a group whose place in it changes.
+pub(crate) type Kept<K> = Rc<RefCell<Option<(K, Slide)>>>;
+
+pub(crate) fn track_in<K: Clone + Eq + 'static>(
+    key: K,
+    shape: gpui::Div,
+    time: Option<f64>,
+    coverage: Option<Coverage>,
+    kept: Option<Kept<K>>,
     selected: impl Fn(&[Bounds<Pixels>]) -> Option<Bounds<Pixels>> + 'static,
 ) -> gpui::Div {
     let layer = Rc::new(RefCell::new(None::<gpui::AnyElement>));
@@ -214,17 +228,22 @@ pub(crate) fn track_at<K: Copy + Eq + 'static>(
             let Some(b) = selected(items) else { return };
             let origin = anchor.origin;
             let target = Bounds::new(b.origin - origin, b.size);
-            let bounds = window.with_global_id("nd-selection".into(), |id, window| {
-                window.with_element_state(id, |last: Option<(K, Slide)>, window| {
-                    let (previous, mut slide) = last.unwrap_or_else(|| (key, Slide::default()));
-                    let now = time.unwrap_or_default();
-                    let bounds = slide.sample(target, now, time.is_none(), previous != key);
-                    if slide.moving(now) {
-                        window.request_animation_frame();
-                    }
-                    (bounds, (key, slide))
-                })
-            });
+            let step = |last: Option<(K, Slide)>, window: &mut gpui::Window| {
+                let (previous, mut slide) = last.unwrap_or_else(|| (key.clone(), Slide::default()));
+                let now = time.unwrap_or_default();
+                let bounds = slide.sample(target, now, time.is_none(), previous != key);
+                if slide.moving(now) {
+                    window.request_animation_frame();
+                }
+                (bounds, (key.clone(), slide))
+            };
+            let bounds = if let Some(kept) = &kept {
+                let (bounds, next) = step(kept.take(), window);
+                kept.replace(Some(next));
+                bounds
+            } else {
+                window.with_global_id("nd-selection".into(), |id, window| window.with_element_state(id, step))
+            };
             if let Some(coverage) = &coverage {
                 coverage.set(Bounds::new(position.get() + bounds.origin, bounds.size));
             }

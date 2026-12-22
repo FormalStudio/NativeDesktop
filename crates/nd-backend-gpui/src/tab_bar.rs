@@ -21,7 +21,7 @@ use nd_theme::Theme;
 
 use crate::nav::{Marks, OnInput};
 use crate::render::Build;
-use crate::selection::{track, underline};
+use crate::selection::{Kept, track_in, underline};
 
 /// What the drawn tabs read from the theme. One constructor, as [`crate::forms`]' `FormLook`.
 #[derive(Clone, Copy, Debug)]
@@ -195,6 +195,27 @@ pub struct Bar {
     pub menus: bool,
 }
 
+/// What moves the selected tab's fill.
+#[derive(Clone, Default)]
+pub(crate) struct Motion {
+    /// The frame's time, or `None` for no motion.
+    pub time: Option<f64>,
+    /// The selected tab's identity. Its index changes as the tabs before it come and go.
+    pub key: SharedString,
+    pub kept: Option<Kept<SharedString>>,
+}
+
+impl Motion {
+    /// The tabs' row with `face` under the child at `selected`.
+    fn track(self, selected: Option<usize>, face: gpui::Div) -> gpui::Div {
+        let Some(i) = selected else {
+            self.kept.inspect(|kept| drop(kept.take()));
+            return div();
+        };
+        track_in(self.key, face, self.time, None, self.kept, move |items| items.get(i).copied())
+    }
+}
+
 /// Input on a drawn bar or switcher.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BarInput {
@@ -356,7 +377,7 @@ pub fn tab_bar_view(
     sink: Option<LayoutSink>,
     marks: &Marks,
 ) -> AnyElement {
-    tab_bar_at(key, bar, theme, on_input, sink, marks, None)
+    tab_bar_at(key, bar, theme, on_input, sink, marks, Motion::default())
 }
 
 pub(crate) fn tab_bar_at(
@@ -366,7 +387,7 @@ pub(crate) fn tab_bar_at(
     on_input: Option<OnInput<BarInput>>,
     sink: Option<LayoutSink>,
     marks: &Marks,
-    time: Option<f64>,
+    motion: Motion,
 ) -> AnyElement {
     let look = TabLook::of(theme);
     let on_input = on_input.filter(|_| bar.enabled);
@@ -434,7 +455,8 @@ pub(crate) fn tab_bar_at(
     };
     // WinUI's tabs keep their own width, so the add button follows the last one.
     let mut row =
-        track(bar.selected.map(|i| i * 2), face, time)
+        motion
+            .track(bar.selected.map(|i| i * 2), face)
             .flex()
             .flex_row()
             .when(fluent.is_none(), |r| r.flex_1())
@@ -703,7 +725,7 @@ pub fn switcher_view(
     sink: Option<LayoutSink>,
     marks: &Marks,
 ) -> AnyElement {
-    switcher_at(key, bar, theme, on_input, sink, marks, None)
+    switcher_at(key, bar, theme, on_input, sink, marks, Motion::default())
 }
 
 pub(crate) fn switcher_at(
@@ -713,7 +735,7 @@ pub(crate) fn switcher_at(
     on_input: Option<OnInput<BarInput>>,
     sink: Option<LayoutSink>,
     marks: &Marks,
-    time: Option<f64>,
+    motion: Motion,
 ) -> AnyElement {
     let look = TabLook::of(theme);
     let on_input = on_input.filter(|_| bar.enabled);
@@ -726,7 +748,7 @@ pub(crate) fn switcher_at(
         };
     }
     if theme.preset == nd_theme::Preset::Fluent {
-        return selector_switcher(key, bar, theme, on_input, sink, marks, time);
+        return selector_switcher(key, bar, theme, on_input, sink, marks, motion);
     }
     let toggle_height = look.tab_height - look.padding * 2.;
     marks.fill("view switcher", look.track, &[]);
@@ -737,7 +759,8 @@ pub(crate) fn switcher_at(
         spread_radius: px(0.),
         inset: false,
     }]);
-    let mut track = track(bar.selected, face, time)
+    let mut track = motion
+        .track(bar.selected, face)
         .id(ElementId::Name(format!("{key}-switcher").into()))
         .role(gpui::Role::TabList)
         .aria_label(bar.label.clone().unwrap_or_else(|| "Views".into()))
@@ -809,11 +832,12 @@ fn selector_switcher(
     on_input: Option<OnInput<BarInput>>,
     sink: Option<LayoutSink>,
     marks: &Marks,
-    time: Option<f64>,
+    motion: Motion,
 ) -> AnyElement {
     let look = crate::forms::FormLook::of(theme);
     let text = if bar.enabled { look.text } else { theme.disabled(look.text) };
-    let mut row = track(bar.selected, underline(look.accent, px(2.)), time)
+    let mut row = motion
+        .track(bar.selected, underline(look.accent, px(2.)))
         .id(ElementId::Name(format!("{key}-switcher").into()))
         .role(gpui::Role::TabList)
         .aria_label(bar.label.clone().unwrap_or_else(|| "Views".into()))
@@ -1015,10 +1039,15 @@ impl Build<'_> {
         };
         let sink = self.backend.tab_seam.borrow_mut().strips.entry(id).or_default().clone();
         let key = format!("nd-strip-{}", id.0);
+        let motion = Motion {
+            time: self.selection_time(),
+            key: selected.map(|i| props.tabs[i].id.clone()).unwrap_or_default(),
+            kept: None,
+        };
         let element = if strip {
-            tab_bar_at(&key, &bar, &theme, Some(on_input), Some(sink), &marks, self.selection_time())
+            tab_bar_at(&key, &bar, &theme, Some(on_input), Some(sink), &marks, motion)
         } else {
-            switcher_at(&key, &bar, &theme, Some(on_input), Some(sink), &marks, self.selection_time())
+            switcher_at(&key, &bar, &theme, Some(on_input), Some(sink), &marks, motion)
         };
         self.record_marks(id, marks.take());
         let onto = {
