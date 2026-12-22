@@ -402,7 +402,7 @@ fn adwaita_scrollbars_follow_the_view() {
     struct Clock(Rc<std::cell::Cell<f64>>);
     impl nd_backend_gpui::OsHooks for Clock {
         fn frame_time(&self, _: &nd_backend_gpui::FrameRequest, _: &nd_gpui::gpui::Window) -> Option<nd_ui::FrameTime> {
-            Some(nd_ui::FrameTime { target: self.0.get(), ..Default::default() })
+            Some(nd_ui::FrameTime { target: 1000. + self.0.get(), ..Default::default() })
         }
     }
 
