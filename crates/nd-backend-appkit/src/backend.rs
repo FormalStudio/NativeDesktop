@@ -1409,16 +1409,19 @@ impl Backend for AppKitBackend {
                 }
             }
             Native::Layer(v) => {
+                let old = props::<DivProps>(&patch.old, "View");
                 let div = props::<DivProps>(&patch.new, "View");
                 v.set_props(&ViewLook::of_div(div, expose));
-                if props::<DivProps>(&patch.old, "View").tracks_hover != div.tracks_hover {
+                if old.tracks_hover != div.tracks_hover {
                     v.set_hover_target(div.tracks_hover.then(|| (events.emitter(node), wake.clone())));
                 }
-                if props::<DivProps>(&patch.old, "View").active.is_some() != div.active.is_some() {
+                if old.active.is_some() != div.active.is_some() {
                     v.set_press_target(div.active.is_some().then(|| (events.emitter(node), wake.clone())));
                 }
-                if props::<DivProps>(&patch.old, "View").gestures != div.gestures {
+                if old.gestures != div.gestures {
                     v.set_gestures(gesture_host(div, events.emitter(node), &wake));
+                }
+                if old.gestures.scroll != div.gestures.scroll || old.scrollbar_policy != div.scrollbar_policy {
                     scroll_axes = Some((div.gestures.scroll, div.scrollbar_policy));
                 }
             }

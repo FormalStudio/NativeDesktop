@@ -19,7 +19,7 @@ mod mac {
     use nd_backend_appkit::objc2_foundation::NSPoint;
     use nd_ui::prelude::*;
 
-    struct Scrolling;
+    struct Scrolling(ScrollbarPolicy);
 
     impl Render for Scrolling {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -29,17 +29,21 @@ mod mac {
                     .w(px(200.))
                     .h(px(300.))
                     .overflow_y_scroll()
+                    .scrollbar_policy(self.0)
                     .children((0..50).map(|i| div().id(format!("row-{i}")).w_full().h(px(40.)).flex_shrink_0())),
             )
         }
     }
 
     pub fn run() {
+        let mut opened = None;
         let host = AppHost::new(|app| {
-            app.open_window(WindowOptions::main("scroll").size(size(px(400.), px(400.))), |_, cx| {
-                cx.new(|_| Scrolling)
+            let handle = app.open_window(WindowOptions::main("scroll").size(size(px(400.), px(400.))), |_, cx| {
+                cx.new(|_| Scrolling(ScrollbarPolicy::Automatic))
             });
+            opened = Some(handle.root().clone());
         });
+        let view = opened.unwrap();
         let pump = |host: &AppHost| {
             for _ in 0..10 {
                 host.platform().pump(Duration::from_millis(1), Duration::from_millis(20));
@@ -71,6 +75,19 @@ mod mac {
             row,
             visible
         );
+        assert!(scroll.hasVerticalScroller());
+        for policy in [ScrollbarPolicy::External, ScrollbarPolicy::Automatic] {
+            host.update(|app| {
+                view.update(app, |view, cx| {
+                    view.0 = policy;
+                    cx.notify();
+                })
+            });
+            pump(&host);
+            assert_eq!(scroll.hasVerticalScroller(), policy == ScrollbarPolicy::Automatic);
+            assert!(!scroll.hasHorizontalScroller());
+            assert_eq!(clip.documentVisibleRect().origin.y, visible.origin.y);
+        }
         println!("ND_APPKIT_SCROLL_DIV_OK");
         std::process::exit(0);
     }
