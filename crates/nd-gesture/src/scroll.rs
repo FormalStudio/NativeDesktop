@@ -64,6 +64,9 @@ enum Motion {
         duration: f64,
     },
     Spring(SpringMotion),
+    WheelHold {
+        until: f64,
+    },
     Overshoot(SpringMotion),
 }
 
@@ -211,7 +214,24 @@ impl AxisState {
         }
     }
 
-    fn wheel(&mut self, delta: f32, time: f64, glide: f64) {
+    fn wheel(&mut self, delta: f32, time: f64, glide: f64, page: f32) {
+        if self.glow_scale > 0. && self.max > 0. && self.overscroll {
+            if delta == 0. {
+                return;
+            }
+            let excess = self.excess(self.offset + delta);
+            if excess != 0. {
+                // GPUI reports three lines per detent. GTK uses page_size^(2/3) and waits 50 ms
+                // after the last detent before returning the unclamped adjustment.
+                let detents = excess / (3. * crate::WHEEL_LINE);
+                let pull = detents * page.powf(2. / 3.);
+                self.offset = self.edge(self.offset + delta);
+                let previous = if self.glow.signum() == pull.signum() { self.glow } else { 0. };
+                self.glow = (previous + pull).clamp(-MAX_OVERSHOOT, MAX_OVERSHOOT);
+                self.motion = Motion::WheelHold { until: time + 0.05 };
+                return;
+            }
+        }
         self.glow = 0.;
         // Notches that come while one glides add to where it is heading.
         let from_target = match self.motion {
@@ -230,6 +250,11 @@ impl AxisState {
     }
 
     fn step(&mut self, time: f64) {
+        if let Motion::WheelHold { until } = self.motion
+            && time >= until
+        {
+            self.release(0., until);
+        }
         match self.motion {
             Motion::Decay { x0, v0, t0 } => {
                 let t = (time - t0).max(0.);
@@ -294,7 +319,7 @@ impl AxisState {
                     self.motion = Motion::Idle;
                 }
             }
-            Motion::Idle | Motion::Tracking | Motion::OsMomentum => {}
+            Motion::Idle | Motion::Tracking | Motion::OsMomentum | Motion::WheelHold { .. } => {}
         }
     }
 
@@ -314,7 +339,14 @@ impl AxisState {
     }
 
     fn animating(&self) -> bool {
-        matches!(self.motion, Motion::Decay { .. } | Motion::Spring(_) | Motion::Overshoot(_) | Motion::Glide { .. })
+        matches!(
+            self.motion,
+            Motion::Decay { .. }
+                | Motion::Spring(_)
+                | Motion::Overshoot(_)
+                | Motion::WheelHold { .. }
+                | Motion::Glide { .. }
+        )
     }
 
     fn clear_detached_glow(&mut self) {
@@ -325,7 +357,7 @@ impl AxisState {
             self.tracker.shift(self.offset - self.raw);
             self.raw = self.offset;
             self.glow = 0.;
-            if matches!(self.motion, Motion::Overshoot(_)) {
+            if matches!(self.motion, Motion::Overshoot(_) | Motion::WheelHold { .. }) {
                 self.motion = Motion::Idle;
             }
         }
@@ -388,6 +420,10 @@ impl Scroller {
     /// Signed whole pixels past the start or end, independent of the content offset.
     pub fn overshoot(&self) -> Point {
         Point { x: self.x.glow.trunc(), y: self.y.glow.trunc() }
+    }
+
+    pub(crate) fn shows_overshoot(&self) -> bool {
+        self.x.glow_scale > 0.
     }
 
     pub fn axes(&self) -> Axes {
@@ -486,14 +522,17 @@ impl Scroller {
         self.y.os_momentum_end(time);
     }
 
-    /// A notched wheel: moves by `delta`, clamped, and stops any animation.
     /// A notched wheel's step, eased in over `glide` seconds from `time` (0 jumps).
     pub fn wheel(&mut self, delta: Point, time: f64, glide: f64) {
+        self.wheel_in(delta, time, glide, Size { width: self.x.viewport, height: self.y.viewport });
+    }
+
+    pub(crate) fn wheel_in(&mut self, delta: Point, time: f64, glide: f64, page: Size) {
         if self.axes.horizontal {
-            self.x.wheel(delta.x, time, glide);
+            self.x.wheel(delta.x, time, glide, page.width);
         }
         if self.axes.vertical {
-            self.y.wheel(delta.y, time, glide);
+            self.y.wheel(delta.y, time, glide, page.height);
         }
     }
 
@@ -552,7 +591,7 @@ mod tests {
         assert_eq!(s.overshoot(), Point::default());
         s.wheel(Point { x: 0., y: 300. }, 0.03, 0.);
         assert_eq!(s.offset().y, 200.);
-        assert_eq!(s.overshoot(), Point::default());
+        assert!(s.overshoot().y > 0.);
     }
 
     #[test]
@@ -602,6 +641,30 @@ mod tests {
         s.cancel(5.1);
         assert!(!s.is_animating());
         assert_eq!(s.overshoot().x, 0.);
+    }
+
+    #[test]
+    fn a_wheel_detent_holds_then_releases_the_gtk_glow() {
+        let mut s = Scroller::new(Axes { horizontal: false, vertical: true });
+        s.set_overshoot_scale(2.5);
+        s.set_extent(Size { width: 640., height: 480. }, Size { width: 640., height: 1440. });
+        s.scroll_to(Point { x: 0., y: 960. });
+        let notch = Point { x: 0., y: 3. * crate::WHEEL_LINE };
+        s.wheel(notch, 0., 0.);
+        for (t, glow) in [(0., 61.), (0.05, 61.), (0.15, 45.), (0.25, 24.), (0.65, 1.), (1., 0.)] {
+            s.step(t);
+            assert_eq!(s.overshoot().y, glow);
+            assert_eq!(s.offset().y, 960.);
+        }
+        assert!(!s.is_animating());
+        s.wheel(notch, 2., 0.);
+        s.wheel(notch, 2.04, 0.);
+        s.step(2.08);
+        assert_eq!(s.overshoot().y, 100.);
+        s.set_overscroll(false);
+        s.wheel(notch, 3., 0.);
+        assert_eq!(s.overshoot().y, 0.);
+        assert!(!s.is_animating());
     }
 
     #[test]

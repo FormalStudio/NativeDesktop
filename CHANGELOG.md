@@ -5,9 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
-- On Linux with Adwaita, scroll views show GTK's edge glow when a touchpad scroll, touch drag
-  or fling reaches the end. The content stays in place. With reduced motion, the glow clears
-  as soon as you lift your fingers.
+- On Linux with Adwaita, scroll views show GTK's edge glow when a touchpad scroll, touch drag,
+  wheel turn or fling reaches the end. The content stays in place. With reduced motion, the
+  glow clears as soon as you lift your fingers.
 
 - On Linux, two fingers scroll lists with momentum, reveal row actions and swipe through
   history with `.on_navigate` or `.on_swipe_page`. Pinch and rotation reach `.on_pinch` and

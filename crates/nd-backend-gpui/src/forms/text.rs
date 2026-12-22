@@ -1268,7 +1268,7 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
         let routed = cfg!(target_os = "linux") && ctl.look.preset == nd_theme::Preset::Adwaita;
         let editor = editor.clone();
         move |event: &ScrollEvent, window: &mut Window, _: &mut App| {
-            if routed && event.delta.precise() {
+            if routed {
                 return;
             }
             let delta = event.delta.pixel_delta(px(20.));

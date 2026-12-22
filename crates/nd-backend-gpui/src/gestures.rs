@@ -244,7 +244,7 @@ impl WindowGestures {
         let modifiers = key_modifiers(&event.modifiers);
         let input = ScrollInput { position: at, delta, phase, momentum, time, modifiers };
         #[cfg(target_os = "linux")]
-        if self.adwaita && finger.is_some() {
+        if self.adwaita {
             // GDK surface units use MAGIC_SCROLL_FACTOR. Direct touch drags already measure pixels.
             let scale = if event.source == gpui::ScrollSource::Touch { 1. } else { 2.5 };
             for entry in hit {
@@ -316,7 +316,7 @@ impl gpui::RenderOnce for PopupList {
                     drop(w);
                     crate::overshoot::paint(window, bounds, Default::default(), self.dark, pull);
                     window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
-                        if phase != gpui::DispatchPhase::Bubble || !event.delta.precise() {
+                        if phase != gpui::DispatchPhase::Bubble {
                             return;
                         }
                         let mut w = router.borrow_mut();
@@ -325,7 +325,8 @@ impl gpui::RenderOnce for PopupList {
                         {
                             return;
                         }
-                        let hit = [HitEntry { node, gestures: &set, bounds: Rect::default() }];
+                        let view = Rect::new(0., 0., bounds.size.width.as_f32(), bounds.size.height.as_f32());
+                        let hit = [HitEntry { node, gestures: &set, bounds: view }];
                         w.scroll(event, Point::default(), now(), &hit);
                         apply(&w, &handle);
                         window.refresh();
@@ -369,7 +370,7 @@ impl Gestures {
             .map_or(Point::default(), |s| s.overshoot())
     }
 
-    /// Give a widget that owns its offset the same precise input arbitration as a scroll view.
+    /// Give a widget that owns its offset the same input arbitration as a scroll view.
     #[cfg(target_os = "linux")]
     pub fn bind_scroll(
         &self,
@@ -508,11 +509,7 @@ impl Gestures {
             .filter_map(|n| {
                 let gestures = gestures_of(tree.0.get(n)?);
                 #[cfg(target_os = "linux")]
-                let gestures = if w.adwaita && event.delta.precise() {
-                    bound.get(n).map(|b| &b.set).or(gestures)
-                } else {
-                    gestures
-                };
+                let gestures = if w.adwaita { bound.get(n).map(|b| &b.set).or(gestures) } else { gestures };
                 Some(HitEntry { node: *n, gestures: gestures?, bounds: tree.1.get(n).copied().unwrap_or_default() })
             })
             .collect();
@@ -969,6 +966,35 @@ impl gpui::Element for Shifted {
 mod tests {
     use super::*;
     use nd_gesture::GestureSet;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_discrete_wheel_lights_only_the_adwaita_edge() {
+        let node = NodeId(1);
+        let set = GestureSet { scroll: nd_gesture::Axes::BOTH, ..Default::default() };
+        let bounds = Rect::new(0., 0., 640., 480.);
+        let hit = [HitEntry { node, gestures: &set, bounds }];
+        let wheel = gpui::ScrollEvent {
+            position: point(px(100.), px(100.)),
+            delta: ScrollDelta::Lines(point(0., -3.)),
+            modifiers: Default::default(),
+            touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        };
+        for adwaita in [false, true] {
+            let mut w = WindowGestures { adwaita, ..Default::default() };
+            w.router.set_scroll_extent(node, &set, bounds.size, Size { width: 640., height: 1440. });
+            let end = Point { x: 0., y: 960. };
+            w.router.scroller_mut(node).unwrap().scroll_to(end);
+            w.scroll(&wheel, Point::default(), 0., &hit);
+            let glow = |w: &WindowGestures| w.router.scroller(node).unwrap().overshoot().y;
+            assert_eq!(glow(&w), if adwaita { 61. } else { 0. });
+            assert_eq!(w.router.scroll_offset(node), end);
+            w.router.step(1.);
+            assert_eq!(glow(&w), 0.);
+            assert!(!w.router.needs_frame());
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

@@ -142,7 +142,8 @@ backends, the framework handles momentum and the response at an edge.
   retain 0.998 of the velocity per millisecond. The path is the same at 60 Hz and 240 Hz.
 - On Linux with Adwaita, pushing past an edge with a touchpad or touchscreen leaves the content
   in place. A glow grows along that edge and fades when you lift your fingers. A fling that
-  reaches the edge does the same. A mouse wheel stops at the edge. An axis that fits shows no glow.
+  reaches the edge does the same. A mouse wheel briefly lights the edge and the glow starts to
+  recede 50 ms after the last notch. An axis that fits shows no glow.
 - On backends with elastic scrolling, the rubber band uses `x * d * c / (d + c * x)` with
   `c = 0.55`. A critically damped spring brings the content back.
 
@@ -158,8 +159,8 @@ When it does, nd treats scrolling as wheel input, so it never turns a page. Use 
 for two-finger page swipes in that session.
 
 With reduced motion, Linux skips flings, rubber-banding and the built-in page slide. Adwaita
-shows the glow during the pull and clears it on release. A custom page handler still gets
-progress and the final outcome.
+shows the glow during the pull and clears it on release. Wheel notches skip the glow.
+A custom page handler still gets progress and the final outcome.
 
 Lists scroll the same way. For details, see [virtualization](virtualization.md).
 

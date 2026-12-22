@@ -385,7 +385,7 @@ pub(super) fn lyrics(
     let wheel = {
         let (sink, state) = (ctl.sink.clone(), state.clone());
         move |event: &ScrollEvent, window: &mut Window, cx: &mut App| {
-            if routed && event.delta.precise() {
+            if routed {
                 return;
             }
             let delta = event.delta.pixel_delta(px(20.)).y.as_f32();

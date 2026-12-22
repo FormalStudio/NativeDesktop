@@ -513,7 +513,6 @@ impl crate::render::Build<'_> {
             let view = {
                 let mut view = view;
                 view.style().overflow.y = Some(gpui::Overflow::Hidden);
-                let wheel = handle.clone();
                 let gestures = self.backend.gestures.clone();
                 let win = self.window_id;
                 let measured = handle.clone();
@@ -533,14 +532,7 @@ impl crate::render::Build<'_> {
                 )
                 .absolute()
                 .size_0();
-                view.child(register).on_scroll(move |event, window, _| {
-                    if let gpui::ScrollDelta::Lines(lines) = event.delta {
-                        let y =
-                            (wheel.offset().y + window.line_height() * lines.y).clamp(-wheel.max_offset().y, px(0.));
-                        wheel.set_offset(gpui::point(px(0.), y));
-                        window.refresh();
-                    }
-                })
+                view.child(register)
             };
             let wrapper = place(div(), fit).relative().child(view.track_scroll(&handle).size_full()).children(edges);
             #[cfg(target_os = "linux")]

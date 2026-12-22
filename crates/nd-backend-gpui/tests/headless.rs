@@ -738,13 +738,15 @@ mod gate_m4 {
                         source: ScrollSource::Pointer,
                     })
                 };
-                let wheel = || event(ScrollDelta::Lines(point(dx * 50., dy * 50.)), TouchPhase::Moved);
-                send(&mut cx, &host, window, wheel());
-                settle(&mut cx, &host);
+                if dx < 0. || dy < 0. {
+                    let end = ScrollDelta::Lines(point(
+                        dx * 320. / nd_gesture::WHEEL_LINE,
+                        dy * 240. / nd_gesture::WHEEL_LINE,
+                    ));
+                    send(&mut cx, &host, window, event(end, TouchPhase::Moved));
+                    settle(&mut cx, &host);
+                }
                 let before = capture();
-                send(&mut cx, &host, window, wheel());
-                settle(&mut cx, &host);
-                assert!(before == capture(), "wheel past {edge}");
                 let content = || by_test_id(&host, window, "content").bounds.unwrap();
                 let at = content();
                 send(

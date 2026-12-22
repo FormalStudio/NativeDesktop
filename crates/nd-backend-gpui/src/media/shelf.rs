@@ -139,8 +139,10 @@ pub(super) fn shelf(
         scroller.style().overflow.x = Some(gpui::Overflow::Hidden);
         let state = state.clone();
         let line_height = window.line_height();
+        let routed = theme.preset == nd_theme::Preset::Adwaita;
         move |event: &ScrollEvent, window: &mut Window, _: &mut App| {
-            if let gpui::ScrollDelta::Lines(lines) = event.delta
+            if !routed
+                && let gpui::ScrollDelta::Lines(lines) = event.delta
                 && lines.x != 0.
             {
                 state.borrow_mut().scroll_by(-lines.x * line_height.as_f32());

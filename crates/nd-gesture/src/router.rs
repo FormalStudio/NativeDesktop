@@ -478,9 +478,13 @@ impl GestureRouter {
             .iter()
             .filter(|e| e.gestures.scroll.any())
             .find(|e| self.scrollers.get(&e.node).is_some_and(|s| s.has_room(axis, along)))
-            .map(|e| e.node);
-        if let Some(s) = target.and_then(|n| self.scrollers.get_mut(&n)) {
-            s.wheel(input.delta, input.time, self.config.wheel_glide);
+            .or_else(|| {
+                hit.iter().find(|e| self.scrollers.get(&e.node).is_some_and(|s| s.scrolls(axis) && s.shows_overshoot()))
+            });
+        if let Some(entry) = target
+            && let Some(s) = self.scrollers.get_mut(&entry.node)
+        {
+            s.wheel_in(input.delta, input.time, self.config.wheel_glide, entry.bounds.size);
         }
     }
 
