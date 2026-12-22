@@ -99,6 +99,9 @@ fast_fork() {
   git clone -q --shared --no-checkout "$zed" "$tmp/zed"
   git -C "$tmp/zed" checkout -q --detach "$rev"
   while read -r patch; do
+    # gpui-fast has its own frame recorder and Wayland composition. A port against the
+    # published source is applied after the shared changes, independent of queue numbering.
+    [ ! -f "$fork_dir/patches/fast/${patch#*-}" ] || continue
     # A failed 3-way apply leaves unmerged entries that would block every later patch on those files.
     tree=$(git -C "$tmp/zed" write-tree)
     if ! git -C "$tmp/zed" apply --index --3way "$fork_dir/patches/$patch" >/dev/null 2>&1; then
@@ -127,7 +130,7 @@ fast_fork() {
 # Writes the vendored crates and the patch block for the current queue under $1 (a root holding
 # crates/nd-gpui/vendor and Cargo.toml).
 render_vendor() {
-  local out=$1 version fast_version tmp fast dirs dir pkg src block
+  local out=$1 version fast_version tmp fast dirs dir pkg src block patch port
   version=$(get crate_version)
   fast_version=$(sed -n 's/^gpui_fast = { package = "gpui-fast", version = "=\([^"]*\)".*/\1/p' "$root/Cargo.toml")
   # Fetch while the workspace's own patch block still points at existing directories.
@@ -161,6 +164,15 @@ $pkg = { path = \"crates/nd-gpui/vendor/$pkg\" }"
         patch -s -p3 --no-backup-if-mismatch -d "$out/crates/nd-gpui/vendor/$pkg" || die "the queue's change to crates/$dir does not apply to $pkg $fast_version"
       block="$block
 $pkg = { path = \"crates/nd-gpui/vendor/$pkg\" }"
+    done
+    while read -r patch; do
+      port="$fork_dir/patches/fast/${patch#*-}"
+      [ ! -f "$port" ] || patch -s -p1 --no-backup-if-mismatch -d "$out" <"$port" || die "$patch: fast port failed"
+    done < <(queue)
+    # Publishing drops the shader validator the fork uses in its tests.
+    for pkg in gpui-pre-wgpu gpui-fast-wgpu; do
+      [ -d "$out/crates/nd-gpui/vendor/$pkg" ] || continue
+      printf '\n[dev-dependencies.naga]\nversion = "30"\nfeatures = ["wgsl-in"]\n' >>"$out/crates/nd-gpui/vendor/$pkg/Cargo.toml"
     done
     rm -rf "$tmp" "$fast"
   fi
@@ -246,7 +258,7 @@ patch_tests() {
 
 # Runs each patch's tests in the vendored crates that carry them, on the OS those crates build on.
 # A published crate whose test target does not build on its own (tests that read zed's assets or
-# use dev-dependencies publishing drops, such as gpui_wgpu's naga) runs the test in the fork
+# use dev-dependencies publishing drops, such as zed's test helpers) runs the test in the fork
 # checkout instead, where it was written. A patch without tests is reported and skipped.
 cmd_patch_tests() {
   local patch name pkg os dir log tested="" fork=""

@@ -72,6 +72,7 @@ pub(crate) struct FrameState {
 /// The GPU objects a frame is recorded with, borrowed from whoever owns them:
 /// the on-screen renderer, or the pixel tests' surfaceless harness.
 pub(crate) struct FrameTarget<'a> {
+    pub(crate) corners: Option<(&'a crate::window_corners::WindowCorners, f32)>,
     pub(crate) device: &'a wgpu::Device,
     pub(crate) queue: &'a wgpu::Queue,
     pub(crate) pipelines: &'a WgpuPipelines,
@@ -140,6 +141,8 @@ impl FrameHost for WgpuRendererCore {
             InstanceData::Texture { view, .. } => InstanceSource::Texture(view),
         };
         Ok(FrameTarget {
+            corners: resources.window_corners.as_ref().filter(|_| self.corner_radius > 0.)
+                .map(|corners| (corners, self.corner_radius)),
             device: &resources.device,
             queue: &resources.queue,
             pipelines: &resources.pipelines,
@@ -628,6 +631,7 @@ fn record(
             paths,
             path_batches: &scenes[main].path_batches,
             view: frame_view,
+            corners: target.corners,
             clear: Some(clear),
             label: "main_pass",
             globals: target.globals_bind_group,
@@ -644,6 +648,7 @@ fn record(
 
 /// A scene to draw, where, and with what.
 pub(crate) struct SceneDraw<'a> {
+    pub(crate) corners: Option<(&'a crate::window_corners::WindowCorners, f32)>,
     pub(crate) scene: &'a Scene,
     pub(crate) upload: &'a SceneUpload,
     pub(crate) paths: &'a PathUpload,
@@ -962,6 +967,11 @@ pub(crate) fn draw_scene(
             // implemented by the WGPU renderer.
             PrimitiveBatch::Surfaces(_surfaces) => {}
         }
+    }
+    if let Some((corners, radius)) = draw.corners {
+        let texture = draw.view.texture();
+        let size = gpui::size(gpui::DevicePixels(texture.width() as i32), gpui::DevicePixels(texture.height() as i32));
+        corners.draw(target.queue, &mut pass, size, size, radius);
     }
     drop(pass);
 }

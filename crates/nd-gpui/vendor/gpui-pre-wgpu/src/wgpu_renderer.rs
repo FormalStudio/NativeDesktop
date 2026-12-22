@@ -201,6 +201,8 @@ struct WgpuResources {
     path_msaa_view: Option<wgpu::TextureView>,
     /// Built by the first frame that draws a backdrop.
     backdrops: Option<crate::backdrop::Backdrops>,
+    /// Built by the first frame of a window with rounded corners.
+    window_corners: Option<crate::window_corners::WindowCorners>,
 }
 
 struct CachedTextureBindGroup {
@@ -228,6 +230,8 @@ struct WgpuRendererCore {
     uses_webgl_instance_data: bool,
     rendering_params: RenderingParameters,
     is_bgr: bool,
+    /// See [`WgpuRenderer::set_corner_radius`].
+    corner_radius: f32,
     dual_source_blending: bool,
     adapter_info: wgpu::AdapterInfo,
     target_format: wgpu::TextureFormat,
@@ -264,6 +268,7 @@ pub struct WgpuRenderer {
     opaque_alpha_mode: wgpu::CompositeAlphaMode,
     max_texture_size: u32,
     is_bgr: bool,
+    corner_radius: f32,
     failed_frame_count: u32,
     device_errors: Arc<DeviceErrorState>,
     observed_error_generation: u64,
@@ -499,7 +504,11 @@ impl EdgeExtend {
     ) -> Result<wgpu::SubmissionIndex> {
         let device = Arc::clone(&core.resources.device);
         let (texture, offscreen) = self.target(&device, core.target_format, size);
-        core.render_frame(scene, &texture, &offscreen, size, premultiplied_alpha, clear_color)?;
+        // The corners are the drawable's, so they are rounded once the frame fills the surface.
+        let corner_radius = std::mem::take(&mut core.corner_radius);
+        let rendered = core.render_frame(scene, &texture, &offscreen, size, premultiplied_alpha, clear_color);
+        core.corner_radius = corner_radius;
+        rendered?;
 
         let Some((_, _, bind_group)) = &self.target else {
             unreachable!("created above");
@@ -531,8 +540,9 @@ impl EdgeExtend {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, bind_group, &[]);
             pass.draw(0..3, 0..1);
+            core.round_corners(&mut pass, size, drawable);
         }
-        Ok(queue.submit(Some(encoder.finish())))
+        Ok(core.resources.queue.submit(Some(encoder.finish())))
     }
 }
 
@@ -788,6 +798,7 @@ impl WgpuRenderer {
             opaque_alpha_mode,
             max_texture_size,
             is_bgr: false,
+            corner_radius: 0.,
             failed_frame_count: 0,
             device_errors: Arc::clone(context.errors()),
             observed_error_generation: 0,
@@ -1428,6 +1439,15 @@ impl WgpuRenderer {
         }
     }
 
+    /// Clips every frame to a rounded rectangle of `radius` device pixels, 0 for none. The surface
+    /// has to be transparent.
+    pub fn set_corner_radius(&mut self, radius: f32) {
+        self.corner_radius = radius;
+        if let Some(core) = self.core_mut() {
+            core.corner_radius = radius;
+        }
+    }
+
     pub fn update_transparency(&mut self, transparent: bool) {
         let new_alpha_mode = if transparent {
             self.transparent_alpha_mode
@@ -1782,6 +1802,7 @@ impl WgpuRendererCore {
                 path_msaa_texture: None,
                 path_msaa_view: None,
                 backdrops: None,
+                window_corners: None,
             },
             atlas,
             path_globals_offset,
@@ -1792,6 +1813,7 @@ impl WgpuRendererCore {
             uses_webgl_instance_data,
             rendering_params,
             is_bgr: false,
+            corner_radius: 0.,
             dual_source_blending,
             adapter_info: context.adapter.get_info(),
             target_format,
@@ -2084,6 +2106,11 @@ impl WgpuRendererCore {
                     }
                 }
             }
+            let size = Size {
+                width: DevicePixels(frame.width() as i32),
+                height: DevicePixels(frame.height() as i32),
+            };
+            self.round_corners(&mut pass, size, size);
         }
 
         let submission = self
@@ -2091,6 +2118,24 @@ impl WgpuRendererCore {
             .queue
             .submit(std::iter::once(encoder.finish()));
         Ok(submission)
+    }
+
+    /// Rounds the corners of `drawable` in a frame of `size`, whose pass has drawn everything else.
+    fn round_corners(
+        &mut self,
+        pass: &mut wgpu::RenderPass<'_>,
+        size: Size<DevicePixels>,
+        drawable: Size<DevicePixels>,
+    ) {
+        if self.corner_radius <= 0. {
+            return;
+        }
+        let (format, resources) = (self.target_format, &mut self.resources);
+        let device = &resources.device;
+        resources
+            .window_corners
+            .get_or_insert_with(|| crate::window_corners::WindowCorners::new(device, format))
+            .draw(&resources.queue, pass, size, drawable, self.corner_radius);
     }
 
     fn write_instances(
@@ -2780,7 +2825,7 @@ impl WgpuRenderer {
         self.state = RendererState::Released;
         self.atlas.handle_device_lost(context);
 
-        let is_bgr = self.is_bgr;
+        let (is_bgr, corner_radius) = (self.is_bgr, self.corner_radius);
         *self = Self::new_internal(
             Some(gpu_context.clone()),
             context,
@@ -2791,6 +2836,7 @@ impl WgpuRenderer {
             self.atlas.clone(),
         )?;
         self.set_subpixel_layout(is_bgr);
+        self.set_corner_radius(corner_radius);
 
         log::info!("GPU recovery complete");
         Ok(())
@@ -3514,6 +3560,29 @@ mod tests {
         // Painted after the backdrop, so on top of it and not part of its blur.
         assert_pixel(&image, 31, 16, [255, 128, 128, 255]);
         assert_pixel(&image, 32, 16, BLUE);
+        Ok(())
+    }
+
+    #[test]
+    fn window_corners_shader_is_valid_wgsl() {
+        validate_wgsl(crate::window_corners::SHADER, naga::valid::Capabilities::empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn headless_renderer_rounds_the_window_corners_over_everything_drawn() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        renderer.core.corner_radius = 16.;
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(0., 0., 64., 48., gpui::red()));
+        scene.finish();
+        let image = renderer.render_scene_to_image(&scene, device_size(64, 48))?;
+        for (x, y) in [(0, 0), (63, 0), (0, 47), (63, 47)] {
+            assert_eq!(image.get_pixel(x, y).0[3], 0, "the corner at {x},{y} is clear");
+        }
+        for (x, y) in [(32, 0), (0, 24), (63, 24), (32, 47), (5, 5), (32, 24)] {
+            assert_pixel(&image, x, y, [255, 0, 0, 255]);
+        }
         Ok(())
     }
 

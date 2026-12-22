@@ -158,7 +158,7 @@ struct WaylandSubsurface {
 impl WaylandSubsurface {
     fn new(globals: &Globals, synchronized: bool) -> anyhow::Result<Self> {
         anyhow::ensure!(
-            globals.fast_subcompositor.is_some(),
+            globals.subcompositor.is_some(),
             "the Wayland compositor does not support wl_subcompositor"
         );
         let surface = globals.compositor.create_surface(&globals.qh, ());
@@ -185,7 +185,7 @@ impl WaylandSubsurface {
         }
         if self.subsurface.is_none() {
             let subcompositor = globals
-                .fast_subcompositor
+                .subcompositor
                 .as_ref()
                 .context("the Wayland compositor does not support wl_subcompositor")?;
             let subsurface = subcompositor.get_subsurface(&self.surface, parent, &globals.qh, ());
@@ -708,7 +708,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
 /// `wl_subcompositor`.
 pub(crate) fn enable_window_composition(window: &WaylandWindow) -> anyhow::Result<()> {
     anyhow::ensure!(
-        window.borrow().globals.fast_subcompositor.is_some(),
+        window.borrow().globals.subcompositor.is_some(),
         "the Wayland compositor does not support wl_subcompositor"
     );
     Ok(())

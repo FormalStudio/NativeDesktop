@@ -3,6 +3,7 @@ mod client;
 mod clipboard;
 mod cursor;
 mod display;
+mod frame;
 mod popup;
 mod serial;
 pub(crate) mod window;

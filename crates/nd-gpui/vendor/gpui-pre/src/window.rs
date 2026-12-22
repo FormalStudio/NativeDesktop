@@ -3340,6 +3340,14 @@ impl Window {
         self.platform_window.set_client_corner_radii(radii);
     }
 
+    /// The rounded corners, shadow and resize edges of a window under client-side decorations,
+    /// drawn by the platform outside the window's own size, so the window lays out as it does
+    /// under server-side ones (Wayland). In place of a [`Self::set_client_inset`]; it does nothing
+    /// under server-side decorations.
+    pub fn set_client_frame(&mut self, frame: Option<crate::ClientFrame>) {
+        self.platform_window.set_client_frame(frame);
+    }
+
     /// Returns the client_inset value by [`Self::set_client_inset`].
     pub fn client_inset(&self) -> Option<Pixels> {
         self.client_inset

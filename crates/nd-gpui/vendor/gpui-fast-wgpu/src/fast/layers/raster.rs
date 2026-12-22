@@ -78,6 +78,7 @@ pub(crate) fn rasterize(
         encoder,
         &SceneDraw {
             scene: &tile.scene,
+            corners: None,
             upload,
             paths,
             path_batches,

@@ -189,3 +189,7 @@ priority = -1
 [lints.rust.unexpected_cfgs]
 level = "allow"
 priority = 0
+
+[dev-dependencies.naga]
+version = "30"
+features = ["wgsl-in"]

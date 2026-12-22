@@ -38,7 +38,7 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     protocol::{
         wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_surface,
+        wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
     },
 };
 use wayland_protocols::ext::background_effect::v1::client::{
@@ -87,7 +87,7 @@ use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
 
 use super::{
     display::{WaylandDisplay, refresh_interval_from_millihertz},
-    window::{ImeInput, WaylandWindowStatePtr},
+    window::{ImeInput, ResizeEdgeWaylandExt as _, WaylandWindowStatePtr},
 };
 
 use crate::linux::{
@@ -109,7 +109,7 @@ use gpui::{
     FileDragPaths, FileDropEvent, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
-    PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ScrollDelta,
+    PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ResizeEdge, ScrollDelta,
     ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowButtonLayout, WindowKind,
     WindowParams, point, px, size,
 };
@@ -255,6 +255,7 @@ pub struct Globals {
     pub shm: wl_shm::WlShm,
     pub seat: wl_seat::WlSeat,
     pub viewporter: Option<wp_viewporter::WpViewporter>,
+    pub subcompositor: Option<wl_subcompositor::WlSubcompositor>,
     pub fractional_scale_manager:
         Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
     pub decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
@@ -311,6 +312,7 @@ impl Globals {
                 .bind(&qh, 1..=6, ())
                 .context("Wayland compositor does not provide xdg_wm_base")?,
             viewporter: globals.bind(&qh, 1..=1, ()).ok(),
+            subcompositor: globals.bind(&qh, 1..=1, ()).ok(),
             fractional_scale_manager: globals.bind(&qh, 1..=1, ()).ok(),
             decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
             layer_shell: globals.bind(&qh, 1..=5, ()).ok(),
@@ -417,6 +419,8 @@ pub(crate) struct WaylandClientState {
     enter_token: Option<()>,
     button_pressed: Option<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
+    /// The window whose frame the pointer is on, with the frame's surface under it.
+    frame_under_pointer: Option<(WaylandWindowStatePtr, ObjectId)>,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
     loop_handle: LoopHandle<'static, ()>,
     cursor_style: Option<CursorStyle>,
@@ -551,7 +555,7 @@ fn file_uri_list(paths: &FileDragPaths) -> String {
 
 pub struct ClickState {
     last_mouse_button: Option<MouseButton>,
-    last_click: Instant,
+    last_click_ms: u32,
     last_location: Point<Pixels>,
     current_count: usize,
 }
@@ -837,6 +841,9 @@ impl WaylandClientStatePtr {
         {
             state.mouse_focused_window = Some(window);
         }
+        state
+            .frame_under_pointer
+            .take_if(|(window, _)| window.ptr_eq(&closed_window));
         if let Some(window) = state.keyboard_focused_window.take()
             && !window.ptr_eq(&closed_window)
         {
@@ -866,6 +873,39 @@ impl WaylandClientState {
         let serial = self.serial_tracker.get(SerialKind::MouseEnter);
         wl_pointer.set_cursor(serial.as_raw(), None, 0, 0);
         self.cursor_hidden_window = Some(focused_window);
+    }
+
+    /// The resize cursor of the frame's edge at `position`, for as long as the pointer is on the
+    /// frame: the window's own cursor comes back when it enters the window.
+    fn show_frame_cursor(&mut self, wl_pointer: &wl_pointer::WlPointer, position: Point<Pixels>) {
+        let Some((window, surface)) = &self.frame_under_pointer else {
+            return;
+        };
+        let style = match window.frame_edge(surface, position).flatten() {
+            Some(ResizeEdge::Top) => CursorStyle::ResizeUp,
+            Some(ResizeEdge::Bottom) => CursorStyle::ResizeDown,
+            Some(ResizeEdge::Left) => CursorStyle::ResizeLeft,
+            Some(ResizeEdge::Right) => CursorStyle::ResizeRight,
+            Some(ResizeEdge::TopLeft | ResizeEdge::BottomRight) => {
+                CursorStyle::ResizeUpLeftDownRight
+            }
+            Some(ResizeEdge::TopRight | ResizeEdge::BottomLeft) => {
+                CursorStyle::ResizeUpRightDownLeft
+            }
+            None => CursorStyle::Arrow,
+        };
+        let scale = window.primary_output_scale();
+        let serial = self.serial_tracker.get(SerialKind::MouseEnter);
+        if let Some(cursor_shape_device) = &self.cursor_shape_device {
+            cursor_shape_device.set_shape(serial.as_raw(), to_shape(style));
+        } else {
+            self.cursor.set_icon(
+                wl_pointer,
+                serial.as_raw(),
+                cursor_style_to_icon_names(style),
+                scale,
+            );
+        }
     }
 
     fn restore_cursor_after_hide(&mut self) {
@@ -1124,7 +1164,7 @@ impl WaylandConnection {
             },
             external_drag: None,
             click: ClickState {
-                last_click: Instant::now(),
+                last_click_ms: 0,
                 last_mouse_button: None,
                 last_location: Point::default(),
                 current_count: 0,
@@ -1154,6 +1194,7 @@ impl WaylandConnection {
             horizontal_modifier: -1.0,
             button_pressed: None,
             mouse_focused_window: None,
+            frame_under_pointer: None,
             keyboard_focused_window: None,
             loop_handle: handle.clone(),
             enter_token: None,
@@ -1692,6 +1733,8 @@ delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1)
 delegate_noop!(WaylandClientStatePtr: ignore xdg_system_bell_v1::XdgSystemBellV1);
 delegate_noop!(WaylandClientStatePtr: ignore xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1);
 delegate_noop!(WaylandClientStatePtr: ignore wl_compositor::WlCompositor);
+delegate_noop!(WaylandClientStatePtr: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(WaylandClientStatePtr: ignore wl_subsurface::WlSubsurface);
 delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
 delegate_noop!(WaylandClientStatePtr: ignore wl_data_device_manager::WlDataDeviceManager);
@@ -2631,9 +2674,18 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         pressed_button: None,
                         modifiers,
                     }));
+                } else if let Some(window) = state
+                    .windows
+                    .values()
+                    .find(|window| window.frame_edge(&surface.id(), position).is_some())
+                    .cloned()
+                {
+                    state.frame_under_pointer = Some((window, surface.id()));
+                    state.show_frame_cursor(wl_pointer, position);
                 }
             }
             wl_pointer::Event::Leave { .. } => {
+                state.frame_under_pointer = None;
                 if let Some(focused_window) = state.mouse_focused_window.clone() {
                     let input = PlatformInput::MouseExited(MouseExitEvent {
                         position: state.mouse_location.unwrap(),
@@ -2655,6 +2707,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 surface_y,
                 ..
             } => {
+                if state.frame_under_pointer.is_some() {
+                    let position = point(px(surface_x as f32), px(surface_y as f32));
+                    state.mouse_location = Some(position);
+                    state.show_frame_cursor(wl_pointer, position);
+                    return;
+                }
                 if state.mouse_focused_window.is_none() {
                     return;
                 }
@@ -2707,7 +2765,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 serial,
                 button,
                 state: WEnum::Value(button_state),
-                ..
+                time,
             } => {
                 // Record presses only. Requests referencing this serial (popup grabs,
                 // interactive moves) are declined when given a release serial.
@@ -2724,6 +2782,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 }
                 let button = linux_button_to_gpui(button);
                 let Some(button) = button else { return };
+                if let Some((window, surface)) = &state.frame_under_pointer {
+                    if button == MouseButton::Left
+                        && button_state == wl_pointer::ButtonState::Pressed
+                        && let Some(at) = state.mouse_location
+                        && let Some(Some(edge)) = window.frame_edge(surface, at)
+                        && let Some(toplevel) = window.toplevel()
+                    {
+                        toplevel.resize(&state.wl_seat, serial, edge.to_xdg());
+                    }
+                    return;
+                }
                 if state.mouse_focused_window.is_none() {
                     return;
                 }
@@ -2746,7 +2815,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                                 state = client.borrow_mut();
                             }
                         }
-                        let click_elapsed = state.click.last_click.elapsed();
+                        // A resize or move can delay dispatch past the double-click interval.
+                        let click_elapsed = Duration::from_millis(time.wrapping_sub(state.click.last_click_ms).into());
 
                         if click_elapsed < DOUBLE_CLICK_INTERVAL
                             && state
@@ -2763,7 +2833,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                             state.click.current_count = 1;
                         }
 
-                        state.click.last_click = Instant::now();
+                        state.click.last_click_ms = time;
                         state.click.last_mouse_button = Some(button);
                         state.click.last_location = state.mouse_location.unwrap();
 

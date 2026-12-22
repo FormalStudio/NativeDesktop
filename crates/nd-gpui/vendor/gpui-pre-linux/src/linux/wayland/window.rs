@@ -33,10 +33,10 @@ use wayland_protocols::{
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
-use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
+use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::SerialKind};
 use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
 use gpui::{
-    AnyWindowHandle, BackdropSource, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
+    AnyWindowHandle, BackdropSource, Bounds, Capslock, ClientFrame, Corners, Decorations, DevicePixels, ExternalDragPayload,
     ForeignParent, FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
     PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
@@ -281,6 +281,8 @@ pub struct WaylandWindowState {
     /// The window geometry and the surface size last committed, for `Configure`.
     committed: (Size<Pixels>, Size<Pixels>),
     client_corner_radii: Corners<Pixels>,
+    client_frame: Option<ClientFrame>,
+    client_frame_surfaces: ClientFrameSurfaces,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
 }
 
@@ -837,6 +839,8 @@ impl WaylandWindowState {
             client_inset: None,
             committed: (Size::default(), Size::default()),
             client_corner_radii: Corners::default(),
+            client_frame: None,
+            client_frame_surfaces: ClientFrameSurfaces::default(),
             accesskit_adapter: None,
         })
     }
@@ -1000,6 +1004,9 @@ impl Drop for WaylandWindow {
         // decorations are gone. layer_surface has no dependencies.
         state.surface_state.destroy();
 
+        // The frame's subsurfaces are roles on the wl_surface.
+        state.client_frame_surfaces = ClientFrameSurfaces::default();
+
         // Viewport must be destroyed before the wl_surface.
         // See https://wayland.app/protocols/viewporter#wp_viewport
         if let Some(viewport) = &state.viewport {
@@ -1131,6 +1138,13 @@ impl WaylandWindowStatePtr {
     pub fn add_child(&self, child: ObjectId, blocking: bool) {
         let mut state = self.state.borrow_mut();
         state.children.insert(child, blocking);
+    }
+
+    /// The edge a press on the window's frame resizes, `at` in the coordinates of `surface`;
+    /// `None` when the surface is not one of the frame's.
+    pub fn frame_edge(&self, surface: &ObjectId, at: Point<Pixels>) -> Option<Option<ResizeEdge>> {
+        let edge = self.state.borrow().client_frame_surfaces.edge(surface, at)?;
+        Some(edge.filter(|_| !self.is_blocked()))
     }
 
     pub fn is_blocked(&self) -> bool {
@@ -2526,6 +2540,15 @@ impl PlatformWindow for WaylandWindow {
         }
     }
 
+    fn set_client_frame(&self, frame: Option<ClientFrame>) {
+        let mut state = self.borrow_mut();
+        if frame != state.client_frame {
+            state.client_frame = frame;
+            update_window(state);
+            self.0.request_redraw();
+        }
+    }
+
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
         let state = self.borrow();
         if !state.active {
@@ -2779,6 +2802,24 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
 
     region.destroy();
     update_background_effect(&mut state);
+    update_client_frame(&mut state);
+}
+
+fn update_client_frame(state: &mut WaylandWindowState) {
+    let frame = state.client_frame.as_ref().filter(|_| {
+        state.decorations == WindowDecorations::Client
+            && matches!(state.surface_state, WaylandSurfaceState::Xdg(_))
+    });
+    if let Some(renderer) = &mut state.renderer {
+        renderer.set_corner_radius(frame.map_or(0., |f| f32::from(f.corner_radius) * state.scale));
+    }
+    state.client_frame_surfaces.show(
+        frame,
+        state.bounds.size,
+        state.tiling,
+        &state.surface,
+        &state.globals,
+    );
 }
 
 /// Asks the compositor to blur behind the whole window when its background is `Blurred`, and
