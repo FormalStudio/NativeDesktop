@@ -94,6 +94,7 @@ impl Render for Scene {
                             ),
                     ),
             )
+            .child(nd_components::menu_button("more", nd_icons::Icon::Menu, |menu, _, _| menu.item("Choose", Chosen)))
             .child(text(format!("under={} chosen={}", self.under, self.chosen)).id("status"))
             .when(self.cover, |d| {
                 let light = self.cover_light;
@@ -425,6 +426,18 @@ mod gate_m4_overlays {
         assert_eq!(under(&o), 1, "the button works once the cover is gone");
     }
 
+    pub fn gpui_menu_button_anchors_at_its_bottom_edge() {
+        let mut o = open();
+        let button = by_test_id(&o.host, o.window, "more").unwrap().bounds.unwrap();
+        let at = center(&o.host, o.window, "more");
+        post(&mut o, click(at, GpuiButton::Left));
+        let menu = o.host.read(|app| {
+            let tree = app.semantic_window(o.window).unwrap();
+            tree.root.children.iter().find(|n| n.kind == "Menu").unwrap().bounds.unwrap()
+        });
+        assert_eq!(menu.origin.y, button.origin.y + button.size.height);
+    }
+
     pub fn gpui_context_menu_is_drawn_above_and_consumes() {
         let mut o = open();
         let surface = center(&o.host, o.window, "surface");
@@ -691,6 +704,10 @@ fn main() {
         (
             "gate_m4_overlays::gpui_a_light_dismiss_cover_closes_on_its_scrim_only",
             gate_m4_overlays::gpui_a_light_dismiss_cover_closes_on_its_scrim_only,
+        ),
+        (
+            "gate_m4_overlays::gpui_menu_button_anchors_at_its_bottom_edge",
+            gate_m4_overlays::gpui_menu_button_anchors_at_its_bottom_edge,
         ),
         (
             "gate_m4_overlays::gpui_context_menu_is_drawn_above_and_consumes",

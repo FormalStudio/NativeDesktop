@@ -52,6 +52,9 @@ innermost overlay.
 
 ## Context menus
 
+`menu_button(id, icon, build)` opens the menu at the button's bottom edge. Return
+`menu.above()` from the builder to open it from the top edge of a button in a footer.
+
 `.context_menu(build)` on any element adds a native menu that opens on right-click, Control-click,
 or the menu key. The closure runs when the menu opens, so the items can depend on the current
 state. Each item dispatches an action, which reaches the focused view the same way a key binding

@@ -5,6 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
+- On GPUI, `menu_button` opens below the button. `App::node_with_id` now returns the frame
+  GPUI laid out, so the anchor includes the button's height.
+
 - `source_tree` rows for a browser's tab list, on both backends:
   `ActionVisibility::HoverOrSelected` keeps a row's actions on the selected row; `.busy(true)`
   shows a spinner where hidden actions sit; `.dimmed(true)` draws icon and title at
