@@ -791,7 +791,8 @@ mod gate_m4 {
 
     #[cfg(target_os = "linux")]
     pub fn adwaita_widget_edges() {
-        use nd_components::{ShelfHandle, shelf, source_node, source_tree};
+        use nd_components::forms::text_area;
+        use nd_components::{Lyrics, ShelfHandle, lyrics_view, shelf, source_node, source_tree};
         use nd_virtual::{ListState, list};
 
         struct Views {
@@ -824,13 +825,20 @@ mod gate_m4 {
                             .child(list("rows", &self.rows, |_, _, _| div().h(px(40.)))),
                     )
                     .child(div().h(px(100.)).w_full().flex_none().overflow_y_scroll().child(div().h(px(50.))))
+                    .child(text_area("area").text("Line\n".repeat(20)).w_full().h(px(100.)).flex_none())
+                    .child(
+                        lyrics_view("lyrics", Lyrics::plain(&"Line\n".repeat(20)), Default::default())
+                            .w_full()
+                            .h(px(100.))
+                            .flex_none(),
+                    )
             }
         }
         let mut cx = headless();
         let mut window = None;
         let host = cx.update(|cx| {
             GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
-                let opts = WindowOptions::main("edges").size(size(px(320.), px(400.)));
+                let opts = WindowOptions::main("edges").size(size(px(320.), px(600.)));
                 window = Some(
                     app.open_window(opts, |_, cx| {
                         cx.new(|cx| {
@@ -849,10 +857,9 @@ mod gate_m4 {
         let capture = || image::load_from_memory(&host.job(|app| app.capture(window)).unwrap().png).unwrap().to_rgb8();
         let initial = capture();
         let scale = initial.width() / 320;
-        for (row, name) in ["shelf", "source", "virtual", "fits"].into_iter().enumerate() {
+        for (row, name) in ["shelf", "source", "virtual", "fits", "area", "lyrics"].into_iter().enumerate() {
             let y = row as u32 * 100;
             let (dx, dy) = if row == 0 { (40., 0.) } else { (0., 40.) };
-            let (a, b) = if row == 0 { (0, 50) } else { (160, y) };
             let event = |touch_phase, dx, dy| {
                 PlatformInput::Scroll(ScrollEvent {
                     position: point(px(160.), px(y as f32 + 50.)),
@@ -864,7 +871,6 @@ mod gate_m4 {
             };
             send(&mut cx, &host, window, event(TouchPhase::Started, dx, dy));
             settle(&mut cx, &host);
-            let at = |image: &image::RgbImage| image.get_pixel(a * scale, b * scale)[0];
             let result = capture();
             if row == 0 {
                 assert_eq!(
@@ -873,14 +879,93 @@ mod gate_m4 {
                     "outside the shelf radius"
                 );
             }
-            let diff = at(&initial).abs_diff(at(&result));
-            if row == 3 {
+            let diff = (0..5 * scale)
+                .map(|d| {
+                    let (x, y) = if row == 0 { (d, 50 * scale) } else { (160 * scale, y * scale + d) };
+                    initial.get_pixel(x, y)[0].abs_diff(result.get_pixel(x, y)[0])
+                })
+                .max()
+                .unwrap();
+            if name == "fits" {
                 assert_eq!(diff, 0);
             } else {
                 assert!(diff > 24, "{name} edge changed by {diff}");
             }
             send(&mut cx, &host, window, event(TouchPhase::Ended, 0., 0.));
         }
+
+        struct Body(bool);
+        impl Render for Body {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let body = nd_components::form().child(div().h(px(1200.)).flex_none());
+                if self.0 { body.title("Settings").pin_title() } else { body }
+            }
+        }
+        let sheet = WindowOptions::main("sheet").kind(nd_ui::WindowKind::Sheet { parent: window });
+        let dialog =
+            WindowOptions::main("dialog").child_of(ForeignParent::from_portal("wayland:1f2e").unwrap()).modal();
+        for (name, opts, pinned) in [("sheet", sheet, true), ("dialog", dialog, false)] {
+            let child = cx.update(|cx| {
+                host.update(cx, |app| {
+                    app.open_window(opts.size(size(px(320.), px(240.))), |_, cx| cx.new(|_| Body(pinned))).id()
+                })
+            });
+            settle(&mut cx, &host);
+            assert_top_glow(&mut cx, &host, child, name, 160., 120.);
+        }
+
+        struct Picker(u64);
+        impl Render for Picker {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                v_flex().size_full().justify_end().child(text_area("field").emoji_picker(self.0).w_full())
+            }
+        }
+        let picker = cx.update(|cx| {
+            host.update(cx, |app| {
+                let opts = WindowOptions::main("emoji").size(size(px(340.), px(520.)));
+                app.open_window(opts, |_, cx| cx.new(|_| Picker(0)))
+            })
+        });
+        settle(&mut cx, &host);
+        cx.update(|cx| {
+            host.update(cx, |app| {
+                picker.root().update(app, |p, cx| {
+                    p.0 += 1;
+                    cx.notify();
+                });
+            })
+        });
+        settle(&mut cx, &host);
+        let search = SyntheticInput::Key(Keystroke::parse("a").unwrap());
+        cx.update(|cx| host.update(cx, |app| app.synthesize(picker.id(), &search))).unwrap();
+        settle(&mut cx, &host);
+        assert_top_glow(&mut cx, &host, picker.id(), "emoji", 170., 250.);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn assert_top_glow(cx: &mut HeadlessAppContext, host: &GpuiHost, window: WindowId, name: &str, x: f32, y: f32) {
+        let capture = || image::load_from_memory(&host.job(|app| app.capture(window)).unwrap().png).unwrap().to_rgb8();
+        let initial = capture();
+        send(
+            cx,
+            host,
+            window,
+            PlatformInput::Scroll(ScrollEvent {
+                position: point(px(x), px(y)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(40.))),
+                modifiers: Default::default(),
+                touch_phase: TouchPhase::Started,
+                source: ScrollSource::Pointer,
+            }),
+        );
+        settle(cx, host);
+        let pulled = capture();
+        let x = initial.width() / 2;
+        let rim = (0..initial.height() / 2).any(|y| {
+            (x - 30..x + 30).filter(|&x| initial.get_pixel(x, y)[0].abs_diff(pulled.get_pixel(x, y)[0]) > 20).count()
+                >= 50
+        });
+        assert!(rim, "expected a top rim in {name}");
     }
 
     #[cfg(target_os = "linux")]
@@ -907,27 +992,7 @@ mod gate_m4 {
         let window = window.unwrap();
         host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
         settle(&mut cx, &host);
-        let capture = || image::load_from_memory(&host.job(|app| app.capture(window)).unwrap().png).unwrap().to_rgb8();
-        let initial = capture();
-        send(
-            &mut cx,
-            &host,
-            window,
-            PlatformInput::Scroll(ScrollEvent {
-                position: point(px(400.), px(280.)),
-                delta: ScrollDelta::Pixels(point(px(0.), px(40.))),
-                modifiers: Default::default(),
-                touch_phase: TouchPhase::Started,
-                source: ScrollSource::Pointer,
-            }),
-        );
-        settle(&mut cx, &host);
-        let pulled = capture();
-        let x = initial.width() / 2;
-        let changed = (0..initial.height())
-            .filter(|&y| initial.get_pixel(x, y)[0].abs_diff(pulled.get_pixel(x, y)[0]) > 20)
-            .count();
-        assert!(changed >= 3, "expected a rim in the command palette, got {changed} pixels");
+        assert_top_glow(&mut cx, &host, window, "command palette", 400., 280.);
     }
 
     pub fn a_fling_carries_on_and_a_pull_springs_back() {
