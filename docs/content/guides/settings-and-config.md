@@ -70,6 +70,8 @@ To spread one settings struct over a settings window's tabs, pick its sections b
 `.sections(["assistant"])` renders only the `assistant` section, and
 `.without_sections(["assistant"])` renders every other row, the rows outside any section
 included. A name takes in the sections nested under it (`editor` covers `editor.fonts`).
+Use `.without_fields(["name", "editor.wrap"])` to omit individual rows by exact key path.
+The handle still manages these keys. A section with no rows left disappears.
 `.child(section)` adds a `form_section()` of your own after the settings' rows, in the same form,
 for what a tab keeps outside the settings file.
 

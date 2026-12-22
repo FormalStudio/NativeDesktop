@@ -34,7 +34,7 @@ pub struct Probe {
     pub placeholder: Option<String>,
     /// The backend's own verdict on whether any of the node shows: false when an ancestor clips
     /// it out (a row scrolled out of its list) or hides it (a collapsed pane). `None` leaves it
-    /// to the bounds.
+    /// to the bounds. A native item outside the content can report visibility without a frame.
     pub visible: Option<bool>,
     /// Where the widget lays out its [`SemanticPart`]s, by key path (`row`, `row.close`), in the
     /// same coordinates as `bounds`. Empty leaves every part at the widget's bounds; once a

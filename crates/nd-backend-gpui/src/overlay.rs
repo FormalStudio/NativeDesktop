@@ -61,6 +61,10 @@ const GAP: f32 = 4.;
 /// A panel's top edge sits this far down the window, as a fraction of its height.
 const PANEL_TOP: f32 = 0.18;
 
+fn flip_menu(height: Pixels, above: Pixels, below: Pixels) -> bool {
+    height > below && above > below
+}
+
 /// Where each open submenu was last placed, in window coordinates, by depth.
 type Placed = Rc<RefCell<std::collections::BTreeMap<usize, Bounds<Pixels>>>>;
 
@@ -941,6 +945,47 @@ impl Build<'_> {
             }
         };
         self.record_marks(menu.node, marks.take());
+        let shown = menu.shown.clone();
+        let mut list = Occluding::surface(list).into_any_element();
+        let at = menu.at;
+        let above = menu.above;
+        let button = self
+            .nodes
+            .get(&menu.node)
+            .filter(|n| crate::backend::is_button(n.kind))
+            .and_then(|_| self.backend.bounds(menu.node))
+            .filter(|b| at.y == b.origin.y + b.size.height);
+        let positioned = canvas(
+            move |_, window, cx| {
+                let size = list.layout_as_root(
+                    gpui::Size::new(gpui::AvailableSpace::MaxContent, gpui::AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                );
+                let margin = px(8.) + window.client_inset().unwrap_or_default();
+                let x = px(at.x).min(viewport.width - margin - size.width).max(margin);
+                let mut y = if above { px(at.y) - size.height } else { px(at.y) };
+                if !above
+                    && let Some(button) = button
+                    && flip_menu(size.height, px(button.origin.y) - margin, viewport.height - margin - y)
+                {
+                    y = px(button.origin.y) - size.height;
+                }
+                let y = y.min(viewport.height - margin - size.height).max(margin);
+                let origin = point(x.round(), y.round());
+                list.prepaint_at(origin, window, cx);
+                shown.set(Some(Rect::new(
+                    origin.x.as_f32(),
+                    origin.y.as_f32(),
+                    size.width.as_f32(),
+                    size.height.as_f32(),
+                )));
+                list
+            },
+            |_, mut list, window, cx| list.paint(window, cx),
+        )
+        .absolute()
+        .size_full();
         let backend = self.backend.clone();
         let wake = self.wake.clone();
         let backdrop = div()
@@ -957,25 +1002,7 @@ impl Build<'_> {
                 backend.close_menu(window_id);
                 wake(cx);
             })
-            .child(
-                anchored()
-                    .position(point(px(menu.at.x), px(menu.at.y)))
-                    .anchor(if menu.above { Anchor::BottomLeft } else { Anchor::TopLeft })
-                    .snap_to_window_with_margin(px(8.))
-                    .child(div().child(Occluding::surface(list)).on_children_prepainted({
-                        let shown = menu.shown.clone();
-                        move |bounds, _, _| {
-                            shown.set(bounds.first().map(|b| {
-                                Rect::new(
-                                    b.origin.x.as_f32(),
-                                    b.origin.y.as_f32(),
-                                    b.size.width.as_f32(),
-                                    b.size.height.as_f32(),
-                                )
-                            }))
-                        }
-                    })),
-            );
+            .child(positioned);
         deferred(anchored().position(point(px(0.), px(0.))).child(Occluding::backdrop(backdrop)))
             .with_priority(MENU_PRIORITY)
             .into_any_element()
@@ -1648,6 +1675,19 @@ impl IntoElement for Beside {
 #[cfg(test)]
 mod tests {
     use nd_gpui::gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn a_tall_menu_uses_the_side_with_more_room() {
+        for (height, above, below, flip) in [
+            (201., 100., 200., false),
+            (201., 200., 100., true),
+            (201., 200., 200., false),
+            (200., 240., 200., false),
+            (200., 200., 199., true),
+        ] {
+            assert_eq!(super::flip_menu(px(height), px(above), px(below)), flip);
+        }
+    }
 
     /// A submenu to the right of the pointer: moves toward its near edge aim, others do not.
     #[test]

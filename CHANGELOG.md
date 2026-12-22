@@ -12,6 +12,40 @@ and the one it moves to.
   and maximized windows have square corners and no shadow. Compositors that supply their
   own decorations keep drawing them.
 
+- `settings_form::<T>().without_fields(["editor.wrap"])` leaves individual rows out of
+  the generated form while the settings handle continues to manage their values.
+
+- The GPUI command palette reports its search box at the bounds of the displayed field.
+  Accessibility and automation see it while the palette is open.
+
+- Resizing a window renders its root again when the viewport changes. A view reading
+  `window.viewport_size()` now picks the right layout on the first resize.
+
+- GPUI tables show a sort icon beside the column title. On Adwaita, keyboard focus gives
+  inset content rows the accent selection while sidebar rows keep their neutral fill.
+
+- The GPUI sidebar toggle and F9 report both directions even when the app feeds the
+  change back to `.collapsed(..)`. Fluent keeps the collapsed icon rail except on
+  edge-reveal sidebars, whose floating panels show full rows. In a narrow window,
+  opening and closing the panel reports `SidebarRevealed` separately. The leading edge
+  can still reveal a collapsed `edge_reveal()` sidebar. Widening the window
+  restores a sidebar that folded automatically unless the app changed its preference
+  while narrow. The GPUI button shows a tooltip.
+  On GPUI and AppKit the semantic button reports its expanded state and accepts clicks.
+  AppKit reports the system button's visibility even without a content frame.
+  Adwaita keeps sidebar buttons in the shared header and drops the heading when the app
+  collapses the sidebar or the window folds it.
+
+- Escape closes an open Adwaita toolbar search bar even when an app shortcut handles the key.
+  Handling Escape in an inline GPUI search field leaves its query and focus to the app.
+  `App::dismiss_search(window)` clears the query and releases focus on GPUI and AppKit.
+  Persistent toolbar searches keep their text and focus.
+
+- On GPUI, `menu_button` opens below the button or flips above it near the bottom of
+  the window. If neither side fits, it uses the side with more room.
+  `App::node_with_id` now returns the frame
+  GPUI laid out, so the anchor includes the button's height.
+
 - `source_tree` rows for a browser's tab list, on both backends:
   `ActionVisibility::HoverOrSelected` keeps a row's actions on the selected row; `.busy(true)`
   shows a spinner where hidden actions sit; `.dimmed(true)` draws icon and title at

@@ -56,6 +56,7 @@ pub(crate) type ButtonBounds = Rc<RefCell<Vec<(usize, nd_core::Rect)>>>;
 pub struct Marks {
     marks: RefCell<Vec<Mark>>,
     buttons: ButtonBounds,
+    field: Rc<Cell<Option<nd_core::Rect>>>,
 }
 
 impl Marks {
@@ -419,7 +420,20 @@ pub fn palette_overlay(
                 .gap(px(m.search_icon_gap))
                 .cursor(gpui::CursorStyle::IBeam)
                 .child(glyph(Glyph::Search, px(m.search_icon), theme.text.secondary, px(1.75)))
-                .child(field.role(gpui::Role::SearchInput).aria_value(model.field_text())),
+                .child(field.role(gpui::Role::SearchInput).aria_value(model.field_text()))
+                .on_children_prepainted({
+                    let field = marks.field.clone();
+                    move |bounds, _, _| {
+                        field.set(bounds.last().map(|b| {
+                            nd_core::Rect::new(
+                                b.origin.x.as_f32(),
+                                b.origin.y.as_f32(),
+                                b.size.width.as_f32(),
+                                b.size.height.as_f32(),
+                            )
+                        }));
+                    }
+                }),
         );
     if !rows.is_empty() {
         marks.fill("palette separator", theme.separator, &card_under);
@@ -1813,6 +1827,7 @@ pub(crate) enum Drawn {
 
 pub(crate) struct PaletteDrawn {
     pub model: PaletteModel,
+    field_bounds: Rc<Cell<Option<nd_core::Rect>>>,
     pub focus: FocusHandle,
     /// Where focus was before the palette took it.
     pub previous: Option<FocusHandle>,
@@ -1966,13 +1981,9 @@ impl GpuiBackend {
             Drawn::Palette(p) => {
                 probe.value = Some(p.model.field_text());
                 probe.expanded = Some(p.model.is_presented());
-                // The palette node lays out to nothing; what it draws is the deferred card.
-                let root = self.window_of(node).and_then(|w| self.state.borrow().windows.get(&w)?.root);
-                if p.model.is_presented()
-                    && let Some(window) = root.and_then(|r| self.bounds(r))
-                {
-                    probe.bounds = Some(palette_field_rect(window.size.width, window.size.height));
-                }
+                // The retained anchor is zero sized. The deferred card lays out in the window.
+                probe.bounds = p.field_bounds.get().filter(|_| p.model.is_presented());
+                probe.visible = Some(probe.bounds.is_some());
             }
             Drawn::Toasts(t) => probe.name = t.queue.current().map(|t| t.title.to_string()),
             Drawn::Tree(t) => {
@@ -2057,6 +2068,7 @@ impl GpuiBackend {
             .or_insert_with(|| {
                 Rc::new(RefCell::new(Drawn::Palette(PaletteDrawn {
                     model: PaletteModel::default(),
+                    field_bounds: Rc::default(),
                     focus: cx.focus_handle(),
                     previous: None,
                     applied: None,
@@ -2073,6 +2085,9 @@ impl GpuiBackend {
         p.model.set_query(&props.query);
         p.model.set_items(&props.items);
         p.applied = Some(props.clone());
+        if props.open != was_open {
+            p.field_bounds.set(None);
+        }
         if props.open && !was_open && p.model.present() {
             p.previous = window.focused(cx);
             p.focus.focus(window, cx);
@@ -2203,8 +2218,9 @@ impl Build<'_> {
         if is::<CommandPaletteKind>(kind) {
             let props = node.props.downcast_ref::<CommandPaletteProps>()?;
             let drawn = self.backend.drawn_of(id)?;
-            let d = drawn.borrow();
-            let Drawn::Palette(p) = &*d else { return None };
+            let mut d = drawn.borrow_mut();
+            let Drawn::Palette(p) = &mut *d else { return None };
+            p.field_bounds = marks.field.clone();
             let handler = drawn.clone();
             let on_input: OnInput<PaletteInput> = Rc::new(move |input, window, cx| {
                 let (events, restore) = {
@@ -2301,10 +2317,11 @@ impl Build<'_> {
             let art = self.source_art(&drawn, props, window, cx);
             let tree = drawn.clone();
             let bounds = self.backend.bounds.clone();
-            let folds = self.narrow_scaffold_of(node).map(|s| (s, self.backend.overlaid_sidebars.clone()));
+            let scaffold = self.narrow_scaffold_of(node);
+            let backend = self.backend.clone();
             let fold = move || {
-                if let Some((scaffold, overlaid)) = &folds {
-                    overlaid.borrow_mut().remove(scaffold);
+                if let Some(scaffold) = scaffold {
+                    backend.dismiss_sidebar(scaffold);
                 }
             };
             let on_input: OnInput<TreeInput> = Rc::new(move |input, window, cx| {

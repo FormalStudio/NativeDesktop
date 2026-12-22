@@ -106,10 +106,14 @@ impl Tree {
             .is_some_and(|d| d.style.visibility == Some(nd_gpui::gpui::Visibility::Hidden));
         let window_visible = window_visible && !hidden;
         let probe = backend.probe(id);
-        let bounds = probe.bounds.or(laid_out);
+        let bounds =
+            probe.bounds.or(laid_out.filter(|b| probe.visible.is_none() || (b.size.width > 0. && b.size.height > 0.)));
         let visible = window_visible
             && probe.visible != Some(false)
-            && bounds.is_some_and(|b| b.size.width > 0. && b.size.height > 0. && intersects(b, viewport));
+            && match bounds {
+                Some(b) => b.size.width > 0. && b.size.height > 0. && intersects(b, viewport),
+                None => probe.visible == Some(true),
+            };
         let test_id = match &node.ident.key {
             Key::Id(id) => Some(id.to_string()),
             Key::Site(_) | Key::Entity(_) => None,

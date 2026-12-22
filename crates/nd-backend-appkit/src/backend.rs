@@ -1905,6 +1905,29 @@ impl Backend for AppKitBackend {
                     unsafe { split.toggleSidebar(None) };
                 }
             }
+            nd_ui::backend::WindowCommand::DismissSearch => {
+                let state = self.0.borrow();
+                let mut focused = None;
+                for (id, native) in &state.nodes {
+                    if let Native::Control(field) = native
+                        && state.node_window.get(id) == Some(&window)
+                        && let Some(Native::ToolbarItem(item)) = state.parents.get(id).and_then(|p| state.nodes.get(p))
+                        && !item.props.persistent
+                        && field.control.dismiss_search()
+                    {
+                        focused = Some(*id);
+                    }
+                }
+                drop(state);
+                if let Some(field) = focused {
+                    ns.make_first_responder_from_nd(None);
+                    crate::app_host::defer_with_app(move |app| {
+                        if app.focused(window) == Some(field) {
+                            app.platform_focused(window, None);
+                        }
+                    });
+                }
+            }
             nd_ui::backend::WindowCommand::Fullscreen(on)
                 if ns.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen) != on =>
             {

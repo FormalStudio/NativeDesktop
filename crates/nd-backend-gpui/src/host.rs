@@ -444,8 +444,15 @@ impl Inner {
                 return;
             }
             let Ok(mut app) = inner.app.try_borrow_mut() else { return };
+            let escape = event.keystroke.key == "escape"
+                && !event.keystroke.modifiers.modified()
+                && !app.is_dragging()
+                && app.open_overlays(id).is_empty();
             let result = app.dispatch_keystroke(id, &event.keystroke);
             drop(app);
+            if escape && result == KeyDispatch::Handled {
+                inner.backend.dismiss_search(id, true, window, cx);
+            }
             if result != KeyDispatch::Unhandled {
                 cx.stop_propagation();
             } else if inner.tab_key_last(id, &event.keystroke) {
@@ -573,7 +580,7 @@ impl Inner {
                 });
             }
         }
-        let needs_frame = {
+        let (needs_frame, feedback) = {
             let Ok(mut app) = self.app.try_borrow_mut() else { return };
             // A drawn control the app did not make focusable still takes nd focus off the
             // node that had it, so bindings stop matching in that node's contexts.
@@ -583,8 +590,17 @@ impl Inner {
                 }
             }
             app.flush_effects();
+            // sync_windows can draw a new window and fold its sidebar after this drain.
+            // The app cannot commit that fold's reply until the next pump.
+            let feedback: Vec<_> = self
+                .backend
+                .narrow_sidebars
+                .borrow()
+                .iter()
+                .filter_map(|(&id, fold)| fold.awaiting_feedback.then_some(id))
+                .collect();
             app.drain_events();
-            app.needs_frame()
+            (app.needs_frame(), feedback)
         };
         self.sync_windows(cx);
         if needs_frame {
@@ -593,6 +609,12 @@ impl Inner {
             // A context menu opened or closed without a frame.
             let dirty = self.backend.take_dirty();
             self.notify(cx, dirty.into_iter());
+        }
+        let mut folds = self.backend.narrow_sidebars.borrow_mut();
+        for id in feedback {
+            if let Some(fold) = folds.get_mut(&id) {
+                fold.awaiting_feedback = false;
+            }
         }
     }
 

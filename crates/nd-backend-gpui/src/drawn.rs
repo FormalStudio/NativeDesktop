@@ -53,16 +53,105 @@ fn props<T: 'static>(node: &Node) -> Option<&T> {
 /// at a breakpoint and AppKit's split view collapses its sidebar when the window shrinks.
 const NARROW_CONTENT: f32 = 360.;
 
-type Scaffolds = std::rc::Rc<std::cell::RefCell<std::collections::HashSet<NodeId>>>;
-
-/// The sidebar toggle of `scaffold`: a narrow scaffold lays its sidebar over the content or
-/// takes it away again, a wide one shows or hides it beside the content.
-pub(crate) fn toggle_sidebar(scaffold: NodeId, hidden: &Scaffolds, narrow: &Scaffolds, overlaid: &Scaffolds) {
-    let set = if narrow.borrow().contains(&scaffold) { overlaid } else { hidden };
-    let mut set = set.borrow_mut();
-    if !set.remove(&scaffold) {
-        set.insert(scaffold);
+fn toolbar_search_field<'a>(
+    nodes: &'a std::collections::HashMap<NodeId, Node>,
+    item: &Node,
+) -> Option<(NodeId, &'a TextFieldProps)> {
+    if props::<ToolbarItemProps>(item)?.persistent {
+        return None;
     }
+    let [field] = item.children.as_slice() else { return None };
+    let node = nodes.get(field).filter(|n| is_kind::<TextFieldKind>(n))?;
+    let props = props::<TextFieldProps>(node).filter(|p| p.field == FieldStyle::Search)?;
+    Some((*field, props))
+}
+
+impl crate::backend::State {
+    pub(crate) fn sidebar(&self, scaffold: NodeId) -> Option<(NodeId, &PaneProps)> {
+        let node = self.nodes.get(&scaffold).filter(|n| is_kind::<Scaffold>(n))?;
+        node.children.iter().find_map(|c| {
+            let p = self.nodes.get(c).and_then(props::<PaneProps>)?;
+            (p.role == PaneRole::Sidebar).then_some((*c, p))
+        })
+    }
+}
+
+impl crate::GpuiBackend {
+    pub(crate) fn toggle_scaffold(&self, id: NodeId) -> Option<NodeId> {
+        let state = self.state.try_borrow().ok()?;
+        let node = state.nodes.get(&id)?;
+        if props::<SystemItemProps>(node)?.item != SystemItem::ToggleSidebar {
+            return None;
+        }
+        state.nodes.get(&node.parent?)?.parent
+    }
+
+    pub(crate) fn sidebar_expanded(&self, scaffold: NodeId) -> bool {
+        if self.narrow_sidebars.borrow().contains_key(&scaffold) {
+            self.overlaid_sidebars.borrow().contains(&scaffold)
+                || self
+                    .state
+                    .borrow()
+                    .sidebar(scaffold)
+                    .is_some_and(|(pane, _)| self.reveals.borrow().get(&pane).is_some_and(|r| r.shown()))
+        } else {
+            self.state.borrow().sidebar(scaffold).is_some_and(|(_, p)| !p.collapsed)
+                && !self.hidden_sidebars.borrow().contains(&scaffold)
+        }
+    }
+
+    pub(crate) fn toggle_pane(&self, scaffold: NodeId) {
+        let state = self.state.borrow();
+        let Some((pane, p)) = state.sidebar(scaffold) else { return };
+        if self.narrow_sidebars.borrow().contains_key(&scaffold) {
+            if self.sidebar_expanded(scaffold) {
+                self.dismiss_sidebar(scaffold);
+            } else {
+                if let Some(reveal) = self.reveals.borrow_mut().remove(&pane) {
+                    let now = nd_core::time::Instant::now();
+                    let from = reveal.progress(now);
+                    if from > 0. {
+                        let width = reveal.area.map(|area| area.size.width);
+                        let slide = PaneSlide { open: true, from, since: now, width, drawn: None, floated: false };
+                        self.pane_slides.borrow_mut().insert(pane, slide);
+                    }
+                }
+                self.overlaid_sidebars.borrow_mut().insert(scaffold);
+                state.events.emitter(pane).emit(SidebarRevealed { revealed: true });
+            }
+        } else {
+            let mut hidden = self.hidden_sidebars.borrow_mut();
+            let collapsed = !hidden.remove(&scaffold) && !p.collapsed;
+            if collapsed {
+                hidden.insert(scaffold);
+            }
+            state.events.emitter(pane).emit(PaneCollapsed { collapsed });
+        }
+    }
+
+    pub(crate) fn dismiss_sidebar(&self, scaffold: NodeId) {
+        self.close_sidebar(scaffold, self.platform_reduce_motion() != Some(true));
+    }
+
+    fn close_sidebar(&self, scaffold: NodeId, animate: bool) {
+        let state = self.state.borrow();
+        let overlaid = self.overlaid_sidebars.borrow_mut().remove(&scaffold);
+        let Some((pane, _)) = state.sidebar(scaffold) else { return };
+        let mut reveals = self.reveals.borrow_mut();
+        let revealed = if animate {
+            reveals.get_mut(&pane).is_some_and(|r| r.set(false, nd_core::time::Instant::now()))
+        } else {
+            reveals.remove(&pane).is_some_and(|r| r.shown())
+        };
+        if overlaid || revealed {
+            state.events.emitter(pane).emit(SidebarRevealed { revealed: false });
+        }
+    }
+}
+
+pub(crate) struct SidebarFold {
+    pub restore: Option<NodeId>,
+    pub awaiting_feedback: bool,
 }
 
 pub(crate) type PaneSlides = std::rc::Rc<std::cell::RefCell<std::collections::HashMap<NodeId, PaneSlide>>>;
@@ -92,6 +181,50 @@ impl PaneSlide {
         let t = (now.duration_since(self.since).as_secs_f32() / duration.max(f32::EPSILON)).min(1.);
         let eased = 1. - (1. - t).powi(3);
         self.from + (self.target() - self.from) * eased
+    }
+}
+
+impl crate::GpuiBackend {
+    pub(crate) fn dismiss_search(
+        &self,
+        id: nd_core::WindowId,
+        focused_only: bool,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        let state = self.state.borrow();
+        for (field, _) in state.nodes.values().filter_map(|item| toolbar_search_field(&state.nodes, item)) {
+            if (focused_only && !self.search_bars.borrow().contains_key(&field)) || self.window_of(field) != Some(id) {
+                continue;
+            }
+            let focused = self.form_drawn.borrow().get(&field).is_some_and(|d| d.focus.is_focused(window));
+            if focused || !focused_only {
+                self.close_search(id, field, window, cx);
+            }
+        }
+    }
+
+    fn close_search(&self, id: nd_core::WindowId, field: NodeId, window: &mut gpui::Window, cx: &mut gpui::App) {
+        self.search_bars.borrow_mut().remove(&field);
+        let mut requests = self.focus_requests.borrow_mut();
+        if requests.get(&id) == Some(&Some(field)) {
+            requests.remove(&id);
+        }
+        drop(requests);
+        if self.form_drawn.borrow().get(&field).is_some_and(|d| d.focus.is_focused(window)) {
+            window.blur(cx);
+            // The shortcut may already have returned focus to the results by the next pump.
+            self.defer(move |app| {
+                if app.focused(id) == Some(field) {
+                    app.platform_focused(id, None);
+                }
+            });
+        }
+        let state = self.state.borrow();
+        if state.nodes.get(&field).and_then(props::<TextFieldProps>).is_some_and(|p| !p.text.is_empty()) {
+            state.events.emitter(field).emit(TextChanged { text: SharedString::default() });
+        }
+        window.refresh();
     }
 }
 
@@ -140,25 +273,23 @@ impl Build<'_> {
         } else if is::<Pane>(kind) {
             let p = props::<PaneProps>(node)?;
             let fluent = theme.preset == nd_theme::Preset::Fluent;
-            // Once it has slid shut: hiding it slides it away as any sidebar, and only then does
-            // the leading edge take over.
+            let folded = p.role == PaneRole::Sidebar && self.sidebar_hidden(node);
+            // The edge takes over only once the docked pane or toggle overlay has slid shut.
             if p.role == PaneRole::Sidebar
-                && p.collapsed
                 && p.edge_reveal
+                && (p.collapsed || folded)
+                && !node.parent.is_some_and(|s| self.backend.overlaid_sidebars.borrow().contains(&s))
                 && self.pane_slide(id, false, &theme).is_none()
             {
                 return Some(self.revealed_sidebar(id, node, p, window, cx));
             }
             if p.role == PaneRole::Sidebar
-                && !p.collapsed
-                && node.parent.is_some_and(|s| self.backend.narrow_sidebars.borrow().contains(&s))
+                && node.parent.is_some_and(|s| self.backend.narrow_sidebars.borrow().contains_key(&s))
             {
                 return Some(self.overlaid_sidebar(id, node, p, window, cx));
             }
-            // Hidden by the toolbar toggle: WinUI's navigation pane folds to an icon rail,
-            // elsewhere the sidebar goes.
-            let rail = p.role == PaneRole::Sidebar && self.sidebar_hidden(node);
-            let gone = p.role != PaneRole::Content && (p.collapsed || (rail && !fluent));
+            let rail = fluent && folded && !p.edge_reveal;
+            let gone = p.role != PaneRole::Content && !rail && (p.collapsed || folded);
             if p.role == PaneRole::Sidebar && !p.collapsed && p.edge_reveal {
                 self.dock_floated(id);
             }
@@ -169,7 +300,6 @@ impl Build<'_> {
                 self.forget_bounds(node);
                 return Some(div().into_any_element());
             }
-            let rail = rail && !gone;
             let pane = styled(&p.style);
             let pane = match self.dragged_width(id, p) {
                 Some(width) if !rail => pane.w(px(width)),
@@ -264,13 +394,25 @@ impl Build<'_> {
             }
         } else if is::<Toolbar>(kind) || is::<Titlebar>(kind) {
             let preset = theme.preset;
+            let folded;
+            let node = if preset == nd_theme::Preset::Adwaita
+                && node.parent.is_some_and(|s| {
+                    self.backend.narrow_sidebars.borrow().contains_key(&s)
+                        || self.backend.hidden_sidebars.borrow().contains(&s)
+                        || self.backend.state.borrow().sidebar(s).is_some_and(|(_, p)| p.collapsed)
+                }) {
+                folded = self.folded_toolbar(node);
+                &folded
+            } else {
+                node
+            };
             let search = self.toolbar_search(node);
             // WinUI's TitleBar takes a search box as its content, centred and stretched (the
             // Gallery's AutoSuggestBox); libadwaita's header bar shows a toggle for it instead
             // and the search bar under the header (`search_bar`).
             let fill = search.filter(|_| preset == nd_theme::Preset::Fluent);
             self.fill_field.set(fill.map(|(_, field, _)| field));
-            let mut items = children(window, cx);
+            let mut items = node.children.iter().map(|c| self.node(*c, window, cx)).collect();
             self.fill_field.set(None);
             // A centred item (Messages' conversation) sits at the middle of its row.
             let mut centered = node
@@ -382,8 +524,7 @@ impl Build<'_> {
             with_bar(header, bar)
         } else if is::<ToolbarItem>(kind)
             && theme.preset == nd_theme::Preset::Adwaita
-            && !props::<ToolbarItemProps>(node).is_some_and(|p| p.persistent)
-            && let Some((field, _)) = self.search_field_in(node)
+            && let Some((field, _)) = toolbar_search_field(self.nodes, node)
         {
             self.search_toggle(id, field, window)
         } else if is::<ToolbarItem>(kind) {
@@ -430,7 +571,7 @@ impl Build<'_> {
                 .into_any_element()
         } else if is::<ToolbarSystemItem>(kind) {
             match props::<SystemItemProps>(node)?.item {
-                SystemItem::ToggleSidebar => self.sidebar_toggle(id, node, &theme),
+                SystemItem::ToggleSidebar => self.sidebar_toggle(id, &theme),
                 SystemItem::FlexibleSpace => div().flex_1().into_any_element(),
                 SystemItem::Space => div().w(px(8.)).into_any_element(),
                 _ => div().into_any_element(),
@@ -622,21 +763,29 @@ impl Build<'_> {
         let narrow = sidebar.is_some_and(|(_, p)| {
             window.viewport_size().width.as_f32() < p.min_width.unwrap_or(PANE_MIN_WIDTH) + NARROW_CONTENT
         });
-        let was = self.backend.narrow_sidebars.borrow().contains(&scaffold);
-        if narrow == was {
+        let mut folds = self.backend.narrow_sidebars.borrow_mut();
+        if narrow == folds.contains_key(&scaffold) {
             return;
         }
-        if narrow {
-            self.backend.narrow_sidebars.borrow_mut().insert(scaffold);
+        self.backend.close_sidebar(scaffold, false);
+        let report = if narrow {
+            let open =
+                sidebar.filter(|(_, p)| !p.collapsed && !self.backend.hidden_sidebars.borrow().contains(&scaffold));
+            let restore = open.map(|(pane, _)| pane);
+            folds.insert(scaffold, SidebarFold { restore, awaiting_feedback: restore.is_some() });
+            restore.is_some()
         } else {
-            self.backend.narrow_sidebars.borrow_mut().remove(&scaffold);
-            self.backend.overlaid_sidebars.borrow_mut().remove(&scaffold);
-        }
+            folds
+                .remove(&scaffold)
+                .and_then(|fold| fold.restore)
+                .is_some_and(|id| sidebar.is_some_and(|(pane, _)| pane == id))
+        };
+        drop(folds);
         if let Some((pane, _)) = sidebar {
             self.backend.pane_slides.borrow_mut().remove(&pane);
-            // Folded out of the row is collapsed, as AppKit's split view reports a sidebar it
-            // collapses on a window resize.
-            self.backend.state.borrow().events.emitter(pane).emit(PaneCollapsed { collapsed: narrow });
+            if report {
+                self.backend.state.borrow().events.emitter(pane).emit(PaneCollapsed { collapsed: narrow });
+            }
             (self.wake)(cx);
         }
     }
@@ -692,7 +841,7 @@ impl Build<'_> {
             }])
             .occlude()
             .children(content);
-        let (overlaid, wake) = (self.backend.overlaid_sidebars.clone(), self.wake.clone());
+        let (backend, wake) = (self.backend.clone(), self.wake.clone());
         let catcher = div()
             .id(ElementId::NamedInteger("nd-overlaid-sidebar-dismiss".into(), id.0))
             .absolute()
@@ -702,7 +851,7 @@ impl Build<'_> {
             .w(window.viewport_size().width)
             .occlude()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                overlaid.borrow_mut().remove(&scaffold);
+                backend.dismiss_sidebar(scaffold);
                 cx.stop_propagation();
                 wake(cx);
                 window.refresh();
@@ -747,6 +896,7 @@ impl Build<'_> {
             .left_0()
             .h_full()
             .w(px(REVEAL_EDGE))
+            .when(progress > 0. && progress < 1., |edge| edge.occlude())
             .on_hover(move |inside: &bool, window, cx| {
                 let now = nd_core::time::Instant::now();
                 let mut reveals = reveals.borrow_mut();
@@ -762,10 +912,11 @@ impl Build<'_> {
             });
         // A grab, so a page's native surface under the strip gives it the pointer.
         let edge = crate::occlusion::Occluding::grab(edge);
-        let mut slot = div().relative().flex_none().w(px(0.)).h_full().child(gpui::deferred(edge));
+        // GPUI rechecks hover on paint. The moving panel must never cover and uncover the strip.
+        let mut slot = div().relative().flex_none().w(px(0.)).h_full().child(gpui::deferred(edge).with_priority(2));
         if progress > 0. || shown {
             let width = p.width.unwrap_or(240.).max(p.min_width.unwrap_or(0.));
-            let reduce = cx.reduce_motion();
+            let reduce = self.backend.platform_reduce_motion() == Some(true);
             let x = if reduce { INSET } else { INSET + (progress - 1.) * (width + INSET) };
             let theme = self.theme();
             let (reveals, painted) = (self.backend.reveals.clone(), self.backend.reveals.clone());
@@ -834,8 +985,10 @@ impl Build<'_> {
         let Some(parent) = node.parent.and_then(|p| self.nodes.get(&p)) else { return false };
         let rails = self.theme().preset == nd_theme::Preset::Fluent;
         parent.children.iter().filter_map(|c| self.nodes.get(c)).any(|n| {
-            props::<PaneProps>(n).is_some_and(|p| p.role == PaneRole::Sidebar && !p.collapsed)
-                && (rails || !self.sidebar_hidden(n))
+            props::<PaneProps>(n).is_some_and(|p| {
+                p.role == PaneRole::Sidebar
+                    && if self.sidebar_hidden(n) { rails && !p.edge_reveal } else { !p.collapsed }
+            })
         })
     }
 
@@ -846,7 +999,7 @@ impl Build<'_> {
         while let Some(id) = at {
             let n = self.nodes.get(&id)?;
             if props::<PaneProps>(n).is_some_and(|p| p.role == PaneRole::Sidebar) {
-                return n.parent.filter(|s| self.backend.narrow_sidebars.borrow().contains(s));
+                return n.parent.filter(|s| self.backend.narrow_sidebars.borrow().contains_key(s));
             }
             at = n.parent;
         }
@@ -863,9 +1016,9 @@ impl Build<'_> {
         let mut at = node.parent;
         while let Some(id) = at {
             let Some(n) = self.nodes.get(&id) else { return false };
-            if props::<PaneProps>(n).is_some_and(|p| p.role == PaneRole::Sidebar) {
-                let narrow = n.parent.is_some_and(|s| self.backend.narrow_sidebars.borrow().contains(&s));
-                return !narrow && self.sidebar_hidden(n);
+            if let Some(p) = props::<PaneProps>(n).filter(|p| p.role == PaneRole::Sidebar) {
+                let narrow = n.parent.is_some_and(|s| self.backend.narrow_sidebars.borrow().contains_key(&s));
+                return !p.edge_reveal && !narrow && self.sidebar_hidden(n);
             }
             at = n.parent;
         }
@@ -943,12 +1096,14 @@ impl Build<'_> {
     fn dock_floated(&self, id: NodeId) {
         let now = nd_core::time::Instant::now();
         let Some(reveal) = self.backend.reveals.borrow_mut().remove(&id) else { return };
+        if reveal.shown() {
+            self.backend.state.borrow().events.emitter(id).emit(SidebarRevealed { revealed: false });
+        }
         if reveal.progress(now) <= 0. {
             return;
         }
         let slide = PaneSlide { open: true, from: 0., since: now, width: None, drawn: None, floated: true };
         self.backend.pane_slides.borrow_mut().insert(id, slide);
-        self.backend.state.borrow().events.emitter(id).emit(SidebarRevealed { revealed: false });
     }
 
     fn forget_bounds(&self, node: &Node) {
@@ -960,22 +1115,22 @@ impl Build<'_> {
         }
     }
 
-    /// Whether the drawn toolbar toggle hid the sidebar of the scaffold `pane` sits in, or the
-    /// scaffold is too narrow for it beside the content.
     fn sidebar_hidden(&self, pane: &Node) -> bool {
         pane.parent.is_some_and(|scaffold| {
             self.backend.hidden_sidebars.borrow().contains(&scaffold)
-                || self.backend.narrow_sidebars.borrow().contains(&scaffold)
+                || self.backend.narrow_sidebars.borrow().contains_key(&scaffold)
         })
     }
 
     /// The toolbar's sidebar toggle: shows and hides its scaffold's sidebar, as AppKit's
     /// `toggleSidebar:` collapses the split view without the app's state changing.
-    fn sidebar_toggle(&self, id: NodeId, node: &Node, theme: &nd_theme::Theme) -> AnyElement {
+    fn sidebar_toggle(&self, id: NodeId, theme: &nd_theme::Theme) -> AnyElement {
         let look = self.look();
-        let scaffold = node.parent.and_then(|toolbar| self.nodes.get(&toolbar)).and_then(|toolbar| toolbar.parent);
-        let hidden = self.backend.hidden_sidebars.clone();
-        let (narrow, overlaid) = (self.backend.narrow_sidebars.clone(), self.backend.overlaid_sidebars.clone());
+        let backend = self.backend.clone();
+        let wake = self.wake.clone();
+        let scaffold = backend.toggle_scaffold(id);
+        let expanded = scaffold.is_some_and(|s| backend.sidebar_expanded(s));
+        let tip = crate::render::FluentTip::of(theme, "Toggle Sidebar".into());
         // WinUI's TitleBar pane toggle: 40 wide, 2 px clear of the 48 px bar's edges.
         let (width, height) = match theme.preset {
             nd_theme::Preset::Fluent => (px(40.), px(44.)),
@@ -994,9 +1149,17 @@ impl Build<'_> {
             .occlude()
             // The title row's own press starts a window move.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, _| {
+            .role(gpui::Role::Button)
+            .aria_label("Toggle Sidebar")
+            .aria_expanded(expanded)
+            .tooltip(move |_, cx| {
+                use gpui::AppContext as _;
+                cx.new(|_| tip.clone()).into()
+            })
+            .on_click(move |_, window, cx| {
                 if let Some(scaffold) = scaffold {
-                    toggle_sidebar(scaffold, &hidden, &narrow, &overlaid);
+                    backend.toggle_pane(scaffold);
+                    wake(cx);
                 }
                 window.refresh();
             })
@@ -1223,23 +1386,11 @@ impl Build<'_> {
             .into_any_element()
     }
 
-    /// The search field a toolbar item holds, with its props, when the item is one.
-    fn search_field_in(&self, item: &Node) -> Option<(NodeId, &TextFieldProps)> {
-        let [field] = item.children.as_slice() else { return None };
-        let node = self.nodes.get(field).filter(|n| is_kind::<TextFieldKind>(n))?;
-        let props = props::<TextFieldProps>(node).filter(|p| p.field == FieldStyle::Search)?;
-        Some((*field, props))
-    }
-
     /// A toolbar's first search field: the item's index, the field and the width the app gave it.
     /// A persistent one is an item like any other.
     fn toolbar_search(&self, node: &Node) -> Option<(usize, NodeId, f32)> {
         node.children.iter().enumerate().find_map(|(at, c)| {
-            let item = self.nodes.get(c).filter(|n| is_kind::<ToolbarItem>(n))?;
-            if props::<ToolbarItemProps>(item).is_some_and(|p| p.persistent) {
-                return None;
-            }
-            let (field, props) = self.search_field_in(item)?;
+            let (field, props) = toolbar_search_field(self.nodes, self.nodes.get(c)?)?;
             let width = match props.style.size.width {
                 Some(gpui::Length::Definite(gpui::DefiniteLength::Absolute(gpui::AbsoluteLength::Pixels(w)))) => {
                     w.as_f32()
@@ -1257,10 +1408,15 @@ impl Build<'_> {
         let requested = self.backend.focus_requests.borrow().get(&self.window_id) == Some(&Some(field));
         let focused = self.backend.form_drawn.borrow().get(&field).is_some_and(|d| d.focus.is_focused(window));
         let mut bars = self.backend.search_bars.borrow_mut();
-        if text || requested || focused {
-            bars.insert(field);
+        // A draw can still see the previous query while TextChanged is in flight. Its
+        // text alone must not put a dismissed field back into search mode.
+        let active = requested || focused || bars.get(&field) == Some(&true);
+        if active || text {
+            bars.insert(field, active);
+        } else {
+            bars.remove(&field);
         }
-        bars.contains(&field)
+        active || text
     }
 
     /// Opens or closes a toolbar search field's search bar. Opening focuses the field; closing
@@ -1268,28 +1424,13 @@ impl Build<'_> {
     fn search_mode(&self, field: NodeId) -> impl Fn(bool, &mut gpui::Window, &mut gpui::App) + 'static {
         let backend = self.backend.clone();
         let (wake, window_id) = (self.wake.clone(), self.window_id);
-        let emit = self.backend.state.borrow().events.emitter(field);
-        let text = self.nodes.get(&field).and_then(props::<TextFieldProps>).is_some_and(|p| !p.text.is_empty());
         move |open, window, cx| {
             if open {
-                backend.search_bars.borrow_mut().insert(field);
+                backend.search_bars.borrow_mut().insert(field, true);
                 backend.focus_requests.borrow_mut().insert(window_id, Some(field));
                 backend.platform_focus.borrow_mut().push((window_id, Some(field)));
             } else {
-                backend.search_bars.borrow_mut().remove(&field);
-                let mut requests = backend.focus_requests.borrow_mut();
-                if requests.get(&window_id) == Some(&Some(field)) {
-                    requests.remove(&window_id);
-                }
-                drop(requests);
-                let focused = backend.form_drawn.borrow().get(&field).is_some_and(|d| d.focus.is_focused(window));
-                if focused {
-                    window.blur(cx);
-                    backend.platform_focus.borrow_mut().push((window_id, None));
-                }
-                if text {
-                    emit.emit(TextChanged { text: SharedString::default() });
-                }
+                backend.close_search(window_id, field, window, cx);
             }
             wake(cx);
             window.refresh();
@@ -1362,6 +1503,33 @@ impl Build<'_> {
                 .child(self.node(field, window, cx))
                 .into_any_element(),
         )
+    }
+
+    /// A sidebar heading can still be mounted on the frame that folds it. Keep the buttons
+    /// available in the shared header, without the heading or the spaces that centred it.
+    fn folded_toolbar(&self, node: &Node) -> Node {
+        let mut folded = node.clone();
+        let end = self.over_sidebar(node);
+        let mut leading = Vec::new();
+        for id in &node.children[..end] {
+            let Some(item) = self.nodes.get(id) else { continue };
+            if props::<SystemItemProps>(item)
+                .is_some_and(|p| matches!(p.item, SystemItem::Space | SystemItem::FlexibleSpace))
+            {
+                continue;
+            }
+            if props::<ToolbarItemProps>(item).is_some_and(|p| p.leading)
+                && let [child] = item.children.as_slice()
+                && self.nodes.get(child).is_some_and(|n| matches!(n.kind, nd_ui::backend::NodeKind::Text))
+            {
+                self.backend.bounds.borrow_mut().remove(id);
+                self.forget_bounds(item);
+                continue;
+            }
+            leading.push(*id);
+        }
+        folded.children.splice(..end, leading);
+        folded
     }
 
     /// How many of a toolbar's items sit over the sidebar: the sidebar toggle, the tracking

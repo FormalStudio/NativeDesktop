@@ -52,6 +52,10 @@ innermost overlay.
 
 ## Context menus
 
+`menu_button(id, icon, build)` opens the menu at the button's bottom edge. GPUI flips it
+above the button when there is too little space below and more room above. Return
+`menu.above()` from the builder to open it from the top edge of a button in a footer.
+
 `.context_menu(build)` on any element adds a native menu that opens on right-click, Control-click,
 or the menu key. The closure runs when the menu opens, so the items can depend on the current
 state. Each item dispatches an action, which reaches the focused view the same way a key binding
@@ -107,6 +111,9 @@ notes first and commands second, so a title that starts with the query offers it
 shows exactly the rows you give it, in order. You do the filtering, and
 [`fuzzy.rs`](../../../crates/nd-components/src/fuzzy.rs) has the ranker that notes uses.
 When nothing matches, `on_submit` fires with the typed text.
+
+For a palette named `switcher`, use `get_by_test_id("switcher.search")` to locate the search
+box. On GPUI its bounds follow the field in the open card.
 
 ## Toasts
 

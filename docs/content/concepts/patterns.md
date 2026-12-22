@@ -50,10 +50,38 @@ your own buttons, and macOS gives them the system look and sizing.
 
 A `search_field` added with `.item(..)` follows each platform: in the toolbar on macOS, the
 title bar's content on Windows, and on Linux a toggle in the header that opens libadwaita's
-search bar under it. `.persistent_search(search_field(..))` keeps the field in the Linux header
+search bar under it. Escape in that field closes the bar even when a shortcut handles the key.
+In an inline field, a shortcut handling Escape controls what happens to the query and focus.
+On every backend, `cx.dismiss_search(window.id())` clears the query and releases search
+focus. The Linux search bar closes. Inline fields stay visible and persistent searches
+keep their text and focus.
+`.persistent_search(search_field(..))` keeps the field in the Linux header
 instead, for a window whose search is always in use. `.flexible_item(..)` takes the room the
 row leaves and gives it back first when the window narrows, down to its content's least width:
 a path bar, so the buttons after it never run under the inspector.
+
+On GPUI, `.on_collapse_change(..)` reports `collapsed: true` when the full sidebar closes
+and `false` when it docks again. If you pass that value back to `.collapsed(..)`,
+update your state inside the handler. GPUI treats a later update from a spawned task
+as a new preference and may keep the sidebar closed when the window widens.
+On Fluent the toggle leaves a 48 px icon rail unless the sidebar uses `.edge_reveal()`.
+A panel revealed from the edge keeps its full labels and sections. An app can hide the whole pane
+by setting `.collapsed(true)` itself. F9 and the toolbar
+button have the same effect. Narrowing the window reports a collapse if the sidebar was open.
+Widening it again reports the matching expansion unless the app changed its preference
+after the fold. In a narrow window the toggles open
+or close a temporary panel over the content. Use `.on_reveal_change(..)` to follow that panel
+without changing the app's saved sidebar preference. With `.edge_reveal()`, moving the
+pointer to the leading edge also works while folded. Crossing the breakpoint dismisses
+a temporary panel and reports `revealed: false`.
+
+When an Adwaita sidebar closes, its leading text heading and centering spaces leave
+the shared header. The buttons stay available.
+
+On GPUI and AppKit the semantic button named `Toggle Sidebar` supports a click and
+reports its expanded state. On GPUI an open overlay also counts as expanded.
+AppKit reports visibility from the toolbar. Its system button has no public frame,
+so use a semantic click instead of coordinates.
 
 The sidebar holds a `source_list`: sections of items, each with an icon and a badge. Your state
 owns the selection. On macOS, the list is an `NSOutlineView` in source-list style.

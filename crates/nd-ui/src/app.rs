@@ -605,21 +605,28 @@ impl App {
         result
     }
 
+    /// Clears this window's non-persistent toolbar searches and gives up their focus.
+    /// A collapsible search bar closes. Inline fields stay visible.
+    pub fn dismiss_search(&mut self, window: WindowId) {
+        self.window_command(window, crate::backend::WindowCommand::DismissSearch);
+    }
+
     /// Moves the window's focus to `node`. False when the node is not focusable. The backend
     /// follows in the next frame.
     pub fn focus(&mut self, window: WindowId, node: NodeId) -> bool {
         self.with_dispatch(window, false, |tree, _| tree.focus(node))
     }
 
-    /// Moves the window's focus to the element given `.id(id)`, or to its first focusable
-    /// descendant when it is not focusable itself. False when none is mounted or nothing there
-    /// takes focus. Inside an action listener the tree is out, so the request waits for it.
     /// The node keyed `id` (`.id(..)`, or a widget's id) in `window` and its laid-out frame,
     /// for anchoring a menu or popover to it from a handler.
     pub fn node_with_id(&self, window: WindowId, id: &str) -> Option<(NodeId, Option<nd_core::Rect>)> {
-        self.windows.get(&window)?.tree.as_ref()?.keyed(id)
+        let (node, frame) = self.windows.get(&window)?.tree.as_ref()?.keyed(id)?;
+        Some((node, frame.or_else(|| self.backend.layout_frame(node))))
     }
 
+    /// Moves the window's focus to the element given `.id(id)`, or to its first focusable
+    /// descendant when it is not focusable itself. False when none is mounted or nothing there
+    /// takes focus. Inside an action listener the tree is out, so the request waits for it.
     pub fn focus_id(&mut self, window: WindowId, id: &str) -> bool {
         if self.windows.get(&window).is_some_and(|w| w.tree.is_none()) {
             self.deferred_focus.push((window, id.to_owned()));
@@ -868,10 +875,14 @@ impl App {
     pub fn resize_window(&mut self, id: WindowId, size: Size) {
         let Some(slot) = self.windows.get_mut(&id) else { return };
         if let Some(window) = slot.window.as_mut() {
+            if window.viewport_size() == size {
+                return;
+            }
             window.set_viewport_size(size);
         }
         if let Some(tree) = slot.tree.as_mut() {
             tree.resize(size);
+            self.dirty.insert(tree.root_view_id());
         }
     }
 

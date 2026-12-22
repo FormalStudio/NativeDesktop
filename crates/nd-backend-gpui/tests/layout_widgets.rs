@@ -14,12 +14,14 @@ use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost, OsHooks};
 use nd_components::services::{self, Chrome};
 use nd_components::split::Axis;
 use nd_components::*;
-use nd_gpui::gpui::HeadlessAppContext;
+use nd_gpui::gpui::{self, HeadlessAppContext};
 use nd_theme::{GlassVariant, OsTheme, Preset, Scheme, Theme, ThemeRegistry};
 use nd_ui::backend::{Backend, WindowCommand};
 use nd_ui::prelude::*;
 use nd_ui::semantics::{MouseButton, PaintKind, PointerPhase, SyntheticInput};
 use nd_ui::{Keystroke, Point, Role, SemanticNode, TitlebarInsets, WindowId};
+
+gpui::actions!(test, [CancelSearch, HandleEscape]);
 
 fn headless() -> HeadlessAppContext {
     let text = nd_gpui::gpui_platform::current_platform(true).text_system();
@@ -64,6 +66,12 @@ enum Kind {
     Centered,
     /// A window's chrome: a titled toolbar over a sidebar with a source list and the content.
     Chrome,
+    SidebarHeading(bool),
+    Sidebar {
+        collapsed: bool,
+        controlled: bool,
+        edge: bool,
+    },
     /// A sidebar whose list overflows, with Trash pinned in its footer.
     Footer,
     /// The same with a list that fits, its first row selected.
@@ -82,6 +90,12 @@ enum Kind {
     Settings,
 }
 
+impl Kind {
+    fn controlled(collapsed: bool) -> Self {
+        Self::Sidebar { collapsed, controlled: true, edge: false }
+    }
+}
+
 #[derive(Default)]
 struct Log {
     ratios: Vec<f32>,
@@ -92,6 +106,7 @@ struct Log {
     content_sizes: Vec<(f32, f32)>,
     /// What the sidebar reported to `.on_collapse_change`.
     collapsed: Vec<bool>,
+    revealed: Vec<bool>,
 }
 
 struct Scene {
@@ -102,6 +117,12 @@ struct Scene {
     refuse: bool,
     search: Option<Entity<TextFieldState>>,
     widths: (f32, f32),
+}
+
+impl Scene {
+    fn new(kind: Kind, log: Rc<RefCell<Log>>) -> Self {
+        Self { kind, log, ratio: 0.5, refuse: false, search: None, widths: (220., 260.) }
+    }
 }
 
 impl Render for Scene {
@@ -207,9 +228,17 @@ impl Render for Scene {
                 let bar =
                     if matches!(self.kind, Kind::Search) { bar.item(field) } else { bar.persistent_search(field) };
                 return scaffold()
+                    .on_action(cx.listener(|this, _: &HandleEscape, _, _| {
+                        this.log.borrow_mut().clicks.push("escape");
+                    }))
+                    .on_action(cx.listener(|this, _: &CancelSearch, window, cx| {
+                        this.log.borrow_mut().clicks.push("cancel");
+                        window.focus("results");
+                        cx.notify();
+                    }))
                     .toolbar(bar)
                     .sidebar(sidebar().min_w(px(220.)).child(text("Folders")))
-                    .content(text("Body"))
+                    .content(div().id("results").focusable().child(text("Body")))
                     .into_any_element();
             }
             Kind::FlexibleItem => {
@@ -259,6 +288,48 @@ impl Render for Scene {
                     )
                     .into_any_element();
             }
+            Kind::SidebarHeading(collapsed) => {
+                return scaffold()
+                    .toolbar(
+                        toolbar()
+                            .sidebar_toggle()
+                            .flexible_space()
+                            .leading(text("Library").id("heading"))
+                            .flexible_space()
+                            .leading(button("more", "More"))
+                            .navigation(button("back", "Back")),
+                    )
+                    .sidebar(sidebar().min_w(px(220.)).collapsed(collapsed).child(text("Folders")))
+                    .content(text("Body"))
+                    .into_any_element();
+            }
+            Kind::Sidebar { collapsed, edge, .. } => {
+                let pane = if edge { sidebar().edge_reveal() } else { sidebar() };
+                return scaffold()
+                    .toolbar(toolbar().sidebar_toggle())
+                    .sidebar(
+                        pane.width(px(220.))
+                            .collapsed(collapsed)
+                            .child(
+                                source_list("folders")
+                                    .section("Library", [source_item("inbox", "Inbox").icon(Icon::Inbox)]),
+                            )
+                            .on_collapse_change(cx.listener(|this, e: &PaneCollapsed, _, cx| {
+                                this.log.borrow_mut().collapsed.push(e.collapsed);
+                                if let Kind::Sidebar { collapsed, controlled: true, .. } = &mut this.kind
+                                    && *collapsed != e.collapsed
+                                {
+                                    *collapsed = e.collapsed;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_reveal_change(cx.listener(|this, e: &SidebarRevealed, _, _| {
+                                this.log.borrow_mut().revealed.push(e.revealed);
+                            })),
+                    )
+                    .content(text("Body"))
+                    .into_any_element();
+            }
             Kind::Chrome => {
                 let folders = source_list("folders")
                     .section(
@@ -273,9 +344,17 @@ impl Render for Scene {
                     .toolbar(
                         toolbar().title("Notes").sidebar_toggle().flexible_space().item(button("search", "Search")),
                     )
-                    .sidebar(sidebar().min_w(px(220.)).child(folders).on_collapse_change(
-                        cx.listener(|this, e: &PaneCollapsed, _, _| this.log.borrow_mut().collapsed.push(e.collapsed)),
-                    ))
+                    .sidebar(
+                        sidebar()
+                            .min_w(px(220.))
+                            .child(folders)
+                            .on_collapse_change(cx.listener(|this, e: &PaneCollapsed, _, _| {
+                                this.log.borrow_mut().collapsed.push(e.collapsed)
+                            }))
+                            .on_reveal_change(cx.listener(|this, e: &SidebarRevealed, _, _| {
+                                this.log.borrow_mut().revealed.push(e.revealed)
+                            })),
+                    )
                     .content(text("Body"))
                     // An app's overlay layer (toasts, menus), as most scaffolds carry.
                     .overlay(div())
@@ -400,9 +479,7 @@ fn open_hooked(kind: Kind, preset: Preset, scheme: Scheme, end_controls: bool, w
                 Kind::Settings => options.title("Settings"),
                 _ => options,
             };
-            let handle = app.open_window(options, |_, cx| {
-                cx.new(|_| Scene { kind, log: l, ratio: 0.5, refuse: false, search: None, widths: (220., 260.) })
-            });
+            let handle = app.open_window(options, |_, cx| cx.new(|_| Scene::new(kind, l)));
             opened = Some((handle.id(), handle.root().clone()));
         })
     });
@@ -516,14 +593,7 @@ impl Opened {
             let mut other = None;
             self.host.update(cx, |app| {
                 let handle = app.open_window(WindowOptions::main("other").size(size(px(200.), px(100.))), |_, cx| {
-                    cx.new(|_| Scene {
-                        kind: Kind::Plain,
-                        log: Rc::default(),
-                        ratio: 0.5,
-                        refuse: false,
-                        search: None,
-                        widths: (220., 260.),
-                    })
+                    cx.new(|_| Scene::new(Kind::Plain, Rc::default()))
                 });
                 other = Some(handle.id());
             });
@@ -537,6 +607,49 @@ impl Opened {
         self.past_backdrop_fade();
     }
 
+    fn resize(&mut self, width: f32) {
+        let handle = self.host.window_handle(self.window).unwrap();
+        self.cx.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.resize(gpui::size(px(width), px(560.)));
+                    window.bounds_changed(cx);
+                })
+                .unwrap()
+        });
+        self.past_slide();
+    }
+
+    fn move_to(&mut self, x: f32) {
+        self.input(vec![SyntheticInput::Pointer {
+            phase: PointerPhase::Move,
+            at: Point { x, y: 300. },
+            button: MouseButton::Left,
+            click_count: 0,
+        }]);
+    }
+
+    fn set_collapsed(&mut self, value: bool) {
+        self.cx.update(|cx| {
+            self.host.update(cx, |app| {
+                self.view.update(app, |scene, cx| {
+                    let Kind::Sidebar { collapsed, .. } = &mut scene.kind else { unreachable!() };
+                    *collapsed = value;
+                    cx.notify();
+                })
+            })
+        });
+        self.past_slide();
+    }
+
+    fn set_reduce_motion(&self, preset: Preset, reduce: bool) {
+        let mut theme = registry_in(preset, Scheme::Light);
+        let mut os = theme.os().clone();
+        os.metrics.reduce_motion = Some(reduce);
+        theme.set_os(os);
+        self.host.backend().set_theme(theme);
+    }
+
     fn toggle_sidebar(&mut self) {
         let window = self.window;
         self.cx.update(|cx| self.host.update(cx, |app| app.window_command(window, WindowCommand::ToggleSidebar)));
@@ -545,6 +658,10 @@ impl Opened {
 
     /// Past a pane's slide in or out.
     fn past_slide(&mut self) {
+        if self.host.backend().platform_reduce_motion() == Some(true) {
+            settle(&mut self.cx, &self.host);
+            return;
+        }
         for _ in 0..8 {
             std::thread::sleep(std::time::Duration::from_millis(60));
             settle(&mut self.cx, &self.host);
@@ -868,6 +985,32 @@ mod gate_m6 {
         assert!(o.node("find").bounds.is_none(), "Esc closes the search bar");
     }
 
+    pub fn gpui_handled_escape_and_app_dismissal_close_toolbar_search() {
+        let mut o = open(Kind::Search);
+        let id = o.window;
+        o.cx.update(|cx| {
+            o.host.update(cx, |app| {
+                app.bind_keys([nd_ui::KeyBinding::new("escape", CancelSearch, None)]);
+            })
+        });
+        let toggle = o.node("nd-toolbar-item-1").bounds.unwrap();
+        let at = Point { x: toggle.origin.x + 17., y: toggle.origin.y + 17. };
+        o.click(at);
+        o.keys(&["a", "escape"]);
+        assert_eq!(o.log.borrow().clicks, ["cancel"]);
+        assert!(o.node("find").bounds.is_none());
+        assert!(o.node("results").focused);
+        o.click(at);
+        assert!(o.node("find").focused);
+        o.keys(&["b"]);
+        o.cx.update(|cx| o.host.update(cx, |app| app.dismiss_search(id)));
+        settle(&mut o.cx, &o.host);
+        assert!(o.node("find").bounds.is_none());
+        assert!(!o.node("find").focused);
+        o.click(at);
+        assert_eq!(o.node("find").value.as_deref(), Some(""));
+    }
+
     /// A persistent search field sits in the header at its own width, with no toggle and no
     /// search bar, and takes focus and typing there.
     pub fn gpui_persistent_toolbar_search_stays_in_the_header() {
@@ -1166,22 +1309,374 @@ mod gate_m6 {
         assert!(search.origin.x >= content.origin.x && search.origin.y < 47., "search heads the content");
     }
 
+    pub fn gpui_controlled_sidebar_toggles_and_reopens_from_the_app() {
+        let hidden = open_in(Kind::controlled(true), Preset::Fluent, Scheme::Light);
+        assert_eq!(hidden.node("nd-content").bounds.unwrap().origin.x, 0.);
+        drop(hidden);
+        for preset in [Preset::Adwaita, Preset::Fluent] {
+            let mut o = open_in(Kind::controlled(false), preset, Scheme::Light);
+            o.toggle_sidebar();
+            assert_eq!(o.log.borrow().collapsed, [true]);
+            assert_eq!(sidebar_button(&o).expanded, Some(false));
+            let rail = if preset == Preset::Fluent { 48. } else { 0. };
+            assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, rail);
+            o.toggle_sidebar();
+            assert_eq!(o.log.borrow().collapsed, [true, false]);
+            assert_eq!(sidebar_button(&o).expanded, Some(true));
+            o.toggle_sidebar();
+            o.set_collapsed(false);
+            assert_eq!(sidebar_button(&o).expanded, Some(true));
+            assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 220.);
+            assert_eq!(o.log.borrow().collapsed, [true, false, true]);
+        }
+    }
+
+    pub fn gpui_fluent_edge_panel_draws_full_rows() {
+        for controlled in [true, false] {
+            let kind = Kind::Sidebar { collapsed: false, controlled, edge: true };
+            let mut o = open_in(kind, Preset::Fluent, Scheme::Light);
+            o.move_to(300.);
+            o.toggle_sidebar();
+            assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 0.);
+            o.move_to(2.);
+            o.move_to(100.);
+            o.past_slide();
+            assert_eq!(o.log.borrow().revealed, [true]);
+            assert!(o.node("folders").visible);
+            let paints = o.host.backend().paints(o.window).unwrap();
+            assert!(paints.iter().any(|p| p.label == "Library"), "the section header is present in the panel");
+            o.toggle_sidebar();
+            assert_eq!(o.log.borrow().collapsed, [true, false]);
+            assert_eq!(o.log.borrow().revealed, [true, false]);
+            assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 220.);
+        }
+    }
+
+    pub fn gpui_narrow_edge_reveal_survives_the_breakpoint() {
+        let mut o = open(Kind::Sidebar { collapsed: true, controlled: false, edge: true });
+        o.move_to(300.);
+        o.move_to(2.);
+        o.move_to(100.);
+        o.past_slide();
+        assert_eq!(o.log.borrow().revealed, [true]);
+        o.resize(509.);
+        assert_eq!(o.log.borrow().revealed, [true, false]);
+        assert!(!o.node("folders").visible);
+        o.move_to(2.);
+        o.move_to(100.);
+        o.past_slide();
+        assert_eq!(o.log.borrow().revealed, [true, false, true]);
+        assert!(o.node("folders").visible);
+        o.move_to(350.);
+        o.past_slide();
+        assert_eq!(o.log.borrow().revealed, [true, false, true, false]);
+        assert!(!o.node("folders").visible);
+        assert!(o.log.borrow().collapsed.is_empty());
+    }
+
+    pub fn gpui_narrow_edge_panel_reverses_from_its_closing_position() {
+        let kind = Kind::Sidebar { collapsed: false, controlled: true, edge: true };
+        let mut o = open_hooked(kind, Preset::Adwaita, Scheme::Light, false, 509.);
+        o.move_to(350.);
+        o.move_to(2.);
+        o.move_to(100.);
+        o.past_slide();
+        assert_eq!(std::mem::take(&mut o.log.borrow_mut().revealed), [true]);
+        let toggle = |o: &mut Opened| {
+            o.cx.update(|cx| o.host.update(cx, |app| app.window_command(o.window, WindowCommand::ToggleSidebar)));
+        };
+        toggle(&mut o);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        settle(&mut o.cx, &o.host);
+        let closing = o.node("folders").bounds.unwrap();
+        assert!(closing.origin.x < 0. && closing.origin.x + closing.size.width > 0., "{closing:?}");
+        toggle(&mut o);
+        settle(&mut o.cx, &o.host);
+        let opening = o.node("folders").bounds.expect("the panel stays visible when it turns");
+        let visible = closing.origin.x + closing.size.width;
+        assert!(
+            opening.origin.x + opening.size.width > visible / 2. && opening.origin.x < 0.,
+            "{closing:?} -> {opening:?}"
+        );
+        o.past_slide();
+        assert_eq!(o.node("folders").bounds.unwrap().origin.x, 0.);
+        assert_eq!(o.log.borrow().revealed, [false, true]);
+    }
+
+    pub fn gpui_stationary_pointer_does_not_reopen_the_edge_panel() {
+        let kind = Kind::Sidebar { collapsed: false, controlled: true, edge: true };
+        let mut o = open_hooked(kind, Preset::Adwaita, Scheme::Light, false, 509.);
+        o.move_to(350.);
+        o.move_to(2.);
+        o.move_to(100.);
+        o.past_slide();
+        o.move_to(2.);
+        assert_eq!(std::mem::take(&mut o.log.borrow_mut().revealed), [true]);
+        o.toggle_sidebar();
+        assert_eq!(o.log.borrow().revealed, [false]);
+        assert!(!o.node("folders").visible);
+        o.move_to(350.);
+        o.move_to(2.);
+        assert_eq!(o.log.borrow().revealed, [false, true]);
+    }
+
+    pub fn gpui_narrow_edge_panel_slides_out_on_toggle_and_selection() {
+        let kind = Kind::Sidebar { collapsed: false, controlled: true, edge: true };
+        let mut o = open_hooked(kind, Preset::Adwaita, Scheme::Light, false, 509.);
+        for (select, reduce) in [(true, false), (false, false), (false, true)] {
+            o.set_reduce_motion(Preset::Adwaita, reduce);
+            o.move_to(350.);
+            o.move_to(2.);
+            o.move_to(100.);
+            o.past_slide();
+            let start = o.node("folders").bounds.unwrap().origin.x;
+            if reduce {
+                assert!(start > 0., "the panel opens in place at its inset: {start}");
+            }
+            if select {
+                let row = o.node("folders.inbox").bounds.unwrap();
+                o.click(Point { x: 100., y: row.origin.y + row.size.height / 2. });
+            } else {
+                o.cx.update(|cx| o.host.update(cx, |app| app.window_command(o.window, WindowCommand::ToggleSidebar)));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            settle(&mut o.cx, &o.host);
+            assert_eq!(std::mem::take(&mut o.log.borrow_mut().revealed), [true, false]);
+            assert_eq!(sidebar_button(&o).expanded, Some(false));
+            if reduce {
+                assert!(!o.node("folders").visible, "the toggle closes the panel immediately");
+            } else {
+                let during = o.node("folders").bounds.expect("the panel stays drawn as it closes");
+                assert!(during.origin.x < start && during.origin.x + during.size.width > 0., "{during:?}");
+            }
+            o.past_slide();
+            assert!(!o.node("folders").visible);
+            assert!(o.log.borrow().revealed.is_empty());
+        }
+        assert_eq!(o.log.borrow().collapsed, [true]);
+    }
+
+    pub fn gpui_second_window_restores_its_controlled_sidebar() {
+        let Opened { mut cx, host, window, .. } = open(Kind::Plain);
+        let log = Rc::new(RefCell::new(Log::default()));
+        let first = host.window_handle(window).unwrap();
+        // A window callback defers the second window's wake until the opening pump returns.
+        let handle = cx
+            .update_window(first, |_, _, cx| {
+                host.update(cx, |app| {
+                    let options = WindowOptions::main("second").size(size(px(509.), px(560.)));
+                    app.open_window(options, |_, cx| cx.new(|_| Scene::new(Kind::controlled(false), log.clone())))
+                })
+            })
+            .unwrap();
+        settle(&mut cx, &host);
+        let mut o = Opened { cx, host, window: handle.id(), log, view: handle.root().clone() };
+        assert_eq!(o.log.borrow().collapsed, [true]);
+        assert!(!o.node("folders").visible);
+        o.resize(510.);
+        assert_eq!(o.log.borrow().collapsed, [true, false]);
+        assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 220.);
+    }
+
+    pub fn gpui_sidebar_transitions() {
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            OpenNarrow,
+            Toggle,
+            Reveal,
+            App(bool),
+            Narrow,
+            Widen,
+        }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum State {
+            Docked,
+            Hidden,
+            Rail,
+            Panel,
+        }
+        use State::*;
+        use Step::*;
+        for preset in [Preset::Adwaita, Preset::Fluent] {
+            for controlled in [true, false] {
+                for edge in [false, true] {
+                    let kind = Kind::Sidebar { collapsed: false, controlled, edge };
+                    let mut o = open_hooked(kind, preset, Scheme::Light, false, 509.);
+                    o.set_reduce_motion(preset, true);
+                    o.move_to(350.);
+                    let shut = if preset == Preset::Fluent && !edge { Rail } else { Hidden };
+                    for (step, state, collapse, reveal) in [
+                        (OpenNarrow, Hidden, Some(true), None),
+                        (Widen, Docked, Some(false), None),
+                        (Toggle, shut, Some(true), None),
+                        (Narrow, Hidden, None, None),
+                        (Reveal, Panel, None, Some(true)),
+                        (Widen, shut, None, Some(false)),
+                        (Toggle, Docked, Some(false), None),
+                        (App(true), Hidden, None, None),
+                        (Narrow, Hidden, None, None),
+                        (Toggle, Panel, None, Some(true)),
+                        (Widen, Hidden, None, Some(false)),
+                        (App(false), Docked, None, None),
+                        (Narrow, Hidden, Some(true), None),
+                        (Reveal, Panel, None, Some(true)),
+                        (Toggle, Hidden, None, Some(false)),
+                        (Toggle, Panel, None, Some(true)),
+                        (Widen, Docked, Some(false), Some(false)),
+                        (Narrow, Hidden, Some(true), None),
+                        (App(false), Hidden, None, None),
+                        (Widen, Docked, (!controlled).then_some(false), None),
+                        (Narrow, Hidden, Some(true), None),
+                        (App(false), Hidden, None, None),
+                        (App(true), Hidden, None, None),
+                        (Widen, Hidden, None, None),
+                        (App(false), Docked, None, None),
+                    ] {
+                        match step {
+                            OpenNarrow => {}
+                            Reveal if edge => {
+                                o.move_to(2.);
+                                o.move_to(100.);
+                            }
+                            Toggle | Reveal => o.toggle_sidebar(),
+                            App(value) => o.set_collapsed(value),
+                            Narrow => o.resize(509.),
+                            Widen => o.resize(510.),
+                        }
+                        let case = format!("{preset:?} controlled={controlled} edge={edge} {step:?} -> {state:?}");
+                        let mut log = o.log.borrow_mut();
+                        assert_eq!(std::mem::take(&mut log.collapsed), collapse.as_slice(), "{case}");
+                        assert_eq!(std::mem::take(&mut log.revealed), reveal.as_slice(), "{case}");
+                        drop(log);
+                        let x = match state {
+                            Docked => 220.,
+                            Rail => 48.,
+                            _ => 0.,
+                        };
+                        assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, x, "{case}");
+                        assert_eq!(o.node("folders").visible, state != Hidden, "{case}");
+                        assert_eq!(sidebar_button(&o).expanded, Some(matches!(state, Docked | Panel)), "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn gpui_controlled_sidebar_restores_only_a_reported_fold() {
+        let mut o = open(Kind::controlled(false));
+        o.resize(509.);
+        assert_eq!(o.log.borrow().collapsed, [true]);
+        o.toggle_sidebar();
+        assert_eq!(o.log.borrow().revealed, [true]);
+        assert!(o.node("folders").visible);
+        assert_eq!(sidebar_button(&o).expanded, Some(true));
+        assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 0.);
+        o.resize(510.);
+        assert_eq!(o.log.borrow().revealed, [true, false]);
+        assert_eq!(o.log.borrow().collapsed, [true, false]);
+        assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 220.);
+        drop(o);
+        let mut hidden = open(Kind::controlled(true));
+        hidden.resize(509.);
+        hidden.resize(510.);
+        assert!(hidden.log.borrow().collapsed.is_empty());
+        assert!(!hidden.node("folders").visible);
+    }
+
+    pub fn gpui_handled_escape_preserves_inline_search() {
+        for preset in [Preset::Fluent, Preset::MacOs, Preset::Plain] {
+            let mut o = open_in(Kind::Search, preset, Scheme::Light);
+            o.cx.update(|cx| {
+                o.host.update(cx, |app| {
+                    app.bind_keys([nd_ui::KeyBinding::new("escape", HandleEscape, None)]);
+                })
+            });
+            let find = o.node("find").bounds.unwrap();
+            o.click(Point { x: find.origin.x + 40., y: find.origin.y + find.size.height / 2. });
+            o.keys(&["a", "escape"]);
+            assert_eq!(o.log.borrow().clicks, ["escape"]);
+            assert_eq!(o.node("find").value.as_deref(), Some("a"), "{preset:?}");
+            assert!(o.node("find").focused, "{preset:?}");
+        }
+    }
+
+    pub fn gpui_dismiss_search_clears_inline_toolbar_fields() {
+        for preset in [Preset::Fluent, Preset::MacOs, Preset::Plain, Preset::Adwaita] {
+            for kind in [Kind::Search, Kind::PersistentSearch] {
+                if preset == Preset::Adwaita && kind == Kind::Search {
+                    continue;
+                }
+                let mut o = open_in(kind, preset, Scheme::Light);
+                let find = o.node("find").bounds.unwrap();
+                o.click(Point { x: find.origin.x + 40., y: find.origin.y + find.size.height / 2. });
+                o.keys(&["a"]);
+                assert_eq!(o.node("find").value.as_deref(), Some("a"));
+                o.cx.update(|cx| o.host.update(cx, |app| app.dismiss_search(o.window)));
+                settle(&mut o.cx, &o.host);
+                let field = o.node("find");
+                let persistent = kind == Kind::PersistentSearch;
+                assert_eq!(field.value.as_deref(), Some(if persistent { "a" } else { "" }), "{preset:?}");
+                assert_eq!(field.focused, persistent);
+                assert!(field.visible);
+            }
+        }
+    }
+
+    pub fn gpui_collapsed_sidebar_drops_its_heading_in_a_wide_window() {
+        let o = open(Kind::SidebarHeading(true));
+        assert!(!o.node("heading").visible);
+        assert!(o.node("more").visible && o.node("back").visible);
+        assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 0.);
+    }
+
+    fn sidebar_button(o: &Opened) -> SemanticNode {
+        o.host.read(|app| {
+            let tree = app.semantic_window(o.window).unwrap();
+            find(&tree.root, &|n| n.role == Role::Button && n.name == "Toggle Sidebar").cloned().unwrap()
+        })
+    }
+
+    pub fn gpui_pointer_and_shortcut_report_sidebar_visibility() {
+        let mut o = open(Kind::Chrome);
+        let button = sidebar_button(&o);
+        assert_eq!(button.expanded, Some(true));
+        let b = button.bounds.unwrap();
+        o.click(Point { x: b.origin.x + b.size.width / 2., y: b.origin.y + b.size.height / 2. });
+        o.past_slide();
+        assert_eq!(o.log.borrow().collapsed, [true]);
+        assert_eq!(sidebar_button(&o).expanded, Some(false));
+        o.keys(&[if cfg!(target_os = "macos") { "ctrl-cmd-s" } else { "f9" }]);
+        o.past_slide();
+        assert_eq!(o.log.borrow().collapsed, [true, false]);
+        assert_eq!(sidebar_button(&o).expanded, Some(true));
+        assert!(o.log.borrow().revealed.is_empty());
+    }
+
     /// libadwaita's collapsed split view: a window too narrow for the sidebar beside the content
     /// folds it away, the toggle lays it over the content, and a press on the content beside it
     /// takes it away again.
     pub fn gpui_narrow_window_folds_the_sidebar_over_the_content() {
+        let folded = open_hooked(Kind::SidebarHeading(false), Preset::Adwaita, Scheme::Light, false, 520.);
+        assert!(!folded.node("heading").visible);
+        assert!(folded.node("more").visible && folded.node("back").visible);
+        drop(folded);
         let mut o = open_hooked(Kind::Chrome, Preset::Adwaita, Scheme::Light, false, 520.);
         let content = o.node("nd-content").bounds.expect("content laid out");
         assert_eq!((content.origin.x, content.size.width), (0., 520.), "the content takes the whole width");
         assert!(!o.node("folders").visible, "the folded sidebar shows nothing");
         assert_eq!(o.log.borrow().collapsed, [true], "the fold reports the sidebar collapsed");
         o.toggle_sidebar();
+        assert_eq!(o.log.borrow().revealed, [true]);
+        assert_eq!(sidebar_button(&o).expanded, Some(true));
         let folders = o.node("folders");
         assert!(folders.visible, "the toggle lays the sidebar over the content");
         assert_eq!(folders.bounds.expect("folders laid out").origin.x, 0., "at the window's leading edge");
         assert_eq!(o.node("nd-content").bounds.expect("content").size.width, 520., "the content keeps its width");
         o.click(Point { x: 480., y: 300. });
         o.past_slide();
+        assert_eq!(o.log.borrow().revealed, [true, false]);
+        assert_eq!(o.log.borrow().collapsed, [true]);
+        assert_eq!(sidebar_button(&o).expanded, Some(false));
         assert!(!o.node("folders").visible, "a press on the content closes it");
         assert!(o.log.borrow().clicks.is_empty(), "and goes no further");
     }
@@ -1422,6 +1917,10 @@ fn main() {
         ("gate_m6::gpui_alert_about_opens_and_closes", gate_m6::gpui_alert_about_opens_and_closes),
         ("gate_m6::gpui_header_bar_centres_its_title", gate_m6::gpui_header_bar_centres_its_title),
         (
+            "gate_m6::gpui_handled_escape_and_app_dismissal_close_toolbar_search",
+            gate_m6::gpui_handled_escape_and_app_dismissal_close_toolbar_search,
+        ),
+        (
             "gate_m6::gpui_toolbar_search_is_a_toggle_and_a_search_bar_on_linux",
             gate_m6::gpui_toolbar_search_is_a_toggle_and_a_search_bar_on_linux,
         ),
@@ -1432,6 +1931,49 @@ fn main() {
         (
             "gate_m6::gpui_toolbar_splits_into_a_header_bar_per_pane",
             gate_m6::gpui_toolbar_splits_into_a_header_bar_per_pane,
+        ),
+        (
+            "gate_m6::gpui_controlled_sidebar_toggles_and_reopens_from_the_app",
+            gate_m6::gpui_controlled_sidebar_toggles_and_reopens_from_the_app,
+        ),
+        ("gate_m6::gpui_fluent_edge_panel_draws_full_rows", gate_m6::gpui_fluent_edge_panel_draws_full_rows),
+        (
+            "gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint",
+            gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint,
+        ),
+        (
+            "gate_m6::gpui_narrow_edge_panel_reverses_from_its_closing_position",
+            gate_m6::gpui_narrow_edge_panel_reverses_from_its_closing_position,
+        ),
+        (
+            "gate_m6::gpui_stationary_pointer_does_not_reopen_the_edge_panel",
+            gate_m6::gpui_stationary_pointer_does_not_reopen_the_edge_panel,
+        ),
+        (
+            "gate_m6::gpui_narrow_edge_panel_slides_out_on_toggle_and_selection",
+            gate_m6::gpui_narrow_edge_panel_slides_out_on_toggle_and_selection,
+        ),
+        (
+            "gate_m6::gpui_second_window_restores_its_controlled_sidebar",
+            gate_m6::gpui_second_window_restores_its_controlled_sidebar,
+        ),
+        ("gate_m6::gpui_sidebar_transitions", gate_m6::gpui_sidebar_transitions),
+        (
+            "gate_m6::gpui_controlled_sidebar_restores_only_a_reported_fold",
+            gate_m6::gpui_controlled_sidebar_restores_only_a_reported_fold,
+        ),
+        ("gate_m6::gpui_handled_escape_preserves_inline_search", gate_m6::gpui_handled_escape_preserves_inline_search),
+        (
+            "gate_m6::gpui_dismiss_search_clears_inline_toolbar_fields",
+            gate_m6::gpui_dismiss_search_clears_inline_toolbar_fields,
+        ),
+        (
+            "gate_m6::gpui_collapsed_sidebar_drops_its_heading_in_a_wide_window",
+            gate_m6::gpui_collapsed_sidebar_drops_its_heading_in_a_wide_window,
+        ),
+        (
+            "gate_m6::gpui_pointer_and_shortcut_report_sidebar_visibility",
+            gate_m6::gpui_pointer_and_shortcut_report_sidebar_visibility,
         ),
         (
             "gate_m6::gpui_narrow_window_folds_the_sidebar_over_the_content",

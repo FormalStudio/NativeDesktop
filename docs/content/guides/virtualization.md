@@ -160,7 +160,9 @@ details, see [gestures](gestures.md).
 
 ## Tables, grids, and trees
 
-The other three elements take the same state.
+The other three elements take the same state. With the Adwaita preset, an `.inset()` list
+in the content pane shows the accent on selected rows while it has keyboard focus. A sidebar
+keeps its neutral selection. A sorted table column shows a direction icon beside its title.
 
 <!-- docs:snippet examples/scroll/src/lib.rs#table -->
 

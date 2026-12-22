@@ -693,6 +693,11 @@ impl Inner {
                         let _ = handle.update(cx, |_, window, _| window.activate_window());
                     }
                 }
+                WindowCommand::DismissSearch => {
+                    if let Some(handle) = self.backend.window_handle(id) {
+                        let _ = handle.update(cx, |_, window, cx| self.backend.dismiss_search(id, false, window, cx));
+                    }
+                }
                 WindowCommand::Fullscreen(on) => {
                     if let Some(handle) = self.windows.borrow().get(&id).and_then(|w| w.handle) {
                         let _ = handle.update(cx, |_, window, _| {

@@ -26,7 +26,13 @@ pub fn provide<T: Settings>(cx: &mut App, handle: SettingsHandle<T>) {
 
 /// The settings form for `T`. Without a provided handle it shows the defaults, read-only.
 pub fn settings_form<T: Settings>() -> SettingsForm<T> {
-    SettingsForm { only: None, without: Vec::new(), after: Vec::new(), settings: std::marker::PhantomData }
+    SettingsForm {
+        only: None,
+        without: Vec::new(),
+        excluded: Vec::new(),
+        after: Vec::new(),
+        settings: std::marker::PhantomData,
+    }
 }
 
 /// A [`settings_form`], every row by default. [`SettingsForm::sections`] and
@@ -34,6 +40,7 @@ pub fn settings_form<T: Settings>() -> SettingsForm<T> {
 pub struct SettingsForm<T: Settings> {
     only: Option<Vec<SharedString>>,
     without: Vec<SharedString>,
+    excluded: Vec<SharedString>,
     after: Vec<AnyElement>,
     settings: std::marker::PhantomData<fn() -> T>,
 }
@@ -49,6 +56,13 @@ impl<T: Settings> SettingsForm<T> {
     /// Every row but these sections', by name as for [`SettingsForm::sections`].
     pub fn without_sections(mut self, names: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
         self.without.extend(names.into_iter().map(Into::into));
+        self
+    }
+
+    /// Omits rows by exact settings path (for example `editor.wrap`). The settings handle
+    /// still reads and writes those keys.
+    pub fn without_fields(mut self, paths: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        self.excluded.extend(paths.into_iter().map(Into::into));
         self
     }
 
@@ -84,7 +98,7 @@ impl<T: Settings> IntoElement for SettingsForm<T> {
                 None => serde_json::to_value(T::default()),
             }
             .unwrap_or(Value::Null);
-            build::<T>(&schema, &values, handle.as_ref(), |section| self.shows(section), after)
+            build::<T>(&schema, &values, handle.as_ref(), |section| self.shows(section), &self.excluded, after)
         })
     }
 }
@@ -128,6 +142,7 @@ fn build<T: Settings>(
     values: &Value,
     handle: Option<&SettingsHandle<T>>,
     shows: impl Fn(Option<&str>) -> bool,
+    excluded: &[SharedString],
     after: Vec<AnyElement>,
 ) -> AnyElement {
     let mut groups: Vec<(Option<&str>, Vec<&Field>)> = vec![(None, Vec::new())];
@@ -135,6 +150,9 @@ fn build<T: Settings>(
         groups.push((Some(section.path.as_str()), Vec::new()));
     }
     for field in &schema.fields {
+        if excluded.iter().any(|key| key.as_ref() == field.path) {
+            continue;
+        }
         let at = section_of(schema, field);
         if let Some(group) = groups.iter_mut().find(|(path, _)| *path == at) {
             group.1.push(field);

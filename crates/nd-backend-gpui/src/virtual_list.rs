@@ -206,9 +206,6 @@ pub(crate) struct VirtualList {
     pub gestures: crate::gestures::Gestures,
     pub window_id: nd_core::WindowId,
     pub selection_color: Hsla,
-    /// The selection while the list has the keyboard: the accent's tint, as Finder and Files
-    /// show a focused list's rows.
-    pub focused_selection_color: Hsla,
     /// Under the row the pointer is over, in a list whose rows select or activate.
     pub hover_color: Hsla,
     pub sidebar: SidebarSelection,
@@ -844,7 +841,6 @@ impl gpui::Element for VirtualList {
             }
             for b in prepainted.selected.iter().filter(|_| !own) {
                 if self.props.inset {
-                    // A sidebar's selection: inset from the edges, rounded.
                     let s = self.sidebar;
                     let inner = Bounds::new(
                         point(b.origin.x + px(s.inset), b.origin.y + px(1.)),
@@ -856,8 +852,6 @@ impl gpui::Element for VirtualList {
                         let at = point(inner.origin.x, inner.origin.y + (inner.size.height - h) / 2.);
                         window.paint_quad(fill(Bounds::new(at, size(px(3.), h)), pill).corner_radii(px(1.5)));
                     }
-                } else if self.focus.focus.is_focused(window) {
-                    window.paint_quad(fill(*b, self.focused_selection_color));
                 } else {
                     window.paint_quad(fill(*b, self.selection_color));
                 }
@@ -1126,11 +1120,13 @@ pub(crate) fn header(
     for (i, c) in columns.iter().enumerate() {
         let (emit, wake) = (emit.clone(), wake.clone());
         let (id, sortable, sort) = (c.id.clone(), c.sortable, c.sort);
-        let arrow = match sort {
-            Some(nd_virtual::SortDirection::Ascending) => " \u{25b2}",
-            Some(nd_virtual::SortDirection::Descending) => " \u{25bc}",
-            None => "",
-        };
+        let arrow = sort.map(|direction| {
+            let icon = match direction {
+                nd_virtual::SortDirection::Ascending => nd_icons::Icon::ChevronUp,
+                nd_virtual::SortDirection::Descending => nd_icons::Icon::ChevronDown,
+            };
+            crate::icon_glyph(icon, px(16.), text, px(1.75))
+        });
         row = row.child(
             div()
                 .id(ElementId::Integer(i as u64))
@@ -1140,7 +1136,9 @@ pub(crate) fn header(
                 .flex()
                 .items_center()
                 .overflow_hidden()
-                .child(format!("{}{arrow}", c.title))
+                .gap(px(4.))
+                .child(div().min_w_0().truncate().child(c.title.clone()))
+                .children(arrow)
                 .when(sortable, |d| {
                     d.on_click(move |_, _, cx| {
                         let direction = match sort {

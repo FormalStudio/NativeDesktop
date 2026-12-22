@@ -151,13 +151,13 @@ pub struct GpuiBackend {
     /// Scaffolds whose sidebar the drawn toolbar toggle hid, as AppKit's split view collapses
     /// it without the app's state changing.
     pub(crate) hidden_sidebars: Rc<RefCell<std::collections::HashSet<NodeId>>>,
-    /// Scaffolds too narrow for their sidebar beside the content, which then folds away as
-    /// libadwaita's collapsed split views do.
-    pub(crate) narrow_sidebars: Rc<RefCell<std::collections::HashSet<NodeId>>>,
+    /// Narrow scaffolds and the pane owed an expand event, if the fold closed it.
+    pub(crate) narrow_sidebars: Rc<RefCell<HashMap<NodeId, crate::drawn::SidebarFold>>>,
     /// Narrow scaffolds whose sidebar the toggle laid over the content.
     pub(crate) overlaid_sidebars: Rc<RefCell<std::collections::HashSet<NodeId>>>,
-    /// Toolbar search fields whose libadwaita search bar the header's toggle revealed.
-    pub(crate) search_bars: Rc<RefCell<std::collections::HashSet<NodeId>>>,
+    /// Visible toolbar search bars, true when focus or the toggle keeps the bar open even
+    /// with an empty query.
+    pub(crate) search_bars: Rc<RefCell<HashMap<NodeId, bool>>>,
     /// Sidebars and inspectors sliding open or shut, by pane.
     pub(crate) pane_slides: crate::drawn::PaneSlides,
     /// Collapsed `edge_reveal()` sidebars sliding in and out over the content, by pane.
@@ -281,29 +281,20 @@ impl GpuiBackend {
     /// Hides or shows the sidebar of the window's outermost scaffold that has one, as its
     /// toolbar toggle does.
     fn toggle_sidebar(&self, window: WindowId) {
-        let mut state = self.state.borrow_mut();
-        let is = |kind: NodeKind, ty: TypeId| matches!(kind, NodeKind::Widget(w) if w.type_id == ty);
+        let state = self.state.borrow();
         let mut queue: std::collections::VecDeque<NodeId> =
             state.windows.get(&window).and_then(|w| w.root).into_iter().collect();
         while let Some(id) = queue.pop_front() {
             let Some(node) = state.nodes.get(&id) else { continue };
-            let sidebar = is(node.kind, TypeId::of::<nd_components::Scaffold>())
-                && node.children.iter().any(|c| {
-                    state.nodes.get(c).is_some_and(|pane| {
-                        is(pane.kind, TypeId::of::<nd_components::Pane>())
-                            && pane
-                                .props
-                                .downcast_ref::<nd_components::PaneProps>()
-                                .is_some_and(|p| p.role == nd_components::PaneRole::Sidebar)
-                    })
-                });
-            if sidebar {
-                crate::drawn::toggle_sidebar(id, &self.hidden_sidebars, &self.narrow_sidebars, &self.overlaid_sidebars);
-                state.dirty.insert(window);
+            if state.sidebar(id).is_some() {
+                self.toggle_pane(id);
                 break;
             }
             queue.extend(node.children.iter().copied());
         }
+        drop(state);
+        let mut state = self.state.borrow_mut();
+        state.dirty.insert(window);
         let (app, wake) = (state.app.clone(), state.wake.clone());
         drop(state);
         if let (Some(app), Some(wake)) = (app, wake) {
@@ -648,6 +639,22 @@ impl Backend for GpuiBackend {
 
     fn update(&mut self, node: NodeId, patch: &PropsPatch) {
         let mut state = self.state.borrow_mut();
+        if let Some(new) = patch.new.downcast_ref::<nd_components::PaneProps>()
+            && new.role == nd_components::PaneRole::Sidebar
+            && patch.old.downcast_ref::<nd_components::PaneProps>().is_some_and(|old| old.collapsed != new.collapsed)
+            && let Some(scaffold) = state.nodes.get(&node).and_then(|n| n.parent)
+        {
+            if let Some(fold) = self.narrow_sidebars.borrow_mut().get_mut(&scaffold)
+                && !(new.collapsed && fold.awaiting_feedback && fold.restore == Some(node))
+            {
+                fold.restore = None;
+            }
+            // Fluent retains the toggle's rail when the app accepts a collapse. An app-only
+            // collapse (for example to show a compact page) has no rail.
+            if !new.collapsed || state.theme.app_theme().preset != nd_theme::Preset::Fluent {
+                self.hidden_sidebars.borrow_mut().remove(&scaffold);
+            }
+        }
         state.nodes.get_mut(&node).expect("live node").props = patch.new.clone();
     }
 
@@ -683,6 +690,10 @@ impl Backend for GpuiBackend {
         }
         self.reported_sizes.borrow_mut().remove(&node);
         self.presses.borrow_mut().remove(&node);
+        self.hidden_sidebars.borrow_mut().remove(&node);
+        self.narrow_sidebars.borrow_mut().remove(&node);
+        self.overlaid_sidebars.borrow_mut().remove(&node);
+        self.search_bars.borrow_mut().remove(&node);
         self.reveals.borrow_mut().remove(&node);
         self.splits.borrow_mut().remove(&node);
         self.pane_slides.borrow_mut().remove(&node);
@@ -812,6 +823,9 @@ impl Backend for GpuiBackend {
         {
             probe.value = Some(self.surface_counts.borrow().get(&node).copied().unwrap_or_default().to_string());
         }
+        if let Some(scaffold) = self.toggle_scaffold(node) {
+            probe.expanded = Some(self.sidebar_expanded(scaffold));
+        }
         self.probe_nav(node, &mut probe);
         self.probe_media(node, &mut probe);
         probe
@@ -914,6 +928,12 @@ impl Backend for GpuiBackend {
             return Err(not_actionable(format!("{node:?} is disabled")));
         }
         match action {
+            SemanticAction::Click if let Some(scaffold) = self.toggle_scaffold(node) => {
+                self.toggle_pane(scaffold);
+                if let Some(window) = self.window_of(node) {
+                    self.state.borrow_mut().dirty.insert(window);
+                }
+            }
             SemanticAction::Click if is_button(kind) => press(1),
             SemanticAction::DoubleClick if is_button(kind) => press(2),
             SemanticAction::RightClick | SemanticAction::Hover => {

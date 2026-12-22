@@ -480,8 +480,60 @@ pub fn columns_scroll_sideways_and_into_view() {
     assert_eq!(tops(&host)[2], Some(16), "row 25 is column 2's last whole row");
 }
 
+struct SelectionPane {
+    list: ListState<u32>,
+    source: bool,
+}
+
+impl Render for SelectionPane {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let rows = list("items", &self.list, |_: u32, _, _| div().h(px(40.)).w_full())
+            .inset()
+            .selection(nd_virtual::Selection::single());
+        if self.source {
+            nd_components::scaffold()
+                .sidebar(nd_components::sidebar().width(px(240.)).child(rows))
+                .content(text("Body"))
+        } else {
+            nd_components::scaffold().content(rows)
+        }
+    }
+}
+
+pub fn inset_content_uses_the_accent_on_keyboard_focus() {
+    use nd_ui::backend::Backend;
+    for source in [false, true] {
+        let (mut cx, host, window, _) = open(800., move |cx| {
+            let mut list = ListState::new(cx);
+            list.set_items(vec![1u32, 2], cx);
+            list.select(1, cx);
+            SelectionPane { list, source }
+        });
+        let theme = nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita);
+        let accent = theme.app_theme().selection;
+        host.backend().set_theme(theme);
+        frames(&mut cx, &host, 4);
+        let color =
+            || host.backend().paints(window).unwrap().into_iter().find(|p| p.label == "selected row").unwrap().color;
+        let rest = color();
+        assert_ne!(rest, accent);
+        cx.update(|cx| {
+            host.update(cx, |app| {
+                let id = app.node_with_id(window, "items").unwrap().0;
+                app.perform(id, &nd_ui::semantics::SemanticAction::Focus).unwrap();
+            })
+        });
+        frames(&mut cx, &host, 4);
+        assert_eq!(color(), if source { rest } else { accent });
+    }
+}
+
 fn main() {
-    let tests: [(&str, fn()); 7] = [
+    let tests: [(&str, fn()); 8] = [
+        (
+            "gate_m5::gpui_kinds::inset_content_uses_the_accent_on_keyboard_focus",
+            inset_content_uses_the_accent_on_keyboard_focus,
+        ),
         ("gate_m5::gpui_kinds::columns_scroll_sideways_and_into_view", columns_scroll_sideways_and_into_view),
         ("gate_m5::gpui_kinds::row_hover_follows_the_pointer", row_hover_follows_the_pointer),
         ("gate_m5::gpui_kinds::unselectable_row_takes_no_selection", unselectable_row_takes_no_selection),
