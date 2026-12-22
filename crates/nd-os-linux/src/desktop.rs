@@ -36,7 +36,7 @@ pub(crate) struct Desktop {
 
 impl Desktop {
     pub fn read() -> Self {
-        let mut desktop = Self { icons: "Adwaita".into(), ..Self::default() };
+        let mut desktop = Self { icons: nd_icons::configured_theme(), ..Self::default() };
         for group in [INTERFACE, WM, A11Y] {
             if let Ok(out) = std::process::Command::new("gsettings").args(["list-recursively", group]).output() {
                 for line in String::from_utf8_lossy(&out.stdout).lines() {

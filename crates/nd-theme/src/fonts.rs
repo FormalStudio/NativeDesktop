@@ -145,15 +145,14 @@ mod desktop {
 
     /// The portal's Pango descriptions, with the local desktop as fallback.
     pub fn desktop_fonts(body: Option<&str>, mono: Option<&str>, scale: Option<f32>) -> SystemFonts {
-        let body = body
-            .map(str::to_owned)
-            .or_else(|| dconf("font-name"))
-            .or_else(|| settings_ini("gtk-font-name"))
-            .or_else(|| gsettings("font-name"));
-        let mono = mono
-            .map(str::to_owned)
-            .or_else(|| dconf("monospace-font-name"))
-            .or_else(|| gsettings("monospace-font-name"));
+        use std::sync::LazyLock;
+        static BODY: LazyLock<Option<String>> = LazyLock::new(|| {
+            dconf("font-name").or_else(|| settings_ini("gtk-font-name")).or_else(|| gsettings("font-name"))
+        });
+        static MONO: LazyLock<Option<String>> =
+            LazyLock::new(|| dconf("monospace-font-name").or_else(|| gsettings("monospace-font-name")));
+        let body = body.or_else(|| BODY.as_deref());
+        let mono = mono.or_else(|| MONO.as_deref());
         let family = |description: Option<&str>, generic: &str| {
             description
                 .and_then(pango_family)
@@ -162,10 +161,10 @@ mod desktop {
                 .map(Into::into)
         };
         SystemFonts {
-            body: family(body.as_deref(), "sans-serif"),
+            body: family(body, "sans-serif"),
             rounded: None,
-            mono: family(mono.as_deref(), "monospace"),
-            text_styles: scale.map(|s| scaled_styles(body.as_deref(), s)),
+            mono: family(mono, "monospace"),
+            text_styles: scale.map(|s| scaled_styles(body, s)),
         }
     }
 
