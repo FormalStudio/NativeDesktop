@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -12,7 +13,7 @@ use crate::Icon;
 mod gio;
 mod lookup;
 
-type Symbol = (Arc<Path>, Arc<[u8]>);
+type Symbol = (Arc<str>, Arc<[u8]>);
 type SymbolCache = HashMap<(&'static str, u32, u32), Option<Symbol>>;
 
 struct Desktop {
@@ -33,8 +34,14 @@ impl Desktop {
             .entry((name, size, scale))
             .or_insert_with(|| {
                 let path = self.icons.lookup(&[name], size, scale)?;
-                let bytes = std::fs::read(&path).ok()?;
-                Some((path.into(), bytes.into()))
+                if path.extension()? != "svg" {
+                    return None;
+                }
+                let bytes = std::fs::read(path).ok()?;
+                // GPUI keys the atlas by name and size even when a theme replaces a file in place.
+                let mut hash = DefaultHasher::new();
+                bytes.hash(&mut hash);
+                Some((format!("nd-symbol/{name}/{}", hash.finish()).into(), bytes.into()))
             })
             .clone()
     }
@@ -341,6 +348,7 @@ Type=Scalable
         fs::write(base.join("grandparent/16/go-previous-symbolic.svg"), "ancestor").unwrap();
         fs::write(base.join("hicolor/16/open-menu-symbolic.svg"), "fallback").unwrap();
         fs::write(base.join("child/scalable/folder.png"), "artwork").unwrap();
+        fs::write(base.join("child/16/preferences-system-symbolic.png"), "raster").unwrap();
         let desktop = Desktop {
             name: "child".into(),
             checked: Instant::now(),
@@ -355,6 +363,7 @@ Type=Scalable
         assert_eq!(symbol(Icon::Search, 64, 1).as_deref(), Some("child/scalable".as_bytes()));
         assert_eq!(symbol(Icon::ArrowLeft, 16, 1).as_deref(), Some("ancestor".as_bytes()));
         assert_eq!(symbol(Icon::Menu, 16, 1).as_deref(), Some("fallback".as_bytes()));
+        assert!(desktop.icons.lookup(&["preferences-system-symbolic"], 16, 1).is_some());
         assert!(symbol(Icon::Settings, 16, 1).is_none());
         assert!(Icon::Settings.shape().is_some());
         assert_eq!(desktop.icons.lookup(&["folder"], 64, 1), Some(base.join("child/scalable/folder.png")));
