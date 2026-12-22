@@ -29,6 +29,7 @@ struct Gallery {
     secure: SharedString,
     search: SharedString,
     area: SharedString,
+    emoji_requests: u64,
     combo: SharedString,
     nd: SharedString,
     check: bool,
@@ -54,6 +55,7 @@ impl Gallery {
             secure: "".into(),
             search: "".into(),
             area: "First line\nSecond line".into(),
+            emoji_requests: 0,
             combo: "".into(),
             nd: "".into(),
             check: false,
@@ -120,13 +122,14 @@ impl Render for Gallery {
             )
             .child(
                 row()
-                    .child(text_area("area").text(self.area.clone()).min_lines(3).w(px(220.)).on_change(on!(
-                        cx,
-                        TextChanged,
-                        "area",
-                        |this, e| e.text,
-                        this.area = e.text.clone()
-                    )))
+                    .child(
+                        text_area("area")
+                            .emoji_picker(self.emoji_requests)
+                            .text(self.area.clone())
+                            .min_lines(3)
+                            .w(px(220.))
+                            .on_change(on!(cx, TextChanged, "area", |this, e| e.text, this.area = e.text.clone())),
+                    )
                     .child(
                         v_flex()
                             .gap(px(8.))
@@ -722,24 +725,80 @@ mod forms {
         assert!(width < titled, "icons are narrower than the titles: {width} against {titled}");
     }
 
+    fn set_adwaita_body_line(rig: &mut Rig, line: f32) {
+        let mut registry = ThemeRegistry::new(Preset::Adwaita);
+        let mut styles = registry.app_theme().text_styles;
+        let body = &mut styles[nd_theme::TextStyle::Body];
+        body.size = px(22.);
+        body.line_height = px(line);
+        let mut os = registry.os().clone();
+        os.fonts.text_styles = Some(styles);
+        registry.set_os(os);
+        rig.host.backend().set_theme(registry);
+        rig.settle();
+    }
+
     pub fn adwaita_stepper_buttons_match_the_entry_at_large_text_sizes() {
         let mut rig = open_in(Preset::Adwaita, WindowAppearance::Light, false);
         for line in [27., 29.] {
-            let mut registry = ThemeRegistry::new(Preset::Adwaita);
-            let mut styles = registry.app_theme().text_styles;
-            let body = &mut styles[nd_theme::TextStyle::Body];
-            body.size = px(22.);
-            body.line_height = px(line);
-            let mut os = registry.os().clone();
-            os.fonts.text_styles = Some(styles);
-            registry.set_os(os);
-            rig.host.backend().set_theme(registry);
-            rig.settle();
+            set_adwaita_body_line(&mut rig, line);
             let height = |id| rig.node(id).bounds.unwrap().size.height;
             let focus_padding = 3.;
             assert_eq!(height("stepper"), height("select") + 2. * focus_padding);
             assert_eq!(height("stepper-field"), height("text"));
         }
+    }
+
+    pub fn adwaita_emoji_controls_match_the_entry_at_large_text_sizes() {
+        if !cfg!(target_os = "linux") {
+            println!("skipped: the platform's own picker opens here");
+            return;
+        }
+        let mut rig = open_in(Preset::Adwaita, WindowAppearance::Light, false);
+        set_adwaita_body_line(&mut rig, 29.);
+        rig.perform("area", SemanticAction::Focus).expect("focus");
+        rig.keys(&["ctrl-home"]);
+        let entity = rig.view.borrow().clone().expect("view");
+        rig.cx.update(|cx| {
+            rig.host.update(cx, |app| {
+                entity.update(app, |g, cx| {
+                    g.emoji_requests += 1;
+                    cx.notify();
+                })
+            })
+        });
+        rig.settle();
+
+        // The picker opens at the caret (9 px into the area) and snaps to the 8 px top margin.
+        // Hover the tone button at the right of the grid so its fill is visible.
+        let inset = 1. + 12.; // Popover border and padding.
+        let left = rig.node("area").bounds.expect("area laid out").origin.x + 9. + inset;
+        let top = 8. + inset;
+        let grid_width = 8. * 36.;
+        let tone = Point { x: left + grid_width - 17., y: top + 17. };
+        rig.input(vec![SyntheticInput::Pointer {
+            phase: PointerPhase::Move,
+            at: tone,
+            button: MouseButton::Left,
+            click_count: 0,
+        }]);
+
+        // These are GPUI children, outside the app's semantic tree. Measure the painted
+        // header between the blank strips above the controls and below them.
+        let capture = rig.host.job(|app| app.capture(rig.window)).expect("capture");
+        let image = image::load_from_memory(&capture.png).expect("png").to_rgb8();
+        let scale = image.width() as f32 / SIZE.0;
+        let height = |x: f32| {
+            let x = (x * scale) as u32;
+            let start = ((top - 4.) * scale) as u32;
+            let end = ((top + 44.) * scale) as u32;
+            let background = image.get_pixel(x, start);
+            let mut painted = (start..end).filter(|&y| image.get_pixel(x, y) != background);
+            let first = painted.next().expect("control drawn");
+            (painted.next_back().expect("control bottom") + 1 - first) as f32 / scale
+        };
+        assert_eq!(height(left + grid_width / 2.), 34., "nd-emoji-search");
+        assert_eq!(height(tone.x), 34., "nd-emoji-tone");
     }
 
     pub fn stepper_and_pickers() {
@@ -954,6 +1013,10 @@ fn main() {
         (
             "forms::adwaita_stepper_buttons_match_the_entry_at_large_text_sizes",
             forms::adwaita_stepper_buttons_match_the_entry_at_large_text_sizes,
+        ),
+        (
+            "forms::adwaita_emoji_controls_match_the_entry_at_large_text_sizes",
+            forms::adwaita_emoji_controls_match_the_entry_at_large_text_sizes,
         ),
         ("forms::stepper_and_pickers", forms::stepper_and_pickers),
         ("forms::link_reports_activation", forms::link_reports_activation),
