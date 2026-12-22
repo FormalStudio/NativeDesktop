@@ -201,6 +201,51 @@ use nd_backend_gpui::TabGroup as TabGroupInfo;
 mod gate_m6 {
     use super::*;
 
+    pub fn the_tab_bar_replaces_the_automatic_header() {
+        struct ClientDecorated;
+        impl nd_backend_gpui::OsHooks for ClientDecorated {
+            fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+                Some(47.)
+            }
+        }
+
+        let mut cx = headless();
+        let log = Shared::default();
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).hooks(ClientDecorated).start(cx, |app| {
+                open_tab(app, "t", 1, (700., 403.), &log);
+            })
+        });
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        let mut r = Rig { cx, host, log, t: vec![], u: vec![] };
+        r.settle();
+        let first = r.log.borrow().opened[0];
+        let check = |r: &mut Rig, id, header| {
+            let frame = r.bounds(id).size;
+            let content = r.host.read(|app| app.window(id).expect("tab").viewport_size());
+            assert_eq!((frame.width, frame.height, content.width, content.height), (700., 403. + header, 700., 403.));
+        };
+        let add = |r: &mut Rig| {
+            r.cx.update(|cx| r.host.update(cx, |app| assert!(app.request_new_tab(first))));
+            r.settle();
+            r.group(first).selected
+        };
+        check(&mut r, first, 47.);
+        let second = add(&mut r);
+        let bar = r.group(first).layout.bar.expect("tab bar");
+        check(&mut r, second, bar.size.height);
+        r.cx.update(|cx| r.host.update(cx, |app| app.close_window(second)));
+        r.settle();
+        check(&mut r, first, 47.);
+
+        let torn = add(&mut r);
+        let from = center(&r.tab(first, torn));
+        r.drag(torn, from, Point { x: from.x, y: from.y + 200. });
+        assert_ne!(r.handle(torn), r.handle(first));
+        check(&mut r, torn, 47.);
+        check(&mut r, first, 47.);
+    }
+
     pub fn gpui_window_tabs_group_by_name() {
         let r = open(3, 1, false);
         let handle = r.handle(r.t[0]);
@@ -779,6 +824,7 @@ fn golden(view: GoldenView, scheme: Scheme) -> Result<(), String> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: Vec<(&str, fn())> = vec![
+        ("gate_m6::the_tab_bar_replaces_the_automatic_header", gate_m6::the_tab_bar_replaces_the_automatic_header),
         ("gate_m6::gpui_window_tabs_group_by_name", gate_m6::gpui_window_tabs_group_by_name),
         ("gate_m6::gpui_window_tabs_click_selects", gate_m6::gpui_window_tabs_click_selects),
         ("gate_m6::gpui_window_tabs_close_holds_or_closes", gate_m6::gpui_window_tabs_close_holds_or_closes),

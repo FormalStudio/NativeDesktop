@@ -413,6 +413,7 @@ pub(crate) struct Build<'a> {
     pub(crate) under_title: RefCell<Option<AnyElement>>,
     /// Bottom edge of the title rows (toolbar or titlebar) as last laid out, 0 without one.
     pub(crate) title_bottom: Cell<f32>,
+    pub(crate) placed_controls: Cell<bool>,
     /// The header bars of the scaffold being built when its toolbar splits over its panes.
     pub(crate) split: RefCell<Option<crate::drawn::SplitHeaders>>,
     /// The toolbar search field being built to fill its title bar slot (WinUI's TitleBar
@@ -461,6 +462,7 @@ impl<'a> Build<'a> {
             covers: RefCell::default(),
             under_title: RefCell::default(),
             title_bottom: Cell::default(),
+            placed_controls: Cell::default(),
             split: RefCell::default(),
             fill_field: Cell::default(),
             ghost: false,
@@ -769,7 +771,7 @@ impl<'a> Build<'a> {
             NodeKind::Widget(_) if is_button(node.kind) => self.button(id, node, window, cx),
             NodeKind::Widget(w) if w.type_id == std::any::TypeId::of::<WindowControls>() => {
                 let props = node.props.downcast_ref::<WindowControlsProps>().expect("WindowControlsProps");
-                self.window_controls(props, window)
+                self.window_controls(node, props, window)
             }
             // Its bounds are its content's, which the overlay layer places and records after this
             // node's placeholder.
@@ -1380,8 +1382,17 @@ impl<'a> Build<'a> {
 
     /// The OS's own controls where it draws them (macOS traffic lights, server decorations);
     /// drawn buttons only under client-side decorations, for the actions the compositor offers.
-    fn window_controls(&self, props: &WindowControlsProps, window: &mut gpui::Window) -> AnyElement {
-        let cx = ChromeContext { window: self.window_id, at: props.at, look: self.look() };
+    fn window_controls(&self, node: &Node, props: &WindowControlsProps, window: &mut gpui::Window) -> AnyElement {
+        self.placed_controls.set(true);
+        let parent = |node: &Node| node.parent.and_then(|id| self.nodes.get(&id));
+        let in_title_row = std::iter::successors(parent(node), |n| parent(n)).any(crate::window_tabs::is_title_row);
+        let cx = ChromeContext {
+            window: self.window_id,
+            at: props.at,
+            embedded: props.embedded,
+            look: self.look(),
+            in_title_row,
+        };
         if let Some(custom) = self.hooks.window_controls(&cx, window) {
             return custom;
         }
@@ -1439,6 +1450,16 @@ pub fn drawn_controls(cx: &ChromeContext, window: &gpui::Window) -> AnyElement {
 
 pub const CONTROL_WIDTH: f32 = 46.;
 pub const CONTROL_HEIGHT: f32 = 32.;
+
+/// A press on a title bar: it moves the window, and the second of a double click zooms it.
+pub(crate) fn press_title_bar(event: &gpui::MouseDownEvent, window: &mut gpui::Window, cx: &mut App) {
+    cx.stop_propagation();
+    if event.click_count >= 2 {
+        window.zoom_window();
+    } else {
+        start_window_move(window);
+    }
+}
 
 /// The OS move a drag region starts. `ND_DIAG_WINDOW=1` prints `nd: window move` once the request
 /// is out, so a tier 3 test moves the pointer only after the compositor can follow it.

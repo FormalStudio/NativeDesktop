@@ -23,7 +23,11 @@ pub struct ChromeContext {
     pub window: WindowId,
     /// Pinned position (`window_controls().at(..)`); `None` means the OS side.
     pub at: Option<Point>,
+    /// An embedded control group occupies its own slot in the layout.
+    pub embedded: bool,
     pub look: Look,
+    /// The enclosing title row already dims its children when inactive.
+    pub in_title_row: bool,
 }
 
 /// One frame about to be drawn, handed to [`OsHooks::frame_time`].
@@ -77,6 +81,13 @@ pub trait OsHooks: 'static {
         _title_height: f32,
         _gpui_window: &mut gpui::Window,
     ) -> Option<AnyElement> {
+        None
+    }
+
+    /// The height of the title bar nd draws over a window whose app draws none, where the OS
+    /// leaves that to the app (a compositor without server-side decorations). `None` where the
+    /// OS has a title bar of its own, or the window takes none.
+    fn title_bar(&self, _window: WindowId, _gpui_window: &gpui::Window) -> Option<f32> {
         None
     }
 

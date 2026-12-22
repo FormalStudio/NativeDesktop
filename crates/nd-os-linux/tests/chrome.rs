@@ -2,7 +2,7 @@
 
 mod gate_m2 {
     use nd_os_linux::chrome::{
-        ButtonLayout, Capabilities, ChromeState, Control, ControlMetrics, Decorations, describe, plan,
+        ButtonLayout, Capabilities, ChromeState, Control, ControlMetrics, Decorations, Frame, describe, frame, plan,
     };
 
     fn state(decorations: Decorations, capabilities: Capabilities, layout: &str) -> ChromeState {
@@ -60,7 +60,7 @@ mod gate_m2 {
         let p = plan(&state(Decorations::Client, Capabilities::default(), "close,minimize:"), m);
         assert_eq!(p.leading, vec![Control::Close, Control::Minimize]);
         assert!(p.trailing.is_empty());
-        assert_eq!(p.leading_inset, m.padding * 2. + m.size * 2. + m.spacing);
+        assert_eq!(p.leading_inset, m.edge + m.size * 2. + m.spacing + m.margin);
         assert_eq!(p.trailing_inset, 0.);
     }
 
@@ -72,6 +72,16 @@ mod gate_m2 {
             ButtonLayout::parse("minimize,close"),
             ButtonLayout { leading: vec![], trailing: vec![Control::Minimize, Control::Close] }
         );
+    }
+
+    #[test]
+    fn only_a_floating_client_side_window_gets_corners_and_a_shadow() {
+        let client = |tiled, maximized, fullscreen| frame(Decorations::Client, tiled, maximized, fullscreen);
+        assert_eq!(client(false, false, false), Frame::Floating);
+        assert_eq!(client(true, false, false), Frame::Tiled);
+        assert_eq!(client(true, true, false), Frame::None);
+        assert_eq!(client(false, false, true), Frame::None);
+        assert_eq!(frame(Decorations::Server, false, false, false), Frame::None);
     }
 
     #[test]

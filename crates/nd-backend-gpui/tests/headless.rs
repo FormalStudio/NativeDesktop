@@ -116,6 +116,19 @@ impl OsHooks for Captions {
     }
 }
 
+/// An OS that leaves the title bar to the app, as `nd-os-linux` reports GNOME.
+struct ClientDecorated;
+
+impl OsHooks for ClientDecorated {
+    fn titlebar_insets(&self, _: WindowId, _: &gpui::Window) -> Option<TitlebarInsets> {
+        Some(TitlebarInsets { leading: 0., trailing: 40., height: 46. })
+    }
+
+    fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+        Some(47.)
+    }
+}
+
 /// Keeps what each window asked GPUI for, after the backend filled the options in.
 #[derive(Clone, Default)]
 struct Asked(Rc<std::cell::RefCell<Vec<AskedFor>>>);
@@ -395,6 +408,38 @@ mod gate_m2 {
         assert_eq!(count_text(&host, window), "0", "the other window is untouched");
     }
 
+    pub fn resizing_a_centred_window_reports_its_origin() {
+        let mut cx = headless();
+        let mut id = None;
+        let reported = Rc::new(Cell::new(None));
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let observed = reported.clone();
+                let handle = app.open_window(WindowOptions::main("main").size(size(px(400.), px(200.))), |w, cx| {
+                    w.on_frame_changed(move |w, _| observed.set(Some(w.origin())));
+                    cx.new(|_| TitleRow)
+                });
+                id = Some(handle.id());
+            })
+        });
+        settle(&mut cx, &host);
+        assert_eq!(reported.get(), None, "opening is not a frame change");
+        let handle = host.window_handle(id.expect("window")).expect("handle");
+        let origin = cx.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    let origin = window.bounds().origin;
+                    window.resize(size(px(500.), px(300.)));
+                    window.bounds_changed(cx);
+                    assert_eq!(window.bounds().origin, origin);
+                    nd_ui::Point { x: origin.x.as_f32(), y: origin.y.as_f32() }
+                })
+                .expect("window")
+        });
+        settle(&mut cx, &host);
+        assert_eq!(reported.get(), Some(Some(origin)));
+    }
+
     pub fn titlebar_insets_come_from_the_os_hooks() {
         let mut cx = headless();
         let mut window = None;
@@ -418,6 +463,122 @@ mod gate_m2 {
         // The test platform decorates on the server side: the controls draw nothing.
         let controls = node(&host, window, |n| n.role == Role::WindowControls);
         assert!(controls.bounds.is_none_or(|b| b.size.width == 0.), "{:?}", controls.bounds);
+    }
+
+    pub fn embedded_controls_inherit_the_title_rows_opacity() {
+        struct Bar;
+        impl Render for Bar {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                nd_components::toolbar().leading(window_controls().embedded()).title("Places")
+            }
+        }
+
+        struct Controls(Rc<Cell<bool>>);
+        impl OsHooks for Controls {
+            fn window_controls(
+                &self,
+                cx: &nd_backend_gpui::ChromeContext,
+                _: &mut gpui::Window,
+            ) -> Option<gpui::AnyElement> {
+                self.0.set(cx.embedded && cx.in_title_row);
+                None
+            }
+        }
+
+        let mut cx = headless();
+        let embedded = Rc::new(Cell::new(false));
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).hooks(Controls(embedded.clone())).start(cx, |app| {
+                app.open_window(WindowOptions::main("places"), |_, cx| cx.new(|_| Bar));
+            })
+        });
+        settle(&mut cx, &host);
+        assert!(embedded.get());
+    }
+
+    pub fn the_root_fills_the_first_frame_after_a_header_change() {
+        struct Header(Rc<Cell<bool>>);
+        impl OsHooks for Header {
+            fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+                self.0.get().then_some(47.)
+            }
+        }
+        struct Page;
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().id("page").size_full()
+            }
+        }
+
+        let mut cx = headless();
+        let shown = Rc::new(Cell::new(false));
+        let mut id = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).hooks(Header(shown.clone())).start(cx, |app| {
+                let options = WindowOptions::main("main").size(size(px(400.), px(200.)));
+                id = Some(app.open_window(options, |_, cx| cx.new(|_| Page)).id());
+            })
+        });
+        settle(&mut cx, &host);
+        let id = id.expect("window");
+        let handle = host.window_handle(id).expect("handle");
+        for (visible, top) in [(true, 47.), (false, 0.)] {
+            shown.set(visible);
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    })
+                    .expect("window")
+            });
+            let page = by_test_id(&host, id, "page").bounds.expect("page");
+            assert_eq!((page.origin.y, page.size.height), (top, 200.));
+        }
+    }
+
+    pub fn a_window_without_a_title_row_goes_under_a_title_bar() {
+        let mut cx = headless();
+        let mut windows = Vec::new();
+        let changes = Rc::new(Cell::new(0));
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).hooks(ClientDecorated).start(cx, |app| {
+                let options = |id: &'static str| WindowOptions::main(id).size(size(px(400.), px(200.)));
+                let bare = |_: &mut Window, cx: &mut nd_ui::App| {
+                    cx.new(|_| RowWithButton { hovered: Rc::default(), row_taps: Rc::default(), clicks: Rc::default() })
+                };
+                let observed = changes.clone();
+                windows.push(
+                    app.open_window(options("bare"), |window, cx| {
+                        window.on_frame_changed(move |_, _| observed.set(observed.get() + 1));
+                        bare(window, cx)
+                    })
+                    .id(),
+                );
+                windows.push(app.open_window(options("custom").titlebar(nd_ui::Titlebar::Custom), bare).id());
+                windows.push(app.open_window(options("titled"), |_, cx| cx.new(|_| TitleRow)).id());
+            })
+        });
+        let row_y = || by_test_id(&host, windows[0], "row").bounds.expect("row").origin.y;
+        assert_eq!(row_y(), 67., "the first draw includes the header");
+        settle(&mut cx, &host);
+        let height = |w: WindowId| host.read(|app| app.window(w).expect("window").viewport_size().height);
+        assert_eq!(height(windows[0]), 200., "restoring the viewport must preserve the content");
+        let handle = host.window_handle(windows[0]).expect("bare window");
+        let outer = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| handle.update(cx, |_, window, _| window.bounds().size.height).expect("bounds"))
+        };
+        assert_eq!(outer(&mut cx), px(247.));
+        host.job(|_| cx.update(|cx| host.draw(cx)));
+        assert_eq!(outer(&mut cx), px(247.));
+        assert_eq!(row_y(), 67., "automation kept the header");
+        cx.update(|cx| handle.update(cx, |_, window, cx| window.bounds_changed(cx)).unwrap());
+        settle(&mut cx, &host);
+        assert_eq!(changes.get(), 0, "the header was neither a move nor a content resize");
+        assert_eq!(height(windows[1]), 200., "a custom title bar is the app's to draw");
+        assert_eq!(height(windows[2]), 200., "the app drew a title row");
+        let insets = host.read(|app| app.window(windows[0]).expect("window").titlebar_insets());
+        assert_eq!(insets, TitlebarInsets::default(), "the controls are over the title bar, not the content");
     }
 
     pub fn a_window_of_another_app_parents_a_modal_child() {
@@ -1019,7 +1180,23 @@ fn main() {
         ("gate_m2::fluent_access_keys_press_buttons", gate_m2::fluent_access_keys_press_buttons),
         ("gate_m2::fluent_pressed_button_drops_its_elevation", gate_m2::fluent_pressed_button_drops_its_elevation),
         ("gate_m2::windows_open_and_close_with_the_app", gate_m2::windows_open_and_close_with_the_app),
+        (
+            "gate_m2::resizing_a_centred_window_reports_its_origin",
+            gate_m2::resizing_a_centred_window_reports_its_origin,
+        ),
         ("gate_m2::titlebar_insets_come_from_the_os_hooks", gate_m2::titlebar_insets_come_from_the_os_hooks),
+        (
+            "gate_m2::embedded_controls_inherit_the_title_rows_opacity",
+            gate_m2::embedded_controls_inherit_the_title_rows_opacity,
+        ),
+        (
+            "gate_m2::the_root_fills_the_first_frame_after_a_header_change",
+            gate_m2::the_root_fills_the_first_frame_after_a_header_change,
+        ),
+        (
+            "gate_m2::a_window_without_a_title_row_goes_under_a_title_bar",
+            gate_m2::a_window_without_a_title_row_goes_under_a_title_bar,
+        ),
         (
             "gate_m2::a_window_of_another_app_parents_a_modal_child",
             gate_m2::a_window_of_another_app_parents_a_modal_child,

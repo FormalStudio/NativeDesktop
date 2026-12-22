@@ -34,10 +34,10 @@ use wayland_protocols::{
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
-use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
+use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::SerialKind};
 use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
 use gpui::{
-    AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
+    AnyWindowHandle, Bounds, Capslock, ClientFrame, Corners, Decorations, DevicePixels, ExternalDragPayload,
     ForeignParent, FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
     PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
@@ -281,6 +281,10 @@ pub struct WaylandWindowState {
     /// The window geometry and the surface size last committed, for `Configure`.
     committed: (Size<Pixels>, Size<Pixels>),
     client_corner_radii: Corners<Pixels>,
+    client_content_min: Option<Size<Pixels>>,
+    fixed_size: bool,
+    client_frame: Option<ClientFrame>,
+    client_frame_surfaces: ClientFrameSurfaces,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
 }
 
@@ -842,6 +846,14 @@ impl WaylandWindowState {
             client_inset: None,
             committed: (Size::default(), Size::default()),
             client_corner_radii: Corners::default(),
+            client_content_min: if options.is_resizable {
+                options.window_min_size
+            } else {
+                Some(options.bounds.size)
+            },
+            fixed_size: !options.is_resizable,
+            client_frame: None,
+            client_frame_surfaces: ClientFrameSurfaces::default(),
             accesskit_adapter: None,
         })
     }
@@ -883,6 +895,24 @@ impl WaylandWindowState {
         }
         self.display = current_output;
         scale
+    }
+
+    fn update_geometry(&mut self) {
+        let window_geometry = inset_by_tiling(
+            self.bounds.map_origin(|_| px(0.0)),
+            self.inset(),
+            self.tiling,
+        )
+        .map(|v| f32::from(v) as i32)
+        .map_size(|v| if v <= 0 { 1 } else { v });
+
+        self.surface_state.set_geometry(
+            window_geometry.origin.x,
+            window_geometry.origin.y,
+            window_geometry.size.width,
+            window_geometry.size.height,
+        );
+        self.committed = (window_geometry.size.map(|v| px(v as f32)), self.bounds.size);
     }
 
     pub fn inset(&self) -> Pixels {
@@ -1005,6 +1035,9 @@ impl Drop for WaylandWindow {
         // Surface state might contain xdg_toplevel/xdg_surface which can be destroyed now that
         // decorations are gone. layer_surface has no dependencies.
         state.surface_state.destroy();
+
+        // The frame's subsurfaces are roles on the wl_surface.
+        state.client_frame_surfaces = ClientFrameSurfaces::default();
 
         // Viewport must be destroyed before the wl_surface.
         // See https://wayland.app/protocols/viewporter#wp_viewport
@@ -1137,6 +1170,13 @@ impl WaylandWindowStatePtr {
     pub fn add_child(&self, child: ObjectId, blocking: bool) {
         let mut state = self.state.borrow_mut();
         state.children.insert(child, blocking);
+    }
+
+    /// The edge a press on the window's frame resizes, `at` in the coordinates of `surface`;
+    /// `None` when the surface is not one of the frame's.
+    pub fn frame_edge(&self, surface: &ObjectId, at: Point<Pixels>) -> Option<Option<ResizeEdge>> {
+        let edge = self.state.borrow().client_frame_surfaces.edge(surface, at)?;
+        Some(edge.filter(|_| !self.is_blocked()))
     }
 
     pub fn is_blocked(&self) -> bool {
@@ -1382,21 +1422,7 @@ impl WaylandWindowStatePtr {
         let mut state = self.state.borrow_mut();
         state.surface_state.ack_configure(serial);
 
-        let window_geometry = inset_by_tiling(
-            state.bounds.map_origin(|_| px(0.0)),
-            state.inset(),
-            state.tiling,
-        )
-        .map(|v| f32::from(v) as i32)
-        .map_size(|v| if v <= 0 { 1 } else { v });
-
-        state.surface_state.set_geometry(
-            window_geometry.origin.x,
-            window_geometry.origin.y,
-            window_geometry.size.width,
-            window_geometry.size.height,
-        );
-        state.committed = (window_geometry.size.map(|v| px(v as f32)), state.bounds.size);
+        state.update_geometry();
 
         let initial_configure = self.frame_loop.get() == FrameLoop::Unconfigured;
         update_window(state);
@@ -1744,7 +1770,7 @@ impl WaylandWindowStatePtr {
         bounds
     }
 
-    pub fn set_size_and_scale(&self, size: Option<Size<Pixels>>, scale: Option<f32>) {
+    fn set_size_and_scale(&self, size: Option<Size<Pixels>>, scale: Option<f32>, notify: bool) {
         let (size, scale) = {
             let mut state = self.state.borrow_mut();
             if size.is_none_or(|size| size == state.bounds.size)
@@ -1775,10 +1801,12 @@ impl WaylandWindowStatePtr {
             (state.bounds.size, state.scale)
         };
 
-        let callback = self.callbacks.borrow_mut().resize.take();
-        if let Some(mut fun) = callback {
-            fun(size, scale);
-            self.callbacks.borrow_mut().resize = Some(fun);
+        if notify {
+            let callback = self.callbacks.borrow_mut().resize.take();
+            if let Some(mut fun) = callback {
+                fun(size, scale);
+                self.callbacks.borrow_mut().resize = Some(fun);
+            }
         }
 
         let state = self.state.borrow_mut();
@@ -1789,11 +1817,11 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn resize(&self, size: Size<Pixels>) {
-        self.set_size_and_scale(Some(size), None);
+        self.set_size_and_scale(Some(size), None, true);
     }
 
     pub fn rescale(&self, scale: f32) {
-        self.set_size_and_scale(None, Some(scale));
+        self.set_size_and_scale(None, Some(scale), true);
     }
 
     pub fn close(&self) {
@@ -2545,6 +2573,32 @@ impl PlatformWindow for WaylandWindow {
         }
     }
 
+    fn set_client_titlebar_height(&mut self, height: Pixels, size: Size<Pixels>) {
+        let mut state = self.borrow_mut();
+        let WaylandSurfaceState::Xdg(xdg) = &state.surface_state else { return };
+        let min = state.client_content_min.unwrap_or_default();
+        let (w, h) = (f32::from(min.width) as i32, f32::from(min.height + height) as i32);
+        xdg.toplevel.set_min_size(w, h);
+        if state.fixed_size {
+            xdg.toplevel.set_max_size(w, h);
+        }
+        state.window_bounds.size = size;
+        drop(state);
+        // The first configure uses our bounds. A deferred resize loses that race, and
+        // notifying GPUI would reenter the draw that already updated its viewport.
+        self.0.set_size_and_scale(Some(size), None, false);
+        self.borrow_mut().update_geometry();
+    }
+
+    fn set_client_frame(&self, frame: Option<ClientFrame>) {
+        let mut state = self.borrow_mut();
+        if frame != state.client_frame {
+            state.client_frame = frame;
+            update_window(state);
+            self.0.request_redraw();
+        }
+    }
+
     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
         let state = self.borrow();
         if !state.active {
@@ -2841,6 +2895,25 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
     }
 
     region.destroy();
+    update_client_frame(&mut state);
+}
+
+fn update_client_frame(state: &mut WaylandWindowState) {
+    let frame = state.client_frame.as_ref().filter(|_| {
+        state.decorations == WindowDecorations::Client
+            && matches!(state.surface_state, WaylandSurfaceState::Xdg(_))
+    });
+    if let Some(renderer) = &mut state.renderer {
+        renderer.set_corner_radius(frame.map_or(0., |f| f32::from(f.corner_radius) * state.scale));
+    }
+    state.client_frame_surfaces.show(
+        frame,
+        state.bounds.size,
+        state.scale,
+        state.tiling,
+        &state.surface,
+        &state.globals,
+    );
 }
 
 pub(crate) trait WindowDecorationsExt {

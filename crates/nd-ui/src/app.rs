@@ -699,6 +699,13 @@ impl App {
         self.flush_effects();
     }
 
+    /// Records the position the host opened the window at without firing its frame handler.
+    pub fn set_window_origin(&mut self, id: WindowId, origin: nd_core::Point) {
+        if let Some(window) = self.windows.get_mut(&id).and_then(|w| w.window.as_mut()) {
+            window.set_origin(origin);
+        }
+    }
+
     /// The window's frame changed: moved to `origin`, or its content resized (reported through
     /// [`Self::resize_window`]). Hosts call it from a later run loop turn, never inside the OS
     /// callback; it runs the window's [`Window::on_frame_changed`] handler.

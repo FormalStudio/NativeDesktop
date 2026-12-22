@@ -1,0 +1,779 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/fast/composition/wayland.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/fast/composition/wayland.rs
+index b7fca02b..48c18845 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/fast/composition/wayland.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/fast/composition/wayland.rs
+@@ -158,7 +158,7 @@ struct WaylandSubsurface {
+ impl WaylandSubsurface {
+     fn new(globals: &Globals, synchronized: bool) -> anyhow::Result<Self> {
+         anyhow::ensure!(
+-            globals.fast_subcompositor.is_some(),
++            globals.subcompositor.is_some(),
+             "the Wayland compositor does not support wl_subcompositor"
+         );
+         let surface = globals.compositor.create_surface(&globals.qh, ());
+@@ -185,7 +185,7 @@ impl WaylandSubsurface {
+         }
+         if self.subsurface.is_none() {
+             let subcompositor = globals
+-                .fast_subcompositor
++                .subcompositor
+                 .as_ref()
+                 .context("the Wayland compositor does not support wl_subcompositor")?;
+             let subsurface = subcompositor.get_subsurface(&self.surface, parent, &globals.qh, ());
+@@ -651,6 +651,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
+         }
+         composition.renderers_need_recreation = failed;
+     }
++    let corner_radius = state.renderer.as_ref().map_or(0., WgpuRenderer::corner_radius);
+     drop(state);
+ 
+     let mut base_scene = Scene::default();
+@@ -692,6 +693,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
+             }
+             // Synchronized subsurfaces cache this commit until the window
+             // surface commits the base frame below.
++            surface.renderer.set_corner_radius(corner_radius);
+             surface.renderer.draw(&surface_scene);
+         } else {
+             log::error!(
+@@ -708,7 +710,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
+ /// `wl_subcompositor`.
+ pub(crate) fn enable_window_composition(window: &WaylandWindow) -> anyhow::Result<()> {
+     anyhow::ensure!(
+-        window.borrow().globals.fast_subcompositor.is_some(),
++        window.borrow().globals.subcompositor.is_some(),
+         "the Wayland compositor does not support wl_subcompositor"
+     );
+     Ok(())
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland.rs
+index 5e1381b5..00933d82 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland.rs
+@@ -3,6 +3,7 @@ mod client;
+ mod clipboard;
+ mod cursor;
+ mod display;
++mod frame;
+ mod popup;
+ mod serial;
+ pub(crate) mod window;
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
+index ff719f2c..7f3f6545 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
+@@ -88,7 +88,7 @@ use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
+ 
+ use super::{
+     display::{WaylandDisplay, refresh_interval_from_millihertz},
+-    window::{ImeInput, WaylandWindowStatePtr},
++    window::{ImeInput, ResizeEdgeWaylandExt as _, WaylandWindowStatePtr},
+ };
+ 
+ use crate::linux::{
+@@ -110,7 +110,7 @@ use gpui::{
+     FileDragPaths, FileDropEvent, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
+     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
+-    PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ScrollDelta,
++    PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ResizeEdge, ScrollDelta,
+     ScrollEvent, ScrollSource, SharedString, Size, TouchPhase, WindowButtonLayout, WindowKind,
+     WindowParams, point, px, size,
+ };
+@@ -248,7 +248,7 @@ pub struct Globals {
+     pub qh: QueueHandle<WaylandClientStatePtr>,
+     pub activation: Option<xdg_activation_v1::XdgActivationV1>,
+     pub compositor: wl_compositor::WlCompositor,
+-    pub fast_subcompositor: Option<wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
++    pub subcompositor: Option<wayland_client::protocol::wl_subcompositor::WlSubcompositor>,
+     pub cursor_shape_manager: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+     pub data_device_manager: Option<wl_data_device_manager::WlDataDeviceManager>,
+     pub primary_selection_manager:
+@@ -313,7 +313,7 @@ impl Globals {
+                 .bind(&qh, 1..=6, ())
+                 .context("Wayland compositor does not provide xdg_wm_base")?,
+             viewporter: globals.bind(&qh, 1..=1, ()).ok(),
+-            fast_subcompositor: globals.bind(&qh, 1..=1, ()).ok(),
++            subcompositor: globals.bind(&qh, 1..=1, ()).ok(),
+             fractional_scale_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             layer_shell: globals.bind(&qh, 1..=5, ()).ok(),
+@@ -421,6 +421,8 @@ pub(crate) struct WaylandClientState {
+     enter_token: Option<()>,
+     button_pressed: Option<MouseButton>,
+     mouse_focused_window: Option<WaylandWindowStatePtr>,
++    /// The window whose frame the pointer is on, with the frame's surface under it.
++    frame_under_pointer: Option<(WaylandWindowStatePtr, ObjectId)>,
+     keyboard_focused_window: Option<WaylandWindowStatePtr>,
+     loop_handle: LoopHandle<'static, ()>,
+     cursor_style: Option<CursorStyle>,
+@@ -555,7 +557,7 @@ fn file_uri_list(paths: &FileDragPaths) -> String {
+ 
+ pub struct ClickState {
+     last_mouse_button: Option<MouseButton>,
+-    last_click: Instant,
++    last_click_ms: u32,
+     last_location: Point<Pixels>,
+     current_count: usize,
+ }
+@@ -842,6 +844,9 @@ impl WaylandClientStatePtr {
+         {
+             state.mouse_focused_window = Some(window);
+         }
++        state
++            .frame_under_pointer
++            .take_if(|(window, _)| window.ptr_eq(&closed_window));
+         if let Some(window) = state.keyboard_focused_window.take()
+             && !window.ptr_eq(&closed_window)
+         {
+@@ -873,6 +878,39 @@ impl WaylandClientState {
+         self.cursor_hidden_window = Some(focused_window);
+     }
+ 
++    /// The resize cursor of the frame's edge at `position`, for as long as the pointer is on the
++    /// frame: the window's own cursor comes back when it enters the window.
++    fn show_frame_cursor(&mut self, wl_pointer: &wl_pointer::WlPointer, position: Point<Pixels>) {
++        let Some((window, surface)) = &self.frame_under_pointer else {
++            return;
++        };
++        let style = match window.frame_edge(surface, position).flatten() {
++            Some(ResizeEdge::Top) => CursorStyle::ResizeUp,
++            Some(ResizeEdge::Bottom) => CursorStyle::ResizeDown,
++            Some(ResizeEdge::Left) => CursorStyle::ResizeLeft,
++            Some(ResizeEdge::Right) => CursorStyle::ResizeRight,
++            Some(ResizeEdge::TopLeft | ResizeEdge::BottomRight) => {
++                CursorStyle::ResizeUpLeftDownRight
++            }
++            Some(ResizeEdge::TopRight | ResizeEdge::BottomLeft) => {
++                CursorStyle::ResizeUpRightDownLeft
++            }
++            None => CursorStyle::Arrow,
++        };
++        let scale = window.primary_output_scale();
++        let serial = self.serial_tracker.get(SerialKind::MouseEnter);
++        if let Some(cursor_shape_device) = &self.cursor_shape_device {
++            cursor_shape_device.set_shape(serial.as_raw(), to_shape(style));
++        } else {
++            self.cursor.set_icon(
++                wl_pointer,
++                serial.as_raw(),
++                cursor_style_to_icon_names(style),
++                scale,
++            );
++        }
++    }
++
+     fn restore_cursor_after_hide(&mut self) {
+         if self.cursor_hidden_window.take().is_none() {
+             return;
+@@ -1131,7 +1169,7 @@ impl WaylandConnection {
+             },
+             external_drag: None,
+             click: ClickState {
+-                last_click: Instant::now(),
++                last_click_ms: 0,
+                 last_mouse_button: None,
+                 last_location: Point::default(),
+                 current_count: 0,
+@@ -1161,6 +1199,7 @@ impl WaylandConnection {
+             horizontal_modifier: -1.0,
+             button_pressed: None,
+             mouse_focused_window: None,
++            frame_under_pointer: None,
+             keyboard_focused_window: None,
+             loop_handle: handle.clone(),
+             enter_token: None,
+@@ -1651,6 +1690,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
+                         return;
+                     };
+                     if let Some(wl_pointer) = state.wl_pointer.take() {
++                        state.frame_under_pointer = None;
+                         wl_pointer.release();
+                     }
+                     if let Some(wl_keyboard) = state.wl_keyboard.take() {
+@@ -2179,6 +2219,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
+                     }
+                     // Nor does a leave follow a removed pointer: a window left focused
+                     // by it would set its cursor through a pointer that is gone.
++                    state.frame_under_pointer = None;
+                     let window = state.mouse_focused_window.take();
+                     let position = state.mouse_location.take();
+                     let pressed_button = state.button_pressed.take();
+@@ -2603,6 +2644,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                 surface_y,
+                 ..
+             } => {
++                state.frame_under_pointer = None;
+                 let position = point(px(surface_x as f32), px(surface_y as f32));
+                 let position = crate::fast::composition::wayland::pointer_position(
+                     &mut state,
+@@ -2645,9 +2687,18 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                         pressed_button: None,
+                         modifiers,
+                     }));
++                } else if let Some(window) = state
++                    .windows
++                    .values()
++                    .find(|window| window.frame_edge(&surface.id(), position).is_some())
++                    .cloned()
++                {
++                    state.frame_under_pointer = Some((window, surface.id()));
++                    state.show_frame_cursor(wl_pointer, position);
+                 }
+             }
+             wl_pointer::Event::Leave { .. } => {
++                state.frame_under_pointer = None;
+                 if let Some(focused_window) = state.mouse_focused_window.clone() {
+                     let input = PlatformInput::MouseExited(MouseExitEvent {
+                         position: state.mouse_location.unwrap(),
+@@ -2669,6 +2720,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                 surface_y,
+                 ..
+             } => {
++                if state.frame_under_pointer.is_some() {
++                    let position = point(px(surface_x as f32), px(surface_y as f32));
++                    state.mouse_location = Some(position);
++                    state.show_frame_cursor(wl_pointer, position);
++                    return;
++                }
+                 if state.mouse_focused_window.is_none() {
+                     return;
+                 }
+@@ -2725,7 +2782,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                 serial,
+                 button,
+                 state: WEnum::Value(button_state),
+-                ..
++                time,
+             } => {
+                 // Record presses only. Requests referencing this serial (popup grabs,
+                 // interactive moves) are declined when given a release serial.
+@@ -2742,6 +2799,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                 }
+                 let button = linux_button_to_gpui(button);
+                 let Some(button) = button else { return };
++                if let Some((window, surface)) = &state.frame_under_pointer {
++                    if button == MouseButton::Left
++                        && button_state == wl_pointer::ButtonState::Pressed
++                        && let Some(at) = state.mouse_location
++                        && let Some(Some(edge)) = window.frame_edge(surface, at)
++                        && let Some(toplevel) = window.toplevel()
++                    {
++                        toplevel.resize(&state.wl_seat, serial, edge.to_xdg());
++                    }
++                    return;
++                }
+                 if state.mouse_focused_window.is_none() {
+                     return;
+                 }
+@@ -2764,7 +2832,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                                 state = client.borrow_mut();
+                             }
+                         }
+-                        let click_elapsed = state.click.last_click.elapsed();
++                        // A resize or move can delay dispatch past the double-click interval.
++                        let click_elapsed = Duration::from_millis(time.wrapping_sub(state.click.last_click_ms).into());
+ 
+                         if click_elapsed < DOUBLE_CLICK_INTERVAL
+                             && state
+@@ -2781,7 +2850,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                             state.click.current_count = 1;
+                         }
+ 
+-                        state.click.last_click = Instant::now();
++                        state.click.last_click_ms = time;
+                         state.click.last_mouse_button = Some(button);
+                         state.click.last_location = state.mouse_location.unwrap();
+ 
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
+index b5ee17a4..784ff369 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
+@@ -34,10 +34,10 @@ use wayland_protocols::{
+ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
+ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
+ 
+-use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
++use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::SerialKind};
+ use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
+ use gpui::{
+-    AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
++    AnyWindowHandle, Bounds, Capslock, ClientFrame, Corners, Decorations, DevicePixels, ExternalDragPayload,
+     ForeignParent, FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
+     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
+     PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
+@@ -281,6 +281,10 @@ pub struct WaylandWindowState {
+     /// The window geometry and the surface size last committed, for `Configure`.
+     committed: (Size<Pixels>, Size<Pixels>),
+     client_corner_radii: Corners<Pixels>,
++    client_content_min: Option<Size<Pixels>>,
++    fixed_size: bool,
++    client_frame: Option<ClientFrame>,
++    client_frame_surfaces: ClientFrameSurfaces,
+     accesskit_adapter: Option<accesskit_unix::Adapter>,
+ }
+ 
+@@ -842,6 +846,14 @@ impl WaylandWindowState {
+             client_inset: None,
+             committed: (Size::default(), Size::default()),
+             client_corner_radii: Corners::default(),
++            client_content_min: if options.is_resizable {
++                options.window_min_size
++            } else {
++                Some(options.bounds.size)
++            },
++            fixed_size: !options.is_resizable,
++            client_frame: None,
++            client_frame_surfaces: ClientFrameSurfaces::default(),
+             accesskit_adapter: None,
+         })
+     }
+@@ -885,6 +897,24 @@ impl WaylandWindowState {
+         scale
+     }
+ 
++    fn update_geometry(&mut self) {
++        let window_geometry = inset_by_tiling(
++            self.bounds.map_origin(|_| px(0.0)),
++            self.inset(),
++            self.tiling,
++        )
++        .map(|v| f32::from(v) as i32)
++        .map_size(|v| if v <= 0 { 1 } else { v });
++
++        self.surface_state.set_geometry(
++            window_geometry.origin.x,
++            window_geometry.origin.y,
++            window_geometry.size.width,
++            window_geometry.size.height,
++        );
++        self.committed = (window_geometry.size.map(|v| px(v as f32)), self.bounds.size);
++    }
++
+     pub fn inset(&self) -> Pixels {
+         match self.decorations {
+             WindowDecorations::Server => px(0.0),
+@@ -1006,6 +1036,9 @@ impl Drop for WaylandWindow {
+         // decorations are gone. layer_surface has no dependencies.
+         state.surface_state.destroy();
+ 
++        // The frame's subsurfaces are roles on the wl_surface.
++        state.client_frame_surfaces = ClientFrameSurfaces::default();
++
+         // Viewport must be destroyed before the wl_surface.
+         // See https://wayland.app/protocols/viewporter#wp_viewport
+         if let Some(viewport) = &state.viewport {
+@@ -1139,6 +1172,13 @@ impl WaylandWindowStatePtr {
+         state.children.insert(child, blocking);
+     }
+ 
++    /// The edge a press on the window's frame resizes, `at` in the coordinates of `surface`;
++    /// `None` when the surface is not one of the frame's.
++    pub fn frame_edge(&self, surface: &ObjectId, at: Point<Pixels>) -> Option<Option<ResizeEdge>> {
++        let edge = self.state.borrow().client_frame_surfaces.edge(surface, at)?;
++        Some(edge.filter(|_| !self.is_blocked()))
++    }
++
+     pub fn is_blocked(&self) -> bool {
+         let state = self.state.borrow();
+         state.children.values().any(|&blocking| blocking)
+@@ -1382,21 +1422,7 @@ impl WaylandWindowStatePtr {
+         let mut state = self.state.borrow_mut();
+         state.surface_state.ack_configure(serial);
+ 
+-        let window_geometry = inset_by_tiling(
+-            state.bounds.map_origin(|_| px(0.0)),
+-            state.inset(),
+-            state.tiling,
+-        )
+-        .map(|v| f32::from(v) as i32)
+-        .map_size(|v| if v <= 0 { 1 } else { v });
+-
+-        state.surface_state.set_geometry(
+-            window_geometry.origin.x,
+-            window_geometry.origin.y,
+-            window_geometry.size.width,
+-            window_geometry.size.height,
+-        );
+-        state.committed = (window_geometry.size.map(|v| px(v as f32)), state.bounds.size);
++        state.update_geometry();
+ 
+         let initial_configure = self.frame_loop.get() == FrameLoop::Unconfigured;
+         update_window(state);
+@@ -1744,7 +1770,7 @@ impl WaylandWindowStatePtr {
+         bounds
+     }
+ 
+-    pub fn set_size_and_scale(&self, size: Option<Size<Pixels>>, scale: Option<f32>) {
++    fn set_size_and_scale(&self, size: Option<Size<Pixels>>, scale: Option<f32>, notify: bool) {
+         let (size, scale) = {
+             let mut state = self.state.borrow_mut();
+             if size.is_none_or(|size| size == state.bounds.size)
+@@ -1775,10 +1801,12 @@ impl WaylandWindowStatePtr {
+             (state.bounds.size, state.scale)
+         };
+ 
+-        let callback = self.callbacks.borrow_mut().resize.take();
+-        if let Some(mut fun) = callback {
+-            fun(size, scale);
+-            self.callbacks.borrow_mut().resize = Some(fun);
++        if notify {
++            let callback = self.callbacks.borrow_mut().resize.take();
++            if let Some(mut fun) = callback {
++                fun(size, scale);
++                self.callbacks.borrow_mut().resize = Some(fun);
++            }
+         }
+ 
+         let state = self.state.borrow_mut();
+@@ -1789,11 +1817,11 @@ impl WaylandWindowStatePtr {
+     }
+ 
+     pub fn resize(&self, size: Size<Pixels>) {
+-        self.set_size_and_scale(Some(size), None);
++        self.set_size_and_scale(Some(size), None, true);
+     }
+ 
+     pub fn rescale(&self, scale: f32) {
+-        self.set_size_and_scale(None, Some(scale));
++        self.set_size_and_scale(None, Some(scale), true);
+     }
+ 
+     pub fn close(&self) {
+@@ -2545,6 +2573,32 @@ impl PlatformWindow for WaylandWindow {
+         }
+     }
+ 
++    fn set_client_titlebar_height(&mut self, height: Pixels, size: Size<Pixels>) {
++        let mut state = self.borrow_mut();
++        let WaylandSurfaceState::Xdg(xdg) = &state.surface_state else { return };
++        let min = state.client_content_min.unwrap_or_default();
++        let (w, h) = (f32::from(min.width) as i32, f32::from(min.height + height) as i32);
++        xdg.toplevel.set_min_size(w, h);
++        if state.fixed_size {
++            xdg.toplevel.set_max_size(w, h);
++        }
++        state.window_bounds.size = size;
++        drop(state);
++        // The first configure uses our bounds. A deferred resize loses that race, and
++        // notifying GPUI would reenter the draw that already updated its viewport.
++        self.0.set_size_and_scale(Some(size), None, false);
++        self.borrow_mut().update_geometry();
++    }
++
++    fn set_client_frame(&self, frame: Option<ClientFrame>) {
++        let mut state = self.borrow_mut();
++        if frame != state.client_frame {
++            state.client_frame = frame;
++            update_window(state);
++            self.0.request_redraw();
++        }
++    }
++
+     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
+         let state = self.borrow();
+         if !state.active {
+@@ -2841,6 +2895,25 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
+     }
+ 
+     region.destroy();
++    update_client_frame(&mut state);
++}
++
++fn update_client_frame(state: &mut WaylandWindowState) {
++    let frame = state.client_frame.as_ref().filter(|_| {
++        state.decorations == WindowDecorations::Client
++            && matches!(state.surface_state, WaylandSurfaceState::Xdg(_))
++    });
++    if let Some(renderer) = &mut state.renderer {
++        renderer.set_corner_radius(frame.map_or(0., |f| f32::from(f.corner_radius) * state.scale));
++    }
++    state.client_frame_surfaces.show(
++        frame,
++        state.bounds.size,
++        state.scale,
++        state.tiling,
++        &state.surface,
++        &state.globals,
++    );
+ }
+ 
+ pub(crate) trait WindowDecorationsExt {
+diff --git a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/fast/frame.rs b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/fast/frame.rs
+index a51aba0a..980988ab 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/fast/frame.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/fast/frame.rs
+@@ -72,6 +72,7 @@ pub(crate) struct FrameState {
+ /// The GPU objects a frame is recorded with, borrowed from whoever owns them:
+ /// the on-screen renderer, or the pixel tests' surfaceless harness.
+ pub(crate) struct FrameTarget<'a> {
++    pub(crate) corners: Option<(&'a crate::window_corners::WindowCorners, f32)>,
+     pub(crate) device: &'a wgpu::Device,
+     pub(crate) queue: &'a wgpu::Queue,
+     pub(crate) pipelines: &'a WgpuPipelines,
+@@ -140,6 +141,8 @@ impl FrameHost for WgpuRendererCore {
+             InstanceData::Texture { view, .. } => InstanceSource::Texture(view),
+         };
+         Ok(FrameTarget {
++            corners: resources.window_corners.as_ref().filter(|_| self.corner_radius > 0.)
++                .map(|corners| (corners, self.corner_radius)),
+             device: &resources.device,
+             queue: &resources.queue,
+             pipelines: &resources.pipelines,
+@@ -628,6 +631,7 @@ fn record(
+             paths,
+             path_batches: &scenes[main].path_batches,
+             view: frame_view,
++            corners: target.corners,
+             clear: Some(clear),
+             label: "main_pass",
+             globals: target.globals_bind_group,
+@@ -644,6 +648,7 @@ fn record(
+ 
+ /// A scene to draw, where, and with what.
+ pub(crate) struct SceneDraw<'a> {
++    pub(crate) corners: Option<(&'a crate::window_corners::WindowCorners, f32)>,
+     pub(crate) scene: &'a Scene,
+     pub(crate) upload: &'a SceneUpload,
+     pub(crate) paths: &'a PathUpload,
+@@ -963,6 +968,11 @@ pub(crate) fn draw_scene(
+             PrimitiveBatch::Surfaces(_surfaces) => {}
+         }
+     }
++    if let Some((corners, radius)) = draw.corners {
++        let texture = draw.view.texture();
++        let size = gpui::size(gpui::DevicePixels(texture.width() as i32), gpui::DevicePixels(texture.height() as i32));
++        corners.draw(target.queue, &mut pass, size, size, radius);
++    }
+     drop(pass);
+ }
+ 
+diff --git a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/fast/layers/raster.rs b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/fast/layers/raster.rs
+index f3a4f6ee..11bd0e6d 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/fast/layers/raster.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/fast/layers/raster.rs
+@@ -78,6 +78,7 @@ pub(crate) fn rasterize(
+         encoder,
+         &SceneDraw {
+             scene: &tile.scene,
++            corners: None,
+             upload,
+             paths,
+             path_batches,
+diff --git a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/fast/layers/tests.rs b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/fast/layers/tests.rs
+index ff0e48a7..3584c2cc 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/fast/layers/tests.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/fast/layers/tests.rs
+@@ -1103,6 +1103,7 @@ impl FrameHost for Harness {
+     fn target(&self) -> Result<FrameTarget<'_>> {
+         let path_targets = self.path_targets.as_ref();
+         Ok(FrameTarget {
++            corners: None,
+             device: &self.device,
+             queue: &self.queue,
+             pipelines: &self.pipelines,
+diff --git a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/gpui_wgpu.rs b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/gpui_wgpu.rs
+index 6b71d8ae..ac67e894 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/gpui_wgpu.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/gpui_wgpu.rs
+@@ -4,6 +4,7 @@ mod fast;
+ mod wgpu_atlas;
+ mod wgpu_context;
+ mod wgpu_renderer;
++mod window_corners;
+ 
+ pub use cosmic_text_system::*;
+ pub use wgpu;
+diff --git a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/wgpu_renderer.rs b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/wgpu_renderer.rs
+index 191f4858..768ab6cb 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/wgpu_renderer.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/wgpu_renderer.rs
+@@ -201,6 +201,7 @@ pub(crate) struct WgpuResources {
+     pub(crate) path_intermediate_view: Option<wgpu::TextureView>,
+     path_msaa_texture: Option<wgpu::Texture>,
+     pub(crate) path_msaa_view: Option<wgpu::TextureView>,
++    pub(crate) window_corners: Option<crate::window_corners::WindowCorners>,
+ }
+ 
+ struct CachedTextureBindGroup {
+@@ -228,6 +229,8 @@ pub(crate) struct WgpuRendererCore {
+     pub(crate) uses_webgl_instance_data: bool,
+     pub(crate) rendering_params: RenderingParameters,
+     is_bgr: bool,
++    /// See [`WgpuRenderer::set_corner_radius`].
++    pub(crate) corner_radius: f32,
+     dual_source_blending: bool,
+     adapter_info: wgpu::AdapterInfo,
+     pub(crate) target_format: wgpu::TextureFormat,
+@@ -265,6 +268,7 @@ pub struct WgpuRenderer {
+     opaque_alpha_mode: wgpu::CompositeAlphaMode,
+     max_texture_size: u32,
+     pub(crate) is_bgr: bool,
++    corner_radius: f32,
+     failed_frame_count: u32,
+     device_errors: Arc<DeviceErrorState>,
+     observed_error_generation: u64,
+@@ -495,7 +499,10 @@ impl EdgeExtend {
+     ) -> Result<wgpu::SubmissionIndex> {
+         let device = Arc::clone(&core.resources.device);
+         let offscreen = self.target(&device, core.target_format, size);
+-        core.render_frame(scene, &offscreen, size, premultiplied_alpha, clear_color)?;
++        let corner_radius = std::mem::take(&mut core.corner_radius);
++        let rendered = core.render_frame(scene, &offscreen, size, premultiplied_alpha, clear_color);
++        core.corner_radius = corner_radius;
++        rendered?;
+ 
+         let Some((_, _, bind_group)) = &self.target else {
+             unreachable!("created above");
+@@ -527,8 +534,9 @@ impl EdgeExtend {
+             pass.set_pipeline(&self.pipeline);
+             pass.set_bind_group(0, bind_group, &[]);
+             pass.draw(0..3, 0..1);
++            core.round_corners(&mut pass, size, drawable);
+         }
+-        Ok(queue.submit(Some(encoder.finish())))
++        Ok(core.resources.queue.submit(Some(encoder.finish())))
+     }
+ }
+ 
+@@ -780,6 +788,7 @@ impl WgpuRenderer {
+             opaque_alpha_mode,
+             max_texture_size,
+             is_bgr: false,
++            corner_radius: 0.,
+             failed_frame_count: 0,
+             device_errors: Arc::clone(context.errors()),
+             observed_error_generation: 0,
+@@ -1422,6 +1431,20 @@ impl WgpuRenderer {
+         }
+     }
+ 
++    /// The clip shared by the window's composition surfaces, in device pixels.
++    pub fn corner_radius(&self) -> f32 {
++        self.corner_radius
++    }
++
++    /// Clips every frame to a rounded rectangle of `radius` device pixels, 0 for none. The surface
++    /// has to be transparent.
++    pub fn set_corner_radius(&mut self, radius: f32) {
++        self.corner_radius = radius;
++        if let Some(core) = self.core_mut() {
++            core.corner_radius = radius;
++        }
++    }
++
+     pub fn update_transparency(&mut self, transparent: bool) {
+         let new_alpha_mode = if transparent {
+             self.transparent_alpha_mode
+@@ -1767,6 +1790,7 @@ impl WgpuRendererCore {
+                 path_intermediate_view: None,
+                 path_msaa_texture: None,
+                 path_msaa_view: None,
++                window_corners: None,
+             },
+             atlas,
+             path_globals_offset,
+@@ -1777,6 +1801,7 @@ impl WgpuRendererCore {
+             uses_webgl_instance_data,
+             rendering_params,
+             is_bgr: false,
++            corner_radius: 0.,
+             dual_source_blending,
+             adapter_info: context.adapter.get_info(),
+             target_format,
+@@ -1882,6 +1907,12 @@ impl WgpuRendererCore {
+         frame_view: &wgpu::TextureView,
+         clear_color: wgpu::Color,
+     ) -> Result<wgpu::SubmissionIndex> {
++        if self.corner_radius > 0. {
++            let resources = &mut self.resources;
++            resources.window_corners.get_or_insert_with(|| {
++                crate::window_corners::WindowCorners::new(&resources.device, self.target_format)
++            });
++        }
+         if let Some(submission) =
+             crate::fast::frame::record_frame(self, scene, frame_view, clear_color)?
+         {
+@@ -2020,6 +2051,11 @@ impl WgpuRendererCore {
+                     }
+                 }
+             }
++            let size = Size {
++                width: DevicePixels(frame_view.texture().width() as i32),
++                height: DevicePixels(frame_view.texture().height() as i32),
++            };
++            self.round_corners(&mut pass, size, size);
+         }
+ 
+         let submission = self
+@@ -2029,6 +2065,24 @@ impl WgpuRendererCore {
+         Ok(submission)
+     }
+ 
++    /// Rounds the corners of `drawable` in a frame of `size`, whose pass has drawn everything else.
++    fn round_corners(
++        &mut self,
++        pass: &mut wgpu::RenderPass<'_>,
++        size: Size<DevicePixels>,
++        drawable: Size<DevicePixels>,
++    ) {
++        if self.corner_radius <= 0. {
++            return;
++        }
++        let (format, resources) = (self.target_format, &mut self.resources);
++        let device = &resources.device;
++        resources
++            .window_corners
++            .get_or_insert_with(|| crate::window_corners::WindowCorners::new(device, format))
++            .draw(&resources.queue, pass, size, drawable, self.corner_radius);
++    }
++
+     fn write_instances(
+         &mut self,
+         scene: &Scene,
+@@ -2720,7 +2774,7 @@ impl WgpuRenderer {
+         self.state = RendererState::Released;
+         self.atlas.handle_device_lost(context);
+ 
+-        let is_bgr = self.is_bgr;
++        let (is_bgr, corner_radius) = (self.is_bgr, self.corner_radius);
+         *self = Self::new_internal(
+             Some(gpu_context.clone()),
+             context,
+@@ -2731,6 +2785,7 @@ impl WgpuRenderer {
+             self.atlas.clone(),
+         )?;
+         self.set_subpixel_layout(is_bgr);
++        self.set_corner_radius(corner_radius);
+ 
+         log::info!("GPU recovery complete");
+         Ok(())
+@@ -3324,6 +3379,29 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn window_corners_shader_is_valid_wgsl() {
++        validate_wgsl(crate::window_corners::SHADER, naga::valid::Capabilities::empty());
++    }
++
++    #[cfg(target_os = "linux")]
++    #[test]
++    fn headless_renderer_rounds_the_window_corners_over_everything_drawn() -> anyhow::Result<()> {
++        let mut renderer = WgpuHeadlessRenderer::new()?;
++        renderer.core.corner_radius = 16.;
++        let mut scene = Scene::default();
++        scene.insert_primitive(solid_quad(0., 0., 64., 48., gpui::red()));
++        scene.finish();
++        let image = renderer.render_scene_to_image(&scene, device_size(64, 48))?;
++        for (x, y) in [(0, 0), (63, 0), (0, 47), (63, 47)] {
++            assert_eq!(image.get_pixel(x, y).0[3], 0, "the corner at {x},{y} is clear");
++        }
++        for (x, y) in [(32, 0), (0, 24), (63, 24), (32, 47), (5, 5), (32, 24)] {
++            assert_pixel(&image, x, y, [255, 0, 0, 255]);
++        }
++        Ok(())
++    }
++
+     fn validate_wgsl(source: &str, capabilities: naga::valid::Capabilities) {
+         let module = naga::front::wgsl::parse_str(source).expect("shader should parse");
+         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)

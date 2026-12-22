@@ -168,6 +168,17 @@ mod gate_m2 {
     }
 
     #[test]
+    fn real_no_controls_under_labwc() {
+        let labwc = ndshell::labwc::Labwc::start().expect("headless labwc");
+        let probe = Probe::launch(labwc.command(hello_bin()), &[("WAYLAND_DEBUG", "client")]);
+        assert!(probe.wait_for("decorations=server", Duration::from_secs(10)), "{}", probe.log());
+        assert!(probe.wait_for(".attach(wl_buffer", Duration::from_secs(10)), "{}", probe.log());
+        let chrome = probe.last("nd: chrome").expect("chrome");
+        assert!(chrome.contains("controls=none") && chrome.ends_with("insets=0,0"), "{chrome}");
+        assert!(!probe.has(".get_subsurface("), "a server-decorated window created a client frame");
+    }
+
+    #[test]
     fn real_wayland_app_id_is_the_manifest_id() {
         let hyprland = start();
         let (_probe, client) = ready(&hyprland, &[]);
@@ -188,6 +199,41 @@ mod gate_m2 {
         assert!(line.contains("decorations=client"), "no xdg-decoration means client-side:\n{}", app.log());
         assert!(line.contains("close"), "close is always drawn: {line}");
         assert!(!line.contains("insets=0,0"), "the drawn controls reserve titlebar room: {line}");
+    }
+
+    #[test]
+    fn real_fixed_header_preserves_the_content_size() {
+        use nd_ui::prelude::*;
+
+        struct Settings;
+        impl Render for Settings {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                assert_eq!(window.viewport_size().height, 420.);
+                div().size_full()
+            }
+        }
+
+        if std::env::var_os("ND_FIXED_HEADER_PROBE").is_some() {
+            nd_backend_gpui::run(nd_os_linux::LinuxHooks::new("nd.settings"), |app| {
+                let options =
+                    WindowOptions::main("settings").kind(nd_ui::WindowKind::Settings).size(size(px(560.), px(420.)));
+                app.open_window(options, |window, cx| {
+                    window.on_frame_changed(|_, _| eprintln!("unexpected frame change"));
+                    cx.new(|_| Settings)
+                });
+            });
+            return;
+        }
+        let weston = ndshell::weston::Weston::start(1280, 800).expect("headless weston");
+        let mut command = weston.command(std::env::current_exe().unwrap());
+        command.args(["--exact", "gate_m2::real_fixed_header_preserves_the_content_size", "--nocapture"]);
+        let app = Probe::launch(command, &[("ND_FIXED_HEADER_PROBE", "1"), ("WAYLAND_DEBUG", "client")]);
+        assert!(app.wait_for(".attach(wl_buffer", Duration::from_secs(20)), "{}", app.log());
+        for request in [".set_min_size(560, 467)", ".set_max_size(560, 467)", ".set_window_geometry(0, 0, 560, 467)"] {
+            assert!(app.has(request), "missing {request}: {}", app.log());
+        }
+        assert!(!app.has(".set_window_geometry(0, 0, 560, 420)"), "{}", app.log());
+        assert!(!app.has("unexpected frame change"), "{}", app.log());
     }
 
     #[test]

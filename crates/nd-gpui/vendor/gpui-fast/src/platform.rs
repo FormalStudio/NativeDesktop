@@ -38,7 +38,7 @@ pub(crate) type PlatformScreenCaptureFrame =
     objc2_core_foundation::CFRetained<objc2_core_video::CVImageBuffer>;
 
 use crate::{
-    Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds, Corners,
+    Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds, BoxShadow, Corners,
     DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult, Edges, ExternalDragPayload, Font,
     FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId, GpuSpecs, Hsla, ImageSource, Keymap,
     LineLayout, MissingGlyphSink, Pixels, PlatformGestures, PlatformInput, Point, Priority,
@@ -883,6 +883,20 @@ pub struct PresentationTime {
     pub refresh: Option<Duration>,
 }
 
+/// What a platform draws around a window whose decorations are the client's, and how it cuts the
+/// window to shape. See [`crate::Window::set_client_frame`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClientFrame {
+    /// Clips everything the window shows to a rounded rectangle; 0 leaves it square.
+    pub corner_radius: Pixels,
+    /// Drawn outside the window, the first on top.
+    pub shadow: Vec<BoxShadow>,
+    /// How far outside the window a press still resizes it; 0 for a window of a fixed size.
+    pub resize_edge: Pixels,
+    /// How far along an edge from a corner a press resizes both sides.
+    pub resize_corner: Pixels,
+}
+
 /// What window controls this platform supports
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub struct WindowControls {
@@ -1459,6 +1473,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_client_inset(&self, _inset: Pixels) {}
     fn on_configure(&self, _callback: Box<dyn FnMut(Configure)>) {}
     fn set_client_corner_radii(&self, _radii: Corners<Pixels>) {}
+    fn set_client_frame(&self, _frame: Option<ClientFrame>) {}
+
+    /// Resize for a header outside the app's content, including the platform's size hints.
+    fn set_client_titlebar_height(&mut self, _height: Pixels, size: Size<Pixels>) {
+        self.resize(size);
+    }
     fn gpu_specs(&self) -> Option<GpuSpecs>;
 
     /// When the compositor presented this window's latest frame, where the platform measures

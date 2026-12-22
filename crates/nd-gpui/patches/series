@@ -42,3 +42,6 @@
 0040-gpui-windows-tooltips-centre-on-the-pointer-20-px-ab.patch
 0041-gpui-document-the-fullscreen-field-of-a-configure.patch
 0042-gpui_wgpu-keep-the-two-argument-create_surface-that-.patch
+0044-gpui-define-a-client-frame-and-draw-its-shadow-and-c.patch
+0045-gpui-frame-client-decorated-Wayland-windows.patch
+0046-gpui-size-the-root-after-the-view-sets-its-header-he.patch

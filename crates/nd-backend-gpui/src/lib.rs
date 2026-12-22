@@ -45,4 +45,4 @@ pub use host::{AppJob, AppSender, GpuiHost, HostBuilder, NdView, prefer_x11, run
 pub use os::{ChromeContext, FrameRequest, NoOsHooks, OsHooks};
 pub use overlay::{GpuiChrome, MenuResponse, MenuRow};
 pub use render::Look;
-pub use window_tabs::TabGroup;
+pub use window_tabs::{TabGroup, user_close};

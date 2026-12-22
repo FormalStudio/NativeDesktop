@@ -61,6 +61,7 @@ pub(crate) struct Surface {
     touched: u64,
     /// The GPUI window's bounds on screen as of its last draw.
     bounds: Option<Rect>,
+    header_height: f32,
     layout: LayoutSink,
     /// The tab order `layout` was painted in.
     painted: Vec<WindowId>,
@@ -144,6 +145,7 @@ impl Groups {
                 view: None,
                 touched: 0,
                 bounds: None,
+                header_height: 0.,
                 layout: LayoutSink::default(),
                 painted: Vec::new(),
                 titles: HashMap::new(),
@@ -227,7 +229,8 @@ pub(crate) struct CloseHook(pub Rc<CloseFn>);
 
 impl gpui::Global for CloseHook {}
 
-pub(crate) fn user_close(window: &mut gpui::Window, cx: &mut gpui::App) {
+/// Closes a window as its close button does, the app asked first (3.13).
+pub fn user_close(window: &mut gpui::Window, cx: &mut gpui::App) {
     match cx.try_global::<CloseHook>().map(|h| h.0.clone()) {
         Some(close) => close(window.window_handle(), cx),
         None => window.remove_window(),
@@ -258,19 +261,32 @@ impl Inner {
         }
     }
 
-    /// Whether the window's tree has a title row for the bar to sit under.
-    fn has_title_row(&self, window: WindowId) -> bool {
+    fn tree_has(&self, window: WindowId, matches: impl Fn(&crate::backend::Node) -> bool) -> Option<bool> {
         let state = self.backend.state.borrow();
-        let Some(root) = state.windows.get(&window).and_then(|w| w.root) else { return false };
+        let root = state.windows.get(&window)?.root?;
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
             let Some(node) = state.nodes.get(&id) else { continue };
-            if is_title_row(node) {
-                return true;
+            if matches(node) {
+                return Some(true);
             }
             stack.extend(node.children.iter().copied());
         }
-        false
+        Some(false)
+    }
+
+    /// Wait for the first tree before reserving space for a header.
+    pub(crate) fn needs_title_bar(&self, window: WindowId) -> bool {
+        let mut windows = self.windows.borrow_mut();
+        let Some(host) = windows.get_mut(&window) else { return false };
+        let Ok(app) = self.app.try_borrow() else { return host.needs_title_bar };
+        host.needs_title_bar = app.window(window).is_some_and(|w| w.options().titlebar == nd_ui::Titlebar::Native)
+            && self.tree_has(window, |node| {
+                is_title_row(node)
+                    || node.props.downcast_ref::<nd_ui::WindowControlsProps>().is_some()
+                    || node.props.downcast_ref::<nd_ui::DivProps>().is_some_and(|d| d.titlebar_insets)
+            }) == Some(false);
+        host.needs_title_bar
     }
 
     /// A group window's GPUI root.
@@ -343,7 +359,7 @@ impl Inner {
         let theme = self.backend.state.borrow().theme.window_theme(selected).clone();
         let look = TabLook::of(&theme);
         let shown = tabs.len() > 1;
-        let under_title = shown && self.has_title_row(selected);
+        let under_title = shown && self.tree_has(selected, is_title_row) == Some(true);
         let marks = Marks::default();
         let index = tabs.iter().position(|t| *t == selected);
         let bar_tabs: Vec<BarTab> = titles.iter().map(|t| BarTab { title: t.clone(), closable: true }).collect();
@@ -372,13 +388,24 @@ impl Inner {
         if !shown {
             *layout.borrow_mut() = BarLayout::default();
         }
+        let size = if shown && !self.single_canvas {
+            let header =
+                if !under_title && self.hooks.title_bar(selected, window).is_some() { look.bar_height() } else { 0. };
+            window.set_client_titlebar_height(px(header));
+            if let Some(s) = self.groups.borrow_mut().surfaces.get_mut(&surface) {
+                s.header_height = header;
+            }
+            Size { height: window.viewport_size().height.as_f32(), ..size }
+        } else {
+            size
+        };
         let (content, top) = if under_title {
             (self.render_window_at(selected, size, insets, bar, window, cx), None)
         } else if shown {
             let size = Size { width: size.width, height: (size.height - look.bar_height()).max(1.) };
             (self.render_window_at(selected, size, TitlebarInsets::default(), None, window, cx), bar)
         } else {
-            (self.render_window_at(selected, size, insets, None, window, cx), None)
+            (self.render_titled(selected, size, insets, window, cx), None)
         };
         let overview = (overview && shown).then(|| {
             let weak = Rc::downgrade(self);
@@ -601,7 +628,8 @@ impl Inner {
             Some((_, false, _)) => return,
             None if groups.surfaces[&surface].tabs.len() > 1 => {
                 let viewport = window.viewport_size();
-                let size = Size { width: viewport.width.as_f32(), height: viewport.height.as_f32() };
+                let height = (viewport.height.as_f32() - groups.surfaces[&surface].header_height).max(1.);
+                let size = Size { width: viewport.width.as_f32(), height };
                 let at = Point { x: global.x - press.grab.x, y: global.y - press.grab.y };
                 groups.requests.push(Request::TearOff { tab: press.tab, at, size });
             }

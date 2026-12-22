@@ -78,8 +78,21 @@ The close, minimize, and zoom controls belong to the OS. You choose where they s
   behavior. Notes puts one at the leading edge of its toolbar.
 - With no arguments, the controls stay where the OS puts them.
 
-On Linux, the framework draws the controls only when the compositor leaves decorations to the
-client and lists the action. Under Hyprland, nothing is drawn and nothing takes space.
+On Wayland, nd leaves server-side decorations entirely to the compositor.
+On GNOME, nd draws the frame and places the controls over the title row. If you already placed
+`window_controls()`, nd uses that placement. A `Titlebar::Native` window with no title row gets
+a header bar with the window title. In a floating window, the bar sits above the requested
+content size and minimum size. You can save `viewport_size()` and restore it with `size` on
+the next launch. Drag the bar to move the window or double-click to maximize and restore it.
+
+The controls follow changes to the desktop's `button-layout` while the window is open. Close
+goes through the app's close handler. Minimize and maximize appear only when the window and
+compositor allow them.
+
+A floating GNOME window clips its contents to rounded corners. Its shadow softens when it loses
+focus. Drag any edge or corner to resize a resizable window. Tiling removes the shadow and
+squares the corners. Only the free edges still resize. Maximizing removes the frame, and full
+screen also hides the controls.
 
 `drag_region()` is a `div` whose background moves the window. Pointer-down starts the OS move. A
 double click zooms the window on macOS and maximizes it on other platforms. Buttons and other
