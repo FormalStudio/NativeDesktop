@@ -110,7 +110,8 @@ right-to-left layouts.
 
 <!-- docs:snippet examples/overrides/src/lib.rs#titlebar -->
 
-`window_controls()` places the real buttons. With no argument, they take the slot that
+On Linux with client-side decorations, a toolbar or titlebar draws the buttons automatically.
+Use `window_controls()` for an explicit placement. With no argument, they take the slot that
 `titlebar()` reserves. `.at(point(..))` pins them at window coordinates. Hello uses it to put the
 traffic lights where its layout wants them:
 

@@ -1251,7 +1251,13 @@ impl Inner {
             (theme.preset != nd_theme::Preset::MacOs).then(|| theme.text_styles[nd_theme::TextStyle::Body])
         };
         let look = crate::render::Look::of(state.theme.window_theme(id));
-        let overlay = self.hooks.window_overlay(id, look, build.title_bottom.get(), window);
+        let title = build.title_bottom.get();
+        let overlay = self.hooks.window_overlay(id, look, title.unwrap_or_default(), window).or_else(|| {
+            if title.is_none() || build.placed_controls.get() || (insets.leading == 0. && insets.trailing == 0.) {
+                return None;
+            }
+            self.hooks.window_controls(&crate::os::ChromeContext { window: id, at: None, look }, window)
+        });
         let mut paints = build.take_paints();
         paints.extend(ghost_paints);
         drop(state);

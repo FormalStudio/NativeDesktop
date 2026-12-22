@@ -121,6 +121,8 @@ impl OsHooks for LinuxHooks {
             let (hover, active) = (tint(0.15), tint(0.3));
             div()
                 .id(control.name())
+                .role(gpui::Role::Button)
+                .aria_label(control.name())
                 .size(px(m.size))
                 .rounded_full()
                 .flex()
