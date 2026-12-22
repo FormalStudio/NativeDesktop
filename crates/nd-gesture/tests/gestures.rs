@@ -212,6 +212,28 @@ mod gate_m4 {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn shelf_yields_to_the_outer_scroller_after_a_missed_stop() {
+        let mut router = GestureRouter::default();
+        let (shelf, outer) = (NodeId(1), NodeId(2));
+        let set = GestureSet { scroll: Axes { horizontal: true, vertical: false }, ..GestureSet::default() };
+        router.set_scroll_extent(outer, &set, size(400., 600.), size(1000., 600.));
+        let mut moved = |time, forward| {
+            let inner =
+                GestureSet { external_scroll: Some(HorizontalRoom { back: true, forward }), ..GestureSet::default() };
+            let hit = [
+                HitEntry { node: shelf, gestures: &inner, bounds: BOUNDS },
+                HitEntry { node: outer, gestures: &set, bounds: BOUNDS },
+            ];
+            router.scroll(&scroll(ScrollPhase::Changed, p(20., 0.), time), &hit)
+        };
+        let routed = [Output::ExternalScroll { node: shelf, dx: 20. }];
+        assert_eq!(moved(0., true), routed);
+        assert_eq!(moved(1., false), routed);
+        assert_eq!(moved(3., false), [Output::Scroll { node: outer, offset: p(20., 0.) }]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn xi2_only_an_explicit_stop_can_navigate() {
         let mut router = GestureRouter::default();
         let page = GestureSet { navigate: true, ..GestureSet::default() };

@@ -83,6 +83,9 @@ pub const IMPLICIT_SCROLL_END: f64 = 0.1;
 #[cfg(target_os = "linux")]
 const PENDING_SCROLL_TIMEOUT: f64 = 0.5;
 
+#[cfg(target_os = "linux")]
+const PENDING_EXTERNAL_TIMEOUT: f64 = 1.5;
+
 /// A window's gesture state: the pointer arena, the scroll arbiter, every scroller's physics and
 /// every row's swipe state. The backend feeds it raw input with the hit path and applies its
 /// [`Output`]s; it calls [`Self::step`] once per frame while [`Self::needs_frame`].
@@ -96,7 +99,7 @@ pub struct GestureRouter {
     #[cfg(target_os = "linux")]
     pending_scroll: Option<(Vec<Candidate>, Point, f64)>,
     #[cfg(target_os = "linux")]
-    pending_external: Option<NodeId>,
+    pending_external: Option<(NodeId, f64)>,
     momentum_target: Option<NodeId>,
     pinch_targets: Option<(Option<NodeId>, Option<NodeId>)>,
     navigation: Option<(NodeId, SpringMotion)>,
@@ -382,7 +385,9 @@ impl GestureRouter {
         }
         #[cfg(target_os = "linux")]
         let pending = {
-            if input.phase != ScrollPhase::Changed {
+            if input.phase != ScrollPhase::Changed
+                || self.pending_external.is_some_and(|(_, last)| input.time - last >= PENDING_EXTERNAL_TIMEOUT)
+            {
                 self.pending_external = None;
             }
             self.pending_scroll.take()
@@ -503,7 +508,7 @@ impl GestureRouter {
             }
         }
         #[cfg(target_os = "linux")]
-        if let Some(id) = self.pending_external
+        if let Some((id, _)) = self.pending_external
             && !candidates.iter().any(|c| matches!(c, Candidate::External(node, _) if *node == id))
         {
             self.pending_external = None;
@@ -575,7 +580,7 @@ impl GestureRouter {
         out: &mut Vec<Output>,
     ) -> Option<Route> {
         #[cfg(target_os = "linux")]
-        if let Some(node) = self.pending_external.take()
+        if let Some((node, _)) = self.pending_external.take()
             && axis == Axis::Horizontal
         {
             return Some(Route::External(node));
@@ -716,7 +721,7 @@ impl GestureRouter {
             {
                 // A pause without an XI2 stop can still have fingers on the touchpad.
                 if let Some(Route::External(node)) = session.route {
-                    self.pending_external = Some(node);
+                    self.pending_external = Some((node, last));
                 } else if session.lock.is_none() && !session.candidates.is_empty() {
                     self.pending_scroll = Some((std::mem::take(&mut session.candidates), session.accumulated, last));
                 }
