@@ -236,7 +236,7 @@ pub(crate) fn contains(r: &Rect, x: f32, y: f32) -> bool {
     x >= r.origin.x && y >= r.origin.y && x < r.origin.x + r.size.width && y < r.origin.y + r.size.height
 }
 
-/// Records the bounds GPUI laid its child out at.
+/// Records what shows of the bounds GPUI laid its child out at.
 struct Measured {
     inner: AnyElement,
     sink: Box<dyn Fn(Rect)>,
@@ -281,11 +281,12 @@ impl gpui::Element for Measured {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) {
+        let shown = bounds.intersect(&window.content_mask().bounds);
         (self.sink)(Rect::new(
-            bounds.origin.x.as_f32(),
-            bounds.origin.y.as_f32(),
-            bounds.size.width.as_f32(),
-            bounds.size.height.as_f32(),
+            shown.origin.x.as_f32(),
+            shown.origin.y.as_f32(),
+            shown.size.width.as_f32(),
+            shown.size.height.as_f32(),
         ));
         self.inner.prepaint(window, cx);
     }
@@ -369,13 +370,18 @@ pub fn tab_bar_view(
     let tall = fluent.map_or(look.tab_height + look.padding + px(1.), |f| f.height);
     let text_size = fluent.map_or(look.text_size, |f| f.text_size);
     // WinUI's tabs keep their own width, so the add button follows the last one.
-    let mut row = div()
-        .flex()
-        .flex_row()
-        .when(fluent.is_none(), |r| r.flex_1())
-        .min_w_0()
-        .occlude()
-        .map(|r| if attached { r.items_start().h(tall) } else { r.items_center().h(look.tab_height) });
+    let mut row =
+        div()
+            .flex()
+            .flex_row()
+            .when(fluent.is_none(), |r| r.flex_1())
+            .min_w_0()
+            .occlude()
+            // A tab too narrow for its close button would push it over what follows the row, the
+            // window controls included.
+            .map(|r| {
+                if attached { r.items_start().h(tall) } else { r.items_center().h(look.tab_height).overflow_hidden() }
+            });
     for (i, tab) in bar.tabs.iter().enumerate() {
         let selected = bar.selected == Some(i);
         let next_selected = bar.selected == Some(i + 1);

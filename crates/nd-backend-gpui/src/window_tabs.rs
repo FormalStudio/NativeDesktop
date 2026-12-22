@@ -6,7 +6,7 @@
 //! the host's next pump (3.13).
 //!
 //! The bar hides while a group window holds one tab, as `AdwTabBar`'s autohide does. It sits
-//! under the selected tab's title row (its toolbar or titlebar) when it has one, else at the top
+//! under the selected tab's title row (its toolbar or titlebar) when it shows one, else at the top
 //! of the window, where it keeps clear of the window controls and moves the window.
 //!
 //! Tear-off is drop-to-new-window everywhere: GPUI has no `xdg-toplevel-drag`, so a torn tab
@@ -31,6 +31,10 @@ use crate::tab_bar::{
     Bar, BarInput, BarLayout, BarTab, LayoutSink, OverviewInput, TabLook, contains, drag_preview, overview_view,
     tab_bar_view,
 };
+
+/// Builds a group window's tab bar once its place is known: the window's top row (`true`), or
+/// under a title row.
+pub(crate) type PlaceBar = Box<dyn FnOnce(bool) -> AnyElement>;
 
 /// A GPUI window (or, on a single canvas, an in-canvas window) showing a tab group.
 pub(crate) type SurfaceId = u64;
@@ -360,30 +364,31 @@ impl Inner {
         let look = TabLook::of(&theme);
         let shown = tabs.len() > 1;
         let under_title = shown && self.tree_has(selected, is_title_row) == Some(true);
-        let marks = Marks::default();
+        let marks = Rc::new(Marks::default());
         let index = tabs.iter().position(|t| *t == selected);
         let bar_tabs: Vec<BarTab> = titles.iter().map(|t| BarTab { title: t.clone(), closable: true }).collect();
-        let bar = shown.then(|| {
-            let bar = Bar {
+        let bar = shown.then(|| -> PlaceBar {
+            let mut bar = Bar {
                 tabs: bar_tabs.clone(),
                 selected: index,
                 add: new_tab,
                 overview: true,
                 enabled: true,
-                insets: if under_title { (0., 0.) } else { (insets.leading, insets.trailing) },
-                drag_region: !under_title,
+                insets: (0., 0.),
+                drag_region: false,
                 label: None,
                 attached: false,
                 menus: false,
             };
-            tab_bar_view(
-                "nd-tabbar",
-                &bar,
-                &theme,
-                Some(self.bar_input(surface, tabs.clone())),
-                Some(layout.clone()),
-                &marks,
-            )
+            let (theme, layout, marks) = (theme.clone(), layout.clone(), marks.clone());
+            let on_input = self.bar_input(surface, tabs.clone());
+            Box::new(move |top_row| {
+                if top_row {
+                    bar.insets = (insets.leading, insets.trailing);
+                    bar.drag_region = true;
+                }
+                tab_bar_view("nd-tabbar", &bar, &theme, Some(on_input), Some(layout), &marks)
+            })
         });
         if !shown {
             *layout.borrow_mut() = BarLayout::default();
@@ -403,7 +408,10 @@ impl Inner {
             (self.render_window_at(selected, size, insets, bar, window, cx), None)
         } else if shown {
             let size = Size { width: size.width, height: (size.height - look.bar_height()).max(1.) };
-            (self.render_window_at(selected, size, TitlebarInsets::default(), None, window, cx), bar)
+            (
+                self.render_window_at(selected, size, TitlebarInsets::default(), None, window, cx),
+                bar.map(|place| place(true)),
+            )
         } else {
             (self.render_titled(selected, size, insets, window, cx), None)
         };
@@ -438,7 +446,7 @@ impl Inner {
                 drag_preview(&title, &theme, at, p.width)
             })
         };
-        self.record_tab_marks(selected, marks, &theme);
+        self.record_tab_marks(selected, &marks, &theme);
         let listener = shown.then(|| self.drag_listener(surface));
         let mut root = div().size_full().relative().flex().flex_col();
         root = match top {
@@ -449,7 +457,7 @@ impl Inner {
     }
 
     /// The bar's colours, for the window's appearance audit beside what its tree painted.
-    fn record_tab_marks(&self, window: WindowId, marks: Marks, theme: &nd_theme::Theme) {
+    fn record_tab_marks(&self, window: WindowId, marks: &Marks, theme: &nd_theme::Theme) {
         let marks = marks.take();
         if marks.is_empty() {
             return;

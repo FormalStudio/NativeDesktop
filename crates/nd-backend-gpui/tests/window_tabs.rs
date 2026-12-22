@@ -5,7 +5,7 @@
 //!
 //! `ND_UPDATE_GOLDENS=1` rewrites the goldens: `tests/goldens/<os>/tabs-<view>-<scheme>.png`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -302,6 +302,140 @@ mod gate_m6 {
             }
             r.click(t[1], center(&layout.tabs[0]));
             assert_eq!(r.group(t[1]).selected, t[0], "a tab in the pane takes the press");
+        }
+    }
+
+    /// With its title row in a pane that is away, a window's tab bar is its top row, beside the
+    /// controls. No panel over the content takes the bar along.
+    pub fn tabs_keep_clear_of_the_controls_when_the_title_row_folds() {
+        #[derive(Clone)]
+        struct Controls(TitlebarInsets, Rc<Cell<Rect>>);
+        impl nd_backend_gpui::OsHooks for Controls {
+            fn titlebar_insets(&self, _: WindowId, _: &gpui::Window) -> Option<TitlebarInsets> {
+                Some(self.0)
+            }
+
+            fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+                Some(47.)
+            }
+
+            fn window_controls(
+                &self,
+                cx: &nd_backend_gpui::ChromeContext,
+                _: &mut gpui::Window,
+            ) -> Option<gpui::AnyElement> {
+                use gpui::{IntoElement as _, Styled as _};
+                let row = self.1.clone();
+                let place = gpui::canvas(
+                    move |b, _, _| {
+                        let (at, size) = (b.origin, b.size);
+                        row.set(Rect::new(at.x.as_f32(), at.y.as_f32(), size.width.as_f32(), size.height.as_f32()));
+                    },
+                    |_, (), _, _| {},
+                );
+                let place = place.absolute().top_0().left_0().right_0();
+                Some(if cx.fills_title_row { place.bottom(px(1.)) } else { place.h(px(46.)) }.into_any_element())
+            }
+        }
+        struct Folding {
+            panel: bool,
+        }
+        impl Render for Folding {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let panel = self.panel.then(|| panel("panel").child(titlebar().title("Panel")));
+                scaffold()
+                    .sidebar(sidebar().width(px(220.)).child(titlebar().title("Places")))
+                    .content(div().id("page").size_full().children(panel))
+            }
+        }
+
+        for ((leading, trailing), count) in
+            [(0., 114.), (114., 0.), (40., 80.)].into_iter().flat_map(|sides| [(sides, 2), (sides, 12)])
+        {
+            let mut cx = headless();
+            let row = Rc::new(Cell::default());
+            let mut views = Vec::new();
+            let host = cx.update(|cx| {
+                let hooks = Controls(TitlebarInsets { leading, trailing, height: 46. }, row.clone());
+                GpuiHost::builder().quit_when_empty(false).hooks(hooks).start(cx, |app| {
+                    for n in 0..count {
+                        let options = WindowOptions::main(format!("t{n}")).size(gpui::size(px(800.), px(600.)));
+                        let handle = app.open_window(options.tab_group("t"), |window, cx| {
+                            if count == 2 {
+                                window.on_new_tab(|_, _| {});
+                            }
+                            cx.new(|_| Folding { panel: false })
+                        });
+                        views.push((handle.id(), handle.root().clone()));
+                    }
+                })
+            });
+            let mut theme = nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita);
+            let mut os = theme.os().clone();
+            os.metrics.reduce_motion = Some(true);
+            theme.set_os(os);
+            host.backend().set_theme(theme);
+            let t: Vec<WindowId> = views.iter().map(|(id, _)| *id).collect();
+            let (shown, view) = views.pop().expect("tabs");
+            let mut r = Rig { cx, host, log: Shared::default(), t, u: vec![] };
+            r.settle();
+            let toggle = |r: &mut Rig| {
+                r.cx.update(|cx| {
+                    r.host.update(cx, |app| app.window_command(shown, WindowCommand::ToggleSidebar));
+                });
+                r.settle();
+            };
+            let show_panel = |r: &mut Rig, on: bool| {
+                r.cx.update(|cx| {
+                    r.host.update(cx, |app| {
+                        view.update(app, |v, cx| {
+                            v.panel = on;
+                            cx.notify();
+                        })
+                    })
+                });
+                r.settle();
+            };
+            let clear = |r: &mut Rig, width: f32, when: &str| {
+                let case = format!("{when}, {width} wide, controls {leading} and {trailing}, {count} tabs");
+                let layout = r.group(shown).layout;
+                let bar = layout.bar.expect("tab bar");
+                assert_eq!((bar.origin, bar.size.width), (Point::default(), width), "{case}");
+                let closes = layout.closes.iter().flatten().filter(|c| c.size.width > 0.);
+                for part in layout.tabs.iter().chain(closes).chain(&layout.add).chain(&layout.overview) {
+                    assert!(
+                        part.origin.x >= leading && part.origin.x + part.size.width <= width - trailing,
+                        "{part:?} is under the window controls: {case}"
+                    );
+                }
+                let page = by_test_id(&r.host, shown, "page").and_then(|n| n.bounds).expect("laid out");
+                assert_eq!(page, Rect::new(0., bar.size.height, width, 600. - bar.size.height), "{case}");
+                assert_eq!(r.bounds(shown).size, Size { width, height: 600. }, "{case}");
+                assert_eq!(row.get(), Rect::new(0., 0., width, bar.size.height - 1.), "controls centre in it: {case}");
+            };
+
+            assert!(r.group(shown).layout.bar.expect("tab bar").origin.y >= 46., "under the sidebar's title row");
+            toggle(&mut r);
+            let handle = r.handle(shown);
+            for width in [800., 480., 360., 300.] {
+                r.cx.update(|cx| {
+                    handle.update(cx, |_, w, cx| (w.resize(gpui::size(px(width), px(600.))), w.bounds_changed(cx)))
+                })
+                .expect("window");
+                r.settle();
+                clear(&mut r, width, "sidebar away");
+                show_panel(&mut r, true);
+                clear(&mut r, width, "panel open");
+                show_panel(&mut r, false);
+                if width < 540. {
+                    toggle(&mut r);
+                    clear(&mut r, width, "sidebar over the content");
+                    toggle(&mut r);
+                }
+            }
+            let first = center(&r.group(shown).layout.tabs[0]);
+            r.click(shown, first);
+            assert_eq!(r.group(shown).selected, r.t[0], "a tab beside the controls takes the press");
         }
     }
 
@@ -953,6 +1087,10 @@ fn main() {
     let tests: Vec<(&str, fn())> = vec![
         ("gate_m6::the_tab_bar_replaces_the_automatic_header", gate_m6::the_tab_bar_replaces_the_automatic_header),
         ("gate_m6::tabs_go_under_the_split_headers", gate_m6::tabs_go_under_the_split_headers),
+        (
+            "gate_m6::tabs_keep_clear_of_the_controls_when_the_title_row_folds",
+            gate_m6::tabs_keep_clear_of_the_controls_when_the_title_row_folds,
+        ),
         ("gate_m6::every_tab_knows_the_windows_origin", gate_m6::every_tab_knows_the_windows_origin),
         ("gate_m6::gpui_window_tabs_group_by_name", gate_m6::gpui_window_tabs_group_by_name),
         ("gate_m6::gpui_window_tabs_click_selects", gate_m6::gpui_window_tabs_click_selects),

@@ -411,7 +411,7 @@ pub(crate) struct Build<'a> {
     /// What covers each node built so far once its fill and its children have painted.
     covers: RefCell<HashMap<NodeId, Hsla>>,
     /// A group window's tab bar, placed under the first title row (toolbar or titlebar) built.
-    pub(crate) under_title: RefCell<Option<AnyElement>>,
+    pub(crate) under_title: RefCell<Option<crate::window_tabs::PlaceBar>>,
     /// Bottom edge of the title rows (toolbar or titlebar) as last laid out, 0 without one.
     pub(crate) title_bottom: Cell<f32>,
     pub(crate) placed_controls: Cell<bool>,
@@ -656,8 +656,17 @@ impl<'a> Build<'a> {
     /// The group window's tab bar for the title row `id`, once. It dims with the row in an
     /// inactive window, as libadwaita's tab bar does.
     pub(crate) fn take_tab_bar(&self, id: NodeId, window: &mut gpui::Window) -> Option<AnyElement> {
-        let bar = self.under_title.borrow_mut().take()?;
-        Some(div().w_full().opacity(1. - 0.5 * self.inactive(id, window)).child(bar).into_any_element())
+        let place = self.under_title.borrow_mut().take()?;
+        Some(div().w_full().opacity(1. - 0.5 * self.inactive(id, window)).child(place(false)).into_any_element())
+    }
+
+    /// The children of a panel over the window's content. A title row in there is the panel's,
+    /// so the group window's tab bar stays out of it.
+    pub(crate) fn panel_children(&self, node: &Node, window: &mut gpui::Window, cx: &mut App) -> Vec<AnyElement> {
+        let bar = self.under_title.take();
+        let children = node.children.iter().map(|c| self.node(*c, window, cx)).collect();
+        self.under_title.replace(bar);
+        children
     }
 
     /// Whether `id`'s subtree holds a native surface ([`crate::custom::CustomWidget::native_surface`]).

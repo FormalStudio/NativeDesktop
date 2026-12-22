@@ -1229,13 +1229,13 @@ impl Inner {
     }
 
     /// The app window's tree at `size`. `under_title` (a group window's tab bar) goes under the
-    /// tree's title row, or above the tree when it has none.
+    /// tree's title row, or above the tree when it draws none.
     pub(crate) fn render_window_at(
         self: &Rc<Self>,
         id: WindowId,
         size: Size,
         insets: TitlebarInsets,
-        under_title: Option<AnyElement>,
+        under_title: Option<crate::window_tabs::PlaceBar>,
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> AnyElement {
@@ -1333,15 +1333,18 @@ impl Inner {
         *build.under_title.borrow_mut() = under_title;
         let header_row = self.backend.header_rows.borrow_mut().remove(&id).unwrap_or_default();
         let element = build.node(root, window, cx);
-        let element = match build.under_title.take() {
-            Some(bar) => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(bar)
-                .child(div().flex_1().min_h_0().w_full().child(element))
-                .into_any_element(),
-            None => element,
+        let (element, header_row) = match build.under_title.take() {
+            Some(place) => {
+                let element = div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(place(true))
+                    .child(div().flex_1().min_h_0().w_full().child(element))
+                    .into_any_element();
+                (element, crate::tab_bar::TabLook::of(state.theme.window_theme(id)).bar_height())
+            }
+            None => (element, header_row),
         };
         // Overlays that closed draw their last subtree a moment longer, animating out.
         let (exit_duration, exit_ease) = crate::overlay::exit_timing(state.theme.window_theme(id));

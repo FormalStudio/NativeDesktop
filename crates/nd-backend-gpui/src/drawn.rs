@@ -836,7 +836,7 @@ impl Build<'_> {
         }
         let width = self.dragged_width(id, p).or(p.width).or(p.min_width).unwrap_or(220.);
         let look = self.look();
-        let content = node.children.iter().map(|c| self.node(*c, window, cx)).collect::<Vec<_>>();
+        let content = self.panel_children(node, window, cx);
         let panel = styled(&p.style)
             .id(ElementId::NamedInteger("nd-overlaid-sidebar".into(), id.0))
             .absolute()
@@ -938,9 +938,7 @@ impl Build<'_> {
             let x = if reduce { INSET } else { INSET + (progress - 1.) * (width + INSET) };
             let theme = self.theme();
             let (reveals, painted) = (self.backend.reveals.clone(), self.backend.reveals.clone());
-            let content = styled(&p.style)
-                .size_full()
-                .children(node.children.iter().map(|c| self.node(*c, window, cx)).collect::<Vec<_>>());
+            let content = styled(&p.style).size_full().children(self.panel_children(node, window, cx));
             let panel = div()
                 .id(ElementId::NamedInteger("nd-reveal-panel".into(), id.0))
                 .absolute()

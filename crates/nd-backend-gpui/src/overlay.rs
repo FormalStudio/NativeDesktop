@@ -444,9 +444,8 @@ impl Build<'_> {
                 content.border_color(theme.border.subtle).shadow_md()
             };
         }
-        let children: Vec<AnyElement> = self.painted(id, Some(fill), Some(ink), "overlay", || {
-            node.children.iter().map(|c| self.node(*c, window, cx)).collect()
-        });
+        let children: Vec<AnyElement> =
+            self.painted(id, Some(fill), Some(ink), "overlay", || self.panel_children(node, window, cx));
         if !passive {
             let scrim = (cover && props.modality == Modality::LightDismiss).then(|| {
                 let emit = self.backend.state.borrow().events.emitter(id);
