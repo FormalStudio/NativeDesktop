@@ -1224,7 +1224,6 @@ impl Build<'_> {
             .items_center()
             .justify_center()
             .rounded(theme.radius.md)
-            .bg(rest)
             .hover(move |s| s.bg(hover))
             .active(move |s| s.bg(active))
             .occlude()
@@ -1241,25 +1240,14 @@ impl Build<'_> {
         let element = match preset {
             nd_theme::Preset::Fluent => {
                 let color = if selected { ink } else { secondary };
-                let pill = selected.then(|| {
-                    self.painted(id, Some(theme.accent), None, "selected tab", || {
-                        // SelectorBarItem's selection indicator: 16 by 3, centred under the item.
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .bottom(px(1.))
-                            .flex()
-                            .justify_center()
-                            .child(div().w(px(16.)).h(px(3.)).rounded_full().bg(theme.accent))
-                    })
-                });
+                if selected {
+                    self.painted(id, Some(theme.accent), None, "selected tab", || ());
+                }
                 tab.h(theme.control.regular)
                     .px(s.md)
                     .gap(s.sm)
                     .children(icon(color, 16.))
                     .child(label(color, Run::BODY))
-                    .children(pill)
             }
             nd_theme::Preset::MacOs => self.painted(id, selected.then_some(rest), None, "selected tab", || {
                 let (glyph, text) = if selected { (theme.accent, ink) } else { (secondary, secondary) };
@@ -1336,7 +1324,32 @@ impl Build<'_> {
             nd_theme::Preset::Adwaita => px(47.),
             _ => theme.control.regular + s.sm * 2.,
         };
-        let mut row = div().id(element_id).p(s.sm).min_h(min_h);
+        let selected = props::<ToolbarProps>(node).and_then(|t| t.selected_tab.as_ref()).and_then(|active| {
+            node.children
+                .iter()
+                .copied()
+                .find(|c| self.nodes.get(c).and_then(props::<ToolbarTabProps>).is_some_and(|p| p.id == *active))
+        });
+        let row = if let Some(tab) = selected.filter(|_| element_id == ElementId::Integer(id.0)) {
+            let ink = self.ink_text();
+            let face = if theme.preset == nd_theme::Preset::Fluent {
+                crate::selection::underline(theme.accent, px(1.))
+            } else {
+                div().rounded(theme.radius.md).bg(nd_theme::color::with_alpha(ink, ink.a * 0.1))
+            };
+            // Toolbar tabs may be grouped, centred or interleaved with other items.
+            let bounds = self.backend.bounds.clone();
+            crate::selection::track_at(tab, face, self.selection_time(), None, move |_| {
+                let b = bounds.borrow().get(&tab).copied()?;
+                Some(gpui::Bounds::new(
+                    gpui::point(px(b.origin.x), px(b.origin.y)),
+                    gpui::size(px(b.size.width), px(b.size.height)),
+                ))
+            })
+        } else {
+            div()
+        };
+        let mut row = row.id(element_id).p(s.sm).min_h(min_h);
         // libadwaita reserves a pixel for the shade even when the toolbar is flat.
         if theme.preset == nd_theme::Preset::Adwaita {
             row = row.pb(s.sm + px(1.));

@@ -129,7 +129,7 @@ pub(crate) struct Inner {
     pub(crate) backend: GpuiBackend,
     pub(crate) windows: RefCell<BTreeMap<WindowId, HostWindow>>,
     pub(crate) hooks: Rc<dyn OsHooks>,
-    origin: Instant,
+    pub(crate) origin: Instant,
     first_frame: Cell<bool>,
     had_windows: Cell<bool>,
     quit_when_empty: bool,

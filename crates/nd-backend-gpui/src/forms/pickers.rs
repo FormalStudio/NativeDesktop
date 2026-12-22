@@ -233,7 +233,27 @@ fn calendar(b: &Build, id: NodeId, p: &DatePickerProps, window: &mut Window, cx:
         .child(flip("next", Glyph::ChevronRight, "Next month", 1));
     let cell =
         |content: gpui::AnyElement| div().size(look.day_size).flex().items_center().justify_center().child(content);
-    let mut grid = div().flex().flex_col().child(div().flex().flex_row().children(WEEKDAYS.iter().map(|d| {
+    let first = days(year, m, 1);
+    let lead = (first + 3).rem_euclid(7);
+    let count = i64::from(days_in_month(year, m));
+    let circle = crate::selection::Coverage::default();
+    let grid = if (p.value.year, p.value.month) == (year, m) {
+        let slot = (lead + i64::from(p.value.day) - 1) as usize;
+        crate::selection::track_at(
+            (year, m, p.value.day),
+            div().rounded_full().bg(look.accent),
+            b.selection_time(),
+            Some(circle.clone()),
+            move |rows| {
+                let week = rows.get(1 + slot / 7)?;
+                let origin = week.origin + gpui::point(look.day_size * (slot % 7) as f32, px(0.));
+                Some(gpui::Bounds::new(origin, gpui::size(look.day_size, look.day_size)))
+            },
+        )
+    } else {
+        div()
+    };
+    let mut grid = grid.flex().flex_col().child(div().flex().flex_row().children(WEEKDAYS.iter().map(|d| {
         cell(
             div()
                 .text_color(look.secondary_text)
@@ -242,9 +262,6 @@ fn calendar(b: &Build, id: NodeId, p: &DatePickerProps, window: &mut Window, cx:
                 .into_any_element(),
         )
     })));
-    let first = days(year, m, 1);
-    let lead = (first + 3).rem_euclid(7);
-    let count = i64::from(days_in_month(year, m));
     for week in 0..6 {
         let mut row = div().flex().flex_row();
         for weekday in 0..7 {
@@ -257,6 +274,7 @@ fn calendar(b: &Build, id: NodeId, p: &DatePickerProps, window: &mut Window, cx:
             let date = CivilDateTime { year, month: m, day, ..p.value };
             let selected = (p.value.year, p.value.month, p.value.day) == (year, m, day);
             let allowed = p.normalise(date) == date;
+            let ink = if allowed { look.text } else { look.secondary_text.opacity(0.6) };
             let mut d = div()
                 .id(ElementId::Integer(n as u64))
                 .role(gpui::Role::Button)
@@ -267,14 +285,10 @@ fn calendar(b: &Build, id: NodeId, p: &DatePickerProps, window: &mut Window, cx:
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .child(day.to_string());
-            d = if selected {
-                d.bg(look.accent).text_color(look.on_accent).font_weight(FontWeight::BOLD)
-            } else if !allowed {
-                d.text_color(look.secondary_text.opacity(0.6))
-            } else {
-                d
-            };
+                .child(circle.text(day.to_string().into(), ink, look.on_accent));
+            if selected {
+                d = d.font_weight(FontWeight::BOLD);
+            }
             if p.enabled && allowed && !selected {
                 let (sink, p) = (ctl.sink.clone(), p.clone());
                 d = d.cursor(look.cursor).hover(move |s| s.bg(look.fill_hover)).on_click(move |_, window, cx| {

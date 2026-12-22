@@ -195,6 +195,37 @@ pub(crate) fn icon_glyph(icon: Option<nd_components::Icon>) -> Option<Glyph> {
     icon.filter(|i| i.shape().is_some()).map(Glyph::of)
 }
 
+fn selection_colors(theme: &Theme, secondary: bool) -> (Hsla, Hsla) {
+    if secondary {
+        (theme.text.secondary, theme.accent_container.fg.opacity(0.8))
+    } else {
+        (theme.text.primary, theme.accent_container.fg)
+    }
+}
+
+fn selection_labels(
+    coverage: Option<&crate::selection::Coverage>,
+    theme: &Theme,
+) -> impl Fn(SharedString, bool) -> AnyElement {
+    move |text, secondary| {
+        let Some(coverage) = coverage else { return text.into_any_element() };
+        let (plain, accent) = selection_colors(theme, secondary);
+        coverage.text(text, plain, accent)
+    }
+}
+
+fn selection_icon(
+    coverage: Option<&crate::selection::Coverage>,
+    theme: &Theme,
+    secondary: bool,
+    color: Hsla,
+    render: impl Fn(Hsla) -> AnyElement,
+) -> AnyElement {
+    let Some(coverage) = coverage else { return render(color) };
+    let (plain, accent) = selection_colors(theme, secondary);
+    coverage.element(plain, accent, render)
+}
+
 fn palette_card_width(window_width: f32) -> f32 {
     PALETTE.width.min(window_width - 2. * PALETTE.margin).max(0.)
 }
@@ -218,6 +249,20 @@ pub fn palette_overlay(
     focus: Option<&FocusHandle>,
     on_input: Option<OnInput<PaletteInput>>,
     scroll: Option<FieldScroll<'_>>,
+) -> AnyElement {
+    palette_at(model, placeholder, paint, viewport, focus, on_input, scroll, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn palette_at(
+    model: &PaletteModel,
+    placeholder: Option<&str>,
+    paint: Paint<'_>,
+    viewport: gpui::Size<gpui::Pixels>,
+    focus: Option<&FocusHandle>,
+    on_input: Option<OnInput<PaletteInput>>,
+    scroll: Option<FieldScroll<'_>>,
+    time: Option<f64>,
 ) -> AnyElement {
     let Paint { theme, marks } = paint;
     if !model.is_presented() {
@@ -309,7 +354,18 @@ pub fn palette_overlay(
         field = field.child(run);
     }
 
-    let mut list = div()
+    let fluent = theme.preset == Preset::Fluent;
+    let selected = if fluent {
+        with_alpha(theme.text.primary, if theme.is_dark() { 0.059 } else { 0.035 })
+    } else {
+        theme.accent_container.bg
+    };
+    let face = div()
+        .relative()
+        .rounded(theme.radius.md)
+        .bg(selected)
+        .children(fluent.then(|| crate::forms::text::selection_pill(theme.accent, px(16.))));
+    let list = div()
         .id("nd-palette-results")
         .role(gpui::Role::ListBox)
         .aria_label("Results")
@@ -319,13 +375,21 @@ pub fn palette_overlay(
         .overflow_y_scroll()
         .px(theme.spacing.sm)
         .py(px(m.list_gap));
+    let coverage = (!fluent && time.is_some()).then(crate::selection::Coverage::default);
+    let mut results = if let Some(index) = model.highlight() {
+        crate::selection::track_at(index, face, time, coverage.clone(), move |items| items.get(index).copied())
+    } else {
+        div()
+    }
+    .flex()
+    .flex_col()
+    .flex_shrink_0();
+    let label = selection_labels(coverage.as_ref(), theme);
     for (i, item) in rows.iter().enumerate() {
         let highlighted = model.highlight() == Some(i);
         // WinUI's list selection: SubtleFillColorSecondary under an accent pill, the text as is.
-        let fluent = theme.preset == Preset::Fluent;
         let (bg, fg, secondary) = if highlighted && fluent {
-            let subtle = with_alpha(theme.text.primary, if theme.is_dark() { 0.059 } else { 0.035 });
-            (Some(subtle), theme.text.primary, theme.text.secondary)
+            (Some(selected), theme.text.primary, theme.text.secondary)
         } else if highlighted {
             (Some(theme.accent_container.bg), theme.accent_container.fg, theme.accent_container.fg.opacity(0.8))
         } else {
@@ -341,51 +405,58 @@ pub fn palette_overlay(
         for quiet in item.subtitle.iter().chain(item.hint.iter()) {
             marks.text(quiet, secondary, &under, body, regular);
         }
-        let mut row = div()
-            .id(ElementId::NamedInteger("nd-palette-row".into(), i as u64))
-            .role(gpui::Role::ListBoxOption)
-            .aria_label(item.accessible_label())
-            .aria_selected(highlighted)
-            .flex()
-            .flex_row()
-            .items_center()
-            .h(px(m.row_height))
-            .px(px(m.cell_inset))
-            .gap(px(m.cell_gap))
-            .rounded(theme.radius.md)
-            .text_size(theme.type_scale.body)
-            .text_color(fg)
-            // A row without an icon (or whose icon draws nothing) has no slot at all.
-            .children(icon_glyph(item.icon).map(|g| glyph(g, px(m.icon_side), fg, px(1.5))))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(m.subtitle_gap))
-                    .child(div().flex_shrink_0().max_w(relative(m.title_share)).truncate().child(item.title.clone()))
-                    .children(item.subtitle.clone().map(|s| div().min_w_0().truncate().text_color(secondary).child(s))),
-            )
-            .children(
-                item.hint
-                    .clone()
-                    .map(|hint| div().flex_shrink_0().pl(px(m.hint_gap)).text_color(secondary).child(hint)),
-            );
-        if highlighted && fluent {
-            row = row.relative().child(crate::forms::text::selection_pill(theme.accent, px(16.)));
-        }
-        if let Some(bg) = bg {
-            row = row.bg(bg);
-        } else {
+        let mut row =
+            div()
+                .id(ElementId::NamedInteger("nd-palette-row".into(), i as u64))
+                .role(gpui::Role::ListBoxOption)
+                .aria_label(item.accessible_label())
+                .aria_selected(highlighted)
+                .flex()
+                .flex_row()
+                .items_center()
+                .h(px(m.row_height))
+                .px(px(m.cell_inset))
+                .gap(px(m.cell_gap))
+                .rounded(theme.radius.md)
+                .text_size(theme.type_scale.body)
+                .text_color(fg)
+                // A row without an icon (or whose icon draws nothing) has no slot at all.
+                .children(icon_glyph(item.icon).map(|g| {
+                    selection_icon(coverage.as_ref(), theme, false, fg, |ink| glyph(g, px(m.icon_side), ink, px(1.5)))
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(m.subtitle_gap))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .max_w(relative(m.title_share))
+                                .truncate()
+                                .child(label(item.title.clone(), false)),
+                        )
+                        .children(
+                            item.subtitle
+                                .clone()
+                                .map(|s| div().min_w_0().truncate().text_color(secondary).child(label(s, true))),
+                        ),
+                )
+                .children(item.hint.clone().map(|hint| {
+                    div().flex_shrink_0().pl(px(m.hint_gap)).text_color(secondary).child(label(hint, true))
+                }));
+        if !highlighted {
             let hover = theme.hover(theme.surface.overlay);
             row = row.hover(move |s| s.bg(hover));
         }
         if let Some(on_input) = on_input.clone() {
             row = row.on_click(move |_, window, cx| on_input(PaletteInput::Click(i), window, cx));
         }
-        list = list.child(row);
+        results = results.child(row);
     }
+    let list = list.child(results);
 
     let mut card = div()
         .id("nd-palette-card")
@@ -664,6 +735,8 @@ pub fn source_tree_view(
             .size_0(),
         );
     }
+    let coverage = motion.filter(|_| !fluent && !adwaita).map(|m| &m.coverage);
+    let row_label = selection_labels(coverage, theme);
     let mut blocks = Blocks::new(motion, gap, pitch);
     let mut first = true;
     for (at, &(i, depth)) in visible.iter().enumerate() {
@@ -774,12 +847,15 @@ pub fn source_tree_view(
             None if node.expanded => 1.,
             None => 0.,
         };
-        let mut disclosure = div()
-            .id(ElementId::Name(format!("{}-disclosure", node.id).into()))
-            .flex_shrink_0()
-            .w(disclosure_width)
-            .text_color(secondary)
-            .children(expandable.then(|| disclosure_triangle(turn, body, secondary)));
+        let mut disclosure =
+            div()
+                .id(ElementId::Name(format!("{}-disclosure", node.id).into()))
+                .flex_shrink_0()
+                .w(disclosure_width)
+                .text_color(secondary)
+                .children(expandable.then(|| {
+                    selection_icon(coverage, theme, true, secondary, |ink| disclosure_triangle(turn, body, ink))
+                }));
         if fluent {
             // WinUI puts the expand chevron at the row's trailing edge, and turns it over to open.
             let chevron = turned_glyph(Glyph::ChevronDown, Glyph::ChevronUp, turn * PI, px(12.), secondary, px(1.));
@@ -803,15 +879,10 @@ pub fn source_tree_view(
             .and_then(|icon| icon_glyph(Some(icon)))
             .map(|g| div().flex_none().child(glyph(g, px(16.), fg, px(1.5))));
         // At the item's indentation: a child's pill sits in from its parent's.
-        let pill = (fluent && selected).then(|| {
-            div()
-                .absolute()
-                .left(px(32. * depth as f32))
-                .top((row_height - px(16.)) / 2.)
-                .w(px(3.))
-                .h(px(16.))
-                .rounded(px(1.5))
-                .bg(theme.accent)
+        let accent =
+            (fluent && selected).then_some((point(px(32. * depth as f32), (row_height - px(16.)) / 2.), theme.accent));
+        let pill = accent.filter(|_| motion.is_none()).map(|(offset, color)| {
+            div().absolute().left(offset.x).top(offset.y).w(px(3.)).h(px(16.)).rounded(px(1.5)).bg(color)
         });
         let mut row = div()
             .id(ElementId::Name(node.id.clone()))
@@ -886,12 +957,18 @@ pub fn source_tree_view(
                                 .items_center()
                                 .justify_center()
                                 .hover(move |s| s.bg(hover))
-                                .child(glyph(g, px(16.), color, px(1.5)))
+                                .child(selection_icon(
+                                    coverage.filter(|_| !action.destructive),
+                                    theme,
+                                    true,
+                                    color,
+                                    |ink| glyph(g, px(16.), ink, px(1.5)),
+                                ))
                         }
-                        (label, _) => button
-                            .px(theme.spacing.xs)
-                            .text_size(theme.type_scale.footnote)
-                            .child(label.clone().unwrap_or_else(|| action.accessible_label())),
+                        (label, _) => button.px(theme.spacing.xs).text_size(theme.type_scale.footnote).child({
+                            let text = label.clone().unwrap_or_else(|| action.accessible_label());
+                            if action.destructive { text.into_any_element() } else { row_label(text, true) }
+                        }),
                     };
                     // WinUI's ToolTipService: an icon button's tooltip shows on hover.
                     if fluent && let Some(text) = action.tooltip.clone() {
@@ -963,18 +1040,17 @@ pub fn source_tree_view(
                     .pl(theme.spacing.sm)
                     .text_size(theme.type_scale.footnote)
                     .text_color(secondary)
-                    .child(b)
+                    .child(row_label(b, true))
                     .into_any_element()
             });
             // The app's editor, a rename field, stands in the title's place.
             let title = match editor.take_if(|_| props.editing.as_ref() == Some(&node.id)) {
                 Some(editor) => div().flex().items_center().min_w_0().child(editor),
-                None => div().truncate().child(node.title.clone()),
+                None => div().truncate().child(row_label(node.title.clone(), false)),
             };
-            let caption = node
-                .caption
-                .clone()
-                .map(|c| div().truncate().text_size(theme.type_scale.footnote).text_color(secondary).child(c));
+            let caption = node.caption.clone().map(|c| {
+                div().truncate().text_size(theme.type_scale.footnote).text_color(secondary).child(row_label(c, true))
+            });
             let text = div().flex().flex_col().flex_1().min_w_0();
             // A meter spans the whole text column, so every meter in the list is one length
             // whatever its title, badge and actions: those share the title's line instead.
@@ -1124,7 +1200,7 @@ pub fn source_tree_view(
             let (m, id) = (m.clone(), node.id.clone());
             let shown = blocks.shown();
             gpui::canvas(
-                move |bounds, window, _| m.place(id.clone(), bounds, crate::render::drawn_mask(window), shown),
+                move |bounds, window, _| m.place(id.clone(), bounds, crate::render::drawn_mask(window), shown, accent),
                 |_, (), _, _| {},
             )
             .absolute()
@@ -2265,7 +2341,7 @@ impl Build<'_> {
                 window.refresh();
             });
             let measure = field_measure(window);
-            let overlay = palette_overlay(
+            let overlay = palette_at(
                 &p.model,
                 props.placeholder.as_deref(),
                 Paint { theme, marks },
@@ -2273,6 +2349,7 @@ impl Build<'_> {
                 Some(&p.focus),
                 Some(on_input),
                 Some(FieldScroll { measure: &measure, offset: &p.scroll }),
+                self.selection_time(),
             );
             return Some(div().absolute().size_0().child(overlay).into_any_element());
         }

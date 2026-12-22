@@ -29,7 +29,7 @@ use crate::host::{Inner, NdView};
 use crate::nav::{Marks, OnInput};
 use crate::tab_bar::{
     Bar, BarInput, BarLayout, BarTab, LayoutSink, OverviewInput, TabLook, contains, drag_preview, overview_view,
-    tab_bar_view,
+    tab_bar_at,
 };
 
 /// Builds a group window's tab bar once its place is known: the window's top row (`true`), or
@@ -382,12 +382,14 @@ impl Inner {
             };
             let (theme, layout, marks) = (theme.clone(), layout.clone(), marks.clone());
             let on_input = self.bar_input(surface, tabs.clone());
+            let time =
+                (self.backend.platform_reduce_motion() != Some(true)).then(|| self.origin.elapsed().as_secs_f64());
             Box::new(move |top_row| {
                 if top_row {
                     bar.insets = (insets.leading, insets.trailing);
                     bar.drag_region = true;
                 }
-                tab_bar_view("nd-tabbar", &bar, &theme, Some(on_input), Some(layout), &marks)
+                tab_bar_at("nd-tabbar", &bar, &theme, Some(on_input), Some(layout), &marks, time)
             })
         });
         if !shown {

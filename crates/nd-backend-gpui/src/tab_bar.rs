@@ -21,6 +21,7 @@ use nd_theme::Theme;
 
 use crate::nav::{Marks, OnInput};
 use crate::render::Build;
+use crate::selection::{track, underline};
 
 /// What the drawn tabs read from the theme. One constructor, as [`crate::forms`]' `FormLook`.
 #[derive(Clone, Copy, Debug)]
@@ -355,6 +356,18 @@ pub fn tab_bar_view(
     sink: Option<LayoutSink>,
     marks: &Marks,
 ) -> AnyElement {
+    tab_bar_at(key, bar, theme, on_input, sink, marks, None)
+}
+
+pub(crate) fn tab_bar_at(
+    key: &str,
+    bar: &Bar,
+    theme: &Theme,
+    on_input: Option<OnInput<BarInput>>,
+    sink: Option<LayoutSink>,
+    marks: &Marks,
+    time: Option<f64>,
+) -> AnyElement {
     let look = TabLook::of(theme);
     let on_input = on_input.filter(|_| bar.enabled);
     let text = if bar.enabled { look.text } else { look.disabled_text };
@@ -378,9 +391,50 @@ pub fn tab_bar_view(
     // An attached selected tab runs down over the bar's padding and bottom line.
     let tall = fluent.map_or(look.tab_height + look.padding + px(1.), |f| f.height);
     let text_size = fluent.map_or(look.text_size, |f| f.text_size);
+    let face = if let Some(f) = fluent {
+        // The fillets where the tab's sides turn into the strip's line: the tab's fill
+        // with a quarter of a stroked circle in the strip's colour cut from it.
+        let ear = |left: bool| {
+            let cut = div().absolute().size(px(8.)).top(px(-4.)).rounded_full().bg(background);
+            let cut = if left { cut.left(px(-4.)) } else { cut.right(px(-4.)) };
+            let ear = div().absolute().bottom_0().w(px(5.)).h(px(4.)).overflow_hidden().bg(selected_fill);
+            let ear = if left { ear.left(px(-5.)) } else { ear.right(px(-5.)) };
+            ear.child(cut.border_1().border_color(f.stroke))
+        };
+        div()
+            .relative()
+            .rounded_t(f.radius)
+            .bg(selected_fill)
+            .border_t_1()
+            .border_l_1()
+            .border_r_1()
+            .border_color(gpui::transparent_black())
+            // GPUI draws a div's own border over its children, so the outline is a child
+            // whose sides stop where the ears' arcs take over. WinUI's sits over the strip
+            // rather than the tab's fill.
+            .child(
+                div()
+                    .absolute()
+                    .top(px(-1.))
+                    .left(px(-1.))
+                    .right(px(-1.))
+                    .bottom(px(4.))
+                    .rounded_t(f.radius)
+                    .border_t_1()
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(nd_theme::color::over(f.stroke, background)),
+            )
+            .child(ear(true))
+            .child(ear(false))
+    } else if attached {
+        div().rounded_t(look.radius).bg(selected_fill).border_t_1().border_l_1().border_r_1().border_color(look.border)
+    } else {
+        div().rounded(look.radius).bg(selected_fill)
+    };
     // WinUI's tabs keep their own width, so the add button follows the last one.
     let mut row =
-        div()
+        track(bar.selected.map(|i| i * 2), face, time)
             .flex()
             .flex_row()
             .when(fluent.is_none(), |r| r.flex_1())
@@ -486,15 +540,6 @@ pub fn tab_bar_view(
         };
         element = match (selected, fluent) {
             (true, Some(f)) => {
-                // The fillets where the tab's sides turn into the strip's line: the tab's fill
-                // with a quarter of a stroked circle in the strip's colour cut from it.
-                let ear = |left: bool| {
-                    let cut = div().absolute().size(px(8.)).top(px(-4.)).rounded_full().bg(background);
-                    let cut = if left { cut.left(px(-4.)) } else { cut.right(px(-4.)) };
-                    let ear = div().absolute().bottom_0().w(px(5.)).h(px(4.)).overflow_hidden().bg(selected_fill);
-                    let ear = if left { ear.left(px(-5.)) } else { ear.right(px(-5.)) };
-                    ear.child(cut.border_1().border_color(f.stroke))
-                };
                 // TabViewSelectedItemHeaderMargin: 1 px over each neighbour.
                 element
                     .w(f.width.0 + px(2.))
@@ -502,29 +547,10 @@ pub fn tab_bar_view(
                     .h(f.height)
                     .pb(px(1.))
                     .rounded_t(f.radius)
-                    .bg(selected_fill)
                     .border_t_1()
                     .border_l_1()
                     .border_r_1()
                     .border_color(gpui::transparent_black())
-                    // GPUI draws a div's own border over its children, so the outline is a child
-                    // whose sides stop where the ears' arcs take over. WinUI's sits over the strip
-                    // rather than the tab's fill.
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(-1.))
-                            .left(px(-1.))
-                            .right(px(-1.))
-                            .bottom(px(4.))
-                            .rounded_t(f.radius)
-                            .border_t_1()
-                            .border_l_1()
-                            .border_r_1()
-                            .border_color(nd_theme::color::over(f.stroke, background)),
-                    )
-                    .child(ear(true))
-                    .child(ear(false))
             }
             (false, Some(f)) => {
                 element.rounded_t(f.radius).hover(move |s| s.bg(hover)).active(move |s| s.bg(f.pressed))
@@ -533,12 +559,11 @@ pub fn tab_bar_view(
                 .h(tall)
                 .pb(look.padding)
                 .rounded_t(look.radius)
-                .bg(selected_fill)
                 .border_t_1()
                 .border_l_1()
                 .border_r_1()
-                .border_color(look.border),
-            (true, None) => element.rounded(look.radius).bg(selected_fill),
+                .border_color(gpui::transparent_black()),
+            (true, None) => element.rounded(look.radius),
             (false, None) => element.rounded(look.radius).hover(move |s| s.bg(hover)),
         };
         if let Some(on_input) = on_input.clone() {
@@ -678,6 +703,18 @@ pub fn switcher_view(
     sink: Option<LayoutSink>,
     marks: &Marks,
 ) -> AnyElement {
+    switcher_at(key, bar, theme, on_input, sink, marks, None)
+}
+
+pub(crate) fn switcher_at(
+    key: &str,
+    bar: &Bar,
+    theme: &Theme,
+    on_input: Option<OnInput<BarInput>>,
+    sink: Option<LayoutSink>,
+    marks: &Marks,
+    time: Option<f64>,
+) -> AnyElement {
     let look = TabLook::of(theme);
     let on_input = on_input.filter(|_| bar.enabled);
     let text = if bar.enabled { look.text } else { look.disabled_text };
@@ -689,11 +726,18 @@ pub fn switcher_view(
         };
     }
     if theme.preset == nd_theme::Preset::Fluent {
-        return selector_switcher(key, bar, theme, on_input, sink, marks);
+        return selector_switcher(key, bar, theme, on_input, sink, marks, time);
     }
     let toggle_height = look.tab_height - look.padding * 2.;
     marks.fill("view switcher", look.track, &[]);
-    let mut track = div()
+    let face = div().rounded_full().bg(look.raised).border_1().border_color(look.border).shadow(vec![BoxShadow {
+        color: look.shadow.opacity(0.3),
+        offset: point(px(0.), px(1.)),
+        blur_radius: look.padding,
+        spread_radius: px(0.),
+        inset: false,
+    }]);
+    let mut track = track(bar.selected, face, time)
         .id(ElementId::Name(format!("{key}-switcher").into()))
         .role(gpui::Role::TabList)
         .aria_label(bar.label.clone().unwrap_or_else(|| "Views".into()))
@@ -729,13 +773,7 @@ pub fn switcher_view(
             .rounded_full()
             .child(div().truncate().child(tab.title.clone()));
         toggle = if selected {
-            toggle.bg(look.raised).border_1().border_color(look.border).shadow(vec![BoxShadow {
-                color: look.shadow.opacity(0.3),
-                offset: point(px(0.), px(1.)),
-                blur_radius: look.padding,
-                spread_radius: px(0.),
-                inset: false,
-            }])
+            toggle.border_1().border_color(gpui::transparent_black())
         } else {
             toggle.hover(move |s| s.bg(hover))
         };
@@ -771,10 +809,11 @@ fn selector_switcher(
     on_input: Option<OnInput<BarInput>>,
     sink: Option<LayoutSink>,
     marks: &Marks,
+    time: Option<f64>,
 ) -> AnyElement {
     let look = crate::forms::FormLook::of(theme);
     let text = if bar.enabled { look.text } else { theme.disabled(look.text) };
-    let mut row = div()
+    let mut row = track(bar.selected, underline(look.accent, px(2.)), time)
         .id(ElementId::Name(format!("{key}-switcher").into()))
         .role(gpui::Role::TabList)
         .aria_label(bar.label.clone().unwrap_or_else(|| "Views".into()))
@@ -789,7 +828,7 @@ fn selector_switcher(
         let selected = bar.selected == Some(i);
         marks.text(&tab.title, text, &[], look.text_size, FontWeight::NORMAL);
         let id = ElementId::Name(format!("{key}-view-{i}").into());
-        let mut item = crate::forms::selector_item(id, tab.title.clone(), selected, bar.enabled, &look)
+        let mut item = crate::forms::selector_item(id, tab.title.clone(), bar.enabled, &look)
             .role(gpui::Role::Tab)
             .aria_label(tab.title.clone())
             .aria_selected(selected);
@@ -977,9 +1016,9 @@ impl Build<'_> {
         let sink = self.backend.tab_seam.borrow_mut().strips.entry(id).or_default().clone();
         let key = format!("nd-strip-{}", id.0);
         let element = if strip {
-            tab_bar_view(&key, &bar, &theme, Some(on_input), Some(sink), &marks)
+            tab_bar_at(&key, &bar, &theme, Some(on_input), Some(sink), &marks, self.selection_time())
         } else {
-            switcher_view(&key, &bar, &theme, Some(on_input), Some(sink), &marks)
+            switcher_at(&key, &bar, &theme, Some(on_input), Some(sink), &marks, self.selection_time())
         };
         self.record_marks(id, marks.take());
         let onto = {

@@ -67,6 +67,7 @@ pub struct Presenter {
     /// moving to anything but the report are the app's own change, which resets the anchor.
     reported: Vec<RowId>,
     seen: Vec<RowId>,
+    highlight: Highlight,
     marquee: Option<Marquee>,
     /// A plain press on a row of a multiple selection: it collapses the selection to that row
     /// on release, unless the press became a drag (the group moves together).
@@ -80,6 +81,42 @@ pub struct Presenter {
     /// The y in window coordinates of the line between rows a drag over the list would drop
     /// into.
     pub(crate) drop_line: Option<f32>,
+}
+
+type HighlightKey = (RowId, usize, Option<(NodeId, usize)>);
+
+struct Scroll {
+    top: f64,
+    routed: f32,
+    height: Pixels,
+}
+
+#[derive(Default)]
+struct Highlight {
+    slide: crate::selection::Slide,
+    last: Option<(HighlightKey, f64)>,
+}
+
+impl Highlight {
+    fn sample(
+        &mut self,
+        row: HighlightKey,
+        target: Bounds<Pixels>,
+        scroll: Scroll,
+        now: f64,
+        reduce: bool,
+    ) -> Bounds<Pixels> {
+        let travel = self.last.is_some_and(|(key, _)| key != row);
+        if let Some((key, previous)) = self.last
+            && travel
+        {
+            // The model offset can include anchor corrections for the very insertion we are animating.
+            let dy = if key.0 == row.0 { scroll.routed } else { (scroll.top - previous) as f32 };
+            self.slide.scroll(px(dy), scroll.height);
+        }
+        self.last = Some((row, scroll.top));
+        self.slide.sample(target, now, reduce, travel)
+    }
 }
 
 struct RowsDrag {
@@ -196,6 +233,14 @@ fn tree_indent(kind: &ListKind, handle: &ListHandle, row: RowId) -> f32 {
     if *kind == ListKind::Tree { (f32::from(meta(handle, row).depth) + 1.) * INDENT } else { 0. }
 }
 
+pub(crate) struct SelectionTarget {
+    pub id: NodeId,
+    pub index: usize,
+    pub bounds: Rc<RefCell<HashMap<NodeId, Rect>>>,
+    pub radius: Option<Pixels>,
+    pub coverage: crate::selection::Coverage,
+}
+
 pub(crate) struct VirtualList {
     pub node: NodeId,
     pub props: ListProps,
@@ -207,6 +252,9 @@ pub(crate) struct VirtualList {
     pub gestures: crate::gestures::Gestures,
     pub window_id: nd_core::WindowId,
     pub selection_color: Hsla,
+    pub target: Option<SelectionTarget>,
+    pub time: f64,
+    pub reduce: bool,
     /// Under the row the pointer is over, in a list whose rows select or activate.
     pub hover_color: Hsla,
     pub sidebar: SidebarSelection,
@@ -232,6 +280,15 @@ pub(crate) struct SidebarSelection {
     pub radius: f32,
     /// WinUI's selection indicator at the leading edge, in this colour.
     pub pill: Option<Hsla>,
+}
+
+impl SidebarSelection {
+    fn inner(self, b: Bounds<Pixels>) -> Bounds<Pixels> {
+        Bounds::new(
+            point(b.origin.x + px(self.inset), b.origin.y + px(1.)),
+            size(b.size.width - px(self.inset * 2.), b.size.height - px(2.)),
+        )
+    }
 }
 
 pub(crate) struct Prepainted {
@@ -358,10 +415,9 @@ impl gpui::Element for VirtualList {
         // user scroll.
         let routed = self.gestures.list_offset(self.window_id, self.node);
         let last = self.presenters.borrow().get(&self.node).and_then(|p| p.router);
-        if let (Some(routed), Some(last)) = (routed, last)
-            && routed != last
-        {
-            handle.0.borrow_mut().scroll_by(f64::from(routed - last));
+        let delta = routed.zip(last).map_or(0., |(routed, last)| routed - last);
+        if delta != 0. {
+            handle.0.borrow_mut().scroll_by(f64::from(delta));
         }
         let held = self.presenters.borrow().get(&self.node).and_then(|p| p.marquee.as_ref().map(|m| m.to.1));
         let edge = held.map_or(0., |y| edge_speed(y, rect(view)));
@@ -487,6 +543,51 @@ impl gpui::Element for VirtualList {
         });
         let mut presenters = self.presenters.borrow_mut();
         let state = presenters.entry(self.node).or_default();
+        if self.props.selection == Selection::Single
+            && !self.props.own_highlight
+            && let [row] = self.props.selected.as_slice()
+            && let [b] = sel.as_mut_slice()
+            && let Some(index) = handle.0.borrow().index_of(*row)
+        {
+            if let Some(tile) = &self.target
+                && let Some(r) = tile.bounds.borrow().get(&tile.id)
+            {
+                *b = Bounds::new(point(px(r.origin.x), px(r.origin.y)), size(px(r.size.width), px(r.size.height)));
+            } else if self.props.inset {
+                *b = self.sidebar.inner(*b);
+            }
+            let target = Bounds::new(b.origin - view.origin, b.size);
+            let scroll = layout.scroll_top + f64::from(overscroll);
+            *b = state.highlight.sample(
+                (*row, index, self.target.as_ref().map(|t| (t.id, t.index))),
+                target,
+                Scroll { top: scroll, routed: delta, height: view.size.height },
+                self.time,
+                self.reduce,
+            );
+            b.origin += view.origin;
+            if let Some(tile) = &self.target {
+                tile.coverage.set(*b);
+            }
+            if state.highlight.slide.moving(self.time) {
+                window.request_animation_frame();
+            }
+        } else if self.props.selection == Selection::Single
+            && !self.props.own_highlight
+            && self.props.selected.len() == 1
+            && sel.is_empty()
+            && layout.visible.iter().any(|p| selected.contains(&p.row))
+        {
+            // A jump can need a frame to materialize the newly visible row.
+            window.request_animation_frame();
+        } else {
+            state.highlight = Highlight::default();
+            if self.props.inset {
+                for b in &mut sel {
+                    *b = self.sidebar.inner(*b);
+                }
+            }
+        }
         state.painted = painted;
         state.viewport = rect(view);
         if state.seen != self.props.selected {
@@ -833,30 +934,28 @@ impl gpui::Element for VirtualList {
                 let full = Bounds::new(point(view.origin.x, b.origin.y), size(view.size.width, b.size.height));
                 if self.props.inset {
                     let s = self.sidebar;
-                    let inner = Bounds::new(
-                        point(full.origin.x + px(s.inset), full.origin.y + px(1.)),
-                        size(full.size.width - px(s.inset * 2.), full.size.height - px(2.)),
-                    );
+                    let inner = s.inner(full);
                     window.paint_quad(fill(inner, self.hover_color).corner_radii(px(s.radius)));
                 } else {
                     window.paint_quad(fill(full, self.hover_color));
                 }
             }
+            let default_radius = if self.props.inset { self.sidebar.radius } else { 0. };
+            let radius = self.target.as_ref().and_then(|tile| tile.radius).unwrap_or(px(default_radius));
             for b in prepainted.selected.iter().filter(|_| !own) {
-                if self.props.inset {
-                    let s = self.sidebar;
-                    let inner = Bounds::new(
-                        point(b.origin.x + px(s.inset), b.origin.y + px(1.)),
-                        size(b.size.width - px(s.inset * 2.), b.size.height - px(2.)),
-                    );
-                    window.paint_quad(fill(inner, self.selection_color).corner_radii(px(s.radius)));
-                    if let Some(pill) = s.pill {
-                        let h = px(16.).min(inner.size.height - px(8.));
-                        let at = point(inner.origin.x, inner.origin.y + (inner.size.height - h) / 2.);
-                        window.paint_quad(fill(Bounds::new(at, size(px(3.), h)), pill).corner_radii(px(1.5)));
-                    }
-                } else {
-                    window.paint_quad(fill(*b, self.selection_color));
+                window.paint_quad(fill(*b, self.selection_color).corner_radii(radius));
+                if self.props.inset
+                    && let Some(pill) = self.sidebar.pill
+                {
+                    let mark = if self.target.is_some() {
+                        let at = point(b.center().x - px(8.), b.bottom() - px(5.));
+                        Bounds::new(at, size(px(16.), px(3.)))
+                    } else {
+                        let h = px(16.).min(b.size.height - px(8.));
+                        let at = point(b.origin.x, b.origin.y + (b.size.height - h) / 2.);
+                        Bounds::new(at, size(px(3.), h))
+                    };
+                    window.paint_quad(fill(mark, pill).corner_radii(px(1.5)));
                 }
             }
             for (b, expanded) in &prepainted.disclosures {
@@ -1166,3 +1265,130 @@ pub(crate) fn header(
 }
 
 use gpui::prelude::FluentBuilder;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(y: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(0.), px(y)), size(px(240.), px(height)))
+    }
+
+    fn viewport(top: f64) -> Scroll {
+        Scroll { top, routed: 0., height: px(240.) }
+    }
+
+    #[test]
+    fn inserting_above_a_flinging_row_moves_the_slide_origin_with_the_scroll() {
+        let mut h = Highlight::default();
+        let key = RowId(42);
+        h.sample((key, 3, None), row(80., 40.), viewport(100.), 0., false);
+        let scroll = Scroll { routed: 12., ..viewport(152.) };
+        assert_eq!(h.sample((key, 4, None), row(108., 40.), scroll, 1., false), row(68., 40.));
+    }
+
+    #[test]
+    fn pinned_tile_tracks_each_resize_frame() {
+        let mut h = Highlight::default();
+        for i in 0..40 {
+            let mut tile = row(10., 64. + i as f32);
+            tile.origin.x = px(150. + 2. * i as f32);
+            tile.size.width = px(60. + i as f32);
+            assert_eq!(
+                h.sample((RowId(1), 1, Some((NodeId(3), 0))), tile, viewport(0.), f64::from(i) / 60., false),
+                tile
+            );
+        }
+    }
+
+    #[test]
+    fn selection_slides_between_measured_rows_and_reverses_from_the_last_frame() {
+        let mut h = Highlight::default();
+        let (a, b) = (row(9., 53.), row(112., 84.));
+        assert_eq!(h.sample((RowId(1), 1, None), a, viewport(0.), 0., false), a);
+        assert_eq!(h.sample((RowId(3), 3, None), b, viewport(0.), 1., false), a);
+        let mid = h.sample((RowId(3), 3, None), b, viewport(0.), 1.034, false);
+        assert!(mid.top() > a.top() && mid.top() < b.top());
+        assert!(mid.size.height > a.size.height && mid.size.height < b.size.height);
+        assert_eq!(h.sample((RowId(1), 1, None), a, viewport(0.), 1.034, false), mid);
+        assert!(h.slide.moving(1.034));
+        assert_eq!(h.sample((RowId(1), 1, None), a, viewport(0.), 2., false), a);
+        assert!(!h.slide.moving(2.));
+    }
+
+    #[test]
+    fn scrolling_up_while_correcting_an_estimate_keeps_the_highlight_on_its_row() {
+        let mut core = nd_virtual::Core::new();
+        core.set_estimate(40.);
+        core.set_viewport(240., 240.);
+        core.set_rows((0..30).map(RowId).collect());
+        core.scroll_to_offset(400.);
+        let mut h = Highlight::default();
+        let mut sample = |layout: nd_virtual::Layout, now| {
+            let p = layout.visible.iter().find(|p| p.row == RowId(12)).unwrap();
+            let target = row(p.y as f32, p.height as f32);
+            assert_eq!(h.sample((p.row, p.index, None), target, viewport(layout.scroll_top), now, false), target);
+            p.y
+        };
+        assert_eq!(sample(core.layout(), 0.), 80.);
+        core.scroll_by(-10.);
+        core.report_height(RowId(8), 90.);
+        let layout = core.layout();
+        assert_eq!(layout.scroll_top, 440.);
+        assert_eq!(sample(layout, 0.016), 90.);
+    }
+
+    #[test]
+    fn an_insert_above_the_same_key_slides_but_scrolling_tracks_the_content() {
+        let mut h = Highlight::default();
+        let key = RowId(42);
+        let (before, after) = (row(26., 48.), row(81., 48.));
+        h.sample((key, 1, None), before, viewport(0.), 0., false);
+        assert_eq!(h.sample((key, 2, None), after, viewport(0.), 1., false), before);
+        let mid = h.sample((key, 2, None), after, viewport(0.), 1.034, false);
+        assert!(mid.top() > before.top() && mid.top() < after.top());
+        assert_eq!(h.sample((key, 2, None), after, viewport(0.), 2., false), after);
+        assert_eq!(h.sample((key, 2, None), before, viewport(55.), 3., false), before);
+        assert!(!h.slide.moving(3.));
+    }
+
+    #[test]
+    fn a_jump_starts_at_the_edge_the_old_row_crossed() {
+        for (scroll, edge) in [(400., -40.), (-400., 240.)] {
+            let mut h = Highlight::default();
+            let from = row(120., 40.);
+            let to = row(80., 40.);
+            h.sample((RowId(1), 1, None), from, viewport(0.), 0., false);
+            assert_eq!(h.sample((RowId(2), 2, None), to, viewport(scroll), 1., false), row(edge, 40.));
+            let mid = h.sample((RowId(2), 2, None), to, viewport(scroll), 1.034, false);
+            assert!(mid.top() > px(edge.min(80.)) && mid.top() < px(edge.max(80.)));
+            assert_eq!(h.sample((RowId(2), 2, None), to, viewport(scroll), 2., false), to);
+        }
+    }
+
+    #[test]
+    fn down_at_the_bottom_edge_starts_at_the_row_scrolled_up_one_place() {
+        let mut h = Highlight::default();
+        let bottom = row(200., 40.);
+        h.sample((RowId(5), 5, None), bottom, viewport(0.), 0., false);
+        assert_eq!(h.sample((RowId(6), 6, None), bottom, viewport(40.), 1., false), row(160., 40.));
+        let mid = h.sample((RowId(6), 6, None), bottom, viewport(40.), 1.034, false);
+        assert!(mid.top() > px(160.) && mid.top() < bottom.top());
+        assert_eq!(h.sample((RowId(6), 6, None), bottom, viewport(40.), 2., false), bottom);
+    }
+
+    #[test]
+    fn reduced_motion_cancels_the_trip_including_a_grid_lane_change() {
+        let mut h = Highlight::default();
+        let a = row(0., 64.);
+        let mut b = a;
+        b.origin.x = px(250.);
+        h.sample((RowId(1), 1, None), a, viewport(0.), 0., false);
+        assert_eq!(h.sample((RowId(2), 2, None), b, viewport(0.), 1., false), a);
+        let mid = h.sample((RowId(2), 2, None), b, viewport(0.), 1.03, false);
+        assert!(mid.left() > a.left() && mid.left() < b.left());
+        assert_eq!(h.sample((RowId(2), 2, None), b, viewport(0.), 1.04, true), b);
+        assert_eq!(h.sample((RowId(1), 1, None), a, viewport(0.), 1.05, true), a);
+        assert!(!h.slide.moving(1.05));
+    }
+}

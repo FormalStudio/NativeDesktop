@@ -5,6 +5,12 @@ and the one it moves to.
 
 ## Unreleased
 
+- `list`, `table`, `tree` and `grid` take `.selected(key)` or `.selected_opt(key)` for a single
+  selection the app controls. On GPUI the highlight slides between rows and follows a row
+  that moves. Tabs, window tabs, toolbar tabs, view switchers, segmented controls, calendar days,
+  emoji categories and command palette results use the source tree's selection spring.
+  Reduced motion skips the slide.
+
 - On GNOME Wayland, windows now have rounded corners, a shadow, a dark-style outline and
   resize handles. The controls use the app's close handler. A floating `Titlebar::Native`
   window without a title row gets a header bar above its requested content size. Shadows and
