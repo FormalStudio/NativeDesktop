@@ -475,7 +475,10 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
         Some(b)
     };
 
-    let page = {
+    let drag_to = move |at: f32, grab: f32| {
+        if travel > 0. { (at - end - grab) / travel * range } else { position }
+    };
+    let press = {
         let to = scroll_to.clone();
         let bars = bars.clone();
         move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
@@ -484,6 +487,10 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
             let at = event.position.along(axis).as_f32() - bounds;
             if at >= thumb_start && at <= thumb_start + thumb_len {
                 bars.update(key, |b| b.grab = Some(at - thumb_start));
+            } else if look.adwaita() && !event.modifiers.shift {
+                let grab = thumb_len / 2.;
+                bars.update(key, |b| b.grab = Some(grab));
+                to(drag_to(at, grab));
             } else if at < thumb_start {
                 to(position - viewport);
             } else {
@@ -507,9 +514,7 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
                         return;
                     }
                     let origin = moving.bars.borrow().get(&key).and_then(|b| b.origin).unwrap_or(0.);
-                    let top = event.position.along(axis).as_f32() - origin - grab - end;
-                    let fraction = if travel > 0. { (top / travel).clamp(0., 1.) } else { 0. };
-                    to(fraction * range);
+                    to(drag_to(event.position.along(axis).as_f32() - origin, grab));
                     window.refresh();
                 });
                 window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
@@ -542,7 +547,7 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
                 hover.update(key, |b| b.over_bar = *over);
                 window.refresh();
             })
-            .on_mouse_down(MouseButton::Left, page)
+            .on_mouse_down(MouseButton::Left, press)
             .child(follow)
             .children(track)
             .children(caret("nd-scrollbar-up", true))

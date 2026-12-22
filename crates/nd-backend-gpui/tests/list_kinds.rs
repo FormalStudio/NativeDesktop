@@ -507,6 +507,49 @@ fn adwaita_scrollbars_follow_the_view() {
         }
         let touched = draw(&mut cx, 8.2).1.unwrap();
         assert!(touched < wheeled, "{kind} touch over bar: {wheeled} to {touched}");
+        if !matches!(kind, "horizontal" | "plain") {
+            continue;
+        }
+        let press = |cx: &mut HeadlessAppContext, y, shift| {
+            dispatch(
+                cx,
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position: position(308., y),
+                    modifiers: Modifiers { shift, ..Default::default() },
+                    button: MouseButton::Left,
+                    ..Default::default()
+                }),
+            );
+        };
+        let release = |cx: &mut HeadlessAppContext, y| {
+            dispatch(
+                cx,
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position: position(308., y),
+                    button: MouseButton::Left,
+                    ..Default::default()
+                }),
+            );
+        };
+        press(&mut cx, 250., false);
+        let warped = draw(&mut cx, 8.3).1.unwrap();
+        assert!(warped.abs_diff(230) <= 1, "{kind} trough press: {warped}");
+        dispatch(
+            &mut cx,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: position(308., 180.),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }),
+        );
+        let dragged = draw(&mut cx, 8.4).1.unwrap();
+        assert!(dragged.abs_diff(160) <= 1, "{kind} warp drag: {dragged}");
+        release(&mut cx, 180.);
+        draw(&mut cx, 8.5);
+        press(&mut cx, 60., true);
+        let paged = draw(&mut cx, 8.6).1.unwrap();
+        assert!(paged < dragged && paged > 100, "{kind} shift page: {paged}");
+        release(&mut cx, 60.);
     }
 }
 
