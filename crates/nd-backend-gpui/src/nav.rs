@@ -970,13 +970,10 @@ pub fn source_tree_view(
                             if action.destructive { text.into_any_element() } else { row_label(text, true) }
                         }),
                     };
-                    // WinUI's ToolTipService: an icon button's tooltip shows on hover.
-                    if fluent && let Some(text) = action.tooltip.clone() {
-                        let tip = crate::render::FluentTip::of(theme, text);
-                        button = button.tooltip(move |_, cx| {
-                            use gpui::AppContext as _;
-                            cx.new(|_| tip.clone()).into()
-                        });
+                    if matches!(theme.preset, Preset::Adwaita | Preset::Fluent)
+                        && let Some(text) = action.tooltip.clone()
+                    {
+                        button = crate::overlay::hover_tip(button, theme, text);
                     }
                     if let Some(on_input) = on_input.clone() {
                         let (key, action) = (key.clone(), action.id.clone());

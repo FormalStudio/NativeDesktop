@@ -1074,7 +1074,8 @@ impl Build<'_> {
         });
         let mut wrapper = div();
         wrapper.style().refine(&props.style);
-        wrapper.flex().child(element).children(ring).into_any_element()
+        let wrapper = wrapper.flex().child(element).children(ring);
+        crate::overlay::wrapped_tip(wrapper, id, &theme, props.tooltip.as_ref())
     }
 }
 

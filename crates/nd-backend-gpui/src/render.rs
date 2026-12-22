@@ -1426,13 +1426,10 @@ impl<'a> Build<'a> {
             button = button.rounded_full();
         }
         let mut button = crate::forms::with_style(button, &props.style);
-        // WinUI's ToolTipService: a button's tooltip shows on hover.
-        if let (Some(_), Some(text)) = (&fluent, props.tooltip.clone()) {
-            let tip = FluentTip::of(&theme, text);
-            button = button.tooltip(move |_, cx| {
-                use gpui::AppContext as _;
-                cx.new(|_| tip.clone()).into()
-            });
+        if matches!(theme.preset, Preset::Adwaita | Preset::Fluent)
+            && let Some(text) = props.tooltip.clone()
+        {
+            button = crate::overlay::hover_tip(button, &theme, text);
         }
         if !props.enabled {
             return button.into_any_element();

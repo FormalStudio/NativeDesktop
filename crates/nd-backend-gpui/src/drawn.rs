@@ -540,12 +540,15 @@ impl Build<'_> {
             with_bar(header, bar)
         } else if is::<ToolbarItem>(kind)
             && theme.preset == nd_theme::Preset::Adwaita
-            && let Some((field, _)) = toolbar_search_field(self.nodes, node)
+            && let Some((field, search)) = toolbar_search_field(self.nodes, node)
         {
+            let tip = props::<ToolbarItemProps>(node)?.tooltip.as_ref().or(search.tooltip.as_ref());
             self.search_toggle(id, field, window)
+                .when_some(tip, |button, text| crate::overlay::hover_tip(button, &theme, text.clone()))
+                .into_any_element()
         } else if is::<ToolbarItem>(kind) {
             let fills = self.fill_field.get().is_some_and(|f| node.children.contains(&f));
-            let flexible = props::<ToolbarItemProps>(node).is_some_and(|p| p.flexible);
+            let item = props::<ToolbarItemProps>(node)?;
             // The item occludes the title row under it, so a press on it is never a window drag
             // (on Windows, never the caption). That also hides it from the window root's pointer
             // listeners, which GPUI only calls where the root is hovered: the item hands its own
@@ -554,10 +557,10 @@ impl Build<'_> {
             let (backend, wake, window_id) = (self.backend.clone(), self.wake.clone(), self.window_id);
             let (b2, w2, b3, w3) = (backend.clone(), wake.clone(), backend.clone(), wake.clone());
             let at = |p: gpui::Point<gpui::Pixels>| nd_core::Point { x: p.x.as_f32(), y: p.y.as_f32() };
-            div()
+            let wrapper = div()
                 .flex()
                 .when(fills, |d| d.w_full())
-                .when(flexible, |d| d.flex_1().min_w_0())
+                .when(item.flexible, |d| d.flex_1().min_w_0())
                 .occlude()
                 .map(|panel| self.forward_scroll(id, panel))
                 .capture_any_mouse_down(move |e, window, cx| {
@@ -584,8 +587,8 @@ impl Build<'_> {
                         });
                     }
                 })
-                .children(children(window, cx))
-                .into_any_element()
+                .children(children(window, cx));
+            crate::overlay::wrapped_tip(wrapper, id, &theme, item.tooltip.as_ref())
         } else if is::<ToolbarSystemItem>(kind) {
             match props::<SystemItemProps>(node)?.item {
                 SystemItem::ToggleSidebar => self.sidebar_toggle(id, &theme),
@@ -1147,7 +1150,6 @@ impl Build<'_> {
         let wake = self.wake.clone();
         let scaffold = backend.toggle_scaffold(id);
         let expanded = scaffold.is_some_and(|s| backend.sidebar_expanded(s));
-        let tip = crate::render::FluentTip::of(theme, "Toggle Sidebar".into());
         // WinUI's TitleBar pane toggle: 40 wide, 2 px clear of the 48 px bar's edges.
         let (width, height) = match theme.preset {
             nd_theme::Preset::Fluent => (px(40.), px(44.)),
@@ -1170,10 +1172,7 @@ impl Build<'_> {
             .role(gpui::Role::Button)
             .aria_label("Toggle Sidebar")
             .aria_expanded(expanded)
-            .tooltip(move |_, cx| {
-                use gpui::AppContext as _;
-                cx.new(|_| tip.clone()).into()
-            })
+            .map(|button| crate::overlay::hover_tip(button, theme, "Toggle Sidebar".into()))
             .on_click(move |_, window, cx| {
                 if let Some(scaffold) = scaffold {
                     backend.toggle_pane(scaffold);
@@ -1484,7 +1483,7 @@ impl Build<'_> {
 
     /// libadwaita's search button: a flat toggle in the header bar, checked while the search
     /// bar shows.
-    fn search_toggle(&self, id: NodeId, field: NodeId, window: &mut gpui::Window) -> AnyElement {
+    fn search_toggle(&self, id: NodeId, field: NodeId, window: &mut gpui::Window) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme();
         let ink = self.ink_text();
         let shown = self.search_shown(field, window);
@@ -1512,7 +1511,6 @@ impl Build<'_> {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| mode(!shown, window, cx))
             .child(glyph(Glyph::Search, px(16.), ink, px(1.75)))
-            .into_any_element()
     }
 
     /// libadwaita's search bar under the header that holds the toggle: the field centred in

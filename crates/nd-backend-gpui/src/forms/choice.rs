@@ -213,15 +213,16 @@ fn face(p: &SelectProps, index: usize, color: gpui::Hsla) -> gpui::AnyElement {
 }
 
 /// An icon segment shows its title on hover.
-fn titled<E: StatefulInteractiveElement>(segment: E, p: &SelectProps, index: usize, theme: &nd_theme::Theme) -> E {
+fn titled<E: StatefulInteractiveElement + ParentElement>(
+    segment: E,
+    p: &SelectProps,
+    index: usize,
+    theme: &nd_theme::Theme,
+) -> E {
     if p.icons.get(index).copied().flatten().is_none() {
         return segment;
     }
-    let tip = crate::render::FluentTip::of(theme, p.options[index].clone());
-    segment.tooltip(move |_, cx| {
-        use gpui::AppContext as _;
-        cx.new(|_| tip.clone()).into()
-    })
+    crate::overlay::hover_tip(segment, theme, p.options[index].clone())
 }
 
 /// One item of WinUI's SelectorBar: transparent, padded 12,10,12,7 inside a 2 px focus ring's

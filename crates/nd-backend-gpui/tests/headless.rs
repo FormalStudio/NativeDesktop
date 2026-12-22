@@ -302,6 +302,78 @@ mod gate_m2 {
         assert_eq!(row_taps.get(), 0, "the row did not");
     }
 
+    pub fn adwaita_hover_tips_follow_their_controls() {
+        use nd_components::{ButtonExt, Icon, icon_button, scaffold, tab_strip, toolbar};
+        use std::time::Duration;
+
+        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
+            return;
+        }
+        struct Tips;
+        impl Render for Tips {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let grid = icon_button("grid", Icon::Image).tooltip("Grid View");
+                scaffold().toolbar(toolbar().centered_item(grid)).content(
+                    v_flex()
+                        .size_full()
+                        .items_center()
+                        .pt(px(48.))
+                        .gap(px(48.))
+                        .child(button("home", "Home").tooltip("Go Home"))
+                        .child(tab_strip("tabs").tab("one", "One").tab("two", "Two").tooltip("Switch Tab")),
+                )
+            }
+        }
+        let mut cx = headless();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("tips").size(size(px(400.), px(340.)));
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| Tips)).id());
+            })
+        });
+        let window = window.unwrap();
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        settle(&mut cx, &host);
+        let move_to = |cx: &mut HeadlessAppContext, x, y| {
+            let at = nd_ui::Point { x, y };
+            let input =
+                SyntheticInput::Pointer { phase: PointerPhase::Move, at, button: MouseButton::Left, click_count: 1 };
+            cx.update(|cx| host.update(cx, |app| app.synthesize(window, &input))).unwrap();
+            settle(cx, &host);
+        };
+        for id in ["grid", "home", "tabs"] {
+            let b = by_test_id(&host, window, id).bounds.unwrap();
+            let bottom = b.origin.y + b.size.height;
+            let center = b.origin.x + b.size.width / 2.;
+            move_to(&mut cx, b.origin.x + 6., b.origin.y + b.size.height / 2.);
+            let tip = || {
+                let capture = host.job(|app| app.capture(window)).unwrap();
+                let image = image::load_from_memory(&capture.png).unwrap().to_luma8();
+                let scale = image.width() as f32 / 400.;
+                let y = ((bottom + 8.) * scale) as u32;
+                let dark = |x: &u32| image.get_pixel(*x, y).0[0] < 110;
+                let mut pixels = (0..image.width()).filter(dark);
+                let first = pixels.next()?;
+                let last = pixels.next_back()?;
+                let x = (first + last) / 2;
+                let shade = |dy: f32| image.get_pixel(x, ((bottom + dy) * scale) as u32).0[0];
+                assert!(shade(2.) > 150 && shade(6.) < 110, "{id} leaves a 4 px gap");
+                assert!(shade(33.) < 110 && shade(37.) > 150, "{id} is 32 px tall");
+                Some((first + last) as f32 / (2. * scale))
+            };
+            cx.advance_clock(Duration::from_millis(499));
+            settle(&mut cx, &host);
+            assert_eq!(tip(), None, "{id} before the hover delay");
+            cx.advance_clock(Duration::from_millis(1));
+            settle(&mut cx, &host);
+            let x = tip().unwrap_or_else(|| panic!("no tip below {id} at {b:?}"));
+            assert!((x - center).abs() <= 2., "{id}: centre {center}, tip {x}");
+            move_to(&mut cx, 20., 315.);
+            assert_eq!(tip(), None, "{id} after leaving");
+        }
+    }
+
     pub fn keys_reach_nd_dispatch_before_gpui() {
         let Opened { mut cx, host, window, bumps } = open_counter();
         let root = node(&host, window, |n| n.role == Role::Group).id;
@@ -2136,6 +2208,7 @@ fn main() {
     // libtest-style listing and filtering for nextest, one test per process.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: Vec<(&str, fn())> = vec![
+        ("gate_m2::adwaita_hover_tips_follow_their_controls", gate_m2::adwaita_hover_tips_follow_their_controls),
         ("gate_m2::gpui_lays_out_the_retained_tree", gate_m2::gpui_lays_out_the_retained_tree),
         ("gate_m2::a_semantic_click_reaches_the_handler", gate_m2::a_semantic_click_reaches_the_handler),
         (

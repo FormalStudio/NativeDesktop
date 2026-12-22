@@ -50,7 +50,10 @@ The Gallery shows one page per component. Select a component in its source list,
 ## Forms and controls
 
 - `button`, `icon_button`, `button_group`: the system bezel on macOS, adjustable with
-  [overrides](../concepts/overrides.md).
+  [overrides](../concepts/overrides.md). Use `.tooltip("Grid View")` to name an icon button,
+  including one in a toolbar. On Adwaita the tooltip appears after half a second, centered
+  below the control or above it when there is too little space below. Source list actions
+  also show their tooltips on hover.
 - `text_field`, `secure_field`, `search_field`, `text_area`, `combo_box`: the
   AppKit text classes on macOS. The native control owns the text while it has focus, so IME and
   undo work as expected. For an inline rename in a list cell, give the field

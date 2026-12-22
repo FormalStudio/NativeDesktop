@@ -180,6 +180,7 @@ pass the id back with `.selected(..)`.
   tabs. macOS has no in-window document tab bar, so on macOS it's a
   segmented control, and closing a tab goes through your own command. For document tabs on
   macOS, use window tabs.
+- On Adwaita, `tab_strip(..).tooltip("Switch View")` shows one hint for the whole strip on hover.
 - `tab_page(id, title)` takes `.icon(..)` and `.closable()`.
 - `.context_menu(|id, menu, _, _| menu.item("Close Others", CloseOthers))` gives each tab its
   own menu. The right click does not select the tab, as browsers and GNOME's tab bars leave it.

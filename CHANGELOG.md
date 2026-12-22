@@ -5,6 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
+- On Adwaita, buttons, toolbar items, source list actions and tab strips show their tooltips
+  on hover. The sidebar toggle and icon segments use the same tooltip style.
+
 - On Adwaita, selected grid items have rounded corners like `GtkGridView`. Full-width list
   and table selections stay square.
 

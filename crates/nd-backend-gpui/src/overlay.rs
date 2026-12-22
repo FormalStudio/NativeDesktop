@@ -46,6 +46,96 @@ use crate::forms::glyph::{Glyph, glyph};
 use crate::occlusion::Occluding;
 use crate::render::{Build, Tracked};
 
+#[derive(Clone, Copy)]
+struct TipStyle {
+    fill: gpui::Hsla,
+    ink: gpui::Hsla,
+    radius: Pixels,
+}
+
+impl TipStyle {
+    fn adwaita(theme: &nd_theme::Theme) -> Self {
+        Self { fill: with_alpha(theme.scrim, 0.8), ink: theme.text.on_osd, radius: theme.radius.md }
+    }
+
+    fn apply<E: Styled>(self, element: E) -> E {
+        element
+            .bg(self.fill)
+            .text_color(self.ink)
+            .border_1()
+            .border_color(with_alpha(gpui::white(), 0.1))
+            .rounded(self.radius)
+            .px(px(10.))
+            .py(px(6.))
+    }
+}
+
+struct AdwaitaTip {
+    style: TipStyle,
+    text: SharedString,
+    family: SharedString,
+    size: Pixels,
+    owner: Bounds<Pixels>,
+}
+
+impl gpui::Render for AdwaitaTip {
+    fn render(&mut self, window: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let gap = point(px(0.), px(4.));
+        let below = self.owner.bottom_center() + gap;
+        let (position, anchor) = if below.y + px(32.) <= window.viewport_size().height {
+            (below, Anchor::TopCenter)
+        } else {
+            (self.owner.top_center() - gap, Anchor::BottomCenter)
+        };
+        let label = self
+            .style
+            .apply(div())
+            .font_family(self.family.clone())
+            .text_size(self.size)
+            .line_height(px(18.))
+            .whitespace_nowrap()
+            .child(self.text.clone());
+        anchored().position(position).anchor(anchor).snap_to_window().child(label)
+    }
+}
+
+pub(crate) fn wrapped_tip(
+    wrapper: gpui::Div,
+    id: NodeId,
+    theme: &nd_theme::Theme,
+    text: Option<&SharedString>,
+) -> AnyElement {
+    if theme.preset == nd_theme::Preset::Adwaita
+        && let Some(text) = text
+    {
+        hover_tip(wrapper.id(ElementId::Integer(id.0)), theme, text.clone()).into_any_element()
+    } else {
+        wrapper.into_any_element()
+    }
+}
+
+pub(crate) fn hover_tip<E: StatefulInteractiveElement + ParentElement>(
+    element: E,
+    theme: &nd_theme::Theme,
+    text: SharedString,
+) -> E {
+    use gpui::AppContext as _;
+    if theme.preset != nd_theme::Preset::Adwaita {
+        let tip = crate::render::FluentTip::of(theme, text);
+        return element.tooltip(move |_, cx| cx.new(|_| tip.clone()).into());
+    }
+    // GTK centres the tooltip on its owner, independent of where the pointer entered.
+    let owner = Rc::new(std::cell::Cell::new(Bounds::default()));
+    let bounds = owner.clone();
+    let track = canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
+    let style = TipStyle::adwaita(theme);
+    let family = theme.fonts.body.family.clone();
+    let size = theme.type_scale.body;
+    element.child(track).tooltip_show_delay(Duration::from_millis(500)).tooltip(move |_, cx| {
+        cx.new(|_| AdwaitaTip { style, text: text.clone(), family: family.clone(), size, owner: owner.get() }).into()
+    })
+}
+
 /// Stacking inside GPUI's deferred layer, one order for every overlay kind: toasts lowest (they
 /// never block), framework panels (the command palette) and overlays above them, nested overlays
 /// above their parents, the context menu on top.
@@ -393,27 +483,16 @@ impl Build<'_> {
         let styled = props.style.background.as_ref().and_then(|f| f.color()).and_then(|b| b.as_solid());
         let cover = props.kind == OverlayKind::Cover;
         let adwaita = theme.preset == nd_theme::Preset::Adwaita;
-        // libadwaita's tooltip: 80% near-black under white text, whatever the window's scheme.
-        let adw_tip = adwaita && props.kind == OverlayKind::Tooltip;
-        let fill = styled.unwrap_or(if cover {
-            theme.scrim
-        } else if adw_tip {
-            with_alpha(theme.scrim, 0.8)
-        } else {
-            theme.surface.overlay
-        });
-        let ink = if adw_tip { theme.text.on_osd } else { theme.text.primary };
+        let tip = (adwaita && props.kind == OverlayKind::Tooltip).then(|| TipStyle::adwaita(&theme));
+        let fill =
+            styled.unwrap_or_else(|| if cover { theme.scrim } else { tip.map_or(theme.surface.overlay, |t| t.fill) });
+        let ink = tip.map_or(theme.text.primary, |t| t.ink);
         if cover {
             content = content.bg(fill).size_full();
-        } else if styled.is_none() && adw_tip {
-            content = content
-                .bg(fill)
-                .text_color(ink)
-                .border_1()
-                .border_color(with_alpha(gpui::white(), 0.1))
-                .rounded(theme.radius.md)
-                .px(px(10.))
-                .py(px(6.));
+        } else if styled.is_none()
+            && let Some(tip) = tip
+        {
+            content = tip.apply(content);
         } else if styled.is_none() && adwaita {
             // `popover > contents`: 15 px corners, a 14% black edge and two soft shadows.
             let look = crate::forms::FormLook::of(&theme);
