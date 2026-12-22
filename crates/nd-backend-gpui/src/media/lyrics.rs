@@ -377,9 +377,13 @@ pub(super) fn lyrics(
         let state = state.clone();
         b.backend.gestures.bind_scroll(b.window_id, id, false, offset - low, high - low, move |y| {
             let mut s = state.borrow_mut();
+            let offset = low + y;
+            if s.offset == offset {
+                return;
+            }
             s.model.follow.user_scrolled(Instant::now());
             s.tween = None;
-            s.offset = low + y;
+            s.offset = offset;
         });
     }
     let wheel = {

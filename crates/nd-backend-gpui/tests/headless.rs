@@ -913,6 +913,54 @@ mod gate_m4 {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn adwaita_lyrics_keep_following_as_the_glow_fades() {
+        use nd_components::{LyricLine, Lyrics, LyricsFollowChanged, lyrics_view};
+
+        struct Song(Rc<RefCell<Vec<bool>>>);
+        impl Render for Song {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let changes = self.0.clone();
+                let lines = (0..20).map(|i| LyricLine::new(Duration::from_secs(i), format!("Line {i}")));
+                lyrics_view("lyrics", Lyrics::synced(lines), Default::default())
+                    .size_full()
+                    .on_follow_change(move |e: &LyricsFollowChanged, _, _| changes.borrow_mut().push(e.following))
+            }
+        }
+
+        let mut cx = headless();
+        let changes = Rc::default();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let opts = WindowOptions::main("song").size(size(px(320.), px(240.)));
+                window = Some(app.open_window(opts, |_, cx| cx.new(|_| Song(Rc::clone(&changes)))).id());
+            })
+        });
+        let window = window.unwrap();
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        settle(&mut cx, &host);
+        scroll(&mut cx, &host, window, -40., TouchPhase::Started);
+        scroll(&mut cx, &host, window, 100., TouchPhase::Moved);
+        settle(&mut cx, &host);
+        assert_eq!(*changes.borrow(), [false]);
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let input = SyntheticInput::Pointer {
+                phase,
+                at: nd_ui::Point { x: 286., y: 212. },
+                button: MouseButton::Left,
+                click_count: 1,
+            };
+            cx.update(|cx| host.update(cx, |app| app.synthesize(window, &input))).unwrap();
+        }
+        settle(&mut cx, &host);
+        assert_eq!(*changes.borrow(), [false, true]);
+        scroll(&mut cx, &host, window, 0., TouchPhase::Ended);
+        std::thread::sleep(Duration::from_millis(32));
+        settle(&mut cx, &host);
+        assert_eq!(*changes.borrow(), [false, true], "the glow moved, the lyrics stayed at the first line");
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn adwaita_overshoot() {
         use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
         struct Canvas(bool);
@@ -1844,6 +1892,11 @@ fn main() {
         (
             "gate_m4::adwaita_held_glow_clears_on_the_first_frame_that_fits",
             gate_m4::adwaita_held_glow_clears_on_the_first_frame_that_fits,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m4::adwaita_lyrics_keep_following_as_the_glow_fades",
+            gate_m4::adwaita_lyrics_keep_following_as_the_glow_fades,
         ),
         #[cfg(target_os = "linux")]
         ("gate_m4::adwaita_overshoot", gate_m4::adwaita_overshoot),
