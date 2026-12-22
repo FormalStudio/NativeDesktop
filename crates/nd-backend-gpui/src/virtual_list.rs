@@ -247,7 +247,8 @@ pub(crate) struct VirtualList {
     pub emit: Emit,
     pub wake: Wake,
     pub presenters: Presenters,
-    pub gestures: crate::gestures::Gestures,
+    pub backend: crate::GpuiBackend,
+    pub scrollbar: Option<crate::scrollbar::ScrollbarLook>,
     pub window_id: nd_core::WindowId,
     pub selection_color: Hsla,
     pub selection_radius: Pixels,
@@ -298,6 +299,7 @@ pub(crate) struct Prepainted {
     header: Option<Bounds<Pixels>>,
     /// The router's offset and scrollable range this frame.
     scrolled: (f32, f32),
+    scrollbar: Option<AnyElement>,
     /// Over each placed row of a list whose rows carry files out of the app, the element GPUI's
     /// own drag starts from: any row, since a drag from one carries the whole selection.
     handles: Vec<AnyElement>,
@@ -407,7 +409,7 @@ impl gpui::Element for VirtualList {
         // The window's router owns scroll motion (momentum, rubber band, nested arbitration); the
         // model owns position. What the router moved since the last frame goes to the model as a
         // user scroll.
-        let routed = self.gestures.list_offset(self.window_id, self.node);
+        let routed = self.backend.gestures.list_offset(self.window_id, self.node);
         let last = self.presenters.borrow().get(&self.node).and_then(|p| p.router);
         let delta = routed.zip(last).map_or(0., |(routed, last)| routed - last);
         if delta != 0. {
@@ -459,7 +461,8 @@ impl gpui::Element for VirtualList {
         let (lo, hi) = handle.0.borrow().bounds();
         let range = (hi - lo) as f32;
         let model = (layout.scroll_top - lo) as f32;
-        let synced = self.gestures.sync_list(self.window_id, self.node, &self.props.gestures, viewport, range, model);
+        let synced =
+            self.backend.gestures.sync_list(self.window_id, self.node, &self.props.gestures, viewport, range, model);
         let overscroll = synced - synced.clamp(0., range.max(0.));
         self.presenters.borrow_mut().entry(self.node).or_default().router = Some(synced);
         self.ask_for_rows(layout.render.clone(), (layout.at_start, layout.at_end), cx);
@@ -639,7 +642,25 @@ impl gpui::Element for VirtualList {
             card.layout_as_root(gpui::AvailableSpace::min_size(), window, cx);
             window.defer_draw(card, origin, 2, None);
         }
-        Prepainted { hitbox, placed, selected: sel, disclosures, header, scrolled: (synced, range), handles }
+        let scrollbar = self.scrollbar.and_then(|look| {
+            use gpui::{ParentElement as _, Styled as _};
+            let frame = crate::scrollbar::Frame {
+                backend: &self.backend,
+                source: crate::scrollbar::Source::Gestures,
+                window: self.window_id,
+                node: self.node,
+                time: self.time,
+                axis: gpui::Axis::Vertical,
+                length: view.size.height.as_f32(),
+                reduce_motion: self.reduce,
+            };
+            let bar = crate::scrollbar::indicator(look, frame, window)?;
+            let mut layer = gpui::div().relative().w(view.size.width).h(view.size.height).child(bar).into_any_element();
+            layer.layout_as_root(view.size.map(AvailableSpace::Definite), window, cx);
+            layer.prepaint_at(view.origin, window, cx);
+            Some(layer)
+        });
+        Prepainted { hitbox, placed, selected: sel, disclosures, header, scrolled: (synced, range), handles, scrollbar }
     }
 
     fn paint(
@@ -723,6 +744,18 @@ impl gpui::Element for VirtualList {
                 .find(|(_, b)| if grid { b.contains(&at) } else { at.y >= b.top() && at.y < b.bottom() })
                 .map(|(r, b)| (*r, *b))
         };
+        if self.scrollbar.is_some() && prepainted.scrolled.1 > 0. {
+            let (bars, node, hitbox) = (self.backend.scrollbars.clone(), self.node, hitbox.clone());
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                if phase == DispatchPhase::Capture
+                    && event.position.y >= px(view_rect.origin.y)
+                    && hitbox.is_hovered(window)
+                    && bars.pointer_moved(node)
+                {
+                    window.refresh();
+                }
+            });
+        }
         let hovered = (hovers && hitbox.is_hovered(window)).then(|| row_at(&rows, window.mouse_position())).flatten();
         if hovers {
             let (rows, hitbox) = (rows.clone(), hitbox.clone());
@@ -1016,8 +1049,11 @@ impl gpui::Element for VirtualList {
                     view,
                     crate::overshoot::radii(&self.props.style, window),
                     self.dark,
-                    self.gestures.overshoot(self.window_id, self.node),
+                    self.backend.gestures.overshoot(self.window_id, self.node),
                 );
+            }
+            if let Some(bar) = &mut prepainted.scrollbar {
+                bar.paint(window, cx);
             }
         });
     }

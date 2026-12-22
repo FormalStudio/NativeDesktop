@@ -1069,7 +1069,8 @@ impl<'a> Build<'a> {
             emit,
             wake: self.wake.clone(),
             presenters: self.backend.lists.clone(),
-            gestures: self.backend.gestures.clone(),
+            backend: self.backend.clone(),
+            scrollbar: crate::scrollbar::ScrollbarLook::of(&theme).filter(|look| look.adwaita()),
             window_id: self.window_id,
             selection_color: selection,
             selection_radius,
@@ -1134,22 +1135,30 @@ impl<'a> Build<'a> {
                 }
             }
             let mut shifted: Vec<AnyElement> = children.into_iter().map(|c| gestures.shifted(id, offset, c)).collect();
-            if props.gestures.scroll.vertical
-                && let (Some(look), Some(bounds)) = (crate::scrollbar::ScrollbarLook::of(&self.theme()), last_bounds)
-            {
-                let frame = crate::scrollbar::Frame {
-                    backend: self.backend,
-                    source: crate::scrollbar::Source::Gestures,
-                    window: self.window_id,
-                    node: id,
-                    time: self.time,
-                    height: bounds.size.height,
-                    reduce_motion: self.backend.platform_reduce_motion() == Some(true),
-                };
-                if style.position.is_none() {
-                    style.position = Some(gpui::Position::Relative);
+            if let (Some(look), Some(bounds)) = (crate::scrollbar::ScrollbarLook::of(&self.theme()), last_bounds) {
+                let scroll = props.gestures.scroll;
+                for (axis, length, enabled) in [
+                    (gpui::Axis::Vertical, bounds.size.height, scroll.vertical),
+                    (gpui::Axis::Horizontal, bounds.size.width, scroll.horizontal && look.adwaita()),
+                ] {
+                    if !enabled {
+                        continue;
+                    }
+                    let frame = crate::scrollbar::Frame {
+                        backend: self.backend,
+                        source: crate::scrollbar::Source::Gestures,
+                        window: self.window_id,
+                        node: id,
+                        time: self.time,
+                        axis,
+                        length,
+                        reduce_motion: self.backend.platform_reduce_motion() == Some(true),
+                    };
+                    if style.position.is_none() {
+                        style.position = Some(gpui::Position::Relative);
+                    }
+                    shifted.extend(crate::scrollbar::indicator(look, frame, window));
                 }
-                shifted.extend(crate::scrollbar::vertical(look, frame, window));
             }
             if props.gestures.scroll.vertical
                 && let Some((offset, max)) = gestures.scroll_metrics(self.window_id, id)
@@ -1180,8 +1189,9 @@ impl<'a> Build<'a> {
             children
         };
         // A drawn scroll bar shows while the pointer moves over its view.
-        let bar_activity = (props.gestures.scroll.vertical
-            && crate::scrollbar::ScrollbarLook::of(&self.theme()).is_some())
+        let bar_activity = (props.gestures.scroll.any()
+            && crate::scrollbar::ScrollbarLook::of(&self.theme())
+                .is_some_and(|look| look.adwaita() || props.gestures.scroll.vertical))
         .then(|| self.backend.scrollbars.clone());
         if !props.drag_region {
             let mut d = div();

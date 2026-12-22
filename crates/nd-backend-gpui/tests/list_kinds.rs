@@ -343,6 +343,116 @@ fn inset_rows_keep_separate_rounded_fills() {
     }
 }
 
+fn adwaita_scrollbars_follow_the_view() {
+    struct Clock(Rc<std::cell::Cell<f64>>);
+    impl nd_backend_gpui::OsHooks for Clock {
+        fn frame_time(&self, _: &nd_backend_gpui::FrameRequest, _: &nd_gpui::gpui::Window) -> Option<nd_ui::FrameTime> {
+            Some(nd_ui::FrameTime { target: self.0.get(), ..Default::default() })
+        }
+    }
+
+    struct Page(&'static str, ListState<u32>);
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let view = match self.0 {
+                "horizontal" => {
+                    h_flex().size_full().overflow_x_scroll().child(div().w(px(4000.)).flex_none()).into_any_element()
+                }
+                "plain" => div().size_full().overflow_y_scroll().child(div().h(px(4000.))).into_any_element(),
+                "list" => list("list", &self.1, |_, _, _| div().h(px(40.))).into_any_element(),
+                "table" => {
+                    table("table", &self.1, vec![column("name", "Name").width(240.)], |_, _, _, _| div().h(px(40.)))
+                        .inset()
+                        .selected(0)
+                        .into_any_element()
+                }
+                _ => grid("grid", &self.1, (px(80.), px(80.)), |_, _, _| div().size_full()).into_any_element(),
+            };
+            div().size_full().bg(rgb(0xffffff)).child(view)
+        }
+    }
+
+    for kind in ["list", "table", "grid", "plain", "horizontal"] {
+        let mut cx = headless();
+        let clock = Rc::new(std::cell::Cell::new(1.));
+        let mut opened = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().hooks(Clock(clock.clone())).quit_when_empty(false).start(cx, |app| {
+                let opts = WindowOptions::main(kind).size(size(px(320.), px(300.)));
+                opened = Some(
+                    app.open_window(opts, |_, cx| {
+                        cx.new(move |cx| {
+                            let mut state = ListState::new(cx);
+                            state.set_items(0..200, cx);
+                            Page(kind, state)
+                        })
+                    })
+                    .id(),
+                );
+            })
+        });
+        let window = opened.unwrap();
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        let handle = host.window_handle(window).unwrap();
+        let horizontal = kind == "horizontal";
+        let position = |x: f32, y: f32| if horizontal { point(px(y), px(x - 20.)) } else { point(px(x), px(y)) };
+        let y = if kind == "table" { 50 } else { 20 };
+        let draw = |cx: &mut HeadlessAppContext, time| {
+            clock.set(time);
+            frames(cx, &host, 3);
+            let image = cx.capture_screenshot(handle).unwrap();
+            let scale = image.width() / 320;
+            let dark = |x: u32, y: u32| {
+                let (x, y) = if horizontal { (y, x - 20) } else { (x, y) };
+                image.get_pixel(x * scale, y * scale)[0] < 230
+            };
+            ((296..320u32).filter(|x| dark(*x, y)).count(), (9..291u32).find(|y| dark(315u32, *y)))
+        };
+        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
+            return;
+        }
+        assert_eq!(draw(&mut cx, 1.).0, 0, "{kind} idle");
+        move_to(&mut cx, &host, window, 160., 150.);
+        draw(&mut cx, 1.1);
+        assert_eq!(draw(&mut cx, 2.2).0, 3, "{kind} thin");
+        let over = position(315., y as f32);
+        move_to(&mut cx, &host, window, over.x.as_f32(), over.y.as_f32());
+        draw(&mut cx, 2.3);
+        assert_eq!(draw(&mut cx, 2.7).0, 8, "{kind} expanded");
+        let at = position(310., y as f32);
+        let to = position(280., y as f32 + 140.);
+        let dispatch = |cx: &mut HeadlessAppContext, event| {
+            cx.update(|cx| handle.update(cx, |_, w, cx| w.dispatch_event(event, cx)).unwrap());
+        };
+        dispatch(
+            &mut cx,
+            PlatformInput::MouseDown(MouseDownEvent { position: at, button: MouseButton::Left, ..Default::default() }),
+        );
+        draw(&mut cx, 2.8);
+        dispatch(
+            &mut cx,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: to,
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }),
+        );
+        draw(&mut cx, 2.9);
+        dispatch(
+            &mut cx,
+            PlatformInput::MouseUp(MouseUpEvent { position: to, button: MouseButton::Left, ..Default::default() }),
+        );
+        move_to(&mut cx, &host, window, 160., 150.);
+        draw(&mut cx, 3.);
+        let first = draw(&mut cx, 4.).1;
+        assert!(first.is_some_and(|top| top > 100), "{kind} drag: {first:?}");
+        assert_eq!(draw(&mut cx, 6.2).1, None, "{kind} fade");
+        let (dx, dy) = if horizontal { (-80., 0.) } else { (0., -80.) };
+        wheel(&mut cx, &host, window, (160., 150.), dx, dy);
+        assert!(draw(&mut cx, 7.3).1.is_some(), "{kind} wheel");
+    }
+}
+
 fn selection_corners_follow_the_view() {
     use nd_theme::{Preset, ThemeRegistry};
 
@@ -706,7 +816,8 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
 }
 
 fn main() {
-    let tests: [(&str, fn()); 12] = [
+    let tests: [(&str, fn()); 13] = [
+        ("gate_m5::gpui_kinds::adwaita_scrollbars_follow_the_view", adwaita_scrollbars_follow_the_view),
         ("gate_m5::gpui_kinds::inset_rows_keep_separate_rounded_fills", inset_rows_keep_separate_rounded_fills),
         ("gate_m5::gpui_kinds::inset_content_lines_up_with_titles", inset_content_lines_up_with_titles),
         ("gate_m5::gpui_kinds::selection_corners_follow_the_view", selection_corners_follow_the_view),

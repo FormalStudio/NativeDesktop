@@ -1,9 +1,5 @@
-//! Drawn scroll bars over nd's scroll views, for the looks that show one: WinUI's ScrollBar under
-//! the Fluent preset (ScrollBar_themeresources.xaml). A thin 2 px indicator shows while the view
-//! scrolls or the pointer moves over it and fades 2 s after the last of either; under the pointer
-//! the bar widens to its 12 px track with a 6 px thumb and caret buttons (0.4 s in, 167 ms on
-//! the "fast out, slow in" curve), and contracts 0.5 s after the pointer leaves. The thumb drags,
-//! the track pages by a viewport and the carets step.
+//! Overlay scrollbars share the scroll view's offset and leave its layout alone. Adwaita
+//! widens the indicator into a rounded track. Fluent adds a caret button at each end.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -12,7 +8,7 @@ use std::time::Duration;
 
 use nd_core::{NodeId, Point, WindowId};
 use nd_gpui::gpui::{
-    self, AnyElement, App, DispatchPhase, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
+    self, Along, AnyElement, App, Axis, DispatchPhase, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, StatefulInteractiveElement, Styled, Window, canvas,
     div, px,
 };
@@ -22,19 +18,23 @@ use nd_theme::{Preset, Theme};
 use crate::backend::GpuiBackend;
 use crate::forms::look::cubic_bezier;
 
-/// One look's scroll bar.
+#[derive(Clone, Copy, Debug)]
+enum ScrollbarStyle {
+    Adwaita { outline: Hsla },
+    Fluent { step: f32 },
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ScrollbarLook {
+    style: ScrollbarStyle,
     /// Width of the expanded bar, and the height of each caret button (ScrollBarSize).
     pub size: f32,
-    /// Visible width of the thumb collapsed and expanded: the thumb's width less its 6 px
-    /// transparent stroke (ScrollBarVerticalThumbMinWidth 8 and ScrollBarSize 12).
+    /// Visible width of the indicator and the expanded thumb.
     pub thin: f32,
     pub thick: f32,
     pub min_thumb: f32,
     pub thumb: Hsla,
     pub track: Hsla,
-    pub caret: Hsla,
     /// Seconds the indicator stays after the last scroll or pointer move, and its fade.
     pub linger: f64,
     pub fade: f64,
@@ -42,12 +42,33 @@ pub(crate) struct ScrollbarLook {
     pub expand_delay: f64,
     pub contract_delay: f64,
     pub expand: f64,
-    /// A caret press scrolls this far.
-    pub step: f32,
 }
 
 impl ScrollbarLook {
+    pub fn adwaita(self) -> bool {
+        matches!(self.style, ScrollbarStyle::Adwaita { .. })
+    }
+
     pub fn of(theme: &Theme) -> Option<Self> {
+        if theme.preset == Preset::Adwaita {
+            let ink = theme.text.primary;
+            return Some(Self {
+                style: ScrollbarStyle::Adwaita {
+                    outline: if theme.is_dark() { with_alpha(gpui::rgb(0x00000c).into(), 0.95) } else { gpui::white() },
+                },
+                size: 24.,
+                thin: 3.,
+                thick: 8.,
+                min_thumb: 40.,
+                thumb: ink,
+                track: ink.opacity(0.1),
+                linger: 2.,
+                fade: 1.,
+                expand_delay: 0.1,
+                contract_delay: 0.5,
+                expand: 0.2,
+            });
+        }
         if theme.preset != Preset::Fluent {
             return None;
         }
@@ -57,19 +78,18 @@ impl ScrollbarLook {
         let strong = if dark { with_alpha(gpui::white(), 0.545) } else { with_alpha(gpui::black(), 0.447) };
         let track: Hsla = if dark { gpui::rgb(0x2c2c2c).into() } else { gpui::rgb(0xf9f9f9).into() };
         Some(Self {
+            style: ScrollbarStyle::Fluent { step: 16. },
             size: 12.,
             thin: 2.,
             thick: 6.,
             min_thumb: 30.,
             thumb: strong,
             track,
-            caret: strong,
             linger: 2.,
             fade: 0.083,
             expand_delay: 0.4,
             contract_delay: 0.5,
             expand: 0.167,
-            step: 16.,
         })
     }
 }
@@ -80,6 +100,7 @@ struct Bar {
     offset: f32,
     /// Last scroll or pointer move over the view.
     active_at: f64,
+    shown_at: f64,
     /// A pointer move arrived since the last frame; the next frame stamps it.
     moved: bool,
     over_bar: bool,
@@ -87,10 +108,10 @@ struct Bar {
     /// When `expanded` last flipped, and how far the bar was then.
     flipped_at: f64,
     from: f32,
-    /// The pointer's distance from the thumb's top while dragging it.
+    /// Pointer offset into the thumb during a drag.
     grab: Option<f32>,
-    /// The bar's top in the window, as last painted.
-    origin_y: Option<f32>,
+    /// Start of the track in the window, as last painted.
+    origin: Option<f32>,
     /// When a pointer move last asked for a frame.
     nudged: Option<nd_core::time::Instant>,
 }
@@ -99,7 +120,7 @@ impl Bar {
     fn expansion(&self, look: &ScrollbarLook, now: f64) -> f32 {
         let (target, delay) = if self.expanded { (1., look.expand_delay) } else { (0., look.contract_delay) };
         let t = ((now - self.flipped_at - delay) / look.expand).clamp(0., 1.) as f32;
-        self.from + (target - self.from) * cubic_bezier([0., 0., 0., 1.], t)
+        self.from + (target - self.from) * if look.adwaita() { t } else { cubic_bezier([0., 0., 0., 1.], t) }
     }
 }
 
@@ -108,16 +129,22 @@ impl Bar {
 const AUTOSCROLL_EDGE: f32 = 24.;
 const AUTOSCROLL_STEP: f32 = 12.;
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum BarId {
+    Horizontal(NodeId),
+    Vertical(NodeId),
+}
+
 /// Every scroll bar's state, by its scroll view, and the GPUI scroll handle of each view GPUI
 /// scrolls itself.
 #[derive(Clone, Default)]
 pub(crate) struct Scrollbars {
-    bars: Rc<RefCell<HashMap<NodeId, Bar>>>,
+    bars: Rc<RefCell<HashMap<BarId, Bar>>>,
     handles: Rc<RefCell<HashMap<NodeId, gpui::ScrollHandle>>>,
 }
 
 impl Scrollbars {
-    fn update(&self, id: NodeId, f: impl FnOnce(&mut Bar)) {
+    fn update(&self, id: BarId, f: impl FnOnce(&mut Bar)) {
         f(self.bars.borrow_mut().entry(id).or_default());
     }
 
@@ -159,18 +186,24 @@ impl Scrollbars {
     pub fn pointer_moved(&self, id: NodeId) -> bool {
         let now = nd_core::time::Instant::now();
         let mut redraw = false;
-        self.update(id, |b| {
-            b.moved = true;
-            if b.nudged.is_none_or(|at| now.duration_since(at).as_secs_f64() > 0.5) {
-                b.nudged = Some(now);
-                redraw = true;
+        let mut bars = self.bars.borrow_mut();
+        for key in [BarId::Vertical(id), BarId::Horizontal(id)] {
+            if let Some(b) = bars.get_mut(&key) {
+                b.moved = true;
+                if b.nudged.is_none_or(|at| now.duration_since(at).as_secs_f64() > 0.5) {
+                    b.nudged = Some(now);
+                    redraw = true;
+                }
             }
-        });
+        }
         redraw
     }
 
     pub fn forget(&self, id: NodeId) {
-        self.bars.borrow_mut().remove(&id);
+        let mut bars = self.bars.borrow_mut();
+        bars.remove(&BarId::Vertical(id));
+        bars.remove(&BarId::Horizontal(id));
+        self.handles.borrow_mut().remove(&id);
     }
 }
 
@@ -189,7 +222,8 @@ pub(crate) struct Frame<'a> {
     pub window: WindowId,
     pub node: NodeId,
     pub time: f64,
-    pub height: f32,
+    pub axis: Axis,
+    pub length: f32,
     pub reduce_motion: bool,
 }
 
@@ -264,8 +298,8 @@ pub(crate) fn paint_adwaita_edges(
     }
 }
 
-/// The vertical bar for a scroll view `height` tall, or `None` while it shows nothing.
-pub(crate) fn vertical(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) -> Option<AnyElement> {
+/// The overlay for one scroll axis, or `None` while the indicator is hidden.
+pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) -> Option<AnyElement> {
     let (offset, max) = match &f.source {
         Source::Gestures => f.backend.gestures.scroll_metrics(f.window, f.node)?,
         Source::Handle(h) => {
@@ -273,26 +307,40 @@ pub(crate) fn vertical(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) -
             (Point { x: -o.x.as_f32(), y: -o.y.as_f32() }, Point { x: m.x.as_f32(), y: m.y.as_f32() })
         }
     };
+    let axis = f.axis;
+    let (key, position, range, name) = match axis {
+        Axis::Vertical => (BarId::Vertical(f.node), offset.y, max.y, "nd-scrollbar"),
+        Axis::Horizontal => (BarId::Horizontal(f.node), offset.x, max.x, "nd-horizontal-scrollbar"),
+    };
     let bars = f.backend.scrollbars.clone();
-    if max.y <= 0. || f.height < look.size * 2. + look.min_thumb {
-        bars.forget(f.node);
+    let end = if look.adwaita() { 9. } else { look.size };
+    if range <= 0. || f.length < end * 2. + look.min_thumb {
+        bars.bars.borrow_mut().remove(&key);
         return None;
     }
     let now = f.time;
     let mut bar = {
         let mut map = bars.bars.borrow_mut();
-        let bar = map.entry(f.node).or_insert_with(|| Bar {
-            offset: offset.y,
+        let bar = map.entry(key).or_insert_with(|| Bar {
+            offset: position,
             active_at: f64::NEG_INFINITY,
+            shown_at: f64::NEG_INFINITY,
+            flipped_at: f64::NEG_INFINITY,
             ..Bar::default()
         });
-        if bar.moved || (bar.offset - offset.y).abs() > 0.01 {
+        if bar.moved || (bar.offset - position).abs() > 0.01 {
+            if now - bar.active_at >= look.linger + look.fade {
+                bar.shown_at = now;
+            }
             bar.active_at = now;
             bar.moved = false;
         }
-        bar.offset = offset.y;
+        bar.offset = position;
         let hot = bar.over_bar || bar.grab.is_some();
         if hot != bar.expanded {
+            if look.adwaita() && !hot {
+                bar.active_at = now;
+            }
             bar.from = bar.expansion(&look, now);
             bar.expanded = hot;
             bar.flipped_at = now;
@@ -307,15 +355,25 @@ pub(crate) fn vertical(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) -
     // Shown while hot, and for `linger` after the last activity, then fading.
     let idle = now - bar.active_at;
     let hot = bar.expanded || bar.grab.is_some();
-    let opacity = if hot || idle < look.linger {
+    let appearing = look.adwaita() && !f.reduce_motion && now - bar.shown_at < look.fade;
+    let opacity = if appearing {
+        1. - (1. - (now - bar.shown_at) / look.fade).powi(3) as f32
+    } else if hot || idle < look.linger {
         1.
     } else {
-        (1. - (idle - look.linger) / look.fade.max(1e-6)).clamp(0., 1.) as f32
+        let left = (1. - (idle - look.linger) / look.fade.max(1e-6)).clamp(0., 1.) as f32;
+        match (look.adwaita(), f.reduce_motion) {
+            (true, true) => 0.,
+            (true, false) => left.powi(3),
+            (false, _) => left,
+        }
     };
     let e = bar.expansion(&look, now);
     // Frames while something moves; a timer for the next change that waits.
     let settle = bar.flipped_at + if bar.expanded { look.expand_delay } else { look.contract_delay };
-    let animating = (now >= settle && now < settle + look.expand) || (opacity > 0. && opacity < 1.);
+    let animating = appearing
+        || ((look.adwaita() || now >= settle) && now < settle + look.expand)
+        || (opacity > 0. && opacity < 1.);
     if animating {
         window.request_animation_frame();
     } else {
@@ -330,43 +388,71 @@ pub(crate) fn vertical(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) -
             f.backend.refresh_after(f.window, Duration::from_secs_f64(after.max(0.) + 0.001));
         }
     }
-    if opacity <= 0. && e <= 0. {
+    if opacity <= 0. && e <= 0. && !appearing {
         return None;
     }
 
-    let size = look.size;
-    let track_len = f.height - size * 2.;
-    let viewport = f.height;
-    let thumb_len = (track_len * viewport / (viewport + max.y)).clamp(look.min_thumb.min(track_len), track_len);
+    let size = if look.adwaita() && !hot { 11. } else { look.size };
+    let track_len = f.length - end * 2.;
+    let viewport = f.length;
+    let thumb_len = (track_len * viewport / (viewport + range)).clamp(look.min_thumb.min(track_len), track_len);
     let travel = (track_len - thumb_len).max(0.);
-    let at = (offset.y / max.y).clamp(0., 1.);
-    let thumb_top = size + travel * at;
+    let at = (position / range).clamp(0., 1.);
+    let thumb_start = end + travel * at;
     let width = look.thin + (look.thick - look.thin) * e;
 
     let (node, window_id) = (f.node, f.window);
     let (gestures, source) = (f.backend.gestures.clone(), f.source.clone());
-    let scroll_to = move |y: f32| {
-        let y = y.clamp(0., max.y);
+    let scroll_to = move |value: f32| {
+        let value = value.clamp(0., range);
+        let at = match axis {
+            Axis::Vertical => Point { x: offset.x, y: value },
+            Axis::Horizontal => Point { x: value, y: offset.y },
+        };
         match &source {
-            Source::Gestures => gestures.scroll_to(window_id, node, Point { x: offset.x, y }),
-            Source::Handle(h) => h.set_offset(gpui::point(px(-offset.x), px(-y))),
+            Source::Gestures => gestures.scroll_to(window_id, node, at),
+            Source::Handle(h) => h.set_offset(gpui::point(px(-at.x), px(-at.y))),
         }
     };
 
-    let thumb = div()
-        .absolute()
-        .top(px(thumb_top))
-        // Measured on the WinUI Gallery: the indicator and the expanded thumb both keep 4 px
-        // from the bar's outer edge, so the 6 px thumb sits 1 px off centre.
-        .left(px(size - 4. - width))
-        .w(px(width))
-        .h(px(thumb_len))
-        .rounded(px(width / 2.))
-        .bg(look.thumb);
+    let inset = if look.adwaita() { 4. + 4. * e } else { 4. };
+    let strip = |start, length| {
+        let strip = div().absolute().rounded(px(width / 2.));
+        match axis {
+            Axis::Vertical => strip.top(px(start)).right(px(inset)).w(px(width)).h(px(length)),
+            Axis::Horizontal => strip.left(px(start)).bottom(px(inset)).h(px(width)).w(px(length)),
+        }
+    };
+    let track = look.adwaita().then(|| strip(end, track_len).bg(look.track.opacity(e)));
+    let thumb = strip(thumb_start, thumb_len);
+    let thumb = if let ScrollbarStyle::Adwaita { outline } = look.style {
+        let over_thumb = bar.over_bar
+            && bar.origin.is_some_and(|origin| {
+                let at = window.mouse_position().along(axis).as_f32() - origin;
+                (thumb_start - 8. ..=thumb_start + thumb_len + 8.).contains(&at)
+            });
+        let alpha = if bar.grab.is_some() {
+            0.6
+        } else if over_thumb {
+            0.2 + 0.2 * e
+        } else {
+            0.2
+        };
+        thumb.bg(look.thumb.opacity(alpha)).shadow(vec![gpui::BoxShadow {
+            color: outline.opacity(0.35 + 0.25 * e),
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.),
+            inset: false,
+        }])
+    } else {
+        thumb.bg(look.thumb)
+    };
     let caret_to = scroll_to.clone();
     let caret = move |name: &'static str, up: bool| {
+        let ScrollbarStyle::Fluent { step } = look.style else { return None };
         let to = caret_to.clone();
-        let step = if up { -look.step } else { look.step };
+        let step = if up { -step } else { step };
         let mut b = div()
             .id(name)
             .absolute()
@@ -377,14 +463,14 @@ pub(crate) fn vertical(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) -
             .items_center()
             .justify_center()
             .opacity(e)
-            .child(caret_glyph(up, look.caret))
+            .child(caret_glyph(up, look.thumb))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
-                to(offset.y + step);
+                to(position + step);
                 window.refresh();
             });
         b = if up { b.top_0() } else { b.bottom_0() };
-        b
+        Some(b)
     };
 
     let page = {
@@ -392,14 +478,14 @@ pub(crate) fn vertical(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) -
         let bars = bars.clone();
         move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
             cx.stop_propagation();
-            let Some(bounds) = window_bounds(&bars, node) else { return };
-            let y = event.position.y.as_f32() - bounds;
-            if y >= thumb_top && y <= thumb_top + thumb_len {
-                bars.update(node, |b| b.grab = Some(y - thumb_top));
-            } else if y < thumb_top {
-                to(offset.y - viewport);
+            let Some(bounds) = window_bounds(&bars, key) else { return };
+            let at = event.position.along(axis).as_f32() - bounds;
+            if at >= thumb_start && at <= thumb_start + thumb_len {
+                bars.update(key, |b| b.grab = Some(at - thumb_start));
+            } else if at < thumb_start {
+                to(position - viewport);
             } else {
-                to(offset.y + viewport);
+                to(position + viewport);
             }
             window.refresh();
         }
@@ -410,25 +496,25 @@ pub(crate) fn vertical(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) -
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                bars.update(node, |b| b.origin_y = Some(bounds.origin.y.as_f32()));
+                bars.update(key, |b| b.origin = Some(bounds.origin.along(axis).as_f32()));
                 let (moving, released) = (bars.clone(), bars.clone());
                 let to = to.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                    let Some(grab) = moving.bars.borrow().get(&node).and_then(|b| b.grab) else { return };
+                    let Some(grab) = moving.bars.borrow().get(&key).and_then(|b| b.grab) else { return };
                     if phase != DispatchPhase::Bubble || !event.dragging() {
                         return;
                     }
-                    let origin = moving.bars.borrow().get(&node).and_then(|b| b.origin_y).unwrap_or(0.);
-                    let top = event.position.y.as_f32() - origin - grab - size;
+                    let origin = moving.bars.borrow().get(&key).and_then(|b| b.origin).unwrap_or(0.);
+                    let top = event.position.along(axis).as_f32() - origin - grab - end;
                     let fraction = if travel > 0. { (top / travel).clamp(0., 1.) } else { 0. };
-                    to(fraction * max.y);
+                    to(fraction * range);
                     window.refresh();
                 });
                 window.on_mouse_event(move |_: &MouseUpEvent, phase, window, _| {
                     if phase == DispatchPhase::Bubble
-                        && released.bars.borrow().get(&node).is_some_and(|b| b.grab.is_some())
+                        && released.bars.borrow().get(&key).is_some_and(|b| b.grab.is_some())
                     {
-                        released.update(node, |b| b.grab = None);
+                        released.update(key, |b| b.grab = None);
                         window.refresh();
                     }
                 });
@@ -439,33 +525,33 @@ pub(crate) fn vertical(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) -
     };
 
     let hover = bars.clone();
+    let overlay = div().id(ElementId::NamedInteger(name.into(), node.0)).absolute();
+    let overlay = match axis {
+        Axis::Vertical => overlay.top_0().right_0().w(px(size)).h(px(f.length)),
+        Axis::Horizontal => overlay.left_0().bottom_0().h(px(size)).w(px(f.length)),
+    };
     Some(
-        div()
-            .id(ElementId::NamedInteger("nd-scrollbar".into(), node.0))
-            .absolute()
-            .top_0()
-            .right_0()
-            .w(px(size))
-            .h(px(f.height))
+        overlay
             .opacity(opacity)
             .rounded(px(size / 2.))
-            .bg(with_alpha(look.track, look.track.a * e))
+            .bg(if look.adwaita() { gpui::transparent_black() } else { with_alpha(look.track, look.track.a * e) })
             .occlude()
             .on_hover(move |over: &bool, window, _| {
-                hover.update(node, |b| b.over_bar = *over);
+                hover.update(key, |b| b.over_bar = *over);
                 window.refresh();
             })
             .on_mouse_down(MouseButton::Left, page)
             .child(follow)
-            .child(caret("nd-scrollbar-up", true))
+            .children(track)
+            .children(caret("nd-scrollbar-up", true))
             .child(thumb)
-            .child(caret("nd-scrollbar-down", false))
+            .children(caret("nd-scrollbar-down", false))
             .into_any_element(),
     )
 }
 
-fn window_bounds(bars: &Scrollbars, node: NodeId) -> Option<f32> {
-    bars.bars.borrow().get(&node).and_then(|b| b.origin_y)
+fn window_bounds(bars: &Scrollbars, key: BarId) -> Option<f32> {
+    bars.bars.borrow().get(&key).and_then(|b| b.origin)
 }
 
 /// CaretUpSolid8 or CaretDownSolid8 at 8 px (ScrollBarButtonArrowIconFontSize), from Segoe
@@ -504,46 +590,38 @@ impl crate::render::Build<'_> {
         }
         let theme = self.theme();
         let Some(look) = ScrollbarLook::of(&theme) else {
-            let handle = self.backend.scrollbars.handle(id);
-            let edges = adwaita_edges(&theme, -handle.offset().y.as_f32(), handle.max_offset().y.as_f32());
-            if edges.is_empty() && theme.preset != Preset::Adwaita {
-                return place(view, fit).into_any_element();
-            }
-            #[cfg(target_os = "linux")]
-            let view = {
-                let mut view = view;
-                view.style().overflow.y = Some(gpui::Overflow::Hidden);
-                let gestures = self.backend.gestures.clone();
-                let win = self.window_id;
-                let measured = handle.clone();
-                let register = canvas(
-                    |_, _, _| (),
-                    move |_, _, _, _| {
-                        let h = measured.clone();
-                        gestures.bind_scroll(
-                            win,
-                            id,
-                            false,
-                            -h.offset().y.as_f32(),
-                            h.max_offset().y.as_f32(),
-                            move |offset| h.set_offset(gpui::point(px(0.), px(-offset))),
-                        );
-                    },
-                )
-                .absolute()
-                .size_0();
-                view.child(register)
-            };
-            let wrapper = place(div(), fit).relative().child(view.track_scroll(&handle).size_full()).children(edges);
-            #[cfg(target_os = "linux")]
-            let wrapper = {
-                let style = self.nodes[&id].props.downcast_ref::<nd_components::SourceTreeProps>().map(|p| &p.style);
-                wrapper.children(self.overshoot(id, style.unwrap_or(&Default::default()), window))
-            };
-            return wrapper.into_any_element();
+            return place(view, fit).into_any_element();
         };
         let bars = self.backend.scrollbars.clone();
         let handle = bars.handle(id);
+        let edges = adwaita_edges(&theme, -handle.offset().y.as_f32(), handle.max_offset().y.as_f32());
+        #[cfg(target_os = "linux")]
+        let view = if look.adwaita() {
+            let mut view = view;
+            view.style().overflow.y = Some(gpui::Overflow::Hidden);
+            let gestures = self.backend.gestures.clone();
+            let win = self.window_id;
+            let measured = handle.clone();
+            let register = canvas(
+                |_, _, _| (),
+                move |_, _, _, _| {
+                    let h = measured.clone();
+                    gestures.bind_scroll(
+                        win,
+                        id,
+                        false,
+                        -h.offset().y.as_f32(),
+                        h.max_offset().y.as_f32(),
+                        move |offset| h.set_offset(gpui::point(px(0.), px(-offset))),
+                    );
+                },
+            )
+            .absolute()
+            .size_0();
+            view.child(register)
+        } else {
+            view
+        };
         let height = handle.bounds().size.height.as_f32();
         let frame = Frame {
             backend: self.backend,
@@ -551,12 +629,13 @@ impl crate::render::Build<'_> {
             window: self.window_id,
             node: id,
             time: self.time,
-            height,
+            axis: Axis::Vertical,
+            length: height,
             reduce_motion: self.backend.platform_reduce_motion() == Some(true),
         };
-        let bar = vertical(look, frame, window);
+        let bar = indicator(look, frame, window);
         let moved = bars.clone();
-        place(div(), fit)
+        let wrapper = place(div(), fit)
             .relative()
             .on_mouse_move(move |_: &MouseMoveEvent, window, _| {
                 if moved.pointer_moved(id) {
@@ -564,7 +643,14 @@ impl crate::render::Build<'_> {
                 }
             })
             .child(view.track_scroll(&handle).size_full())
-            .children(bar)
-            .into_any_element()
+            .children(edges);
+        #[cfg(target_os = "linux")]
+        let wrapper = if look.adwaita() {
+            let style = self.nodes[&id].props.downcast_ref::<nd_components::SourceTreeProps>().map(|p| &p.style);
+            wrapper.children(self.overshoot(id, style.unwrap_or(&Default::default()), window))
+        } else {
+            wrapper
+        };
+        wrapper.children(bar).into_any_element()
     }
 }

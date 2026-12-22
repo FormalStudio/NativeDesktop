@@ -7,6 +7,11 @@ Any list that can grow past a few hundred rows goes through [`nd-virtual`](../..
 You keep a `ListState<K>` in your view, give it keys, and render one row at a time for the keys
 that the presenter asks for. The same state drives `list`, `table`, `grid`, and `tree`.
 
+With the Adwaita preset, scrolling or moving the pointer inside the view shows a thin
+indicator over the content. Hover over it to widen the thumb, then drag to scroll.
+The indicator fades after two seconds of inactivity. The same scrollbar works on plain
+scroll views, including views that scroll horizontally.
+
 <!-- docs:example scroll -->
 
 ## A list

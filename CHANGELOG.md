@@ -5,6 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
+- Adwaita lists, tables, grids and scroll views show an overlay scrollbar during scrolling
+  and pointer movement. Hover over the indicator to widen it and drag the thumb.
+
 - On Adwaita the toolbar search button announces its name and toggle state to assistive technology.
 
 - On Adwaita, `.inset()` lists and tables in the content pane give rows a 24 px side margin

@@ -695,6 +695,7 @@ impl Backend for GpuiBackend {
         self.pane_slides.borrow_mut().remove(&node);
         self.pane_resizes.borrow_mut().forget(node);
         self.gestures.forget(node);
+        self.scrollbars.forget(node);
         let custom = match self.state.borrow().nodes.get(&node).map(|n| n.kind) {
             Some(NodeKind::Widget(w)) => crate::custom::lookup(w.type_id),
             _ => None,
