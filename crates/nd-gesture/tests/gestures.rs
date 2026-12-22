@@ -280,7 +280,7 @@ mod gate_m4 {
     }
 
     #[test]
-    fn a_hold_catches_a_fling_and_reduced_motion_skips_the_next_one() {
+    fn a_hold_catches_a_fling_and_only_linux_reduces_the_next_one() {
         let mut router = bouncy();
         let list = NodeId(1);
         let set = vertical();
@@ -298,7 +298,7 @@ mod gate_m4 {
         router.set_reduce_motion(true);
         let t = fingers(&mut router, &hit, p(0., 12.), 12, 2.);
         lift(&mut router, t);
-        assert!(!router.needs_frame());
+        assert_eq!(router.needs_frame(), !cfg!(target_os = "linux"));
         assert_eq!(router.scroll_offset(list).y, caught.y + 144.);
     }
 
@@ -414,6 +414,9 @@ mod gate_m4 {
         let list = NodeId(1);
         let set = vertical();
         let mut router = bouncy();
+        if !cfg!(target_os = "linux") {
+            router.set_reduce_motion(true);
+        }
         router.set_scroll_extent(list, &set, size(400., 600.), size(400., 10_000.));
         let hit = [HitEntry { node: list, gestures: &set, bounds: BOUNDS }];
         let t = fingers(&mut router, &hit, p(0., 10.), 12, 0.);

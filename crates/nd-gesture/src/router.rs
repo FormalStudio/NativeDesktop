@@ -124,6 +124,9 @@ impl GestureRouter {
     }
 
     pub fn set_reduce_motion(&mut self, reduce: bool) {
+        if !cfg!(target_os = "linux") {
+            return;
+        }
         self.reduce_motion = reduce;
         if reduce {
             self.navigation = None;
@@ -414,7 +417,11 @@ impl GestureRouter {
     /// and scrolls nothing. `Some(None)` takes an event with no delta (a trackpad's touch and
     /// lift). Only between scroll sessions, so pressing the key cuts no running scroll short.
     fn scroll_zoom(&self, input: &ScrollInput, hit: &[HitEntry<'_>]) -> Option<Option<Output>> {
-        if !input.modifiers.secondary() || self.session.is_some() || input.momentum != MomentumPhase::None {
+        if !input.modifiers.secondary()
+            || self.session.is_some()
+            || (!cfg!(target_os = "linux") && self.momentum_target.is_some())
+            || input.momentum != MomentumPhase::None
+        {
             return None;
         }
         let node = hit.iter().find(|e| e.gestures.scroll_zoom)?.node;

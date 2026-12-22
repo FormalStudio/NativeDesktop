@@ -208,7 +208,7 @@ pub(crate) type Tree<'a> = (&'a HashMap<NodeId, Node>, &'a HashMap<NodeId, Rect>
 
 impl Gestures {
     pub(crate) fn set_reduce_motion(&self, reduce: bool) {
-        if self.reduce_motion.replace(reduce) != reduce {
+        if self.reduce_motion.replace(reduce) != reduce && cfg!(target_os = "linux") {
             for w in self.windows.borrow_mut().values_mut() {
                 w.router.set_reduce_motion(reduce);
             }
