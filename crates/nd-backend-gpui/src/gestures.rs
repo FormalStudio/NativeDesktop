@@ -129,8 +129,10 @@ fn contains(r: &Rect, p: Point) -> bool {
 /// A view drawn moved or scaled (`b` its layout bounds): the box it is drawn in, and `at` in the
 /// space its children's bounds were recorded in, which the scale leaves unscaled. `None` untransformed.
 fn scaled(node: &Node, b: &Rect, at: Point) -> Option<(Rect, Point)> {
-    let props =
-        node.props.downcast_ref::<DivProps>().filter(|d| d.transform.scale != 1. || d.transform.offset != (0., 0.))?;
+    let props = node
+        .props
+        .downcast_ref::<DivProps>()
+        .filter(|d| d.transform.scale != 1. || d.transform.offset != (0., 0.))?;
     // GPUI's floor for a scale, below which nothing is drawn.
     let s = props.transform.scale.max(1e-4);
     let (x, y) = props.transform.offset;
@@ -1085,11 +1087,8 @@ mod tests {
         let mut props = moved.props.downcast_ref::<DivProps>().unwrap().clone();
         props.transform.offset = (-117., 0.);
         moved.props = Rc::new(props);
-        let nodes = HashMap::from([
-            (root, view(None, vec![tile], false)),
-            (tile, moved),
-            (label, view(Some(tile), vec![], false)),
-        ]);
+        let nodes =
+            HashMap::from([(root, view(None, vec![tile], false)), (tile, moved), (label, view(Some(tile), vec![], false))]);
         let bounds = HashMap::from([
             (root, Rect::new(0., 0., 240., 100.)),
             (tile, Rect::new(123., 40., 52., 39.)),
