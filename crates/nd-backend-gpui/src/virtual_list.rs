@@ -31,6 +31,7 @@ use nd_virtual::{
 };
 
 use crate::backend::Wake;
+use crate::forms::glyph::{Glyph, glyph};
 
 /// Points of indentation per tree level; the disclosure triangle sits in the last one.
 pub(crate) const INDENT: f32 = 16.;
@@ -1131,11 +1132,11 @@ pub(crate) fn header(
         let (emit, wake) = (emit.clone(), wake.clone());
         let (id, sortable, sort) = (c.id.clone(), c.sortable, c.sort);
         let arrow = sort.map(|direction| {
-            let (icon, name) = match direction {
-                nd_virtual::SortDirection::Ascending => (nd_icons::Icon::ChevronUp, "pan-up-symbolic"),
-                nd_virtual::SortDirection::Descending => (nd_icons::Icon::ChevronDown, "pan-down-symbolic"),
+            let icon = match direction {
+                nd_virtual::SortDirection::Ascending => Glyph::ChevronUp,
+                nd_virtual::SortDirection::Descending => Glyph::ChevronDown,
             };
-            crate::icon_glyph(icon, name, px(16.), text, px(1.75))
+            glyph(icon, px(16.), text, px(1.75))
         });
         row = row.child(
             div()
