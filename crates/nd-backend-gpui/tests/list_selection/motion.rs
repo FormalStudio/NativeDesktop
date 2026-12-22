@@ -17,6 +17,7 @@ enum Kind {
     Grid,
     Emoji,
     Pinned,
+    InsertPin,
 }
 
 struct Demo {
@@ -51,6 +52,20 @@ impl Render for Demo {
             Kind::Grid => {
                 grid("grid", &self.list, (px(80.), px(42.)), move |_, _, _| row()).selected(active).into_any_element()
             }
+            Kind::InsertPin => {
+                let insert = self.second;
+                nd_virtual::list("pins", &self.list, move |_, _, _| {
+                    h_flex().h(px(64.)).w_full().children(insert.then(|| div().id("new").size(px(64.)))).child(
+                        div()
+                            .id("selected")
+                            .relative()
+                            .size(px(64.))
+                            .child(nd_virtual::list_selection_target().bg(rgb(0xff0000))),
+                    )
+                })
+                .selected(0)
+                .into_any_element()
+            }
             Kind::Pinned => {
                 let pins = nd_virtual::list("pins", &self.list, |_, _, _| {
                     h_flex().h(px(64.)).w_full().child(div().flex_1()).child(
@@ -83,7 +98,7 @@ fn check(kind: Kind) {
                     let mut list = ListState::new(cx);
                     if kind == Kind::Tree {
                         list.set_tree((0..3).map(|key| TreeNode { key, parent: None, version: 0 }), cx);
-                    } else if kind == Kind::Pinned {
+                    } else if matches!(kind, Kind::Pinned | Kind::InsertPin) {
                         list.set_items([0], cx);
                     } else {
                         list.set_items(0..3, cx);
@@ -126,6 +141,9 @@ fn check(kind: Kind) {
             host.update(cx, |app| {
                 view.update(app, |view, cx| {
                     view.second = true;
+                    if kind == Kind::InsertPin {
+                        view.list.set_items([0], cx);
+                    }
                     cx.notify();
                 })
             })
@@ -146,6 +164,15 @@ fn check(kind: Kind) {
         cx.capture_screenshot(host.window_handle(window).unwrap()).unwrap()
     };
     let (start, mid, end) = (frame(0.), frame(0.034), frame(1.));
+    if kind == Kind::InsertPin {
+        let scale = start.width() / 680;
+        let left = |frame: &image::RgbaImage| {
+            (0..160).find(|x| frame.get_pixel(x * scale, 32 * scale).0 == [255, 0, 0, 255]).unwrap()
+        };
+        assert_eq!(left(&start), 0);
+        assert!((1..64).contains(&left(&mid)));
+        assert_eq!(left(&end), 64);
+    }
     if kind == Kind::Calendar {
         let scale = start.width() / 680;
         let dark_digits = |frame: &image::RgbaImage, center: u32| {
@@ -196,4 +223,8 @@ pub fn emoji() {
 
 pub fn pinned_tile_follows_divider() {
     check(Kind::Pinned);
+}
+
+pub fn inserting_a_pin_moves_the_selected_tile() {
+    check(Kind::InsertPin);
 }

@@ -950,12 +950,18 @@ impl<'a> Build<'a> {
                     && props.selection == nd_virtual::Selection::Single
                     && !props.own_highlight
                     && let Some((id, style)) = self.selection_target(*c)
+                    && let Some(tile) = self.nodes[&id].parent
                 {
                     let coverage = crate::selection::Coverage::default();
                     selection = solid(style).unwrap_or(selection);
                     ink = style.text.color.map(|color| (coverage.clone(), color));
+                    let index = self.nodes[&tile]
+                        .parent
+                        .and_then(|strip| self.nodes[&strip].children.iter().position(|&child| child == tile))
+                        .unwrap_or_default();
                     target = Some(crate::virtual_list::SelectionTarget {
                         id,
+                        index,
                         bounds: self.backend.bounds.clone(),
                         radius: style.corner_radii.top_left.map(|r| r.to_pixels(window.rem_size())),
                         coverage,

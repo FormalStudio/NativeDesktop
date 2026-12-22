@@ -83,7 +83,7 @@ pub struct Presenter {
     pub(crate) drop_line: Option<f32>,
 }
 
-type HighlightKey = (RowId, usize, Option<NodeId>);
+type HighlightKey = (RowId, usize, Option<(NodeId, usize)>);
 
 struct Scroll {
     top: f64,
@@ -235,6 +235,7 @@ fn tree_indent(kind: &ListKind, handle: &ListHandle, row: RowId) -> f32 {
 
 pub(crate) struct SelectionTarget {
     pub id: NodeId,
+    pub index: usize,
     pub bounds: Rc<RefCell<HashMap<NodeId, Rect>>>,
     pub radius: Option<Pixels>,
     pub coverage: crate::selection::Coverage,
@@ -558,7 +559,7 @@ impl gpui::Element for VirtualList {
             let target = Bounds::new(b.origin - view.origin, b.size);
             let scroll = layout.scroll_top + f64::from(overscroll);
             *b = state.highlight.sample(
-                (*row, index, self.target.as_ref().map(|t| t.id)),
+                (*row, index, self.target.as_ref().map(|t| (t.id, t.index))),
                 target,
                 Scroll { top: scroll, routed: delta, height: view.size.height },
                 self.time,
@@ -1295,7 +1296,10 @@ mod tests {
             let mut tile = row(10., 64. + i as f32);
             tile.origin.x = px(150. + 2. * i as f32);
             tile.size.width = px(60. + i as f32);
-            assert_eq!(h.sample((RowId(1), 1, Some(NodeId(3))), tile, viewport(0.), f64::from(i) / 60., false), tile);
+            assert_eq!(
+                h.sample((RowId(1), 1, Some((NodeId(3), 0))), tile, viewport(0.), f64::from(i) / 60., false),
+                tile
+            );
         }
     }
 
