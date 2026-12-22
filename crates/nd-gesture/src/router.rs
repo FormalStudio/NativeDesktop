@@ -346,7 +346,14 @@ impl GestureRouter {
                 }
                 out
             }
-            TrackpadGesture::Hold if phase == GesturePhase::Began && fingers <= 2 => self.hold(hit),
+            TrackpadGesture::Hold if phase == GesturePhase::Began && fingers <= 2 => {
+                for entry in hit {
+                    if let Some(s) = self.scrollers.get_mut(&entry.node) {
+                        s.hold();
+                    }
+                }
+                Vec::new()
+            }
             TrackpadGesture::Swipe { delta } if fingers == 2 => {
                 let phase = match phase {
                     GesturePhase::Began => ScrollPhase::Began,
@@ -360,23 +367,6 @@ impl GestureRouter {
             }
             TrackpadGesture::Swipe { .. } | TrackpadGesture::Hold => Vec::new(),
         }
-    }
-
-    /// Stop kinetic motion under a resting finger without opening a scroll session.
-    fn hold(&mut self, hit: &[HitEntry<'_>]) -> Vec<Output> {
-        let mut out = Vec::new();
-        for entry in hit {
-            if let Some(s) = self.scrollers.get_mut(&entry.node)
-                && s.is_animating()
-            {
-                let offset = s.offset();
-                s.scroll_to(offset);
-                if s.offset() != offset {
-                    out.push(Output::Scroll { node: entry.node, offset: s.offset() });
-                }
-            }
-        }
-        out
     }
 
     /// One scroll event with the hit path under it, read when a gesture begins and for wheels.
@@ -616,23 +606,22 @@ impl GestureRouter {
 
     fn end_fingers(&mut self, time: f64, cancelled: bool, out: &mut Vec<Output>) {
         let Some(session) = self.session.take() else { return };
+        let release = |s: &mut Scroller| {
+            if cancelled || self.reduce_motion {
+                s.cancel(time);
+            } else {
+                s.end(time);
+            }
+        };
         for node in session.caught {
             if let Some(s) = self.scrollers.get_mut(&node) {
-                if cancelled || self.reduce_motion {
-                    s.scroll_to(s.offset());
-                } else {
-                    s.end(time);
-                }
+                release(s);
             }
         }
         match session.route {
             Some(Route::Scroller(node)) => {
                 if let Some(s) = self.scrollers.get_mut(&node) {
-                    if cancelled || self.reduce_motion {
-                        s.scroll_to(s.offset());
-                    } else {
-                        s.end(time);
-                    }
+                    release(s);
                 }
                 // Kept for the OS momentum that may follow.
                 self.momentum_target = (!cancelled && !self.reduce_motion).then_some(node);

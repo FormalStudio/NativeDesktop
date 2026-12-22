@@ -14,50 +14,29 @@ mod gate_m4 {
 
     const BOUNDS: Rect = Rect::new(0., 0., 400., 600.);
 
+    fn scroll(phase: ScrollPhase, delta: Point, time: f64) -> ScrollInput {
+        ScrollInput {
+            position: p(10., 10.),
+            delta,
+            phase,
+            momentum: MomentumPhase::None,
+            time,
+            modifiers: KeyModifiers::default(),
+        }
+    }
+
     /// Feeds `steps` scroll deltas at 120 Hz starting at `t`; returns the time after the last.
-    fn fingers(router: &mut GestureRouter, hit: &[HitEntry<'_>], delta: Point, steps: usize, t: f64) -> f64 {
-        let mut t = t;
-        let mut out = Vec::new();
-        out.extend(router.scroll(
-            &ScrollInput {
-                position: p(10., 10.),
-                delta: p(0., 0.),
-                phase: ScrollPhase::Began,
-                momentum: MomentumPhase::None,
-                time: t,
-                modifiers: KeyModifiers::default(),
-            },
-            hit,
-        ));
+    fn fingers(router: &mut GestureRouter, hit: &[HitEntry<'_>], delta: Point, steps: usize, mut t: f64) -> f64 {
+        router.scroll(&scroll(ScrollPhase::Began, Point::default(), t), hit);
         for _ in 0..steps {
             t += 1. / 120.;
-            out.extend(router.scroll(
-                &ScrollInput {
-                    position: p(10., 10.),
-                    delta,
-                    phase: ScrollPhase::Changed,
-                    momentum: MomentumPhase::None,
-                    time: t,
-                    modifiers: KeyModifiers::default(),
-                },
-                hit,
-            ));
+            router.scroll(&scroll(ScrollPhase::Changed, delta, t), hit);
         }
         t
     }
 
     fn lift(router: &mut GestureRouter, t: f64) -> Vec<Output> {
-        router.scroll(
-            &ScrollInput {
-                position: p(10., 10.),
-                delta: p(0., 0.),
-                phase: ScrollPhase::Ended,
-                momentum: MomentumPhase::None,
-                time: t,
-                modifiers: KeyModifiers::default(),
-            },
-            &[],
-        )
+        router.scroll(&scroll(ScrollPhase::Ended, Point::default(), t), &[])
     }
 
     /// Steps the frame clock at `hz` until nothing animates; returns the offsets seen and the end.
@@ -248,6 +227,53 @@ mod gate_m4 {
         ));
         router.step(t + 2.);
         assert_eq!(router.row(row).unwrap().offset(), 0.);
+    }
+
+    #[test]
+    fn cancelling_an_overscroll_springs_from_the_displayed_offset() {
+        let mut router = bouncy();
+        let list = NodeId(1);
+        let set = vertical();
+        router.set_scroll_extent(list, &set, size(400., 600.), size(400., 1000.));
+        let hit = [HitEntry { node: list, gestures: &set, bounds: BOUNDS }];
+        let t = fingers(&mut router, &hit, p(0., -30.), 10, 0.);
+        let pulled = router.scroll_offset(list).y;
+        assert!(pulled < 0.);
+        router.scroll(&scroll(ScrollPhase::Cancelled, Point::default(), t), &[]);
+        assert_eq!(router.scroll_offset(list).y, pulled);
+        router.step(t + 0.02);
+        assert!((pulled..0.).contains(&router.scroll_offset(list).y));
+        router.step(t + 2.);
+        assert_eq!(router.scroll_offset(list).y, 0.);
+    }
+
+    #[test]
+    fn holding_or_starting_twice_during_a_bounce_never_snaps_to_the_edge() {
+        for hold in [false, true] {
+            let mut router = bouncy();
+            let list = NodeId(1);
+            let set = vertical();
+            router.set_scroll_extent(list, &set, size(400., 600.), size(400., 1000.));
+            let hit = [HitEntry { node: list, gestures: &set, bounds: BOUNDS }];
+            let t = fingers(&mut router, &hit, p(0., -30.), 10, 0.) + 0.1;
+            lift(&mut router, t);
+            let t = t + 0.02;
+            router.step(t);
+            let bouncing = router.scroll_offset(list).y;
+            assert!(bouncing < 0.);
+            if hold {
+                router.trackpad(&native(TrackpadGesture::Hold, 1, GesturePhase::Began, t), &hit);
+            } else {
+                fingers(&mut router, &hit, Point::default(), 0, t);
+                fingers(&mut router, &hit, Point::default(), 0, t);
+                lift(&mut router, t);
+            }
+            assert_eq!(router.scroll_offset(list).y, bouncing, "hold = {hold}");
+            router.step(t + 0.02);
+            assert!(router.scroll_offset(list).y > bouncing);
+            router.step(t + 2.);
+            assert_eq!(router.scroll_offset(list).y, 0.);
+        }
     }
 
     #[test]

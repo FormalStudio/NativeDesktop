@@ -367,6 +367,19 @@ impl Scroller {
         self.y.end(time);
     }
 
+    pub(crate) fn cancel(&mut self, time: f64) {
+        self.x.release(0., time);
+        self.y.release(0., time);
+    }
+
+    pub(crate) fn hold(&mut self) {
+        for axis in [&mut self.x, &mut self.y] {
+            if matches!(axis.motion, Motion::Decay { .. } | Motion::Glide { .. }) {
+                axis.motion = Motion::Idle;
+            }
+        }
+    }
+
     /// A momentum delta from the OS. Replaces the framework's own fling; a delta that crosses an
     /// edge becomes a bounce.
     pub fn os_momentum(&mut self, delta: Point, time: f64) {
