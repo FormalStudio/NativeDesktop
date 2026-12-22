@@ -496,6 +496,47 @@ mod gate_m2 {
         assert!(embedded.get());
     }
 
+    pub fn the_root_fills_the_first_frame_after_a_header_change() {
+        struct Header(Rc<Cell<bool>>);
+        impl OsHooks for Header {
+            fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+                self.0.get().then_some(47.)
+            }
+        }
+        struct Page;
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().id("page").size_full()
+            }
+        }
+
+        let mut cx = headless();
+        let shown = Rc::new(Cell::new(false));
+        let mut id = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).hooks(Header(shown.clone())).start(cx, |app| {
+                let options = WindowOptions::main("main").size(size(px(400.), px(200.)));
+                id = Some(app.open_window(options, |_, cx| cx.new(|_| Page)).id());
+            })
+        });
+        settle(&mut cx, &host);
+        let id = id.expect("window");
+        let handle = host.window_handle(id).expect("handle");
+        for (visible, top) in [(true, 47.), (false, 0.)] {
+            shown.set(visible);
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    })
+                    .expect("window")
+            });
+            let page = by_test_id(&host, id, "page").bounds.expect("page");
+            assert_eq!((page.origin.y, page.size.height), (top, 200.));
+        }
+    }
+
     pub fn a_window_without_a_title_row_goes_under_a_title_bar() {
         let mut cx = headless();
         let mut windows = Vec::new();
@@ -1147,6 +1188,10 @@ fn main() {
         (
             "gate_m2::embedded_controls_inherit_the_title_rows_opacity",
             gate_m2::embedded_controls_inherit_the_title_rows_opacity,
+        ),
+        (
+            "gate_m2::the_root_fills_the_first_frame_after_a_header_change",
+            gate_m2::the_root_fills_the_first_frame_after_a_header_change,
         ),
         (
             "gate_m2::a_window_without_a_title_row_goes_under_a_title_bar",
