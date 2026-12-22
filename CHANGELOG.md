@@ -6,11 +6,10 @@ and the one it moves to.
 ## Unreleased
 
 - On GNOME Wayland, windows now have rounded corners, a shadow, a dark-style outline and
-  resize handles. The controls follow changes to `button-layout` and use the app's close
-  handler. A floating `Titlebar::Native` window without a title row gets a header bar above
-  its requested content size. Shadows and dividing lines follow the display scale. Tiled
-  and maximized windows have square corners and no shadow. Compositors that supply their
-  own decorations keep drawing them.
+  resize handles. The controls use the app's close handler. A floating `Titlebar::Native`
+  window without a title row gets a header bar above its requested content size. Shadows and
+  dividing lines follow the display scale. Tiled and maximized windows have square corners
+  and no shadow. Compositors that supply their own decorations keep drawing them.
 
 - `settings_form::<T>().without_fields(["editor.wrap"])` leaves individual rows out of
   the generated form while the settings handle continues to manage their values.
@@ -43,13 +42,15 @@ and the one it moves to.
 
 - On GPUI, `menu_button` opens below the button or flips above it near the bottom of
   the window. If neither side fits, it uses the side with more room.
-  `App::node_with_id` now returns the frame
-  GPUI laid out, so the anchor includes the button's height.
+  `App::node_with_id` now returns the frame GPUI laid out, so the anchor includes the
+  button's height.
 
 - On Linux, Adwaita controls draw the desktop's symbolic icons in the current foreground
   color, with the bundled shapes for missing icons. `nd::icons::themed`, `for_mime` and
   `for_file` find full-color artwork, including XDG folders and GNOME Files custom icons.
-  `nd::icons::file_icon` also returns emblem names. `Shell::file_icon` returns PNG bytes on Linux too.
+  `nd::icons::file_icon` also returns emblem names. `Shell::file_icon` returns PNG bytes on
+  Linux too.
+
 - Open Linux windows follow GNOME's fonts, text scale, accent, contrast, motion, middle-click
   paste and window button layout. The Adwaita palette reads GTK 4's named color overrides.
 
@@ -99,7 +100,7 @@ and the one it moves to.
   other backends ignore it).
 - `Feature::ToolbarTitle` (the toolbar shows the window's title beside its items) and
   `Feature::FileIcons` with `Shell::file_icon(path, side)`: the icon the OS shows for a file, as
-  PNG bytes. macOS only for now; call it off the main thread.
+  PNG bytes, on macOS and Linux. Call it off the main thread.
 - On AppKit, a `TabStyle::Strip` tab strip marks its selected tab with the control colour, as
   a window's tab bar does, instead of the accent.
 
