@@ -73,10 +73,11 @@ impl Slide {
 /// after prepaint has measured every item at its actual width.
 pub(crate) fn track(selected: Option<usize>, shape: gpui::Div, time: Option<f64>) -> gpui::Div {
     let Some(index) = selected else { return gpui::div() };
-    track_at(shape, time, move |items| items.get(index).copied())
+    track_at(index, shape, time, move |items| items.get(index).copied())
 }
 
-pub(crate) fn track_at(
+pub(crate) fn track_at<K: Copy + Eq + 'static>(
+    key: K,
     shape: gpui::Div,
     time: Option<f64>,
     selected: impl Fn(&[Bounds<Pixels>]) -> Option<Bounds<Pixels>> + 'static,
@@ -108,14 +109,14 @@ pub(crate) fn track_at(
             let origin = anchor.origin;
             let target = Bounds::new(b.origin - origin, b.size);
             let bounds = window.with_global_id("nd-selection".into(), |id, window| {
-                window.with_element_state(id, |last: Option<Slide>, window| {
-                    let mut slide = last.unwrap_or_default();
+                window.with_element_state(id, |last: Option<(K, Slide)>, window| {
+                    let (previous, mut slide) = last.unwrap_or_else(|| (key, Slide::default()));
                     let now = time.unwrap_or_default();
-                    let bounds = slide.sample(target, now, time.is_none(), true);
+                    let bounds = slide.sample(target, now, time.is_none(), previous != key);
                     if slide.moving(now) {
                         window.request_animation_frame();
                     }
-                    (bounds, slide)
+                    (bounds, (key, slide))
                 })
             });
             let Some(shape) = shape.borrow_mut().take() else { return };

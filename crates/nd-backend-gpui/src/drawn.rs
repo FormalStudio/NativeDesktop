@@ -1334,7 +1334,7 @@ impl Build<'_> {
             };
             // Toolbar tabs may be grouped, centred or interleaved with other items.
             let bounds = self.backend.bounds.clone();
-            crate::selection::track_at(face, self.selection_time(), move |_| {
+            crate::selection::track_at(tab, face, self.selection_time(), move |_| {
                 let b = bounds.borrow().get(&tab).copied()?;
                 Some(gpui::Bounds::new(
                     gpui::point(px(b.origin.x), px(b.origin.y)),

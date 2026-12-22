@@ -485,6 +485,34 @@ mod gate_m6 {
         assert_eq!(after.bounds, Some(bounds), "at the bounds the target window laid it out at");
     }
 
+    pub fn third_tab_tracks_each_resize_frame() {
+        let mut s = strip(TabStyle::Strip);
+        s.host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        s.settle();
+        s.click(center(&s.layout().tabs[2]));
+        s.time.set(1001.);
+        s.settle();
+        let handle = s.host.window_handle(s.window).unwrap();
+        let initial = s.layout().tabs[2];
+        for i in 1..=6 {
+            s.time.set(1001. + f64::from(i) / 60.);
+            s.cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.resize(gpui::size(px(640. + 15. * i as f32), px(240.)));
+                        window.bounds_changed(cx);
+                    })
+                    .unwrap()
+            });
+            s.settle();
+        }
+        assert!(s.layout().tabs[2].origin.x > initial.origin.x + 30.);
+        let resized = s.cx.capture_screenshot(handle).unwrap();
+        s.time.set(1003.);
+        s.settle();
+        assert!(resized == s.cx.capture_screenshot(handle).unwrap());
+    }
+
     pub fn tabs_slide_on_each_drawn_preset() {
         use nd_theme::Preset::*;
         for preset in [Adwaita, Fluent, MacOs, Plain] {
@@ -867,6 +895,7 @@ fn main() {
         ("gate_m6::gpui_window_tabs_overview", gate_m6::gpui_window_tabs_overview),
         ("gate_m6::gpui_window_tabs_single_canvas", gate_m6::gpui_window_tabs_single_canvas),
         ("gate_m6::gpui_window_tabs_view_moves_between_windows", gate_m6::gpui_window_tabs_view_moves_between_windows),
+        ("gate_m6::third_tab_tracks_each_resize_frame", gate_m6::third_tab_tracks_each_resize_frame),
         ("gate_m6::tabs_slide_on_each_drawn_preset", gate_m6::tabs_slide_on_each_drawn_preset),
         ("gate_m6::gpui_tab_strip_both_presentations", gate_m6::gpui_tab_strip_both_presentations),
         ("gate_m6::gpui_tab_strip_menus_and_middle_close", gate_m6::gpui_tab_strip_menus_and_middle_close),

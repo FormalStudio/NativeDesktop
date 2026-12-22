@@ -238,11 +238,16 @@ fn calendar(b: &Build, id: NodeId, p: &DatePickerProps, window: &mut Window, cx:
     let count = i64::from(days_in_month(year, m));
     let grid = if (p.value.year, p.value.month) == (year, m) {
         let slot = (lead + i64::from(p.value.day) - 1) as usize;
-        crate::selection::track_at(div().rounded_full().bg(look.accent), b.selection_time(), move |rows| {
-            let week = rows.get(1 + slot / 7)?;
-            let origin = week.origin + gpui::point(look.day_size * (slot % 7) as f32, px(0.));
-            Some(gpui::Bounds::new(origin, gpui::size(look.day_size, look.day_size)))
-        })
+        crate::selection::track_at(
+            (year, m, p.value.day),
+            div().rounded_full().bg(look.accent),
+            b.selection_time(),
+            move |rows| {
+                let week = rows.get(1 + slot / 7)?;
+                let origin = week.origin + gpui::point(look.day_size * (slot % 7) as f32, px(0.));
+                Some(gpui::Bounds::new(origin, gpui::size(look.day_size, look.day_size)))
+            },
+        )
     } else {
         div()
     };
