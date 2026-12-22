@@ -514,8 +514,18 @@ fn adwaita_selection_moves_between_measured_rows() {
     assert_eq!(span(&shot(&mut cx, 3., "reduced")), (1, 38));
 }
 
+#[path = "list_selection/motion.rs"]
+mod motion;
+
 fn main() {
-    let tests: [(&str, fn()); 9] = [
+    let tests: [(&str, fn()); 16] = [
+        ("motion::calendar", motion::calendar),
+        ("motion::palette", motion::palette),
+        ("motion::toolbar", motion::toolbar_tabs),
+        ("motion::table", motion::table_rows),
+        ("motion::tree_rows", motion::tree_rows),
+        ("motion::grid_cells", motion::grid_cells),
+        ("motion::emoji", motion::emoji),
         (
             "gpui_selection::adwaita_selection_moves_between_measured_rows",
             adwaita_selection_moves_between_measured_rows,
