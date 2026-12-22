@@ -938,7 +938,8 @@ impl Backend for GpuiBackend {
                 if state.windows.get(&window).and_then(|r| r.handle).is_none() {
                     return Err(ActionError::WindowGone);
                 }
-                state.pending.push((window, crate::input::wheel(at, *dx, *dy)));
+                let notched = cfg!(target_os = "linux") && state.theme.window_theme(window).preset == Preset::Adwaita;
+                state.pending.push((window, crate::input::wheel(at, *dx, *dy, notched)));
             }
             _ => return Err(ActionError::Unsupported(format!("{action:?} on {kind:?}"))),
         }

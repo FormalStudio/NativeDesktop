@@ -437,6 +437,8 @@ impl<'a> Build<'a> {
         window_id: nd_core::WindowId,
     ) -> Self {
         let theme = registry.window_theme(window_id).clone();
+        #[cfg(target_os = "linux")]
+        backend.gestures.set_adwaita(window_id, theme.preset == Preset::Adwaita);
         crate::forms::glyph::set_icon_font(&theme);
         let ink = Ink {
             text: theme.text.primary,
@@ -932,6 +934,8 @@ impl<'a> Build<'a> {
             sidebar,
             disclosure_color: self.top().text,
             edges: crate::scrollbar::adwaita_edge_colors(&theme),
+            #[cfg(target_os = "linux")]
+            dark: theme.is_dark(),
             focus: self.ctl(id, true, window, cx, || ()).0.sink,
             accent: theme.accent,
             ring_color: crate::forms::FormLook::of(&theme).focus_ring,
@@ -1003,6 +1007,10 @@ impl<'a> Build<'a> {
                     style.position = Some(gpui::Position::Relative);
                 }
                 shifted.extend(edges);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(glow) = self.overshoot(id, &style, window) {
+                shifted.push(glow);
             }
             shifted
         } else {

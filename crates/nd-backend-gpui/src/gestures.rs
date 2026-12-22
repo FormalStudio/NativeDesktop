@@ -25,9 +25,17 @@ use nd_ui::{DivProps, Modality, OverlayProps};
 
 use crate::backend::{Node, is_button};
 
+#[cfg(target_os = "linux")]
+struct BoundScroll {
+    set: GestureSet,
+    apply: Box<dyn Fn(f32)>,
+}
+
 #[derive(Default)]
 struct WindowGestures {
     router: GestureRouter,
+    #[cfg(target_os = "linux")]
+    adwaita: bool,
     momentum: MomentumInference,
     /// Last force-click stage, so a deep press fires once.
     force: bool,
@@ -41,6 +49,8 @@ pub(crate) struct Gestures {
     /// Each scroll view's content extent as of the last paint: the union of its children's
     /// unshifted bounds.
     content: Rc<RefCell<HashMap<NodeId, Rect>>>,
+    #[cfg(target_os = "linux")]
+    bound: Rc<RefCell<HashMap<NodeId, BoundScroll>>>,
     origin: Instant,
     /// The OS's animations-off setting: a wheel notch then jumps instead of easing.
     reduce_motion: Rc<std::cell::Cell<bool>>,
@@ -53,6 +63,8 @@ impl Default for Gestures {
         Self {
             windows: Rc::default(),
             content: Rc::default(),
+            #[cfg(target_os = "linux")]
+            bound: Rc::default(),
             origin: Instant::now(),
             reduce_motion: Rc::default(),
             smooth_wheel: Rc::default(),
@@ -117,10 +129,8 @@ fn contains(r: &Rect, p: Point) -> bool {
 /// A view drawn moved or scaled (`b` its layout bounds): the box it is drawn in, and `at` in the
 /// space its children's bounds were recorded in, which the scale leaves unscaled. `None` untransformed.
 fn scaled(node: &Node, b: &Rect, at: Point) -> Option<(Rect, Point)> {
-    let props = node
-        .props
-        .downcast_ref::<DivProps>()
-        .filter(|d| d.transform.scale != 1. || d.transform.offset != (0., 0.))?;
+    let props =
+        node.props.downcast_ref::<DivProps>().filter(|d| d.transform.scale != 1. || d.transform.offset != (0., 0.))?;
     // GPUI's floor for a scale, below which nothing is drawn.
     let s = props.transform.scale.max(1e-4);
     let (x, y) = props.transform.offset;
@@ -212,7 +222,180 @@ fn descend(nodes: &HashMap<NodeId, Node>, bounds: &HashMap<NodeId, Rect>, node: 
 /// A window's retained tree as the hit test reads it: nodes, painted bounds, root.
 pub(crate) type Tree<'a> = (&'a HashMap<NodeId, Node>, &'a HashMap<NodeId, Rect>, NodeId);
 
+impl WindowGestures {
+    fn scroll(&mut self, event: &gpui::ScrollEvent, at: Point, time: f64, hit: &[HitEntry<'_>]) -> Vec<Output> {
+        let (delta, finger) = match event.delta {
+            ScrollDelta::Pixels(d) => {
+                let phase = match event.touch_phase {
+                    TouchPhase::Started => ScrollPhase::Began,
+                    TouchPhase::Moved => ScrollPhase::Changed,
+                    TouchPhase::Ended => ScrollPhase::Ended,
+                    TouchPhase::Cancelled => ScrollPhase::Cancelled,
+                };
+                (Point { x: -d.x.as_f32(), y: -d.y.as_f32() }, Some(phase))
+            }
+            ScrollDelta::Lines(d) => (Point { x: -d.x * WHEEL_LINE, y: -d.y * WHEEL_LINE }, None),
+        };
+        let (phase, momentum) = if cfg!(target_os = "linux") {
+            (finger.unwrap_or(ScrollPhase::Wheel), nd_gesture::MomentumPhase::None)
+        } else {
+            self.momentum.classify(finger)
+        };
+        let modifiers = key_modifiers(&event.modifiers);
+        let input = ScrollInput { position: at, delta, phase, momentum, time, modifiers };
+        #[cfg(target_os = "linux")]
+        if self.adwaita && finger.is_some() {
+            // GDK surface units use MAGIC_SCROLL_FACTOR. Direct touch drags already measure pixels.
+            let scale = if event.source == gpui::ScrollSource::Touch { 1. } else { 2.5 };
+            for entry in hit {
+                if let Some(s) = self.router.scroller_mut(entry.node) {
+                    s.set_overshoot_scale(scale);
+                }
+            }
+        }
+        if debug() {
+            let path: Vec<(NodeId, Rect)> = hit.iter().map(|h| (h.node, h.bounds)).collect();
+            eprintln!("nd: scroll at {at:?} {:?} {:?} to {path:?}", input.phase, input.delta);
+        }
+        self.router.scroll(&input, hit)
+    }
+}
+
+// Popovers occlude the host's scroll listener and have no node in its hit path.
+#[cfg(target_os = "linux")]
+#[derive(gpui::IntoElement)]
+pub(crate) struct PopupList {
+    pub dark: bool,
+    pub reduce: bool,
+    pub content: Box<dyn FnOnce(&gpui::ScrollHandle) -> AnyElement>,
+    pub handle: Option<gpui::ScrollHandle>,
+}
+
+#[cfg(target_os = "linux")]
+impl gpui::RenderOnce for PopupList {
+    fn render(self, window: &mut gpui::Window, cx: &mut App) -> impl IntoElement {
+        use gpui::{ParentElement, Styled};
+        let state = window.use_keyed_state("nd-popup-scroll", cx, |_, _| {
+            let router = WindowGestures { adwaita: true, ..Default::default() };
+            (Rc::new(RefCell::new(router)), gpui::ScrollHandle::new(), Instant::now())
+        });
+        let (router, default, origin) = state.read(cx).clone();
+        let handle = self.handle.unwrap_or(default);
+        let set = GestureSet { scroll: nd_gesture::Axes { horizontal: false, vertical: true }, ..Default::default() };
+        let node = NodeId(0);
+        let now = move || origin.elapsed().as_secs_f64();
+        let apply = move |w: &WindowGestures, h: &gpui::ScrollHandle| {
+            h.set_offset(point(px(0.), px(-w.router.scroll_offset(node).y)));
+        };
+        {
+            let mut w = router.borrow_mut();
+            w.router.set_reduce_motion(self.reduce);
+            let max = handle.max_offset().y.as_f32();
+            w.router.set_scroll_extent(node, &set, Size::default(), Size { width: 0., height: max });
+            let y = -handle.offset().y.as_f32();
+            if let Some(s) = w.router.scroller_mut(node)
+                && (s.offset().y - y).abs() > 0.5
+            {
+                s.scroll_to(Point { x: 0., y });
+            }
+            w.router.step(now());
+            if w.router.needs_frame() {
+                window.request_animation_frame();
+            }
+            apply(&w, &handle);
+        }
+        let list = (self.content)(&handle);
+        gpui::div().relative().child(list).child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    let bounds = handle.bounds();
+                    let pull = router.borrow().router.scroller(node).expect("popup scroller").overshoot();
+                    crate::overshoot::paint(window, bounds, Default::default(), self.dark, pull);
+                    window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
+                        if phase != gpui::DispatchPhase::Bubble || !event.delta.precise() {
+                            return;
+                        }
+                        let mut w = router.borrow_mut();
+                        let tracking = w.router.scroller(node).is_some_and(|s| s.is_tracking());
+                        if !bounds.contains(&event.position) && (!tracking || event.touch_phase == TouchPhase::Started)
+                        {
+                            return;
+                        }
+                        let hit = [HitEntry { node, gestures: &set, bounds: Rect::default() }];
+                        w.scroll(event, Point::default(), now(), &hit);
+                        apply(&w, &handle);
+                        window.refresh();
+                        cx.stop_propagation();
+                    });
+                },
+            )
+            .absolute()
+            .size_0(),
+        )
+    }
+}
+
 impl Gestures {
+    #[cfg(target_os = "linux")]
+    pub fn set_adwaita(&self, window: WindowId, enabled: bool) {
+        let mut windows = self.windows.borrow_mut();
+        if !enabled && !windows.contains_key(&window) {
+            return;
+        }
+        let w = windows.entry(window).or_insert_with(|| self.window_state());
+        if w.adwaita && !enabled {
+            w.router.clear_overshoot();
+            self.bound.borrow_mut().retain(|id, _| {
+                if w.router.scroller(*id).is_none() {
+                    return true;
+                }
+                w.router.forget(*id);
+                false
+            });
+        }
+        w.adwaita = enabled;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn overshoot(&self, window: WindowId, node: NodeId) -> Point {
+        self.windows
+            .borrow()
+            .get(&window)
+            .and_then(|w| w.router.scroller(node))
+            .map_or(Point::default(), |s| s.overshoot())
+    }
+
+    /// Give a widget that owns its offset the same precise input arbitration as a scroll view.
+    #[cfg(target_os = "linux")]
+    pub fn bind_scroll(
+        &self,
+        window: WindowId,
+        node: NodeId,
+        horizontal: bool,
+        offset: f32,
+        max: f32,
+        apply: impl Fn(f32) + 'static,
+    ) {
+        let mut windows = self.windows.borrow_mut();
+        let w = windows.entry(window).or_insert_with(|| self.window_state());
+        let set = GestureSet {
+            scroll: nd_gesture::Axes { horizontal, vertical: !horizontal },
+            external_scroll: horizontal
+                .then_some(nd_gesture::HorizontalRoom { back: offset > 0., forward: offset < max }),
+            ..Default::default()
+        };
+        let range = Size { width: if horizontal { max } else { 0. }, height: if horizontal { 0. } else { max } };
+        w.router.set_scroll_extent(node, &set, Size::default(), range);
+        if let Some(s) = w.router.scroller_mut(node) {
+            let at = if horizontal { Point { x: offset, y: 0. } } else { Point { x: 0., y: offset } };
+            if (s.offset().x - at.x).abs() > 0.5 || (s.offset().y - at.y).abs() > 0.5 {
+                s.scroll_to(at);
+            }
+        }
+        self.bound.borrow_mut().insert(node, BoundScroll { set, apply: Box::new(apply) });
+    }
+
     pub(crate) fn set_reduce_motion(&self, reduce: bool) {
         if self.reduce_motion.replace(reduce) != reduce && cfg!(target_os = "linux") {
             for w in self.windows.borrow_mut().values_mut() {
@@ -312,34 +495,25 @@ impl Gestures {
 
     pub fn scroll(&self, window: WindowId, event: &gpui::ScrollEvent, tree: Tree<'_>) -> Vec<Output> {
         let at = Point { x: event.position.x.as_f32(), y: event.position.y.as_f32() };
-        let (delta, finger) = match event.delta {
-            ScrollDelta::Pixels(d) => {
-                let phase = match event.touch_phase {
-                    TouchPhase::Started => ScrollPhase::Began,
-                    TouchPhase::Moved => ScrollPhase::Changed,
-                    TouchPhase::Ended => ScrollPhase::Ended,
-                    TouchPhase::Cancelled => ScrollPhase::Cancelled,
-                };
-                (Point { x: -d.x.as_f32(), y: -d.y.as_f32() }, Some(phase))
-            }
-            ScrollDelta::Lines(d) => (Point { x: -d.x * WHEEL_LINE, y: -d.y * WHEEL_LINE }, None),
-        };
         let mut windows = self.windows.borrow_mut();
         let w = windows.entry(window).or_insert_with(|| self.window_state());
-        let (phase, momentum) = if cfg!(target_os = "linux") {
-            (finger.unwrap_or(ScrollPhase::Wheel), nd_gesture::MomentumPhase::None)
-        } else {
-            w.momentum.classify(finger)
-        };
-        let modifiers = key_modifiers(&event.modifiers);
-        let input = ScrollInput { position: at, delta, phase, momentum, time: self.now(), modifiers };
-        self.with_hit(tree.0, tree.1, tree.2, at, true, |hit| {
-            if debug() {
-                let path: Vec<(NodeId, Rect)> = hit.iter().map(|h| (h.node, h.bounds)).collect();
-                eprintln!("nd: scroll at {at:?} {:?} {:?} to {path:?}", input.phase, input.delta);
-            }
-            w.router.scroll(&input, hit)
-        })
+        let path = hit_path(tree.0, tree.1, tree.2, at, true);
+        #[cfg(target_os = "linux")]
+        let bound = self.bound.borrow();
+        let hit: Vec<_> = path
+            .iter()
+            .filter_map(|n| {
+                let gestures = gestures_of(tree.0.get(n)?);
+                #[cfg(target_os = "linux")]
+                let gestures = if w.adwaita && event.delta.precise() {
+                    bound.get(n).map(|b| &b.set).or(gestures)
+                } else {
+                    gestures
+                };
+                Some(HitEntry { node: *n, gestures: gestures?, bounds: tree.1.get(n).copied().unwrap_or_default() })
+            })
+            .collect();
+        w.scroll(event, at, self.now(), &hit)
     }
 
     pub fn trackpad(&self, window: WindowId, event: &gpui::TrackpadEvent, tree: Tree<'_>) -> Vec<Output> {
@@ -486,6 +660,8 @@ impl Gestures {
     }
 
     pub fn forget(&self, node: NodeId) {
+        #[cfg(target_os = "linux")]
+        self.bound.borrow_mut().remove(&node);
         self.content.borrow_mut().remove(&node);
         for w in self.windows.borrow_mut().values_mut() {
             w.router.forget(node);
@@ -514,7 +690,15 @@ pub(crate) fn deliver(backend: &crate::backend::GpuiBackend, outputs: Vec<Output
                 emit_gesture(&events.emitter(node), event);
                 queued = true;
             }
+            #[cfg(not(target_os = "linux"))]
             Output::Scroll { .. } => scrolled = true,
+            #[cfg(target_os = "linux")]
+            Output::Scroll { node, offset } => {
+                if let Some(binding) = backend.gestures.bound.borrow().get(&node) {
+                    (binding.apply)(if binding.set.scroll.horizontal { offset.x } else { offset.y });
+                }
+                scrolled = true;
+            }
             #[cfg(target_os = "linux")]
             Output::ExternalScroll { node, dx } => {
                 backend.scroll_shelf(node, dx);
@@ -848,8 +1032,11 @@ mod tests {
         let mut props = moved.props.downcast_ref::<DivProps>().unwrap().clone();
         props.transform.offset = (-117., 0.);
         moved.props = Rc::new(props);
-        let nodes =
-            HashMap::from([(root, view(None, vec![tile], false)), (tile, moved), (label, view(Some(tile), vec![], false))]);
+        let nodes = HashMap::from([
+            (root, view(None, vec![tile], false)),
+            (tile, moved),
+            (label, view(Some(tile), vec![], false)),
+        ]);
         let bounds = HashMap::from([
             (root, Rect::new(0., 0., 240., 100.)),
             (tile, Rect::new(123., 40., 52., 39.)),
