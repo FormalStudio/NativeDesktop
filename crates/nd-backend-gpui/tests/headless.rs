@@ -652,6 +652,250 @@ mod gate_m4 {
         by_test_id(host, window, "row-0").bounds.expect("row bounds").origin.y
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn adwaita_overshoot() {
+        use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
+        struct Canvas(bool);
+        impl Render for Canvas {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("view")
+                    .size_full()
+                    .overflow_scroll()
+                    .bg(rgb(if self.0 { 0x222226 } else { 0xfafafb }))
+                    .child(div().id("content").flex_none().w(px(640.)).h(px(480.)))
+            }
+        }
+        for dark in [false, true] {
+            let mode = if dark { "dark" } else { "light" };
+            let reference = if dark {
+                include_bytes!("goldens/linux/gtk-overshoot-dark.png").as_slice()
+            } else {
+                include_bytes!("goldens/linux/gtk-overshoot-light.png").as_slice()
+            };
+            let gtk = image::load_from_memory(reference).unwrap().to_rgb8();
+            for (i, (edge, dx, dy)) in
+                [("top", 0., 1.), ("bottom", 0., -1.), ("left", 1., 0.), ("right", -1., 0.)].into_iter().enumerate()
+            {
+                let mut cx = headless();
+                let mut window = None;
+                let host = cx.update(|cx| {
+                    GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                        let opts = WindowOptions::main("overshoot").size(size(px(320.), px(240.)));
+                        window = Some(app.open_window(opts, |_, cx| cx.new(|_| Canvas(dark))).id());
+                    })
+                });
+                let window = window.unwrap();
+                let mut theme = ThemeRegistry::new(Preset::Adwaita);
+                theme.set_os(OsTheme {
+                    scheme: Some(if dark { Scheme::Dark } else { Scheme::Light }),
+                    ..Default::default()
+                });
+                host.backend().set_theme(theme);
+                settle(&mut cx, &host);
+                let capture =
+                    || image::load_from_memory(&host.job(|app| app.capture(window)).unwrap().png).unwrap().to_rgb8();
+                let event = |delta, phase| {
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(160.), px(120.)),
+                        delta,
+                        modifiers: Default::default(),
+                        touch_phase: phase,
+                        source: ScrollSource::Pointer,
+                    })
+                };
+                let wheel = || event(ScrollDelta::Lines(point(dx * 50., dy * 50.)), TouchPhase::Moved);
+                send(&mut cx, &host, window, wheel());
+                settle(&mut cx, &host);
+                let before = capture();
+                send(&mut cx, &host, window, wheel());
+                settle(&mut cx, &host);
+                assert!(before == capture(), "wheel past {edge}");
+                let content = || by_test_id(&host, window, "content").bounds.unwrap();
+                let at = content();
+                send(
+                    &mut cx,
+                    &host,
+                    window,
+                    event(ScrollDelta::Pixels(point(px(dx * 40.), px(dy * 40.))), TouchPhase::Started),
+                );
+                settle(&mut cx, &host);
+                assert_eq!(at, content(), "content moved at {edge}");
+                let result = capture();
+                if let Some(dir) = std::env::var_os("ND_OVERSHOOT_SHOTS") {
+                    result.save(std::path::Path::new(&dir).join(format!("nd-{mode}-{edge}.png"))).unwrap();
+                }
+                let scale = result.width() / 320;
+                assert_eq!(result.dimensions(), (320 * scale, 240 * scale));
+                let (x0, y0) = (i as u32 % 2 * 320, i as u32 / 2 * 240);
+                let length = if i < 2 { 320 } else { 240 };
+                let mut error = [0u64; 2];
+                for u in 0..length {
+                    for d in 0..50 {
+                        let (x, y) = match i {
+                            0 => (u, d),
+                            1 => (u, 239 - d),
+                            2 => (d, u),
+                            _ => (319 - d, u),
+                        };
+                        let want = gtk.get_pixel(x + x0, y + y0);
+                        let got = result.get_pixel(x * scale + scale / 2, y * scale + scale / 2);
+                        if d == 0 && u == length / 2 {
+                            let idle = before.get_pixel(x * scale + scale / 2, y * scale + scale / 2);
+                            assert!(idle[0].abs_diff(got[0]) > 25, "{mode} {edge} needs a pull to light up");
+                        }
+                        for channel in 0..3 {
+                            error[usize::from(d >= 3)] += u64::from(want[channel].abs_diff(got[channel]));
+                        }
+                    }
+                }
+                let mean = [error[0] as f32 / (length * 9) as f32, error[1] as f32 / (length * 141) as f32];
+                assert!(mean[0] < 3. && mean[1] < 1.2, "{mode} {edge} rim and halo errors {mean:?}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn adwaita_widget_edges() {
+        use nd_components::{ShelfHandle, shelf, source_node, source_tree};
+        use nd_virtual::{ListState, list};
+
+        struct Views {
+            shelf: ShelfHandle,
+            rows: ListState<u64>,
+        }
+        impl Render for Views {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                v_flex()
+                    .size_full()
+                    .bg(rgb(0xfafafb))
+                    .child(
+                        shelf("cards", &self.shelf)
+                            .free_scrolling()
+                            .rounded(px(32.))
+                            .flex_none()
+                            .h(px(100.))
+                            .children((0..10).map(|_| div().size(px(100.)).flex_none())),
+                    )
+                    .child(
+                        div().h(px(100.)).w_full().flex_none().child(
+                            source_tree("sources").nodes((0..20).map(|i| source_node(format!("item-{i}"), "Row"))),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .h(px(100.))
+                            .w_full()
+                            .flex_none()
+                            .child(list("rows", &self.rows, |_, _, _| div().h(px(40.)))),
+                    )
+                    .child(div().h(px(100.)).w_full().flex_none().overflow_y_scroll().child(div().h(px(50.))))
+            }
+        }
+        let mut cx = headless();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let opts = WindowOptions::main("edges").size(size(px(320.), px(400.)));
+                window = Some(
+                    app.open_window(opts, |_, cx| {
+                        cx.new(|cx| {
+                            let mut rows = ListState::new(cx).estimated_row_height(px(40.));
+                            rows.set_items(0..20, cx);
+                            Views { shelf: ShelfHandle::new(), rows }
+                        })
+                    })
+                    .id(),
+                );
+            })
+        });
+        let window = window.unwrap();
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        settle(&mut cx, &host);
+        let capture = || image::load_from_memory(&host.job(|app| app.capture(window)).unwrap().png).unwrap().to_rgb8();
+        let initial = capture();
+        let scale = initial.width() / 320;
+        for (row, name) in ["shelf", "source", "virtual", "fits"].into_iter().enumerate() {
+            let y = row as u32 * 100;
+            let (dx, dy) = if row == 0 { (40., 0.) } else { (0., 40.) };
+            let (a, b) = if row == 0 { (0, 50) } else { (160, y) };
+            let event = |touch_phase, dx, dy| {
+                PlatformInput::Scroll(ScrollEvent {
+                    position: point(px(160.), px(y as f32 + 50.)),
+                    delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                    modifiers: Default::default(),
+                    touch_phase,
+                    source: ScrollSource::Touch,
+                })
+            };
+            send(&mut cx, &host, window, event(TouchPhase::Started, dx, dy));
+            settle(&mut cx, &host);
+            let at = |image: &image::RgbImage| image.get_pixel(a * scale, b * scale)[0];
+            let result = capture();
+            if row == 0 {
+                assert_eq!(
+                    initial.get_pixel(0, 14 * scale),
+                    result.get_pixel(0, 14 * scale),
+                    "outside the shelf radius"
+                );
+            }
+            let diff = at(&initial).abs_diff(at(&result));
+            if row == 3 {
+                assert_eq!(diff, 0);
+            } else {
+                assert!(diff > 24, "{name} edge changed by {diff}");
+            }
+            send(&mut cx, &host, window, event(TouchPhase::Ended, 0., 0.));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn adwaita_popup_scrolls() {
+        struct Palette;
+        impl Render for Palette {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                use nd_components::{command_palette, palette_item};
+                div().size_full().child(
+                    command_palette("picker").open(true).items(
+                        (0..60).map(|i| palette_item(format!("{i}"), format!("Choice {i}"))).collect::<Vec<_>>(),
+                    ),
+                )
+            }
+        }
+        let mut cx = headless();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let opts = WindowOptions::main("picker").size(size(px(800.), px(640.)));
+                window = Some(app.open_window(opts, |_, cx| cx.new(|_| Palette)).id());
+            })
+        });
+        let window = window.unwrap();
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        settle(&mut cx, &host);
+        let capture = || image::load_from_memory(&host.job(|app| app.capture(window)).unwrap().png).unwrap().to_rgb8();
+        let initial = capture();
+        send(
+            &mut cx,
+            &host,
+            window,
+            PlatformInput::Scroll(ScrollEvent {
+                position: point(px(400.), px(280.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(40.))),
+                modifiers: Default::default(),
+                touch_phase: TouchPhase::Started,
+                source: ScrollSource::Pointer,
+            }),
+        );
+        settle(&mut cx, &host);
+        let pulled = capture();
+        let x = initial.width() / 2;
+        let changed = (0..initial.height())
+            .filter(|&y| initial.get_pixel(x, y)[0].abs_diff(pulled.get_pixel(x, y)[0]) > 20)
+            .count();
+        assert!(changed >= 3, "expected a rim in the command palette, got {changed} pixels");
+    }
+
     pub fn a_fling_carries_on_and_a_pull_springs_back() {
         let (mut cx, host, window, _) = open_feed();
         let top = by_test_id(&host, window, "list").bounds.expect("list").origin.y;
@@ -677,7 +921,9 @@ mod gate_m4 {
         }
         frames(&mut cx, &host, 16);
         let stretched = row_top(&host, window);
-        if cfg!(any(target_os = "macos", target_os = "linux")) {
+        if cfg!(target_os = "macos")
+            || (cfg!(target_os = "linux") && nd_theme::Preset::current() != nd_theme::Preset::Adwaita)
+        {
             assert!(stretched > top, "pulled past the top ({stretched} > {top})");
             assert!(stretched < top + 200., "but resisted ({stretched})");
         } else {
@@ -1261,6 +1507,12 @@ fn main() {
             "gate_m2::the_backend_releases_what_the_reconciler_drops",
             gate_m2::the_backend_releases_what_the_reconciler_drops,
         ),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::adwaita_overshoot", gate_m4::adwaita_overshoot),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::adwaita_widget_edges", gate_m4::adwaita_widget_edges),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::adwaita_popup_scrolls", gate_m4::adwaita_popup_scrolls),
         ("gate_m4::a_fling_carries_on_and_a_pull_springs_back", gate_m4::a_fling_carries_on_and_a_pull_springs_back),
         (
             "gate_m4::linux_trackpad_routes_rotation_and_precise_page_swipes",
