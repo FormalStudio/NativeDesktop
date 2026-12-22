@@ -642,6 +642,14 @@ impl Opened {
         self.past_slide();
     }
 
+    fn set_reduce_motion(&self, preset: Preset, reduce: bool) {
+        let mut theme = registry_in(preset, Scheme::Light);
+        let mut os = theme.os().clone();
+        os.metrics.reduce_motion = Some(reduce);
+        theme.set_os(os);
+        self.host.backend().set_theme(theme);
+    }
+
     fn toggle_sidebar(&mut self) {
         let window = self.window;
         self.cx.update(|cx| self.host.update(cx, |app| app.window_command(window, WindowCommand::ToggleSidebar)));
@@ -1416,12 +1424,15 @@ mod gate_m6 {
         let kind = Kind::Sidebar { collapsed: false, controlled: true, edge: true };
         let mut o = open_hooked(kind, Preset::Adwaita, Scheme::Light, false, 509.);
         for (select, reduce) in [(true, false), (false, false), (false, true)] {
-            o.cx.update(|cx| cx.set_reduce_motion(reduce));
+            o.set_reduce_motion(Preset::Adwaita, reduce);
             o.move_to(350.);
             o.move_to(2.);
             o.move_to(100.);
             o.past_slide();
             let start = o.node("folders").bounds.unwrap().origin.x;
+            if reduce {
+                assert!(start > 0., "the panel opens in place at its inset: {start}");
+            }
             if select {
                 let row = o.node("folders.inbox").bounds.unwrap();
                 o.click(Point { x: 100., y: row.origin.y + row.size.height / 2. });
@@ -1432,10 +1443,10 @@ mod gate_m6 {
             settle(&mut o.cx, &o.host);
             assert_eq!(std::mem::take(&mut o.log.borrow_mut().revealed), [true, false]);
             assert_eq!(sidebar_button(&o).expanded, Some(false));
-            let during = o.node("folders").bounds.expect("the panel stays drawn as it closes");
             if reduce {
-                assert_eq!(during.origin.x, start, "the panel fades in place");
+                assert!(!o.node("folders").visible, "the toggle closes the panel immediately");
             } else {
+                let during = o.node("folders").bounds.expect("the panel stays drawn as it closes");
                 assert!(during.origin.x < start && during.origin.x + during.size.width > 0., "{during:?}");
             }
             o.past_slide();
@@ -1491,11 +1502,7 @@ mod gate_m6 {
                 for edge in [false, true] {
                     let kind = Kind::Sidebar { collapsed: false, controlled, edge };
                     let mut o = open_hooked(kind, preset, Scheme::Light, false, 509.);
-                    let mut theme = registry_in(preset, Scheme::Light);
-                    let mut os = theme.os().clone();
-                    os.metrics.reduce_motion = Some(true);
-                    theme.set_os(os);
-                    o.host.backend().set_theme(theme);
+                    o.set_reduce_motion(preset, true);
                     o.move_to(350.);
                     let shut = if preset == Preset::Fluent && !edge { Rail } else { Hidden };
                     for (step, state, collapse, reveal) in [

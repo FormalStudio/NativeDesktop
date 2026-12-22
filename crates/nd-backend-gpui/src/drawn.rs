@@ -916,7 +916,7 @@ impl Build<'_> {
         let mut slot = div().relative().flex_none().w(px(0.)).h_full().child(gpui::deferred(edge).with_priority(2));
         if progress > 0. || shown {
             let width = p.width.unwrap_or(240.).max(p.min_width.unwrap_or(0.));
-            let reduce = cx.reduce_motion();
+            let reduce = self.backend.platform_reduce_motion() == Some(true);
             let x = if reduce { INSET } else { INSET + (progress - 1.) * (width + INSET) };
             let theme = self.theme();
             let (reveals, painted) = (self.backend.reveals.clone(), self.backend.reveals.clone());
