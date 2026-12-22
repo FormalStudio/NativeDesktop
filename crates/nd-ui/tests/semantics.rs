@@ -77,6 +77,28 @@ fn click_goes_through_the_backend_and_the_tree_follows() {
 }
 
 #[test]
+fn a_native_item_can_be_visible_without_a_content_frame() {
+    struct Toolbar;
+    impl Render for Toolbar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(div().id("toggle").absolute().size_0())
+        }
+    }
+    let mut cx = TestApp::with_backend(measuring_backend());
+    cx.open_window(WINDOW, |_, cx| cx.new(|_| Toolbar));
+    let tree = cx.semantic_tree();
+    let toggle = tree.nodes().find(|(_, n)| n.test_id.as_deref() == Some("toggle")).unwrap().1;
+    assert!(!toggle.visible);
+    for visible in [true, false] {
+        cx.backend_mut().set_probe(toggle.id, Probe { visible: Some(visible), ..Probe::default() });
+        let tree = cx.semantic_tree();
+        let item = tree.find(toggle.id).unwrap().1;
+        assert_eq!(item.visible, visible);
+        assert!(item.bounds.is_none());
+    }
+}
+
+#[test]
 fn probes_override_and_disabled_controls_refuse() {
     let mut cx = counter();
     let add = cx.semantic_tree().nodes().find(|(_, n)| n.role == Role::Button).unwrap().1.id;

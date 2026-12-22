@@ -136,14 +136,16 @@ impl AppKitBackend {
         let Some(native) = state.nodes.get(&node) else { return Probe::default() };
         let mut probe = Probe::default();
         let mut content = None;
-        let toggle = state.sidebar_toggle(node).and_then(|(toolbar, scaffold)| {
-            let item = scaffold.controller.splitViewItems().firstObject()?;
-            probe.expanded = Some(!item.isCollapsed());
+        if let Some((toolbar, scaffold)) = state.sidebar_toggle(node) {
+            probe.expanded = scaffold.controller.splitViewItems().firstObject().map(|item| !item.isCollapsed());
+            // AppKit creates the system item's view privately, so it has no public content frame.
             let identifier = unsafe { objc2_app_kit::NSToolbarToggleSidebarItemIdentifier };
-            toolbar.toolbar.items().iter().find(|i| &*i.itemIdentifier() == identifier)?.view()
-        });
+            probe.visible = Some(
+                toolbar.toolbar.isVisible()
+                    && toolbar.toolbar.items().iter().any(|i| &*i.itemIdentifier() == identifier && i.isVisible()),
+            );
+        }
         let view = match native {
-            Native::SystemItem => toggle.as_deref(),
             Native::Overlay(o) => Some(&*o.content as &NSView),
             _ => native.view(),
         };

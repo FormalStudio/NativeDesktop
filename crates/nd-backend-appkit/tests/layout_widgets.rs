@@ -518,11 +518,13 @@ mod layout {
             })
         };
         let button = sidebar_button();
+        c.check(button.visible, "the native sidebar button is visible while the sidebar is collapsed");
         c.check(button.expanded == Some(false), "the sidebar button reports the collapsed split item");
         host.update(|app| app.perform(button.id, &SemanticAction::Click)).expect("click sidebar toggle");
         pump(&host, Duration::from_millis(1000));
+        let button = sidebar_button();
         c.check(
-            !side.isCollapsed() && sidebar_button().expanded == Some(true),
+            !side.isCollapsed() && button.visible && button.expanded == Some(true),
             "a semantic click opens the native sidebar and updates the button",
         );
 

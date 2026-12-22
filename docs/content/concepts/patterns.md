@@ -74,6 +74,8 @@ the shared header. The buttons stay available.
 
 On GPUI and AppKit the semantic button named `Toggle Sidebar` supports a click and
 reports its expanded state. On GPUI an open overlay also counts as expanded.
+AppKit reports visibility from the toolbar. Its system button has no public frame,
+so use a semantic click instead of coordinates.
 
 The sidebar holds a `source_list`: sections of items, each with an icon and a badge. Your state
 owns the selection. On macOS, the list is an `NSOutlineView` in source-list style.
