@@ -10,7 +10,11 @@ and the one it moves to.
   they could not be reached.
 
 - Ctrl+Tab and Ctrl+Shift+Tab cycle the tabs of the `TabStyle::Strip` the focus is in, on every
-  GPUI look but the macOS one. A binding of your own for the key comes first.
+  GPUI look but the macOS one. Your own bindings, grouped window tabs and a focused view that
+  takes the key, such as a terminal, come first.
+
+- Ctrl+Shift+Page Up and Ctrl+Shift+Page Down no longer switch between grouped window tabs on
+  GPUI backends. GNOME's tab views move the tab with them.
 
 - With an Icon Composer bundle in `app.icon`, Windows builds and Linux and Windows packages use
   the PNG of the same name beside it.

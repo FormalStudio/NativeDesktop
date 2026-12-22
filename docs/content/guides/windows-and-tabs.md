@@ -183,10 +183,12 @@ pass the id back with `.selected(..)`.
   On Fluent, tabs keep a least width. When they don't fit, the strip scrolls with the wheel or
   with a button at each end, and a tab you select scrolls into view.
 - Ctrl+Tab and Ctrl+Shift+Tab select the next and the previous tab of a `TabStyle::Strip` on GPUI
-  backends, around its ends, and report `TabChanged`. The strip has to hold the focus: in one of
-  its pages, or beside or below it in the same container. With no focus, the window's only strip
-  takes the key. Your own bindings come first. On Adwaita, Ctrl+Page Up and Ctrl+Page Down do the
-  same, as in GNOME's tab views. The macOS look and the segmented control on macOS leave
+  backends, around its ends, and report `TabChanged`. The focus has to be in one of the strip's
+  pages, or beside or below the strip in the same container. The innermost visible strip takes
+  the key. With no focus there, or with two strips in that container, no strip does.
+  Your own bindings come first, then the tabs of a grouped window, then the focused view: a
+  terminal or web page that takes Ctrl+Tab keeps it. On Adwaita, Ctrl+Page Up and Ctrl+Page Down
+  do the same, as in GNOME's tab views. The macOS look and the segmented control on macOS leave
   Ctrl+Tab to window tabs, as AppKit does. View switchers don't take it on any platform.
 - `tab_page(id, title)` takes `.icon(..)` and `.closable()`.
 - `.context_menu(|id, menu, _, _| menu.item("Close Others", CloseOthers))` gives each tab its

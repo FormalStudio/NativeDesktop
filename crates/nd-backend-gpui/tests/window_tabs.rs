@@ -8,7 +8,7 @@
 mod common;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1205,6 +1205,9 @@ mod gate_m6 {
             let handle = s.host.window_handle(s.window).expect("open");
             resize(&mut s.cx, handle, 240.);
             s.settle();
+            s.key("ctrl-tab");
+            assert_eq!(s.take(), Vec::<String>::new(), "{preset:?}: no focus");
+            s.focus();
             for (key, i, id) in [
                 ("ctrl-tab", 1, "b"),
                 ("ctrl-tab", 2, "c"),
@@ -1231,41 +1234,100 @@ mod gate_m6 {
             let mut s = strip(style);
             s.host.backend().set_theme(theme(preset, false));
             s.settle();
+            s.focus();
             s.key("ctrl-tab");
             assert_eq!(s.take(), Vec::<String>::new(), "{preset:?} {style:?}");
         }
     }
 
-    /// Of several strips, Ctrl-Tab goes to the innermost the focus is in.
+    /// Of several strips, Ctrl-Tab goes to the innermost shown one the focus is in, and to none
+    /// where the focus names none.
     pub fn ctrl_tab_stays_in_the_focused_strip() {
         for preset in [nd_theme::Preset::Fluent, nd_theme::Preset::Adwaita] {
-            let log = Rc::new(RefCell::new(Vec::new()));
-            let (view, slot) = (log.clone(), Rc::new(Cell::new(None)));
-            let (mut cx, out) = (headless(), slot.clone());
-            let host = cx.update(|cx| {
-                GpuiHost::builder().quit_when_empty(false).start(cx, move |app| {
-                    let options = WindowOptions::main("nested").size(gpui::size(px(640.), px(300.)));
-                    out.set(Some(app.open_window(options, |_, cx| cx.new(|_| Nested(view))).id()));
-                })
-            });
-            host.backend().set_theme(theme(preset, false));
-            settle(&mut cx, &host);
-            let window = slot.get().expect("window");
-            let key = |cx: &mut HeadlessAppContext, key: &'static str| {
-                let input = SyntheticInput::Key(Keystroke::parse(key).expect("key"));
-                cx.update(|cx| host.update(cx, |app| app.synthesize(window, &input))).expect("posted");
-                settle(cx, &host);
-                std::mem::take(&mut *log.borrow_mut())
-            };
-            assert_eq!(key(&mut cx, "ctrl-tab"), Vec::<String>::new(), "two strips and no focus");
+            let mut s = nested(preset, |log| Nested { log, outer: None });
+            assert_eq!(s.key("ctrl-tab"), "", "no focus");
             for (id, next, previous) in
                 [("in-outer", "outer o2", "outer o3"), ("in-inner", "inner i2", "inner i3"), ("side", "", "")]
             {
-                let node = by_test_id(&host, window, id).expect("field").id;
-                assert!(cx.update(|cx| host.update(cx, |app| app.focus(window, node))), "{id} takes the focus");
+                s.focus(id);
+                assert_eq!(s.key("ctrl-tab"), next, "{preset:?}, {id} focused");
+                assert_eq!(s.key("ctrl-shift-tab"), previous, "{preset:?}, {id} focused");
+            }
+
+            let mut s = nested(preset, Siblings);
+            s.focus("below");
+            assert_eq!(s.key("ctrl-tab"), "", "{preset:?}: either strip could be meant");
+        }
+    }
+
+    /// A page hidden with the focus in it keeps it. Its own strips are out of reach then, the one
+    /// that shows is not.
+    pub fn ctrl_tab_leaves_a_hidden_pages_strip() {
+        for preset in [nd_theme::Preset::Fluent, nd_theme::Preset::Adwaita] {
+            let mut s = nested(preset, |log| Nested { log, outer: Some("o1".into()) });
+            let field = s.focus("in-inner");
+            let outer = by_test_id(&s.host, s.window, "outer").expect("strip").id;
+            s.cx.update(|cx| s.host.update(cx, |app| app.perform(outer, &SemanticAction::SetValue("o2".into()))))
+                .expect("set");
+            settle(&mut s.cx, &s.host);
+            assert_eq!(s.take(), "outer o2");
+            assert_eq!(s.host.read(|app| app.focused(s.window)), Some(field), "the hidden page keeps the focus");
+            assert_eq!(s.key("ctrl-tab"), "outer o3", "{preset:?}");
+            assert_eq!(s.key("ctrl-tab"), "outer o1", "{preset:?}");
+            assert_eq!(s.key("ctrl-tab"), "inner i2", "{preset:?}: the page shows again");
+        }
+    }
+
+    /// A focused view that takes Ctrl-Tab itself, as a terminal does, keeps it. One that lets it
+    /// through leaves it to the strip.
+    pub fn ctrl_tab_is_the_focused_views_first() {
+        nd_backend_gpui::custom::register::<Keys>(KeysWidget::default());
+        for preset in [nd_theme::Preset::Fluent, nd_theme::Preset::Adwaita] {
+            let takes = Rc::new(Cell::new(true));
+            let props = takes.clone();
+            let mut s = nested(preset, |log| KeysView(log.clone(), KeysProps { log, takes: props }));
+            s.focus("keys");
+            assert_eq!(s.key("ctrl-tab"), "view tab", "{preset:?}");
+            assert_eq!(s.key("ctrl-shift-tab"), "view tab", "{preset:?}");
+            takes.set(false);
+            assert_eq!(s.key("ctrl-tab"), "view tab,outer o2", "{preset:?}: the view passes it on");
+        }
+    }
+
+    /// Ctrl-Tab in a window that shares its bar with others goes to the next window, whatever
+    /// document strips the windows hold.
+    pub fn ctrl_tab_cycles_grouped_windows_before_their_strips() {
+        for preset in [nd_theme::Preset::Fluent, nd_theme::Preset::Adwaita] {
+            for focused in [false, true] {
+                let state = strip_state();
+                let (mut cx, ids) = (headless(), Rc::new(RefCell::new(Vec::new())));
+                let (view, out) = (state.clone(), ids.clone());
+                let host = cx.update(|cx| {
+                    GpuiHost::builder().quit_when_empty(false).start(cx, move |app| {
+                        let backend = app.backend_as::<nd_backend_gpui::GpuiBackend>().expect("GPUI backend").clone();
+                        app.set_global(Chrome(nd_backend_gpui::GpuiChrome::new(backend)));
+                        for n in 1..=2 {
+                            let options = WindowOptions::main(format!("g{n}")).tab_group("g");
+                            let (presentation, state) = (TabStyle::Strip, view.clone());
+                            let w = app.open_window(options, |_, cx| cx.new(|_| StripView { presentation, state }));
+                            out.borrow_mut().push(w.id());
+                        }
+                    })
+                });
+                host.backend().set_theme(theme(preset, false));
                 settle(&mut cx, &host);
-                assert_eq!(key(&mut cx, "ctrl-tab").concat(), next, "{preset:?}, {id} focused");
-                assert_eq!(key(&mut cx, "ctrl-shift-tab").concat(), previous, "{preset:?}, {id} focused");
+                let t = ids.borrow().clone();
+                let mut r = Rig { cx, host, log: Rc::default(), t: t.clone(), u: vec![] };
+                let shown = r.group(t[0]).selected;
+                let next = *t.iter().find(|w| **w != shown).expect("two windows");
+                if focused {
+                    let field = by_test_id(&r.host, shown, "field").expect("field").id;
+                    assert!(r.cx.update(|cx| r.host.update(cx, |app| app.focus(shown, field))));
+                    r.settle();
+                }
+                r.input(shown, vec![SyntheticInput::Key(Keystroke::parse("ctrl-tab").expect("key"))]);
+                assert_eq!(r.group(shown).selected, next, "{preset:?}, a field in the strip focused: {focused}");
+                assert_eq!(state.borrow().log, Vec::<String>::new(), "{preset:?}, focused: {focused}");
             }
         }
     }
@@ -1653,6 +1715,7 @@ mod gate_m6 {
                 s.host.backend().set_theme(nd_theme::ThemeRegistry::new(preset));
                 s.settle();
                 if style == TabStyle::Strip && preset != MacOs {
+                    s.focus();
                     s.key("ctrl-shift-tab");
                 } else {
                     s.click(center(&s.layout().tabs[2]));
@@ -1747,27 +1810,171 @@ mod gate_m6 {
     }
 }
 
+type Picked = Rc<RefCell<Vec<String>>>;
+
+fn logged_strip(id: &'static str, log: &Picked) -> TabView {
+    let log = log.clone();
+    tab_view(id)
+        .presentation(TabStyle::Strip)
+        .on_select(move |e: &TabChanged, _, _| log.borrow_mut().push(format!("{id} {}", e.id)))
+}
+
 /// A strip in a page of another, beside a field outside both. Each logs what it is asked to
-/// select and stays on its first tab.
-struct Nested(Rc<RefCell<Vec<String>>>);
+/// select. The inner one stays on its first tab, and so does the outer one without `outer`.
+struct Nested {
+    log: Picked,
+    outer: Option<SharedString>,
+}
 
 impl Render for Nested {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let tabs = |id: &'static str| {
-            let log = self.0.clone();
-            tab_view(id)
-                .presentation(TabStyle::Strip)
-                .on_select(move |e: &TabChanged, _, _| log.borrow_mut().push(format!("{id} {}", e.id)))
-        };
-        let inner = tabs("inner")
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let inner = logged_strip("inner", &self.log)
             .tab(tab_page("i1", "One").child(text_field("in-inner")))
             .tab(tab_page("i2", "Two"))
             .tab(tab_page("i3", "Three"));
-        let outer = tabs("outer")
+        let outer = tab_view("outer")
+            .presentation(TabStyle::Strip)
+            .selected(self.outer.clone().unwrap_or("o1".into()))
+            .on_select(cx.listener(|this, e: &TabChanged, _, cx| {
+                this.log.borrow_mut().push(format!("outer {}", e.id));
+                if this.outer.is_some() {
+                    this.outer = Some(e.id.clone());
+                }
+                cx.notify();
+            }))
             .tab(tab_page("o1", "One").child(v_flex().child(text_field("in-outer")).child(inner)))
             .tab(tab_page("o2", "Two"))
             .tab(tab_page("o3", "Three"));
         h_flex().size_full().child(text_field("side")).child(outer)
+    }
+}
+
+/// Two strips over one field.
+struct Siblings(Picked);
+
+impl Render for Siblings {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let strip = |id: &'static str| {
+            let log = self.0.clone();
+            tab_strip(id)
+                .tab("one", "One")
+                .tab("two", "Two")
+                .presentation(TabStyle::Strip)
+                .on_select(move |e: &TabChanged, _, _| log.borrow_mut().push(format!("{id} {}", e.id)))
+        };
+        v_flex().size_full().child(strip("first")).child(strip("second")).child(text_field("below"))
+    }
+}
+
+/// A view that hears raw keys while it has the focus, and logs Ctrl-Tab.
+struct Keys;
+
+#[derive(Clone, Debug)]
+struct KeysProps {
+    log: Picked,
+    /// Whether it takes the key.
+    takes: Rc<Cell<bool>>,
+}
+
+impl PartialEq for KeysProps {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.log, &other.log)
+    }
+}
+
+impl nd_ui::semantics::WidgetSemantics for KeysProps {
+    fn semantics(&self) -> nd_ui::semantics::Semantics {
+        nd_ui::semantics::Semantics::new(nd_ui::Role::Group, "keys")
+    }
+}
+
+#[derive(Default)]
+struct KeysWidget(RefCell<HashMap<nd_ui::NodeId, Rc<std::cell::OnceCell<gpui::FocusHandle>>>>);
+
+impl nd_backend_gpui::custom::CustomWidget for KeysWidget {
+    fn element(&self, cx: &nd_backend_gpui::custom::CustomCx<'_>, _: &mut gpui::Window) -> gpui::AnyElement {
+        use gpui::Styled as _;
+        let KeysProps { log, takes } = cx.props().downcast_ref::<KeysProps>().expect("props").clone();
+        let handle = self.0.borrow_mut().entry(cx.node()).or_default().clone();
+        let asked = cx.take_focus_request();
+        gpui::IntoElement::into_any_element(
+            gpui::canvas(
+                move |_, window, cx| {
+                    let focus = handle.get_or_init(|| cx.focus_handle()).clone();
+                    window.set_focus_handle(&focus, cx);
+                    if asked {
+                        window.focus(&focus, cx);
+                    }
+                    focus
+                },
+                move |_, focus, window, _| {
+                    window.on_key_event(move |e: &gpui::KeyDownEvent, phase, window, cx| {
+                        let tab = e.keystroke.key == "tab" && e.keystroke.modifiers.control;
+                        if phase == gpui::DispatchPhase::Bubble && focus.is_focused(window) && tab {
+                            log.borrow_mut().push("view tab".into());
+                            if takes.get() {
+                                cx.stop_propagation();
+                            }
+                        }
+                    });
+                },
+            )
+            .size(px(40.)),
+        )
+    }
+}
+
+struct KeysView(Picked, KeysProps);
+
+impl Render for KeysView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let keys = NativeElement::described::<Keys>(nd_ui::Key::Id("keys".into()), self.1.clone()).focusable();
+        logged_strip("outer", &self.0)
+            .tab(tab_page("o1", "One").child(keys))
+            .tab(tab_page("o2", "Two"))
+            .tab(tab_page("o3", "Three"))
+    }
+}
+
+struct NestedRig {
+    cx: HeadlessAppContext,
+    host: GpuiHost,
+    window: WindowId,
+    log: Picked,
+}
+
+fn nested<V: Render + 'static>(preset: nd_theme::Preset, view: impl FnOnce(Picked) -> V + 'static) -> NestedRig {
+    let (mut cx, log, slot) = (headless(), Picked::default(), Rc::new(Cell::new(None)));
+    let (view_log, out) = (log.clone(), slot.clone());
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, move |app| {
+            let options = WindowOptions::main("nested").size(gpui::size(px(640.), px(300.)));
+            out.set(Some(app.open_window(options, |_, cx| cx.new(|_| view(view_log))).id()));
+        })
+    });
+    host.backend().set_theme(theme(preset, false));
+    settle(&mut cx, &host);
+    NestedRig { cx, host, window: slot.get().expect("window"), log }
+}
+
+impl NestedRig {
+    fn focus(&mut self, id: &str) -> nd_ui::NodeId {
+        let (window, node) = (self.window, by_test_id(&self.host, self.window, id).expect("a view to focus").id);
+        assert!(self.cx.update(|cx| self.host.update(cx, |app| app.focus(window, node))), "{id} takes the focus");
+        settle(&mut self.cx, &self.host);
+        node
+    }
+
+    /// What pressing `key` reported.
+    fn key(&mut self, key: &'static str) -> String {
+        let (window, input) = (self.window, SyntheticInput::Key(Keystroke::parse(key).expect("key")));
+        self.cx.update(|cx| self.host.update(cx, |app| app.synthesize(window, &input))).expect("posted");
+        settle(&mut self.cx, &self.host);
+        self.take()
+    }
+
+    fn take(&self) -> String {
+        std::mem::take(&mut *self.log.borrow_mut()).join(",")
     }
 }
 
@@ -1806,28 +2013,31 @@ impl Render for StripView {
             .map(|(id, title, closable)| TabSpec { id: id.into(), title: title.into(), icon: None, closable });
         let (select, close, add) = (self.state.clone(), self.state.clone(), self.state.clone());
         let menu_log = self.state.clone();
-        v_flex().size_full().child(
-            tab_strip("strip")
-                .tabs(tabs)
-                .selected(self.state.borrow().selected.clone())
-                .presentation(self.presentation)
-                .add_button(true)
-                .label("Sections")
-                .on_select(cx.listener(move |_, e: &TabChanged, _, cx| {
-                    let mut s = select.borrow_mut();
-                    s.log.push(format!("select {}", e.id));
-                    if s.accept {
-                        s.selected = e.id.clone();
-                    }
-                    cx.notify();
-                }))
-                .on_close(move |e: &TabCloseRequested, _, _| close.borrow_mut().log.push(format!("close {}", e.id)))
-                .on_add(move |_: &TabAddRequested, _, _| add.borrow_mut().log.push("add".into()))
-                .context_menu(move |id, menu, _, _| {
-                    menu_log.borrow_mut().log.push(format!("menu {id}"));
-                    menu.item(format!("Close {id}"), CloseTab)
-                }),
-        )
+        v_flex()
+            .size_full()
+            .child(
+                tab_strip("strip")
+                    .tabs(tabs)
+                    .selected(self.state.borrow().selected.clone())
+                    .presentation(self.presentation)
+                    .add_button(true)
+                    .label("Sections")
+                    .on_select(cx.listener(move |_, e: &TabChanged, _, cx| {
+                        let mut s = select.borrow_mut();
+                        s.log.push(format!("select {}", e.id));
+                        if s.accept {
+                            s.selected = e.id.clone();
+                        }
+                        cx.notify();
+                    }))
+                    .on_close(move |e: &TabCloseRequested, _, _| close.borrow_mut().log.push(format!("close {}", e.id)))
+                    .on_add(move |_: &TabAddRequested, _, _| add.borrow_mut().log.push("add".into()))
+                    .context_menu(move |id, menu, _, _| {
+                        menu_log.borrow_mut().log.push(format!("menu {id}"));
+                        menu.item(format!("Close {id}"), CloseTab)
+                    }),
+            )
+            .child(text_field("field"))
     }
 }
 
@@ -1849,16 +2059,20 @@ struct StripRig {
     state: Rc<RefCell<StripState>>,
 }
 
-fn strip(presentation: TabStyle) -> StripRig {
-    let mut cx = headless();
-    let time = Rc::new(std::cell::Cell::new(1000.));
-    let state = Rc::new(RefCell::new(StripState {
+fn strip_state() -> Rc<RefCell<StripState>> {
+    Rc::new(RefCell::new(StripState {
         selected: "a".into(),
         accept: true,
         closed: Vec::new(),
         reversed: false,
         log: Vec::new(),
-    }));
+    }))
+}
+
+fn strip(presentation: TabStyle) -> StripRig {
+    let mut cx = headless();
+    let time = Rc::new(std::cell::Cell::new(1000.));
+    let state = strip_state();
     let (s, slot) = (state.clone(), Rc::new(RefCell::new(None)));
     let out = slot.clone();
     let host = cx.update(|cx| {
@@ -1908,6 +2122,13 @@ impl StripRig {
 
     fn pointer(&mut self, phase: PointerPhase, at: Point, button: MouseButton) {
         self.synthesize(SyntheticInput::Pointer { phase, at, button, click_count: 1 });
+    }
+
+    /// Focuses the field under the strip.
+    fn focus(&mut self) {
+        let (window, node) = (self.window, by_test_id(&self.host, self.window, "field").expect("field").id);
+        assert!(self.cx.update(|cx| self.host.update(cx, |app| app.focus(window, node))));
+        self.settle();
     }
 
     fn key(&mut self, key: &'static str) {
@@ -2131,6 +2352,12 @@ fn main() {
         ("gate_m6::a_crowded_fluent_strip_has_scroll_buttons", gate_m6::a_crowded_fluent_strip_has_scroll_buttons),
         ("gate_m6::ctrl_tab_cycles_a_strips_tabs", gate_m6::ctrl_tab_cycles_a_strips_tabs),
         ("gate_m6::ctrl_tab_stays_in_the_focused_strip", gate_m6::ctrl_tab_stays_in_the_focused_strip),
+        ("gate_m6::ctrl_tab_leaves_a_hidden_pages_strip", gate_m6::ctrl_tab_leaves_a_hidden_pages_strip),
+        ("gate_m6::ctrl_tab_is_the_focused_views_first", gate_m6::ctrl_tab_is_the_focused_views_first),
+        (
+            "gate_m6::ctrl_tab_cycles_grouped_windows_before_their_strips",
+            gate_m6::ctrl_tab_cycles_grouped_windows_before_their_strips,
+        ),
         ("gate_m6::a_cut_fluent_close_button_takes_no_press", gate_m6::a_cut_fluent_close_button_takes_no_press),
         (
             "gate_m6::a_narrow_selected_tab_keeps_its_close_button",

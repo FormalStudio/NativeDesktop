@@ -111,7 +111,7 @@ pub(crate) fn hidden(node: &Node) -> bool {
         .is_some_and(|d| d.inert || d.style.visibility == Some(gpui::Visibility::Hidden))
 }
 
-fn in_hidden(nodes: &HashMap<NodeId, Node>, mut at: NodeId) -> bool {
+pub(crate) fn in_hidden(nodes: &HashMap<NodeId, Node>, mut at: NodeId) -> bool {
     while let Some(node) = nodes.get(&at) {
         if hidden(node) {
             return true;
