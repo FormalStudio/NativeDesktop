@@ -39,16 +39,14 @@ fn frames(cx: &mut HeadlessAppContext, host: &GpuiHost, n: usize) {
 }
 
 fn click(cx: &mut HeadlessAppContext, host: &GpuiHost, window: WindowId, x: f32, y: f32) {
+    click_with(cx, host, window, x, y, Modifiers::default());
+}
+
+fn click_with(cx: &mut HeadlessAppContext, host: &GpuiHost, window: WindowId, x: f32, y: f32, modifiers: Modifiers) {
     let handle = host.window_handle(window).expect("gpui window");
     let position = point(px(x), px(y));
-    let down = MouseDownEvent {
-        button: MouseButton::Left,
-        position,
-        modifiers: Modifiers::default(),
-        click_count: 1,
-        first_mouse: false,
-    };
-    let up = MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 };
+    let down = MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false };
+    let up = MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 };
     cx.update(|cx| {
         let _ = handle.update(cx, |_, window, cx| {
             window.dispatch_event(PlatformInput::MouseDown(down), cx);
@@ -359,6 +357,40 @@ fn inset_rows_keep_separate_rounded_fills() {
             empty();
         }
     }
+}
+
+fn inset_keyboard_ring_follows_the_fill() {
+    let (mut cx, host, window) = inset_view(false);
+    let modifiers = if cfg!(target_os = "macos") { Modifiers::command() } else { Modifiers::control() };
+    let handle = host.window_handle(window).unwrap();
+    click_with(&mut cx, &host, window, 100., 60., modifiers);
+    frames(&mut cx, &host, 4);
+    cx.update(|cx| {
+        handle
+            .update(cx, |_, w, cx| {
+                w.dispatch_event(
+                    PlatformInput::KeyDown(nd_gpui::gpui::KeyDownEvent {
+                        keystroke: nd_gpui::gpui::Keystroke::parse("enter").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            })
+            .unwrap()
+    });
+    frames(&mut cx, &host, 4);
+    let Ok(frame) = host.job(|app| app.capture(window)) else { return };
+    let frame = image::load_from_memory(&frame.png).unwrap().to_rgba8();
+    let scale = frame.width() / 352;
+    let at = |x: u32, y: u32| *frame.get_pixel(x * scale, y * scale);
+    let bg = at(12, 60);
+    assert_ne!(at(24, 60), at(180, 60));
+    assert_ne!(at(24, 60), bg);
+    assert_eq!(at(180, 40), bg);
+    assert_eq!(at(180, 41), at(24, 60));
+    assert_eq!(at(26, 42), bg);
+    assert_eq!(at(180, 79), bg);
 }
 
 fn adwaita_scrollbars_follow_the_view() {
@@ -916,7 +948,8 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
 }
 
 fn main() {
-    let tests: [(&str, fn()); 13] = [
+    let tests: [(&str, fn()); 14] = [
+        ("gate_m5::gpui_kinds::inset_keyboard_ring_follows_the_fill", inset_keyboard_ring_follows_the_fill),
         ("gate_m5::gpui_kinds::adwaita_scrollbars_follow_the_view", adwaita_scrollbars_follow_the_view),
         ("gate_m5::gpui_kinds::inset_rows_keep_separate_rounded_fills", inset_rows_keep_separate_rounded_fills),
         ("gate_m5::gpui_kinds::inset_content_lines_up_with_titles", inset_content_lines_up_with_titles),

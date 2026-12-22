@@ -1027,24 +1027,7 @@ impl gpui::Element for VirtualList {
                 .filter(|r| !selected_rows.contains(r))
                 .and_then(|r| prepainted.placed.iter().find(|(i, _)| self.rows[*i].tag.row == r));
             if let Some((_, b)) = placed.filter(|_| self.focus.ring(window)) {
-                let b = if self.props.kind == ListKind::Grid {
-                    *b
-                } else {
-                    Bounds::new(point(view.origin.x, b.origin.y), size(view.size.width, b.size.height))
-                };
-                let b = if self.props.inset {
-                    let s = self.sidebar;
-                    Bounds::new(
-                        point(b.origin.x + px(s.inset), b.origin.y),
-                        size(b.size.width - px(s.inset * 2.), b.size.height),
-                    )
-                } else {
-                    b
-                };
-                let mut ring =
-                    gpui::outline(b, self.ring_color, gpui::BorderStyle::Solid).corner_radii(self.ring_radius);
-                ring.border_widths = (px(2.)).into();
-                window.paint_quad(ring);
+                window.paint_quad(row_ring(*b, self.ring_color, self.ring_radius));
             }
             if let Some(band) = self.band(view) {
                 window.paint_quad(fill(band, self.accent.opacity(0.2)));
