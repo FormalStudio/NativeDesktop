@@ -27,7 +27,8 @@ and the one it moves to.
   `App::dismiss_search(window)` clears the query and releases focus on GPUI and AppKit.
   Persistent toolbar searches keep their text and focus.
 
-- On GPUI, `menu_button` opens below the button. `App::node_with_id` now returns the frame
+- On GPUI, `menu_button` opens below the button or flips above it near the bottom of
+  the window. `App::node_with_id` now returns the frame
   GPUI laid out, so the anchor includes the button's height.
 
 - `source_tree` rows for a browser's tab list, on both backends:

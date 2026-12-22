@@ -941,6 +941,47 @@ impl Build<'_> {
             }
         };
         self.record_marks(menu.node, marks.take());
+        let shown = menu.shown.clone();
+        let mut list = Occluding::surface(list).into_any_element();
+        let at = menu.at;
+        let above = menu.above;
+        let button = self
+            .nodes
+            .get(&menu.node)
+            .filter(|n| crate::backend::is_button(n.kind))
+            .and_then(|_| self.backend.bounds(menu.node))
+            .filter(|b| at.y == b.origin.y + b.size.height);
+        let positioned = canvas(
+            move |_, window, cx| {
+                let size = list.layout_as_root(
+                    gpui::Size::new(gpui::AvailableSpace::MaxContent, gpui::AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                );
+                let margin = px(8.) + window.client_inset().unwrap_or_default();
+                let x = px(at.x).min(viewport.width - margin - size.width).max(margin);
+                let mut y = if above { px(at.y) - size.height } else { px(at.y) };
+                if !above
+                    && y + size.height > viewport.height - margin
+                    && let Some(button) = button
+                {
+                    y = px(button.origin.y) - size.height;
+                }
+                let y = y.min(viewport.height - margin - size.height).max(margin);
+                let origin = point(x.round(), y.round());
+                list.prepaint_at(origin, window, cx);
+                shown.set(Some(Rect::new(
+                    origin.x.as_f32(),
+                    origin.y.as_f32(),
+                    size.width.as_f32(),
+                    size.height.as_f32(),
+                )));
+                list
+            },
+            |_, mut list, window, cx| list.paint(window, cx),
+        )
+        .absolute()
+        .size_full();
         let backend = self.backend.clone();
         let wake = self.wake.clone();
         let backdrop = div()
@@ -957,25 +998,7 @@ impl Build<'_> {
                 backend.close_menu(window_id);
                 wake(cx);
             })
-            .child(
-                anchored()
-                    .position(point(px(menu.at.x), px(menu.at.y)))
-                    .anchor(if menu.above { Anchor::BottomLeft } else { Anchor::TopLeft })
-                    .snap_to_window_with_margin(px(8.))
-                    .child(div().child(Occluding::surface(list)).on_children_prepainted({
-                        let shown = menu.shown.clone();
-                        move |bounds, _, _| {
-                            shown.set(bounds.first().map(|b| {
-                                Rect::new(
-                                    b.origin.x.as_f32(),
-                                    b.origin.y.as_f32(),
-                                    b.size.width.as_f32(),
-                                    b.size.height.as_f32(),
-                                )
-                            }))
-                        }
-                    })),
-            );
+            .child(positioned);
         deferred(anchored().position(point(px(0.), px(0.))).child(Occluding::backdrop(backdrop)))
             .with_priority(MENU_PRIORITY)
             .into_any_element()
