@@ -127,6 +127,41 @@ fn files(n: u32) -> (HeadlessAppContext, GpuiHost, WindowId, ListState<u32>, Mid
     (cx, host, window, list, middle)
 }
 
+fn a_table_marquee_has_to_reach_the_inset_rows() {
+    struct Inset(ListState<u32>);
+
+    impl Render for Inset {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            table("files", &self.0, vec![column("name", "Name").width(252.)], |_, _, _, _| div().h(px(40.)))
+                .inset()
+                .selection(Selection::Multiple)
+        }
+    }
+
+    let (mut cx, host, window, view) = open(|cx| {
+        let mut list = ListState::new(cx);
+        list.set_items(0..5, cx);
+        Inset(list)
+    });
+    host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+    frames(&mut cx, &host, 4);
+    let list = host.read(|app| view.read(app).0.clone());
+    for x in [12., 276., 288.] {
+        for (end, dy) in [(x, 1.), (x, 45.), (150., 45.)] {
+            dispatch(&mut cx, &host, window, press(MouseButton::Left, 150., 90., Modifiers::none()));
+            assert_eq!(list.selected(), [1]);
+            let mut events = press(MouseButton::Left, x, 90., Modifiers::none());
+            events.insert(1, moved(end, 90. + dy));
+            dispatch(&mut cx, &host, window, events);
+            if end == x {
+                assert!(list.selected().is_empty(), "gutter x={x}, dy={dy}: {:?}", list.selected());
+            } else {
+                assert_eq!(list.selected(), [1, 2]);
+            }
+        }
+    }
+}
+
 pub fn shift_and_the_secondary_key_select_like_appkit() {
     let (mut cx, host, window, list, _) = files(10);
     dispatch(&mut cx, &host, window, press(MouseButton::Left, 100., y(2), Modifiers::none()));
@@ -560,7 +595,8 @@ fn pinned_tile_audit_uses_the_covered_ink_only_inside_the_target() {
 mod motion;
 
 fn main() {
-    let tests: [(&str, fn()); 19] = [
+    let tests: [(&str, fn()); 20] = [
+        ("gpui_selection::a_table_marquee_has_to_reach_the_inset_rows", a_table_marquee_has_to_reach_the_inset_rows),
         ("gpui_selection::pinned_tile_audit", pinned_tile_audit_uses_the_covered_ink_only_inside_the_target),
         ("motion::pinned_tile_follows_divider", motion::pinned_tile_follows_divider),
         ("motion::inserting_a_pin", motion::inserting_a_pin_moves_the_selected_tile),

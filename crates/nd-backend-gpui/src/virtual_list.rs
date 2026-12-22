@@ -171,8 +171,12 @@ struct Marquee {
     swept: Vec<RowId>,
 }
 
+fn row_span(view: Rect, gutter: Pixels) -> Range<f32> {
+    view.origin.x + gutter.as_f32()..view.origin.x + view.size.width - gutter.as_f32()
+}
+
 /// The rows the band touches, in list order.
-fn swept(handle: &ListHandle, view: Rect, m: &Marquee) -> Vec<RowId> {
+fn swept(handle: &ListHandle, view: Rect, gutter: Pixels, m: &Marquee) -> Vec<RowId> {
     let core = handle.0.borrow();
     let top = core.scroll_top();
     let to = top + f64::from(m.to.1 - view.origin.y);
@@ -180,6 +184,10 @@ fn swept(handle: &ListHandle, view: Rect, m: &Marquee) -> Vec<RowId> {
     let (a, b) = (m.from.0 - view.origin.x, m.to.0 - view.origin.x);
     let (x0, x1) = (f64::from(a.min(b)), f64::from(a.max(b)));
     let grid = core.grid();
+    let span = row_span(view, gutter);
+    if grid.is_none() && (span.is_empty() || m.from.0.max(m.to.0) < span.start || m.from.0.min(m.to.0) >= span.end) {
+        return Vec::new();
+    }
     let lanes = core.lanes();
     let mut out = Vec::new();
     for (i, row) in core.ids().iter().enumerate() {
@@ -187,11 +195,11 @@ fn swept(handle: &ListHandle, view: Rect, m: &Marquee) -> Vec<RowId> {
         if rt > y1 {
             break;
         }
-        let (rx, rw) = match grid {
-            Some(g) => ((i % lanes) as f64 * (g.item_width + g.gap), g.item_width),
-            None => (0., f64::from(view.size.width)),
-        };
-        if rt + rh >= y0 && rx <= x1 && rx + rw >= x0 {
+        let touches = grid.is_none_or(|g| {
+            let rx = (i % lanes) as f64 * (g.item_width + g.gap);
+            rx <= x1 && rx + g.item_width >= x0
+        });
+        if rt + rh >= y0 && touches {
             out.push(*row);
         }
     }
@@ -599,7 +607,7 @@ impl gpui::Element for VirtualList {
         if edge != 0.
             && let Some(m) = state.marquee.as_mut()
         {
-            let now = swept(&handle, rect(view), m);
+            let now = swept(&handle, rect(view), self.row_gutter, m);
             if now != m.swept {
                 m.swept = now;
                 let rows = selection::marquee(handle.0.borrow().ids(), &m.base, &m.swept, m.extend);
@@ -739,10 +747,9 @@ impl gpui::Element for VirtualList {
         // of headers and shelves) leaves hover to the rows themselves.
         let hovers = selection != Selection::None
             && (self.props.inset || matches!(self.props.kind, ListKind::Table(_) | ListKind::Tree));
-        let row_x =
-            px(view_rect.origin.x) + self.row_gutter..px(view_rect.origin.x + view_rect.size.width) - self.row_gutter;
+        let gutter = self.row_gutter;
         let row_at = move |rows: &[(RowId, Bounds<Pixels>)], at: Point<Pixels>| {
-            if at.x < row_x.start || at.x >= row_x.end {
+            if !row_span(view_rect, gutter).contains(&at.x.as_f32()) {
                 return None;
             }
             rows.iter()
@@ -893,7 +900,7 @@ impl gpui::Element for VirtualList {
                 }
                 let m = p.marquee.as_mut()?;
                 m.to = at;
-                let now = swept(&pick.handle, p.viewport, m);
+                let now = swept(&pick.handle, p.viewport, gutter, m);
                 (now != m.swept).then(|| {
                     m.swept = now;
                     selection::marquee(pick.handle.0.borrow().ids(), &m.base, &m.swept, m.extend)
