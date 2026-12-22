@@ -97,9 +97,9 @@ list("chats", &self.chats, cx.processor(Self::row))
     .on_select(cx.listener(|this, e: &SelectEvent<ChatId>, _, cx| this.open(e.key.clone(), cx)))
 ```
 
-On GPUI the highlight slides from its last visible position to the measured row, including
-after a reorder or a keyboard scroll. Once the selection leaves the viewport, it reappears
-in place. If one row holds several tiles, put `list_selection_target()` inside the active
+On GPUI the highlight slides to the measured row after a selection change or reorder.
+If a keyboard jump scrolls the old row out of view, the slide starts at the edge it crossed.
+Scrolling the same selection out of view and back brings it back in place. If one row holds several tiles, put `list_selection_target()` inside the active
 tile of that row to give the highlight the tile's bounds on GPUI. Position and inset the
 tile itself, and update the row version when the active tile changes.
 Reduced motion skips the slide. Use `.own_highlight()` to paint the rows yourself.

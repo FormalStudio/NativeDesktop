@@ -22,14 +22,16 @@ pub(crate) struct Slide {
 }
 
 impl Slide {
-    pub fn target(&self) -> Option<Bounds<Pixels>> {
-        self.target
-    }
-
-    pub fn scroll(&mut self, dy: Pixels) {
+    pub fn scroll(&mut self, dy: Pixels, height: Pixels) {
         if let Some(target) = self.target.as_mut() {
             target.origin.y -= dy;
-            self.drawn.origin.y -= dy;
+            self.drawn.origin.y = if target.bottom() <= px(0.) {
+                -self.drawn.size.height
+            } else if target.top() >= height {
+                height
+            } else {
+                self.drawn.top() - dy
+            };
         }
     }
 

@@ -500,7 +500,8 @@ fn adwaita_selection_moves_between_measured_rows() {
     dispatch(&mut cx, &host, window, key("end"));
     assert_eq!(list.selected(), [9]);
     let scrolling = shot(&mut cx, 2.044, "scrolling");
-    assert_ne!(pixel(&scrolling, 165), pixel(&scrolling, 40));
+    let (top, height) = span(&scrolling);
+    assert!((78..=84).contains(&top) && (51..=57).contains(&height), "jump {top} {height}");
     let scrolled = shot(&mut cx, 3., "scrolled");
     assert_eq!(pixel(&scrolled, 165), pixel(&scrolled, 40));
     let mut theme = theme;

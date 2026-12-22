@@ -103,14 +103,9 @@ impl Highlight {
     ) -> Bounds<Pixels> {
         let travel = self.last.is_some_and(|(key, _)| key != row);
         if let Some((id, previous)) = self.last
-            && let Some(old) = self.slide.target()
+            && id.0 != row.0
         {
-            let dy = px((scroll - previous) as f32);
-            // When an arrow scrolls the next row into the same slot, the old row
-            // moved too. Start there only while it is still on screen.
-            if id.0 != row.0 && old.bottom() - dy > px(0.) && old.top() - dy < height {
-                self.slide.scroll(dy);
-            }
+            self.slide.scroll(px((scroll - previous) as f32), height);
         }
         self.last = Some((row, scroll));
         self.slide.sample(target, now, reduce, travel)
@@ -1321,6 +1316,20 @@ mod tests {
         assert_eq!(h.sample((key, 2, None), after, 0., px(240.), 2., false), after);
         assert_eq!(h.sample((key, 2, None), before, 55., px(240.), 3., false), before);
         assert!(!h.slide.moving(3.));
+    }
+
+    #[test]
+    fn a_jump_starts_at_the_edge_the_old_row_crossed() {
+        for (scroll, edge) in [(400., -40.), (-400., 240.)] {
+            let mut h = Highlight::default();
+            let from = row(120., 40.);
+            let to = row(80., 40.);
+            h.sample((RowId(1), 1, None), from, 0., px(240.), 0., false);
+            assert_eq!(h.sample((RowId(2), 2, None), to, scroll, px(240.), 1., false), row(edge, 40.));
+            let mid = h.sample((RowId(2), 2, None), to, scroll, px(240.), 1.034, false);
+            assert!(mid.top() > px(edge.min(80.)) && mid.top() < px(edge.max(80.)));
+            assert_eq!(h.sample((RowId(2), 2, None), to, scroll, px(240.), 2., false), to);
+        }
     }
 
     #[test]
