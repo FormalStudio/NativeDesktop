@@ -5,6 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
+- GPUI tables show a sort icon beside the column title. On Adwaita, keyboard focus gives
+  inset content rows the accent selection while sidebar rows keep their neutral fill.
+
 - The GPUI sidebar toggle reports the same collapse changes as F9. In a narrow window,
   opening and closing the panel reports `SidebarRevealed` separately. The button exposes its
   name and expanded state and shows a tooltip. The folded header drops the sidebar heading.

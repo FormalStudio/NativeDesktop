@@ -863,6 +863,17 @@ impl<'a> Build<'a> {
         d.child(crate::rich::element(ElementId::Integer(id.0), rich, &base, on_link)).into_any_element()
     }
 
+    fn in_source_pane(&self, node: &Node) -> bool {
+        let mut at = node.parent;
+        while let Some(parent) = at.and_then(|id| self.nodes.get(&id)) {
+            if let Some(pane) = parent.props.downcast_ref::<nd_components::PaneProps>() {
+                return pane.role == nd_components::PaneRole::Sidebar;
+            }
+            at = parent.parent;
+        }
+        false
+    }
+
     fn virtual_list(&self, id: NodeId, node: &Node, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
         let props = node.props.downcast_ref::<nd_virtual::ListProps>().expect("ListProps").clone();
         let emit = self.backend.state.borrow().events.emitter(id);
@@ -873,7 +884,14 @@ impl<'a> Build<'a> {
         // step deeper: libadwaita's navigation sidebar tints the row with a tenth of the text
         // colour, WinUI's navigation view with its subtle fill and an accent pill. Other lists
         // keep the pressed control fill.
-        let selection = if props.inset { theme.hover(self.top().background) } else { look.control_active };
+        let focus = self.ctl(id, true, window, cx, || ()).0.sink;
+        let rest = if props.inset { theme.hover(self.top().background) } else { look.control_active };
+        let emphasized = if props.inset {
+            theme.preset == Preset::Adwaita && focus.ring(window) && !self.in_source_pane(node)
+        } else {
+            focus.focus.is_focused(window)
+        };
+        let selection = if emphasized { theme.selection } else { rest };
         let sidebar = crate::virtual_list::SidebarSelection {
             inset: if fluent { 4. } else { 6. },
             radius: theme.radius.md.as_f32(),
@@ -913,9 +931,7 @@ impl<'a> Build<'a> {
         };
         // Half the selection's step: libadwaita lists hover at a twenty-fifth of the text
         // colour against the tenth they select at.
-        let focused_selection_color = if props.inset { selection } else { theme.selection };
-        let hover_color =
-            if props.inset { selection.opacity(0.5) } else { theme.hover(self.top().background).opacity(0.6) };
+        let hover_color = if props.inset { rest.opacity(0.5) } else { theme.hover(self.top().background).opacity(0.6) };
         crate::virtual_list::VirtualList {
             node: id,
             props,
@@ -927,12 +943,11 @@ impl<'a> Build<'a> {
             gestures: self.backend.gestures.clone(),
             window_id: self.window_id,
             selection_color: selection,
-            focused_selection_color,
             hover_color,
             sidebar,
             disclosure_color: self.top().text,
             edges: crate::scrollbar::adwaita_edge_colors(&theme),
-            focus: self.ctl(id, true, window, cx, || ()).0.sink,
+            focus,
             accent: theme.accent,
             ring_color: crate::forms::FormLook::of(&theme).focus_ring,
             ring_radius: theme.radius.sm,
