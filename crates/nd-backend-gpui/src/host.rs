@@ -1262,6 +1262,7 @@ impl Inner {
         let look = crate::render::Look::of(state.theme.window_theme(id));
         let overlay = self.hooks.window_overlay(id, look, build.title_bottom.get(), window);
         let mut paints = build.take_paints();
+        let trackpad_roots = build.trackpad_roots;
         paints.extend(ghost_paints);
         drop(state);
         self.backend.state.borrow_mut().paints.insert(id, paints);
@@ -1408,6 +1409,7 @@ impl Inner {
                 |_, _, _| (),
                 move |_, (), window, _| {
                     let trackpad = up.clone();
+                    let roots = trackpad_roots.clone();
                     window.on_mouse_event(move |event: &gpui::TrackpadEvent, phase, window, cx| {
                         if phase == gpui::DispatchPhase::Capture
                             && let Some(inner) = trackpad.upgrade()
@@ -1415,7 +1417,14 @@ impl Inner {
                             if matches!(event.gesture, gpui::TrackpadGesture::Pinch { .. }) {
                                 window.prevent_default();
                             }
-                            inner.gesture_input(id, window, cx, |g, tree| g.trackpad(id, event, tree));
+                            let panel = roots
+                                .borrow()
+                                .iter()
+                                .rev()
+                                .find_map(|(hitbox, root)| hitbox.should_handle_scroll(window).then_some(*root));
+                            inner.gesture_input(id, window, cx, |g, (nodes, bounds, root)| {
+                                g.trackpad(id, event, (nodes, bounds, panel.unwrap_or(root)))
+                            });
                         }
                     });
                     let up = up.clone();

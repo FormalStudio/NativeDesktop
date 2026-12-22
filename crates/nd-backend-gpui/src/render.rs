@@ -402,6 +402,7 @@ pub(crate) struct Build<'a> {
     pub wake: Wake,
     pub hooks: &'a Rc<dyn OsHooks>,
     pub window_id: nd_core::WindowId,
+    pub(crate) trackpad_roots: Rc<RefCell<Vec<(gpui::HitboxId, NodeId)>>>,
     /// The frame's display time in seconds, which drawn animations sample.
     pub time: f64,
     registry: &'a ThemeRegistry,
@@ -456,6 +457,7 @@ impl<'a> Build<'a> {
             wake,
             hooks,
             window_id,
+            trackpad_roots: Rc::default(),
             time: 0.,
             registry,
             ink: RefCell::new(vec![ink]),

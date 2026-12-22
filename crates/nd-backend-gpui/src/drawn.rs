@@ -244,7 +244,7 @@ impl Build<'_> {
                         .w(px(width))
                         .flex()
                         .occlude()
-                        .on_scroll(self.forward_scroll(id))
+                        .map(|panel| self.forward_scroll(id, panel))
                         .child(pane);
                     div()
                         .relative()
@@ -411,7 +411,7 @@ impl Build<'_> {
                 .when(fills, |d| d.w_full())
                 .when(flexible, |d| d.flex_1().min_w_0())
                 .occlude()
-                .on_scroll(self.forward_scroll(id))
+                .map(|panel| self.forward_scroll(id, panel))
                 .capture_any_mouse_down(move |e, window, cx| {
                     if e.button == MouseButton::Left {
                         let (p, m) = (at(e.position), crate::gestures::key_modifiers(&e.modifiers));
@@ -701,7 +701,7 @@ impl Build<'_> {
                 inset: false,
             }])
             .occlude()
-            .on_scroll(self.forward_scroll(id))
+            .map(|panel| self.forward_scroll(id, panel))
             .children(content);
         let (overlaid, wake) = (self.backend.overlaid_sidebars.clone(), self.wake.clone());
         let catcher = div()
@@ -804,7 +804,7 @@ impl Build<'_> {
                 }])
                 .opacity(if reduce { progress } else { 1. })
                 .occlude()
-                .on_scroll(self.forward_scroll(id))
+                .map(|panel| self.forward_scroll(id, panel))
                 .on_hover(move |inside: &bool, window, _| {
                     let left = (!*inside).then(nd_core::time::Instant::now);
                     reveals.borrow_mut().entry(id).or_default().pointer_left(left);

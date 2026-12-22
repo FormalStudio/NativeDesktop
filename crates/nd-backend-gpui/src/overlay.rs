@@ -30,6 +30,7 @@ use nd_components::{
 use nd_core::semantic::{Role, SemanticNode};
 use nd_core::time::Instant;
 use nd_core::{NodeId, Point, Rect, WindowId};
+use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, Anchor, AnyElement, Bounds, DispatchPhase, ElementId, HitboxBehavior, InteractiveElement, IntoElement,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Refineable, ScrollEvent, SharedString,
@@ -464,7 +465,7 @@ impl Build<'_> {
                         wake(cx);
                     }
                 })
-                .on_scroll(self.forward_scroll(id));
+                .map(|panel| self.forward_scroll(id, panel));
         }
         // Popovers, menus and panels come in with the look's entrance: a short rise and a fade
         // over its normal duration (WinUI's "fast out, slow in", 167 ms; the panel takes the slow
@@ -575,17 +576,26 @@ impl Build<'_> {
 
     // Occlusion hides the window listener. A floating sidebar can have a zero-width layout
     // slot, so start at the painted panel or the page underneath can win the hit test.
-    pub(crate) fn forward_scroll(
-        &self,
-        root: NodeId,
-    ) -> impl Fn(&ScrollEvent, &mut gpui::Window, &mut gpui::App) + use<> {
+    pub(crate) fn forward_scroll<E: InteractiveElement + ParentElement>(&self, root: NodeId, panel: E) -> E {
         let (backend, wake, id) = (self.backend.clone(), self.wake.clone(), self.window_id);
-        move |event, window, cx| {
+        let roots = self.trackpad_roots.clone();
+        let trackpad = canvas(
+            move |bounds, window, _| {
+                let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                roots.borrow_mut().push((hitbox.id, root));
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        panel.child(trackpad).on_scroll(move |event, window, cx| {
             cx.stop_propagation();
             backend.gesture_input(id, window, cx, &wake, |g, (nodes, bounds, _)| {
                 g.scroll(id, event, (nodes, bounds, root))
             });
-        }
+        })
     }
 
     /// Hands the pointer to nd's gesture recognizers from inside the overlay layer. The host

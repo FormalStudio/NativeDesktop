@@ -694,13 +694,15 @@ mod gate_m4 {
         use nd_components::{
             Lyrics, ShelfHandle, form, lyrics_view, scaffold, shelf, sidebar, source_node, source_tree,
         };
-        use nd_ui::backend::WindowCommand;
+        use nd_ui::backend::{Backend, WindowCommand};
         struct Panels {
             edge: bool,
             cards: ShelfHandle,
+            pinches: Rc<Cell<usize>>,
         }
         impl Render for Panels {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let pinches = self.pinches.clone();
                 let pane = sidebar().width(px(240.));
                 let pane = if self.edge { pane.collapsed(true).edge_reveal() } else { pane };
                 let rows = || (0..30).map(|i| format!("Line {i}\n")).collect::<String>();
@@ -732,19 +734,29 @@ mod gate_m4 {
                                 .child(shelf("cards", &self.cards).free_scrolling().h(px(100.)).flex_none().children(
                                     (0..10).map(|i| div().flex_none().size(px(100.)).child(format!("Card {i}"))),
                                 ))
-                                .child(slot().overflow_y_scroll().child(div().h(px(900.)).child("Scroll view"))),
+                                .child(
+                                    slot()
+                                        .overflow_y_scroll()
+                                        .on_pinch(move |_: &PinchEvent, _, _| pinches.set(pinches.get() + 1))
+                                        .child(div().id("view-content").h(px(900.)).child("Scroll view")),
+                                ),
                         ),
                     )
                     .content(div().size_full().overflow_y_scroll().child(div().id("page").h(px(2000.))))
             }
         }
         let mut cx = headless();
+        let pinches = Rc::new(Cell::new(0));
         let mut window = None;
         let host = cx.update(|cx| {
             GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
                 let opts = WindowOptions::main("panels").size(size(px(if edge { 800. } else { 480. }), px(640.)));
-                window =
-                    Some(app.open_window(opts, |_, cx| cx.new(|_| Panels { edge, cards: ShelfHandle::new() })).id());
+                window = Some(
+                    app.open_window(opts, |_, cx| {
+                        cx.new(|_| Panels { edge, cards: ShelfHandle::new(), pinches: pinches.clone() })
+                    })
+                    .id(),
+                );
             })
         });
         let window = window.unwrap();
@@ -809,6 +821,78 @@ mod gate_m4 {
             assert_eq!(page(), behind, "{name} scrolled the page underneath");
         }
         assert!(failed.is_empty(), "{preset:?} edge={edge} did not scroll {failed:?}");
+
+        for (name, y) in [("view", 550.), ("tree", 50.)] {
+            if name == "tree" && preset != nd_theme::Preset::Adwaita {
+                continue;
+            }
+            let position = point(px(origin.x + 100.), px(origin.y + y));
+            let top = || {
+                if name == "tree" {
+                    let tree = by_test_id(&host, window, "tree").id;
+                    host.backend().probe(tree).parts[0].1.origin.y
+                } else {
+                    by_test_id(&host, window, "view-content").bounds.unwrap().origin.y
+                }
+            };
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        let mut finger = |touch_phase, dy| {
+                            window.dispatch_event(
+                                PlatformInput::Scroll(ScrollEvent {
+                                    position,
+                                    delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                                    touch_phase,
+                                    modifiers: Default::default(),
+                                    source: ScrollSource::Pointer,
+                                }),
+                                cx,
+                            );
+                        };
+                        finger(TouchPhase::Started, 0.);
+                        for _ in 0..4 {
+                            std::thread::sleep(Duration::from_millis(12));
+                            finger(TouchPhase::Moved, -6.);
+                        }
+                        finger(TouchPhase::Ended, 0.);
+                    })
+                    .unwrap();
+            });
+            frames(&mut cx, &host, 16);
+            let lifted = top();
+            frames(&mut cx, &host, 32);
+            let held = top();
+            assert!(held < lifted, "{name} did not fling ({lifted} -> {held})");
+            send(
+                &mut cx,
+                &host,
+                window,
+                PlatformInput::Trackpad(gpui::TrackpadEvent {
+                    position,
+                    modifiers: Default::default(),
+                    fingers: 2,
+                    phase: TouchPhase::Started,
+                    gesture: gpui::TrackpadGesture::Hold,
+                }),
+            );
+            frames(&mut cx, &host, 64);
+            assert_eq!(top(), held, "hold missed {name} in {preset:?} edge={edge}");
+            assert_eq!(page(), behind);
+        }
+
+        for (phase, x) in [(TouchPhase::Started, 100.), (TouchPhase::Moved, 300.), (TouchPhase::Ended, 300.)] {
+            let event = gpui::TrackpadEvent {
+                position: point(px(origin.x + x), px(origin.y + 550.)),
+                modifiers: Default::default(),
+                fingers: 2,
+                phase,
+                gesture: gpui::TrackpadGesture::Pinch { scale: 1., rotation: 0. },
+            };
+            send(&mut cx, &host, window, PlatformInput::Trackpad(event));
+        }
+        settle(&mut cx, &host);
+        assert_eq!(pinches.get(), 3, "the sidebar owns the pinch through lift");
     }
 
     #[cfg(target_os = "linux")]

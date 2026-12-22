@@ -436,16 +436,8 @@ impl Gestures {
         self.origin.elapsed().as_secs_f64()
     }
 
-    fn with_hit<R>(
-        &self,
-        nodes: &HashMap<NodeId, Node>,
-        bounds: &HashMap<NodeId, Rect>,
-        root: NodeId,
-        at: Point,
-        scroll: bool,
-        f: impl FnOnce(&[HitEntry<'_>]) -> R,
-    ) -> R {
-        let path = hit_path(nodes, bounds, root, at, scroll);
+    fn with_hit<R>(&self, (nodes, bounds, root): Tree<'_>, at: Point, f: impl FnOnce(&[HitEntry<'_>]) -> R) -> R {
+        let path = hit_path(nodes, bounds, root, at, false);
         let hit: Vec<HitEntry<'_>> = path
             .iter()
             .filter_map(|n| {
@@ -468,7 +460,7 @@ impl Gestures {
         let mut windows = self.windows.borrow_mut();
         let w = windows.entry(window).or_insert_with(|| self.window_state());
         if phase == PointerPhase::Down {
-            self.with_hit(tree.0, tree.1, tree.2, at, false, |hit| {
+            self.with_hit(tree, at, |hit| {
                 if debug() {
                     let path: Vec<(NodeId, Rect)> = hit.iter().map(|h| (h.node, h.bounds)).collect();
                     eprintln!("nd: press at {at:?} to {path:?}");
@@ -494,13 +486,16 @@ impl Gestures {
     ) -> Vec<Output> {
         let mut windows = self.windows.borrow_mut();
         let w = windows.entry(window).or_insert_with(|| self.window_state());
-        self.with_hit(tree.0, tree.1, tree.2, at, false, |hit| {
-            w.router.button(button, phase, at, modifiers, hit).into_iter().collect()
-        })
+        self.with_hit(tree, at, |hit| w.router.button(button, phase, at, modifiers, hit).into_iter().collect())
     }
 
-    pub fn scroll(&self, window: WindowId, event: &gpui::ScrollEvent, tree: Tree<'_>) -> Vec<Output> {
-        let at = Point { x: event.position.x.as_f32(), y: event.position.y.as_f32() };
+    fn with_scroll_hit(
+        &self,
+        window: WindowId,
+        tree: Tree<'_>,
+        at: Point,
+        f: impl FnOnce(&mut WindowGestures, &[HitEntry<'_>]) -> Vec<Output>,
+    ) -> Vec<Output> {
         let mut windows = self.windows.borrow_mut();
         let w = windows.entry(window).or_insert_with(|| self.window_state());
         let path = hit_path(tree.0, tree.1, tree.2, at, true);
@@ -515,7 +510,12 @@ impl Gestures {
                 Some(HitEntry { node: *n, gestures: gestures?, bounds: tree.1.get(n).copied().unwrap_or_default() })
             })
             .collect();
-        w.scroll(event, at, self.now(), &hit)
+        f(w, &hit)
+    }
+
+    pub fn scroll(&self, window: WindowId, event: &gpui::ScrollEvent, tree: Tree<'_>) -> Vec<Output> {
+        let at = Point { x: event.position.x.as_f32(), y: event.position.y.as_f32() };
+        self.with_scroll_hit(window, tree, at, |w, hit| w.scroll(event, at, self.now(), hit))
     }
 
     pub fn trackpad(&self, window: WindowId, event: &gpui::TrackpadEvent, tree: Tree<'_>) -> Vec<Output> {
@@ -537,15 +537,16 @@ impl Gestures {
             time: self.now(),
             modifiers: key_modifiers(&event.modifiers),
         };
-        let mut windows = self.windows.borrow_mut();
-        let w = windows.entry(window).or_insert_with(|| self.window_state());
-        let scroll = !matches!(gesture, TrackpadGesture::Pinch { .. });
-        self.with_hit(tree.0, tree.1, tree.2, position, scroll, |hit| {
-            if debug() {
-                eprintln!("nd: trackpad {input:?}");
-            }
-            w.router.trackpad(&input, hit)
-        })
+        if debug() {
+            eprintln!("nd: trackpad {input:?}");
+        }
+        if matches!(gesture, TrackpadGesture::Pinch { .. }) {
+            let mut windows = self.windows.borrow_mut();
+            let w = windows.entry(window).or_insert_with(|| self.window_state());
+            self.with_hit(tree, position, |hit| w.router.trackpad(&input, hit))
+        } else {
+            self.with_scroll_hit(window, tree, position, |w, hit| w.router.trackpad(&input, hit))
+        }
     }
 
     pub fn os_gesture(&self, window: WindowId, event: GestureEvent, at: Point, tree: Tree<'_>) -> Option<Output> {
@@ -553,7 +554,7 @@ impl Gestures {
         let router = windows.get(&window).map(|w| &w.router);
         let fallback = GestureRouter::default();
         let router = router.unwrap_or(&fallback);
-        self.with_hit(tree.0, tree.1, tree.2, at, false, |hit| router.route(event, hit))
+        self.with_hit(tree, at, |hit| router.route(event, hit))
     }
 
     /// A pressure event: the step into the force stage is a force click.
