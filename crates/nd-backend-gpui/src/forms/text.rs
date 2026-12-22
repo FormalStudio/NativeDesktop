@@ -1265,8 +1265,12 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
         }
     };
     let scrolled = {
+        let routed = cfg!(target_os = "linux") && ctl.look.preset == nd_theme::Preset::Adwaita;
         let editor = editor.clone();
         move |event: &ScrollEvent, window: &mut Window, _: &mut App| {
+            if routed && event.delta.precise() {
+                return;
+            }
             let delta = event.delta.pixel_delta(px(20.));
             editor.borrow_mut().scroll.y -= delta.y;
             window.refresh();
@@ -1575,6 +1579,22 @@ pub(crate) fn text_area(
         });
         open_emoji_picker(&ctl, &editor, from, window, cx);
     }
+    #[cfg(target_os = "linux")]
+    if look.preset == nd_theme::Preset::Adwaita {
+        let e = editor.borrow();
+        let height = e.painted.map_or(text_height, |(bounds, _)| bounds.size.height);
+        let target = editor.clone();
+        b.backend.gestures.bind_scroll(
+            b.window_id,
+            id,
+            false,
+            e.scroll.y.as_f32(),
+            (e.content - height).as_f32().max(0.),
+            move |y| target.borrow_mut().scroll.y = px(y),
+        );
+        let glow = b.overshoot(id, area.style(), window);
+        area = area.children(glow);
+    }
     let Some(picker) = emoji_popover(b, id, &ctl, &editor, window) else {
         return area.into_any_element();
     };
@@ -1688,7 +1708,15 @@ fn emoji_popover(
         })
     };
     let (backend, window_id) = (b.backend.clone(), b.window_id);
-    let host = super::emoji::Host { with, pick, close };
+    let host = super::emoji::Host {
+        with,
+        pick,
+        close,
+        #[cfg(target_os = "linux")]
+        dark: b.theme().is_dark(),
+        #[cfg(target_os = "linux")]
+        reduce: b.backend.platform_reduce_motion() == Some(true),
+    };
     Some(super::emoji::popover(
         picker,
         host,

@@ -427,7 +427,20 @@ pub fn palette_overlay(
     if rows.is_empty() {
         card = card.child(div().h(px(m.separator_gap + 1. + m.list_gap)));
     } else {
-        card = card.child(div().mt(px(m.separator_gap)).h(px(1.)).bg(theme.separator)).child(list.mt(px(m.list_gap)));
+        let list = list.mt(px(m.list_gap));
+        #[cfg(target_os = "linux")]
+        let list = if theme.preset == Preset::Adwaita {
+            crate::gestures::PopupList {
+                dark: theme.is_dark(),
+                reduce: theme.motion.normal.is_zero(),
+                handle: None,
+                content: Box::new(move |handle| list.track_scroll(handle).into_any_element()),
+            }
+            .into_any_element()
+        } else {
+            list.into_any_element()
+        };
+        card = card.child(div().mt(px(m.separator_gap)).h(px(1.)).bg(theme.separator)).child(list);
     }
     if let Some(focus) = focus {
         card = card.track_focus(focus);

@@ -370,9 +370,24 @@ pub(super) fn lyrics(
         window.request_animation_frame();
     }
 
+    let routed = cfg!(target_os = "linux") && theme.preset == nd_theme::Preset::Adwaita;
+    #[cfg(target_os = "linux")]
+    if routed {
+        let (low, high) = state.borrow().range;
+        let state = state.clone();
+        b.backend.gestures.bind_scroll(b.window_id, id, false, offset - low, high - low, move |y| {
+            let mut s = state.borrow_mut();
+            s.model.follow.user_scrolled(Instant::now());
+            s.tween = None;
+            s.offset = low + y;
+        });
+    }
     let wheel = {
         let (sink, state) = (ctl.sink.clone(), state.clone());
         move |event: &ScrollEvent, window: &mut Window, cx: &mut App| {
+            if routed && event.delta.precise() {
+                return;
+            }
             let delta = event.delta.pixel_delta(px(20.)).y.as_f32();
             if delta == 0. {
                 return;
@@ -387,6 +402,10 @@ pub(super) fn lyrics(
         }
     };
     root = root.child(column).on_scroll(wheel);
+    #[cfg(target_os = "linux")]
+    {
+        root = root.children(b.overshoot(id, &p.style, window));
+    }
     if synced && !following {
         let fill = theme.surface.overlay;
         marks.fill("lyrics resync", fill, &[]);

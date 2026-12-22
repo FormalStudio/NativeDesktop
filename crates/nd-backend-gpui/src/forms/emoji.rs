@@ -380,6 +380,10 @@ pub(crate) struct Host {
     pub with: With,
     pub pick: Pick,
     pub close: Close,
+    #[cfg(target_os = "linux")]
+    pub dark: bool,
+    #[cfg(target_os = "linux")]
+    pub reduce: bool,
 }
 
 /// The open picker as a light-dismiss popover over the window, its `corner` at `at` (window
@@ -603,6 +607,19 @@ pub(crate) fn popover(
         .w(width)
         .h(px(CELL * ROWS as f32))
         .into_any_element()
+    };
+
+    #[cfg(target_os = "linux")]
+    let grid = if look.preset == nd_theme::Preset::Adwaita && !picker.items.is_empty() {
+        crate::gestures::PopupList {
+            dark: host.dark,
+            reduce: host.reduce,
+            handle: Some(picker.scroll.0.borrow().base_handle.clone()),
+            content: Box::new(move |_| grid),
+        }
+        .into_any_element()
+    } else {
+        grid
     };
 
     let name: SharedString = picker

@@ -509,11 +509,46 @@ impl crate::render::Build<'_> {
             if edges.is_empty() && theme.preset != Preset::Adwaita {
                 return place(view, fit).into_any_element();
             }
-            return place(div(), fit)
-                .relative()
-                .child(view.track_scroll(&handle).size_full())
-                .children(edges)
-                .into_any_element();
+            #[cfg(target_os = "linux")]
+            let view = {
+                let mut view = view;
+                view.style().overflow.y = Some(gpui::Overflow::Hidden);
+                let wheel = handle.clone();
+                let gestures = self.backend.gestures.clone();
+                let win = self.window_id;
+                let measured = handle.clone();
+                let register = canvas(
+                    |_, _, _| (),
+                    move |_, _, _, _| {
+                        let h = measured.clone();
+                        gestures.bind_scroll(
+                            win,
+                            id,
+                            false,
+                            -h.offset().y.as_f32(),
+                            h.max_offset().y.as_f32(),
+                            move |offset| h.set_offset(gpui::point(px(0.), px(-offset))),
+                        );
+                    },
+                )
+                .absolute()
+                .size_0();
+                view.child(register).on_scroll(move |event, window, _| {
+                    if let gpui::ScrollDelta::Lines(lines) = event.delta {
+                        let y =
+                            (wheel.offset().y + window.line_height() * lines.y).clamp(-wheel.max_offset().y, px(0.));
+                        wheel.set_offset(gpui::point(px(0.), y));
+                        window.refresh();
+                    }
+                })
+            };
+            let wrapper = place(div(), fit).relative().child(view.track_scroll(&handle).size_full()).children(edges);
+            #[cfg(target_os = "linux")]
+            let wrapper = {
+                let style = self.nodes[&id].props.downcast_ref::<nd_components::SourceTreeProps>().map(|p| &p.style);
+                wrapper.children(self.overshoot(id, style.unwrap_or(&Default::default()), window))
+            };
+            return wrapper.into_any_element();
         };
         let bars = self.backend.scrollbars.clone();
         let handle = bars.handle(id);

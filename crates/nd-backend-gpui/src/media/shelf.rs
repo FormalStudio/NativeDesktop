@@ -199,6 +199,10 @@ pub(super) fn shelf(
     };
     // The pointer over the shelf, arrows included, from the window's moves: the arrows occlude
     // the shelf's own hitbox, so its hover state would drop under them.
+    #[cfg(target_os = "linux")]
+    let bound = (theme.preset == nd_theme::Preset::Adwaita).then(|| (b.backend.gestures.clone(), b.window_id));
+    #[cfg(target_os = "linux")]
+    let snap = p.snap;
     let tracker = {
         let state = state.clone();
         #[cfg(target_os = "linux")]
@@ -210,6 +214,19 @@ pub(super) fn shelf(
                 {
                     // GPUI clamps the offset during layout. A swipe can arrive before the arrows redraw.
                     let laid_out_max = scroll.max_offset().x.as_f32().abs();
+                    if let Some((gestures, win)) = &bound {
+                        let state = state.clone();
+                        gestures.bind_scroll(*win, id, true, -scroll.offset().x.as_f32(), laid_out_max, move |x| {
+                            let mut state = state.borrow_mut();
+                            let dx = x + state.scroll.offset().x.as_f32();
+                            if dx.abs() > f32::EPSILON {
+                                state.scroll_by(dx);
+                                if !snap {
+                                    state.wheeled = None;
+                                }
+                            }
+                        });
+                    }
                     if laid_out_max != max {
                         handle.report(-scroll.offset().x.as_f32(), laid_out_max, scroll.bounds().size.width.as_f32());
                         window.request_animation_frame();
@@ -234,13 +251,10 @@ pub(super) fn shelf(
         .left_0()
         .size_full()
     };
-    div()
-        .relative()
-        .w_full()
-        .min_w_0()
-        .child(scroller)
-        .child(tracker)
-        .children((shows && back).then(|| arrow("back", Glyph::ChevronLeft, -1, "Scroll back")))
+    let root = div().relative().w_full().min_w_0().child(scroller).child(tracker);
+    #[cfg(target_os = "linux")]
+    let root = root.children(b.overshoot(id, &p.style, window));
+    root.children((shows && back).then(|| arrow("back", Glyph::ChevronLeft, -1, "Scroll back")))
         .children((shows && forward).then(|| arrow("forward", Glyph::ChevronRight, 1, "Scroll forward")))
         .into_any_element()
 }
