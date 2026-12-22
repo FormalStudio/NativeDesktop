@@ -284,7 +284,7 @@ impl SidebarSelection {
     fn inner(self, b: Bounds<Pixels>) -> Bounds<Pixels> {
         Bounds::new(
             point(b.origin.x + px(self.inset), b.origin.y + px(1.)),
-            size(b.size.width - px(self.inset * 2.), b.size.height - px(2.)),
+            size((b.size.width - px(self.inset * 2.)).max(px(0.)), (b.size.height - px(2.)).max(px(0.))),
         )
     }
 }

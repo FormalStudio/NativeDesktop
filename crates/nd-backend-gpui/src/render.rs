@@ -966,7 +966,7 @@ impl<'a> Build<'a> {
                 px(0.)
             };
         let sidebar = crate::virtual_list::SidebarSelection {
-            inset: if fluent { 4. } else { 6. },
+            inset: gutter.map_or(if fluent { 4. } else { 6. }, Pixels::as_f32),
             pill: fluent.then_some(theme.accent),
         };
         let mut target = None;

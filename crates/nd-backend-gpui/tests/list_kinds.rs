@@ -4,6 +4,10 @@
 //! children only under expanded rows and a disclosure click expands one; a grid fills lanes and
 //! reaches its last item.
 
+#[cfg(target_os = "linux")]
+#[path = "common/golden.rs"]
+mod golden;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -302,6 +306,40 @@ fn inset_content_lines_up_with_titles() {
                 assert!((first as f32 / scale as f32 - x(id)).abs() < 3.);
             }
         }
+    }
+}
+
+fn inset_rows_keep_separate_rounded_fills() {
+    for table in [false, true] {
+        let (mut cx, host, window) = inset_view(table);
+        let y: u32 = if table { 30 } else { 0 };
+        let Ok(capture) = host.job(|app| app.capture(window)) else { return };
+        let image = image::load_from_memory(&capture.png).unwrap().to_rgba8();
+        let scale = image.width() / 352;
+        let check = |frame: &image::RgbaImage, row: u32| {
+            let at = |x: u32, dy: u32| *frame.get_pixel(x * scale, (y + row * 40 + dy) * scale);
+            let bg = at(0, 20);
+            let fill = at(25, 20);
+            assert_ne!(fill, bg);
+            assert_eq!(at(23, 20), bg);
+            assert_eq!(at(328, 20), bg);
+            assert_eq!(at(326, 20), fill);
+            for edge in [1, 38] {
+                assert_eq!(at(24, edge), bg);
+                assert_eq!(at(327, edge), bg);
+                assert_eq!(at(180, edge), fill);
+            }
+        };
+        check(&image, 1);
+        check(&image, 2);
+        #[cfg(target_os = "linux")]
+        if table {
+            golden::golden(&image, "inset-table-light").unwrap();
+        }
+        move_to(&mut cx, &host, window, 130., y as f32 + 140.);
+        frames(&mut cx, &host, 4);
+        let hovered = host.job(|app| app.capture(window)).unwrap();
+        check(&image::load_from_memory(&hovered.png).unwrap().to_rgba8(), 3);
     }
 }
 
@@ -668,7 +706,8 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
 }
 
 fn main() {
-    let tests: [(&str, fn()); 11] = [
+    let tests: [(&str, fn()); 12] = [
+        ("gate_m5::gpui_kinds::inset_rows_keep_separate_rounded_fills", inset_rows_keep_separate_rounded_fills),
         ("gate_m5::gpui_kinds::inset_content_lines_up_with_titles", inset_content_lines_up_with_titles),
         ("gate_m5::gpui_kinds::selection_corners_follow_the_view", selection_corners_follow_the_view),
         ("gate_m5::gpui_kinds::table_header_follows_the_preset", table_header_follows_the_preset),

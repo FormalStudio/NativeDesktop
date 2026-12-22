@@ -1245,8 +1245,8 @@ impl<K: RowKey> List<K> {
         self
     }
 
-    /// A sidebar's list: the platform's inset rows and rounded selection (`NSTableView`'s source
-    /// list style on macOS, a rounded inset highlight elsewhere).
+    /// Inset list or table rows with rounded highlights. On Adwaita the header and cells
+    /// share a gutter, narrower in sidebars. AppKit uses `NSTableView`'s source list style.
     pub fn inset(mut self) -> Self {
         self.inset = true;
         self
