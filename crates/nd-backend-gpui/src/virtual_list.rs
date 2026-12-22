@@ -67,6 +67,7 @@ pub struct Presenter {
     /// moving to anything but the report are the app's own change, which resets the anchor.
     reported: Vec<RowId>,
     seen: Vec<RowId>,
+    highlight: Highlight,
     marquee: Option<Marquee>,
     /// A plain press on a row of a multiple selection: it collapses the selection to that row
     /// on release, unless the press became a drag (the group moves together).
@@ -80,6 +81,43 @@ pub struct Presenter {
     /// The y in window coordinates of the line between rows a drag over the list would drop
     /// into.
     pub(crate) drop_line: Option<f32>,
+}
+
+#[derive(Default)]
+struct Highlight {
+    slide: crate::selection::Slide,
+    last: Option<(RowId, f64)>,
+}
+
+impl Highlight {
+    fn sample(
+        &mut self,
+        row: RowId,
+        target: Bounds<Pixels>,
+        scroll: f64,
+        height: Pixels,
+        now: f64,
+        reduce: bool,
+    ) -> Bounds<Pixels> {
+        let mut travel = false;
+        if let Some((id, previous)) = self.last
+            && let Some(old) = self.slide.target()
+        {
+            let dy = px((scroll - previous) as f32);
+            // When an arrow scrolls the next row into the same slot, the old row
+            // moved too. Start there only while it is still on screen.
+            if id != row && old.bottom() - dy > px(0.) && old.top() - dy < height {
+                self.slide.scroll(dy);
+            }
+            // The layout rounds the scrolled origin to a point.
+            travel = id != row
+                || old.left() != target.left()
+                || old.size.height != target.size.height
+                || (target.top() - old.top() + dy).as_f32().abs() > 1.;
+        }
+        self.last = Some((row, scroll));
+        self.slide.sample(target, now, reduce, travel)
+    }
 }
 
 struct RowsDrag {
@@ -196,6 +234,8 @@ fn tree_indent(kind: &ListKind, handle: &ListHandle, row: RowId) -> f32 {
     if *kind == ListKind::Tree { (f32::from(meta(handle, row).depth) + 1.) * INDENT } else { 0. }
 }
 
+type SelectionTarget = (NodeId, Rc<RefCell<HashMap<NodeId, Rect>>>);
+
 pub(crate) struct VirtualList {
     pub node: NodeId,
     pub props: ListProps,
@@ -207,6 +247,9 @@ pub(crate) struct VirtualList {
     pub gestures: crate::gestures::Gestures,
     pub window_id: nd_core::WindowId,
     pub selection_color: Hsla,
+    pub target: Option<SelectionTarget>,
+    pub time: f64,
+    pub reduce: bool,
     /// Under the row the pointer is over, in a list whose rows select or activate.
     pub hover_color: Hsla,
     pub sidebar: SidebarSelection,
@@ -232,6 +275,15 @@ pub(crate) struct SidebarSelection {
     pub radius: f32,
     /// WinUI's selection indicator at the leading edge, in this colour.
     pub pill: Option<Hsla>,
+}
+
+impl SidebarSelection {
+    fn inner(self, b: Bounds<Pixels>) -> Bounds<Pixels> {
+        Bounds::new(
+            point(b.origin.x + px(self.inset), b.origin.y + px(1.)),
+            size(b.size.width - px(self.inset * 2.), b.size.height - px(2.)),
+        )
+    }
 }
 
 pub(crate) struct Prepainted {
@@ -487,6 +539,41 @@ impl gpui::Element for VirtualList {
         });
         let mut presenters = self.presenters.borrow_mut();
         let state = presenters.entry(self.node).or_default();
+        if self.props.selection == Selection::Single
+            && !self.props.own_highlight
+            && let [row] = self.props.selected.as_slice()
+            && let [b] = sel.as_mut_slice()
+        {
+            if let Some((id, bounds)) = &self.target
+                && let Some(r) = bounds.borrow().get(id)
+            {
+                *b = Bounds::new(point(px(r.origin.x), px(r.origin.y)), size(px(r.size.width), px(r.size.height)));
+            } else if self.props.inset {
+                *b = self.sidebar.inner(*b);
+            }
+            let target = Bounds::new(b.origin - view.origin, b.size);
+            let scroll = layout.scroll_top + f64::from(overscroll);
+            *b = state.highlight.sample(*row, target, scroll, view.size.height, self.time, self.reduce);
+            b.origin += view.origin;
+            if state.highlight.slide.moving(self.time) {
+                window.request_animation_frame();
+            }
+        } else if self.props.selection == Selection::Single
+            && !self.props.own_highlight
+            && self.props.selected.len() == 1
+            && sel.is_empty()
+            && layout.visible.iter().any(|p| selected.contains(&p.row))
+        {
+            // A jump can need a frame to materialize the newly visible row.
+            window.request_animation_frame();
+        } else {
+            state.highlight = Highlight::default();
+            if self.props.inset {
+                for b in &mut sel {
+                    *b = self.sidebar.inner(*b);
+                }
+            }
+        }
         state.painted = painted;
         state.viewport = rect(view);
         if state.seen != self.props.selected {
@@ -833,10 +920,7 @@ impl gpui::Element for VirtualList {
                 let full = Bounds::new(point(view.origin.x, b.origin.y), size(view.size.width, b.size.height));
                 if self.props.inset {
                     let s = self.sidebar;
-                    let inner = Bounds::new(
-                        point(full.origin.x + px(s.inset), full.origin.y + px(1.)),
-                        size(full.size.width - px(s.inset * 2.), full.size.height - px(2.)),
-                    );
+                    let inner = s.inner(full);
                     window.paint_quad(fill(inner, self.hover_color).corner_radii(px(s.radius)));
                 } else {
                     window.paint_quad(fill(full, self.hover_color));
@@ -845,10 +929,7 @@ impl gpui::Element for VirtualList {
             for b in prepainted.selected.iter().filter(|_| !own) {
                 if self.props.inset {
                     let s = self.sidebar;
-                    let inner = Bounds::new(
-                        point(b.origin.x + px(s.inset), b.origin.y + px(1.)),
-                        size(b.size.width - px(s.inset * 2.), b.size.height - px(2.)),
-                    );
+                    let inner = *b;
                     window.paint_quad(fill(inner, self.selection_color).corner_radii(px(s.radius)));
                     if let Some(pill) = s.pill {
                         let h = px(16.).min(inner.size.height - px(8.));
@@ -1166,3 +1247,67 @@ pub(crate) fn header(
 }
 
 use gpui::prelude::FluentBuilder;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(y: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(0.), px(y)), size(px(240.), px(height)))
+    }
+
+    #[test]
+    fn selection_slides_between_measured_rows_and_reverses_from_the_last_frame() {
+        let mut h = Highlight::default();
+        let (a, b) = (row(9., 53.), row(112., 84.));
+        assert_eq!(h.sample(RowId(1), a, 0., px(240.), 0., false), a);
+        assert_eq!(h.sample(RowId(3), b, 0., px(240.), 1., false), a);
+        let mid = h.sample(RowId(3), b, 0., px(240.), 1.034, false);
+        assert!(mid.top() > a.top() && mid.top() < b.top());
+        assert!(mid.size.height > a.size.height && mid.size.height < b.size.height);
+        assert_eq!(h.sample(RowId(1), a, 0., px(240.), 1.034, false), mid);
+        assert!(h.slide.moving(1.034));
+        assert_eq!(h.sample(RowId(1), a, 0., px(240.), 2., false), a);
+        assert!(!h.slide.moving(2.));
+    }
+
+    #[test]
+    fn an_insert_above_the_same_key_slides_but_scrolling_tracks_the_content() {
+        let mut h = Highlight::default();
+        let key = RowId(42);
+        let (before, after) = (row(26., 48.), row(81., 48.));
+        h.sample(key, before, 0., px(240.), 0., false);
+        assert_eq!(h.sample(key, after, 0., px(240.), 1., false), before);
+        let mid = h.sample(key, after, 0., px(240.), 1.034, false);
+        assert!(mid.top() > before.top() && mid.top() < after.top());
+        assert_eq!(h.sample(key, after, 0., px(240.), 2., false), after);
+        assert_eq!(h.sample(key, before, 55., px(240.), 3., false), before);
+        assert!(!h.slide.moving(3.));
+    }
+
+    #[test]
+    fn down_at_the_bottom_edge_starts_at_the_row_scrolled_up_one_place() {
+        let mut h = Highlight::default();
+        let bottom = row(200., 40.);
+        h.sample(RowId(5), bottom, 0., px(240.), 0., false);
+        assert_eq!(h.sample(RowId(6), bottom, 40., px(240.), 1., false), row(160., 40.));
+        let mid = h.sample(RowId(6), bottom, 40., px(240.), 1.034, false);
+        assert!(mid.top() > px(160.) && mid.top() < bottom.top());
+        assert_eq!(h.sample(RowId(6), bottom, 40., px(240.), 2., false), bottom);
+    }
+
+    #[test]
+    fn reduced_motion_cancels_the_trip_including_a_grid_lane_change() {
+        let mut h = Highlight::default();
+        let a = row(0., 64.);
+        let mut b = a;
+        b.origin.x = px(250.);
+        h.sample(RowId(1), a, 0., px(240.), 0., false);
+        assert_eq!(h.sample(RowId(2), b, 0., px(240.), 1., false), a);
+        let mid = h.sample(RowId(2), b, 0., px(240.), 1.03, false);
+        assert!(mid.left() > a.left() && mid.left() < b.left());
+        assert_eq!(h.sample(RowId(2), b, 0., px(240.), 1.04, true), b);
+        assert_eq!(h.sample(RowId(1), a, 0., px(240.), 1.05, true), a);
+        assert!(!h.slide.moving(1.05));
+    }
+}

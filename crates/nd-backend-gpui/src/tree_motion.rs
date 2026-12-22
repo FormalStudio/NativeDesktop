@@ -13,6 +13,8 @@ use nd_gesture::{Spring, SpringMotion};
 use nd_gpui::gpui::{self, Bounds, ContentMask, Pixels};
 use nd_ui::Curve;
 
+use crate::selection::{Slide, at_rest};
+
 /// Cubic ease-out, `1 - (1 - t)^3`.
 const DRAWER_CURVE: Curve = Curve::Bezier(0.33, 1., 0.68, 1.);
 /// Seconds a drawer adds per row it travels: `0.13 + 0.012 * rows` seconds on the macOS timings.
@@ -22,8 +24,6 @@ const CLOSE: f64 = 0.8;
 pub(crate) const RISE: f32 = 4.;
 /// The share of a row pitch the edge travels while a row fades in.
 const REVEAL_SPAN: f32 = 0.7;
-/// Springs given as stiffness k and damping c (unit mass), in Apple's terms: response `2 pi / sqrt(k)`, damping `c / (2 sqrt(k))`. The pill: k 2500, c 100.
-const PILL: Spring = Spring { response: 0.1257, damping: 1. };
 /// The hover wash coming in: k 1100, c 66.
 const HOVER_IN: Spring = Spring { response: 0.1894, damping: 0.995 };
 /// The hover wash going out: k 300, c 35.
@@ -68,21 +68,18 @@ impl Drawer {
 
 struct Pill {
     id: gpui::SharedString,
-    /// The slide from the last row: the pill's offset from its row, going to zero.
-    dy: Option<SpringMotion>,
-    dh: Option<SpringMotion>,
-    /// Where the pill was painted last, from the list's origin: top and height.
-    drawn: Option<(f32, f32)>,
+    slide: Slide,
+    accent: Slide,
+    changed: bool,
 }
 
 #[derive(Clone, Copy)]
 struct Row {
     bounds: Bounds<Pixels>,
     clip: ContentMask<Pixels>,
+    accent: Option<(gpui::Point<Pixels>, gpui::Hsla)>,
     /// How far the row has faded in.
     shown: f32,
-    /// The list's origin in the same frame.
-    list: Option<gpui::Point<Pixels>>,
 }
 
 /// One frame of a tree's motion: what the builder reads while drawing the rows.
@@ -121,15 +118,8 @@ impl TreeMotion {
         let s = self.0.borrow();
         s.drawers.values().any(|d| d.t(now) < 1.)
             || s.hover.values().any(|m| !at_rest(m, now))
-            || s.pill.as_ref().is_some_and(|p| p.dy.iter().chain(p.dh.iter()).any(|m| !at_rest(m, now)))
+            || s.pill.as_ref().is_some_and(|p| p.slide.moving(now) || p.accent.moving(now))
     }
-}
-
-/// Within a five-hundredth of the target and nearly still: invisible for an opacity, and well
-/// under a point for the pill's offsets.
-fn at_rest(m: &SpringMotion, now: f64) -> bool {
-    let (x, v) = m.sample(now);
-    (x - m.target()).abs() < 0.002 && v.abs() < 0.02
 }
 
 impl TreeFrame {
@@ -150,30 +140,13 @@ impl TreeFrame {
         s.seen.retain(|id, _| ids.contains(id));
         s.heights.retain(|id, _| ids.contains(id));
         s.hover.retain(|id, _| ids.contains(id));
-        // The pill slides from where it was painted to the new row as that row was laid out.
-        let reduce = self.reduce;
-        let next = match (s.pill.take(), selected) {
-            (Some(p), Some(id)) if p.id == *id => Some(p),
-            (Some(p), Some(id)) => {
-                let to = s.rows.get(id).and_then(|r| {
-                    Some((r.bounds.origin.y - r.list?.y).as_f32()).zip(Some(r.bounds.size.height.as_f32()))
-                });
-                let (dy, dh) = match (p.drawn, to) {
-                    (Some((y, h)), Some((to_y, to_h))) if !reduce => {
-                        let v = |m: &Option<SpringMotion>| m.map_or(0., |m| m.sample(now).1);
-                        (
-                            Some(PILL.start(f64::from(y - to_y), 0., v(&p.dy), now)),
-                            Some(PILL.start(f64::from(h - to_h), 0., v(&p.dh), now)),
-                        )
-                    }
-                    _ => (None, None),
-                };
-                Some(Pill { id: id.clone(), dy, dh, drawn: p.drawn })
-            }
-            (None, Some(id)) => Some(Pill { id: id.clone(), dy: None, dh: None, drawn: None }),
-            (_, None) => None,
-        };
-        s.pill = next;
+        s.pill = selected.map(|id| {
+            let previous = s.pill.take();
+            let changed = previous.as_ref().is_some_and(|p| p.id != *id);
+            let (slide, accent) =
+                previous.filter(|_| s.rows.contains_key(id)).map(|p| (p.slide, p.accent)).unwrap_or_default();
+            Pill { id: id.clone(), slide, accent, changed }
+        });
         s.rows.clear();
     }
 
@@ -245,8 +218,15 @@ impl TreeFrame {
     }
 
     /// Records where row `id` was laid out this frame, inside `clip`, faded in by `shown`.
-    pub(crate) fn place(&self, id: gpui::SharedString, bounds: Bounds<Pixels>, clip: ContentMask<Pixels>, shown: f32) {
-        self.motion.0.borrow_mut().rows.insert(id, Row { bounds, clip, shown, list: None });
+    pub(crate) fn place(
+        &self,
+        id: gpui::SharedString,
+        bounds: Bounds<Pixels>,
+        clip: ContentMask<Pixels>,
+        shown: f32,
+        accent: Option<(gpui::Point<Pixels>, gpui::Hsla)>,
+    ) {
+        self.motion.0.borrow_mut().rows.insert(id, Row { bounds, clip, shown, accent });
     }
 
     /// Paints the selection pill under the rows of a list laid out at `list`: on the selected
@@ -254,27 +234,31 @@ impl TreeFrame {
     pub(crate) fn paint_pill(&self, list: Bounds<Pixels>, fill: gpui::Hsla, radius: Pixels, window: &mut gpui::Window) {
         let now = self.now;
         let mut s = self.motion.0.borrow_mut();
-        for row in s.rows.values_mut() {
-            row.list = Some(list.origin);
-        }
         let s = &mut *s;
         let Some(pill) = s.pill.as_mut() else { return };
         let Some(row) = s.rows.get(&pill.id).copied() else {
-            pill.drawn = None;
+            pill.slide = Slide::default();
+            pill.accent = Slide::default();
             return;
         };
-        let offset = |m: &Option<SpringMotion>| m.map_or(0., |m| m.sample(now).0 as f32);
-        let (dy, dh) = (offset(&pill.dy), offset(&pill.dh));
-        let top = (row.bounds.origin.y - list.origin.y).as_f32() + dy;
-        let height = (row.bounds.size.height.as_f32() + dh).max(0.);
-        pill.drawn = Some((top, height));
-        let bounds = Bounds {
-            origin: gpui::point(row.bounds.origin.x, list.origin.y + gpui::px(top)),
-            size: gpui::size(row.bounds.size.width, gpui::px(height)),
-        };
+        let target = Bounds::new(row.bounds.origin - list.origin, row.bounds.size);
+        let mut bounds = pill.slide.sample(target, now, self.reduce, pill.changed);
+        bounds.origin += list.origin;
+        let accent = row.accent.map(|(offset, color)| {
+            let target = Bounds::new(target.origin + offset, gpui::size(gpui::px(3.), gpui::px(16.)));
+            let mut mark = pill.accent.sample(target, now, self.reduce, pill.changed);
+            mark.origin += list.origin;
+            (mark, nd_theme::color::with_alpha(color, color.a * row.shown))
+        });
+        if pill.slide.moving(now) || pill.accent.moving(now) {
+            window.request_animation_frame();
+        }
         let fill = nd_theme::color::with_alpha(fill, fill.a * row.shown);
         window.with_content_mask(Some(row.clip), |window| {
             window.paint_quad(gpui::fill(bounds, fill).corner_radii(radius));
+            if let Some((mark, color)) = accent {
+                window.paint_quad(gpui::fill(mark, color).corner_radii(gpui::px(1.5)));
+            }
         });
     }
 }

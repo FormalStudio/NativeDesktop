@@ -886,6 +886,22 @@ impl<'a> Build<'a> {
         false
     }
 
+    fn selection_target(&self, id: NodeId) -> Option<NodeId> {
+        let node = self.nodes.get(&id)?;
+        if node.props.downcast_ref::<nd_virtual::ListProps>().is_some() {
+            return None;
+        }
+        if node
+            .props
+            .downcast_ref::<DivProps>()
+            .and_then(|d| d.scope.as_ref())
+            .is_some_and(|s| s.get::<nd_virtual::SelectionTarget>().is_some())
+        {
+            return Some(id);
+        }
+        node.children.iter().find_map(|&child| self.selection_target(child))
+    }
+
     fn virtual_list(&self, id: NodeId, node: &Node, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
         let props = node.props.downcast_ref::<nd_virtual::ListProps>().expect("ListProps").clone();
         let emit = self.backend.state.borrow().events.emitter(id);
@@ -909,6 +925,7 @@ impl<'a> Build<'a> {
             radius: theme.radius.md.as_f32(),
             pill: fluent.then_some(theme.accent),
         };
+        let mut target = None;
         let rows = node
             .children
             .iter()
@@ -923,6 +940,9 @@ impl<'a> Build<'a> {
                     .get::<nd_virtual::RowTag>()?
                     .clone();
                 let fill = props.selected.contains(&tag.row).then_some(selection);
+                if fill.is_some() && props.selection == nd_virtual::Selection::Single && !props.own_highlight {
+                    target = self.selection_target(*c).map(|id| (id, self.backend.bounds.clone()));
+                }
                 let element = self.painted(*c, fill, None, "selected row", || {
                     if tag.expandable {
                         self.painted(*c, Some(self.top().text), None, "disclosure", || ());
@@ -955,6 +975,9 @@ impl<'a> Build<'a> {
             gestures: self.backend.gestures.clone(),
             window_id: self.window_id,
             selection_color: selection,
+            target,
+            time: self.time,
+            reduce: self.backend.platform_reduce_motion() == Some(true),
             hover_color,
             sidebar,
             disclosure_color: self.top().text,

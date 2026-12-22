@@ -219,6 +219,20 @@ pub fn palette_overlay(
     on_input: Option<OnInput<PaletteInput>>,
     scroll: Option<FieldScroll<'_>>,
 ) -> AnyElement {
+    palette_at(model, placeholder, paint, viewport, focus, on_input, scroll, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn palette_at(
+    model: &PaletteModel,
+    placeholder: Option<&str>,
+    paint: Paint<'_>,
+    viewport: gpui::Size<gpui::Pixels>,
+    focus: Option<&FocusHandle>,
+    on_input: Option<OnInput<PaletteInput>>,
+    scroll: Option<FieldScroll<'_>>,
+    time: Option<f64>,
+) -> AnyElement {
     let Paint { theme, marks } = paint;
     if !model.is_presented() {
         return div().into_any_element();
@@ -309,7 +323,18 @@ pub fn palette_overlay(
         field = field.child(run);
     }
 
-    let mut list = div()
+    let fluent = theme.preset == Preset::Fluent;
+    let selected = if fluent {
+        with_alpha(theme.text.primary, if theme.is_dark() { 0.059 } else { 0.035 })
+    } else {
+        theme.accent_container.bg
+    };
+    let face = div()
+        .relative()
+        .rounded(theme.radius.md)
+        .bg(selected)
+        .children(fluent.then(|| crate::forms::text::selection_pill(theme.accent, px(16.))));
+    let list = div()
         .id("nd-palette-results")
         .role(gpui::Role::ListBox)
         .aria_label("Results")
@@ -319,13 +344,12 @@ pub fn palette_overlay(
         .overflow_y_scroll()
         .px(theme.spacing.sm)
         .py(px(m.list_gap));
+    let mut results = crate::selection::track(model.highlight(), face, time).flex().flex_col().flex_shrink_0();
     for (i, item) in rows.iter().enumerate() {
         let highlighted = model.highlight() == Some(i);
         // WinUI's list selection: SubtleFillColorSecondary under an accent pill, the text as is.
-        let fluent = theme.preset == Preset::Fluent;
         let (bg, fg, secondary) = if highlighted && fluent {
-            let subtle = with_alpha(theme.text.primary, if theme.is_dark() { 0.059 } else { 0.035 });
-            (Some(subtle), theme.text.primary, theme.text.secondary)
+            (Some(selected), theme.text.primary, theme.text.secondary)
         } else if highlighted {
             (Some(theme.accent_container.bg), theme.accent_container.fg, theme.accent_container.fg.opacity(0.8))
         } else {
@@ -372,20 +396,16 @@ pub fn palette_overlay(
                     .clone()
                     .map(|hint| div().flex_shrink_0().pl(px(m.hint_gap)).text_color(secondary).child(hint)),
             );
-        if highlighted && fluent {
-            row = row.relative().child(crate::forms::text::selection_pill(theme.accent, px(16.)));
-        }
-        if let Some(bg) = bg {
-            row = row.bg(bg);
-        } else {
+        if !highlighted {
             let hover = theme.hover(theme.surface.overlay);
             row = row.hover(move |s| s.bg(hover));
         }
         if let Some(on_input) = on_input.clone() {
             row = row.on_click(move |_, window, cx| on_input(PaletteInput::Click(i), window, cx));
         }
-        list = list.child(row);
+        results = results.child(row);
     }
+    let list = list.child(results);
 
     let mut card = div()
         .id("nd-palette-card")
@@ -803,15 +823,10 @@ pub fn source_tree_view(
             .and_then(|icon| icon_glyph(Some(icon)))
             .map(|g| div().flex_none().child(glyph(g, px(16.), fg, px(1.5))));
         // At the item's indentation: a child's pill sits in from its parent's.
-        let pill = (fluent && selected).then(|| {
-            div()
-                .absolute()
-                .left(px(32. * depth as f32))
-                .top((row_height - px(16.)) / 2.)
-                .w(px(3.))
-                .h(px(16.))
-                .rounded(px(1.5))
-                .bg(theme.accent)
+        let accent =
+            (fluent && selected).then_some((point(px(32. * depth as f32), (row_height - px(16.)) / 2.), theme.accent));
+        let pill = accent.filter(|_| motion.is_none()).map(|(offset, color)| {
+            div().absolute().left(offset.x).top(offset.y).w(px(3.)).h(px(16.)).rounded(px(1.5)).bg(color)
         });
         let mut row = div()
             .id(ElementId::Name(node.id.clone()))
@@ -1124,7 +1139,7 @@ pub fn source_tree_view(
             let (m, id) = (m.clone(), node.id.clone());
             let shown = blocks.shown();
             gpui::canvas(
-                move |bounds, window, _| m.place(id.clone(), bounds, crate::render::drawn_mask(window), shown),
+                move |bounds, window, _| m.place(id.clone(), bounds, crate::render::drawn_mask(window), shown, accent),
                 |_, (), _, _| {},
             )
             .absolute()
@@ -2265,7 +2280,7 @@ impl Build<'_> {
                 window.refresh();
             });
             let measure = field_measure(window);
-            let overlay = palette_overlay(
+            let overlay = palette_at(
                 &p.model,
                 props.placeholder.as_deref(),
                 Paint { theme, marks },
@@ -2273,6 +2288,7 @@ impl Build<'_> {
                 Some(&p.focus),
                 Some(on_input),
                 Some(FieldScroll { measure: &measure, offset: &p.scroll }),
+                self.selection_time(),
             );
             return Some(div().absolute().size_0().child(overlay).into_any_element());
         }

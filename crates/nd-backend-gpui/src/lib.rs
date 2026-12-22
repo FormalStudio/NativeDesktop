@@ -31,6 +31,7 @@ pub mod render;
 mod reveal;
 mod rich;
 mod scrollbar;
+mod selection;
 mod split;
 pub mod status;
 pub mod tab_bar;
