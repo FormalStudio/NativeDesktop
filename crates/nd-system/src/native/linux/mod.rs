@@ -75,23 +75,29 @@ fn icon_png(path: &std::path::Path, side: u32) -> Option<Vec<u8>> {
     use resvg::{tiny_skia, usvg};
     let bytes = std::fs::read(path).ok()?;
     let mut output = tiny_skia::Pixmap::new(side, side)?;
-    let fit = |w: f32, h: f32| {
-        let side = side as f32;
-        let scale = side / w.max(h);
-        tiny_skia::Transform::from_scale(scale, scale).post_translate((side - w * scale) / 2., (side - h * scale) / 2.)
-    };
     if let Ok(format) = image::guess_format(&bytes) {
-        let rgba = image::load_from_memory_with_format(&bytes, format).ok()?.into_rgba8();
-        let mut source = tiny_skia::Pixmap::new(rgba.width(), rgba.height())?;
-        for (pixel, image::Rgba([r, g, b, a])) in source.pixels_mut().iter_mut().zip(rgba.pixels().copied()) {
-            *pixel = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
+        let mut rgba = image::load_from_memory_with_format(&bytes, format).ok()?.into_rgba8();
+        for image::Rgba([r, g, b, a]) in rgba.pixels_mut() {
+            let color = tiny_skia::ColorU8::from_rgba(*r, *g, *b, *a).premultiply();
+            (*r, *g, *b) = (color.red(), color.green(), color.blue());
         }
-        let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
-        let transform = fit(source.width() as f32, source.height() as f32);
-        output.draw_pixmap(0, 0, source.as_ref(), &paint, transform, None);
+        let scale = f64::from(side) / f64::from(rgba.width().max(rgba.height()));
+        let fit = |n: u32| ((f64::from(n) * scale).round() as u32).max(1);
+        let (w, h) = (fit(rgba.width()), fit(rgba.height()));
+        let scaled = image::imageops::resize(&rgba, w, h, image::imageops::FilterType::CatmullRom);
+        let (left, top) = ((side - w) / 2, (side - h) / 2);
+        for (x, y, &image::Rgba([r, g, b, a])) in scaled.enumerate_pixels() {
+            let offset = ((top + y) * side + left + x) as usize;
+            output.pixels_mut()[offset] = tiny_skia::PremultipliedColorU8::from_rgba(r.min(a), g.min(a), b.min(a), a)?;
+        }
     } else {
         let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).ok()?;
-        resvg::render(&tree, fit(tree.size().width(), tree.size().height()), &mut output.as_mut());
+        let (w, h) = (tree.size().width(), tree.size().height());
+        let side = side as f32;
+        let scale = side / w.max(h);
+        let transform = tiny_skia::Transform::from_scale(scale, scale)
+            .post_translate((side - w * scale) / 2., (side - h * scale) / 2.);
+        resvg::render(&tree, transform, &mut output.as_mut());
     }
     output.encode_png().ok()
 }
@@ -215,6 +221,20 @@ impl Backend for LinuxBackend {
 mod tests {
     use super::icon_png;
     use resvg::tiny_skia::Pixmap;
+
+    #[test]
+    fn shrinking_a_large_icon_preserves_a_thin_line_between_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("line.png");
+        image::RgbaImage::from_fn(256, 256, |x, _| image::Rgba([if (126..130).contains(&x) { 255 } else { 0 }; 4]))
+            .save(&path)
+            .unwrap();
+        let icon = Pixmap::decode_png(&icon_png(&path, 32).unwrap()).unwrap();
+        for x in [15, 16] {
+            let alpha = icon.pixel(x, 16).unwrap().alpha();
+            assert!((50..=80).contains(&alpha), "expected quarter coverage at {x}, got {alpha}");
+        }
+    }
 
     #[test]
     fn resizing_a_white_disc_keeps_translucent_edges_white() {
