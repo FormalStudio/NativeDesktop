@@ -5261,6 +5261,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-executor",
+ "image",
  "keyring",
  "ksni",
  "libloading 0.8.9",

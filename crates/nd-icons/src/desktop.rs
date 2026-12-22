@@ -120,22 +120,38 @@ pub struct FileIcon {
 
 /// Query GIO for GNOME Files overrides, emblems and special folders. Run on a worker thread.
 pub fn file_icon(path: impl AsRef<Path>, size: u32, scale: u32) -> Option<FileIcon> {
-    let path = path.as_ref();
-    let info = gio::query(path).unwrap_or_default();
-    let artwork = from_info(&info, |names| lookup(names, size, scale)).or_else(|| from_name(path, size, scale))?;
-    Some(FileIcon { path: artwork, emblems: info.emblems })
+    let (path, emblems) = load_file_icon(path.as_ref(), size, scale, Some)?;
+    Some(FileIcon { path, emblems })
 }
 
-fn from_info(info: &gio::Info, find: impl Fn(&[&str]) -> Option<PathBuf>) -> Option<PathBuf> {
+#[doc(hidden)]
+pub fn load_file_icon<T>(
+    path: &Path,
+    size: u32,
+    scale: u32,
+    load: impl Fn(PathBuf) -> Option<T>,
+) -> Option<(T, Vec<String>)> {
+    let info = gio::query(path).unwrap_or_default();
+    let artwork = from_info(&info, |names| lookup(names, size, scale), &load)
+        .or_else(|| from_name(path, size, scale).and_then(load))?;
+    Some((artwork, info.emblems))
+}
+
+fn from_info<T>(
+    info: &gio::Info,
+    find: impl Fn(&[&str]) -> Option<PathBuf>,
+    load: impl Fn(PathBuf) -> Option<T>,
+) -> Option<T> {
     info.custom_file
         .as_ref()
         .filter(|file| file.is_file())
         .cloned()
-        .or_else(|| find(&[info.custom_name.as_deref()?]))
+        .and_then(&load)
+        .or_else(|| find(&[info.custom_name.as_deref()?]).and_then(&load))
         .or_else(|| {
             let names: Vec<_> =
                 info.names.iter().map(String::as_str).filter(|name| !name.ends_with("-symbolic")).collect();
-            find(&names)
+            find(&names).and_then(load)
         })
 }
 
@@ -264,11 +280,13 @@ mod tests {
             assert!(names.iter().all(|n| !n.ends_with("-symbolic")));
             names.iter().find(|n| matches!(**n, "folder-music" | "folder-download")).map(PathBuf::from)
         };
-        assert_eq!(from_info(&info, find), Some(art));
+        assert_eq!(from_info(&info, find, Some), Some(art));
+        let drawable = |p: PathBuf| (p == Path::new("folder-download")).then_some(p);
+        assert_eq!(from_info(&info, find, drawable), Some("folder-download".into()));
         info.custom_file = Some(tmp.path().join("missing.png"));
-        assert_eq!(from_info(&info, find), Some("folder-music".into()));
+        assert_eq!(from_info(&info, find, Some), Some("folder-music".into()));
         info.custom_name = Some("missing".into());
-        assert_eq!(from_info(&info, find), Some("folder-download".into()));
+        assert_eq!(from_info(&info, find, Some), Some("folder-download".into()));
     }
 
     #[test]

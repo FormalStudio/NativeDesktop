@@ -74,20 +74,25 @@ fn show_items(path: &std::path::Path) -> zbus::Result<()> {
 fn icon_png(path: &std::path::Path, side: u32) -> Option<Vec<u8>> {
     use resvg::{tiny_skia, usvg};
     let bytes = std::fs::read(path).ok()?;
+    if let Ok(format) = image::guess_format(&bytes) {
+        let source = image::load_from_memory_with_format(&bytes, format).ok()?;
+        let scaled = source.resize(side, side, image::imageops::FilterType::CatmullRom).into_rgba8();
+        let mut output = image::RgbaImage::new(side, side);
+        let x = (side - scaled.width()) / 2;
+        let y = (side - scaled.height()) / 2;
+        image::imageops::replace(&mut output, &scaled, x.into(), y.into());
+        let mut png = std::io::Cursor::new(Vec::new());
+        output.write_to(&mut png, image::ImageFormat::Png).ok()?;
+        return Some(png.into_inner());
+    }
+    let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).ok()?;
     let mut output = tiny_skia::Pixmap::new(side, side)?;
     let fit = |w: f32, h: f32| {
         let side = side as f32;
         let scale = side / w.max(h);
         tiny_skia::Transform::from_scale(scale, scale).post_translate((side - w * scale) / 2., (side - h * scale) / 2.)
     };
-    if path.extension().is_some_and(|e| e == "png") {
-        let source = tiny_skia::Pixmap::decode_png(&bytes).ok()?;
-        let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
-        output.draw_pixmap(0, 0, source.as_ref(), &paint, fit(source.width() as f32, source.height() as f32), None);
-    } else {
-        let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).ok()?;
-        resvg::render(&tree, fit(tree.size().width(), tree.size().height()), &mut output.as_mut());
-    }
+    resvg::render(&tree, fit(tree.size().width(), tree.size().height()), &mut output.as_mut());
     output.encode_png().ok()
 }
 
@@ -169,9 +174,9 @@ impl Backend for LinuxBackend {
     }
 
     fn file_icon(&self, path: PathBuf, side: u32) -> Result<Vec<u8>> {
-        let icon = nd_icons::for_file(&path, side, 1)
-            .ok_or_else(|| Error::Invalid(format!("no icon for {}", path.display())))?;
-        icon_png(&icon, side).ok_or_else(|| Error::Invalid(format!("cannot draw {}", icon.display())))
+        nd_icons::load_file_icon(&path, side, 1, |icon| icon_png(&icon, side))
+            .map(|(png, _)| png)
+            .ok_or_else(|| Error::Invalid(format!("no drawable icon for {}", path.display())))
     }
 
     fn reveal_path(&self, path: PathBuf) -> Result<()> {
@@ -210,6 +215,23 @@ impl Backend for LinuxBackend {
 mod tests {
     use super::icon_png;
     use resvg::tiny_skia::Pixmap;
+
+    #[test]
+    fn raster_icons_use_the_bytes_and_fit_inside_the_square() {
+        use image::ImageFormat::*;
+        let dir = tempfile::tempdir().unwrap();
+        let source = image::RgbImage::from_pixel(8, 4, image::Rgb([25, 100, 220]));
+        for (name, format) in [("art.PNG", Png), ("art.jpg", Jpeg), ("art.webp", WebP), ("art.svg", Jpeg)] {
+            let path = dir.path().join(name);
+            source.save_with_format(&path, format).unwrap();
+            let pixmap = Pixmap::decode_png(&icon_png(&path, 24).unwrap()).unwrap();
+            assert_eq!(pixmap.pixel(12, 0).unwrap().alpha(), 0);
+            assert!(pixmap.pixel(12, 12).unwrap().blue() > 200);
+        }
+        let broken = dir.path().join("broken.png");
+        std::fs::write(&broken, "broken").unwrap();
+        assert!(icon_png(&broken, 24).is_none());
+    }
 
     #[test]
     fn shell_icons_render_vectors_and_preserve_full_color_pngs() {

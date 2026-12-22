@@ -12,7 +12,8 @@ mod desktop;
 mod svg;
 #[cfg(target_os = "linux")]
 pub use desktop::{
-    FileIcon, configured_theme, file_icon, for_file, for_mime, set_desktop_theme, symbolic, theme_name, themed,
+    FileIcon, configured_theme, file_icon, for_file, for_mime, load_file_icon, set_desktop_theme, symbolic, theme_name,
+    themed,
 };
 
 use std::collections::HashMap;
