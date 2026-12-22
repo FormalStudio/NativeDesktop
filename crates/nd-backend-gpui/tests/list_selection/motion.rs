@@ -16,6 +16,7 @@ enum Kind {
     Tree,
     Grid,
     Emoji,
+    Pinned,
 }
 
 struct Demo {
@@ -50,6 +51,19 @@ impl Render for Demo {
             Kind::Grid => {
                 grid("grid", &self.list, (px(80.), px(42.)), move |_, _, _| row()).selected(active).into_any_element()
             }
+            Kind::Pinned => {
+                let pins = nd_virtual::list("pins", &self.list, |_, _, _| {
+                    h_flex().h(px(64.)).w_full().child(div().flex_1()).child(
+                        div().relative().flex_1().h_full().child(nd_virtual::list_selection_target().bg(rgb(0xff0000))),
+                    )
+                })
+                .selected(0)
+                .inset();
+                nd_components::scaffold()
+                    .sidebar(nd_components::sidebar().resizable().width(px(220.)).child(pins))
+                    .content(text("Body"))
+                    .into_any_element()
+            }
             Kind::Emoji => text_area("editor").emoji_picker(u64::from(self.second)).w(px(300.)).into_any_element(),
         };
         v_flex().size_full().child(control)
@@ -69,6 +83,8 @@ fn check(kind: Kind) {
                     let mut list = ListState::new(cx);
                     if kind == Kind::Tree {
                         list.set_tree((0..3).map(|key| TreeNode { key, parent: None, version: 0 }), cx);
+                    } else if kind == Kind::Pinned {
+                        list.set_items([0], cx);
                     } else {
                         list.set_items(0..3, cx);
                     }
@@ -81,6 +97,24 @@ fn check(kind: Kind) {
     let (window, view) = opened.unwrap();
     host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
     frames(&mut cx, &host, 6);
+    if kind == Kind::Pinned {
+        use nd_ui::Point;
+        use nd_ui::semantics::SyntheticInput;
+        for width in [240, 260, 280, 300] {
+            time.set(time.get() + 0.016);
+            let at = |x| Point { x, y: 200. };
+            let drag = SyntheticInput::Drag { from: at(width as f32 - 20.), to: at(width as f32), steps: 4 };
+            cx.update(|cx| host.update(cx, |app| app.synthesize(window, &drag))).unwrap();
+            frames(&mut cx, &host, 3);
+            let image = cx.capture_screenshot(host.window_handle(window).unwrap()).unwrap();
+            let scale = image.width() / 680;
+            let (view, _) = host.backend().painted_rows(host.backend().lists()[0]).unwrap();
+            assert_eq!(view.size.width, width as f32);
+            let red = |x| image.get_pixel(x * scale, (view.origin.y as u32 + 32) * scale).0 == [255, 0, 0, 255];
+            assert!(red(width - 8) && !red(width / 2 - 4), "tile at width {width}");
+        }
+        return;
+    }
     if kind == Kind::Emoji {
         assert!(cx.update(|cx| host.update(cx, |app| app.focus_id(window, "editor"))));
         frames(&mut cx, &host, 3);
@@ -158,4 +192,8 @@ pub fn emoji() {
     if cfg!(target_os = "linux") {
         check(Kind::Emoji);
     }
+}
+
+pub fn pinned_tile_follows_divider() {
+    check(Kind::Pinned);
 }

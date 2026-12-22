@@ -142,7 +142,8 @@ impl Selection {
 pub struct SelectionTarget;
 
 /// Place this inside the active tile of a selected row to highlight just that tile on GPUI.
-/// Its parent should be positioned and already inset from the list edges.
+/// Its parent should be positioned and already inset from the list edges. A solid background
+/// and uniform corner radius style the moving fill. A text colour applies to labels it covers.
 pub fn list_selection_target() -> nd_ui::Div {
     div().absolute().left_0().top_0().size_full().scope(Scope::new(SelectionTarget))
 }

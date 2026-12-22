@@ -518,7 +518,8 @@ fn adwaita_selection_moves_between_measured_rows() {
 mod motion;
 
 fn main() {
-    let tests: [(&str, fn()); 16] = [
+    let tests: [(&str, fn()); 17] = [
+        ("motion::pinned_tile_follows_divider", motion::pinned_tile_follows_divider),
         ("motion::calendar", motion::calendar),
         ("motion::palette", motion::palette),
         ("motion::toolbar", motion::toolbar_tabs),

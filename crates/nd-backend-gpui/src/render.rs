@@ -407,6 +407,7 @@ pub(crate) struct Build<'a> {
     pub time: f64,
     registry: &'a ThemeRegistry,
     ink: RefCell<Vec<Ink>>,
+    pub(crate) tile_ink: RefCell<Option<(crate::selection::Coverage, Hsla)>>,
     paints: RefCell<Vec<Paint>>,
     /// What covers each node built so far once its fill and its children have painted.
     covers: RefCell<HashMap<NodeId, Hsla>>,
@@ -464,6 +465,7 @@ impl<'a> Build<'a> {
             time: 0.,
             registry,
             ink: RefCell::new(vec![ink]),
+            tile_ink: RefCell::default(),
             paints: RefCell::default(),
             covers: RefCell::default(),
             under_title: RefCell::default(),
@@ -726,6 +728,12 @@ impl<'a> Build<'a> {
             }
             NodeKind::View => {
                 let props = node.props.downcast_ref::<DivProps>().expect("View node needs DivProps");
+                if props.scope.as_ref().is_some_and(|s| s.get::<nd_virtual::SelectionTarget>().is_some()) {
+                    let mut marker = div();
+                    marker.style().refine(&props.style);
+                    marker.style().background = None;
+                    return marker.into_any_element();
+                }
                 let own = solid(&props.style);
                 // Any background of its own, a transparent one included, stands in for the surface
                 // a flipped scope paints, as on AppKit.
@@ -886,18 +894,15 @@ impl<'a> Build<'a> {
         false
     }
 
-    fn selection_target(&self, id: NodeId) -> Option<NodeId> {
+    fn selection_target(&self, id: NodeId) -> Option<(NodeId, &StyleRefinement)> {
         let node = self.nodes.get(&id)?;
         if node.props.downcast_ref::<nd_virtual::ListProps>().is_some() {
             return None;
         }
-        if node
-            .props
-            .downcast_ref::<DivProps>()
-            .and_then(|d| d.scope.as_ref())
-            .is_some_and(|s| s.get::<nd_virtual::SelectionTarget>().is_some())
+        if let Some(d) = node.props.downcast_ref::<DivProps>()
+            && d.scope.as_ref().is_some_and(|s| s.get::<nd_virtual::SelectionTarget>().is_some())
         {
-            return Some(id);
+            return Some((id, &d.style));
         }
         node.children.iter().find_map(|&child| self.selection_target(child))
     }
@@ -919,7 +924,7 @@ impl<'a> Build<'a> {
         } else {
             focus.focus.is_focused(window)
         };
-        let selection = if emphasized { theme.selection } else { rest };
+        let mut selection = if emphasized { theme.selection } else { rest };
         let sidebar = crate::virtual_list::SidebarSelection {
             inset: if fluent { 4. } else { 6. },
             radius: theme.radius.md.as_f32(),
@@ -939,16 +944,32 @@ impl<'a> Build<'a> {
                     .as_ref()?
                     .get::<nd_virtual::RowTag>()?
                     .clone();
-                let fill = props.selected.contains(&tag.row).then_some(selection);
-                if fill.is_some() && props.selection == nd_virtual::Selection::Single && !props.own_highlight {
-                    target = self.selection_target(*c).map(|id| (id, self.backend.bounds.clone()));
+                let selected = props.selected.contains(&tag.row);
+                let mut ink = None;
+                if selected
+                    && props.selection == nd_virtual::Selection::Single
+                    && !props.own_highlight
+                    && let Some((id, style)) = self.selection_target(*c)
+                {
+                    let coverage = crate::selection::Coverage::default();
+                    selection = solid(style).unwrap_or(selection);
+                    ink = style.text.color.map(|color| (coverage.clone(), color));
+                    target = Some(crate::virtual_list::SelectionTarget {
+                        id,
+                        bounds: self.backend.bounds.clone(),
+                        radius: style.corner_radii.top_left.map(|r| r.to_pixels(window.rem_size())),
+                        coverage,
+                    });
                 }
+                let fill = selected.then_some(selection);
+                let outer = self.tile_ink.replace(ink);
                 let element = self.painted(*c, fill, None, "selected row", || {
                     if tag.expandable {
                         self.painted(*c, Some(self.top().text), None, "disclosure", || ());
                     }
                     self.node(*c, window, cx)
                 });
+                self.tile_ink.replace(outer);
                 Some(crate::virtual_list::Row { tag, node: *c, element })
             })
             .collect();

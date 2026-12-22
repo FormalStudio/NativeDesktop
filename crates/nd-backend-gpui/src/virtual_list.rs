@@ -226,7 +226,12 @@ fn tree_indent(kind: &ListKind, handle: &ListHandle, row: RowId) -> f32 {
     if *kind == ListKind::Tree { (f32::from(meta(handle, row).depth) + 1.) * INDENT } else { 0. }
 }
 
-type SelectionTarget = (NodeId, Rc<RefCell<HashMap<NodeId, Rect>>>);
+pub(crate) struct SelectionTarget {
+    pub id: NodeId,
+    pub bounds: Rc<RefCell<HashMap<NodeId, Rect>>>,
+    pub radius: Option<Pixels>,
+    pub coverage: crate::selection::Coverage,
+}
 
 pub(crate) struct VirtualList {
     pub node: NodeId,
@@ -537,8 +542,8 @@ impl gpui::Element for VirtualList {
             && let [b] = sel.as_mut_slice()
             && let Some(index) = handle.0.borrow().index_of(*row)
         {
-            if let Some((id, bounds)) = &self.target
-                && let Some(r) = bounds.borrow().get(id)
+            if let Some(tile) = &self.target
+                && let Some(r) = tile.bounds.borrow().get(&tile.id)
             {
                 *b = Bounds::new(point(px(r.origin.x), px(r.origin.y)), size(px(r.size.width), px(r.size.height)));
             } else if self.props.inset {
@@ -547,7 +552,7 @@ impl gpui::Element for VirtualList {
             let target = Bounds::new(b.origin - view.origin, b.size);
             let scroll = layout.scroll_top + f64::from(overscroll);
             *b = state.highlight.sample(
-                (*row, index, self.target.as_ref().map(|t| t.0)),
+                (*row, index, self.target.as_ref().map(|t| t.id)),
                 target,
                 scroll,
                 view.size.height,
@@ -555,6 +560,9 @@ impl gpui::Element for VirtualList {
                 self.reduce,
             );
             b.origin += view.origin;
+            if let Some(tile) = &self.target {
+                tile.coverage.set(*b);
+            }
             if state.highlight.slide.moving(self.time) {
                 window.request_animation_frame();
             }
@@ -930,8 +938,14 @@ impl gpui::Element for VirtualList {
                 if self.props.inset {
                     let s = self.sidebar;
                     let inner = *b;
-                    window.paint_quad(fill(inner, self.selection_color).corner_radii(px(s.radius)));
-                    if let Some(pill) = s.pill {
+                    let radius = self.target.as_ref().and_then(|tile| tile.radius).unwrap_or(px(s.radius));
+                    window.paint_quad(fill(inner, self.selection_color).corner_radii(radius));
+                    if self.target.is_some() {
+                        if let Some(pill) = s.pill {
+                            let at = point(inner.center().x - px(8.), inner.bottom() - px(5.));
+                            window.paint_quad(fill(Bounds::new(at, size(px(16.), px(3.))), pill).corner_radii(px(1.5)));
+                        }
+                    } else if let Some(pill) = s.pill {
                         let h = px(16.).min(inner.size.height - px(8.));
                         let at = point(inner.origin.x, inner.origin.y + (inner.size.height - h) / 2.);
                         window.paint_quad(fill(Bounds::new(at, size(px(3.), h)), pill).corner_radii(px(1.5)));
