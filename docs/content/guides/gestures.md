@@ -145,9 +145,12 @@ backends, the framework provides both:
 
 Linux follows the desktop's natural scrolling setting. On Wayland, finger scrolling keeps
 fractional pixel deltas and lift ends the scroll. Resting a finger on the touchpad stops a fling
-when the compositor supports hold gestures (pointer gestures version 3). X11 reports smooth
-scrolling without a lift event, so 100 ms of inactivity ends the gesture. A wheel notch stays
-a wheel notch and never turns a page.
+when the compositor supports hold gestures (pointer gestures version 3).
+
+On X11, smooth scrolling from an identified touchpad ends after 100 ms of inactivity because
+XI2 sends no lift event. XWayland can combine the touchpad and mouse into a single pointer.
+When it does, nd treats scrolling as wheel input, so it never turns a page. Use native Wayland
+for two-finger page swipes in that session.
 
 With reduced motion, Linux skips flings, rubber-banding and the built-in page slide. A custom
 page handler still gets progress and the final outcome.
