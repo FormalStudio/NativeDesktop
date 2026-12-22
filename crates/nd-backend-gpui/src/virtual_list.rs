@@ -35,8 +35,6 @@ use crate::forms::glyph::{Glyph, glyph};
 
 /// Points of indentation per tree level; the disclosure triangle sits in the last one.
 pub(crate) const INDENT: f32 = 16.;
-/// Height of a table's header row.
-pub(crate) const HEADER: f32 = 24.;
 /// A marquee held this close to the viewport's top or bottom edge, or past it, scrolls.
 const EDGE: f32 = 24.;
 /// Points a press may travel before it is a drag rather than a click.
@@ -385,17 +383,13 @@ impl gpui::Element for VirtualList {
     ) -> Prepainted {
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         window.set_focus_handle(&self.focus.focus, cx);
-        let header_h = if self.header.is_some() { px(HEADER) } else { px(0.) };
         let header = self.header.as_mut().map(|h| {
-            let hb = Bounds::new(bounds.origin, size(bounds.size.width, header_h));
-            h.layout_as_root(
-                size(AvailableSpace::Definite(hb.size.width), AvailableSpace::Definite(header_h)),
-                window,
-                cx,
-            );
-            h.prepaint_at(hb.origin, window, cx);
-            hb
+            let available = size(AvailableSpace::Definite(bounds.size.width), AvailableSpace::MinContent);
+            let measured = h.layout_as_root(available, window, cx);
+            h.prepaint_at(bounds.origin, window, cx);
+            Bounds::new(bounds.origin, measured)
         });
+        let header_h = header.map_or(Pixels::ZERO, |h| h.size.height);
         let view = Bounds::new(
             point(bounds.origin.x, bounds.origin.y + header_h),
             size(bounds.size.width, (bounds.size.height - header_h).max(px(0.))),
@@ -1221,12 +1215,20 @@ pub(crate) fn header(
     columns: &[nd_virtual::Column],
     look: &crate::render::Look,
     text: gpui::Hsla,
+    caption: Option<nd_theme::TypeStyle>,
     emit: Emit,
     wake: Wake,
 ) -> AnyElement {
     use gpui::{InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div};
-    let mut row =
-        div().flex().flex_row().h(px(HEADER)).w_full().border_b_1().border_color(look.border).text_color(text);
+    let row = div().flex().flex_row().w_full().text_color(text);
+    let mut row = match caption {
+        Some(style) => row
+            .h(style.line_height.max(px(24.)) + px(6.))
+            .text_size(style.size)
+            .line_height(style.line_height)
+            .font_weight(gpui::FontWeight::BOLD),
+        None => row.h(px(24.)).border_b_1().border_color(look.border),
+    };
     for (i, c) in columns.iter().enumerate() {
         let (emit, wake) = (emit.clone(), wake.clone());
         let (id, sortable, sort) = (c.id.clone(), c.sortable, c.sort);
@@ -1243,6 +1245,10 @@ pub(crate) fn header(
                 .w(px(c.width))
                 .flex_shrink_0()
                 .px(px(6.))
+                .when(caption.is_some(), |d| {
+                    // Files adds a 24 px gutter before GtkColumnView's 6 px label padding.
+                    d.pl(px(if i == 0 { 30. } else { 7. }))
+                })
                 .flex()
                 .items_center()
                 .overflow_hidden()

@@ -90,14 +90,14 @@ fn open<V: Render>(
     (cx, host, window, view)
 }
 
-/// Rows 24 tall under a 24 tall header; row `i` is centred at `y(i)`.
 struct Files {
     list: ListState<u32>,
     middle: Rc<RefCell<Vec<u32>>>,
 }
 
 fn y(row: u32) -> f32 {
-    24. + 24. * row as f32 + 12.
+    let header = if nd_theme::Preset::current() == nd_theme::Preset::Adwaita { 30. } else { 24. };
+    header + 24. * row as f32 + 12.
 }
 
 impl Render for Files {

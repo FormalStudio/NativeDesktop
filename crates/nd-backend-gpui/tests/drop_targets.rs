@@ -179,9 +179,9 @@ impl Rig {
     }
 }
 
-/// Rows 24 tall under a 24 tall header.
 fn row_y(table: nd_core::Rect, row: u32) -> f32 {
-    table.origin.y + 24. + 24. * row as f32 + 12.
+    let header = if nd_theme::Preset::current() == nd_theme::Preset::Adwaita { 30. } else { 24. };
+    table.origin.y + header + 24. * row as f32 + 12.
 }
 
 fn files_land_on_rows_items_and_tabs() {

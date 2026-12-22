@@ -1013,10 +1013,16 @@ impl<'a> Build<'a> {
             .collect();
         let header = match &props.kind {
             nd_virtual::ListKind::Table(columns) => {
+                let caption =
+                    (theme.preset == Preset::Adwaita).then(|| theme.text_styles[nd_theme::TextStyle::Caption1]);
+                let (run, text) = match caption {
+                    Some(style) => (Run::sized(style.size.as_f32()).weight(FontWeight::BOLD), theme.text.secondary),
+                    None => (Run::BODY, self.top().text),
+                };
                 for column in columns {
-                    self.text_run(id, &column.title, Run::BODY, None, None);
+                    self.text_run(id, &column.title, run, Some(text), None);
                 }
-                Some(crate::virtual_list::header(columns, &look, self.top().text, emit.clone(), self.wake.clone()))
+                Some(crate::virtual_list::header(columns, &look, text, caption, emit.clone(), self.wake.clone()))
             }
             _ => None,
         };

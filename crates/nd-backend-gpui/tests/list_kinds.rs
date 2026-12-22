@@ -114,7 +114,8 @@ pub fn table_columns_and_sort() {
         Table { list, sort: None, sorted: s }
     });
     let (viewport, rows) = painted(&host);
-    assert!((viewport.origin.y - 24.).abs() < 0.5, "rows start under the 24pt header: {viewport:?}");
+    let height = if nd_theme::Preset::current() == nd_theme::Preset::Adwaita { 30. } else { 24. };
+    assert!((viewport.origin.y - height).abs() < 0.5, "rows start under the header: {viewport:?}");
     let (_, first) = rows[0];
     assert!((first.size.height - 24.).abs() < 0.5, "a row is as tall as its tallest cell: {first:?}");
     // The header's Name title sorts.
@@ -127,6 +128,43 @@ pub fn table_columns_and_sort() {
     click(&mut cx, &host, window, 20., 12.);
     frames(&mut cx, &host, 4);
     assert_eq!(sorted.borrow().last().map(|e| e.direction), Some(SortDirection::Descending));
+}
+
+fn table_header_follows_the_preset() {
+    use nd_theme::{Preset, ThemeRegistry};
+    use nd_ui::backend::Backend;
+    use nd_ui::semantics::PaintKind;
+
+    let (mut cx, host, window, _) = open(400., |cx| {
+        let mut list = ListState::new(cx);
+        list.set_items(vec![1], cx);
+        Table { list, sort: None, sorted: Rc::default() }
+    });
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        let registry = ThemeRegistry::new(preset);
+        let text = registry.app_theme().text.clone();
+        host.backend().set_theme(registry);
+        frames(&mut cx, &host, 4);
+        let title = host.backend().paints(window).unwrap().into_iter().find(|p| p.label == "Name").unwrap();
+        let top = painted(&host).0.origin.y;
+        if preset == Preset::Adwaita {
+            assert_eq!(top, 30.);
+            assert_eq!(title.color, text.secondary);
+            assert_eq!(title.kind, PaintKind::Text { size: 12., weight: 700. });
+            if let Ok(capture) = host.job(|app| app.capture(window)) {
+                let image = image::load_from_memory(&capture.png).unwrap().to_rgb8();
+                let scale = image.width() / 400;
+                let bg = image.get_pixel(0, 0);
+                let first = (0..150 * scale).find(|&x| (0..30 * scale).any(|y| image.get_pixel(x, y) != bg));
+                assert!((30 * scale..34 * scale).contains(&first.unwrap()), "label starts at {first:?}");
+                assert!((0..image.width()).all(|x| image.get_pixel(x, 30 * scale - 1) == bg));
+            }
+        } else {
+            assert_eq!(top, 24.);
+            assert_eq!(title.color, text.primary);
+            assert_eq!(title.kind, PaintKind::Text { size: 16., weight: 400. });
+        }
+    }
 }
 
 struct Tree {
@@ -529,7 +567,8 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
 }
 
 fn main() {
-    let tests: [(&str, fn()); 8] = [
+    let tests: [(&str, fn()); 9] = [
+        ("gate_m5::gpui_kinds::table_header_follows_the_preset", table_header_follows_the_preset),
         (
             "gate_m5::gpui_kinds::inset_content_uses_the_accent_on_keyboard_focus",
             inset_content_uses_the_accent_on_keyboard_focus,
