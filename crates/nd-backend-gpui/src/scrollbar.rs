@@ -415,6 +415,8 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
     let travel = (track_len - thumb_len).max(0.);
     let at = (position / range).clamp(0., 1.);
     let thumb_start = end + travel * at;
+    let margin = if look.adwaita() { 8. } else { 0. };
+    let thumb_hit = thumb_start - margin..=thumb_start + thumb_len + margin;
     let width = look.thin + (look.thick - look.thin) * e;
 
     let (node, window_id) = (f.node, f.window);
@@ -445,7 +447,7 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
         let over_thumb = bar.over_bar
             && bar.origin.is_some_and(|origin| {
                 let at = window.mouse_position().along(axis).as_f32() - origin;
-                (thumb_start - 8. ..=thumb_start + thumb_len + 8.).contains(&at)
+                thumb_hit.contains(&at)
             });
         let alpha = if bar.grab.is_some() {
             0.6
@@ -499,7 +501,7 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
             cx.stop_propagation();
             let Some(bounds) = window_bounds(&bars, key) else { return };
             let at = event.position.along(axis).as_f32() - bounds;
-            if at >= thumb_start && at <= thumb_start + thumb_len {
+            if thumb_hit.contains(&at) {
                 bars.update(key, |b| b.grab = Some(at - thumb_start));
             } else if look.adwaita() && !event.modifiers.shift {
                 let grab = thumb_len / 2.;

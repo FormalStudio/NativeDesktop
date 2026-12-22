@@ -587,6 +587,21 @@ fn adwaita_scrollbars_follow_the_view() {
         let paged = draw(&mut cx, 8.6).1.unwrap();
         assert!(paged < dragged && paged > 100, "{kind} shift page: {paged}");
         release(&mut cx, 60.);
+        draw(&mut cx, 8.7);
+        let edge = paged as f32 - 4.;
+        press(&mut cx, edge, false);
+        assert_eq!(draw(&mut cx, 8.8).1, Some(paged), "{kind} thumb hit area");
+        dispatch(
+            &mut cx,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: position(308., edge + 30.),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }),
+        );
+        let moved = draw(&mut cx, 8.9).1.unwrap();
+        assert!(moved.abs_diff(paged + 30) <= 1, "{kind} thumb edge: {paged} to {moved}");
+        release(&mut cx, edge + 30.);
     }
 }
 
