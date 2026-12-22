@@ -134,10 +134,15 @@ fn paint_glyph(
             .translate(centre.scale(-scale))
     };
     #[cfg(target_os = "linux")]
-    if let Some((key, bytes)) = glyph.symbol(bounds.size.width, window.scale_factor())
-        && window.paint_svg_with_fit(bounds, key.into(), Some(&bytes), transformation, color, true, cx).is_ok()
-    {
-        return;
+    while let Some((key, bytes)) = glyph.symbol(bounds.size.width, window.scale_factor()) {
+        if window.paint_svg_with_fit(bounds, key.clone().into(), Some(&bytes), transformation, color, true, cx).is_ok()
+        {
+            return;
+        }
+        // An atlas error can be transient. Only reject a symbol the SVG parser cannot read.
+        if cx.svg_renderer().parse_svg(&bytes).is_ok() || !nd_icons::reject_symbol(&key) {
+            break;
+        }
     }
     let bounds = if glyph.1.is_some() {
         bounds.inset((bounds.size.width - gpui::px(12.)).max(Pixels::ZERO) / 2.)

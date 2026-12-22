@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -29,6 +30,8 @@ pub(super) fn named(name: &'static str, fallback: Icon) -> Icon {
         Icon::Custom(key)
     })
 }
+
+const MAX_SYMBOL_BYTES: u64 = 1024 * 1024;
 
 type Symbol = (Arc<str>, Arc<[u8]>);
 type SymbolCache = HashMap<(&'static str, u32, u32), Option<Symbol>>;
@@ -61,13 +64,28 @@ impl Desktop {
             .entry((name, size, scale))
             .or_insert_with(|| {
                 let path = self.icons.svg(name, size, scale)?;
-                let bytes = std::fs::read(path).ok()?;
+                let mut bytes = Vec::new();
+                std::fs::File::open(path).ok()?.take(MAX_SYMBOL_BYTES + 1).read_to_end(&mut bytes).ok()?;
+                if bytes.len() as u64 > MAX_SYMBOL_BYTES {
+                    return None;
+                }
                 // GPUI keys the atlas by name and size even when a theme replaces a file in place.
                 let mut hash = DefaultHasher::new();
                 bytes.hash(&mut hash);
                 Some((format!("nd-symbol/{name}/{}", hash.finish()).into(), bytes.into()))
             })
             .clone()
+    }
+
+    fn reject(&self, key: &Arc<str>) -> bool {
+        let Ok(mut cache) = self.symbols.lock() else { return false };
+        for entry in cache.values_mut() {
+            if entry.as_ref().is_some_and(|(cached, _)| Arc::ptr_eq(cached, key)) {
+                *entry = None;
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -207,6 +225,11 @@ pub fn symbolic(icon: Icon, name: Option<&'static str>, size: u32, scale: u32) -
     })?
 }
 
+#[doc(hidden)]
+pub fn reject_symbol(key: &Arc<str>) -> bool {
+    current(|desktop| desktop.reject(key)).unwrap_or(false)
+}
+
 fn symbolic_name(icon: Icon) -> Option<&'static str> {
     use Icon::*;
     Some(match icon {
@@ -330,6 +353,30 @@ mod tests {
                 assert!(path.starts_with("/usr/share/icons/Adwaita") && path.extension().unwrap() == "svg", "{path:?}");
             }
         }
+    }
+
+    #[test]
+    fn oversized_and_rejected_symbols_are_cached_as_misses() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("broken-symbolic.svg"), "malformed").unwrap();
+        let file = fs::File::create(tmp.path().join("oversized-symbolic.svg")).unwrap();
+        file.set_len(1024 * 1024 + 1).unwrap();
+        let desktop = Desktop {
+            name: "test".into(),
+            checked: Instant::now(),
+            icons: Icons::load_from("test", &[], &[tmp.path().to_owned()]),
+            symbols: Mutex::default(),
+        };
+        let icon = Icon::symbolic("oversized-symbolic", Icon::Square);
+        assert!(desktop.resolve(icon, 16, 2).is_none());
+        file.set_len(0).unwrap();
+        assert!(desktop.resolve(icon, 16, 2).is_none());
+
+        let broken = Icon::symbolic("broken-symbolic", Icon::Square);
+        let (key, _) = desktop.resolve(broken, 16, 2).unwrap();
+        assert!(desktop.reject(&key));
+        assert!(desktop.resolve(broken, 16, 2).is_none());
+        assert!(!desktop.reject(&key));
     }
 
     #[test]
