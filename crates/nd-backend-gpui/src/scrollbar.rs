@@ -129,7 +129,7 @@ impl Bar {
         } else {
             return;
         };
-        if at - self.active_at >= look.linger + look.fade {
+        if !self.expanded && at - self.active_at >= look.linger + look.fade {
             self.shown_at = at;
         }
         self.active_at = at;
@@ -353,6 +353,9 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
         });
         bar.activity(&look, position, now, Instant::now());
         let hot = bar.over_bar || bar.grab.is_some();
+        if bar.grab.is_some() {
+            bar.shown_at = f64::NEG_INFINITY;
+        }
         if hot != bar.expanded {
             if look.adwaita() && !hot {
                 bar.active_at = now;

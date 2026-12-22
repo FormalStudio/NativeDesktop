@@ -417,7 +417,7 @@ fn adwaita_scrollbars_follow_the_view() {
                         if self.0 == "external" { strip.scrollbar_policy(ScrollbarPolicy::External) } else { strip };
                     strip.child(div().id("strip").w(px(4000.)).flex_none()).into_any_element()
                 }
-                "plain" => div().size_full().overflow_y_scroll().child(div().h(px(4000.))).into_any_element(),
+                "dark" | "plain" => div().size_full().overflow_y_scroll().child(div().h(px(4000.))).into_any_element(),
                 "list" => list("list", &self.1, |_, _, _| div().h(px(40.))).into_any_element(),
                 "table" => {
                     table("table", &self.1, vec![column("name", "Name").width(240.)], |_, _, _, _| div().h(px(40.)))
@@ -427,11 +427,11 @@ fn adwaita_scrollbars_follow_the_view() {
                 }
                 _ => grid("grid", &self.1, (px(80.), px(80.)), |_, _, _| div().size_full()).into_any_element(),
             };
-            div().size_full().bg(rgb(0xffffff)).child(view)
+            div().size_full().bg(rgb(if self.0 == "dark" { 0x222226 } else { 0xffffff })).child(view)
         }
     }
 
-    for kind in ["list", "table", "grid", "plain", "horizontal", "short", "external"] {
+    for kind in ["dark", "list", "table", "grid", "plain", "horizontal", "short", "external"] {
         let mut cx = headless();
         let clock = Rc::new(std::cell::Cell::new(1.));
         let mut opened = None;
@@ -451,7 +451,11 @@ fn adwaita_scrollbars_follow_the_view() {
             })
         });
         let window = opened.unwrap();
-        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        let mut theme = nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita);
+        if kind == "dark" {
+            theme.set_os(nd_theme::OsTheme { scheme: Some(nd_theme::Scheme::Dark), ..theme.os().clone() });
+        }
+        host.backend().set_theme(theme);
         let handle = host.window_handle(window).unwrap();
         let horizontal = matches!(kind, "horizontal" | "short" | "external");
         let height = if kind == "short" { 34 } else { 300 };
@@ -462,11 +466,12 @@ fn adwaita_scrollbars_follow_the_view() {
             frames(cx, &host, 3);
             let image = cx.capture_screenshot(handle).unwrap();
             let scale = image.width() / 320;
-            let dark = |x: u32, y: u32| {
+            let ink = |x: u32, y: u32| {
                 let (x, y) = if horizontal { (y, x - (320 - height)) } else { (x, y) };
-                image.get_pixel(x * scale, y * scale)[0] < 230
+                let red = image.get_pixel(x * scale, y * scale)[0];
+                if kind == "dark" { red > 68 } else { red < 230 }
             };
-            ((296..320u32).filter(|x| dark(*x, y)).count(), (9..291u32).find(|y| (296..320).any(|x| dark(x, *y))))
+            ((296..320u32).filter(|x| ink(*x, y)).count(), (9..291u32).find(|y| (296..320).any(|x| ink(x, *y))))
         };
         if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
             return;
@@ -497,6 +502,9 @@ fn adwaita_scrollbars_follow_the_view() {
             PlatformInput::MouseDown(MouseDownEvent { position: at, button: MouseButton::Left, ..Default::default() }),
         );
         draw(&mut cx, 2.8);
+        if kind == "dark" {
+            assert_eq!(draw(&mut cx, 6.).0, 8, "held past the fade");
+        }
         dispatch(
             &mut cx,
             PlatformInput::MouseMove(MouseMoveEvent {
@@ -505,11 +513,16 @@ fn adwaita_scrollbars_follow_the_view() {
                 modifiers: Modifiers::default(),
             }),
         );
-        draw(&mut cx, 2.9);
+        let during = draw(&mut cx, if kind == "dark" { 6. } else { 2.9 }).1;
+        assert!(during.is_some_and(|top| top > 100), "{kind} thumb during drag: {during:?}");
         dispatch(
             &mut cx,
             PlatformInput::MouseUp(MouseUpEvent { position: to, button: MouseButton::Left, ..Default::default() }),
         );
+        if kind == "dark" {
+            assert!(draw(&mut cx, 6.2).1.is_some(), "visible on release");
+            continue;
+        }
         move_to(&mut cx, &host, window, 160., 150.);
         draw(&mut cx, 3.);
         let first = draw(&mut cx, 4.).1;

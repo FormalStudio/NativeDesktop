@@ -7,7 +7,9 @@ and the one it moves to.
 
 - Adwaita lists, tables, grids and scroll views show an overlay scrollbar during scrolling
   and pointer movement. Hover over the indicator to widen it and drag the thumb. Wheel and
-  touchpad scrolling work over the bar. Strips under 58 px across the scroll axis hide it.
+  touchpad scrolling work over the bar. Click the track to move the thumb to the pointer or
+  Shift-click to page. The thumb stays visible throughout a drag. Strips under 58 px across
+  the scroll axis hide the bar.
   Use `.scrollbar_policy(ScrollbarPolicy::External)` on a scroll view to hide both bars.
 
 - On Adwaita the toolbar search button announces its name and toggle state to assistive technology.
