@@ -3698,21 +3698,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hyprforge-icons"
-version = "0.1.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "840f4a9d231e04dca054a98c05cf6a3706760e5f3a30d2bf6737fd77f538c701"
-dependencies = [
- "hyprforge-process",
-]
-
-[[package]]
-name = "hyprforge-process"
-version = "0.1.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9399bc91a0f50fb8c1043a1d9cf55008df5e59d70ca7d4e72a04331365ac244b"
-
-[[package]]
 name = "iana-time-zone"
 version = "0.1.65"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5139,7 +5124,6 @@ dependencies = [
 name = "nd-icons"
 version = "0.6.1"
 dependencies = [
- "hyprforge-icons",
  "libloading 0.8.9",
  "tempfile",
  "xdg-mime",

@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
-use hyprforge_icons::{Icons, base_dirs, pixmap_dirs};
+use lookup::Icons;
+pub use lookup::configured_theme;
 use xdg_mime::SharedMimeInfo;
 
 use crate::Icon;
 
 mod gio;
+mod lookup;
 
 type Symbol = (Arc<Path>, Arc<[u8]>);
 type SymbolCache = HashMap<(&'static str, u32, u32), Option<Symbol>>;
@@ -15,15 +18,13 @@ type SymbolCache = HashMap<(&'static str, u32, u32), Option<Symbol>>;
 struct Desktop {
     name: String,
     icons: Icons,
+    checked: Instant,
     symbols: Mutex<SymbolCache>,
 }
 
 impl Desktop {
     fn new(name: &str) -> Self {
-        let roots = base_dirs();
-        let mut flat = roots.clone();
-        flat.extend(pixmap_dirs());
-        Self { name: name.to_owned(), icons: Icons::load_from(name, &roots, &flat), symbols: Mutex::default() }
+        Self { name: name.to_owned(), icons: Icons::load(name), checked: Instant::now(), symbols: Mutex::default() }
     }
 
     fn symbol(&self, name: &'static str, size: u32, scale: u32) -> Option<Symbol> {
@@ -45,20 +46,43 @@ static MIME: LazyLock<SharedMimeInfo> = LazyLock::new(SharedMimeInfo::new);
 #[doc(hidden)]
 pub fn set_desktop_theme(name: &str) {
     if let Ok(mut desktop) = DESKTOP.write()
-        && desktop.as_ref().is_none_or(|d| d.name != name)
+        && desktop.as_ref().is_none_or(|d| d.name != name || d.icons.stale())
     {
         *desktop = Some(Desktop::new(name));
     }
 }
 
+fn current<T>(f: impl FnOnce(&Desktop) -> T) -> Option<T> {
+    {
+        let desktop = DESKTOP.read().ok()?;
+        let current = desktop.as_ref()?;
+        if current.checked.elapsed() < Duration::from_secs(2) {
+            return Some(f(current));
+        }
+    }
+    let mut desktop = DESKTOP.write().ok()?;
+    let current = desktop.as_mut()?;
+    if current.icons.stale() {
+        *current = Desktop::new(&current.name);
+    } else {
+        current.checked = Instant::now();
+    }
+    Some(f(current))
+}
+
 fn desktop<T>(f: impl FnOnce(&Desktop) -> T) -> Option<T> {
     if DESKTOP.read().ok()?.is_none() {
-        let mut desktop = DESKTOP.write().ok()?;
-        desktop.get_or_insert_with(|| {
-            Desktop::new(&hyprforge_icons::configured_theme().unwrap_or_else(|| "Adwaita".into()))
-        });
+        let theme = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "icon-theme"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_owned())
+            .filter(|name| !name.is_empty() && !name.contains('/'))
+            .unwrap_or_else(configured_theme);
+        DESKTOP.write().ok()?.get_or_insert_with(|| Desktop::new(&theme));
     }
-    Some(f(DESKTOP.read().ok()?.as_ref()?))
+    current(f)
 }
 
 /// The current freedesktop theme name, for keys in application image caches.
@@ -67,9 +91,6 @@ pub fn theme_name() -> String {
 }
 
 fn lookup(names: &[&str], size: u32, scale: u32) -> Option<PathBuf> {
-    if names.is_empty() || names.iter().any(|name| name.is_empty() || name.contains('/')) {
-        return None;
-    }
     desktop(|d| d.icons.lookup(names, size, scale.max(1)))?
 }
 
@@ -133,7 +154,7 @@ fn from_name(path: &Path, size: u32, scale: u32) -> Option<PathBuf> {
 
 #[doc(hidden)]
 pub fn symbolic(icon: Icon, name: Option<&'static str>, size: u32, scale: u32) -> Option<Symbol> {
-    DESKTOP.read().ok()?.as_ref()?.symbol(name.or_else(|| symbolic_name(icon))?, size, scale)
+    current(|desktop| desktop.symbol(name.or_else(|| symbolic_name(icon))?, size, scale))?
 }
 
 fn symbolic_name(icon: Icon) -> Option<&'static str> {
@@ -295,6 +316,7 @@ Type=Scalable
         fs::write(base.join("child/scalable/folder.png"), "artwork").unwrap();
         let desktop = Desktop {
             name: "child".into(),
+            checked: Instant::now(),
             icons: Icons::load_from("child", &[base.to_owned()], &[]),
             symbols: Mutex::default(),
         };
