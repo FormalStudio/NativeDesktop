@@ -66,7 +66,8 @@ On Fluent the toggle leaves a 48 px icon rail unless the sidebar uses `.edge_rev
 A panel revealed from the edge keeps its full labels and sections. An app can hide the whole pane
 by setting `.collapsed(true)` itself. F9 and the toolbar
 button have the same effect. Narrowing the window reports a collapse if the sidebar was open.
-Widening it again reports the matching expansion. In a narrow window the toggles open
+Widening it again reports the matching expansion unless the app changed its preference
+after the fold. In a narrow window the toggles open
 or close a temporary panel over the content. Use `.on_reveal_change(..)` to follow that panel
 without changing the app's saved sidebar preference. With `.edge_reveal()`, moving the
 pointer to the leading edge also works while folded. Crossing the breakpoint dismisses

@@ -632,6 +632,19 @@ impl Opened {
         }]);
     }
 
+    fn set_collapsed(&mut self, value: bool) {
+        self.cx.update(|cx| {
+            self.host.update(cx, |app| {
+                self.view.update(app, |scene, cx| {
+                    let Kind::Sidebar { collapsed, .. } = &mut scene.kind else { unreachable!() };
+                    *collapsed = value;
+                    cx.notify();
+                })
+            })
+        });
+        self.past_slide();
+    }
+
     fn toggle_sidebar(&mut self) {
         let window = self.window;
         self.cx.update(|cx| self.host.update(cx, |app| app.window_command(window, WindowCommand::ToggleSidebar)));
@@ -640,6 +653,10 @@ impl Opened {
 
     /// Past a pane's slide in or out.
     fn past_slide(&mut self) {
+        if self.host.backend().platform_reduce_motion() == Some(true) {
+            settle(&mut self.cx, &self.host);
+            return;
+        }
         for _ in 0..8 {
             std::thread::sleep(std::time::Duration::from_millis(60));
             settle(&mut self.cx, &self.host);
@@ -1302,15 +1319,7 @@ mod gate_m6 {
             assert_eq!(o.log.borrow().collapsed, [true, false]);
             assert_eq!(sidebar_button(&o).expanded, Some(true));
             o.toggle_sidebar();
-            o.cx.update(|cx| {
-                o.host.update(cx, |app| {
-                    o.view.update(app, |s, cx| {
-                        s.kind = Kind::controlled(false);
-                        cx.notify();
-                    })
-                })
-            });
-            o.past_slide();
+            o.set_collapsed(false);
             assert_eq!(sidebar_button(&o).expanded, Some(true));
             assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 220.);
             assert_eq!(o.log.borrow().collapsed, [true, false, true]);
@@ -1358,6 +1367,90 @@ mod gate_m6 {
         assert_eq!(o.log.borrow().revealed, [true, false, true, false]);
         assert!(!o.node("folders").visible);
         assert!(o.log.borrow().collapsed.is_empty());
+    }
+
+    pub fn gpui_sidebar_transitions() {
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Toggle,
+            Reveal,
+            App(bool),
+            Narrow,
+            Widen,
+        }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum State {
+            Docked,
+            Hidden,
+            Rail,
+            Panel,
+        }
+        use State::*;
+        use Step::*;
+        for preset in [Preset::Adwaita, Preset::Fluent] {
+            for controlled in [true, false] {
+                for edge in [false, true] {
+                    let kind = Kind::Sidebar { collapsed: false, controlled, edge };
+                    let mut o = open_in(kind, preset, Scheme::Light);
+                    let mut theme = registry_in(preset, Scheme::Light);
+                    let mut os = theme.os().clone();
+                    os.metrics.reduce_motion = Some(true);
+                    theme.set_os(os);
+                    o.host.backend().set_theme(theme);
+                    o.move_to(350.);
+                    let shut = if preset == Preset::Fluent && !edge { Rail } else { Hidden };
+                    for (step, state, collapse, reveal) in [
+                        (Toggle, shut, Some(true), None),
+                        (Narrow, Hidden, None, None),
+                        (Reveal, Panel, None, Some(true)),
+                        (Widen, shut, None, Some(false)),
+                        (Toggle, Docked, Some(false), None),
+                        (App(true), Hidden, None, None),
+                        (Narrow, Hidden, None, None),
+                        (Toggle, Panel, None, Some(true)),
+                        (Widen, Hidden, None, Some(false)),
+                        (App(false), Docked, None, None),
+                        (Narrow, Hidden, Some(true), None),
+                        (Reveal, Panel, None, Some(true)),
+                        (Toggle, Hidden, None, Some(false)),
+                        (Toggle, Panel, None, Some(true)),
+                        (Widen, Docked, Some(false), Some(false)),
+                        (Narrow, Hidden, Some(true), None),
+                        (App(false), Hidden, None, None),
+                        (Widen, Docked, (!controlled).then_some(false), None),
+                        (Narrow, Hidden, Some(true), None),
+                        (App(false), Hidden, None, None),
+                        (App(true), Hidden, None, None),
+                        (Widen, Hidden, None, None),
+                        (App(false), Docked, None, None),
+                    ] {
+                        match step {
+                            Reveal if edge => {
+                                o.move_to(2.);
+                                o.move_to(100.);
+                            }
+                            Toggle | Reveal => o.toggle_sidebar(),
+                            App(value) => o.set_collapsed(value),
+                            Narrow => o.resize(509.),
+                            Widen => o.resize(510.),
+                        }
+                        let case = format!("{preset:?} controlled={controlled} edge={edge} {step:?} -> {state:?}");
+                        let mut log = o.log.borrow_mut();
+                        assert_eq!(std::mem::take(&mut log.collapsed), collapse.as_slice(), "{case}");
+                        assert_eq!(std::mem::take(&mut log.revealed), reveal.as_slice(), "{case}");
+                        drop(log);
+                        let x = match state {
+                            Docked => 220.,
+                            Rail => 48.,
+                            _ => 0.,
+                        };
+                        assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, x, "{case}");
+                        assert_eq!(o.node("folders").visible, state != Hidden, "{case}");
+                        assert_eq!(sidebar_button(&o).expanded, Some(matches!(state, Docked | Panel)), "{case}");
+                    }
+                }
+            }
+        }
     }
 
     pub fn gpui_controlled_sidebar_restores_only_a_reported_fold() {
@@ -1739,6 +1832,7 @@ fn main() {
             "gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint",
             gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint,
         ),
+        ("gate_m6::gpui_sidebar_transitions", gate_m6::gpui_sidebar_transitions),
         (
             "gate_m6::gpui_controlled_sidebar_restores_only_a_reported_fold",
             gate_m6::gpui_controlled_sidebar_restores_only_a_reported_fold,

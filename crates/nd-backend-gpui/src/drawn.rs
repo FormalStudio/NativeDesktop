@@ -131,6 +131,11 @@ impl crate::GpuiBackend {
     }
 }
 
+pub(crate) struct SidebarFold {
+    pub restore: Option<NodeId>,
+    pub awaiting_feedback: bool,
+}
+
 pub(crate) type PaneSlides = std::rc::Rc<std::cell::RefCell<std::collections::HashMap<NodeId, PaneSlide>>>;
 
 /// A sidebar or inspector opening or shutting: the share shown when it last turned, eased to
@@ -748,10 +753,14 @@ impl Build<'_> {
         let report = if narrow {
             let open =
                 sidebar.filter(|(_, p)| !p.collapsed && !self.backend.hidden_sidebars.borrow().contains(&scaffold));
-            folds.insert(scaffold, open.map(|(pane, _)| pane));
-            open.is_some()
+            let restore = open.map(|(pane, _)| pane);
+            folds.insert(scaffold, SidebarFold { restore, awaiting_feedback: restore.is_some() });
+            restore.is_some()
         } else {
-            folds.remove(&scaffold).flatten().is_some_and(|id| sidebar.is_some_and(|(pane, _)| pane == id))
+            folds
+                .remove(&scaffold)
+                .and_then(|fold| fold.restore)
+                .is_some_and(|id| sidebar.is_some_and(|(pane, _)| pane == id))
         };
         drop(folds);
         if let Some((pane, _)) = sidebar {

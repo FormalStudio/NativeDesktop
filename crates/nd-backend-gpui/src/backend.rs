@@ -152,7 +152,7 @@ pub struct GpuiBackend {
     /// it without the app's state changing.
     pub(crate) hidden_sidebars: Rc<RefCell<std::collections::HashSet<NodeId>>>,
     /// Narrow scaffolds and the pane owed an expand event, if the fold closed it.
-    pub(crate) narrow_sidebars: Rc<RefCell<HashMap<NodeId, Option<NodeId>>>>,
+    pub(crate) narrow_sidebars: Rc<RefCell<HashMap<NodeId, crate::drawn::SidebarFold>>>,
     /// Narrow scaffolds whose sidebar the toggle laid over the content.
     pub(crate) overlaid_sidebars: Rc<RefCell<std::collections::HashSet<NodeId>>>,
     /// Visible toolbar search bars, true when focus or the toggle keeps the bar open even
@@ -642,12 +642,18 @@ impl Backend for GpuiBackend {
         if let Some(new) = patch.new.downcast_ref::<nd_components::PaneProps>()
             && new.role == nd_components::PaneRole::Sidebar
             && patch.old.downcast_ref::<nd_components::PaneProps>().is_some_and(|old| old.collapsed != new.collapsed)
-            // Fluent retains the toggle's rail when the app accepts a collapse. An app-only
-            // collapse (for example to show a compact page) has no rail.
-            && (!new.collapsed || state.theme.app_theme().preset != nd_theme::Preset::Fluent)
             && let Some(scaffold) = state.nodes.get(&node).and_then(|n| n.parent)
         {
-            self.hidden_sidebars.borrow_mut().remove(&scaffold);
+            if let Some(fold) = self.narrow_sidebars.borrow_mut().get_mut(&scaffold)
+                && !(new.collapsed && fold.awaiting_feedback && fold.restore == Some(node))
+            {
+                fold.restore = None;
+            }
+            // Fluent retains the toggle's rail when the app accepts a collapse. An app-only
+            // collapse (for example to show a compact page) has no rail.
+            if !new.collapsed || state.theme.app_theme().preset != nd_theme::Preset::Fluent {
+                self.hidden_sidebars.borrow_mut().remove(&scaffold);
+            }
         }
         state.nodes.get_mut(&node).expect("live node").props = patch.new.clone();
     }

@@ -22,7 +22,8 @@ and the one it moves to.
   edge-reveal sidebars, whose floating panels show full rows. In a narrow window,
   opening and closing the panel reports `SidebarRevealed` separately. The leading edge
   can still reveal a collapsed `edge_reveal()` sidebar. Widening the window
-  restores a sidebar that folded automatically. The GPUI button shows a tooltip.
+  restores a sidebar that folded automatically unless the app changed its preference
+  while narrow. The GPUI button shows a tooltip.
   On GPUI and AppKit the semantic button reports its expanded state and accepts clicks.
   AppKit reports the system button's visibility even without a content frame.
   Adwaita keeps sidebar buttons in the shared header and drops the heading when the app

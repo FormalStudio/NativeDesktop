@@ -600,6 +600,10 @@ impl Inner {
             let dirty = self.backend.take_dirty();
             self.notify(cx, dirty.into_iter());
         }
+        // Only the frame delivering a fold can echo its collapse. Later changes are app choices.
+        for fold in self.backend.narrow_sidebars.borrow_mut().values_mut() {
+            fold.awaiting_feedback = false;
+        }
     }
 
     /// Runs the app's frame outside any draw and asks GPUI to draw the windows it committed.
