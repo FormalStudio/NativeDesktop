@@ -258,6 +258,7 @@ pub(crate) struct VirtualList {
     /// Under the row the pointer is over, in a list whose rows select or activate.
     pub hover_color: Hsla,
     pub sidebar: SidebarSelection,
+    pub row_gutter: Pixels,
     pub disclosure_color: Hsla,
     /// libadwaita's raised and undershoot shades at the scroll edges, under that look.
     pub edges: Option<(Hsla, Hsla)>,
@@ -738,9 +739,12 @@ impl gpui::Element for VirtualList {
         // of headers and shelves) leaves hover to the rows themselves.
         let hovers = selection != Selection::None
             && (self.props.inset || matches!(self.props.kind, ListKind::Table(_) | ListKind::Tree));
-        // A grid's cell is its own box; a list row takes the press across the whole width, the
-        // indent of a tree row included, as NSOutlineView's rows do.
+        let row_x =
+            px(view_rect.origin.x) + self.row_gutter..px(view_rect.origin.x + view_rect.size.width) - self.row_gutter;
         let row_at = move |rows: &[(RowId, Bounds<Pixels>)], at: Point<Pixels>| {
+            if at.x < row_x.start || at.x >= row_x.end {
+                return None;
+            }
             rows.iter()
                 .find(|(_, b)| if grid { b.contains(&at) } else { at.y >= b.top() && at.y < b.bottom() })
                 .map(|(r, b)| (*r, *b))

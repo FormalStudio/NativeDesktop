@@ -340,6 +340,24 @@ fn inset_rows_keep_separate_rounded_fills() {
         frames(&mut cx, &host, 4);
         let hovered = host.job(|app| app.capture(window)).unwrap();
         check(&image::load_from_memory(&hovered.png).unwrap().to_rgba8(), 3);
+        for x in [12., 340.] {
+            let at = y as f32 + 140.;
+            move_to(&mut cx, &host, window, x, at);
+            frames(&mut cx, &host, 4);
+            let empty = || {
+                let frame = host.job(|app| app.capture(window)).unwrap();
+                let frame = image::load_from_memory(&frame.png).unwrap().to_rgba8();
+                assert_eq!(
+                    frame.get_pixel(180 * scale, (y + 140) * scale),
+                    image.get_pixel(0, 0),
+                    "table={table} at {x}"
+                );
+            };
+            empty();
+            click(&mut cx, &host, window, x, at);
+            frames(&mut cx, &host, 4);
+            empty();
+        }
     }
 }
 

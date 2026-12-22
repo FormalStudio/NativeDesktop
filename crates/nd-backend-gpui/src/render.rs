@@ -1079,6 +1079,7 @@ impl<'a> Build<'a> {
             reduce: self.backend.platform_reduce_motion() == Some(true),
             hover_color,
             sidebar,
+            row_gutter: gutter.unwrap_or_default(),
             disclosure_color: self.top().text,
             edges: crate::scrollbar::adwaita_edge_colors(&theme),
             #[cfg(target_os = "linux")]
