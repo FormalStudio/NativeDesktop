@@ -214,15 +214,20 @@ const SCROLL_DELAY: Duration = Duration::from_millis(50);
 const SCROLL_INTERVAL: Duration = Duration::from_millis(100);
 
 impl TabScroll {
-    /// Brings the content from `left` to `right`, holding the tab `key` at `index`, into a view
-    /// `room` wide. A tab wider than the view shows its leading edge.
+    /// Brings the tab `key` at `index`, from `left` to `right` in the row, into a view `room` wide
+    /// with what fits of its ears. One already in view stays where it is, its ears cut or not: a
+    /// press selects it, and a second must land on the same part of it. A tab wider than the view
+    /// shows its leading edge.
     fn reveal(&self, key: SharedString, index: usize, room: Pixels, left: Pixels, right: Pixels) {
         let now = Some((key, index, room));
         if *self.revealed.borrow() == now {
             return;
         }
-        let x = self.handle.offset().x.min(room - right).max(-left);
-        self.handle.set_offset(point(x, px(0.)));
+        let at = self.handle.offset().x;
+        if left + at < px(0.) || right + at > room {
+            let ear = ((room - (right - left)) / 2.).min(EAR).max(px(0.));
+            self.handle.set_offset(point(at.min(room - right - ear).max(ear - left), px(0.)));
+        }
         self.revealed.replace(now);
     }
 
@@ -517,8 +522,8 @@ impl FluentRow {
         let button = gpui::size(px(32.), px(24.));
         let view = (room.size.width - self.ends_width - button.width * 2.).max(px(0.));
         if let Some((key, i)) = self.selected {
-            let left = slot * i as f32;
-            self.scroll.reveal(key, i, view, left, left + self.f.width.1 + EAR * 2.);
+            let left = EAR + slot * i as f32;
+            self.scroll.reveal(key, i, view, left, left + self.f.width.1);
         }
         self.scroll.fit((least + EAR * 2. - view).max(px(0.)));
         if !self.enabled {

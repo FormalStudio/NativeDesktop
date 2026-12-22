@@ -1088,25 +1088,41 @@ mod gate_m6 {
         assert_eq!(s.layout().tabs.iter().filter(|t| t.size.width > 100.).count(), 3, "all fit again");
     }
 
-    /// Selecting a tab that shows whole scrolls nothing: a second press at the same place lands
-    /// on the same part of the same tab.
+    /// Selecting a tab that shows whole scrolls nothing, at any width and scroll: a second press
+    /// at the same place, just before the close button, lands on the same part of the same tab.
     pub fn selecting_a_whole_fluent_tab_keeps_the_scroll() {
-        for width in [340., 330.] {
-            let mut s = strip(TabStyle::Strip);
-            s.host.backend().set_theme(theme(nd_theme::Preset::Fluent, false));
-            let handle = s.host.window_handle(s.window).expect("open");
-            resize(&mut s.cx, handle, width);
+        let mut s = strip(TabStyle::Strip);
+        s.host.backend().set_theme(theme(nd_theme::Preset::Fluent, false));
+        let handle = s.host.window_handle(s.window).expect("open");
+        let (mut failed, mut pressed) = (Vec::new(), 0);
+        for width in 200..=400 {
+            resize(&mut s.cx, handle, width as f32);
             s.settle();
-            let before = s.layout().tabs;
-            assert!(before[2].size.width < 100., "the tabs do not fit: {before:?}");
-            let at = Point { x: before[1].origin.x + 80., y: before[1].origin.y + 3. };
-            s.click(at);
-            assert_eq!(s.take(), ["select b"]);
-            // The selected tab reaches 1 px over its neighbours.
-            assert_eq!(s.layout().tabs[1].origin.x, before[1].origin.x - 1., "{width} wide");
-            s.click(at);
-            assert_eq!(s.take(), Vec::<String>::new(), "{width} wide: the second press selects nothing");
+            for (i, id, turn) in [(1, "b", 400.), (2, "c", -400.), (0, "a", 400.), (1, "b", -400.), (0, "a", 400.)] {
+                s.wheel(turn);
+                let before = s.layout();
+                let tab = before.tabs[i];
+                if tab.size.width < 100. || s.state.borrow().selected == id {
+                    continue;
+                }
+                pressed += 1;
+                let at = Point { x: tab.origin.x + 62., y: tab.origin.y + 16. };
+                s.take();
+                s.click(at);
+                let first = s.take();
+                let after = s.layout();
+                s.click(at);
+                // The selected tab reaches 1 px over its neighbours, where the view does not cut it.
+                let reach = tab.origin.x - after.tabs[i].origin.x;
+                let close = |l: &nd_backend_gpui::tab_bar::BarLayout| l.closes[i].map(|r| r.origin.x);
+                let kept = close(&after) == close(&before) && (0. ..=1.).contains(&reach);
+                if first != [format!("select {id}")] || !kept || !s.take().is_empty() {
+                    failed.push(format!("{id}, {width} wide: from {tab:?} to {:?}, {first:?}", after.tabs[i]));
+                }
+            }
         }
+        assert!(pressed > 400, "{pressed} tabs showed whole");
+        assert!(failed.is_empty(), "{} of {pressed}: {:#?}", failed.len(), &failed[..failed.len().min(6)]);
     }
 
     /// WinUI's scroll buttons: there while the tabs do not fit, 50 px a step, held to go on, off
