@@ -5,6 +5,10 @@ and the one it moves to.
 
 ## Unreleased
 
+- The GPUI sidebar toggle reports the same collapse changes as F9. In a narrow window,
+  opening and closing the panel reports `SidebarRevealed` separately. The button exposes its
+  name and expanded state and shows a tooltip. The folded header drops the sidebar heading.
+
 - Escape in a GPUI toolbar search bar closes it even when an app shortcut handles the key.
   `App::dismiss_search(window)` closes the bar and clears the query from an action.
 

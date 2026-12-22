@@ -2301,10 +2301,11 @@ impl Build<'_> {
             let art = self.source_art(&drawn, props, window, cx);
             let tree = drawn.clone();
             let bounds = self.backend.bounds.clone();
-            let folds = self.narrow_scaffold_of(node).map(|s| (s, self.backend.overlaid_sidebars.clone()));
+            let scaffold = self.narrow_scaffold_of(node);
+            let backend = self.backend.clone();
             let fold = move || {
-                if let Some((scaffold, overlaid)) = &folds {
-                    overlaid.borrow_mut().remove(scaffold);
+                if let Some(scaffold) = scaffold {
+                    backend.dismiss_sidebar(scaffold);
                 }
             };
             let on_input: OnInput<TreeInput> = Rc::new(move |input, window, cx| {

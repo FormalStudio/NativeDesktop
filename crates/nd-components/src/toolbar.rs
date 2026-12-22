@@ -91,9 +91,20 @@ pub struct ToolbarItem;
 
 #[track_caller]
 pub fn system_item(item: SystemItem) -> AnyElement {
-    NativeElement::new::<ToolbarSystemItem>(Key::Site(Location::caller()), SystemItemProps { item })
-        .absolute()
-        .into_any_element()
+    let key = Key::Site(Location::caller());
+    let props = SystemItemProps { item };
+    let element = if item == SystemItem::ToggleSidebar {
+        NativeElement::described::<ToolbarSystemItem>(key, props)
+    } else {
+        NativeElement::new::<ToolbarSystemItem>(key, props)
+    };
+    element.absolute().into_any_element()
+}
+
+impl nd_ui::semantics::WidgetSemantics for SystemItemProps {
+    fn semantics(&self) -> nd_ui::semantics::Semantics {
+        nd_ui::semantics::Semantics::new(nd_ui::Role::Button, "Toggle Sidebar")
+    }
 }
 
 /// The system sidebar toggle.

@@ -282,29 +282,20 @@ impl GpuiBackend {
     /// Hides or shows the sidebar of the window's outermost scaffold that has one, as its
     /// toolbar toggle does.
     fn toggle_sidebar(&self, window: WindowId) {
-        let mut state = self.state.borrow_mut();
-        let is = |kind: NodeKind, ty: TypeId| matches!(kind, NodeKind::Widget(w) if w.type_id == ty);
+        let state = self.state.borrow();
         let mut queue: std::collections::VecDeque<NodeId> =
             state.windows.get(&window).and_then(|w| w.root).into_iter().collect();
         while let Some(id) = queue.pop_front() {
             let Some(node) = state.nodes.get(&id) else { continue };
-            let sidebar = is(node.kind, TypeId::of::<nd_components::Scaffold>())
-                && node.children.iter().any(|c| {
-                    state.nodes.get(c).is_some_and(|pane| {
-                        is(pane.kind, TypeId::of::<nd_components::Pane>())
-                            && pane
-                                .props
-                                .downcast_ref::<nd_components::PaneProps>()
-                                .is_some_and(|p| p.role == nd_components::PaneRole::Sidebar)
-                    })
-                });
-            if sidebar {
-                crate::drawn::toggle_sidebar(id, &self.hidden_sidebars, &self.narrow_sidebars, &self.overlaid_sidebars);
-                state.dirty.insert(window);
+            if state.sidebar(id).is_some() {
+                self.toggle_pane(id);
                 break;
             }
             queue.extend(node.children.iter().copied());
         }
+        drop(state);
+        let mut state = self.state.borrow_mut();
+        state.dirty.insert(window);
         let (app, wake) = (state.app.clone(), state.wake.clone());
         drop(state);
         if let (Some(app), Some(wake)) = (app, wake) {
@@ -684,6 +675,9 @@ impl Backend for GpuiBackend {
         }
         self.reported_sizes.borrow_mut().remove(&node);
         self.presses.borrow_mut().remove(&node);
+        self.hidden_sidebars.borrow_mut().remove(&node);
+        self.narrow_sidebars.borrow_mut().remove(&node);
+        self.overlaid_sidebars.borrow_mut().remove(&node);
         self.search_bars.borrow_mut().remove(&node);
         self.reveals.borrow_mut().remove(&node);
         self.splits.borrow_mut().remove(&node);
@@ -814,6 +808,9 @@ impl Backend for GpuiBackend {
         {
             probe.value = Some(self.surface_counts.borrow().get(&node).copied().unwrap_or_default().to_string());
         }
+        if let Some(scaffold) = self.toggle_scaffold(node) {
+            probe.expanded = Some(self.sidebar_expanded(scaffold));
+        }
         self.probe_nav(node, &mut probe);
         self.probe_media(node, &mut probe);
         probe
@@ -916,6 +913,12 @@ impl Backend for GpuiBackend {
             return Err(not_actionable(format!("{node:?} is disabled")));
         }
         match action {
+            SemanticAction::Click if let Some(scaffold) = self.toggle_scaffold(node) => {
+                self.toggle_pane(scaffold);
+                if let Some(window) = self.window_of(node) {
+                    self.state.borrow_mut().dirty.insert(window);
+                }
+            }
             SemanticAction::Click if is_button(kind) => press(1),
             SemanticAction::DoubleClick if is_button(kind) => press(2),
             SemanticAction::RightClick | SemanticAction::Hover => {

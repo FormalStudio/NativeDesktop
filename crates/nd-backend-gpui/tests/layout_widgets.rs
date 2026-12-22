@@ -66,6 +66,7 @@ enum Kind {
     Centered,
     /// A window's chrome: a titled toolbar over a sidebar with a source list and the content.
     Chrome,
+    SidebarHeading,
     /// A sidebar whose list overflows, with Trash pinned in its footer.
     Footer,
     /// The same with a list that fits, its first row selected.
@@ -94,6 +95,7 @@ struct Log {
     content_sizes: Vec<(f32, f32)>,
     /// What the sidebar reported to `.on_collapse_change`.
     collapsed: Vec<bool>,
+    revealed: Vec<bool>,
 }
 
 struct Scene {
@@ -266,6 +268,21 @@ impl Render for Scene {
                     )
                     .into_any_element();
             }
+            Kind::SidebarHeading => {
+                return scaffold()
+                    .toolbar(
+                        toolbar()
+                            .sidebar_toggle()
+                            .flexible_space()
+                            .leading(text("Library").id("heading"))
+                            .flexible_space()
+                            .leading(button("more", "More"))
+                            .navigation(button("back", "Back")),
+                    )
+                    .sidebar(sidebar().min_w(px(220.)).child(text("Folders")))
+                    .content(text("Body"))
+                    .into_any_element();
+            }
             Kind::Chrome => {
                 let folders = source_list("folders")
                     .section(
@@ -280,9 +297,17 @@ impl Render for Scene {
                     .toolbar(
                         toolbar().title("Notes").sidebar_toggle().flexible_space().item(button("search", "Search")),
                     )
-                    .sidebar(sidebar().min_w(px(220.)).child(folders).on_collapse_change(
-                        cx.listener(|this, e: &PaneCollapsed, _, _| this.log.borrow_mut().collapsed.push(e.collapsed)),
-                    ))
+                    .sidebar(
+                        sidebar()
+                            .min_w(px(220.))
+                            .child(folders)
+                            .on_collapse_change(cx.listener(|this, e: &PaneCollapsed, _, _| {
+                                this.log.borrow_mut().collapsed.push(e.collapsed)
+                            }))
+                            .on_reveal_change(cx.listener(|this, e: &SidebarRevealed, _, _| {
+                                this.log.borrow_mut().revealed.push(e.revealed)
+                            })),
+                    )
                     .content(text("Body"))
                     // An app's overlay layer (toasts, menus), as most scaffolds carry.
                     .overlay(div())
@@ -1199,22 +1224,54 @@ mod gate_m6 {
         assert!(search.origin.x >= content.origin.x && search.origin.y < 47., "search heads the content");
     }
 
+    fn sidebar_button(o: &Opened) -> SemanticNode {
+        o.host.read(|app| {
+            let tree = app.semantic_window(o.window).unwrap();
+            find(&tree.root, &|n| n.role == Role::Button && n.name == "Toggle Sidebar").cloned().unwrap()
+        })
+    }
+
+    pub fn gpui_pointer_and_shortcut_report_sidebar_visibility() {
+        let mut o = open(Kind::Chrome);
+        let button = sidebar_button(&o);
+        assert_eq!(button.expanded, Some(true));
+        let b = button.bounds.unwrap();
+        o.click(Point { x: b.origin.x + b.size.width / 2., y: b.origin.y + b.size.height / 2. });
+        o.past_slide();
+        assert_eq!(o.log.borrow().collapsed, [true]);
+        assert_eq!(sidebar_button(&o).expanded, Some(false));
+        o.keys(&[if cfg!(target_os = "macos") { "ctrl-cmd-s" } else { "f9" }]);
+        o.past_slide();
+        assert_eq!(o.log.borrow().collapsed, [true, false]);
+        assert_eq!(sidebar_button(&o).expanded, Some(true));
+        assert!(o.log.borrow().revealed.is_empty());
+    }
+
     /// libadwaita's collapsed split view: a window too narrow for the sidebar beside the content
     /// folds it away, the toggle lays it over the content, and a press on the content beside it
     /// takes it away again.
     pub fn gpui_narrow_window_folds_the_sidebar_over_the_content() {
+        let folded = open_hooked(Kind::SidebarHeading, Preset::Adwaita, Scheme::Light, false, 520.);
+        assert!(!folded.node("heading").visible);
+        assert!(folded.node("more").visible && folded.node("back").visible);
+        drop(folded);
         let mut o = open_hooked(Kind::Chrome, Preset::Adwaita, Scheme::Light, false, 520.);
         let content = o.node("nd-content").bounds.expect("content laid out");
         assert_eq!((content.origin.x, content.size.width), (0., 520.), "the content takes the whole width");
         assert!(!o.node("folders").visible, "the folded sidebar shows nothing");
         assert_eq!(o.log.borrow().collapsed, [true], "the fold reports the sidebar collapsed");
         o.toggle_sidebar();
+        assert_eq!(o.log.borrow().revealed, [true]);
+        assert_eq!(sidebar_button(&o).expanded, Some(true));
         let folders = o.node("folders");
         assert!(folders.visible, "the toggle lays the sidebar over the content");
         assert_eq!(folders.bounds.expect("folders laid out").origin.x, 0., "at the window's leading edge");
         assert_eq!(o.node("nd-content").bounds.expect("content").size.width, 520., "the content keeps its width");
         o.click(Point { x: 480., y: 300. });
         o.past_slide();
+        assert_eq!(o.log.borrow().revealed, [true, false]);
+        assert_eq!(o.log.borrow().collapsed, [true]);
+        assert_eq!(sidebar_button(&o).expanded, Some(false));
         assert!(!o.node("folders").visible, "a press on the content closes it");
         assert!(o.log.borrow().clicks.is_empty(), "and goes no further");
     }
@@ -1469,6 +1526,10 @@ fn main() {
         (
             "gate_m6::gpui_toolbar_splits_into_a_header_bar_per_pane",
             gate_m6::gpui_toolbar_splits_into_a_header_bar_per_pane,
+        ),
+        (
+            "gate_m6::gpui_pointer_and_shortcut_report_sidebar_visibility",
+            gate_m6::gpui_pointer_and_shortcut_report_sidebar_visibility,
         ),
         (
             "gate_m6::gpui_narrow_window_folds_the_sidebar_over_the_content",

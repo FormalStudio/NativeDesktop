@@ -53,15 +53,64 @@ fn props<T: 'static>(node: &Node) -> Option<&T> {
 /// at a breakpoint and AppKit's split view collapses its sidebar when the window shrinks.
 const NARROW_CONTENT: f32 = 360.;
 
-type Scaffolds = std::rc::Rc<std::cell::RefCell<std::collections::HashSet<NodeId>>>;
+impl crate::backend::State {
+    pub(crate) fn sidebar(&self, scaffold: NodeId) -> Option<(NodeId, &PaneProps)> {
+        let node = self.nodes.get(&scaffold).filter(|n| is_kind::<Scaffold>(n))?;
+        node.children.iter().find_map(|c| {
+            let p = self.nodes.get(c).and_then(props::<PaneProps>)?;
+            (p.role == PaneRole::Sidebar).then_some((*c, p))
+        })
+    }
+}
 
-/// The sidebar toggle of `scaffold`: a narrow scaffold lays its sidebar over the content or
-/// takes it away again, a wide one shows or hides it beside the content.
-pub(crate) fn toggle_sidebar(scaffold: NodeId, hidden: &Scaffolds, narrow: &Scaffolds, overlaid: &Scaffolds) {
-    let set = if narrow.borrow().contains(&scaffold) { overlaid } else { hidden };
-    let mut set = set.borrow_mut();
-    if !set.remove(&scaffold) {
-        set.insert(scaffold);
+impl crate::GpuiBackend {
+    pub(crate) fn toggle_scaffold(&self, id: NodeId) -> Option<NodeId> {
+        let state = self.state.try_borrow().ok()?;
+        let node = state.nodes.get(&id)?;
+        if props::<SystemItemProps>(node)?.item != SystemItem::ToggleSidebar {
+            return None;
+        }
+        state.nodes.get(&node.parent?)?.parent
+    }
+
+    pub(crate) fn sidebar_expanded(&self, scaffold: NodeId) -> bool {
+        self.state.borrow().sidebar(scaffold).is_some_and(|(_, p)| !p.collapsed)
+            && if self.narrow_sidebars.borrow().contains(&scaffold) {
+                self.overlaid_sidebars.borrow().contains(&scaffold)
+            } else {
+                !self.hidden_sidebars.borrow().contains(&scaffold)
+            }
+    }
+
+    pub(crate) fn toggle_pane(&self, scaffold: NodeId) {
+        let state = self.state.borrow();
+        let Some((pane, p)) = state.sidebar(scaffold) else { return };
+        if p.collapsed {
+            return;
+        }
+        if self.narrow_sidebars.borrow().contains(&scaffold) {
+            if self.overlaid_sidebars.borrow_mut().insert(scaffold) {
+                state.events.emitter(pane).emit(SidebarRevealed { revealed: true });
+            } else {
+                self.dismiss_sidebar(scaffold);
+            }
+        } else {
+            let mut hidden = self.hidden_sidebars.borrow_mut();
+            let collapsed = !hidden.remove(&scaffold);
+            if collapsed {
+                hidden.insert(scaffold);
+            }
+            state.events.emitter(pane).emit(PaneCollapsed { collapsed });
+        }
+    }
+
+    pub(crate) fn dismiss_sidebar(&self, scaffold: NodeId) {
+        let state = self.state.borrow();
+        if self.overlaid_sidebars.borrow_mut().remove(&scaffold)
+            && let Some((pane, _)) = state.sidebar(scaffold)
+        {
+            state.events.emitter(pane).emit(SidebarRevealed { revealed: false });
+        }
     }
 }
 
@@ -308,13 +357,24 @@ impl Build<'_> {
             }
         } else if is::<Toolbar>(kind) || is::<Titlebar>(kind) {
             let preset = theme.preset;
+            let folded;
+            let node = if preset == nd_theme::Preset::Adwaita
+                && node.parent.is_some_and(|s| {
+                    self.backend.narrow_sidebars.borrow().contains(&s)
+                        || self.backend.hidden_sidebars.borrow().contains(&s)
+                }) {
+                folded = self.folded_toolbar(node);
+                &folded
+            } else {
+                node
+            };
             let search = self.toolbar_search(node);
             // WinUI's TitleBar takes a search box as its content, centred and stretched (the
             // Gallery's AutoSuggestBox); libadwaita's header bar shows a toggle for it instead
             // and the search bar under the header (`search_bar`).
             let fill = search.filter(|_| preset == nd_theme::Preset::Fluent);
             self.fill_field.set(fill.map(|(_, field, _)| field));
-            let mut items = children(window, cx);
+            let mut items = node.children.iter().map(|c| self.node(*c, window, cx)).collect();
             self.fill_field.set(None);
             // A centred item (Messages' conversation) sits at the middle of its row.
             let mut centered = node
@@ -474,7 +534,7 @@ impl Build<'_> {
                 .into_any_element()
         } else if is::<ToolbarSystemItem>(kind) {
             match props::<SystemItemProps>(node)?.item {
-                SystemItem::ToggleSidebar => self.sidebar_toggle(id, node, &theme),
+                SystemItem::ToggleSidebar => self.sidebar_toggle(id, &theme),
                 SystemItem::FlexibleSpace => div().flex_1().into_any_element(),
                 SystemItem::Space => div().w(px(8.)).into_any_element(),
                 _ => div().into_any_element(),
@@ -674,13 +734,13 @@ impl Build<'_> {
             self.backend.narrow_sidebars.borrow_mut().insert(scaffold);
         } else {
             self.backend.narrow_sidebars.borrow_mut().remove(&scaffold);
-            self.backend.overlaid_sidebars.borrow_mut().remove(&scaffold);
+            self.backend.dismiss_sidebar(scaffold);
         }
-        if let Some((pane, _)) = sidebar {
+        if let Some((pane, p)) = sidebar {
             self.backend.pane_slides.borrow_mut().remove(&pane);
-            // Folded out of the row is collapsed, as AppKit's split view reports a sidebar it
-            // collapses on a window resize.
-            self.backend.state.borrow().events.emitter(pane).emit(PaneCollapsed { collapsed: narrow });
+            if !p.collapsed && !self.backend.hidden_sidebars.borrow().contains(&scaffold) {
+                self.backend.state.borrow().events.emitter(pane).emit(PaneCollapsed { collapsed: narrow });
+            }
             (self.wake)(cx);
         }
     }
@@ -736,7 +796,7 @@ impl Build<'_> {
             }])
             .occlude()
             .children(content);
-        let (overlaid, wake) = (self.backend.overlaid_sidebars.clone(), self.wake.clone());
+        let (backend, wake) = (self.backend.clone(), self.wake.clone());
         let catcher = div()
             .id(ElementId::NamedInteger("nd-overlaid-sidebar-dismiss".into(), id.0))
             .absolute()
@@ -746,7 +806,7 @@ impl Build<'_> {
             .w(window.viewport_size().width)
             .occlude()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                overlaid.borrow_mut().remove(&scaffold);
+                backend.dismiss_sidebar(scaffold);
                 cx.stop_propagation();
                 wake(cx);
                 window.refresh();
@@ -1015,11 +1075,13 @@ impl Build<'_> {
 
     /// The toolbar's sidebar toggle: shows and hides its scaffold's sidebar, as AppKit's
     /// `toggleSidebar:` collapses the split view without the app's state changing.
-    fn sidebar_toggle(&self, id: NodeId, node: &Node, theme: &nd_theme::Theme) -> AnyElement {
+    fn sidebar_toggle(&self, id: NodeId, theme: &nd_theme::Theme) -> AnyElement {
         let look = self.look();
-        let scaffold = node.parent.and_then(|toolbar| self.nodes.get(&toolbar)).and_then(|toolbar| toolbar.parent);
-        let hidden = self.backend.hidden_sidebars.clone();
-        let (narrow, overlaid) = (self.backend.narrow_sidebars.clone(), self.backend.overlaid_sidebars.clone());
+        let backend = self.backend.clone();
+        let wake = self.wake.clone();
+        let scaffold = backend.toggle_scaffold(id);
+        let expanded = scaffold.is_some_and(|s| backend.sidebar_expanded(s));
+        let tip = crate::render::FluentTip::of(theme, "Toggle Sidebar".into());
         // WinUI's TitleBar pane toggle: 40 wide, 2 px clear of the 48 px bar's edges.
         let (width, height) = match theme.preset {
             nd_theme::Preset::Fluent => (px(40.), px(44.)),
@@ -1038,9 +1100,17 @@ impl Build<'_> {
             .occlude()
             // The title row's own press starts a window move.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, _| {
+            .role(gpui::Role::Button)
+            .aria_label("Toggle Sidebar")
+            .aria_expanded(expanded)
+            .tooltip(move |_, cx| {
+                use gpui::AppContext as _;
+                cx.new(|_| tip.clone()).into()
+            })
+            .on_click(move |_, window, cx| {
                 if let Some(scaffold) = scaffold {
-                    toggle_sidebar(scaffold, &hidden, &narrow, &overlaid);
+                    backend.toggle_pane(scaffold);
+                    wake(cx);
                 }
                 window.refresh();
             })
@@ -1403,6 +1473,33 @@ impl Build<'_> {
                 .child(self.node(field, window, cx))
                 .into_any_element(),
         )
+    }
+
+    /// A sidebar heading can still be mounted on the frame that folds it. Keep the buttons
+    /// available in the shared header, without the heading or the spaces that centred it.
+    fn folded_toolbar(&self, node: &Node) -> Node {
+        let mut folded = node.clone();
+        let end = self.over_sidebar(node);
+        let mut leading = Vec::new();
+        for id in &node.children[..end] {
+            let Some(item) = self.nodes.get(id) else { continue };
+            if props::<SystemItemProps>(item)
+                .is_some_and(|p| matches!(p.item, SystemItem::Space | SystemItem::FlexibleSpace))
+            {
+                continue;
+            }
+            if props::<ToolbarItemProps>(item).is_some_and(|p| p.leading)
+                && let [child] = item.children.as_slice()
+                && self.nodes.get(child).is_some_and(|n| matches!(n.kind, nd_ui::backend::NodeKind::Text))
+            {
+                self.backend.bounds.borrow_mut().remove(id);
+                self.forget_bounds(item);
+                continue;
+            }
+            leading.push(*id);
+        }
+        folded.children.splice(..end, leading);
+        folded
     }
 
     /// How many of a toolbar's items sit over the sidebar: the sidebar toggle, the tracking
