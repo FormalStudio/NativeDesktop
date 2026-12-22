@@ -322,7 +322,9 @@ mod gate_m2 {
         settle(&mut cx, &host);
         let b = by_test_id(&host, window, "add").bounds.expect("add");
         let edges = |host: &GpuiHost| {
-            nd_gpui::gpui_platform::current_headless_renderer().ok().flatten()?;
+            if crate::common::no_captures() {
+                return None;
+            }
             let capture = host.job(|app| app.capture(window)).expect("capture");
             let image = image::load_from_memory(&capture.png).expect("png").to_luma8();
             let scale = capture.width as f32 / 320.;
@@ -368,7 +370,9 @@ mod gate_m2 {
         let add = by_test_id(&host, window, "add").bounds.expect("add");
         let tip = (add.origin.x + add.size.width / 2., add.origin.y + add.size.height + 3.);
         let fill = |host: &GpuiHost| {
-            nd_gpui::gpui_platform::current_headless_renderer().ok().flatten()?;
+            if crate::common::no_captures() {
+                return None;
+            }
             let capture = host.job(|app| app.capture(window)).expect("capture");
             let image = image::load_from_memory(&capture.png).expect("png").to_rgba8();
             let scale = capture.width as f32 / 320.;

@@ -4,6 +4,8 @@
 //! receives, and skip `on_file_drop`. A drag over a list marks the slot between rows it would drop
 //! into: `tests/goldens/<os>/list-drop-slot-light.png` (`ND_UPDATE_GOLDENS=1` rewrites it).
 
+mod common;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -461,7 +463,7 @@ fn drag_over_a_list_marks_the_slot() {
         PlatformInput::FileDrop(FileDropEvent::Entered { position: point(px(x), px(y)), paths }),
         PlatformInput::FileDrop(FileDropEvent::Pending { position: point(px(x), px(y)) }),
     ]);
-    if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_some() {
+    if !crate::common::no_captures() {
         let handle = r.host.window_handle(r.window).expect("gpui window");
         let image = r.cx.capture_screenshot(handle).expect("capture");
         if let Err(e) = golden(&image, "list-drop-slot-light") {

@@ -745,11 +745,8 @@ mod media {
             assert!(rig.log.borrow().iter().any(|l| l == "composer:EmojiPicker"), "the button asked for the picker");
             rig.keys(&["c", "a", "t"]);
             assert_eq!(edited(&rig), "composer:Edited(\"Two photos from today \")", "the search took the keys");
-            if let Some(png) = nd_gpui::gpui_platform::current_headless_renderer()
-                .ok()
-                .flatten()
-                .map(|_| rig.host.job(|app| app.capture(rig.window)).expect("capture").png)
-            {
+            if !crate::common::no_captures() {
+                let png = rig.host.job(|app| app.capture(rig.window)).expect("capture").png;
                 let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("emoji-picker-{preset:?}.png"));
                 std::fs::write(&out, png).expect("write capture");
                 println!("picker capture: {}", out.display());
@@ -907,7 +904,7 @@ mod media {
         }
         // `ND_SHOT=<dir>` keeps a picture of the bars for review.
         if let Some(dir) = std::env::var_os("ND_SHOT")
-            && nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_some()
+            && !crate::common::no_captures()
         {
             let capture = host.job(|app| app.capture(window)).expect("capture");
             let path = PathBuf::from(dir).join("narrow-bars.png");

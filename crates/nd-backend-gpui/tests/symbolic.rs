@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+mod common;
+
 use std::process::Command;
 use std::sync::Arc;
 
@@ -45,9 +47,7 @@ impl Render for Symbols {
 
 #[test]
 fn desktop_symbols_match_librsvg_across_theme_changes() {
-    if Command::new("rsvg-convert").arg("--version").output().is_err()
-        || current_headless_renderer().ok().flatten().is_none()
-    {
+    if Command::new("rsvg-convert").arg("--version").output().is_err() || common::no_captures() {
         return;
     }
     let mut cx = HeadlessAppContext::with_platform(
