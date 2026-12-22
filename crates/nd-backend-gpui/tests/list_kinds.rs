@@ -619,7 +619,23 @@ fn adwaita_scrollbars_follow_the_view() {
         assert!(paged < dragged && paged > 100, "{kind} shift page: {paged}");
         release(&mut cx, 60.);
         draw(&mut cx, 8.7);
-        let edge = paged as f32 - 4.;
+        let start = paged as f32;
+        let thumb_red = |cx: &mut HeadlessAppContext, y| {
+            let at = position(308., y);
+            move_to(cx, &host, window, at.x.as_f32(), at.y.as_f32());
+            frames(cx, &host, 3);
+            let image = cx.capture_screenshot(handle).unwrap();
+            let scale = image.width() / 320;
+            let center = position(308., start + 20.);
+            image.get_pixel(center.x.as_f32() as u32 * scale, center.y.as_f32() as u32 * scale)[0]
+        };
+        let rest = thumb_red(&mut cx, start - 10.);
+        let highlight = thumb_red(&mut cx, start + 20.);
+        assert!(highlight < rest, "{kind} thumb darkens on hover");
+        let edge = start - 4.;
+        assert_eq!(thumb_red(&mut cx, start + 50.), rest);
+        assert_eq!(thumb_red(&mut cx, start + 44.), highlight, "{kind} past the end");
+        assert_eq!(thumb_red(&mut cx, edge), highlight, "{kind} before the start");
         press(&mut cx, edge, false);
         assert_eq!(draw(&mut cx, 8.8).1, Some(paged), "{kind} thumb hit area");
         dispatch(
