@@ -702,13 +702,11 @@ mod gate_m4 {
                     .child(div().id("content").flex_none().w(px(640.)).h(px(480.)))
             }
         }
-        for dark in [false, true] {
-            let mode = if dark { "dark" } else { "light" };
-            let reference = if dark {
-                include_bytes!("goldens/linux/gtk-overshoot-dark.png").as_slice()
-            } else {
-                include_bytes!("goldens/linux/gtk-overshoot-light.png").as_slice()
-            };
+        for (mode, dark, pull, reference) in [
+            ("light", false, 40., include_bytes!("goldens/linux/gtk-overshoot-light.png").as_slice()),
+            ("dark", true, 40., include_bytes!("goldens/linux/gtk-overshoot-dark.png").as_slice()),
+            ("partial", false, 16., include_bytes!("goldens/linux/gtk-overshoot-partial.png").as_slice()),
+        ] {
             let gtk = image::load_from_memory(reference).unwrap().to_rgb8();
             for (i, (edge, dx, dy)) in
                 [("top", 0., 1.), ("bottom", 0., -1.), ("left", 1., 0.), ("right", -1., 0.)].into_iter().enumerate()
@@ -753,7 +751,7 @@ mod gate_m4 {
                     &mut cx,
                     &host,
                     window,
-                    event(ScrollDelta::Pixels(point(px(dx * 40.), px(dy * 40.))), TouchPhase::Started),
+                    event(ScrollDelta::Pixels(point(px(dx * pull), px(dy * pull))), TouchPhase::Started),
                 );
                 settle(&mut cx, &host);
                 assert_eq!(at, content(), "content moved at {edge}");
