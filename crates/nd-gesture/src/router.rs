@@ -92,6 +92,8 @@ pub struct GestureRouter {
     session: Option<ScrollSession>,
     #[cfg(target_os = "linux")]
     pending_scroll: Option<(Vec<Candidate>, Point)>,
+    #[cfg(target_os = "linux")]
+    pending_external: Option<NodeId>,
     momentum_target: Option<NodeId>,
     pinch_targets: Option<(Option<NodeId>, Option<NodeId>)>,
     navigation: Option<(NodeId, SpringMotion)>,
@@ -376,7 +378,12 @@ impl GestureRouter {
             self.end_idle_scroll(input.time, &mut out);
         }
         #[cfg(target_os = "linux")]
-        let pending = self.pending_scroll.take();
+        let pending = {
+            if input.phase != ScrollPhase::Changed {
+                self.pending_external = None;
+            }
+            self.pending_scroll.take()
+        };
         if let Some(zoom) = self.scroll_zoom(input, hit) {
             out.extend(zoom);
             return out;
@@ -491,6 +498,12 @@ impl GestureRouter {
                 candidates.push(Candidate::Page(entry.node, entry.bounds.size.width, handler));
             }
         }
+        #[cfg(target_os = "linux")]
+        if let Some(id) = self.pending_external
+            && !candidates.iter().any(|c| matches!(c, Candidate::External(node, _) if *node == id))
+        {
+            self.pending_external = None;
+        }
         self.session = Some(ScrollSession {
             candidates,
             accumulated: Point::default(),
@@ -557,6 +570,12 @@ impl GestureRouter {
         time: f64,
         out: &mut Vec<Output>,
     ) -> Option<Route> {
+        #[cfg(target_os = "linux")]
+        if let Some(node) = self.pending_external.take()
+            && axis == Axis::Horizontal
+        {
+            return Some(Route::External(node));
+        }
         let along = match axis {
             Axis::Horizontal => accumulated.x,
             Axis::Vertical => accumulated.y,
@@ -692,7 +711,9 @@ impl GestureRouter {
             #[cfg(target_os = "linux")]
             {
                 // A pause without an XI2 stop can still have fingers on the touchpad.
-                if session.lock.is_none() && !session.candidates.is_empty() {
+                if let Some(Route::External(node)) = session.route {
+                    self.pending_external = Some(node);
+                } else if session.lock.is_none() && !session.candidates.is_empty() {
                     self.pending_scroll = Some((std::mem::take(&mut session.candidates), session.accumulated));
                 }
                 self.end_fingers(now, true, out);

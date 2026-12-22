@@ -162,6 +162,37 @@ mod gate_m4 {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn xi2_shelf_keeps_the_swipe_at_its_edge_across_a_pause() {
+        let mut router = GestureRouter::default();
+        let shelf = NodeId(1);
+        let room = |back| GestureSet {
+            external_scroll: Some(HorizontalRoom { back, forward: true }),
+            ..GestureSet::default()
+        };
+        let page = GestureSet { navigate: true, ..GestureSet::default() };
+        let hit = |gestures| {
+            [
+                HitEntry { node: shelf, gestures, bounds: BOUNDS },
+                HitEntry { node: NodeId(2), gestures: &page, bounds: BOUNDS },
+            ]
+        };
+        let (middle, edge) = (room(true), room(false));
+        let moved = |t| scroll(ScrollPhase::Changed, p(-220., 0.), t);
+        let routed = [Output::ExternalScroll { node: shelf, dx: -220. }];
+        assert_eq!(router.scroll(&moved(0.), &hit(&middle)), routed);
+        assert!(router.step(0.11).is_empty());
+        let resumed = router.scroll(&moved(0.2), &hit(&edge));
+        assert!(lift(&mut router, 0.21).is_empty());
+        assert_eq!(resumed, routed);
+        router.scroll(&moved(0.3), &hit(&edge));
+        assert_eq!(
+            lift(&mut router, 0.31),
+            [Output::Event(NodeId(2), GestureEvent::Navigate(NavigateEvent { direction: SwipeDirection::Back }))]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn xi2_only_an_explicit_stop_can_navigate() {
         let mut router = GestureRouter::default();
         let page = GestureSet { navigate: true, ..GestureSet::default() };
