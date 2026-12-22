@@ -164,6 +164,11 @@ mod gate_m6 {
         let palette = palette_node(&o);
         assert_eq!((palette.role, palette.name.as_str()), (Role::Dialog, "Search notes"));
         assert_eq!(palette.expanded, Some(true), "open from its first render");
+        let search = by_test_id(&o.host, o.window, "palette.search");
+        assert!(search.visible);
+        let b = search.bounds.expect("the visible search input");
+        assert!(b.origin.y > 0. && b.size.height > 0. && b.size.width > 0.);
+        assert!(b.origin.x + b.size.width < 800. && b.size.width < nd_components::PALETTE.width);
         for key in ["t", "r", "i"] {
             press(&mut o, key);
         }
@@ -174,6 +179,7 @@ mod gate_m6 {
         press(&mut o, "enter");
         assert_eq!(o.log.borrow().activated, ["Trip to Lisbon"]);
         assert_eq!(palette_node(&o).expanded, Some(false), "the app closed it");
+        assert!(!by_test_id(&o.host, o.window, "palette.search").visible);
         assert_eq!(o.log.borrow().cancels, 0, "an app-driven close is no cancel");
 
         let view = o.view.clone().expect("view");

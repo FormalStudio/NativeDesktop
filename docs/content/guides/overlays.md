@@ -111,6 +111,9 @@ shows exactly the rows you give it, in order. You do the filtering, and
 [`fuzzy.rs`](../../../crates/nd-components/src/fuzzy.rs) has the ranker that notes uses.
 When nothing matches, `on_submit` fires with the typed text.
 
+For a palette named `switcher`, use `get_by_test_id("switcher.search")` to locate the search
+box. On GPUI its bounds follow the field in the open card.
+
 ## Toasts
 
 `toast_overlay(id)` shows one window's toasts at the bottom, one at a time. You own the list:
