@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use nd_core::time::Instant;
 use nd_core::{NodeId, Point, WindowId};
 use nd_gpui::gpui::{
     self, Along, AnyElement, App, Axis, DispatchPhase, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
@@ -101,8 +102,7 @@ struct Bar {
     /// Last scroll or pointer move over the view.
     active_at: f64,
     shown_at: f64,
-    /// A pointer move arrived since the last frame; the next frame stamps it.
-    moved: bool,
+    moved_at: Option<Instant>,
     over_bar: bool,
     expanded: bool,
     /// When `expanded` last flipped, and how far the bar was then.
@@ -113,10 +113,28 @@ struct Bar {
     /// Start of the track in the window, as last painted.
     origin: Option<f32>,
     /// When a pointer move last asked for a frame.
-    nudged: Option<nd_core::time::Instant>,
+    nudged: Option<Instant>,
 }
 
 impl Bar {
+    fn activity(&mut self, look: &ScrollbarLook, position: f32, now: f64, frame: Instant) {
+        let moved = self.moved_at.take();
+        let scrolled = (self.offset - position).abs() > 0.01;
+        self.offset = position;
+        let at = if scrolled {
+            now
+        } else if let Some(moved) = moved {
+            // A coalesced move can wait until the linger timer wakes the view.
+            (now - frame.duration_since(moved).as_secs_f64()).max(self.active_at)
+        } else {
+            return;
+        };
+        if at - self.active_at >= look.linger + look.fade {
+            self.shown_at = at;
+        }
+        self.active_at = at;
+    }
+
     fn expansion(&self, look: &ScrollbarLook, now: f64) -> f32 {
         let (target, delay) = if self.expanded { (1., look.expand_delay) } else { (0., look.contract_delay) };
         let t = ((now - self.flipped_at - delay) / look.expand).clamp(0., 1.) as f32;
@@ -184,12 +202,15 @@ impl Scrollbars {
     /// a frame: at most two a second, which keeps a lingering indicator up without redrawing
     /// the window on every move.
     pub fn pointer_moved(&self, id: NodeId) -> bool {
-        let now = nd_core::time::Instant::now();
+        self.pointer_moved_at(id, Instant::now())
+    }
+
+    fn pointer_moved_at(&self, id: NodeId, now: Instant) -> bool {
         let mut redraw = false;
         let mut bars = self.bars.borrow_mut();
         for key in [BarId::Vertical(id), BarId::Horizontal(id)] {
             if let Some(b) = bars.get_mut(&key) {
-                b.moved = true;
+                b.moved_at = Some(now);
                 if b.nudged.is_none_or(|at| now.duration_since(at).as_secs_f64() > 0.5) {
                     b.nudged = Some(now);
                     redraw = true;
@@ -330,14 +351,7 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
             flipped_at: f64::NEG_INFINITY,
             ..Bar::default()
         });
-        if bar.moved || (bar.offset - position).abs() > 0.01 {
-            if now - bar.active_at >= look.linger + look.fade {
-                bar.shown_at = now;
-            }
-            bar.active_at = now;
-            bar.moved = false;
-        }
-        bar.offset = position;
+        bar.activity(&look, position, now, Instant::now());
         let hot = bar.over_bar || bar.grab.is_some();
         if hot != bar.expanded {
             if look.adwaita() && !hot {
@@ -660,5 +674,29 @@ impl crate::render::Build<'_> {
             wrapper
         };
         wrapper.children(bar).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesced_motion_ages_while_the_view_waits_for_a_frame() {
+        let bars = Scrollbars::default();
+        let id = NodeId(1);
+        let key = BarId::Vertical(id);
+        let theme = nd_theme::ThemeRegistry::new(Preset::Adwaita);
+        let look = ScrollbarLook::of(theme.app_theme()).unwrap();
+        let start = Instant::now();
+        bars.update(key, |bar| bar.active_at = f64::NEG_INFINITY);
+        assert!(bars.pointer_moved_at(id, start));
+        bars.update(key, |bar| bar.activity(&look, 0., 1., start));
+        assert!(!bars.pointer_moved_at(id, start + Duration::from_millis(250)));
+        bars.update(key, |bar| {
+            bar.activity(&look, 0., 3., start + Duration::from_secs(2));
+            assert_eq!(bar.active_at, 1.25);
+            assert_eq!(bar.shown_at, 1.);
+        });
     }
 }
