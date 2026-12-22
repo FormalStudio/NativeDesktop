@@ -169,6 +169,12 @@ fn the_active_key_survives_reordering_and_clears_when_absent() {
     });
     let mut state = handle.root().read(&cx).state.clone();
     assert_eq!(state.selected(), [2]);
+    let root = cx.semantic_window(handle.id()).unwrap().root;
+    let node = root.iter().find(|n| n.test_id.as_deref() == Some("chats")).unwrap().id;
+    cx.backend_mut().take_log();
+    cx.emit(node, RowsSelected::new(vec![state.row_of(&1).unwrap()]));
+    assert_eq!(state.selected(), [2]);
+    assert!(cx.backend().ops().any(|op| matches!(op, nd_ui::transaction::Op::Reaffirm { node: n } if *n == node)));
     state.set_items([2, 1], &mut cx);
     cx.run_until_idle();
     assert_eq!(state.selected(), [2]);

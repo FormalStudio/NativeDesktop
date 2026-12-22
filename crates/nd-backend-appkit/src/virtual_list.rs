@@ -1592,6 +1592,9 @@ impl GridNative {
             .collect();
         drop(snap);
         let set = objc2_foundation::NSSet::from_retained_slice(&paths);
+        if self.collection.selectionIndexPaths().isEqualToSet(&set) {
+            return;
+        }
         self.shared.programmatic(|| self.collection.setSelectionIndexPaths(&set));
     }
 
@@ -1745,6 +1748,14 @@ impl ListNative {
         match self {
             ListNative::Table(t) => t.update(props),
             ListNative::Grid(g) => g.update(props),
+        }
+    }
+
+    pub fn reaffirm_selection(&self) {
+        match self {
+            ListNative::Table(t) if t.shared.press.borrow().is_none() => t.select(),
+            ListNative::Table(_) => {}
+            ListNative::Grid(g) => g.select(),
         }
     }
 

@@ -1568,6 +1568,8 @@ impl Backend for AppKitBackend {
             // Old and new are the same props: only controlled values whose native side drifted
             // from them are set again.
             events.programmatic(|| c.control.update(&props, &props));
+        } else if let Some(Native::List(l)) = state.nodes.get(&node) {
+            events.programmatic(|| l.reaffirm_selection());
         }
     }
 
