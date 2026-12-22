@@ -61,6 +61,7 @@ pub(crate) struct Surface {
     touched: u64,
     /// The GPUI window's bounds on screen as of its last draw.
     bounds: Option<Rect>,
+    header_height: f32,
     layout: LayoutSink,
     /// The tab order `layout` was painted in.
     painted: Vec<WindowId>,
@@ -144,6 +145,7 @@ impl Groups {
                 view: None,
                 touched: 0,
                 bounds: None,
+                header_height: 0.,
                 layout: LayoutSink::default(),
                 painted: Vec::new(),
                 titles: HashMap::new(),
@@ -387,7 +389,12 @@ impl Inner {
             *layout.borrow_mut() = BarLayout::default();
         }
         let size = if shown && !self.single_canvas {
-            window.set_client_titlebar_height(px(0.));
+            let header =
+                if !under_title && self.hooks.title_bar(selected, window).is_some() { look.bar_height() } else { 0. };
+            window.set_client_titlebar_height(px(header));
+            if let Some(s) = self.groups.borrow_mut().surfaces.get_mut(&surface) {
+                s.header_height = header;
+            }
             Size { height: window.viewport_size().height.as_f32(), ..size }
         } else {
             size
@@ -621,7 +628,8 @@ impl Inner {
             Some((_, false, _)) => return,
             None if groups.surfaces[&surface].tabs.len() > 1 => {
                 let viewport = window.viewport_size();
-                let size = Size { width: viewport.width.as_f32(), height: viewport.height.as_f32() };
+                let height = (viewport.height.as_f32() - groups.surfaces[&surface].header_height).max(1.);
+                let size = Size { width: viewport.width.as_f32(), height };
                 let at = Point { x: global.x - press.grab.x, y: global.y - press.grab.y };
                 groups.requests.push(Request::TearOff { tab: press.tab, at, size });
             }
