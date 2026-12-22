@@ -53,7 +53,7 @@ innermost overlay.
 ## Context menus
 
 `menu_button(id, icon, build)` opens the menu at the button's bottom edge. GPUI flips it
-above the button when there is too little space below. Return
+above the button when there is too little space below and more room above. Return
 `menu.above()` from the builder to open it from the top edge of a button in a footer.
 
 `.context_menu(build)` on any element adds a native menu that opens on right-click, Control-click,

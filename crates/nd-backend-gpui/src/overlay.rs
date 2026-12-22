@@ -61,6 +61,10 @@ const GAP: f32 = 4.;
 /// A panel's top edge sits this far down the window, as a fraction of its height.
 const PANEL_TOP: f32 = 0.18;
 
+fn flip_menu(height: Pixels, above: Pixels, below: Pixels) -> bool {
+    height > below && above > below
+}
+
 /// Where each open submenu was last placed, in window coordinates, by depth.
 type Placed = Rc<RefCell<std::collections::BTreeMap<usize, Bounds<Pixels>>>>;
 
@@ -962,8 +966,8 @@ impl Build<'_> {
                 let x = px(at.x).min(viewport.width - margin - size.width).max(margin);
                 let mut y = if above { px(at.y) - size.height } else { px(at.y) };
                 if !above
-                    && y + size.height > viewport.height - margin
                     && let Some(button) = button
+                    && flip_menu(size.height, px(button.origin.y) - margin, viewport.height - margin - y)
                 {
                     y = px(button.origin.y) - size.height;
                 }
@@ -1671,6 +1675,19 @@ impl IntoElement for Beside {
 #[cfg(test)]
 mod tests {
     use nd_gpui::gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn a_tall_menu_uses_the_side_with_more_room() {
+        for (height, above, below, flip) in [
+            (201., 100., 200., false),
+            (201., 200., 100., true),
+            (201., 200., 200., false),
+            (200., 240., 200., false),
+            (200., 200., 199., true),
+        ] {
+            assert_eq!(super::flip_menu(px(height), px(above), px(below)), flip);
+        }
+    }
 
     /// A submenu to the right of the pointer: moves toward its near edge aim, others do not.
     #[test]
