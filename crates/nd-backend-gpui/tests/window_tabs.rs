@@ -1030,6 +1030,78 @@ mod gate_m6 {
         assert!(failed.is_empty(), "{} presses went astray:\n{}", failed.len(), failed.join("\n"));
     }
 
+    /// The selected tab gives up the space before its title, then its padding, for its close
+    /// button, down to the button's own width.
+    pub fn a_narrow_selected_tab_keeps_its_close_button() {
+        let mut failed = Vec::new();
+        let mut narrowest = f32::MAX;
+        for count in [2, 4, 6, 8] {
+            let (mut cx, log) = (headless(), Shared::default());
+            let host = cx.update(|cx| {
+                GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                    for n in 1..=count {
+                        open_tab(app, "t", n, (480., 300.), &log);
+                    }
+                })
+            });
+            host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+            let t = log.borrow().opened.clone();
+            log.borrow_mut().held.extend(&t);
+            let mut r = Rig { cx, host, log, t: t.clone(), u: vec![] };
+            let handle = r.handle(t[0]);
+            for width in [480., 420., 380., 340., 320., 300., 280., 270., 260., 250.] {
+                resize(&mut r.cx, handle, width);
+                r.settle();
+                for (i, tab) in [(0, t[0]), (count - 1, t[count - 1])] {
+                    r.cx.update(|cx| r.host.update(cx, |app| app.activate_window(tab)));
+                    r.settle();
+                    let layout = r.group(tab).layout;
+                    let at = layout.tabs[i];
+                    if at.size.width < 24. {
+                        continue;
+                    }
+                    narrowest = narrowest.min(at.size.width);
+                    let case = format!("tab {i} of {count}, {} wide", at.size.width);
+                    let Some(close) = layout.closes[i] else {
+                        failed.push(format!("{case}: no close button"));
+                        continue;
+                    };
+                    let inside = close.origin.x >= at.origin.x
+                        && close.origin.x + close.size.width <= at.origin.x + at.size.width;
+                    if !inside || close.size.width != 24. {
+                        failed.push(format!("{case}: the button is {close:?} in {at:?}"));
+                    }
+                    r.click(tab, center(&close));
+                    let closes = std::mem::take(&mut r.log.borrow_mut().closes);
+                    if closes != [tab] {
+                        failed.push(format!("{case}: the button closed {closes:?}"));
+                    }
+                }
+            }
+        }
+        assert!(narrowest < 28., "the narrowest tab was {narrowest}");
+        for (width, i, id) in [240., 200., 170., 150.].into_iter().flat_map(|w| [(w, 1, "b"), (w, 2, "c")]) {
+            let mut s = strip(TabStyle::Strip);
+            s.host.backend().set_theme(theme(nd_theme::Preset::Adwaita, true));
+            let handle = s.host.window_handle(s.window).expect("open");
+            resize(&mut s.cx, handle, width);
+            s.settle();
+            s.click(center(&s.layout().tabs[i]));
+            s.take();
+            let layout = s.layout();
+            let Some(close) = layout.closes[i] else {
+                failed.push(format!("strip tab {i}, {} wide: no close button", layout.tabs[i].size.width));
+                continue;
+            };
+            s.click(center(&close));
+            let log = s.take();
+            if log != [format!("close {id}")] {
+                failed.push(format!("strip tab {i}, {width} wide: {log:?}"));
+            }
+        }
+        assert!(failed.is_empty(), "{} wrong:\n{}", failed.len(), failed.join("\n"));
+    }
+
     pub fn gpui_window_tabs_group_by_name() {
         let r = open(3, 1, false);
         let handle = r.handle(r.t[0]);
@@ -1705,6 +1777,10 @@ fn main() {
         ("gate_m6::a_strips_highlight_stays_off_the_add_button", gate_m6::a_strips_highlight_stays_off_the_add_button),
         ("gate_m6::every_tab_knows_the_windows_origin", gate_m6::every_tab_knows_the_windows_origin),
         ("gate_m6::crowded_tabs_take_their_own_presses", gate_m6::crowded_tabs_take_their_own_presses),
+        (
+            "gate_m6::a_narrow_selected_tab_keeps_its_close_button",
+            gate_m6::a_narrow_selected_tab_keeps_its_close_button,
+        ),
         ("gate_m6::gpui_window_tabs_group_by_name", gate_m6::gpui_window_tabs_group_by_name),
         ("gate_m6::gpui_window_tabs_click_selects", gate_m6::gpui_window_tabs_click_selects),
         ("gate_m6::gpui_window_tabs_close_holds_or_closes", gate_m6::gpui_window_tabs_close_holds_or_closes),

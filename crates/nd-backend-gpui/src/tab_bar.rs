@@ -546,19 +546,29 @@ pub(crate) fn tab_bar_at(
                 .pr(px(if tab.closable { 4. } else { 8. }))
                 .child(div().flex_1().min_w_0().truncate().child(tab.title.clone()))
                 .children(close),
-            None => element
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .h(look.tab_height)
-                .px(look.padding)
-                .gap(look.padding)
-                // The close button's width on the leading side too, so the title centres in the tab.
-                .child(div().flex_none().w(look.button))
-                .child(
-                    div().flex_1().min_w_0().flex().justify_center().child(div().truncate().child(tab.title.clone())),
-                )
-                .child(close.unwrap_or_else(|| div().flex_none().w(look.button).into_any_element())),
+            None => {
+                let title =
+                    div().flex_1().min_w_0().flex().justify_center().child(div().truncate().child(tab.title.clone()));
+                let element = element.flex_1().min_w_0().overflow_hidden().h(look.tab_height);
+                match close {
+                    // The button outlasts everything before it as the tab narrows. The tab's padding is
+                    // all before the title, where the button may cover it.
+                    Some(close) if selected => element
+                        .justify_end()
+                        .pl(look.padding * 2.)
+                        .child(div().flex_shrink_1().min_w_0().w(look.button))
+                        .child(title.pr(look.padding))
+                        .child(close)
+                        .child(div().flex_shrink(0.01).min_w_0().w(look.padding)),
+                    // The close button's width on the leading side too, so the title centres in the tab.
+                    close => element
+                        .px(look.padding)
+                        .gap(look.padding)
+                        .child(div().flex_none().w(look.button))
+                        .child(title)
+                        .child(close.unwrap_or_else(|| div().flex_none().w(look.button).into_any_element())),
+                }
+            }
         };
         element = match (selected, fluent) {
             (true, Some(f)) => {
