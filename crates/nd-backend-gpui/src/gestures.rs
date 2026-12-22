@@ -168,16 +168,19 @@ fn hit_start(
 }
 
 /// Nodes under `at`, innermost first: from the hit start, into the topmost child (the last
-/// painted) whose bounds contain the point.
+/// painted) whose bounds contain the point. `bound` names the nodes that take a gesture without
+/// a [`GestureSet`] of their own.
 fn hit_path(
     nodes: &HashMap<NodeId, Node>,
     bounds: &HashMap<NodeId, Rect>,
     root: NodeId,
     at: Point,
     scroll: bool,
+    bound: &dyn Fn(NodeId) -> bool,
 ) -> Vec<NodeId> {
     let Some(root) = hit_start(nodes, bounds, root, at, scroll) else { return Vec::new() };
-    let mut path = descend(nodes, bounds, root, at);
+    let takes = |n: &NodeId| bound(*n) || nodes.get(n).and_then(gestures_of).is_some();
+    let mut path = descend(nodes, bounds, root, at, &takes);
     path.reverse();
     // A press on a button is the button's: the row or list around it neither taps, selects nor
     // drags. A wheel still scrolls what holds the button.
@@ -196,7 +199,13 @@ fn hit_path(
 /// A child painted at no size is still searched: a toolbar split over libadwaita's panes takes
 /// no room itself and draws its items in the panes' header bars, so a tap on one (Messages'
 /// conversation title) has to reach it through the bar.
-fn descend(nodes: &HashMap<NodeId, Node>, bounds: &HashMap<NodeId, Rect>, node: NodeId, at: Point) -> Vec<NodeId> {
+fn descend(
+    nodes: &HashMap<NodeId, Node>,
+    bounds: &HashMap<NodeId, Rect>,
+    node: NodeId,
+    at: Point,
+    takes: &dyn Fn(&NodeId) -> bool,
+) -> Vec<NodeId> {
     let mut first: Option<Vec<NodeId>> = None;
     if let Some(n) = nodes.get(&node) {
         for c in n.children.iter().rev() {
@@ -204,15 +213,15 @@ fn descend(nodes: &HashMap<NodeId, Node>, bounds: &HashMap<NodeId, Rect>, node: 
             let (b, inside) = nodes.get(c).and_then(|n| scaled(n, b, at)).unwrap_or((*b, at));
             if !contains(&b, at) {
                 if b.size.width <= 0. || b.size.height <= 0. {
-                    let path = descend(nodes, bounds, *c, inside);
-                    if path.iter().any(|p| nodes.get(p).and_then(gestures_of).is_some()) {
+                    let path = descend(nodes, bounds, *c, inside, takes);
+                    if path.iter().any(takes) {
                         return std::iter::once(node).chain(path).collect();
                     }
                 }
                 continue;
             }
-            let path = descend(nodes, bounds, *c, inside);
-            if path.iter().any(|p| nodes.get(p).and_then(gestures_of).is_some()) {
+            let path = descend(nodes, bounds, *c, inside, takes);
+            if path.iter().any(takes) {
                 return std::iter::once(node).chain(path).collect();
             }
             first.get_or_insert(path);
@@ -437,7 +446,7 @@ impl Gestures {
     }
 
     fn with_hit<R>(&self, (nodes, bounds, root): Tree<'_>, at: Point, f: impl FnOnce(&[HitEntry<'_>]) -> R) -> R {
-        let path = hit_path(nodes, bounds, root, at, false);
+        let path = hit_path(nodes, bounds, root, at, false, &|_| false);
         let hit: Vec<HitEntry<'_>> = path
             .iter()
             .filter_map(|n| {
@@ -498,9 +507,13 @@ impl Gestures {
     ) -> Vec<Output> {
         let mut windows = self.windows.borrow_mut();
         let w = windows.entry(window).or_insert_with(|| self.window_state());
-        let path = hit_path(tree.0, tree.1, tree.2, at, true);
         #[cfg(target_os = "linux")]
         let bound = self.bound.borrow();
+        #[cfg(target_os = "linux")]
+        let is_bound = |n| w.adwaita && bound.contains_key(&n);
+        #[cfg(not(target_os = "linux"))]
+        let is_bound = |_| false;
+        let path = hit_path(tree.0, tree.1, tree.2, at, true, &is_bound);
         let hit: Vec<_> = path
             .iter()
             .filter_map(|n| {
@@ -1057,7 +1070,7 @@ mod tests {
         ]);
         let full = Rect::new(0., 0., 100., 100.);
         let bounds = HashMap::from([(root, full), (content, full), (layer, full)]);
-        let path = hit_path(&nodes, &bounds, root, Point { x: 50., y: 50. }, false);
+        let path = hit_path(&nodes, &bounds, root, Point { x: 50., y: 50. }, false, &|_| false);
         assert_eq!(path, vec![content, root], "the tap reaches the content under the empty layer");
     }
 
@@ -1076,8 +1089,8 @@ mod tests {
             (bar, Rect::new(0., 0., 0., 0.)),
             (title, Rect::new(40., 0., 20., 10.)),
         ]);
-        assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 50., y: 5. }, false), vec![title, bar, root]);
-        assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 50., y: 50. }, false), vec![content, root]);
+        assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 50., y: 5. }, false, &|_| false), vec![title, bar, root]);
+        assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 50., y: 50. }, false, &|_| false), vec![content, root]);
     }
 
     #[test]
@@ -1095,8 +1108,11 @@ mod tests {
             (tile, Rect::new(123., 40., 52., 39.)),
             (label, Rect::new(6., 40., 52., 39.)),
         ]);
-        assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 32., y: 60. }, false), vec![label, tile, root]);
-        assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 149., y: 60. }, false), vec![root]);
+        assert_eq!(
+            hit_path(&nodes, &bounds, root, Point { x: 32., y: 60. }, false, &|_| false),
+            vec![label, tile, root]
+        );
+        assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 149., y: 60. }, false, &|_| false), vec![root]);
     }
 
     #[test]
@@ -1109,6 +1125,6 @@ mod tests {
         ]);
         let full = Rect::new(0., 0., 100., 100.);
         let bounds = HashMap::from([(root, full), (under, full), (over, full)]);
-        assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 50., y: 50. }, false), vec![over, root]);
+        assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 50., y: 50. }, false, &|_| false), vec![over, root]);
     }
 }

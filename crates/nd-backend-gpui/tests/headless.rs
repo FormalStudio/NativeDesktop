@@ -1074,6 +1074,49 @@ mod gate_m4 {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn adwaita_docked_sidebar_scrolls_under_an_empty_overlay() {
+        use nd_components::{scaffold, sidebar, source_node, source_tree};
+        use nd_ui::backend::Backend;
+        struct Docked;
+        impl Render for Docked {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let nodes = (0..40).map(|i| source_node(format!("item-{i}"), format!("Item {i}")));
+                scaffold()
+                    .sidebar(sidebar().width(px(240.)).child(source_tree("tree").nodes(nodes)))
+                    .content(div().size_full())
+                    .overlay(div().size_full())
+            }
+        }
+        let mut cx = headless();
+        let host = cx.update(|cx| GpuiHost::builder().quit_when_empty(false).start(cx, |_| {}));
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        let view = cx.update(|cx| {
+            host.update(cx, |app| {
+                let opts = WindowOptions::main("docked").size(size(px(800.), px(500.)));
+                app.open_window(opts, |_, cx| cx.new(|_| Docked))
+            })
+        });
+        settle(&mut cx, &host);
+        let tree = by_test_id(&host, view.id(), "tree").id;
+        let top = || host.backend().probe(tree).parts[0].1.origin.y;
+        let before = top();
+        send(
+            &mut cx,
+            &host,
+            view.id(),
+            PlatformInput::Scroll(ScrollEvent {
+                position: point(px(100.), px(300.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-40.))),
+                modifiers: Default::default(),
+                touch_phase: TouchPhase::Started,
+                source: ScrollSource::Pointer,
+            }),
+        );
+        settle(&mut cx, &host);
+        assert_eq!(top(), before - 40.);
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn adwaita_held_glow_clears_on_the_first_frame_that_fits() {
         use nd_components::{ShelfHandle, form, shelf, source_node, source_tree};
 
@@ -2149,6 +2192,11 @@ fn main() {
         ("gate_m4::adwaita_revealed_sidebar_scrolls", gate_m4::adwaita_revealed_sidebar_scrolls),
         #[cfg(target_os = "linux")]
         ("gate_m4::fluent_sidebar_scrolls", gate_m4::fluent_sidebar_scrolls),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m4::adwaita_docked_sidebar_scrolls_under_an_empty_overlay",
+            gate_m4::adwaita_docked_sidebar_scrolls_under_an_empty_overlay,
+        ),
         #[cfg(target_os = "linux")]
         (
             "gate_m4::adwaita_held_glow_clears_on_the_first_frame_that_fits",
