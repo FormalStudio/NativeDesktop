@@ -77,7 +77,7 @@ fn stage_appdir(project: &Project, exe: &Path, work: &Path) -> Result<PathBuf> {
     }
 
     let source = project.config.app.icon.as_deref().context("app.icon is required for an AppImage (a 1024 px PNG)")?;
-    let image = icon::load(&icon::png_source(&project.resolve(source)))?;
+    let image = icon::load(&icon::png_source(&project.resolve(source))?)?;
     icon::write_png(&image, 512, &appdir.join(format!("{id}.png")))?;
     for size in [64u32, 128, 256, 512] {
         let dir = appdir.join(format!("usr/share/icons/hicolor/{size}x{size}/apps"));

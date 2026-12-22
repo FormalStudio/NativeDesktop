@@ -28,9 +28,15 @@ pub fn load(path: &Path) -> Result<RgbaImage> {
 
 /// What Linux and Windows packages draw `app.icon` from: itself, or beside an Icon Composer bundle
 /// the PNG of the same name (`icon.png` for `icon.icon`), as `nd::build::app()` does.
-pub fn png_source(icon: &Path) -> PathBuf {
+pub fn png_source(icon: &Path) -> Result<PathBuf> {
+    if icon.extension().is_none_or(|e| e != "icon") {
+        return Ok(icon.to_owned());
+    }
     let png = icon.with_extension("png");
-    if icon.extension().is_some_and(|e| e == "icon") && png.is_file() { png } else { icon.to_owned() }
+    if !png.is_file() {
+        bail!("{}: Icon Composer bundles cannot be drawn from; add {}", icon.display(), png.display());
+    }
+    Ok(png)
 }
 
 pub fn resized(image: &RgbaImage, size: u32) -> RgbaImage {
@@ -107,10 +113,12 @@ mod tests {
     fn a_bundle_icon_falls_back_to_the_png_beside_it() {
         let dir = tempfile::tempdir().unwrap();
         let (bundle, png) = (dir.path().join("icon.icon"), dir.path().join("icon.png"));
-        assert_eq!(png_source(&bundle), bundle, "no PNG: loading the bundle says so");
+        let missing = png_source(&bundle).unwrap_err().to_string();
+        assert!(missing.contains(&format!("add {}", png.display())), "{missing}");
+        assert!(!missing.contains("app.icon"), "{missing}");
         test_png(&png, 512);
-        assert_eq!(load(&png_source(&bundle)).unwrap().width(), 512);
-        assert_eq!(png_source(&png), png);
+        assert_eq!(load(&png_source(&bundle).unwrap()).unwrap().width(), 512);
+        assert_eq!(png_source(&png).unwrap(), png);
     }
 
     #[test]
