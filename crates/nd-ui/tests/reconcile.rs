@@ -463,6 +463,37 @@ fn sidebar_and_list_layout() {
 }
 
 #[test]
+fn a_resized_window_rebuilds_the_root_for_its_new_viewport_once() {
+    struct Responsive(Rc<Cell<usize>>);
+    impl Render for Responsive {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.set(self.0.get() + 1);
+            let viewport = window.viewport_size();
+            text(if viewport.width < 540. {
+                "compact"
+            } else if viewport.height < 500. {
+                "short"
+            } else {
+                "wide"
+            })
+        }
+    }
+    let renders = Rc::new(Cell::new(0));
+    let mut cx = TestApp::new();
+    let w = cx.open_window(WINDOW, |_, cx| cx.new(|_| Responsive(renders.clone()))).id();
+    assert!(find_text(&cx, "wide").is_some());
+    for (width, height, expected) in [(400., 600., "compact"), (800., 600., "wide"), (800., 400., "short")] {
+        let before = renders.get();
+        cx.resize_window(w, Size { width, height });
+        cx.run_until_idle();
+        assert!(find_text(&cx, expected).is_some());
+        cx.resize_window(w, Size { width, height });
+        cx.run_until_idle();
+        assert_eq!(renders.get(), before + 1);
+    }
+}
+
+#[test]
 fn closing_a_window_releases_every_node() {
     let mut cx = TestApp::new();
     let window = cx.open_window(WINDOW, |_, cx| cx.new(|_| Keyed { order: vec!["a", "b"] }));

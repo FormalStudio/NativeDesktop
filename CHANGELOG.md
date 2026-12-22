@@ -5,6 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
+- Resizing a window renders its root again when the viewport changes. A view reading
+  `window.viewport_size()` now picks the right layout on the first resize.
+
 - GPUI tables show a sort icon beside the column title. On Adwaita, keyboard focus gives
   inset content rows the accent selection while sidebar rows keep their neutral fill.
 

@@ -867,10 +867,14 @@ impl App {
     pub fn resize_window(&mut self, id: WindowId, size: Size) {
         let Some(slot) = self.windows.get_mut(&id) else { return };
         if let Some(window) = slot.window.as_mut() {
+            if window.viewport_size() == size {
+                return;
+            }
             window.set_viewport_size(size);
         }
         if let Some(tree) = slot.tree.as_mut() {
             tree.resize(size);
+            self.dirty.insert(tree.root_view_id());
         }
     }
 

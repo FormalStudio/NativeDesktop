@@ -35,6 +35,9 @@ forward and returns `None`. On macOS, it's a fixed-size preference-style window,
 
 <!-- docs:snippet examples/chrome/src/lib.rs#settings-window -->
 
+The root view renders again when the viewport changes size, including when the window manager
+adjusts the initial size. Read `window.viewport_size()` in `render` to choose a compact layout.
+
 ## Several windows
 
 You can open as many windows as you need. Each `open_window` call creates an independent OS
