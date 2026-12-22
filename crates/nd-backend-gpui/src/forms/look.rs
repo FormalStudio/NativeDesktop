@@ -238,7 +238,7 @@ impl FormLook {
         let body = theme.text_styles[nd_theme::TextStyle::Body];
         Self {
             preset: theme.preset,
-            control_height: px(34.).max(body.line_height + px(14.)),
+            control_height: theme.control.regular,
             radius: theme.radius.md,
             popover_radius: theme.radius.xl,
             popover_inset: px(6.),
@@ -300,7 +300,7 @@ impl FormLook {
             spinner_seconds: 1.2,
             // `modelbutton`: 32 px rows at the button radius, 10% of the text colour hovered or
             // selected.
-            menu_row_height: px(32.).max(body.line_height + px(12.)),
+            menu_row_height: theme.control.menu_row,
             menu_hover: tint(0.1),
             menu_highlight: tint(0.1),
             ring_settles: true,
@@ -382,7 +382,7 @@ impl FormLook {
             slider_min_length: px(140.),
             spinner_size: px(18.),
             spinner_seconds: 0.9,
-            menu_row_height: adwaita.control_height,
+            control_height: px(34.),
             menu_hover: adwaita.fill_hover,
             menu_highlight: adwaita.fill_active,
             ring_settles: false,
@@ -524,7 +524,6 @@ impl FormLook {
             subtle_active: if dark { with_alpha(ink, 0.039) } else { with_alpha(black, 0.024) },
             item_pill: true,
             // ComboBoxItem: 5 and 7 px around a 21 px line, measured in the WinUI 3 Gallery.
-            menu_row_height: px(33.),
             popover_pad: (px(5.), px(6.)),
             item_gap: px(4.),
             menu_over: true,
@@ -671,18 +670,22 @@ pub(crate) fn cubic_bezier(c: [f32; 4], x: f32) -> f32 {
 mod tests {
     use nd_theme::{Metrics, Palette, Preset, Scheme, Theme};
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn adwaita_fields_grow_with_the_body_style() {
-        let mut metrics = Metrics::preset(Preset::Adwaita);
-        let body = &mut metrics.text_styles[nd_theme::TextStyle::Body];
-        body.size = nd_gpui::gpui::px(21.);
-        body.line_height = nd_gpui::gpui::px(30.);
-        let palette = Palette::baked_for(Preset::Adwaita, Scheme::Light);
-        let theme = Theme::derive(Preset::Adwaita, Scheme::Light, palette, metrics, 1.);
-        let form = super::FormLook::of(&theme);
-        assert_eq!(form.text_size.as_f32(), 21.);
-        assert_eq!(form.line_height.as_f32(), 30.);
-        assert_eq!(form.control_height.as_f32(), 44.);
+    fn adwaita_forms_and_toolbar_share_whole_pixel_heights() {
+        let mut registry = nd_theme::ThemeRegistry::new(Preset::Adwaita);
+        for family in ["Adwaita Sans 11", "Geist 11"] {
+            for (scale, regular, row) in [(1., 34., 32.), (1.25, 43., 40.), (1.5, 51., 48.)] {
+                let fonts = nd_theme::fonts::desktop_fonts(Some(family), Some("Monospace 11"), Some(scale));
+                registry.set_os(nd_theme::OsTheme { fonts, ..Default::default() });
+                let theme = registry.app_theme();
+                let form = super::FormLook::of(theme);
+                assert_eq!(form.control_height, theme.control.regular);
+                assert_eq!(form.control_height.as_f32(), regular);
+                assert_eq!(form.menu_row_height.as_f32(), row);
+                assert!(form.line_height < form.control_height);
+            }
+        }
     }
 
     #[test]

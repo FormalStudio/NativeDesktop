@@ -131,6 +131,7 @@ pub struct ControlHeights {
     pub large: Pixels,
     /// Shortest row of a grouped list or settings form, a regular control plus its padding.
     pub row: Pixels,
+    pub menu_row: Pixels,
 }
 
 /// Point sizes of the text styles.
@@ -304,11 +305,12 @@ impl Metrics {
             content_width: px(width),
         };
         let radii = |sm, md, lg, xl| Radii { sm: px(sm), md: px(md), lg: px(lg), xl: px(xl) };
-        let controls = |small, regular, large, row| ControlHeights {
+        let controls = |small, regular, large, row, menu_row| ControlHeights {
             small: px(small),
             regular: px(regular),
             large: px(large),
             row: px(row),
+            menu_row: px(menu_row),
         };
         let scale = |caption, footnote, body, headline, title, large_title| TypeScale {
             caption: px(caption),
@@ -323,7 +325,7 @@ impl Metrics {
             Preset::MacOs => Metrics {
                 spacing: spacing(4., 8., 12., 20., 32., 20., 680.),
                 radius: radii(4., 6., 10., 16.),
-                control: controls(22., 28., 34., 40.),
+                control: controls(22., 28., 34., 40., 34.),
                 type_scale: scale(10., 10., 13., 13., 22., 26.),
                 // NSFont's text styles: line heights are NSLayoutManager's default for each.
                 text_styles: TextStyles::from_rows([
@@ -362,7 +364,7 @@ impl Metrics {
             Preset::Fluent => Metrics {
                 spacing: spacing(4., 8., 12., 16., 24., 24., 720.),
                 radius: radii(2., 4., 8., 12.),
-                control: controls(24., 32., 40., 48.),
+                control: controls(24., 32., 40., 48., 33.),
                 type_scale: scale(12., 12., 14., 14., 20., 28.),
                 // WinUI's type ramp: Title Large, Title, Subtitle, Body Large, Body Strong for
                 // the headline, Caption for the small styles.
@@ -406,7 +408,7 @@ impl Metrics {
                 // libadwaita's `$button_radius` (buttons, entries, rows, menu items), `$card_radius`
                 // (boxed lists, cards) and `$popover_radius` (popovers, dialogs); checks round at 6.
                 radius: radii(6., 9., 12., 15.),
-                control: controls(24., 34., 42., 50.),
+                control: controls(24., 34., 42., 50., 32.),
                 type_scale: scale(11., 12., 14., 14., 20., 26.),
                 text_styles: adwaita_text_styles(),
                 fonts: Fonts { body: font("Adwaita Sans"), rounded: font("Adwaita Sans"), mono: font("Adwaita Mono") },
@@ -431,7 +433,7 @@ impl Metrics {
             Preset::Plain => Metrics {
                 spacing: spacing(4., 8., 12., 16., 24., 16., 680.),
                 radius: radii(4., 6., 8., 12.),
-                control: controls(24., 32., 40., 48.),
+                control: controls(24., 32., 40., 48., 34.),
                 type_scale: scale(12., 12., 14., 14., 20., 28.),
                 text_styles: adwaita_text_styles(),
                 fonts: Fonts { body: font("Noto Sans"), rounded: font("Noto Sans"), mono: font("Noto Sans Mono") },
@@ -449,6 +451,14 @@ impl Metrics {
                     glass: Material::Opaque,
                 },
             },
+        }
+    }
+
+    pub(crate) fn scale_adwaita_controls(&mut self, styles: TextStyles) {
+        let factor = styles[TextStyle::Body].size.as_f32() / ADWAITA_BODY_PX;
+        let ControlHeights { small, regular, large, row, menu_row } = &mut self.control;
+        for height in [small, regular, large, row, menu_row] {
+            *height = px((height.as_f32() * factor).round());
         }
     }
 
@@ -501,6 +511,8 @@ impl Metrics {
         self
     }
 }
+
+pub(crate) const ADWAITA_BODY_PX: f32 = 11. * 96. / 72.;
 
 fn adwaita_text_styles() -> TextStyles {
     TextStyles::from_rows([

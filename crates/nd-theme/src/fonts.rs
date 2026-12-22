@@ -187,7 +187,7 @@ mod desktop {
                 }
             })
             .filter(|s| s.is_finite() && *s > 0.)
-            .unwrap_or(base);
+            .unwrap_or(crate::preset::ADWAITA_BODY_PX);
         let factor = size / base * if scale.is_finite() && scale > 0. { scale } else { 1. };
         for style in TextStyle::ALL {
             styles[style].size *= factor;
