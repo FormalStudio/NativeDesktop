@@ -23,6 +23,7 @@ pub struct ChromeContext {
     pub window: WindowId,
     /// Pinned position (`window_controls().at(..)`); `None` means the OS side.
     pub at: Option<Point>,
+    pub in_titlebar: bool,
     pub look: Look,
 }
 

@@ -769,7 +769,7 @@ impl<'a> Build<'a> {
             NodeKind::Widget(_) if is_button(node.kind) => self.button(id, node, window, cx),
             NodeKind::Widget(w) if w.type_id == std::any::TypeId::of::<WindowControls>() => {
                 let props = node.props.downcast_ref::<WindowControlsProps>().expect("WindowControlsProps");
-                self.window_controls(props, window)
+                self.window_controls(node, props, window)
             }
             // Its bounds are its content's, which the overlay layer places and records after this
             // node's placeholder.
@@ -1248,7 +1248,6 @@ impl<'a> Build<'a> {
         // button's font: a player's play button over its skips.
         let icon = props.style.text.font_size.map_or(px(16.), |s| s.to_pixels(px(16.)));
         button = match (glyph, leading) {
-            // `button.image-button`: 34 px square; `button.text-button`: 17 px each side, 34 tall.
             (Some(g), _) if adwaita.is_some() => {
                 button.size(px(34.)).child(crate::forms::glyph::glyph(g, icon, ink, px(1.75)))
             }
@@ -1258,17 +1257,17 @@ impl<'a> Build<'a> {
                 .pl(px(10.))
                 .pr(px(12.))
                 .py(px(4.))
-                .min_h(px(if fluent.is_some() {
-                    32.
+                .min_h(if fluent.is_some() {
+                    px(32.)
                 } else if adwaita.is_some() {
-                    34.
+                    theme.control.regular
                 } else {
-                    0.
-                }))
+                    px(0.)
+                })
                 .child(crate::forms::glyph::glyph(g, px(16.), ink, px(1.75)))
                 .child(label),
             (None, None) if adwaita.is_some() => {
-                button.min_h(px(34.)).px(px(17.)).font_weight(gpui::FontWeight::BOLD).child(label)
+                button.min_h(theme.control.regular).px(px(17.)).font_weight(gpui::FontWeight::BOLD).child(label)
             }
             // WinUI's ButtonPadding (11, 5, 11, 6) inside a 1 px border, 32 px tall.
             (None, None) if fluent.is_some() => button.px(px(11.)).min_h(px(32.)).child(label),
@@ -1380,8 +1379,9 @@ impl<'a> Build<'a> {
 
     /// The OS's own controls where it draws them (macOS traffic lights, server decorations);
     /// drawn buttons only under client-side decorations, for the actions the compositor offers.
-    fn window_controls(&self, props: &WindowControlsProps, window: &mut gpui::Window) -> AnyElement {
-        let cx = ChromeContext { window: self.window_id, at: props.at, look: self.look() };
+    fn window_controls(&self, node: &Node, props: &WindowControlsProps, window: &mut gpui::Window) -> AnyElement {
+        let in_titlebar = node.parent.and_then(|id| self.nodes.get(&id)).is_some_and(crate::window_tabs::is_title_row);
+        let cx = ChromeContext { window: self.window_id, at: props.at, in_titlebar, look: self.look() };
         if let Some(custom) = self.hooks.window_controls(&cx, window) {
             return custom;
         }

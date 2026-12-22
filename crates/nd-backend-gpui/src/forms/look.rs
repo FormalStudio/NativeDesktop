@@ -18,7 +18,7 @@ pub struct Elevation {
 pub struct FormLook {
     /// The look these values are for.
     pub preset: nd_theme::Preset,
-    /// Height of single-line controls: fields, pop-up buttons, segmented controls, steppers.
+    /// Height of pop-up buttons, segmented controls and steppers.
     pub control_height: Pixels,
     /// Corner radius of fields, buttons, segments and popover items.
     pub radius: Pixels,
@@ -223,6 +223,14 @@ pub struct FormLook {
 }
 
 impl FormLook {
+    pub fn entry_height(&self) -> Pixels {
+        if self.preset == nd_theme::Preset::Adwaita {
+            px(34.).max(self.line_height.ceil())
+        } else {
+            self.control_height
+        }
+    }
+
     /// The Linux look on libadwaita's stylesheet: 34 px controls at the 9 px button radius,
     /// fills of the text colour at 10% (15% hovered, 30% pressed), troughs at 15% (20% hovered,
     /// 25% pressed), a 46x26 switch and 20 px checks, a 6 px slider trough and 8 px progress
@@ -670,21 +678,31 @@ pub(crate) fn cubic_bezier(c: [f32; 4], x: f32) -> f32 {
 mod tests {
     use nd_theme::{Metrics, Palette, Preset, Scheme, Theme};
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn adwaita_forms_and_toolbar_share_whole_pixel_heights() {
+    fn adwaita_controls_grow_only_when_the_line_needs_room() {
+        use nd_gpui::gpui::px;
+        use nd_theme::TextStyle::Body;
         let mut registry = nd_theme::ThemeRegistry::new(Preset::Adwaita);
-        for family in ["Adwaita Sans 11", "Geist 11"] {
-            for (scale, regular, row) in [(1., 34., 32.), (1.25, 43., 40.), (1.5, 51., 48.)] {
-                let fonts = nd_theme::fonts::desktop_fonts(Some(family), Some("Monospace 11"), Some(scale));
-                registry.set_os(nd_theme::OsTheme { fonts, ..Default::default() });
-                let theme = registry.app_theme();
-                let form = super::FormLook::of(theme);
-                assert_eq!(form.control_height, theme.control.regular);
-                assert_eq!(form.control_height.as_f32(), regular);
-                assert_eq!(form.menu_row_height.as_f32(), row);
-                assert!(form.line_height < form.control_height);
-            }
+        for (size, line, button, entry, menu) in [
+            (13.33, 17., 34., 34., 32.),
+            (14.67, 18., 34., 34., 32.),
+            (14.67, 20., 34., 34., 32.),
+            (18.33, 23., 34., 34., 32.),
+            (18.33, 24., 34., 34., 32.),
+            (22., 27., 37., 34., 32.),
+            (22., 29., 39., 34., 32.),
+            (29.33, 36., 46., 36., 36.),
+        ] {
+            let mut styles = Metrics::preset(Preset::Adwaita).text_styles;
+            styles[Body].size = px(size);
+            styles[Body].line_height = px(line);
+            let mut os = nd_theme::OsTheme::default();
+            os.fonts.text_styles = Some(styles);
+            registry.set_os(os);
+            let form = super::FormLook::of(registry.app_theme());
+            assert_eq!(form.control_height, px(button));
+            assert_eq!(form.entry_height(), px(entry));
+            assert_eq!(form.menu_row_height, px(menu));
         }
     }
 

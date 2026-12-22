@@ -455,11 +455,15 @@ impl Metrics {
     }
 
     pub(crate) fn scale_adwaita_controls(&mut self, styles: TextStyles) {
-        let factor = styles[TextStyle::Body].size.as_f32() / ADWAITA_BODY_PX;
-        let ControlHeights { small, regular, large, row, menu_row } = &mut self.control;
-        for height in [small, regular, large, row, menu_row] {
-            *height = px((height.as_f32() * factor).round());
-        }
+        let line = styles[TextStyle::Body].line_height.ceil();
+        let c = &mut self.control;
+        let row_padding = c.row - c.regular;
+        let button = line + px(10.);
+        c.small = c.small.max(line);
+        c.regular = c.regular.max(button);
+        c.large = c.large.max(button);
+        c.row = c.regular + row_padding;
+        c.menu_row = c.menu_row.max(line);
     }
 
     /// The preset with every value the OS published replacing its own.

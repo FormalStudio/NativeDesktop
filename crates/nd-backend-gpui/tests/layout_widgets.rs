@@ -850,6 +850,25 @@ mod gate_m6 {
         );
     }
 
+    pub fn gpui_adwaita_header_keeps_icon_buttons_square_at_large_text_sizes() {
+        let mut o = open(Kind::Search);
+        let mut registry = registry(Scheme::Light);
+        let mut os = registry.os().clone();
+        let mut styles = registry.app_theme().text_styles;
+        let body = &mut styles[nd_theme::TextStyle::Body];
+        body.size = px(22.);
+        body.line_height = px(29.);
+        os.fonts.text_styles = Some(styles);
+        registry.set_os(os);
+        o.host.backend().set_theme(registry);
+        settle(&mut o.cx, &o.host);
+        let new = o.node("new").bounds.unwrap();
+        let toggle = o.node("nd-toolbar-item-1").bounds.unwrap();
+        assert_eq!(new.size.height, 39.);
+        assert_eq!((toggle.size.width, toggle.size.height), (34., 34.));
+        assert!((toggle.origin.y + 17. - (new.origin.y + 19.5)).abs() <= 0.5);
+    }
+
     /// GNOME's search pattern: the header holds a search toggle, and the search bar with the
     /// field slides out under it; Esc closes it again.
     pub fn gpui_toolbar_search_is_a_toggle_and_a_search_bar_on_linux() {
@@ -1421,6 +1440,10 @@ fn main() {
         ("gate_m6::gpui_alert_modal_covers_every_window", gate_m6::gpui_alert_modal_covers_every_window),
         ("gate_m6::gpui_alert_about_opens_and_closes", gate_m6::gpui_alert_about_opens_and_closes),
         ("gate_m6::gpui_header_bar_centres_its_title", gate_m6::gpui_header_bar_centres_its_title),
+        (
+            "gate_m6::gpui_adwaita_header_keeps_icon_buttons_square_at_large_text_sizes",
+            gate_m6::gpui_adwaita_header_keeps_icon_buttons_square_at_large_text_sizes,
+        ),
         (
             "gate_m6::gpui_toolbar_search_is_a_toggle_and_a_search_bar_on_linux",
             gate_m6::gpui_toolbar_search_is_a_toggle_and_a_search_bar_on_linux,

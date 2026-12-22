@@ -153,18 +153,20 @@ mod desktop {
             LazyLock::new(|| dconf("monospace-font-name").or_else(|| gsettings("monospace-font-name")));
         let body = body.or_else(|| BODY.as_deref());
         let mono = mono.or_else(|| MONO.as_deref());
-        let family = |description: Option<&str>, generic: &str| {
-            description
-                .and_then(pango_family)
-                .filter(|f| fontconfig::has_family(f))
-                .or_else(|| fontconfig::default_family(generic))
-                .map(Into::into)
-        };
+        let matched = fontconfig::resolve(body.and_then(pango_family), "sans-serif");
+        let text_styles = scale.map(|s| {
+            let mut styles = scaled_styles(body, s);
+            if let Some(height) = matched.line_height() {
+                let body = &mut styles[crate::TextStyle::Body];
+                body.line_height = (body.size * height).ceil();
+            }
+            styles
+        });
         SystemFonts {
-            body: family(body, "sans-serif"),
+            body: matched.family.map(Into::into),
             rounded: None,
-            mono: family(mono, "monospace"),
-            text_styles: scale.map(|s| scaled_styles(body, s)),
+            mono: fontconfig::resolve(mono.and_then(pango_family), "monospace").family.map(Into::into),
+            text_styles,
         }
     }
 
@@ -287,22 +289,47 @@ mod desktop {
     }
 
     mod fontconfig {
-        use std::ffi::{CStr, CString};
+        use std::ffi::{CStr, CString, OsStr};
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::PathBuf;
 
-        use fontconfig_sys::constants::FC_FAMILY;
+        use fontconfig_sys::constants::{FC_FAMILY, FC_FILE, FC_INDEX};
         use fontconfig_sys::{
             FcChar8, FcConfigSubstitute, FcDefaultSubstitute, FcFontMatch, FcMatchPattern, FcPatternAddString,
-            FcPatternCreate, FcPatternDestroy, FcPatternGetString, FcResultMatch, FcResultNoMatch,
+            FcPatternCreate, FcPatternDestroy, FcPatternGetInteger, FcPatternGetString, FcResultMatch, FcResultNoMatch,
         };
 
-        /// Every family name on fontconfig's best match for `family`.
-        fn matched(family: &str) -> Vec<String> {
-            let Ok(name) = CString::new(family) else { return Vec::new() };
-            let mut families = Vec::new();
+        #[derive(Default)]
+        pub(super) struct Match {
+            pub family: Option<String>,
+            file: Option<PathBuf>,
+            index: u32,
+        }
+
+        impl Match {
+            pub fn line_height(&self) -> Option<f32> {
+                let data = std::fs::read(self.file.as_ref()?).ok()?;
+                let face = ttf_parser::Face::parse(&data, self.index).ok()?;
+                let height = f32::from(face.ascender()) - f32::from(face.descender());
+                (height > 0.).then(|| height / f32::from(face.units_per_em()))
+            }
+        }
+
+        pub fn resolve(family: Option<String>, generic: &str) -> Match {
+            if let Some(family) = family
+                && let Some(font) = matched(&family, true)
+            {
+                return font;
+            }
+            matched(generic, false).unwrap_or_default()
+        }
+
+        fn matched(family: &str, exact: bool) -> Option<Match> {
+            let name = CString::new(family).ok()?;
             unsafe {
                 let pattern = FcPatternCreate();
                 if pattern.is_null() {
-                    return families;
+                    return None;
                 }
                 FcPatternAddString(pattern, FC_FAMILY.as_ptr(), name.as_ptr().cast::<FcChar8>());
                 FcConfigSubstitute(std::ptr::null_mut(), pattern, FcMatchPattern);
@@ -311,27 +338,30 @@ mod desktop {
                 let font = FcFontMatch(std::ptr::null_mut(), pattern, &mut result);
                 FcPatternDestroy(pattern);
                 if font.is_null() {
-                    return families;
+                    return None;
                 }
                 let mut value: *mut FcChar8 = std::ptr::null_mut();
+                let mut found = Match::default();
                 let mut index = 0;
                 while FcPatternGetString(font, FC_FAMILY.as_ptr(), index, &mut value) == FcResultMatch {
-                    families.push(CStr::from_ptr(value.cast()).to_string_lossy().into_owned());
+                    let actual = CStr::from_ptr(value.cast()).to_string_lossy();
+                    if !exact || actual.eq_ignore_ascii_case(family) {
+                        found.family = Some(if exact { family.to_owned() } else { actual.into_owned() });
+                        break;
+                    }
                     index += 1;
                 }
+                if FcPatternGetString(font, FC_FILE.as_ptr(), 0, &mut value) == FcResultMatch {
+                    let path = CStr::from_ptr(value.cast()).to_bytes();
+                    found.file = Some(OsStr::from_bytes(path).into());
+                    // FreeType stores the named instance above the collection's face index.
+                    let mut face = 0;
+                    FcPatternGetInteger(font, FC_INDEX.as_ptr(), 0, &mut face);
+                    found.index = face as u32 & 0xffff;
+                }
                 FcPatternDestroy(font);
+                found.family.is_some().then_some(found)
             }
-            families
-        }
-
-        /// What fontconfig substitutes for a generic family (`sans-serif`, `monospace`).
-        pub fn default_family(generic: &str) -> Option<String> {
-            matched(generic).into_iter().next()
-        }
-
-        /// Whether `family` is installed, rather than substituted.
-        pub fn has_family(family: &str) -> bool {
-            matched(family).iter().any(|f| f.eq_ignore_ascii_case(family))
         }
     }
 }
@@ -348,6 +378,19 @@ mod tests {
         assert!(styles[Caption1].size.as_f32() > 18.);
         assert!(styles[Body].line_height.as_f32() > 30.);
         assert_eq!(scaled_styles(Some("Geist 14px"), 1.)[Body].size.as_f32(), 14.);
+    }
+
+    #[test]
+    fn desktop_body_uses_the_installed_faces_line_height() {
+        use crate::TextStyle::Body;
+        for (family, lines) in [("Adwaita Sans", [18., 23., 27.]), ("Geist", [20., 24., 29.])] {
+            for (scale, line) in [1., 1.25, 1.5].into_iter().zip(lines) {
+                let fonts = super::desktop_fonts(Some(&format!("{family} 11")), Some("Monospace 11"), Some(scale));
+                if fonts.body.as_deref() == Some(family) {
+                    assert_eq!(fonts.text_styles.unwrap()[Body].line_height.as_f32(), line, "{family} at {scale}");
+                }
+            }
+        }
     }
 
     #[test]

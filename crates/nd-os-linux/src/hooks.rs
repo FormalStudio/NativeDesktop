@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 use nd_backend_gpui::{ChromeContext, FrameRequest, OsHooks, icon_glyph};
 use nd_core::{FrameTime, WindowId};
+use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled,
     div, px,
@@ -31,7 +32,7 @@ use crate::chrome::{self, Control, ControlMetrics};
 use crate::desktop::Desktop;
 use crate::window::{REQUESTED_DECORATIONS, chrome_state, perform};
 
-/// The header bar height the controls centre in, libadwaita's 46 px.
+/// Minimum height of the controls, excluding the header bar's bottom shade.
 pub const TITLEBAR_HEIGHT: f32 = 46.;
 
 pub struct LinuxHooks {
@@ -141,7 +142,7 @@ impl OsHooks for LinuxHooks {
                 .flex()
                 .flex_row()
                 .items_center()
-                .h(px(TITLEBAR_HEIGHT))
+                .min_h(px(TITLEBAR_HEIGHT))
                 .px(px(m.padding))
                 .gap(px(m.spacing))
                 .children(controls.iter().map(|c| button(*c)))
@@ -156,7 +157,9 @@ impl OsHooks for LinuxHooks {
                 .top_0()
                 .left_0()
                 .right_0()
+                .when(cx.in_titlebar, |d| d.bottom(px(1.)))
                 .flex()
+                .items_stretch()
                 .flex_row()
                 .justify_between()
                 .child(row(&plan.leading))
