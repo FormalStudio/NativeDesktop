@@ -24,7 +24,7 @@ index 8e4036fd0274a5333b84782e7ae3669db2517b65..df59255784939ba8562f60b99e5a7245
 +    gpui::TrackpadGesture::Pinch { scale, rotation }
 +}
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd721006594 100644
+index ba950348cf0335a2e322e767c61b8a9308f47cf0..68ad40a08b139ec3818bee639a43c046270a19ca 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
 @@ -45,7 +45,8 @@ use wayland_protocols::ext::background_effect::v1::client::{
@@ -37,17 +37,18 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
  };
  use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::{
      self, ZwpPrimarySelectionOfferV1,
-@@ -374,6 +375,9 @@ pub(crate) struct WaylandClientState {
+@@ -374,6 +375,10 @@ pub(crate) struct WaylandClientState {
      wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
      wl_pointer: Option<wl_pointer::WlPointer>,
      pinch_gesture: Option<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1>,
 +    swipe_gesture: Option<zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1>,
 +    hold_gesture: Option<zwp_pointer_gesture_hold_v1::ZwpPointerGestureHoldV1>,
 +    trackpad: Option<(ObjectId, gpui::TrackpadEvent)>,
++    pointer_surface: Option<ObjectId>,
      pinch_scale: f32,
      wl_keyboard: Option<wl_keyboard::WlKeyboard>,
      cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
-@@ -403,17 +407,9 @@ pub(crate) struct WaylandClientState {
+@@ -403,17 +408,9 @@ pub(crate) struct WaylandClientState {
      repeat: KeyRepeat,
      pub modifiers: Modifiers,
      pub capslock: Capslock,
@@ -67,17 +68,18 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
      enter_token: Option<()>,
      button_pressed: Option<MouseButton>,
      mouse_focused_window: Option<WaylandWindowStatePtr>,
-@@ -1098,6 +1094,9 @@ impl WaylandConnection {
+@@ -1098,6 +1095,10 @@ impl WaylandConnection {
              wl_pointer: None,
              wl_keyboard: None,
              pinch_gesture: None,
 +            swipe_gesture: None,
 +            hold_gesture: None,
 +            trackpad: None,
++            pointer_surface: None,
              pinch_scale: 1.0,
              cursor_shape_device: None,
              data_device,
-@@ -1143,15 +1142,9 @@ impl WaylandConnection {
+@@ -1143,15 +1144,9 @@ impl WaylandConnection {
                  platform: false,
              },
              capslock: Capslock { on: false },
@@ -95,7 +97,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
              button_pressed: None,
              mouse_focused_window: None,
              keyboard_focused_window: None,
-@@ -1643,6 +1636,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
+@@ -1643,6 +1638,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                          log::error!("ignoring wl_seat below the required version");
                          return;
                      };
@@ -103,7 +105,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
                      if let Some(wl_pointer) = state.wl_pointer.take() {
                          wl_pointer.release();
                      }
-@@ -1651,6 +1645,12 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
+@@ -1651,6 +1647,12 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                      }
                      state.wl_seat.release();
                      state.wl_seat = registry.bind::<wl_seat::WlSeat, _, _>(name, version, qh, ());
@@ -116,7 +118,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
                  }
                  "wl_output" => {
                      let Ok(version) = wl_output_version(version) else {
-@@ -2051,7 +2051,7 @@ fn removed_pointer_inputs(
+@@ -2051,7 +2053,7 @@ fn removed_pointer_inputs(
              position,
              delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
              modifiers,
@@ -125,7 +127,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
              source: ScrollSource::Pointer,
          }));
      }
-@@ -2093,6 +2093,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
+@@ -2093,6 +2095,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
              // added, release what was removed, and keep the rest.
              let mut keyboard_left = None;
              let mut pointer_left = None;
@@ -133,7 +135,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
              let keyboard = seat_device(
                  state.wl_keyboard.is_some(),
                  capabilities.contains(wl_seat::Capability::Keyboard),
-@@ -2153,34 +2154,32 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
+@@ -2153,34 +2156,33 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                              .map(|cursor_shape_manager| {
                                  cursor_shape_manager.get_pointer(&pointer, qh, ())
                              });
@@ -165,6 +167,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
                      // Nor does a leave follow a removed pointer: a window left focused
                      // by it would set its cursor through a pointer that is gone.
 +                    cancelled_gesture = state.end_trackpad(true);
++                    state.pointer_surface = None;
                      let window = state.mouse_focused_window.take();
                      let position = state.mouse_location.take();
                      let pressed_button = state.button_pressed.take();
@@ -179,7 +182,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
                      if let (Some(window), Some(position)) = (window, position) {
                          let inputs = removed_pointer_inputs(
                              position,
-@@ -2194,6 +2193,9 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
+@@ -2194,6 +2196,9 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                  SeatDevice::Keep => {}
              }
              drop(state);
@@ -189,7 +192,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
              if let Some((window, modifiers)) = keyboard_left {
                  window.handle_ime(ImeInput::DeleteText);
                  if let Some(modifiers) = modifiers {
-@@ -2573,6 +2575,96 @@ fn linux_button_to_gpui(button: u32) -> Option<MouseButton> {
+@@ -2573,6 +2578,92 @@ fn linux_button_to_gpui(button: u32) -> Option<MouseButton> {
      })
  }
 
@@ -261,11 +264,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
 +            if finger {
 +                *active |= self.moved;
 +            }
-+            let d = if finger {
-+                self.pixels
-+            } else {
-+                orient(self.pixels)
-+            };
++            let d = orient(self.pixels);
 +            let factor = if finger { 1.0 } else { 3.0 };
 +            push(
 +                ScrollDelta::Pixels(point(px(d.x * factor), px(d.y * factor))),
@@ -286,11 +285,20 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
  impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
      fn event(
          this: &mut Self,
-@@ -2640,12 +2732,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -2607,6 +2698,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                     if state.enter_token.is_some() {
+                         state.enter_token = None;
+                     }
++                    state.pointer_surface = Some(surface.id());
+                     state.restore_cursor_after_hide();
+                     if let Some(style) = state.cursor_style {
+                         if let Some(cursor_shape_device) = &state.cursor_shape_device {
+@@ -2640,12 +2732,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                          pressed_button: state.button_pressed,
                          modifiers: state.modifiers,
                      });
 +                    let cancelled = state.cancel_scroll();
++                    state.pointer_surface = None;
                      state.mouse_focused_window = None;
                      state.mouse_location = None;
                      state.button_pressed = None;
@@ -303,7 +311,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
                      focused_window.handle_input(input);
                      focused_window.set_hovered(false);
                  }
-@@ -2799,169 +2895,49 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -2799,169 +2896,49 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                  }
              }
 
@@ -495,7 +503,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
                      }
                  }
              }
-@@ -2983,77 +2959,202 @@ impl Dispatch<zwp_pointer_gestures_v1::ZwpPointerGesturesV1, ()> for WaylandClie
+@@ -2983,77 +2960,206 @@ impl Dispatch<zwp_pointer_gestures_v1::ZwpPointerGesturesV1, ()> for WaylandClie
      }
  }
 
@@ -538,7 +546,11 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
 +        fingers: u32,
 +        gesture: gpui::TrackpadGesture,
 +    ) -> Option<TrackpadDelivery> {
-+        let window = self.windows.get(&surface.id())?.clone();
++        // Pointer enter resolves composition subsurfaces to their owning window.
++        if self.pointer_surface.as_ref()? != &surface.id() {
++            return None;
++        }
++        let window = self.mouse_focused_window.clone()?;
 +        let event = gpui::TrackpadEvent {
 +            position: self.mouse_location?,
 +            modifiers: self.modifiers,
@@ -547,7 +559,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
 +            gesture,
 +        };
 +        // Only begin names a surface. Updates and end belong to it even after pointer leave.
-+        self.trackpad = Some((surface.id(), event));
++        self.trackpad = Some((window.surface().id(), event));
 +        Some((window, PlatformInput::Trackpad(event)))
 +    }
 +
@@ -749,7 +761,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
          }
      }
  }
-@@ -3511,6 +3612,58 @@ mod tests {
+@@ -3511,6 +3617,73 @@ mod tests {
 
      use super::*;
 
@@ -789,6 +801,21 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
 +        assert_eq!(events[0].touch_phase, TouchPhase::Moved);
 +        assert_eq!(events[1].touch_phase, TouchPhase::Ended);
 +        assert_eq!(active, 0);
++    }
++
++    #[test]
++    fn trackpad_shift_turns_finger_motion_without_changing_the_stop_axis() {
++        let frame = AxisFrame {
++            source: Some(AxisSource::Finger),
++            moved: 1,
++            stopped: 1,
++            pixels: point(0.0, 7.5),
++            ..AxisFrame::default()
++        };
++        let events = frame.finish(&mut 0, Point::default(), Modifiers::shift());
++        assert_eq!(events[0].touch_phase, TouchPhase::Started);
++        assert!(matches!(events[0].delta, ScrollDelta::Pixels(d) if d == point(px(7.5), px(0.0))));
++        assert_eq!(events[1].touch_phase, TouchPhase::Ended);
 +    }
 +
 +    #[test]

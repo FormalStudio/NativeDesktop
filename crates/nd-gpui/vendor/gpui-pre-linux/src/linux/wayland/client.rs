@@ -378,6 +378,7 @@ pub(crate) struct WaylandClientState {
     swipe_gesture: Option<zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1>,
     hold_gesture: Option<zwp_pointer_gesture_hold_v1::ZwpPointerGestureHoldV1>,
     trackpad: Option<(ObjectId, gpui::TrackpadEvent)>,
+    pointer_surface: Option<ObjectId>,
     pinch_scale: f32,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
     cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
@@ -1097,6 +1098,7 @@ impl WaylandConnection {
             swipe_gesture: None,
             hold_gesture: None,
             trackpad: None,
+            pointer_surface: None,
             pinch_scale: 1.0,
             cursor_shape_device: None,
             data_device,
@@ -2174,6 +2176,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                     // Nor does a leave follow a removed pointer: a window left focused
                     // by it would set its cursor through a pointer that is gone.
                     cancelled_gesture = state.end_trackpad(true);
+                    state.pointer_surface = None;
                     let window = state.mouse_focused_window.take();
                     let position = state.mouse_location.take();
                     let pressed_button = state.button_pressed.take();
@@ -2643,11 +2646,7 @@ impl AxisFrame {
             if finger {
                 *active |= self.moved;
             }
-            let d = if finger {
-                self.pixels
-            } else {
-                orient(self.pixels)
-            };
+            let d = orient(self.pixels);
             let factor = if finger { 1.0 } else { 3.0 };
             push(
                 ScrollDelta::Pixels(point(px(d.x * factor), px(d.y * factor))),
@@ -2699,6 +2698,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     if state.enter_token.is_some() {
                         state.enter_token = None;
                     }
+                    state.pointer_surface = Some(surface.id());
                     state.restore_cursor_after_hide();
                     if let Some(style) = state.cursor_style {
                         if let Some(cursor_shape_device) = &state.cursor_shape_device {
@@ -2733,6 +2733,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         modifiers: state.modifiers,
                     });
                     let cancelled = state.cancel_scroll();
+                    state.pointer_surface = None;
                     state.mouse_focused_window = None;
                     state.mouse_location = None;
                     state.button_pressed = None;
@@ -2998,7 +2999,11 @@ impl WaylandClientState {
         fingers: u32,
         gesture: gpui::TrackpadGesture,
     ) -> Option<TrackpadDelivery> {
-        let window = self.windows.get(&surface.id())?.clone();
+        // Pointer enter resolves composition subsurfaces to their owning window.
+        if self.pointer_surface.as_ref()? != &surface.id() {
+            return None;
+        }
+        let window = self.mouse_focused_window.clone()?;
         let event = gpui::TrackpadEvent {
             position: self.mouse_location?,
             modifiers: self.modifiers,
@@ -3007,7 +3012,7 @@ impl WaylandClientState {
             gesture,
         };
         // Only begin names a surface. Updates and end belong to it even after pointer leave.
-        self.trackpad = Some((surface.id(), event));
+        self.trackpad = Some((window.surface().id(), event));
         Some((window, PlatformInput::Trackpad(event)))
     }
 
@@ -3648,6 +3653,21 @@ mod tests {
         assert_eq!(events[0].touch_phase, TouchPhase::Moved);
         assert_eq!(events[1].touch_phase, TouchPhase::Ended);
         assert_eq!(active, 0);
+    }
+
+    #[test]
+    fn trackpad_shift_turns_finger_motion_without_changing_the_stop_axis() {
+        let frame = AxisFrame {
+            source: Some(AxisSource::Finger),
+            moved: 1,
+            stopped: 1,
+            pixels: point(0.0, 7.5),
+            ..AxisFrame::default()
+        };
+        let events = frame.finish(&mut 0, Point::default(), Modifiers::shift());
+        assert_eq!(events[0].touch_phase, TouchPhase::Started);
+        assert!(matches!(events[0].delta, ScrollDelta::Pixels(d) if d == point(px(7.5), px(0.0))));
+        assert_eq!(events[1].touch_phase, TouchPhase::Ended);
     }
 
     #[test]
