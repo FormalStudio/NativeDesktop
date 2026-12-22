@@ -651,6 +651,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
         }
         composition.renderers_need_recreation = failed;
     }
+    let corner_radius = state.renderer.as_ref().map_or(0., WgpuRenderer::corner_radius);
     drop(state);
 
     let mut base_scene = Scene::default();
@@ -692,6 +693,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
             }
             // Synchronized subsurfaces cache this commit until the window
             // surface commits the base frame below.
+            surface.renderer.set_corner_radius(corner_radius);
             surface.renderer.draw(&surface_scene);
         } else {
             log::error!(

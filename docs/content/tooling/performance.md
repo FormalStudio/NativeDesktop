@@ -85,6 +85,9 @@ the app's dependency to compare:
 nd = { version = "*", features = ["fast"] }
 ```
 
+On Wayland, the window and GPUI overlays share the same rounded corners. A native
+subsurface supplies its own buffers. Keep it clear of the corners or clip it in its producer.
+
 `docs/plan/baselines.md` tracks the comparison against gpui-pre. It has no result yet.
 
 ## Profiling

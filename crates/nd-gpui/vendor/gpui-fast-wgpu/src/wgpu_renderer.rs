@@ -1431,6 +1431,11 @@ impl WgpuRenderer {
         }
     }
 
+    /// The clip shared by the window's composition surfaces, in device pixels.
+    pub fn corner_radius(&self) -> f32 {
+        self.corner_radius
+    }
+
     /// Clips every frame to a rounded rectangle of `radius` device pixels, 0 for none. The surface
     /// has to be transparent.
     pub fn set_corner_radius(&mut self, radius: f32) {

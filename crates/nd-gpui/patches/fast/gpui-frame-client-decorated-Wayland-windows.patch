@@ -1,5 +1,5 @@
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/fast/composition/wayland.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/fast/composition/wayland.rs
-index b7fca02b..f88291fe 100644
+index b7fca02b..48c18845 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/fast/composition/wayland.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/fast/composition/wayland.rs
 @@ -158,7 +158,7 @@ struct WaylandSubsurface {
@@ -20,7 +20,23 @@ index b7fca02b..f88291fe 100644
                  .as_ref()
                  .context("the Wayland compositor does not support wl_subcompositor")?;
              let subsurface = subcompositor.get_subsurface(&self.surface, parent, &globals.qh, ());
-@@ -708,7 +708,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
+@@ -651,6 +651,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
+         }
+         composition.renderers_need_recreation = failed;
+     }
++    let corner_radius = state.renderer.as_ref().map_or(0., WgpuRenderer::corner_radius);
+     drop(state);
+ 
+     let mut base_scene = Scene::default();
+@@ -692,6 +693,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
+             }
+             // Synchronized subsurfaces cache this commit until the window
+             // surface commits the base frame below.
++            surface.renderer.set_corner_radius(corner_radius);
+             surface.renderer.draw(&surface_scene);
+         } else {
+             log::error!(
+@@ -708,7 +710,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
  /// `wl_subcompositor`.
  pub(crate) fn enable_window_composition(window: &WaylandWindow) -> anyhow::Result<()> {
      anyhow::ensure!(
@@ -567,7 +583,7 @@ index 6b71d8ae..ac67e894 100644
  pub use cosmic_text_system::*;
  pub use wgpu;
 diff --git a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/wgpu_renderer.rs b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/wgpu_renderer.rs
-index 191f4858..f213da81 100644
+index 191f4858..768ab6cb 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/wgpu_renderer.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/wgpu_renderer.rs
 @@ -201,6 +201,7 @@ pub(crate) struct WgpuResources {
@@ -626,10 +642,15 @@ index 191f4858..f213da81 100644
              failed_frame_count: 0,
              device_errors: Arc::clone(context.errors()),
              observed_error_generation: 0,
-@@ -1422,6 +1431,15 @@ impl WgpuRenderer {
+@@ -1422,6 +1431,20 @@ impl WgpuRenderer {
          }
      }
  
++    /// The clip shared by the window's composition surfaces, in device pixels.
++    pub fn corner_radius(&self) -> f32 {
++        self.corner_radius
++    }
++
 +    /// Clips every frame to a rounded rectangle of `radius` device pixels, 0 for none. The surface
 +    /// has to be transparent.
 +    pub fn set_corner_radius(&mut self, radius: f32) {
@@ -642,7 +663,7 @@ index 191f4858..f213da81 100644
      pub fn update_transparency(&mut self, transparent: bool) {
          let new_alpha_mode = if transparent {
              self.transparent_alpha_mode
-@@ -1767,6 +1785,7 @@ impl WgpuRendererCore {
+@@ -1767,6 +1790,7 @@ impl WgpuRendererCore {
                  path_intermediate_view: None,
                  path_msaa_texture: None,
                  path_msaa_view: None,
@@ -650,7 +671,7 @@ index 191f4858..f213da81 100644
              },
              atlas,
              path_globals_offset,
-@@ -1777,6 +1796,7 @@ impl WgpuRendererCore {
+@@ -1777,6 +1801,7 @@ impl WgpuRendererCore {
              uses_webgl_instance_data,
              rendering_params,
              is_bgr: false,
@@ -658,7 +679,7 @@ index 191f4858..f213da81 100644
              dual_source_blending,
              adapter_info: context.adapter.get_info(),
              target_format,
-@@ -1882,6 +1902,12 @@ impl WgpuRendererCore {
+@@ -1882,6 +1907,12 @@ impl WgpuRendererCore {
          frame_view: &wgpu::TextureView,
          clear_color: wgpu::Color,
      ) -> Result<wgpu::SubmissionIndex> {
@@ -671,7 +692,7 @@ index 191f4858..f213da81 100644
          if let Some(submission) =
              crate::fast::frame::record_frame(self, scene, frame_view, clear_color)?
          {
-@@ -2020,6 +2046,11 @@ impl WgpuRendererCore {
+@@ -2020,6 +2051,11 @@ impl WgpuRendererCore {
                      }
                  }
              }
@@ -683,7 +704,7 @@ index 191f4858..f213da81 100644
          }
  
          let submission = self
-@@ -2029,6 +2060,24 @@ impl WgpuRendererCore {
+@@ -2029,6 +2065,24 @@ impl WgpuRendererCore {
          Ok(submission)
      }
  
@@ -708,7 +729,7 @@ index 191f4858..f213da81 100644
      fn write_instances(
          &mut self,
          scene: &Scene,
-@@ -2720,7 +2769,7 @@ impl WgpuRenderer {
+@@ -2720,7 +2774,7 @@ impl WgpuRenderer {
          self.state = RendererState::Released;
          self.atlas.handle_device_lost(context);
  
@@ -717,7 +738,7 @@ index 191f4858..f213da81 100644
          *self = Self::new_internal(
              Some(gpu_context.clone()),
              context,
-@@ -2731,6 +2780,7 @@ impl WgpuRenderer {
+@@ -2731,6 +2785,7 @@ impl WgpuRenderer {
              self.atlas.clone(),
          )?;
          self.set_subpixel_layout(is_bgr);
@@ -725,7 +746,7 @@ index 191f4858..f213da81 100644
  
          log::info!("GPU recovery complete");
          Ok(())
-@@ -3324,6 +3374,29 @@ mod tests {
+@@ -3324,6 +3379,29 @@ mod tests {
          );
      }
  
