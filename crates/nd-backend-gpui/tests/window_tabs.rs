@@ -1221,6 +1221,10 @@ mod gate_m6 {
             s.key("ctrl-pagedown");
             let paged: &[&str] = if preset == Adwaita { &["select c"] } else { &[] };
             assert_eq!(s.take(), paged, "{preset:?}");
+            for key in ["ctrl-shift-pagedown", "ctrl-shift-pageup"] {
+                s.key(key);
+                assert_eq!(s.take(), Vec::<String>::new(), "{preset:?} {key}: AdwTabView moves the tab with it");
+            }
         }
         for (preset, style) in [(MacOs, TabStyle::Strip), (Fluent, TabStyle::Automatic), (Adwaita, TabStyle::Automatic)]
         {
@@ -1396,6 +1400,10 @@ mod gate_m6 {
         let keys = SyntheticInput::Key(Keystroke::parse("ctrl-tab").expect("key"));
         r.input(r.t[1], vec![keys]);
         assert_eq!(r.group(r.t[0]).selected, r.t[2], "ctrl-tab cycles to the next tab");
+        for key in ["ctrl-shift-pagedown", "ctrl-shift-pageup"] {
+            r.input(r.t[2], vec![SyntheticInput::Key(Keystroke::parse(key).expect("key"))]);
+            assert_eq!(r.group(r.t[0]).selected, r.t[2], "{key} selects no tab");
+        }
         let keys = SyntheticInput::Key(Keystroke::parse("ctrl-shift-tab").expect("key"));
         r.input(r.t[2], vec![keys]);
         assert_eq!(r.group(r.t[0]).selected, r.t[1]);

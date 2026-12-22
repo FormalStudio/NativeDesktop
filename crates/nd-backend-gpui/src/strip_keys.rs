@@ -33,8 +33,9 @@ impl GpuiBackend {
     }
 }
 
-/// The tab a key moves to from the selected one: Ctrl-Tab and Ctrl-Page Down the next, with
-/// Shift and Ctrl-Page Up the one before.
+/// The tab a key moves to from the selected one: Ctrl-Tab and Ctrl-Page Down the next,
+/// Ctrl-Shift-Tab and Ctrl-Page Up the one before. With Shift the Page keys select nothing:
+/// AdwTabView moves the tab with them.
 pub(crate) fn tab_step(keystroke: &Keystroke) -> Option<isize> {
     let m = &keystroke.modifiers;
     if !m.control || m.alt || m.platform {
@@ -43,8 +44,8 @@ pub(crate) fn tab_step(keystroke: &Keystroke) -> Option<isize> {
     match keystroke.key.as_str() {
         "tab" if m.shift => Some(-1),
         "tab" => Some(1),
-        "pageup" => Some(-1),
-        "pagedown" => Some(1),
+        "pageup" if !m.shift => Some(-1),
+        "pagedown" if !m.shift => Some(1),
         _ => None,
     }
 }
