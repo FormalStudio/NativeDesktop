@@ -250,6 +250,7 @@ pub(crate) struct VirtualList {
     pub gestures: crate::gestures::Gestures,
     pub window_id: nd_core::WindowId,
     pub selection_color: Hsla,
+    pub selection_radius: Pixels,
     pub target: Option<SelectionTarget>,
     pub time: f64,
     pub reduce: bool,
@@ -275,7 +276,6 @@ pub(crate) struct VirtualList {
 pub(crate) struct SidebarSelection {
     /// From the list's edges.
     pub inset: f32,
-    pub radius: f32,
     /// WinUI's selection indicator at the leading edge, in this colour.
     pub pill: Option<Hsla>,
 }
@@ -927,15 +927,13 @@ impl gpui::Element for VirtualList {
             if let Some((_, b)) = hovered.filter(|(r, _)| !own && !selected_rows.contains(r)) {
                 let full = Bounds::new(point(view.origin.x, b.origin.y), size(view.size.width, b.size.height));
                 if self.props.inset {
-                    let s = self.sidebar;
-                    let inner = s.inner(full);
-                    window.paint_quad(fill(inner, self.hover_color).corner_radii(px(s.radius)));
+                    let inner = self.sidebar.inner(full);
+                    window.paint_quad(fill(inner, self.hover_color).corner_radii(self.selection_radius));
                 } else {
                     window.paint_quad(fill(full, self.hover_color));
                 }
             }
-            let default_radius = if self.props.inset { self.sidebar.radius } else { 0. };
-            let radius = self.target.as_ref().and_then(|tile| tile.radius).unwrap_or(px(default_radius));
+            let radius = self.target.as_ref().and_then(|tile| tile.radius).unwrap_or(self.selection_radius);
             for b in prepainted.selected.iter().filter(|_| !own) {
                 window.paint_quad(fill(*b, self.selection_color).corner_radii(radius));
                 if self.props.inset

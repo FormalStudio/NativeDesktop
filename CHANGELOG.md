@@ -5,6 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
+- On Adwaita, selected grid items have rounded corners like `GtkGridView`. Full-width list
+  and table selections stay square.
+
 - `Icon::symbolic("view-grid-symbolic", Icon::Image)` works anywhere an `Icon` does.
   On Linux the Adwaita preset fits and tints the desktop theme's SVG. Other platforms and
   presets use the fallback icon, as does a theme missing the symbol.

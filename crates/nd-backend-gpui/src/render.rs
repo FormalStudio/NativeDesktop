@@ -952,9 +952,14 @@ impl<'a> Build<'a> {
             focus.focus.is_focused(window)
         };
         let mut selection = if emphasized { theme.selection } else { rest };
+        let selection_radius =
+            if props.inset || (theme.preset == Preset::Adwaita && props.kind == nd_virtual::ListKind::Grid) {
+                theme.radius.md
+            } else {
+                px(0.)
+            };
         let sidebar = crate::virtual_list::SidebarSelection {
             inset: if fluent { 4. } else { 6. },
-            radius: theme.radius.md.as_f32(),
             pill: fluent.then_some(theme.accent),
         };
         let mut target = None;
@@ -1040,6 +1045,7 @@ impl<'a> Build<'a> {
             gestures: self.backend.gestures.clone(),
             window_id: self.window_id,
             selection_color: selection,
+            selection_radius,
             target,
             time: self.time,
             reduce: self.backend.platform_reduce_motion() == Some(true),

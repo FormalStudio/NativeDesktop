@@ -252,6 +252,44 @@ pub fn grid_fills_lanes_and_reaches_the_end() {
     assert!(bottom <= viewport.origin.y + viewport.size.height + 0.5, "last item fully in view: {last:?}");
 }
 
+fn selection_corners_follow_the_view() {
+    use nd_theme::{Preset, ThemeRegistry};
+
+    struct Selected(ListState<u32>, bool);
+
+    impl Render for Selected {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let view = if self.1 {
+                grid("grid", &self.0, (px(80.), px(80.)), |_, _, _| div().size_full())
+            } else {
+                list("list", &self.0, |_, _, _| div().h(px(80.)))
+            };
+            div().size_full().bg(rgb(0xffffff)).child(view.selected(1))
+        }
+    }
+
+    for grid in [true, false] {
+        let (mut cx, host, window, _) = open(320., move |cx| {
+            let mut list = ListState::new(cx);
+            list.set_items(vec![1], cx);
+            Selected(list, grid)
+        });
+        for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+            host.backend().set_theme(ThemeRegistry::new(preset));
+            frames(&mut cx, &host, 4);
+            let Ok(capture) = host.job(|app| app.capture(window)) else { return };
+            let image = image::load_from_memory(&capture.png).unwrap().to_rgb8();
+            let scale = image.width() / 320;
+            let at = |x: u32, y: u32| image.get_pixel(x * scale, y * scale);
+            let (background, fill) = (at(40, 120), at(40, 40));
+            assert_ne!(fill, background);
+            let rounded = grid && preset == Preset::Adwaita;
+            assert_eq!(at(0, 0), if rounded { background } else { fill }, "{preset:?}, grid={grid}");
+            assert_eq!(at(9, 0), fill);
+        }
+    }
+}
+
 struct Hovered {
     list: ListState<u32>,
 }
@@ -577,7 +615,8 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
 }
 
 fn main() {
-    let tests: [(&str, fn()); 9] = [
+    let tests: [(&str, fn()); 10] = [
+        ("gate_m5::gpui_kinds::selection_corners_follow_the_view", selection_corners_follow_the_view),
         ("gate_m5::gpui_kinds::table_header_follows_the_preset", table_header_follows_the_preset),
         (
             "gate_m5::gpui_kinds::inset_content_uses_the_accent_on_keyboard_focus",
