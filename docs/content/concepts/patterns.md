@@ -61,7 +61,9 @@ row leaves and gives it back first when the window narrows, down to its content'
 a path bar, so the buttons after it never run under the inspector.
 
 On GPUI, `.on_collapse_change(..)` reports `collapsed: true` when the full sidebar closes
-and `false` when it docks again. You can pass that value back to `.collapsed(..)`.
+and `false` when it docks again. If you pass that value back to `.collapsed(..)`,
+update your state inside the handler. GPUI treats a later update from a spawned task
+as a new preference and may keep the sidebar closed when the window widens.
 On Fluent the toggle leaves a 48 px icon rail unless the sidebar uses `.edge_reveal()`.
 A panel revealed from the edge keeps its full labels and sections. An app can hide the whole pane
 by setting `.collapsed(true)` itself. F9 and the toolbar
