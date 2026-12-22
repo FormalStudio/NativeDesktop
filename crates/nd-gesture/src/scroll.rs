@@ -302,6 +302,7 @@ impl AxisState {
         self.raw += delta;
         self.offset += delta;
         self.tracker.shift(delta);
+        self.clear_detached_glow();
         self.motion = match self.motion {
             Motion::Decay { x0, v0, t0 } => Motion::Decay { x0: x0 + f64::from(delta), v0, t0 },
             Motion::Spring(s) => Motion::Spring(s.shifted(f64::from(delta))),
@@ -316,17 +317,26 @@ impl AxisState {
         matches!(self.motion, Motion::Decay { .. } | Motion::Spring(_) | Motion::Overshoot(_) | Motion::Glide { .. })
     }
 
+    fn clear_detached_glow(&mut self) {
+        if (self.glow < 0. && self.offset > 0.)
+            || (self.glow > 0. && self.offset < self.max)
+            || (self.glow != 0. && self.max == 0.)
+        {
+            self.tracker.shift(self.offset - self.raw);
+            self.raw = self.offset;
+            self.glow = 0.;
+            if matches!(self.motion, Motion::Overshoot(_)) {
+                self.motion = Motion::Idle;
+            }
+        }
+    }
+
     fn set_extent(&mut self, viewport: f32, content: f32) {
         self.viewport = viewport;
         self.max = (content - viewport).max(0.);
         if self.glow_scale > 0. {
             self.offset = self.edge(self.offset);
-            if self.max == 0. || (self.glow > 0. && self.offset < self.max) {
-                self.glow = 0.;
-                if matches!(self.motion, Motion::Overshoot(_)) {
-                    self.motion = Motion::Idle;
-                }
-            }
+            self.clear_detached_glow();
             self.raw = self.offset + self.glow / self.glow_scale;
         }
         if matches!(self.motion, Motion::Idle) {
@@ -543,6 +553,24 @@ mod tests {
         s.wheel(Point { x: 0., y: 300. }, 0.03, 0.);
         assert_eq!(s.offset().y, 200.);
         assert_eq!(s.overshoot(), Point::default());
+    }
+
+    #[test]
+    fn shifting_away_from_either_horizontal_edge_cancels_the_return() {
+        let mut s = Scroller::new(Axes { horizontal: true, vertical: false });
+        s.set_overshoot_scale(1.);
+        s.set_extent(Size { width: 100., height: 100. }, Size { width: 300., height: 100. });
+        for (x, dx) in [(0., -40.), (200., 40.)] {
+            s.scroll_to(Point { x, y: 0. });
+            s.track(Point { x: dx, y: 0. }, None, 0.);
+            s.end(1.);
+            assert_eq!(s.overshoot().x, dx);
+            s.shift(Point { x: -dx, y: 0. });
+            assert!(!s.is_animating());
+            s.step(1.1);
+            assert_eq!(s.overshoot().x, 0.);
+            assert_eq!(s.offset().x, x - dx);
+        }
     }
 
     #[test]

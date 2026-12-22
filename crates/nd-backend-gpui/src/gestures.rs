@@ -967,6 +967,30 @@ mod tests {
     use super::*;
     use nd_gesture::GestureSet;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn loading_rows_above_a_pulled_list_releases_the_top_edge() {
+        let gestures = Gestures::default();
+        let (window, node) = (WindowId(1), NodeId(2));
+        gestures.set_adwaita(window, true);
+        let set = GestureSet { scroll: nd_gesture::Axes { horizontal: false, vertical: true }, ..Default::default() };
+        let viewport = Size { width: 320., height: 240. };
+        let sync = |range, position| gestures.sync_list(window, node, &set, viewport, range, position);
+        let pull = |dy: f32, time| {
+            let mut windows = gestures.windows.borrow_mut();
+            let scroller = windows.get_mut(&window).unwrap().router.scroller_mut(node).unwrap();
+            scroller.set_overshoot_scale(2.5);
+            scroller.track(Point { x: 0., y: -dy }, None, time);
+        };
+        sync(1000., 0.);
+        pull(40., 0.);
+        assert_eq!(gestures.overshoot(window, node).y, -100.);
+        assert_eq!(sync(1500., 500.), 500.);
+        assert_eq!(gestures.overshoot(window, node).y, 0.);
+        pull(5., 0.01);
+        assert_eq!(gestures.list_offset(window, node), Some(495.));
+    }
+
     fn view(parent: Option<NodeId>, children: Vec<NodeId>, tap: bool) -> Node {
         let props = DivProps {
             style: Default::default(),
