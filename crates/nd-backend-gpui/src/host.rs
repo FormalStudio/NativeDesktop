@@ -443,8 +443,15 @@ impl Inner {
                 return;
             }
             let Ok(mut app) = inner.app.try_borrow_mut() else { return };
+            let escape = event.keystroke.key == "escape"
+                && !event.keystroke.modifiers.modified()
+                && !app.is_dragging()
+                && app.open_overlays(id).is_empty();
             let result = app.dispatch_keystroke(id, &event.keystroke);
             drop(app);
+            if escape && result == KeyDispatch::Handled {
+                inner.backend.dismiss_search(id, true, window, cx);
+            }
             if result != KeyDispatch::Unhandled {
                 cx.stop_propagation();
             } else if inner.tab_key_last(id, &event.keystroke) {

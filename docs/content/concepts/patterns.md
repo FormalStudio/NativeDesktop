@@ -50,7 +50,9 @@ your own buttons, and macOS gives them the system look and sizing.
 
 A `search_field` added with `.item(..)` follows each platform: in the toolbar on macOS, the
 title bar's content on Windows, and on Linux a toggle in the header that opens libadwaita's
-search bar under it. `.persistent_search(search_field(..))` keeps the field in the Linux header
+search bar under it. Escape in that field closes the bar even when a shortcut handles the key.
+Call `cx.dismiss_search(window.id())` to close it and clear its query from an action.
+`.persistent_search(search_field(..))` keeps the field in the Linux header
 instead, for a window whose search is always in use. `.flexible_item(..)` takes the room the
 row leaves and gives it back first when the window narrows, down to its content's least width:
 a path bar, so the buttons after it never run under the inspector.

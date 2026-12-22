@@ -14,12 +14,14 @@ use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost, OsHooks};
 use nd_components::services::{self, Chrome};
 use nd_components::split::Axis;
 use nd_components::*;
-use nd_gpui::gpui::HeadlessAppContext;
+use nd_gpui::gpui::{self, HeadlessAppContext};
 use nd_theme::{GlassVariant, OsTheme, Preset, Scheme, Theme, ThemeRegistry};
 use nd_ui::backend::{Backend, WindowCommand};
 use nd_ui::prelude::*;
 use nd_ui::semantics::{MouseButton, PaintKind, PointerPhase, SyntheticInput};
 use nd_ui::{Keystroke, Point, Role, SemanticNode, TitlebarInsets, WindowId};
+
+gpui::actions!(test, [CancelSearch]);
 
 fn headless() -> HeadlessAppContext {
     let text = nd_gpui::gpui_platform::current_platform(true).text_system();
@@ -207,9 +209,14 @@ impl Render for Scene {
                 let bar =
                     if matches!(self.kind, Kind::Search) { bar.item(field) } else { bar.persistent_search(field) };
                 return scaffold()
+                    .on_action(cx.listener(|this, _: &CancelSearch, window, cx| {
+                        this.log.borrow_mut().clicks.push("cancel");
+                        window.focus("results");
+                        cx.notify();
+                    }))
                     .toolbar(bar)
                     .sidebar(sidebar().min_w(px(220.)).child(text("Folders")))
-                    .content(text("Body"))
+                    .content(div().id("results").focusable().child(text("Body")))
                     .into_any_element();
             }
             Kind::FlexibleItem => {
@@ -868,6 +875,32 @@ mod gate_m6 {
         assert!(o.node("find").bounds.is_none(), "Esc closes the search bar");
     }
 
+    pub fn gpui_handled_escape_and_app_dismissal_close_toolbar_search() {
+        let mut o = open(Kind::Search);
+        let id = o.window;
+        o.cx.update(|cx| {
+            o.host.update(cx, |app| {
+                app.bind_keys([nd_ui::KeyBinding::new("escape", CancelSearch, None)]);
+            })
+        });
+        let toggle = o.node("nd-toolbar-item-1").bounds.unwrap();
+        let at = Point { x: toggle.origin.x + 17., y: toggle.origin.y + 17. };
+        o.click(at);
+        o.keys(&["a", "escape"]);
+        assert_eq!(o.log.borrow().clicks, ["cancel"]);
+        assert!(o.node("find").bounds.is_none());
+        assert!(o.node("results").focused);
+        o.click(at);
+        assert!(o.node("find").focused);
+        o.keys(&["b"]);
+        o.cx.update(|cx| o.host.update(cx, |app| app.dismiss_search(id)));
+        settle(&mut o.cx, &o.host);
+        assert!(o.node("find").bounds.is_none());
+        assert!(!o.node("find").focused);
+        o.click(at);
+        assert_eq!(o.node("find").value.as_deref(), Some(""));
+    }
+
     /// A persistent search field sits in the header at its own width, with no toggle and no
     /// search bar, and takes focus and typing there.
     pub fn gpui_persistent_toolbar_search_stays_in_the_header() {
@@ -1421,6 +1454,10 @@ fn main() {
         ("gate_m6::gpui_alert_modal_covers_every_window", gate_m6::gpui_alert_modal_covers_every_window),
         ("gate_m6::gpui_alert_about_opens_and_closes", gate_m6::gpui_alert_about_opens_and_closes),
         ("gate_m6::gpui_header_bar_centres_its_title", gate_m6::gpui_header_bar_centres_its_title),
+        (
+            "gate_m6::gpui_handled_escape_and_app_dismissal_close_toolbar_search",
+            gate_m6::gpui_handled_escape_and_app_dismissal_close_toolbar_search,
+        ),
         (
             "gate_m6::gpui_toolbar_search_is_a_toggle_and_a_search_bar_on_linux",
             gate_m6::gpui_toolbar_search_is_a_toggle_and_a_search_bar_on_linux,

@@ -156,8 +156,9 @@ pub struct GpuiBackend {
     pub(crate) narrow_sidebars: Rc<RefCell<std::collections::HashSet<NodeId>>>,
     /// Narrow scaffolds whose sidebar the toggle laid over the content.
     pub(crate) overlaid_sidebars: Rc<RefCell<std::collections::HashSet<NodeId>>>,
-    /// Toolbar search fields whose libadwaita search bar the header's toggle revealed.
-    pub(crate) search_bars: Rc<RefCell<std::collections::HashSet<NodeId>>>,
+    /// Visible toolbar search bars, true when focus or the toggle keeps the bar open even
+    /// with an empty query.
+    pub(crate) search_bars: Rc<RefCell<HashMap<NodeId, bool>>>,
     /// Sidebars and inspectors sliding open or shut, by pane.
     pub(crate) pane_slides: crate::drawn::PaneSlides,
     /// Collapsed `edge_reveal()` sidebars sliding in and out over the content, by pane.
@@ -683,6 +684,7 @@ impl Backend for GpuiBackend {
         }
         self.reported_sizes.borrow_mut().remove(&node);
         self.presses.borrow_mut().remove(&node);
+        self.search_bars.borrow_mut().remove(&node);
         self.reveals.borrow_mut().remove(&node);
         self.splits.borrow_mut().remove(&node);
         self.pane_slides.borrow_mut().remove(&node);

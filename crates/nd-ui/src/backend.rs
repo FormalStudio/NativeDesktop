@@ -206,6 +206,8 @@ pub enum WindowCommand {
     /// Shows or hides the window's sidebar, as the toolbar's sidebar toggle does: outside the
     /// app's state, which hears of it as the pane's collapse.
     ToggleSidebar,
+    /// Closes the window's toolbar search bar, if open.
+    DismissSearch,
     /// Takes the window into the OS's fullscreen (`true`) or out of it; nothing when it is
     /// already there.
     Fullscreen(bool),

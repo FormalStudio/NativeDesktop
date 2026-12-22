@@ -605,6 +605,11 @@ impl App {
         result
     }
 
+    /// Leaves toolbar search mode and clears the query. Persistent fields stay in the header.
+    pub fn dismiss_search(&mut self, window: WindowId) {
+        self.window_command(window, crate::backend::WindowCommand::DismissSearch);
+    }
+
     /// Moves the window's focus to `node`. False when the node is not focusable. The backend
     /// follows in the next frame.
     pub fn focus(&mut self, window: WindowId, node: NodeId) -> bool {

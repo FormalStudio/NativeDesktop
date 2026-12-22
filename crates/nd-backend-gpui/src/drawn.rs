@@ -95,6 +95,50 @@ impl PaneSlide {
     }
 }
 
+impl crate::GpuiBackend {
+    pub(crate) fn dismiss_search(
+        &self,
+        id: nd_core::WindowId,
+        focused_only: bool,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        let fields: Vec<_> =
+            self.search_bars.borrow().keys().copied().filter(|f| self.window_of(*f) == Some(id)).collect();
+        for field in fields {
+            let focused = self.form_drawn.borrow().get(&field).is_some_and(|d| d.focus.is_focused(window));
+            if focused || !focused_only {
+                self.close_search(id, field, window, cx);
+            }
+        }
+    }
+
+    fn close_search(&self, id: nd_core::WindowId, field: NodeId, window: &mut gpui::Window, cx: &mut gpui::App) {
+        if self.search_bars.borrow_mut().remove(&field).is_none() {
+            return;
+        }
+        let mut requests = self.focus_requests.borrow_mut();
+        if requests.get(&id) == Some(&Some(field)) {
+            requests.remove(&id);
+        }
+        drop(requests);
+        if self.form_drawn.borrow().get(&field).is_some_and(|d| d.focus.is_focused(window)) {
+            window.blur(cx);
+            // The shortcut may already have returned focus to the results by the next pump.
+            self.defer(move |app| {
+                if app.focused(id) == Some(field) {
+                    app.platform_focused(id, None);
+                }
+            });
+        }
+        let state = self.state.borrow();
+        if state.nodes.get(&field).and_then(props::<TextFieldProps>).is_some_and(|p| !p.text.is_empty()) {
+            state.events.emitter(field).emit(TextChanged { text: SharedString::default() });
+        }
+        window.refresh();
+    }
+}
+
 impl Build<'_> {
     /// The drawn element for an `nd-components` intent, or `None` when `kind` is none of them.
     pub(crate) fn intent(
@@ -1264,10 +1308,15 @@ impl Build<'_> {
         let requested = self.backend.focus_requests.borrow().get(&self.window_id) == Some(&Some(field));
         let focused = self.backend.form_drawn.borrow().get(&field).is_some_and(|d| d.focus.is_focused(window));
         let mut bars = self.backend.search_bars.borrow_mut();
-        if text || requested || focused {
-            bars.insert(field);
+        // A draw can still see the previous query while TextChanged is in flight. Its
+        // text alone must not put a dismissed field back into search mode.
+        let active = requested || focused || bars.get(&field) == Some(&true);
+        if active || text {
+            bars.insert(field, active);
+        } else {
+            bars.remove(&field);
         }
-        bars.contains(&field)
+        active || text
     }
 
     /// Opens or closes a toolbar search field's search bar. Opening focuses the field; closing
@@ -1275,28 +1324,13 @@ impl Build<'_> {
     fn search_mode(&self, field: NodeId) -> impl Fn(bool, &mut gpui::Window, &mut gpui::App) + 'static {
         let backend = self.backend.clone();
         let (wake, window_id) = (self.wake.clone(), self.window_id);
-        let emit = self.backend.state.borrow().events.emitter(field);
-        let text = self.nodes.get(&field).and_then(props::<TextFieldProps>).is_some_and(|p| !p.text.is_empty());
         move |open, window, cx| {
             if open {
-                backend.search_bars.borrow_mut().insert(field);
+                backend.search_bars.borrow_mut().insert(field, true);
                 backend.focus_requests.borrow_mut().insert(window_id, Some(field));
                 backend.platform_focus.borrow_mut().push((window_id, Some(field)));
             } else {
-                backend.search_bars.borrow_mut().remove(&field);
-                let mut requests = backend.focus_requests.borrow_mut();
-                if requests.get(&window_id) == Some(&Some(field)) {
-                    requests.remove(&window_id);
-                }
-                drop(requests);
-                let focused = backend.form_drawn.borrow().get(&field).is_some_and(|d| d.focus.is_focused(window));
-                if focused {
-                    window.blur(cx);
-                    backend.platform_focus.borrow_mut().push((window_id, None));
-                }
-                if text {
-                    emit.emit(TextChanged { text: SharedString::default() });
-                }
+                backend.close_search(window_id, field, window, cx);
             }
             wake(cx);
             window.refresh();
