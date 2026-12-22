@@ -55,6 +55,8 @@ pub struct GestureSet {
     pub row_swipe: Option<RowSwipeConfig>,
     /// Axes the node scrolls on (its style's `overflow: scroll`).
     pub scroll: Axes,
+    /// Axes handled directly by a backend widget, outside the router's scroll physics.
+    pub external_scroll: Axes,
     pub middle_click: bool,
     /// Back and forward buttons and platform navigation gestures.
     pub navigate: bool,
@@ -72,7 +74,11 @@ impl GestureSet {
 
     /// Takes part in two-finger scroll arbitration.
     pub fn has_scroll(&self) -> bool {
-        self.scroll.any() || self.swipe_page || self.row_swipe.is_some() || (cfg!(target_os = "linux") && self.navigate)
+        self.scroll.any()
+            || self.external_scroll.any()
+            || self.swipe_page
+            || self.row_swipe.is_some()
+            || (cfg!(target_os = "linux") && self.navigate)
     }
 }
 

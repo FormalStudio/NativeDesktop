@@ -3,7 +3,7 @@
 //! paint recorded), arbitrates nested recognizers, and runs scroll momentum and rubber banding on
 //! the frame clock, since GPUI never reads `momentumPhase` and Wayland sends no inertia
 //! (zed#14473). Scroll views are drawn with their content shifted by the router's offset; GPUI's
-//! own div scrolling is not used, so there is one scroll model per window.
+//! own div scrolling is reserved for widgets like shelves that manage their own offset.
 
 use nd_core::time::Instant;
 use std::cell::RefCell;
@@ -72,6 +72,14 @@ fn gestures_of(node: &Node) -> Option<&GestureSet> {
         && w.type_id == std::any::TypeId::of::<nd_virtual::ListWidget>()
     {
         return node.props.downcast_ref::<nd_virtual::ListProps>().map(|l| &l.gestures);
+    }
+    #[cfg(target_os = "linux")]
+    if node.props.downcast_ref::<nd_components::ShelfProps>().is_some() {
+        static SHELF: std::sync::LazyLock<GestureSet> = std::sync::LazyLock::new(|| GestureSet {
+            external_scroll: nd_gesture::Axes { horizontal: true, vertical: false },
+            ..GestureSet::default()
+        });
+        return Some(&SHELF);
     }
     if node.kind != NodeKind::View {
         return None;

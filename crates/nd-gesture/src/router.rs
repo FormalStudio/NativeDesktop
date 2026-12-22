@@ -46,12 +46,14 @@ enum PageHandler {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Candidate {
+    External(crate::Axes),
     Scroller(NodeId),
     Row(NodeId, f32),
     Page(NodeId, f32, PageHandler),
 }
 
 enum Route {
+    External,
     Scroller(NodeId),
     Row(NodeId),
     Page(NodeId, PageSwipe, PageHandler),
@@ -465,6 +467,9 @@ impl GestureRouter {
         let mut caught = Vec::new();
         for entry in hit {
             let set = entry.gestures;
+            if set.external_scroll.any() {
+                candidates.push(Candidate::External(set.external_scroll));
+            }
             if set.scroll.any() && self.scrollers.contains_key(&entry.node) {
                 candidates.push(Candidate::Scroller(entry.node));
                 let s = self.scrollers.get_mut(&entry.node).expect("scroller");
@@ -530,7 +535,7 @@ impl GestureRouter {
                     out.push(Output::Event(*node, GestureEvent::SwipePage(event)));
                 }
             }
-            None => {}
+            Some(Route::External) | None => {}
         }
         self.session = Some(session);
     }
@@ -550,6 +555,7 @@ impl GestureRouter {
         let mut fallback = None;
         for candidate in candidates {
             match *candidate {
+                Candidate::External(axes) if axes.has(axis) => return Some(Route::External),
                 Candidate::Scroller(node) => {
                     let Some(s) = self.scrollers.get_mut(&node) else { continue };
                     if s.has_room(axis, along) {
@@ -569,7 +575,7 @@ impl GestureRouter {
                     let distance = if cfg!(target_os = "linux") { width.min(400.) } else { width };
                     return Some(Route::Page(node, PageSwipe::new(distance), handler));
                 }
-                Candidate::Row(..) | Candidate::Page(..) => {}
+                Candidate::External(_) | Candidate::Row(..) | Candidate::Page(..) => {}
             }
         }
         let node = fallback?;
@@ -658,7 +664,7 @@ impl GestureRouter {
                     out.push(Output::Event(node, GestureEvent::SwipePage(event)));
                 }
             }
-            None => {}
+            Some(Route::External) | None => {}
         }
     }
 

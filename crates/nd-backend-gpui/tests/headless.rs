@@ -723,6 +723,60 @@ mod gate_m4 {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn shelf_keeps_sideways_swipes_and_passes_vertical_scrolls_to_the_page() {
+        use nd_components::{ShelfHandle, shelf};
+
+        struct Page(ShelfHandle);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                v_flex()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .on_navigate(|_: &nd_ui::NavigateEvent, _, _| panic!("the shelf owns the swipe"))
+                    .child(
+                        shelf("cards", &self.0)
+                            .free_scrolling()
+                            .flex_none()
+                            .h(px(120.))
+                            .children((0..6).map(|_| div().size(px(120.)).flex_none())),
+                    )
+                    .child(div().h(px(800.)).flex_none())
+            }
+        }
+        let mut cx = headless();
+        let shelf = ShelfHandle::new();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("page").size(size(px(320.), px(260.)));
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| Page(shelf.clone()))).id());
+            })
+        });
+        let window = window.expect("window");
+        settle(&mut cx, &host);
+        let top = || by_test_id(&host, window, "cards").bounds.unwrap().origin.y;
+        let y = top();
+        let mut swipe = |dx, dy| {
+            for (touch_phase, x, y) in [(TouchPhase::Started, dx, dy), (TouchPhase::Ended, 0., 0.)] {
+                let event = ScrollEvent {
+                    position: point(px(100.), px(80.)),
+                    delta: ScrollDelta::Pixels(point(px(x), px(y))),
+                    modifiers: Default::default(),
+                    touch_phase,
+                    source: ScrollSource::Pointer,
+                };
+                send(&mut cx, &host, window, PlatformInput::Scroll(event));
+                settle(&mut cx, &host);
+            }
+        };
+        swipe(-220., 0.);
+        assert!(shelf.offset() > 0.);
+        assert_eq!(top(), y);
+        swipe(0., -40.);
+        assert!(top() < y);
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn split_history_tracks_the_fingers_in_the_content_pane() {
         struct Split(Rc<RefCell<Vec<String>>>);
         impl Render for Split {
@@ -1132,6 +1186,11 @@ fn main() {
         (
             "gate_m4::linux_trackpad_routes_rotation_and_precise_page_swipes",
             gate_m4::linux_trackpad_routes_rotation_and_precise_page_swipes,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m4::shelf_keeps_sideways_swipes_and_passes_vertical_scrolls_to_the_page",
+            gate_m4::shelf_keeps_sideways_swipes_and_passes_vertical_scrolls_to_the_page,
         ),
         #[cfg(target_os = "linux")]
         (
