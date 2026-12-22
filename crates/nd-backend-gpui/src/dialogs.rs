@@ -410,6 +410,10 @@ fn adw_alert(
     layer(theme, viewport, focus, on_input, Some(card.into_any_element()), marks)
 }
 
+fn about_close_size(theme: &Theme) -> gpui::Pixels {
+    if theme.preset == nd_theme::Preset::Adwaita { px(34.) } else { theme.control.regular }
+}
+
 /// The about panel: name, version, credits, the website and the copyright, with a close button.
 pub fn about_view(
     about: &AboutPanel,
@@ -498,13 +502,12 @@ pub fn about_view(
         column = column.child(line(copyright.clone(), TextStyle::Footnote, theme.text.secondary, &look));
     }
 
-    let side = theme.control.regular;
     let mut close = div()
         .id("nd-about-close")
         .role(gpui::Role::Button)
         .aria_label("Close")
         .absolute()
-        .size(side)
+        .size(about_close_size(theme))
         .flex()
         .items_center()
         .justify_center()
@@ -1110,6 +1113,13 @@ impl Build<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adwaita_about_close_stays_square_at_large_text_sizes() {
+        let mut theme = nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita).app_theme().clone();
+        theme.control.regular = px(39.);
+        assert_eq!(about_close_size(&theme), px(34.));
+    }
 
     #[test]
     fn default_is_the_first_default_button() {
