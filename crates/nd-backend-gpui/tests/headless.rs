@@ -355,6 +355,8 @@ mod gate_m2 {
             settle(cx, &host);
         };
         let key = |k: &'static str| Keystroke::parse(k).expect("keystroke");
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        settle(&mut cx, &host);
         send(&mut cx, &[key("alt-a")]);
         assert_eq!(count_text(&host, window), "0", "access keys are the Fluent look's");
 

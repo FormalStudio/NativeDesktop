@@ -618,6 +618,17 @@ mod forms {
         assert_eq!(rig.take(), ["text:zy"], "the caret was clamped to the new text's end");
     }
 
+    /// Where a search field's clear button is across its width: at the trailing edge, before the
+    /// query glyph on Fluent.
+    fn clear_at(preset: Preset) -> f32 {
+        if preset == Preset::Fluent { 0.7 } else { 0.9 }
+    }
+
+    /// Where a stepper's increment is across its width: minus then plus, up then down on Fluent.
+    fn increment_at(preset: Preset) -> f32 {
+        if preset == Preset::Fluent { 0.25 } else { 0.75 }
+    }
+
     pub fn secure_and_search_fields() {
         let mut rig = open();
         rig.click("secure");
@@ -627,9 +638,17 @@ mod forms {
         rig.click("search");
         rig.keys(&["q"]);
         assert_eq!(rig.take(), ["search:q"]);
-        // The clear button sits at the trailing edge.
-        rig.click_at("search", 0.9, 0.5);
+        rig.click_at("search", clear_at(Preset::current()), 0.5);
         assert_eq!(rig.take(), ["search:"]);
+
+        let mut fluent = open_in(Preset::Fluent, WindowAppearance::Light, false);
+        fluent.click("search");
+        fluent.keys(&["q"]);
+        fluent.take();
+        fluent.click_at("search", 0.9, 0.5);
+        assert_eq!(fluent.take(), Vec::<String>::new(), "the query glyph takes no press");
+        fluent.click_at("search", clear_at(Preset::Fluent), 0.5);
+        assert_eq!(fluent.take(), ["search:"]);
     }
 
     pub fn text_area_takes_newlines() {
@@ -802,8 +821,11 @@ mod forms {
     }
 
     pub fn stepper_and_pickers() {
+        let mut fluent = open_in(Preset::Fluent, WindowAppearance::Light, false);
+        fluent.click_at("stepper", increment_at(Preset::Fluent), 0.5);
+        assert_eq!(fluent.take(), ["stepper:4"]);
         let mut rig = open();
-        rig.click_at("stepper", 0.75, 0.5);
+        rig.click_at("stepper", increment_at(Preset::current()), 0.5);
         assert_eq!(rig.take(), ["stepper:4"]);
         rig.keys(&["up"]);
         assert_eq!(rig.take(), ["stepper:5"]);

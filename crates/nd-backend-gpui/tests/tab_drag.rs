@@ -9,10 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nd_backend_gpui::GpuiHost;
-use nd_backend_gpui::nav::theme_for;
 use nd_components::*;
 use nd_gpui::gpui::{self, HeadlessAppContext};
-use nd_theme::Scheme;
+use nd_theme::{Preset, ThemeRegistry};
 use nd_ui::prelude::*;
 use nd_ui::semantics::{MouseButton, PointerPhase, SyntheticInput};
 use nd_ui::{Point, WindowId};
@@ -110,14 +109,22 @@ impl Render for Tabs {
 }
 
 pub fn gpui_rows_drag_to_a_slot() {
+    for preset in [Preset::current(), Preset::Fluent] {
+        rows_drag_to_a_slot(preset);
+    }
+}
+
+fn rows_drag_to_a_slot(preset: Preset) {
     let log: Log = Rc::default();
     let l = log.clone();
     let mut r = open(move || Tabs { log: l });
-    let theme = theme_for(Scheme::Light);
-    let (pad, row) = (theme.spacing.sm.as_f32(), theme.control.regular.as_f32() + 1.);
-    let centre = |i: f32| Point { x: 60., y: pad + row * i + row / 2. };
-    let below_three = Point { x: 60., y: centre(2.).y + row / 4. };
-    r.input(vec![SyntheticInput::Drag { from: centre(0.), to: below_three, steps: 12 }]);
+    r.host.backend().set_theme(ThemeRegistry::new(preset));
+    settle(&mut r.cx, &r.host);
+    let rows = ["tabs.t1", "tabs.t2", "tabs.t3"].map(|id| r.bounds(id).expect("row laid out"));
+    let row = rows[0].size.height;
+    let centre = |i: usize| Point { x: 60., y: rows[i].origin.y + row / 2. };
+    let below_three = Point { x: 60., y: centre(2).y + row / 4. };
+    r.input(vec![SyntheticInput::Drag { from: centre(0), to: below_three, steps: 12 }]);
     let window = r.window;
     assert_eq!(
         *log.borrow(),
@@ -125,14 +132,10 @@ pub fn gpui_rows_drag_to_a_slot() {
         "dropped after the last row"
     );
     log.borrow_mut().clear();
-    r.input(vec![SyntheticInput::Drag {
-        from: centre(2.),
-        to: Point { x: 60., y: centre(0.).y - row / 4. },
-        steps: 12,
-    }]);
+    r.input(vec![SyntheticInput::Drag { from: centre(2), to: Point { x: 60., y: centre(0).y - row / 4. }, steps: 12 }]);
     assert_eq!(log.borrow()[0], "drop t3 at None 0", "dropped before the first row");
     log.borrow_mut().clear();
-    r.input(vec![SyntheticInput::Drag { from: centre(1.), to: Point { x: 61., y: centre(1.).y + 1. }, steps: 2 }]);
+    r.input(vec![SyntheticInput::Drag { from: centre(1), to: Point { x: 61., y: centre(1).y + 1. }, steps: 2 }]);
     assert!(log.borrow().is_empty(), "a press that barely moves is a click, not a drag");
 }
 
