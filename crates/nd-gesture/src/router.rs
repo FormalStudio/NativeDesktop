@@ -90,6 +90,8 @@ pub struct GestureRouter {
     scrollers: HashMap<NodeId, Scroller>,
     rows: HashMap<NodeId, RowSwipe>,
     session: Option<ScrollSession>,
+    #[cfg(target_os = "linux")]
+    pending_scroll: Option<(Vec<Candidate>, Point)>,
     momentum_target: Option<NodeId>,
     pinch_targets: Option<(Option<NodeId>, Option<NodeId>)>,
     navigation: Option<(NodeId, SpringMotion)>,
@@ -373,6 +375,8 @@ impl GestureRouter {
         if cfg!(target_os = "linux") {
             self.end_idle_scroll(input.time, &mut out);
         }
+        #[cfg(target_os = "linux")]
+        let pending = self.pending_scroll.take();
         if let Some(zoom) = self.scroll_zoom(input, hit) {
             out.extend(zoom);
             return out;
@@ -391,6 +395,12 @@ impl GestureRouter {
                     self.begin_session(hit, input.time);
                     if let Some(session) = self.session.as_mut() {
                         session.implicit = Some(input.time);
+                        #[cfg(target_os = "linux")]
+                        if let Some((candidates, delta)) = pending
+                            && session.candidates == candidates
+                        {
+                            session.accumulated = delta;
+                        }
                     }
                 }
                 if let Some(ScrollSession { implicit: Some(last), .. }) = self.session.as_mut() {
@@ -675,14 +685,21 @@ impl GestureRouter {
     }
 
     fn end_idle_scroll(&mut self, now: f64, out: &mut Vec<Output>) {
-        if let Some(ScrollSession { implicit: Some(last), .. }) = &self.session
-            && now - *last >= IMPLICIT_SCROLL_END
+        let Some(session) = self.session.as_mut() else { return };
+        if let Some(last) = session.implicit
+            && now - last >= IMPLICIT_SCROLL_END
         {
-            if cfg!(target_os = "linux") {
+            #[cfg(target_os = "linux")]
+            {
                 // A pause without an XI2 stop can still have fingers on the touchpad.
+                if session.lock.is_none() && !session.candidates.is_empty() {
+                    self.pending_scroll = Some((std::mem::take(&mut session.candidates), session.accumulated));
+                }
                 self.end_fingers(now, true, out);
-            } else {
-                self.end_fingers(*last, false, out);
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                self.end_fingers(last, false, out);
                 self.momentum_target = None;
             }
         }

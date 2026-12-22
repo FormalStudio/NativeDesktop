@@ -120,6 +120,48 @@ mod gate_m4 {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn xi2_slow_motion_survives_idle_frames_and_gaps_between_events() {
+        let mut router = GestureRouter::default();
+        let list = NodeId(1);
+        let set = vertical();
+        router.set_scroll_extent(list, &set, size(400., 600.), size(400., 1000.));
+        let hit = [HitEntry { node: list, gestures: &set, bounds: BOUNDS }];
+        let moved = |t| scroll(ScrollPhase::Changed, p(0., 2.75), t);
+        router.scroll(&moved(0.), &hit);
+        router.step(0.11);
+        assert!(!router.needs_frame());
+        router.scroll(&moved(0.2), &hit);
+        router.scroll(&moved(0.4), &hit);
+        assert_eq!(router.scroll_offset(list), p(0., 8.25));
+        router.step(0.51);
+        assert!(!router.needs_frame());
+        assert_eq!(router.scroll_offset(list), p(0., 8.25));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xi2_pending_motion_never_crosses_targets_or_an_explicit_stop() {
+        let mut router = GestureRouter::default();
+        let set = vertical();
+        let (a, b) = (NodeId(1), NodeId(2));
+        for node in [a, b] {
+            router.set_scroll_extent(node, &set, size(400., 600.), size(400., 1000.));
+        }
+        let hit = |node| [HitEntry { node, gestures: &set, bounds: BOUNDS }];
+        let moved = |t| scroll(ScrollPhase::Changed, p(0., 5.), t);
+        router.scroll(&moved(0.), &hit(a));
+        router.scroll(&moved(0.2), &hit(b));
+        assert_eq!(router.scroll_offset(b).y, 0.);
+        router.step(0.31);
+        lift(&mut router, 0.32);
+        router.scroll(&moved(0.4), &hit(b));
+        assert_eq!(router.scroll_offset(b).y, 0.);
+        router.scroll(&moved(0.6), &hit(b));
+        assert_eq!(router.scroll_offset(b).y, 10.);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn xi2_only_an_explicit_stop_can_navigate() {
         let mut router = GestureRouter::default();
         let page = GestureSet { navigate: true, ..GestureSet::default() };

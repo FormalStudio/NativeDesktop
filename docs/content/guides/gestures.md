@@ -149,7 +149,8 @@ when the compositor supports hold gestures (pointer gestures version 3).
 
 On X11, a smooth scroll from an identified touchpad ends when the driver reports zero motion
 on both scroll axes. After 100 ms without a stop or another delta, nd settles the scroll without
-flinging or turning a page. XWayland can combine the touchpad and mouse into a single pointer.
+flinging or turning a page. Motion below the axis lock threshold carries over to the next
+delta over the same target. XWayland can combine the touchpad and mouse into a single pointer.
 When it does, nd treats scrolling as wheel input, so it never turns a page. Use native Wayland
 for two-finger page swipes in that session.
 
