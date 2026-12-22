@@ -284,6 +284,7 @@ pub(crate) struct VirtualList {
 /// How an inset list (a sidebar's) draws its selection.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SidebarSelection {
+    pub adwaita: bool,
     /// From the list's edges.
     pub inset: f32,
     /// WinUI's selection indicator at the leading edge, in this colour.
@@ -1008,14 +1009,34 @@ impl gpui::Element for VirtualList {
                 let line = Bounds::new(at, size(view.size.width - inset * 2., px(2.)));
                 window.paint_quad(fill(line, self.accent).corner_radii(px(1.)));
             }
-            let row_ring = |b: Bounds<Pixels>, color, radius| {
+            enum Ring {
+                Focus,
+                Drop,
+            }
+            let row_ring = |b: Bounds<Pixels>, kind: Ring| {
                 let b = if grid {
                     b
                 } else {
                     Bounds::new(point(view.origin.x, b.origin.y), size(view.size.width, b.size.height))
                 };
-                let (bounds, radius) =
-                    if self.props.inset { (self.sidebar.inner(b), self.selection_radius) } else { (b, radius) };
+                let (color, radius) = match kind {
+                    Ring::Focus => (self.ring_color, self.ring_radius),
+                    Ring::Drop => (self.accent, px(6.)),
+                };
+                let (bounds, radius) = if self.props.inset && self.sidebar.adwaita {
+                    (self.sidebar.inner(b), self.selection_radius)
+                } else if self.props.inset && matches!(kind, Ring::Focus) {
+                    let inset = px(self.sidebar.inset);
+                    (
+                        Bounds::new(
+                            point(b.origin.x + inset, b.origin.y),
+                            size(b.size.width - inset * 2., b.size.height),
+                        ),
+                        radius,
+                    )
+                } else {
+                    (b, radius)
+                };
                 let mut ring = gpui::outline(bounds, color, gpui::BorderStyle::Solid).corner_radii(radius);
                 ring.border_widths = px(2.).into();
                 ring
@@ -1024,7 +1045,7 @@ impl gpui::Element for VirtualList {
             if let Some((_, b)) =
                 target.and_then(|t| prepainted.placed.iter().find(|(i, _)| self.rows[*i].tag.row == t))
             {
-                window.paint_quad(row_ring(*b, self.accent, px(6.)));
+                window.paint_quad(row_ring(*b, Ring::Drop));
             }
             // The keyboard's row carries the ring only where the selection does not already mark
             // it (a Ctrl+arrow walk), as in Finder: a focused list's selection is its tint, and a
@@ -1034,7 +1055,7 @@ impl gpui::Element for VirtualList {
                 .filter(|r| !selected_rows.contains(r))
                 .and_then(|r| prepainted.placed.iter().find(|(i, _)| self.rows[*i].tag.row == r));
             if let Some((_, b)) = placed.filter(|_| self.focus.ring(window)) {
-                window.paint_quad(row_ring(*b, self.ring_color, self.ring_radius));
+                window.paint_quad(row_ring(*b, Ring::Focus));
             }
             if let Some(band) = self.band(view) {
                 window.paint_quad(fill(band, self.accent.opacity(0.2)));

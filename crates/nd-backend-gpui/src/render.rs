@@ -966,6 +966,7 @@ impl<'a> Build<'a> {
                 px(0.)
             };
         let sidebar = crate::virtual_list::SidebarSelection {
+            adwaita: theme.preset == Preset::Adwaita,
             inset: gutter.map_or(if fluent { 4. } else { 6. }, Pixels::as_f32),
             pill: fluent.then_some(theme.accent),
         };

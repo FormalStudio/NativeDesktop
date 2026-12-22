@@ -364,38 +364,56 @@ fn inset_rows_keep_separate_rounded_fills() {
     }
 }
 
-fn inset_keyboard_ring_follows_the_fill() {
-    let (mut cx, host, window) = inset_view(false, false);
-    let modifiers = if cfg!(target_os = "macos") { Modifiers::command() } else { Modifiers::control() };
-    let handle = host.window_handle(window).unwrap();
-    click_with(&mut cx, &host, window, 100., 60., modifiers);
-    frames(&mut cx, &host, 4);
-    cx.update(|cx| {
-        handle
-            .update(cx, |_, w, cx| {
-                w.dispatch_event(
-                    PlatformInput::KeyDown(nd_gpui::gpui::KeyDownEvent {
-                        keystroke: nd_gpui::gpui::Keystroke::parse("enter").unwrap(),
-                        is_held: false,
-                        prefer_character_input: false,
-                    }),
-                    cx,
-                );
-            })
-            .unwrap()
-    });
-    frames(&mut cx, &host, 4);
-    let Ok(frame) = host.job(|app| app.capture(window)) else { return };
-    let frame = image::load_from_memory(&frame.png).unwrap().to_rgba8();
-    let scale = frame.width() / 352;
-    let at = |x: u32, y: u32| *frame.get_pixel(x * scale, y * scale);
-    let bg = at(12, 60);
-    assert_ne!(at(24, 60), at(180, 60));
-    assert_ne!(at(24, 60), bg);
-    assert_eq!(at(180, 40), bg);
-    assert_eq!(at(180, 41), at(24, 60));
-    assert_eq!(at(26, 42), bg);
-    assert_eq!(at(180, 79), bg);
+fn inset_keyboard_ring_matches_the_preset() {
+    use nd_theme::Preset;
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        let (mut cx, host, window) = inset_view(false, false);
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(preset));
+        frames(&mut cx, &host, 4);
+        let modifiers = if cfg!(target_os = "macos") { Modifiers::command() } else { Modifiers::control() };
+        let handle = host.window_handle(window).unwrap();
+        click_with(&mut cx, &host, window, 100., 60., modifiers);
+        frames(&mut cx, &host, 4);
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, w, cx| {
+                    w.dispatch_event(
+                        PlatformInput::KeyDown(nd_gpui::gpui::KeyDownEvent {
+                            keystroke: nd_gpui::gpui::Keystroke::parse("enter").unwrap(),
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
+                        cx,
+                    );
+                })
+                .unwrap()
+        });
+        frames(&mut cx, &host, 4);
+        let Ok(frame) = host.job(|app| app.capture(window)) else { return };
+        let frame = image::load_from_memory(&frame.png).unwrap().to_rgba8();
+        let scale = frame.width() / 352;
+        let at = |x: u32, y: u32| *frame.get_pixel(x * scale, y * scale);
+        let bg = at(0, 60);
+        if preset == Preset::Adwaita {
+            assert_ne!(at(24, 60), at(180, 60));
+            assert_ne!(at(24, 60), bg);
+            assert_eq!(at(180, 40), bg);
+            assert_eq!(at(180, 41), at(24, 60));
+            assert_eq!(at(26, 42), bg);
+            assert_eq!(at(180, 79), bg);
+        } else {
+            let inset = if preset == Preset::Fluent { 4 } else { 6 };
+            let ring = at(inset, 60);
+            assert_ne!(ring, bg);
+            assert_eq!(at(inset - 1, 60), bg);
+            assert_eq!(at(180, 40), ring);
+            assert_eq!(at(180, 79), ring);
+            if preset == Preset::Fluent {
+                assert_eq!(at(6, 40), ring);
+                assert_ne!(at(4, 40), ring);
+            }
+        }
+    }
 }
 
 fn adwaita_scrollbars_follow_the_view() {
@@ -982,7 +1000,7 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
 
 fn main() {
     let tests: [(&str, fn()); 14] = [
-        ("gate_m5::gpui_kinds::inset_keyboard_ring_follows_the_fill", inset_keyboard_ring_follows_the_fill),
+        ("gate_m5::gpui_kinds::inset_keyboard_ring_matches_the_preset", inset_keyboard_ring_matches_the_preset),
         ("gate_m5::gpui_kinds::adwaita_scrollbars_follow_the_view", adwaita_scrollbars_follow_the_view),
         ("gate_m5::gpui_kinds::inset_rows_keep_separate_rounded_fills", inset_rows_keep_separate_rounded_fills),
         ("gate_m5::gpui_kinds::inset_content_lines_up_with_titles", inset_content_lines_up_with_titles),

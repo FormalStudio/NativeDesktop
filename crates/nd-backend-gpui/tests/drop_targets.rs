@@ -388,7 +388,7 @@ impl Render for Slots {
     }
 }
 
-fn open_slots(onto: bool) -> Rig {
+fn open_slots(onto: bool, preset: Preset) -> Rig {
     let mut cx = headless();
     let log: Log = Rc::default();
     let l = log.clone();
@@ -396,7 +396,7 @@ fn open_slots(onto: bool) -> Rig {
     let host = cx.update(|cx| {
         GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
             let backend = app.backend_as::<GpuiBackend>().expect("GPUI backend").clone();
-            let mut registry = ThemeRegistry::new(Preset::Adwaita);
+            let mut registry = ThemeRegistry::new(preset);
             let os =
                 OsTheme { scheme: Some(Scheme::Light), fonts: nd_theme::fonts::resolve(), ..registry.os().clone() };
             registry.set_os(os);
@@ -420,7 +420,7 @@ fn open_slots(onto: bool) -> Rig {
 /// The lower half of a row is the slot after it: the line sits between it and the next, and the
 /// drop reports that slot with the row it was over.
 fn drag_over_a_list_marks_the_slot() {
-    let mut r = open_slots(false);
+    let mut r = open_slots(false, Preset::Adwaita);
     let slots = r.bounds("slots", None);
     let (x, y) = (slots.origin.x + 40., slots.origin.y + 24.);
     let paths = ExternalPaths(vec![PathBuf::from("/tmp/a.txt")].into());
@@ -441,25 +441,36 @@ fn drag_over_a_list_marks_the_slot() {
     assert_eq!(r.take(), ["Some(1) at 1"], "the upper half of a row is the slot before it");
     r.files(&["/tmp/a.txt"], (x, slots.origin.y + 120.));
     assert_eq!(r.take(), ["None at 3"], "past the last row");
-    let mut r = open_slots(true);
-    let position = point(px(x), px(slots.origin.y + 80.));
-    let paths = ExternalPaths(vec![PathBuf::from("/tmp/a.txt")].into());
-    r.dispatch(vec![
-        PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
-        PlatformInput::FileDrop(FileDropEvent::Pending { position }),
-    ]);
-    if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_some() {
-        let handle = r.host.window_handle(r.window).unwrap();
-        let image = r.cx.capture_screenshot(handle).unwrap();
-        let scale = image.width() / 240;
-        let ink = |x: u32, y: u32| *image.get_pixel(x * scale, y * scale);
-        let bg = ink(12, 80);
-        let ring = ink(24, 80);
-        assert_ne!(ring, bg);
-        assert_eq!(ink(0, 80), bg);
-        assert_eq!(ink(120, 64), bg);
-        assert_eq!(ink(120, 65), ring);
-        assert_eq!(ink(26, 66), bg);
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        let mut r = open_slots(true, preset);
+        let position = point(px(x), px(slots.origin.y + 80.));
+        let paths = ExternalPaths(vec![PathBuf::from("/tmp/a.txt")].into());
+        r.dispatch(vec![
+            PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
+            PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+        ]);
+        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_some() {
+            let handle = r.host.window_handle(r.window).unwrap();
+            let image = r.cx.capture_screenshot(handle).unwrap();
+            let scale = image.width() / 240;
+            let ink = |x: u32, y: u32| *image.get_pixel(x * scale, y * scale);
+            let bg = ink(12, 80);
+            if preset != Preset::Adwaita {
+                let ring = ink(0, 80);
+                assert_ne!(ring, bg);
+                assert_eq!(ink(120, 64), ring);
+                assert_eq!(ink(0, 64), bg);
+                assert_eq!(ink(6, 64), ring);
+                assert_ne!(ink(1, 65), ring);
+                continue;
+            }
+            let ring = ink(24, 80);
+            assert_ne!(ring, bg);
+            assert_eq!(ink(0, 80), bg);
+            assert_eq!(ink(120, 64), bg);
+            assert_eq!(ink(120, 65), ring);
+            assert_eq!(ink(26, 66), bg);
+        }
     }
 }
 
