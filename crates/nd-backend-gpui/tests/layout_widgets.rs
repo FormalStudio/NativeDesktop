@@ -1275,6 +1275,39 @@ mod gate_m6 {
         }
     }
 
+    pub fn gpui_controlled_sidebar_restores_only_a_reported_fold() {
+        let resize = |o: &mut Opened, width| {
+            let handle = o.host.window_handle(o.window).unwrap();
+            o.cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.resize(gpui::size(px(width), px(560.)));
+                        window.bounds_changed(cx);
+                    })
+                    .unwrap()
+            });
+            o.past_slide();
+        };
+        let mut o = open(Kind::Controlled(false));
+        resize(&mut o, 509.);
+        assert_eq!(o.log.borrow().collapsed, [true]);
+        o.toggle_sidebar();
+        assert_eq!(o.log.borrow().revealed, [true]);
+        assert!(o.node("folders").visible);
+        assert_eq!(sidebar_button(&o).expanded, Some(true));
+        assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 0.);
+        resize(&mut o, 510.);
+        assert_eq!(o.log.borrow().revealed, [true, false]);
+        assert_eq!(o.log.borrow().collapsed, [true, false]);
+        assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 220.);
+        drop(o);
+        let mut hidden = open(Kind::Controlled(true));
+        resize(&mut hidden, 509.);
+        resize(&mut hidden, 510.);
+        assert!(hidden.log.borrow().collapsed.is_empty());
+        assert!(!hidden.node("folders").visible);
+    }
+
     fn sidebar_button(o: &Opened) -> SemanticNode {
         o.host.read(|app| {
             let tree = app.semantic_window(o.window).unwrap();
@@ -1581,6 +1614,10 @@ fn main() {
         (
             "gate_m6::gpui_controlled_sidebar_toggles_and_reopens_from_the_app",
             gate_m6::gpui_controlled_sidebar_toggles_and_reopens_from_the_app,
+        ),
+        (
+            "gate_m6::gpui_controlled_sidebar_restores_only_a_reported_fold",
+            gate_m6::gpui_controlled_sidebar_restores_only_a_reported_fold,
         ),
         (
             "gate_m6::gpui_pointer_and_shortcut_report_sidebar_visibility",

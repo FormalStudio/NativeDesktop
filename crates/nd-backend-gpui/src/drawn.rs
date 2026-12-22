@@ -74,18 +74,18 @@ impl crate::GpuiBackend {
     }
 
     pub(crate) fn sidebar_expanded(&self, scaffold: NodeId) -> bool {
-        self.state.borrow().sidebar(scaffold).is_some_and(|(_, p)| !p.collapsed)
-            && if self.narrow_sidebars.borrow().contains(&scaffold) {
-                self.overlaid_sidebars.borrow().contains(&scaffold)
-            } else {
-                !self.hidden_sidebars.borrow().contains(&scaffold)
-            }
+        if self.narrow_sidebars.borrow().contains_key(&scaffold) {
+            self.overlaid_sidebars.borrow().contains(&scaffold)
+        } else {
+            self.state.borrow().sidebar(scaffold).is_some_and(|(_, p)| !p.collapsed)
+                && !self.hidden_sidebars.borrow().contains(&scaffold)
+        }
     }
 
     pub(crate) fn toggle_pane(&self, scaffold: NodeId) {
         let state = self.state.borrow();
         let Some((pane, p)) = state.sidebar(scaffold) else { return };
-        if self.narrow_sidebars.borrow().contains(&scaffold) {
+        if self.narrow_sidebars.borrow().contains_key(&scaffold) {
             if self.overlaid_sidebars.borrow_mut().insert(scaffold) {
                 state.events.emitter(pane).emit(SidebarRevealed { revealed: true });
             } else {
@@ -230,6 +230,11 @@ impl Build<'_> {
         } else if is::<Pane>(kind) {
             let p = props::<PaneProps>(node)?;
             let fluent = theme.preset == nd_theme::Preset::Fluent;
+            if p.role == PaneRole::Sidebar
+                && node.parent.is_some_and(|s| self.backend.narrow_sidebars.borrow().contains_key(&s))
+            {
+                return Some(self.overlaid_sidebar(id, node, p, window, cx));
+            }
             // Once it has slid shut: hiding it slides it away as any sidebar, and only then does
             // the leading edge take over.
             if p.role == PaneRole::Sidebar
@@ -238,12 +243,6 @@ impl Build<'_> {
                 && self.pane_slide(id, false, &theme).is_none()
             {
                 return Some(self.revealed_sidebar(id, node, p, window, cx));
-            }
-            if p.role == PaneRole::Sidebar
-                && !p.collapsed
-                && node.parent.is_some_and(|s| self.backend.narrow_sidebars.borrow().contains(&s))
-            {
-                return Some(self.overlaid_sidebar(id, node, p, window, cx));
             }
             let folded = p.role == PaneRole::Sidebar && self.sidebar_hidden(node);
             let rail = fluent && folded && !p.edge_reveal;
@@ -355,7 +354,7 @@ impl Build<'_> {
             let folded;
             let node = if preset == nd_theme::Preset::Adwaita
                 && node.parent.is_some_and(|s| {
-                    self.backend.narrow_sidebars.borrow().contains(&s)
+                    self.backend.narrow_sidebars.borrow().contains_key(&s)
                         || self.backend.hidden_sidebars.borrow().contains(&s)
                 }) {
                 folded = self.folded_toolbar(node);
@@ -721,19 +720,23 @@ impl Build<'_> {
         let narrow = sidebar.is_some_and(|(_, p)| {
             window.viewport_size().width.as_f32() < p.min_width.unwrap_or(PANE_MIN_WIDTH) + NARROW_CONTENT
         });
-        let was = self.backend.narrow_sidebars.borrow().contains(&scaffold);
-        if narrow == was {
+        let mut folds = self.backend.narrow_sidebars.borrow_mut();
+        if narrow == folds.contains_key(&scaffold) {
             return;
         }
-        if narrow {
-            self.backend.narrow_sidebars.borrow_mut().insert(scaffold);
+        let report = if narrow {
+            let open =
+                sidebar.filter(|(_, p)| !p.collapsed && !self.backend.hidden_sidebars.borrow().contains(&scaffold));
+            folds.insert(scaffold, open.map(|(pane, _)| pane));
+            open.is_some()
         } else {
-            self.backend.narrow_sidebars.borrow_mut().remove(&scaffold);
             self.backend.dismiss_sidebar(scaffold);
-        }
-        if let Some((pane, p)) = sidebar {
+            folds.remove(&scaffold).flatten().is_some_and(|id| sidebar.is_some_and(|(pane, _)| pane == id))
+        };
+        drop(folds);
+        if let Some((pane, _)) = sidebar {
             self.backend.pane_slides.borrow_mut().remove(&pane);
-            if !p.collapsed && !self.backend.hidden_sidebars.borrow().contains(&scaffold) {
+            if report {
                 self.backend.state.borrow().events.emitter(pane).emit(PaneCollapsed { collapsed: narrow });
             }
             (self.wake)(cx);
@@ -947,7 +950,7 @@ impl Build<'_> {
         while let Some(id) = at {
             let n = self.nodes.get(&id)?;
             if props::<PaneProps>(n).is_some_and(|p| p.role == PaneRole::Sidebar) {
-                return n.parent.filter(|s| self.backend.narrow_sidebars.borrow().contains(s));
+                return n.parent.filter(|s| self.backend.narrow_sidebars.borrow().contains_key(s));
             }
             at = n.parent;
         }
@@ -965,7 +968,7 @@ impl Build<'_> {
         while let Some(id) = at {
             let Some(n) = self.nodes.get(&id) else { return false };
             if props::<PaneProps>(n).is_some_and(|p| p.role == PaneRole::Sidebar) {
-                let narrow = n.parent.is_some_and(|s| self.backend.narrow_sidebars.borrow().contains(&s));
+                let narrow = n.parent.is_some_and(|s| self.backend.narrow_sidebars.borrow().contains_key(&s));
                 return !narrow && self.sidebar_hidden(n);
             }
             at = n.parent;
@@ -1064,7 +1067,7 @@ impl Build<'_> {
     fn sidebar_hidden(&self, pane: &Node) -> bool {
         pane.parent.is_some_and(|scaffold| {
             self.backend.hidden_sidebars.borrow().contains(&scaffold)
-                || self.backend.narrow_sidebars.borrow().contains(&scaffold)
+                || self.backend.narrow_sidebars.borrow().contains_key(&scaffold)
         })
     }
 

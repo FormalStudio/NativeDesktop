@@ -19,7 +19,8 @@ and the one it moves to.
 
 - The GPUI sidebar toggle and F9 report both directions even when the app feeds the
   change back to `.collapsed(..)`. Fluent keeps the collapsed icon rail. In a narrow window,
-  opening and closing the panel reports `SidebarRevealed` separately. The button exposes its
+  opening and closing the panel reports `SidebarRevealed` separately. Widening the window
+  restores a sidebar that folded automatically. The button exposes its
   name and expanded state and shows a tooltip. The folded header drops the sidebar heading.
 
 - Escape in a GPUI toolbar search bar closes it even when an app shortcut handles the key.

@@ -151,9 +151,8 @@ pub struct GpuiBackend {
     /// Scaffolds whose sidebar the drawn toolbar toggle hid, as AppKit's split view collapses
     /// it without the app's state changing.
     pub(crate) hidden_sidebars: Rc<RefCell<std::collections::HashSet<NodeId>>>,
-    /// Scaffolds too narrow for their sidebar beside the content, which then folds away as
-    /// libadwaita's collapsed split views do.
-    pub(crate) narrow_sidebars: Rc<RefCell<std::collections::HashSet<NodeId>>>,
+    /// Narrow scaffolds and the pane owed an expand event, if the fold closed it.
+    pub(crate) narrow_sidebars: Rc<RefCell<HashMap<NodeId, Option<NodeId>>>>,
     /// Narrow scaffolds whose sidebar the toggle laid over the content.
     pub(crate) overlaid_sidebars: Rc<RefCell<std::collections::HashSet<NodeId>>>,
     /// Visible toolbar search bars, true when focus or the toggle keeps the bar open even
