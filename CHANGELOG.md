@@ -19,7 +19,8 @@ and the one it moves to.
 
 - The GPUI sidebar toggle and F9 report both directions even when the app feeds the
   change back to `.collapsed(..)`. Fluent keeps the collapsed icon rail. In a narrow window,
-  opening and closing the panel reports `SidebarRevealed` separately. Widening the window
+  opening and closing the panel reports `SidebarRevealed` separately. The leading edge
+  can still reveal a collapsed `edge_reveal()` sidebar. Widening the window
   restores a sidebar that folded automatically. The GPUI button shows a tooltip.
   On GPUI and AppKit the semantic button reports its expanded state and accepts clicks.
   AppKit reports the system button's visibility even without a content frame.

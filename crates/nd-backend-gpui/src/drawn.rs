@@ -89,6 +89,11 @@ impl crate::GpuiBackend {
     pub(crate) fn sidebar_expanded(&self, scaffold: NodeId) -> bool {
         if self.narrow_sidebars.borrow().contains_key(&scaffold) {
             self.overlaid_sidebars.borrow().contains(&scaffold)
+                || self
+                    .state
+                    .borrow()
+                    .sidebar(scaffold)
+                    .is_some_and(|(pane, _)| self.reveals.borrow().get(&pane).is_some_and(|r| r.shown()))
         } else {
             self.state.borrow().sidebar(scaffold).is_some_and(|(_, p)| !p.collapsed)
                 && !self.hidden_sidebars.borrow().contains(&scaffold)
@@ -99,10 +104,11 @@ impl crate::GpuiBackend {
         let state = self.state.borrow();
         let Some((pane, p)) = state.sidebar(scaffold) else { return };
         if self.narrow_sidebars.borrow().contains_key(&scaffold) {
-            if self.overlaid_sidebars.borrow_mut().insert(scaffold) {
-                state.events.emitter(pane).emit(SidebarRevealed { revealed: true });
-            } else {
+            if self.sidebar_expanded(scaffold) {
                 self.dismiss_sidebar(scaffold);
+            } else {
+                self.overlaid_sidebars.borrow_mut().insert(scaffold);
+                state.events.emitter(pane).emit(SidebarRevealed { revealed: true });
             }
         } else {
             let mut hidden = self.hidden_sidebars.borrow_mut();
@@ -116,9 +122,10 @@ impl crate::GpuiBackend {
 
     pub(crate) fn dismiss_sidebar(&self, scaffold: NodeId) {
         let state = self.state.borrow();
-        if self.overlaid_sidebars.borrow_mut().remove(&scaffold)
-            && let Some((pane, _)) = state.sidebar(scaffold)
-        {
+        let overlaid = self.overlaid_sidebars.borrow_mut().remove(&scaffold);
+        let Some((pane, _)) = state.sidebar(scaffold) else { return };
+        let revealed = self.reveals.borrow_mut().remove(&pane).is_some_and(|r| r.shown());
+        if overlaid || revealed {
             state.events.emitter(pane).emit(SidebarRevealed { revealed: false });
         }
     }
@@ -243,21 +250,21 @@ impl Build<'_> {
         } else if is::<Pane>(kind) {
             let p = props::<PaneProps>(node)?;
             let fluent = theme.preset == nd_theme::Preset::Fluent;
+            let folded = p.role == PaneRole::Sidebar && self.sidebar_hidden(node);
+            // The edge takes over only once the docked pane or toggle overlay has slid shut.
+            if p.role == PaneRole::Sidebar
+                && p.edge_reveal
+                && (p.collapsed || folded)
+                && !node.parent.is_some_and(|s| self.backend.overlaid_sidebars.borrow().contains(&s))
+                && self.pane_slide(id, false, &theme).is_none()
+            {
+                return Some(self.revealed_sidebar(id, node, p, window, cx));
+            }
             if p.role == PaneRole::Sidebar
                 && node.parent.is_some_and(|s| self.backend.narrow_sidebars.borrow().contains_key(&s))
             {
                 return Some(self.overlaid_sidebar(id, node, p, window, cx));
             }
-            // Once it has slid shut: hiding it slides it away as any sidebar, and only then does
-            // the leading edge take over.
-            if p.role == PaneRole::Sidebar
-                && p.collapsed
-                && p.edge_reveal
-                && self.pane_slide(id, false, &theme).is_none()
-            {
-                return Some(self.revealed_sidebar(id, node, p, window, cx));
-            }
-            let folded = p.role == PaneRole::Sidebar && self.sidebar_hidden(node);
             let rail = fluent && folded && !p.edge_reveal;
             let gone = p.role != PaneRole::Content && !rail && (p.collapsed || folded);
             if p.role == PaneRole::Sidebar && !p.collapsed && p.edge_reveal {
@@ -737,13 +744,13 @@ impl Build<'_> {
         if narrow == folds.contains_key(&scaffold) {
             return;
         }
+        self.backend.dismiss_sidebar(scaffold);
         let report = if narrow {
             let open =
                 sidebar.filter(|(_, p)| !p.collapsed && !self.backend.hidden_sidebars.borrow().contains(&scaffold));
             folds.insert(scaffold, open.map(|(pane, _)| pane));
             open.is_some()
         } else {
-            self.backend.dismiss_sidebar(scaffold);
             folds.remove(&scaffold).flatten().is_some_and(|id| sidebar.is_some_and(|(pane, _)| pane == id))
         };
         drop(folds);
@@ -1060,12 +1067,14 @@ impl Build<'_> {
     fn dock_floated(&self, id: NodeId) {
         let now = nd_core::time::Instant::now();
         let Some(reveal) = self.backend.reveals.borrow_mut().remove(&id) else { return };
+        if reveal.shown() {
+            self.backend.state.borrow().events.emitter(id).emit(SidebarRevealed { revealed: false });
+        }
         if reveal.progress(now) <= 0. {
             return;
         }
         let slide = PaneSlide { open: true, from: 0., since: now, width: None, drawn: None, floated: true };
         self.backend.pane_slides.borrow_mut().insert(id, slide);
-        self.backend.state.borrow().events.emitter(id).emit(SidebarRevealed { revealed: false });
     }
 
     fn forget_bounds(&self, node: &Node) {

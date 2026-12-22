@@ -67,7 +67,11 @@ enum Kind {
     /// A window's chrome: a titled toolbar over a sidebar with a source list and the content.
     Chrome,
     SidebarHeading(bool),
-    Controlled(bool),
+    Sidebar {
+        collapsed: bool,
+        controlled: bool,
+        edge: bool,
+    },
     /// A sidebar whose list overflows, with Trash pinned in its footer.
     Footer,
     /// The same with a list that fits, its first row selected.
@@ -84,6 +88,12 @@ enum Kind {
     /// A settings window: a toolbar of tabs over a padded body holding a form longer than the
     /// window, its rows holding text fields, steppers, combo boxes and pickers.
     Settings,
+}
+
+impl Kind {
+    fn controlled(collapsed: bool) -> Self {
+        Self::Sidebar { collapsed, controlled: true, edge: false }
+    }
 }
 
 #[derive(Default)]
@@ -287,18 +297,22 @@ impl Render for Scene {
                     .content(text("Body"))
                     .into_any_element();
             }
-            Kind::Controlled(collapsed) => {
+            Kind::Sidebar { collapsed, edge, .. } => {
+                let pane = if edge { sidebar().edge_reveal() } else { sidebar() };
                 return scaffold()
                     .toolbar(toolbar().sidebar_toggle())
                     .sidebar(
-                        sidebar()
-                            .width(px(220.))
+                        pane.width(px(220.))
                             .collapsed(collapsed)
                             .child(text("Folders").id("folders"))
                             .on_collapse_change(cx.listener(|this, e: &PaneCollapsed, _, cx| {
                                 this.log.borrow_mut().collapsed.push(e.collapsed);
-                                this.kind = Kind::Controlled(e.collapsed);
-                                cx.notify();
+                                if let Kind::Sidebar { collapsed, controlled: true, .. } = &mut this.kind
+                                    && *collapsed != e.collapsed
+                                {
+                                    *collapsed = e.collapsed;
+                                    cx.notify();
+                                }
                             }))
                             .on_reveal_change(cx.listener(|this, e: &SidebarRevealed, _, _| {
                                 this.log.borrow_mut().revealed.push(e.revealed);
@@ -591,6 +605,28 @@ impl Opened {
             let _ = handle.update(cx, |_, window, _| window.activate_window());
         });
         self.past_backdrop_fade();
+    }
+
+    fn resize(&mut self, width: f32) {
+        let handle = self.host.window_handle(self.window).unwrap();
+        self.cx.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.resize(gpui::size(px(width), px(560.)));
+                    window.bounds_changed(cx);
+                })
+                .unwrap()
+        });
+        self.past_slide();
+    }
+
+    fn move_to(&mut self, x: f32) {
+        self.input(vec![SyntheticInput::Pointer {
+            phase: PointerPhase::Move,
+            at: Point { x, y: 300. },
+            button: MouseButton::Left,
+            click_count: 0,
+        }]);
     }
 
     fn toggle_sidebar(&mut self) {
@@ -1249,11 +1285,11 @@ mod gate_m6 {
     }
 
     pub fn gpui_controlled_sidebar_toggles_and_reopens_from_the_app() {
-        let hidden = open_in(Kind::Controlled(true), Preset::Fluent, Scheme::Light);
+        let hidden = open_in(Kind::controlled(true), Preset::Fluent, Scheme::Light);
         assert_eq!(hidden.node("nd-content").bounds.unwrap().origin.x, 0.);
         drop(hidden);
         for preset in [Preset::Adwaita, Preset::Fluent] {
-            let mut o = open_in(Kind::Controlled(false), preset, Scheme::Light);
+            let mut o = open_in(Kind::controlled(false), preset, Scheme::Light);
             o.toggle_sidebar();
             assert_eq!(o.log.borrow().collapsed, [true]);
             assert_eq!(sidebar_button(&o).expanded, Some(false));
@@ -1266,7 +1302,7 @@ mod gate_m6 {
             o.cx.update(|cx| {
                 o.host.update(cx, |app| {
                     o.view.update(app, |s, cx| {
-                        s.kind = Kind::Controlled(false);
+                        s.kind = Kind::controlled(false);
                         cx.notify();
                     })
                 })
@@ -1278,35 +1314,45 @@ mod gate_m6 {
         }
     }
 
+    pub fn gpui_narrow_edge_reveal_survives_the_breakpoint() {
+        let mut o = open(Kind::Sidebar { collapsed: true, controlled: false, edge: true });
+        o.move_to(300.);
+        o.move_to(2.);
+        o.move_to(100.);
+        o.past_slide();
+        assert_eq!(o.log.borrow().revealed, [true]);
+        o.resize(509.);
+        assert_eq!(o.log.borrow().revealed, [true, false]);
+        assert!(!o.node("folders").visible);
+        o.move_to(2.);
+        o.move_to(100.);
+        o.past_slide();
+        assert_eq!(o.log.borrow().revealed, [true, false, true]);
+        assert!(o.node("folders").visible);
+        o.move_to(350.);
+        o.past_slide();
+        assert_eq!(o.log.borrow().revealed, [true, false, true, false]);
+        assert!(!o.node("folders").visible);
+        assert!(o.log.borrow().collapsed.is_empty());
+    }
+
     pub fn gpui_controlled_sidebar_restores_only_a_reported_fold() {
-        let resize = |o: &mut Opened, width| {
-            let handle = o.host.window_handle(o.window).unwrap();
-            o.cx.update(|cx| {
-                handle
-                    .update(cx, |_, window, cx| {
-                        window.resize(gpui::size(px(width), px(560.)));
-                        window.bounds_changed(cx);
-                    })
-                    .unwrap()
-            });
-            o.past_slide();
-        };
-        let mut o = open(Kind::Controlled(false));
-        resize(&mut o, 509.);
+        let mut o = open(Kind::controlled(false));
+        o.resize(509.);
         assert_eq!(o.log.borrow().collapsed, [true]);
         o.toggle_sidebar();
         assert_eq!(o.log.borrow().revealed, [true]);
         assert!(o.node("folders").visible);
         assert_eq!(sidebar_button(&o).expanded, Some(true));
         assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 0.);
-        resize(&mut o, 510.);
+        o.resize(510.);
         assert_eq!(o.log.borrow().revealed, [true, false]);
         assert_eq!(o.log.borrow().collapsed, [true, false]);
         assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 220.);
         drop(o);
-        let mut hidden = open(Kind::Controlled(true));
-        resize(&mut hidden, 509.);
-        resize(&mut hidden, 510.);
+        let mut hidden = open(Kind::controlled(true));
+        hidden.resize(509.);
+        hidden.resize(510.);
         assert!(hidden.log.borrow().collapsed.is_empty());
         assert!(!hidden.node("folders").visible);
     }
@@ -1663,6 +1709,10 @@ fn main() {
         (
             "gate_m6::gpui_controlled_sidebar_toggles_and_reopens_from_the_app",
             gate_m6::gpui_controlled_sidebar_toggles_and_reopens_from_the_app,
+        ),
+        (
+            "gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint",
+            gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint,
         ),
         (
             "gate_m6::gpui_controlled_sidebar_restores_only_a_reported_fold",

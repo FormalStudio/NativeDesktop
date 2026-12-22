@@ -67,7 +67,9 @@ by setting `.collapsed(true)` itself. F9 and the toolbar
 button have the same effect. Narrowing the window reports a collapse if the sidebar was open.
 Widening it again reports the matching expansion. In a narrow window the toggles open
 or close a temporary panel over the content. Use `.on_reveal_change(..)` to follow that panel
-without changing the app's saved sidebar preference.
+without changing the app's saved sidebar preference. With `.edge_reveal()`, moving the
+pointer to the leading edge also works while folded. Crossing the breakpoint dismisses
+a temporary panel and reports `revealed: false`.
 
 When an Adwaita sidebar closes, its leading text heading and centering spaces leave
 the shared header. The buttons stay available.
