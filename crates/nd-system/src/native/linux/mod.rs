@@ -74,25 +74,25 @@ fn show_items(path: &std::path::Path) -> zbus::Result<()> {
 fn icon_png(path: &std::path::Path, side: u32) -> Option<Vec<u8>> {
     use resvg::{tiny_skia, usvg};
     let bytes = std::fs::read(path).ok()?;
-    if let Ok(format) = image::guess_format(&bytes) {
-        let source = image::load_from_memory_with_format(&bytes, format).ok()?;
-        let scaled = source.resize(side, side, image::imageops::FilterType::CatmullRom).into_rgba8();
-        let mut output = image::RgbaImage::new(side, side);
-        let x = (side - scaled.width()) / 2;
-        let y = (side - scaled.height()) / 2;
-        image::imageops::replace(&mut output, &scaled, x.into(), y.into());
-        let mut png = std::io::Cursor::new(Vec::new());
-        output.write_to(&mut png, image::ImageFormat::Png).ok()?;
-        return Some(png.into_inner());
-    }
-    let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).ok()?;
     let mut output = tiny_skia::Pixmap::new(side, side)?;
     let fit = |w: f32, h: f32| {
         let side = side as f32;
         let scale = side / w.max(h);
         tiny_skia::Transform::from_scale(scale, scale).post_translate((side - w * scale) / 2., (side - h * scale) / 2.)
     };
-    resvg::render(&tree, fit(tree.size().width(), tree.size().height()), &mut output.as_mut());
+    if let Ok(format) = image::guess_format(&bytes) {
+        let rgba = image::load_from_memory_with_format(&bytes, format).ok()?.into_rgba8();
+        let mut source = tiny_skia::Pixmap::new(rgba.width(), rgba.height())?;
+        for (pixel, image::Rgba([r, g, b, a])) in source.pixels_mut().iter_mut().zip(rgba.pixels().copied()) {
+            *pixel = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
+        }
+        let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
+        let transform = fit(source.width() as f32, source.height() as f32);
+        output.draw_pixmap(0, 0, source.as_ref(), &paint, transform, None);
+    } else {
+        let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).ok()?;
+        resvg::render(&tree, fit(tree.size().width(), tree.size().height()), &mut output.as_mut());
+    }
     output.encode_png().ok()
 }
 
@@ -215,6 +215,22 @@ impl Backend for LinuxBackend {
 mod tests {
     use super::icon_png;
     use resvg::tiny_skia::Pixmap;
+
+    #[test]
+    fn resizing_a_white_disc_keeps_translucent_edges_white() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("disc.png");
+        image::RgbaImage::from_fn(256, 256, |x, y| {
+            let inside = x.abs_diff(128).pow(2) + y.abs_diff(128).pow(2) <= 100 * 100;
+            image::Rgba([if inside { 255 } else { 0 }; 4])
+        })
+        .save(&path)
+        .unwrap();
+        let icon = image::load_from_memory(&icon_png(&path, 48).unwrap()).unwrap().into_rgba8();
+        let mut edges = icon.pixels().filter(|p| (1..255).contains(&p[3])).peekable();
+        assert!(edges.peek().is_some());
+        assert!(edges.all(|p| p.0[..3] == [255; 3]));
+    }
 
     #[test]
     fn raster_icons_use_the_bytes_and_fit_inside_the_square() {
