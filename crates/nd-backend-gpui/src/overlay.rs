@@ -87,7 +87,7 @@ impl gpui::Render for AdwaitaTip {
         let text = window.text_system();
         let font = text.resolve_font(&gpui::font(self.family.clone()));
         let ch = text.ch_advance(font, self.size).unwrap_or(self.size * 0.5);
-        let mut label = self
+        let label = self
             .style
             .apply(div())
             .font_family(self.family.clone())
@@ -96,8 +96,8 @@ impl gpui::Render for AdwaitaTip {
             .max_w((ch * 50. + px(22.)).min(room.width.max(px(0.))))
             .max_h(room.height.max(px(0.)))
             .overflow_hidden()
-            .child(self.text.clone())
-            .into_any_element();
+            .child(self.text.clone());
+        let mut label = Occluding::passive(label).into_any_element();
         canvas(
             move |_, window, cx| {
                 let size = label.layout_as_root(

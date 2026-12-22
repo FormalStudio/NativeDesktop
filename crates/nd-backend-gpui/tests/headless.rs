@@ -345,6 +345,20 @@ mod gate_m2 {
             cx.update(|cx| host.update(cx, |app| app.synthesize(window, &input))).unwrap();
             settle(cx, &host);
         };
+        let passive_tips = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                host.window_handle(window)
+                    .unwrap()
+                    .update(cx, |_, window, _| {
+                        nd_backend_gpui::occlusion::occluders(window)
+                            .into_iter()
+                            .filter(|o| o.draws && !o.blocks_input && !o.takes_keys)
+                            .map(|o| o.bounds)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap()
+            })
+        };
         for id in ["grid", "home", "tabs"] {
             let b = by_test_id(&host, window, id).bounds.unwrap();
             let bottom = b.origin.y + b.size.height;
@@ -372,7 +386,15 @@ mod gate_m2 {
             settle(&mut cx, &host);
             let x = tip().unwrap_or_else(|| panic!("no tip below {id} at {b:?}"));
             assert!((x - center).abs() <= 2., "{id}: centre {center}, tip {x}");
+            let occlusion = passive_tips(&mut cx);
+            assert!(
+                occlusion.iter().any(|b| b.top() == gpui::px(bottom + 4.)
+                    && b.size.height == gpui::px(32.)
+                    && (b.center().x.as_f32() - center).abs() < 2.),
+                "{id}: {occlusion:?}"
+            );
             move_to(&mut cx, 20., 315.);
+            assert!(passive_tips(&mut cx).is_empty());
             assert_eq!(tip(), None, "{id} after leaving");
         }
         let back = by_test_id(&host, window, "back").bounds.unwrap();
