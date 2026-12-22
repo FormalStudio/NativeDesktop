@@ -21,7 +21,7 @@ use nd_ui::prelude::*;
 use nd_ui::semantics::{MouseButton, PaintKind, PointerPhase, SyntheticInput};
 use nd_ui::{Keystroke, Point, Role, SemanticNode, TitlebarInsets, WindowId};
 
-gpui::actions!(test, [CancelSearch]);
+gpui::actions!(test, [CancelSearch, HandleEscape]);
 
 fn headless() -> HeadlessAppContext {
     let text = nd_gpui::gpui_platform::current_platform(true).text_system();
@@ -212,6 +212,9 @@ impl Render for Scene {
                 let bar =
                     if matches!(self.kind, Kind::Search) { bar.item(field) } else { bar.persistent_search(field) };
                 return scaffold()
+                    .on_action(cx.listener(|this, _: &HandleEscape, _, _| {
+                        this.log.borrow_mut().clicks.push("escape");
+                    }))
                     .on_action(cx.listener(|this, _: &CancelSearch, window, cx| {
                         this.log.borrow_mut().clicks.push("cancel");
                         window.focus("results");
@@ -1308,6 +1311,23 @@ mod gate_m6 {
         assert!(!hidden.node("folders").visible);
     }
 
+    pub fn gpui_handled_escape_preserves_inline_search() {
+        for preset in [Preset::Fluent, Preset::MacOs, Preset::Plain] {
+            let mut o = open_in(Kind::Search, preset, Scheme::Light);
+            o.cx.update(|cx| {
+                o.host.update(cx, |app| {
+                    app.bind_keys([nd_ui::KeyBinding::new("escape", HandleEscape, None)]);
+                })
+            });
+            let find = o.node("find").bounds.unwrap();
+            o.click(Point { x: find.origin.x + 40., y: find.origin.y + find.size.height / 2. });
+            o.keys(&["a", "escape"]);
+            assert_eq!(o.log.borrow().clicks, ["escape"]);
+            assert_eq!(o.node("find").value.as_deref(), Some("a"), "{preset:?}");
+            assert!(o.node("find").focused, "{preset:?}");
+        }
+    }
+
     pub fn gpui_dismiss_search_clears_inline_toolbar_fields() {
         for preset in [Preset::Fluent, Preset::MacOs, Preset::Plain, Preset::Adwaita] {
             for kind in [Kind::Search, Kind::PersistentSearch] {
@@ -1648,6 +1668,7 @@ fn main() {
             "gate_m6::gpui_controlled_sidebar_restores_only_a_reported_fold",
             gate_m6::gpui_controlled_sidebar_restores_only_a_reported_fold,
         ),
+        ("gate_m6::gpui_handled_escape_preserves_inline_search", gate_m6::gpui_handled_escape_preserves_inline_search),
         (
             "gate_m6::gpui_dismiss_search_clears_inline_toolbar_fields",
             gate_m6::gpui_dismiss_search_clears_inline_toolbar_fields,

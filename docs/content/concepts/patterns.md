@@ -51,6 +51,7 @@ your own buttons, and macOS gives them the system look and sizing.
 A `search_field` added with `.item(..)` follows each platform: in the toolbar on macOS, the
 title bar's content on Windows, and on Linux a toggle in the header that opens libadwaita's
 search bar under it. Escape in that field closes the bar even when a shortcut handles the key.
+In an inline field, a shortcut handling Escape controls what happens to the query and focus.
 On every backend, `cx.dismiss_search(window.id())` clears the query and releases search
 focus. The Linux search bar closes. Inline fields stay visible and persistent searches
 keep their text and focus.

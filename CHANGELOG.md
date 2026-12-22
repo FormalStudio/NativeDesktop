@@ -25,7 +25,8 @@ and the one it moves to.
   Adwaita keeps sidebar buttons in the shared header and drops the heading when the app
   collapses the sidebar or the window folds it.
 
-- Escape in a GPUI toolbar search bar closes it even when an app shortcut handles the key.
+- Escape closes an open Adwaita toolbar search bar even when an app shortcut handles the key.
+  Handling Escape in an inline GPUI search field leaves its query and focus to the app.
   `App::dismiss_search(window)` clears the query and releases focus on GPUI and AppKit.
   Persistent toolbar searches keep their text and focus.
 

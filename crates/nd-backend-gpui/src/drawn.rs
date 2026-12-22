@@ -164,7 +164,7 @@ impl crate::GpuiBackend {
     ) {
         let state = self.state.borrow();
         for (field, _) in state.nodes.values().filter_map(|item| toolbar_search_field(&state.nodes, item)) {
-            if self.window_of(field) != Some(id) {
+            if (focused_only && !self.search_bars.borrow().contains_key(&field)) || self.window_of(field) != Some(id) {
                 continue;
             }
             let focused = self.form_drawn.borrow().get(&field).is_some_and(|d| d.focus.is_focused(window));
