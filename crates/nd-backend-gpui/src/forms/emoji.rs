@@ -382,8 +382,7 @@ pub(crate) struct Host {
     pub close: Close,
     #[cfg(target_os = "linux")]
     pub dark: bool,
-    #[cfg(target_os = "linux")]
-    pub reduce: bool,
+    pub time: Option<f64>,
 }
 
 /// The open picker as a light-dismiss popover over the window, its `corner` at `at` (window
@@ -514,9 +513,15 @@ pub(crate) fn popover(
         })
     });
 
-    let tabs = TABS.iter().enumerate().fold(div().flex().flex_row().justify_between(), |row, (i, tab)| {
+    let active = TABS.iter().position(|tab| picker.query.is_empty() && picker.tab == *tab);
+    let tabs = crate::selection::track(active, div().rounded(look.radius).bg(look.fill_active), host.time)
+        .id("nd-emoji-tabs")
+        .flex()
+        .flex_row()
+        .justify_between();
+    let tabs = TABS.iter().enumerate().fold(tabs, |row, (i, tab)| {
         let (with, tab) = (host.with.clone(), *tab);
-        let active = picker.query.is_empty() && picker.tab == tab;
+        let active = active == Some(i);
         row.child(
             div()
                 .id(ElementId::Name(format!("nd-emoji-tab-{i}").into()))
@@ -527,7 +532,6 @@ pub(crate) fn popover(
                 .rounded(look.radius)
                 .cursor(look.cursor)
                 .hover(move |s| s.bg(look.fill_hover))
-                .when(active, |d| d.bg(look.fill_active))
                 .role(gpui::Role::Tab)
                 .aria_label(tab.title())
                 .aria_selected(active)
@@ -613,7 +617,7 @@ pub(crate) fn popover(
     let grid = if look.preset == nd_theme::Preset::Adwaita && !picker.items.is_empty() {
         crate::gestures::PopupList {
             dark: host.dark,
-            reduce: host.reduce,
+            reduce: host.time.is_none(),
             handle: Some(picker.scroll.0.borrow().base_handle.clone()),
             content: Box::new(move |_| grid),
         }

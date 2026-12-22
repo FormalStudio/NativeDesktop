@@ -485,6 +485,25 @@ mod gate_m6 {
         assert_eq!(after.bounds, Some(bounds), "at the bounds the target window laid it out at");
     }
 
+    pub fn tabs_slide_on_each_drawn_preset() {
+        use nd_theme::Preset::*;
+        for preset in [Adwaita, Fluent, MacOs, Plain] {
+            for style in [TabStyle::Strip, TabStyle::Automatic] {
+                let mut s = strip(style);
+                s.host.backend().set_theme(nd_theme::ThemeRegistry::new(preset));
+                s.settle();
+                s.click(center(&s.layout().tabs[2]));
+                let mut frame = |t| {
+                    s.time.set(1000. + t);
+                    s.settle();
+                    s.cx.capture_screenshot(s.host.window_handle(s.window).unwrap()).unwrap()
+                };
+                let (start, mid, end) = (frame(0.), frame(0.034), frame(1.));
+                assert!(start != mid && mid != end && start != end, "{preset:?} {style:?}");
+            }
+        }
+    }
+
     pub fn gpui_tab_strip_both_presentations() {
         for presentation in [TabStyle::Strip, TabStyle::Automatic] {
             let mut s = strip(presentation);
@@ -619,7 +638,16 @@ impl Render for StripView {
 
 gpui::actions!(test, [CloseTab]);
 
+struct Display(Rc<std::cell::Cell<f64>>);
+
+impl nd_backend_gpui::OsHooks for Display {
+    fn frame_time(&self, _: &nd_backend_gpui::FrameRequest, _: &gpui::Window) -> Option<nd_ui::FrameTime> {
+        Some(nd_ui::FrameTime { target: self.0.get(), ..Default::default() })
+    }
+}
+
 struct StripRig {
+    time: Rc<std::cell::Cell<f64>>,
     cx: HeadlessAppContext,
     host: GpuiHost,
     window: WindowId,
@@ -628,11 +656,12 @@ struct StripRig {
 
 fn strip(presentation: TabStyle) -> StripRig {
     let mut cx = headless();
+    let time = Rc::new(std::cell::Cell::new(1000.));
     let state = Rc::new(RefCell::new(StripState { selected: "a".into(), accept: true, log: Vec::new() }));
     let (s, slot) = (state.clone(), Rc::new(RefCell::new(None)));
     let out = slot.clone();
     let host = cx.update(|cx| {
-        GpuiHost::builder().quit_when_empty(false).start(cx, move |app| {
+        GpuiHost::builder().hooks(Display(time.clone())).quit_when_empty(false).start(cx, move |app| {
             let backend = app.backend_as::<nd_backend_gpui::GpuiBackend>().expect("GPUI backend").clone();
             app.set_global(Chrome(nd_backend_gpui::GpuiChrome::new(backend)));
             let w = app.open_window(WindowOptions::main("strip").size(gpui::size(px(640.), px(240.))), |_, cx| {
@@ -643,7 +672,7 @@ fn strip(presentation: TabStyle) -> StripRig {
     });
     settle(&mut cx, &host);
     let window = slot.borrow_mut().take().expect("window");
-    StripRig { cx, host, window, state }
+    StripRig { cx, host, window, state, time }
 }
 
 impl StripRig {
@@ -838,6 +867,7 @@ fn main() {
         ("gate_m6::gpui_window_tabs_overview", gate_m6::gpui_window_tabs_overview),
         ("gate_m6::gpui_window_tabs_single_canvas", gate_m6::gpui_window_tabs_single_canvas),
         ("gate_m6::gpui_window_tabs_view_moves_between_windows", gate_m6::gpui_window_tabs_view_moves_between_windows),
+        ("gate_m6::tabs_slide_on_each_drawn_preset", gate_m6::tabs_slide_on_each_drawn_preset),
         ("gate_m6::gpui_tab_strip_both_presentations", gate_m6::gpui_tab_strip_both_presentations),
         ("gate_m6::gpui_tab_strip_menus_and_middle_close", gate_m6::gpui_tab_strip_menus_and_middle_close),
         ("gate_m6::gpui_tab_goldens", gate_m6::gpui_tab_goldens),

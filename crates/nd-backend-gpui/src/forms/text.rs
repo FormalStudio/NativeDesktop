@@ -1731,8 +1731,7 @@ fn emoji_popover(
         close,
         #[cfg(target_os = "linux")]
         dark: b.theme().is_dark(),
-        #[cfg(target_os = "linux")]
-        reduce: b.backend.platform_reduce_motion() == Some(true),
+        time: b.selection_time(),
     };
     Some(super::emoji::popover(
         picker,

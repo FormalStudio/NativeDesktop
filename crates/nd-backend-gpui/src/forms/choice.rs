@@ -18,6 +18,7 @@ use super::text::{menu_item, popover};
 use super::toggle::{check_label_gap, elevation_edge, focus_visual, pressable, ring};
 use super::{Ctl, FormLook, Sink, with_style};
 use crate::render::Build;
+use crate::selection::{track, underline};
 
 /// The pop-up's menu while open.
 #[derive(Default)]
@@ -229,7 +230,6 @@ fn titled<E: StatefulInteractiveElement>(segment: E, p: &SelectProps, index: usi
 pub(crate) fn selector_item(
     id: ElementId,
     face: impl IntoElement,
-    selected: bool,
     enabled: bool,
     look: &FormLook,
 ) -> gpui::Stateful<gpui::Div> {
@@ -245,18 +245,6 @@ pub(crate) fn selector_item(
         .border_color(gpui::transparent_black())
         .whitespace_nowrap()
         .child(face);
-    if selected {
-        item = item.child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom_0()
-                .flex()
-                .justify_center()
-                .child(div().w(px(16.)).h(px(3.)).rounded_full().bg(look.accent)),
-        );
-    }
     if enabled {
         let (hover, pressed) = (look.secondary_text, with_alpha(look.secondary_text, look.secondary_text.a * 0.75));
         item = item.cursor(look.cursor).hover(move |s| s.text_color(hover)).active(move |s| s.text_color(pressed));
@@ -265,28 +253,28 @@ pub(crate) fn selector_item(
 }
 
 /// WinUI's SelectorBar: [`selector_item`]s on 8 px spacing.
-fn selector_bar(id: NodeId, p: &SelectProps, ctl: Ctl, theme: &nd_theme::Theme) -> gpui::AnyElement {
+fn selector_bar(id: NodeId, p: &SelectProps, ctl: Ctl, b: &Build) -> gpui::AnyElement {
     let look = ctl.look;
-    let mut bar = div()
-        .id(ElementId::Integer(id.0))
-        .role(gpui::Role::RadioGroup)
-        .aria_label(name(p))
-        .flex()
-        .flex_row()
-        .gap(px(8.))
-        .py(px(4.))
-        .text_size(look.text_size)
-        .line_height(look.line_height)
-        .text_color(look.text);
+    let mut bar =
+        track((p.selected < p.options.len()).then_some(p.selected), underline(look.accent, px(2.)), b.selection_time())
+            .id(ElementId::Integer(id.0))
+            .role(gpui::Role::RadioGroup)
+            .aria_label(name(p))
+            .flex()
+            .flex_row()
+            .gap(px(8.))
+            .py(px(4.))
+            .text_size(look.text_size)
+            .line_height(look.line_height)
+            .text_color(look.text);
     for (index, option) in p.options.iter().enumerate() {
         let selected = index == p.selected;
-        let mut item =
-            selector_item(ElementId::Integer(index as u64), face(p, index, look.text), selected, p.enabled, &look)
-                .role(gpui::Role::RadioButton)
-                .aria_label(option.clone())
-                .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
-                .when(ctl.ring() && selected, |i| i.border_color(look.focus_ring));
-        item = titled(item, p, index, theme);
+        let mut item = selector_item(ElementId::Integer(index as u64), face(p, index, look.text), p.enabled, &look)
+            .role(gpui::Role::RadioButton)
+            .aria_label(option.clone())
+            .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
+            .when(ctl.ring() && selected, |i| i.border_color(look.focus_ring));
+        item = titled(item, p, index, &b.theme());
         if p.enabled {
             let sink = ctl.sink.clone();
             item = item.on_click(move |_, window, cx| {
@@ -308,7 +296,7 @@ fn segmented(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &m
     let (ctl, _) = b.ctl(id, p.enabled, window, cx, || ());
     let look = ctl.look;
     if look.preset == nd_theme::Preset::Fluent {
-        return selector_bar(id, p, ctl, &b.theme());
+        return selector_bar(id, p, ctl, b);
     }
     let inset = px(3.);
     // AdwToggleGroup nests its toggles inside its own 9 px corners; elsewhere the group grows
@@ -316,7 +304,38 @@ fn segmented(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &m
     let adwaita = look.preset == nd_theme::Preset::Adwaita;
     let (group_radius, segment_radius) =
         if adwaita { (look.radius, look.radius - inset) } else { (look.radius + inset, look.radius) };
-    let mut group = div()
+    let raised = if adwaita {
+        // The active toggle: the card colour (white, or 20% white on dark) under the
+        // toast's two-layer shadow.
+        let shade = |a: f32| gpui::hsla(240. / 360., 1., 0.012, a);
+        let fill = if look.text.l > 0.5 { with_alpha(gpui::white(), 0.2) } else { gpui::white() };
+        div().rounded(segment_radius).bg(fill).shadow(vec![
+            gpui::BoxShadow {
+                color: shade(0.07),
+                offset: gpui::point(px(0.), px(1.)),
+                blur_radius: px(3.),
+                spread_radius: px(1.),
+                inset: false,
+            },
+            gpui::BoxShadow {
+                color: shade(0.03),
+                offset: gpui::point(px(0.), px(2.)),
+                blur_radius: px(6.),
+                spread_radius: px(2.),
+                inset: false,
+            },
+        ])
+    } else {
+        div().rounded(segment_radius).bg(look.raised).shadow(vec![gpui::BoxShadow {
+            color: gpui::hsla(0., 0., 0., 0.12),
+            offset: gpui::point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+            inset: false,
+        }])
+    };
+    let index = if adwaita { p.selected.saturating_mul(2) } else { p.selected };
+    let mut group = track((p.selected < p.options.len()).then_some(index), raised, b.selection_time())
         .id(ElementId::Integer(id.0))
         .role(gpui::Role::RadioGroup)
         .aria_label(name(p))
@@ -350,36 +369,6 @@ fn segmented(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &m
         if adwaita {
             // AdwToggleGroup's toggles are bold buttons.
             segment = segment.font_weight(gpui::FontWeight::BOLD);
-        }
-        if selected && adwaita {
-            // The active toggle: the card colour (white, or 20% white on dark) under the
-            // toast's two-layer shadow.
-            let shade = |a: f32| gpui::hsla(240. / 360., 1., 0.012, a);
-            let fill = if look.text.l > 0.5 { with_alpha(gpui::white(), 0.2) } else { gpui::white() };
-            segment = segment.bg(fill).shadow(vec![
-                gpui::BoxShadow {
-                    color: shade(0.07),
-                    offset: gpui::point(px(0.), px(1.)),
-                    blur_radius: px(3.),
-                    spread_radius: px(1.),
-                    inset: false,
-                },
-                gpui::BoxShadow {
-                    color: shade(0.03),
-                    offset: gpui::point(px(0.), px(2.)),
-                    blur_radius: px(6.),
-                    spread_radius: px(2.),
-                    inset: false,
-                },
-            ]);
-        } else if selected {
-            segment = segment.bg(look.raised).shadow(vec![gpui::BoxShadow {
-                color: gpui::hsla(0., 0., 0., 0.12),
-                offset: gpui::point(px(0.), px(1.)),
-                blur_radius: px(2.),
-                spread_radius: px(0.),
-                inset: false,
-            }]);
         }
         if p.enabled {
             let sink = ctl.sink.clone();

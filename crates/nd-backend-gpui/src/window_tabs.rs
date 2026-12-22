@@ -29,7 +29,7 @@ use crate::host::{Inner, NdView};
 use crate::nav::{Marks, OnInput};
 use crate::tab_bar::{
     Bar, BarInput, BarLayout, BarTab, LayoutSink, OverviewInput, TabLook, contains, drag_preview, overview_view,
-    tab_bar_view,
+    tab_bar_at,
 };
 
 /// A GPUI window (or, on a single canvas, an in-canvas window) showing a tab group.
@@ -376,13 +376,14 @@ impl Inner {
                 attached: false,
                 menus: false,
             };
-            tab_bar_view(
+            tab_bar_at(
                 "nd-tabbar",
                 &bar,
                 &theme,
                 Some(self.bar_input(surface, tabs.clone())),
                 Some(layout.clone()),
                 &marks,
+                (self.backend.platform_reduce_motion() != Some(true)).then(|| self.origin.elapsed().as_secs_f64()),
             )
         });
         if !shown {

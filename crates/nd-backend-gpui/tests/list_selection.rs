@@ -397,8 +397,128 @@ pub fn a_cell_field_renames_inline() {
     assert_eq!(std::mem::take(&mut *log.borrow_mut()), ["text:x.txts2"]);
 }
 
+struct Display(Rc<std::cell::Cell<f64>>);
+
+impl nd_backend_gpui::OsHooks for Display {
+    fn frame_time(&self, _: &nd_backend_gpui::FrameRequest, _: &nd_gpui::gpui::Window) -> Option<nd_ui::FrameTime> {
+        Some(nd_ui::FrameTime { target: self.0.get(), ..Default::default() })
+    }
+}
+
+struct Chats {
+    list: ListState<u32>,
+    active: u32,
+}
+
+impl Render for Chats {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows =
+            nd_virtual::list("chats", &self.list, |key, _, _| div().w_full().h(px(if key == 1 { 72. } else { 40. })))
+                .selected(self.active)
+                .inset()
+                .on_select(cx.listener(|this, e: &nd_virtual::SelectEvent<u32>, _, cx| {
+                    this.active = e.key;
+                    cx.notify();
+                }));
+        v_flex()
+            .size_full()
+            .child(
+                nd_components::forms::segmented("range", ["Day", "Week", "Month"])
+                    .selected(self.active.min(2) as usize)
+                    .w(px(300.)),
+            )
+            .child(rows.flex_1())
+    }
+}
+
+fn adwaita_selection_moves_between_measured_rows() {
+    let time = Rc::new(std::cell::Cell::new(1000.));
+    let mut cx = headless();
+    let mut opened = None;
+    let host = cx.update(|cx| {
+        GpuiHost::builder().hooks(Display(time.clone())).quit_when_empty(false).start(cx, |app| {
+            let handle = app.open_window(WindowOptions::main("selection").size(size(px(300.), px(300.))), |_, cx| {
+                cx.new(|cx| {
+                    let mut list = ListState::new(cx);
+                    list.set_items(0..30, cx);
+                    Chats { list, active: 0 }
+                })
+            });
+            opened = Some((handle.id(), handle.root().clone()));
+        })
+    });
+    let (window, view) = opened.unwrap();
+    let theme = nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita);
+    host.backend().set_theme(theme.clone());
+    frames(&mut cx, &host, 6);
+    let list = host.read(|app| view.read(app).list.clone());
+    let node = host.backend().lists()[0];
+    let (viewport, _) = host.backend().painted_rows(node).unwrap();
+    let y = viewport.origin.y as u32;
+    let shot = |cx: &mut HeadlessAppContext, t: f64, name: &str| {
+        time.set(1000. + t);
+        frames(cx, &host, 2);
+        let image = cx.capture_screenshot(host.window_handle(window).unwrap()).unwrap();
+        let dir =
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap().join("gnome-shots/selection-motion");
+        std::fs::create_dir_all(&dir).unwrap();
+        image.save(dir.join(format!("list-{name}.png"))).unwrap();
+        image
+    };
+    assert!(cx.update(|cx| host.update(cx, |app| app.focus_id(window, "chats"))));
+    frames(&mut cx, &host, 3);
+    dispatch(&mut cx, &host, window, key("down"));
+    assert_eq!(list.selected(), [1]);
+    let start = shot(&mut cx, 0., "start");
+    let mid = shot(&mut cx, 0.034, "mid");
+    let end = shot(&mut cx, 1., "end");
+    let scale = start.width() / 300;
+    let pixel = |image: &image::RgbaImage, dy: u32| *image.get_pixel(80 * scale, (y + dy) * scale + scale / 2);
+    let span = |image: &image::RgbaImage| {
+        let ys: Vec<_> = (0..180)
+            .filter(|dy| {
+                let [r, _, b, _] = pixel(image, *dy).0;
+                b.saturating_sub(r) > 12
+            })
+            .collect();
+        (*ys.first().unwrap(), ys.len())
+    };
+    assert_eq!(span(&start), (1, 38));
+    assert_eq!(span(&end), (41, 70));
+    let (top, height) = span(&mid);
+    assert!((18..=25).contains(&top) && (51..=57).contains(&height), "middle {top} {height}");
+    let segment = |img: &image::RgbaImage| image::imageops::crop_imm(img, 0, 0, img.width(), y * scale).to_image();
+    assert_ne!(segment(&start), segment(&mid));
+    assert_ne!(segment(&mid), segment(&end));
+    cx.update(|cx| host.update(cx, |app| list.clone().set_items([0, 99, 1, 2, 3, 4, 5, 6, 7, 8, 9], app)));
+    assert_eq!(span(&shot(&mut cx, 1., "insert")), (41, 70));
+    assert_eq!(span(&shot(&mut cx, 2., "inserted")), (81, 70));
+    cx.update(|cx| host.update(cx, |app| list.clone().scroll_to_end(app)));
+    frames(&mut cx, &host, 3);
+    cx.update(|cx| host.update(cx, |app| list.clone().scroll_to_top(app)));
+    assert_eq!(span(&shot(&mut cx, 2.01, "returned")), (81, 70));
+    dispatch(&mut cx, &host, window, key("end"));
+    assert_eq!(list.selected(), [9]);
+    let scrolling = shot(&mut cx, 2.044, "scrolling");
+    assert_ne!(pixel(&scrolling, 165), pixel(&scrolling, 40));
+    let scrolled = shot(&mut cx, 3., "scrolled");
+    assert_eq!(pixel(&scrolled, 165), pixel(&scrolled, 40));
+    let mut theme = theme;
+    let mut os = theme.os().clone();
+    os.metrics.reduce_motion = Some(true);
+    theme.set_os(os);
+    host.backend().set_theme(theme);
+    dispatch(&mut cx, &host, window, key("home"));
+    assert_eq!(list.selected(), [0]);
+    assert_eq!(span(&shot(&mut cx, 3., "reduced")), (1, 38));
+}
+
 fn main() {
-    let tests: [(&str, fn()); 8] = [
+    let tests: [(&str, fn()); 9] = [
+        (
+            "gpui_selection::adwaita_selection_moves_between_measured_rows",
+            adwaita_selection_moves_between_measured_rows,
+        ),
         ("gpui_selection::keys_reach_a_list_whose_rows_drag_files_out", keys_reach_a_list_whose_rows_drag_files_out),
         ("gpui_selection::a_cell_field_renames_inline", a_cell_field_renames_inline),
         (
