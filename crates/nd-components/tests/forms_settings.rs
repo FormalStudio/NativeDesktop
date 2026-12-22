@@ -168,6 +168,33 @@ fn has<S>(rig: &Rig<S>, id: &str) -> bool {
 }
 
 #[test]
+fn excluded_fields_remain_managed_and_leave_no_empty_section() {
+    let mut rig = Rig::build(
+        |cx| {
+            let dir = tempfile::tempdir().unwrap();
+            let handle = SettingsHandle::<Prefs>::load(options(&dir)).unwrap();
+            provide(cx, handle.clone());
+            Loaded { dir, handle }
+        },
+        |_, _| {
+            v_flex()
+                .child(settings_form::<Prefs>().without_fields(["columns"]).without_fields(["editor.wrap"]))
+                .into_any_element()
+        },
+    );
+    assert!(!has(&rig, "columns.row") && !has(&rig, "editor.wrap"));
+    assert_eq!(section_titles(&rig), [None]);
+    rig.state().handle.set("columns", &serde_json::json!(6)).unwrap();
+    rig.set_value("name", "Grace").unwrap();
+    assert_eq!(rig.state().handle.get().columns, 6);
+    assert!(fs::read_to_string(rig.state().config()).unwrap().contains("columns = 6"));
+
+    let only =
+        Rig::new((), |_, _| settings_form::<Prefs>().sections(["editor"]).without_fields(["wrap"]).into_any_element());
+    assert!(has(&only, "editor.wrap"), "a leaf name alone does not match a nested key");
+}
+
+#[test]
 fn chosen_sections_render_alone_for_a_tab_of_their_own() {
     let only = Rig::new((), |_, _| v_flex().child(settings_form::<Prefs>().sections(["editor"])).into_any_element());
     assert_eq!(section_titles(&only), [Some("Editor".to_owned())], "the rows outside any section stay out");

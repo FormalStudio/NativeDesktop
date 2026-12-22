@@ -5,6 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
+- `settings_form::<T>().without_fields(["editor.wrap"])` leaves individual rows out of
+  the generated form while the settings handle continues to manage their values.
+
 - The GPUI command palette reports its search box at the bounds of the displayed field.
   Accessibility and automation see it while the palette is open.
 
