@@ -6,6 +6,7 @@ and the one it moves to.
 ## Unreleased
 
 - On Adwaita and Fluent, pressing a button or scrolling cancels a pending tooltip.
+  Leaving the window or switching to another window also dismisses visible and pending tooltips.
 
 - `button("home", "Home").flat()` makes a compact, regular-weight text button for path bars.
 

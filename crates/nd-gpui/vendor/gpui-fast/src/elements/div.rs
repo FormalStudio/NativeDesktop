@@ -3766,7 +3766,10 @@ pub struct ElementHoverState {
 
 pub(crate) enum ActiveTooltip {
     /// Currently delaying before showing the tooltip.
-    WaitingForShow { _task: Task<()> },
+    WaitingForShow {
+        _task: Task<()>,
+        _activation: crate::Subscription,
+    },
     /// Tooltip is visible, element was hovered or for hoverable tooltips, the tooltip was hovered.
     Visible {
         tooltip: AnyTooltip,
@@ -3820,6 +3823,23 @@ pub(crate) fn set_tooltip_on_window(
     Some(window.set_tooltip(tooltip))
 }
 
+fn dismiss_on_deactivation(
+    active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
+    window: &mut Window,
+) -> crate::Subscription {
+    let weak = Rc::downgrade(active_tooltip);
+    window.activation_observers.insert(Box::new(move |window, _| {
+        let Some(active_tooltip) = weak.upgrade() else {
+            return false;
+        };
+        if !window.is_window_active() {
+            clear_active_tooltip(&active_tooltip, window);
+            return false;
+        }
+        true
+    }))
+}
+
 pub(crate) fn register_tooltip_mouse_handlers(
     active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
     tooltip_id: Option<TooltipId>,
@@ -3832,6 +3852,17 @@ pub(crate) fn register_tooltip_mouse_handlers(
 ) {
     let current_view = window.current_view();
     let show_delay = show_delay.unwrap_or(DEFAULT_TOOLTIP_SHOW_DELAY);
+
+    window.on_mouse_event({
+        let active_tooltip = active_tooltip.clone();
+        let long_press_tooltip_active = long_press_tooltip_active.clone();
+        move |_: &MouseExitEvent, phase, window, _| {
+            if phase.capture() {
+                long_press_tooltip_active.set(false);
+                clear_active_tooltip(&active_tooltip, window);
+            }
+        }
+    });
 
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();
@@ -4016,6 +4047,7 @@ fn handle_tooltip_mouse_move(
                 .borrow_mut()
                 .replace(ActiveTooltip::WaitingForShow {
                     _task: delayed_show_task,
+                    _activation: dismiss_on_deactivation(active_tooltip, window),
                 });
         }
         Action::CheckVisible => cx.notify(current_view),
@@ -4033,11 +4065,13 @@ fn show_tooltip(
     let new_tooltip = build_tooltip(window, cx).map(|(view, tooltip_is_hoverable)| {
         let weak_active_tooltip = Rc::downgrade(active_tooltip);
         let check_is_hovered_during_prepaint = check_is_hovered_during_prepaint.clone();
+        let activation = dismiss_on_deactivation(active_tooltip, window);
         ActiveTooltip::Visible {
             tooltip: AnyTooltip {
                 view,
                 mouse_position: window.mouse_position(),
                 check_visible_and_update: Rc::new(move |tooltip_bounds, window, cx| {
+                    let _keep_alive = &activation;
                     if long_press_tooltip_active
                         .as_ref()
                         .is_some_and(|active| active.get())
@@ -5264,6 +5298,32 @@ mod tests {
         app.dispatcher.advance_clock(DEFAULT_TOOLTIP_SHOW_DELAY);
         app.run_until_parked();
         assert!(active.borrow().is_none());
+    }
+
+    #[test]
+    fn leaving_the_window_clears_pending_and_visible_tooltips() {
+        for visible in [false, true] {
+            for blur in [false, true] {
+                let (mut app, handle, captured) = setup_tooltip_owner_test(None);
+                let active = captured.borrow().as_ref().unwrap().upgrade().unwrap();
+                if visible {
+                    app.dispatcher.advance_clock(DEFAULT_TOOLTIP_SHOW_DELAY);
+                    app.run_until_parked();
+                }
+                assert!(active.borrow().is_some());
+                if blur {
+                    app.test_window(handle).simulate_active_status_change(false);
+                } else {
+                    app.update_window(handle, |_, window, cx| {
+                        window.dispatch_event(MouseExitEvent::default().to_platform_input(), cx);
+                    })
+                    .unwrap();
+                }
+                app.dispatcher.advance_clock(DEFAULT_TOOLTIP_SHOW_DELAY);
+                app.run_until_parked();
+                assert!(active.borrow().is_none(), "visible={visible} blur={blur}");
+            }
+        }
     }
 
     #[test]
