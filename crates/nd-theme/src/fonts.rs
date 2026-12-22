@@ -154,14 +154,7 @@ mod desktop {
         let body = body.or_else(|| BODY.as_deref());
         let mono = mono.or_else(|| MONO.as_deref());
         let matched = fontconfig::resolve(body.and_then(pango_family), "sans-serif");
-        let text_styles = scale.map(|s| {
-            let mut styles = scaled_styles(body, s);
-            if let Some(height) = matched.line_height() {
-                let body = &mut styles[crate::TextStyle::Body];
-                body.line_height = (body.size * height).ceil();
-            }
-            styles
-        });
+        let text_styles = scale.map(|s| scaled_styles(body, s, matched.line_height()));
         SystemFonts {
             body: matched.family.map(Into::into),
             rounded: None,
@@ -174,7 +167,7 @@ mod desktop {
         description.split(" @").next().unwrap_or_default().split(" #").next().unwrap_or_default()
     }
 
-    pub(super) fn scaled_styles(description: Option<&str>, scale: f32) -> crate::TextStyles {
+    pub(super) fn scaled_styles(description: Option<&str>, scale: f32, line_ratio: Option<f32>) -> crate::TextStyles {
         use crate::{Metrics, Preset, TextStyle};
         let mut styles = Metrics::preset(Preset::Adwaita).text_styles;
         let base = styles[TextStyle::Body].size.as_f32();
@@ -193,6 +186,11 @@ mod desktop {
         for style in TextStyle::ALL {
             styles[style].size *= factor;
             styles[style].line_height *= factor;
+        }
+        if let Some(ratio) = line_ratio {
+            let body = &mut styles[TextStyle::Body];
+            let height = body.size * ratio;
+            body.line_height = (height - height * f32::EPSILON).ceil();
         }
         styles
     }
@@ -373,11 +371,21 @@ mod tests {
     #[test]
     fn gnome_points_and_pixels_scale_every_role_and_its_leading() {
         use crate::TextStyle::*;
-        let styles = scaled_styles(Some("Geist 11"), 1.5);
+        let styles = scaled_styles(Some("Geist 11"), 1.5, None);
         assert!((styles[Body].size.as_f32() - 22.).abs() < 0.001);
         assert!(styles[Caption1].size.as_f32() > 18.);
         assert!(styles[Body].line_height.as_f32() > 30.);
-        assert_eq!(scaled_styles(Some("Geist 14px"), 1.)[Body].size.as_f32(), 14.);
+        assert_eq!(scaled_styles(Some("Geist 14px"), 1., None)[Body].size.as_f32(), 14.);
+    }
+
+    #[test]
+    fn integral_body_line_height_does_not_gain_a_pixel() {
+        use crate::{Metrics, Preset, TextStyle::Body};
+        let styles = scaled_styles(Some("Sans 13"), 1.25, Some(1.2));
+        assert_eq!(styles[Body].line_height.as_f32(), 26.);
+        let mut metrics = Metrics::preset(Preset::Adwaita);
+        metrics.scale_adwaita_controls(styles);
+        assert_eq!(metrics.control.regular.as_f32(), 36.);
     }
 
     #[test]
@@ -427,7 +435,7 @@ mod tests {
         for suffix in [" @wght=400", " #ss01=1", " @wght=400,wdth=90 #liga=0"] {
             let description = format!("Inter Variable 11{suffix}");
             assert_eq!(pango_family(&description).as_deref(), Some("Inter Variable"));
-            assert_eq!(scaled_styles(Some(&description), 1.), scaled_styles(Some("Inter Variable 11"), 1.));
+            assert_eq!(scaled_styles(Some(&description), 1., None), scaled_styles(Some("Inter Variable 11"), 1., None));
         }
     }
 
