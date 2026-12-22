@@ -1,6 +1,8 @@
 //! A popover with no set height, opened above a sliver anchor at the bottom of the window (a
 //! chat composer's "+" menu), is drawn where it is laid out.
 
+mod common;
+
 use std::sync::Arc;
 
 use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost};
@@ -48,8 +50,7 @@ fn main() {
     if args.iter().any(|a| a == "--ignored") {
         return;
     }
-    if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-        println!("skipped: no headless renderer");
+    if crate::common::no_captures() {
         return;
     }
     let text = nd_gpui::gpui_platform::current_platform(true).text_system();

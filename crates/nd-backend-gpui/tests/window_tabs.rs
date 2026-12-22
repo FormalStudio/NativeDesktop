@@ -5,6 +5,8 @@
 //!
 //! `ND_UPDATE_GOLDENS=1` rewrites the goldens: `tests/goldens/<os>/tabs-<view>-<scheme>.png`.
 
+mod common;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -650,6 +652,9 @@ mod gate_m6 {
     /// The highlight travels between tabs beside the window controls and under a title row, cut
     /// off where the tabs are.
     pub fn the_tab_highlight_slides_clear_of_the_controls() {
+        if crate::common::no_captures() {
+            return;
+        }
         let mut failed = Vec::new();
         for (leading, trailing) in [(0., 114.), (114., 0.), (40., 80.)] {
             for (count, width) in [(3, 800.), (3, 300.), (30, 480.), (30, 300.)] {
@@ -705,6 +710,9 @@ mod gate_m6 {
     /// A tab that moves because another closed takes the highlight along; closing the selected
     /// one sends it to the tab that takes over.
     pub fn the_tab_highlight_follows_its_tab_when_others_close() {
+        if crate::common::no_captures() {
+            return;
+        }
         let mut failed = Vec::new();
         for (count, width) in [(4, 800.), (4, 300.), (14, 480.)] {
             let insets = TitlebarInsets { leading: 40., trailing: 80., height: 46. };
@@ -785,6 +793,9 @@ mod gate_m6 {
 
     /// Moving the selected tab while its highlight is still on the way puts the highlight on it.
     pub fn the_tab_highlight_stays_on_a_reordered_tab() {
+        if crate::common::no_captures() {
+            return;
+        }
         let mut failed = Vec::new();
         for (from, to) in [(0, 3), (3, 0), (1, 2)] {
             let mut f = open_folding(TitlebarInsets::default(), nd_theme::Preset::Adwaita, 4, false);
@@ -841,6 +852,9 @@ mod gate_m6 {
     /// Document tabs keep the highlight off the add button however far the window shrank under
     /// it, and Fluent's keep the ears of a selected tab at either end.
     pub fn a_strips_highlight_stays_off_the_add_button() {
+        if crate::common::no_captures() {
+            return;
+        }
         let mut failed = Vec::new();
         for preset in [nd_theme::Preset::Adwaita, nd_theme::Preset::Fluent] {
             for width in [350., 260., 180.] {
@@ -1382,6 +1396,9 @@ mod gate_m6 {
     }
 
     pub fn third_tab_tracks_each_resize_frame() {
+        if crate::common::no_captures() {
+            return;
+        }
         let mut s = strip(TabStyle::Strip);
         s.host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
         s.settle();
@@ -1410,6 +1427,9 @@ mod gate_m6 {
     }
 
     pub fn tabs_slide_on_each_drawn_preset() {
+        if crate::common::no_captures() {
+            return;
+        }
         use nd_theme::Preset::*;
         for preset in [Adwaita, Fluent, MacOs, Plain] {
             for style in [TabStyle::Strip, TabStyle::Automatic] {
@@ -1492,8 +1512,7 @@ mod gate_m6 {
     pub fn gpui_tab_goldens() {
         // GPUI renders headless only on macOS (Metal) and Linux (wgpu); Windows captures arrive
         // with the Fluent goldens (M3).
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut failed = Vec::new();

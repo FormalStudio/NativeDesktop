@@ -4,6 +4,8 @@
 //! children only under expanded rows and a disclosure click expands one; a grid fills lanes and
 //! reaches its last item.
 
+mod common;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -309,6 +311,9 @@ fn washed(cx: &mut HeadlessAppContext, host: &GpuiHost, window: WindowId, state:
 /// A row's hover style follows the pointer on the frame its move asks for: exactly the row
 /// under the pointer shows it, also after the list scrolled, and none once the pointer leaves.
 pub fn row_hover_follows_the_pointer() {
+    if crate::common::no_captures() {
+        return;
+    }
     let (mut cx, host, window, view) = open(300., |cx| {
         let mut list = ListState::new(cx);
         list.set_items((0..60).collect::<Vec<u32>>(), cx);

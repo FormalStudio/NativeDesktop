@@ -5,6 +5,8 @@
 //! records them; a mismatch writes `<golden>.actual.png`). Image content is PNG bytes made here
 //! and every clock is paused, so the board is the same on every run.
 
+mod common;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -578,8 +580,7 @@ mod media {
     /// A wide picture in a square box: `Contain` shows all of it between bands of what is
     /// behind, `Cover` fills the box with its middle, neither one stretched.
     pub fn image_fit_letterboxes_and_crops() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bands.jpg");
@@ -918,8 +919,7 @@ mod media {
     /// FormalMusic's bar as each drawn platform lays it out, in light and dark, against
     /// `media-bar-<preset>-<scheme>.png`.
     pub fn app_bar_goldens() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let looks = [
@@ -942,8 +942,7 @@ mod media {
     pub fn goldens() {
         // GPUI renders headless only on macOS (Metal) and Linux (wgpu); Windows captures arrive
         // with the Fluent goldens (M3).
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         for (scheme, appearance) in [("light", WindowAppearance::Light), ("dark", WindowAppearance::Dark)] {

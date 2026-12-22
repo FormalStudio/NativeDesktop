@@ -3,6 +3,8 @@
 //! the seam exactly as `nd::Application::run` does; checks read GPUI's laid-out bounds, its input
 //! path and rendered pixels back.
 
+mod common;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -628,8 +630,7 @@ mod gate_m2 {
     pub fn capture_renders_the_window() {
         // GPUI renders headless only on macOS (Metal) and Linux (wgpu); Windows captures arrive
         // with the Fluent goldens (M3).
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         // The headless app has to outlive the capture.
@@ -650,8 +651,7 @@ mod gate_m2 {
     /// `.scale(0.5)` draws the box at half its size about its centre, its corners with it, and
     /// a tap lands only on what is drawn; its layout box stays where it was.
     pub fn a_scaled_element_paints_at_its_scaled_bounds() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut cx = headless();
@@ -1924,8 +1924,7 @@ mod motion {
     /// A row on its way out (`exit_to`) is drawn where it stood, but GPUI hit-tests nothing in
     /// it: the pointer over it no longer lights its hover style.
     pub fn a_leaving_element_takes_no_pointer() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut cx = headless();
@@ -1994,8 +1993,7 @@ mod motion {
 
     /// GPUI reports a press on an `.active` div down and up, so its pose shows while it is held.
     pub fn an_active_pose_shows_while_a_press_is_held() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut cx = headless();

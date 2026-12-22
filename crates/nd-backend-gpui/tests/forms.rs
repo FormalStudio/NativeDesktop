@@ -4,6 +4,8 @@
 //! gallery in light and dark with `tests/goldens/<os>/forms-{light,dark}.png` (`ND_UPDATE_GOLDENS=1`
 //! records them; a mismatch writes `<golden>.actual.png`).
 
+mod common;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -541,6 +543,9 @@ mod forms {
     /// WinUI sets the off knob 4 px in from the track's outer edge on every side; the track's
     /// outline once pushed it a pixel right and down.
     pub fn fluent_switch_knob_is_centred() {
+        if crate::common::no_captures() {
+            return;
+        }
         let rig = open_in(Preset::Fluent, WindowAppearance::Light, false);
         let b = rig.node("switch").bounds.expect("switch laid out");
         let capture = rig.host.job(|app| app.capture(rig.window)).expect("capture");
@@ -563,6 +568,9 @@ mod forms {
     /// WinUI shows a focus visual for keyboard focus only: a click on a switch draws no ring,
     /// a key on it then does.
     pub fn a_click_draws_no_focus_ring() {
+        if crate::common::no_captures() {
+            return;
+        }
         let mut rig = open_in(Preset::Fluent, WindowAppearance::Light, false);
         let ring = |rig: &Rig| {
             let b = rig.node("switch").bounds.expect("switch laid out");
@@ -904,8 +912,7 @@ mod forms {
     /// Focused, a borderless area still draws nothing of its own on its edge or inside it: no
     /// fill, outline or focus ring. Focused, the bordered one beside it draws its ring.
     pub fn borderless_area_draws_no_chrome() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut rig = open_pages();
@@ -932,8 +939,7 @@ mod forms {
     pub fn goldens() {
         // GPUI renders headless only on macOS (Metal) and Linux (wgpu); Windows captures arrive
         // with the Fluent goldens (M3).
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         for (scheme, appearance) in [("light", WindowAppearance::Light), ("dark", WindowAppearance::Dark)] {

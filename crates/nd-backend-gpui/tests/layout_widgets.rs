@@ -5,6 +5,8 @@
 //!
 //! `ND_UPDATE_GOLDENS=1` rewrites the goldens: `tests/goldens/<os>/layout-<view>-<scheme>.png`.
 
+mod common;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -812,8 +814,7 @@ mod gate_m6 {
     /// The status page's dimmed icon is one shape tinted once: where the search glass's handle
     /// crosses its ring, the pixels are no brighter than the rest of the stroke.
     pub fn gpui_a_translucent_icon_covers_its_overlaps_once() {
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut o = open_with(Kind::Status, Scheme::Dark);
@@ -1199,8 +1200,7 @@ mod gate_m6 {
         use nd_gpui::gpui::{
             Modifiers, MouseMoveEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
         };
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut o = open(Kind::FittingFooter);
@@ -1813,8 +1813,7 @@ mod gate_m6 {
     pub fn gpui_layout_goldens() {
         // GPUI renders headless only on macOS (Metal) and Linux (wgpu); Windows captures arrive
         // with the Fluent goldens (M3).
-        if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
-            println!("skipped: GPUI has no headless renderer on this OS");
+        if crate::common::no_captures() {
             return;
         }
         let mut failed = Vec::new();
