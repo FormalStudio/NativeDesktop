@@ -514,11 +514,54 @@ fn adwaita_selection_moves_between_measured_rows() {
     assert_eq!(span(&shot(&mut cx, 3., "reduced")), (1, 38));
 }
 
+fn pinned_tile_audit_uses_the_covered_ink_only_inside_the_target() {
+    use nd_components::forms::label;
+    use nd_theme::color::to_hex;
+    use nd_ui::backend::Backend;
+
+    struct Pins(ListState<u32>);
+
+    impl Render for Pins {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            nd_virtual::list("pins", &self.0, |_, _, _| {
+                let theme = nd_theme::ThemeRegistry::new(nd_theme::Preset::MacOs);
+                let theme = theme.app_theme();
+                let target = nd_virtual::list_selection_target().bg(theme.accent).text_color(theme.accent_container.fg);
+                h_flex()
+                    .w_full()
+                    .child(
+                        div().relative().flex_1().child(target).child(label("Alex").text_color(theme.text.secondary)),
+                    )
+                    .child(div().flex_1().child(label("Sam").text_color(theme.text.secondary)))
+            })
+            .selected(0)
+            .inset()
+        }
+    }
+
+    let (mut cx, host, window, _) = open(|cx| {
+        let mut list = ListState::new(cx);
+        list.set_items([0], cx);
+        Pins(list)
+    });
+    let registry = nd_theme::ThemeRegistry::new(nd_theme::Preset::MacOs);
+    host.backend().set_theme(registry.clone());
+    frames(&mut cx, &host, 3);
+    let theme = registry.app_theme();
+    let paints = host.backend().paints(window).unwrap();
+    let label = |name| paints.iter().find(|p| p.label == name).unwrap();
+    assert_eq!(label("Alex").color, theme.accent_container.fg);
+    assert_eq!(to_hex(label("Alex").background), to_hex(theme.accent));
+    assert_eq!(label("Sam").color, theme.text.secondary);
+    assert_ne!(to_hex(label("Sam").background), to_hex(theme.accent));
+}
+
 #[path = "list_selection/motion.rs"]
 mod motion;
 
 fn main() {
-    let tests: [(&str, fn()); 18] = [
+    let tests: [(&str, fn()); 19] = [
+        ("gpui_selection::pinned_tile_audit", pinned_tile_audit_uses_the_covered_ink_only_inside_the_target),
         ("motion::pinned_tile_follows_divider", motion::pinned_tile_follows_divider),
         ("motion::inserting_a_pin", motion::inserting_a_pin_moves_the_selected_tile),
         ("motion::calendar", motion::calendar),

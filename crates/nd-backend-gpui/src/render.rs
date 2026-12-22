@@ -395,6 +395,13 @@ fn scope_of(props: &nd_ui::backend::Props) -> Option<&SubtreeScope> {
     props.downcast_ref::<ScaffoldProps>().map(|s| &s.scope)
 }
 
+struct TileInk {
+    parent: NodeId,
+    fill: Hsla,
+    text: Option<Hsla>,
+    coverage: crate::selection::Coverage,
+}
+
 pub(crate) struct Build<'a> {
     pub backend: &'a GpuiBackend,
     pub nodes: &'a HashMap<NodeId, Node>,
@@ -407,7 +414,7 @@ pub(crate) struct Build<'a> {
     pub time: f64,
     registry: &'a ThemeRegistry,
     ink: RefCell<Vec<Ink>>,
-    pub(crate) tile_ink: RefCell<Option<(crate::selection::Coverage, Hsla)>>,
+    tile_ink: RefCell<Option<TileInk>>,
     paints: RefCell<Vec<Paint>>,
     /// What covers each node built so far once its fill and its children have painted.
     covers: RefCell<HashMap<NodeId, Hsla>>,
@@ -734,7 +741,8 @@ impl<'a> Build<'a> {
                     marker.style().background = None;
                     return marker.into_any_element();
                 }
-                let own = solid(&props.style);
+                let own = solid(&props.style)
+                    .or_else(|| self.tile_ink.borrow().as_ref().filter(|tile| tile.parent == id).map(|tile| tile.fill));
                 // Any background of its own, a transparent one included, stands in for the surface
                 // a flipped scope paints, as on AppKit.
                 let surface = props.style.background.is_none().then(|| self.top().surface).flatten();
@@ -894,6 +902,18 @@ impl<'a> Build<'a> {
         false
     }
 
+    pub(crate) fn tile_label(&self, text: gpui::SharedString, plain: Hsla) -> (AnyElement, Hsla) {
+        let ink = self.tile_ink.borrow();
+        if let Some(tile) = ink.as_ref()
+            && let Some(covered) = tile.text
+        {
+            let inside = self.ink.borrow().iter().any(|ink| ink.owner == Some(tile.parent));
+            (tile.coverage.text(text, plain, covered), if inside { covered } else { plain })
+        } else {
+            (text.into_any_element(), plain)
+        }
+    }
+
     fn selection_target(&self, id: NodeId) -> Option<(NodeId, &StyleRefinement)> {
         let node = self.nodes.get(&id)?;
         if node.props.downcast_ref::<nd_virtual::ListProps>().is_some() {
@@ -954,7 +974,12 @@ impl<'a> Build<'a> {
                 {
                     let coverage = crate::selection::Coverage::default();
                     selection = solid(style).unwrap_or(selection);
-                    ink = style.text.color.map(|color| (coverage.clone(), color));
+                    ink = Some(TileInk {
+                        parent: tile,
+                        fill: selection,
+                        text: style.text.color,
+                        coverage: coverage.clone(),
+                    });
                     let index = self.nodes[&tile]
                         .parent
                         .and_then(|strip| self.nodes[&strip].children.iter().position(|&child| child == tile))
@@ -967,7 +992,7 @@ impl<'a> Build<'a> {
                         coverage,
                     });
                 }
-                let fill = selected.then_some(selection);
+                let fill = (selected && ink.is_none()).then_some(selection);
                 let outer = self.tile_ink.replace(ink);
                 let element = self.painted(*c, fill, None, "selected row", || {
                     if tag.expandable {
