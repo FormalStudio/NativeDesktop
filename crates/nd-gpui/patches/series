@@ -47,3 +47,4 @@
 0045-gpui-size-the-root-after-the-view-sets-its-header-he.patch
 0046-gpui_linux-route-trackpad-gestures-and-precise-scrol.patch
 0047-gpui-fit-symbolic-masks-within-both-dimensions.patch
+0048-gpui-cancel-pending-tooltips-on-press.patch
