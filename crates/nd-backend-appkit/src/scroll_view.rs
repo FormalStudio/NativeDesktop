@@ -15,6 +15,7 @@ use crate::views::NdLayerView;
 pub(crate) struct ScrollBox {
     pub scroll: Retained<NSScrollView>,
     pub document: Retained<NdLayerView>,
+    axes: Axes,
 }
 
 impl ScrollBox {
@@ -29,7 +30,7 @@ impl ScrollBox {
         let document = NdLayerView::new(mtm, &ViewLook::default());
         scroll.setDocumentView(Some(&document));
         outer.addSubview(&scroll);
-        let this = Self { scroll, document };
+        let mut this = Self { scroll, document, axes: Axes::NONE };
         this.set_axes(axes, policy);
         this
     }
@@ -52,7 +53,8 @@ impl ScrollBox {
         self.scroll.removeFromSuperview();
     }
 
-    pub fn set_axes(&self, axes: Axes, policy: ScrollbarPolicy) {
+    pub fn set_axes(&mut self, axes: Axes, policy: ScrollbarPolicy) {
+        self.axes = axes;
         let show = policy == ScrollbarPolicy::Automatic;
         self.scroll.setHasVerticalScroller(show && axes.vertical);
         self.scroll.setHasHorizontalScroller(show && axes.horizontal);
@@ -73,7 +75,7 @@ impl ScrollBox {
     pub fn fit_document(&self) {
         // A vertical scroller under the window's bars or a bar floating over the pane's foot
         // starts and ends clear of them, and scrolls under them.
-        if self.scroll.hasVerticalScroller() {
+        if self.axes.vertical {
             let safe = self.scroll.safeAreaInsets();
             let insets = NSEdgeInsets { top: safe.top.max(0.), left: 0., bottom: safe.bottom.max(0.), right: 0. };
             let current = self.scroll.contentInsets();
@@ -89,8 +91,8 @@ impl ScrollBox {
             h = h.max(f.origin.y + f.size.height);
         }
         let size = NSSize::new(
-            if self.scroll.hasHorizontalScroller() { w.max(visible.width) } else { visible.width },
-            if self.scroll.hasVerticalScroller() {
+            if self.axes.horizontal { w.max(visible.width) } else { visible.width },
+            if self.axes.vertical {
                 let insets = self.scroll.contentInsets();
                 h.max(visible.height - insets.top - insets.bottom)
             } else {

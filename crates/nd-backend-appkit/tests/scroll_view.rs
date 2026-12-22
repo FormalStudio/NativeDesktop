@@ -86,6 +86,7 @@ mod mac {
             pump(&host);
             assert_eq!(scroll.hasVerticalScroller(), policy == ScrollbarPolicy::Automatic);
             assert!(!scroll.hasHorizontalScroller());
+            assert_eq!(document.frame().size.height, doc_h);
             assert_eq!(clip.documentVisibleRect().origin.y, visible.origin.y);
         }
         println!("ND_APPKIT_SCROLL_DIV_OK");

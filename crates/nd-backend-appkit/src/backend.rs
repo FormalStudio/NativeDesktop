@@ -1516,7 +1516,7 @@ impl Backend for AppKitBackend {
         }
         if let (Some((axes, policy)), Some(Native::Layer(v))) = (scroll_axes, state.nodes.get(&node)) {
             let v = v.clone();
-            match (state.scrolls.get(&node), axes.any()) {
+            match (state.scrolls.get_mut(&node), axes.any()) {
                 (Some(s), true) => s.set_axes(axes, policy),
                 (Some(_), false) => {
                     if let Some(s) = state.scrolls.remove(&node) {
