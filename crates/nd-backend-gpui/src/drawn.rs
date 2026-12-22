@@ -236,7 +236,16 @@ impl Build<'_> {
                 // Whole, over the content, while the slot under it opens.
                 Some((shown, width)) if floated => {
                     window.request_animation_frame();
-                    let panel = div().absolute().top_0().left_0().h_full().w(px(width)).flex().occlude().child(pane);
+                    let panel = div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .h_full()
+                        .w(px(width))
+                        .flex()
+                        .occlude()
+                        .on_scroll(self.forward_scroll(id))
+                        .child(pane);
                     div()
                         .relative()
                         .flex_none()
@@ -402,6 +411,7 @@ impl Build<'_> {
                 .when(fills, |d| d.w_full())
                 .when(flexible, |d| d.flex_1().min_w_0())
                 .occlude()
+                .on_scroll(self.forward_scroll(id))
                 .capture_any_mouse_down(move |e, window, cx| {
                     if e.button == MouseButton::Left {
                         let (p, m) = (at(e.position), crate::gestures::key_modifiers(&e.modifiers));
@@ -691,6 +701,7 @@ impl Build<'_> {
                 inset: false,
             }])
             .occlude()
+            .on_scroll(self.forward_scroll(id))
             .children(content);
         let (overlaid, wake) = (self.backend.overlaid_sidebars.clone(), self.wake.clone());
         let catcher = div()
@@ -793,6 +804,7 @@ impl Build<'_> {
                 }])
                 .opacity(if reduce { progress } else { 1. })
                 .occlude()
+                .on_scroll(self.forward_scroll(id))
                 .on_hover(move |inside: &bool, window, _| {
                     let left = (!*inside).then(nd_core::time::Instant::now);
                     reveals.borrow_mut().entry(id).or_default().pointer_left(left);

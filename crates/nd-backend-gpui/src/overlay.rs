@@ -464,15 +464,7 @@ impl Build<'_> {
                         wake(cx);
                     }
                 })
-                // The root's wheel handler cannot see through the occluding surface either, so a
-                // scroll view inside the overlay is fed from here.
-                .on_scroll({
-                    let (backend, wake, window_id) = (self.backend.clone(), self.wake.clone(), self.window_id);
-                    move |event, window, cx| {
-                        cx.stop_propagation();
-                        backend.gesture_input(window_id, window, cx, &wake, |g, tree| g.scroll(window_id, event, tree));
-                    }
-                });
+                .on_scroll(self.forward_scroll(id));
         }
         // Popovers, menus and panels come in with the look's entrance: a short rise and a fade
         // over its normal duration (WinUI's "fast out, slow in", 167 ms; the panel takes the slow
@@ -579,6 +571,21 @@ impl Build<'_> {
             anchored().position(point(px(0.), px(0.))).child(Occluding::backdrop(backdrop)).into_any_element()
         };
         deferred(layer).with_priority(PANEL_PRIORITY + 1 + self.overlay_depth(id)).into_any_element()
+    }
+
+    // Occlusion hides the window listener. A floating sidebar can have a zero-width layout
+    // slot, so start at the painted panel or the page underneath can win the hit test.
+    pub(crate) fn forward_scroll(
+        &self,
+        root: NodeId,
+    ) -> impl Fn(&ScrollEvent, &mut gpui::Window, &mut gpui::App) + use<> {
+        let (backend, wake, id) = (self.backend.clone(), self.wake.clone(), self.window_id);
+        move |event, window, cx| {
+            cx.stop_propagation();
+            backend.gesture_input(id, window, cx, &wake, |g, (nodes, bounds, _)| {
+                g.scroll(id, event, (nodes, bounds, root))
+            });
+        }
     }
 
     /// Hands the pointer to nd's gesture recognizers from inside the overlay layer. The host
