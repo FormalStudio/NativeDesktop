@@ -1,15 +1,15 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
-Date: Tue, 22 Dec 2026 12:26:54 +0000
+Date: Tue, 22 Dec 2026 12:39:34 +0000
 Subject: [PATCH 45/45] gpui: frame client-decorated Wayland windows
 
 ---
  crates/gpui_linux/src/linux/wayland.rs        |   1 +
- crates/gpui_linux/src/linux/wayland/client.rs |  86 +++++++++++--
+ crates/gpui_linux/src/linux/wayland/client.rs |  89 +++++++++++--
  crates/gpui_linux/src/linux/wayland/window.rs | 120 ++++++++++++++----
  crates/gpui_wgpu/src/gpui_wgpu.rs             |   1 +
  crates/gpui_wgpu/src/wgpu_renderer.rs         |  75 ++++++++++-
- 5 files changed, 248 insertions(+), 35 deletions(-)
+ 5 files changed, 251 insertions(+), 35 deletions(-)
 
 diff --git a/crates/gpui_linux/src/linux/wayland.rs b/crates/gpui_linux/src/linux/wayland.rs
 index 6d929e0..2eef7c6 100644
@@ -24,7 +24,7 @@ index 6d929e0..2eef7c6 100644
  mod serial;
  mod window;
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index ba95034..6888ee4 100644
+index ba95034..7205109 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
 @@ -38,7 +38,7 @@ use wayland_client::{
@@ -155,7 +155,15 @@ index ba95034..6888ee4 100644
              keyboard_focused_window: None,
              loop_handle: handle.clone(),
              enter_token: None,
-@@ -1692,6 +1733,8 @@ delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1)
+@@ -1644,6 +1685,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
+                         return;
+                     };
+                     if let Some(wl_pointer) = state.wl_pointer.take() {
++                        state.frame_under_pointer = None;
+                         wl_pointer.release();
+                     }
+                     if let Some(wl_keyboard) = state.wl_keyboard.take() {
+@@ -1692,6 +1734,8 @@ delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1)
  delegate_noop!(WaylandClientStatePtr: ignore xdg_system_bell_v1::XdgSystemBellV1);
  delegate_noop!(WaylandClientStatePtr: ignore xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1);
  delegate_noop!(WaylandClientStatePtr: ignore wl_compositor::WlCompositor);
@@ -164,7 +172,23 @@ index ba95034..6888ee4 100644
  delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
  delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
  delegate_noop!(WaylandClientStatePtr: ignore wl_data_device_manager::WlDataDeviceManager);
-@@ -2631,9 +2674,18 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -2172,6 +2216,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
+                     }
+                     // Nor does a leave follow a removed pointer: a window left focused
+                     // by it would set its cursor through a pointer that is gone.
++                    state.frame_under_pointer = None;
+                     let window = state.mouse_focused_window.take();
+                     let position = state.mouse_location.take();
+                     let pressed_button = state.button_pressed.take();
+@@ -2596,6 +2641,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                 surface_y,
+                 ..
+             } => {
++                state.frame_under_pointer = None;
+                 let position = point(px(surface_x as f32), px(surface_y as f32));
+                 state.serial_tracker.update(SerialKind::MouseEnter, serial);
+                 state.mouse_location = Some(position);
+@@ -2631,9 +2677,18 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                          pressed_button: None,
                          modifiers,
                      }));
@@ -183,7 +207,7 @@ index ba95034..6888ee4 100644
                  if let Some(focused_window) = state.mouse_focused_window.clone() {
                      let input = PlatformInput::MouseExited(MouseExitEvent {
                          position: state.mouse_location.unwrap(),
-@@ -2655,6 +2707,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -2655,6 +2710,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                  surface_y,
                  ..
              } => {
@@ -196,7 +220,7 @@ index ba95034..6888ee4 100644
                  if state.mouse_focused_window.is_none() {
                      return;
                  }
-@@ -2707,7 +2765,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -2707,7 +2768,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                  serial,
                  button,
                  state: WEnum::Value(button_state),
@@ -205,7 +229,7 @@ index ba95034..6888ee4 100644
              } => {
                  // Record presses only. Requests referencing this serial (popup grabs,
                  // interactive moves) are declined when given a release serial.
-@@ -2724,6 +2782,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -2724,6 +2785,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                  }
                  let button = linux_button_to_gpui(button);
                  let Some(button) = button else { return };
@@ -223,7 +247,7 @@ index ba95034..6888ee4 100644
                  if state.mouse_focused_window.is_none() {
                      return;
                  }
-@@ -2746,7 +2815,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -2746,7 +2818,8 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                                  state = client.borrow_mut();
                              }
                          }
@@ -233,7 +257,7 @@ index ba95034..6888ee4 100644
  
                          if click_elapsed < DOUBLE_CLICK_INTERVAL
                              && state
-@@ -2763,7 +2833,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -2763,7 +2836,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                              state.click.current_count = 1;
                          }
  

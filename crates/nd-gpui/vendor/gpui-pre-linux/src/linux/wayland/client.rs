@@ -1685,6 +1685,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                         return;
                     };
                     if let Some(wl_pointer) = state.wl_pointer.take() {
+                        state.frame_under_pointer = None;
                         wl_pointer.release();
                     }
                     if let Some(wl_keyboard) = state.wl_keyboard.take() {
@@ -2215,6 +2216,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                     }
                     // Nor does a leave follow a removed pointer: a window left focused
                     // by it would set its cursor through a pointer that is gone.
+                    state.frame_under_pointer = None;
                     let window = state.mouse_focused_window.take();
                     let position = state.mouse_location.take();
                     let pressed_button = state.button_pressed.take();
@@ -2639,6 +2641,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 surface_y,
                 ..
             } => {
+                state.frame_under_pointer = None;
                 let position = point(px(surface_x as f32), px(surface_y as f32));
                 state.serial_tracker.update(SerialKind::MouseEnter, serial);
                 state.mouse_location = Some(position);
