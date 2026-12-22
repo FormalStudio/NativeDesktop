@@ -454,19 +454,19 @@ pub(crate) fn tab_bar_at(
         div().rounded(look.radius).bg(selected_fill)
     };
     // WinUI's tabs keep their own width, so the add button follows the last one.
-    let mut row =
-        motion
-            .track(bar.selected.map(|i| i * 2), face)
-            .flex()
-            .flex_row()
-            .when(fluent.is_none(), |r| r.flex_1())
-            .min_w_0()
-            .occlude()
-            // More tabs than fit even at their least would run over what follows the row, the
-            // window controls included.
-            .map(|r| {
-                if attached { r.items_start().h(tall) } else { r.items_center().h(look.tab_height).overflow_hidden() }
-            });
+    let mut row = motion
+        .track(bar.selected.map(|i| i * 2), face)
+        .flex()
+        .flex_row()
+        .when(fluent.is_none(), |r| r.flex_1())
+        .min_w_0()
+        .occlude()
+        // More tabs than fit even at their least would run over what follows the row, the
+        // window controls included.
+        .overflow_hidden()
+        // The ears of a selected tab at either end stand out of the tabs' own width.
+        .when(fluent.is_some(), |r| r.px(px(6.)).mx(px(-6.)))
+        .map(|r| if attached { r.items_start().h(tall) } else { r.items_center().h(look.tab_height) });
     for (i, tab) in bar.tabs.iter().enumerate() {
         let selected = bar.selected == Some(i);
         let next_selected = bar.selected == Some(i + 1);

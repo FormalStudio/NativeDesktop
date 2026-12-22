@@ -838,6 +838,62 @@ mod gate_m6 {
         assert!(failed.is_empty(), "{} wrong:\n{}", failed.len(), failed.join("\n"));
     }
 
+    /// Document tabs keep the highlight off the add button however far the window shrank under
+    /// it, and Fluent's keep the ears of a selected tab at either end.
+    pub fn a_strips_highlight_stays_off_the_add_button() {
+        let mut failed = Vec::new();
+        for preset in [nd_theme::Preset::Adwaita, nd_theme::Preset::Fluent] {
+            for width in [350., 260., 180.] {
+                let mut s = strip(TabStyle::Strip);
+                s.host.backend().set_theme(theme(preset, false));
+                s.settle();
+                let window = s.host.window_handle(s.window).expect("open");
+                s.click(center(&s.layout().tabs[2]));
+                s.time.set(1001.);
+                s.settle();
+                s.click(center(&s.layout().tabs[0]));
+                resize(&mut s.cx, window, width);
+                let frame = |s: &mut StripRig, t: f64| {
+                    s.time.set(1001. + t);
+                    s.settle();
+                    s.cx.capture_screenshot(window).expect("frame")
+                };
+                let moving = [0., 0.017, 0.034, 0.051].map(|t| frame(&mut s, t));
+                let rest = frame(&mut s, 2.);
+                let layout = s.layout();
+                let (add, bar) = (layout.add.expect("add button"), layout.bar.expect("bar"));
+                let scale = rest.width() as f32 / width;
+                let beyond = |image: &image::RgbaImage| {
+                    let (x, y) = ((add.origin.x * scale) as u32, (bar.origin.y * scale) as u32);
+                    let (to, height) = (((bar.origin.x + bar.size.width) * scale) as u32, bar.size.height * scale);
+                    image::imageops::crop_imm(image, x, y, to - x, height as u32).to_image()
+                };
+                let over = moving.iter().filter(|image| beyond(image) != beyond(&rest)).count();
+                if over > 0 {
+                    failed.push(format!("{preset:?}, {width} wide: over the add button in {over} of 4 frames"));
+                }
+            }
+        }
+        let mut s = strip(TabStyle::Strip);
+        s.host.backend().set_theme(theme(nd_theme::Preset::Fluent, true));
+        s.settle();
+        let window = s.host.window_handle(s.window).expect("open");
+        let ears = [0, 2].map(|i| {
+            s.click(center(&s.layout().tabs[i]));
+            let image = s.cx.capture_screenshot(window).expect("frame");
+            let scale = image.width() as f32 / 640.;
+            let tab = s.layout().tabs[i];
+            let y = ((tab.origin.y + tab.size.height - 1.) * scale) as u32;
+            let (left, right) = (tab.origin.x - 1., tab.origin.x + tab.size.width + 0.5);
+            let fill = *image.get_pixel(((tab.origin.x + 4.) * scale) as u32, y);
+            [left, right].map(|x| *image.get_pixel((x * scale) as u32, y) == fill)
+        });
+        if ears.iter().flatten().any(|ear| !*ear) {
+            failed.push(format!("the ears of the first and the last tab: {ears:?}"));
+        }
+        assert!(failed.is_empty(), "{} wrong:\n{}", failed.len(), failed.join("\n"));
+    }
+
     pub fn every_tab_knows_the_windows_origin() {
         let mut r = open(2, 0, false);
         let (first, second) = (r.t[0], r.t[1]);
@@ -1646,6 +1702,7 @@ fn main() {
             gate_m6::the_tab_highlight_follows_its_tab_when_others_close,
         ),
         ("gate_m6::the_tab_highlight_stays_on_a_reordered_tab", gate_m6::the_tab_highlight_stays_on_a_reordered_tab),
+        ("gate_m6::a_strips_highlight_stays_off_the_add_button", gate_m6::a_strips_highlight_stays_off_the_add_button),
         ("gate_m6::every_tab_knows_the_windows_origin", gate_m6::every_tab_knows_the_windows_origin),
         ("gate_m6::crowded_tabs_take_their_own_presses", gate_m6::crowded_tabs_take_their_own_presses),
         ("gate_m6::gpui_window_tabs_group_by_name", gate_m6::gpui_window_tabs_group_by_name),
