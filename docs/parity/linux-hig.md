@@ -32,6 +32,7 @@ Sans 11). Stylesheet sources: [libadwaita 1.9.4 `src/stylesheet`](https://gitlab
 
 ## Navigation and feedback
 
+- [x] Kinetic scrolling and overshoot: touchpad and touchscreen flings use GTK's deceleration. At each edge the content stays in place while the Adwaita glow grows with the pull and recedes on release (`adwaita_overshoot`, GTK reference images in light and dark).
 - [x] Navigation sidebar: neutral selection (10% of the text colour, text unchanged), 7% hover, 36 px rows at radius 9, 2 px apart, 8 px inset, no empty disclosure column (nav-sidebar golden next to app reference)
 - [x] Toast: `#505053` pill with white bold title, regular action button and flat close button, 24 px above the window bottom, slides up from below over 300 ms (nav-sidebar golden next to app reference)
 - [x] Banner: neutral strip with bold centred title and a regular button, instead of the accent container (nav-sidebar golden next to app reference)
@@ -50,7 +51,6 @@ Sans 11). Stylesheet sources: [libadwaita 1.9.4 `src/stylesheet`](https://gitlab
 - Popover arrow: GTK points menus at their button; nd's popovers have no arrow yet.
 - Toast width: AdwToast sizes its title wider than its text; nd sizes the toast to its content.
 - Dialog spring (scale 0.8 to 1, damping 0.62) and toast exit (fade with scale 0.95): nd's dialogs and toasts leave at once.
-- Kinetic scrolling and overshoot: libadwaita only applies them to touch input, which nd's GPUI backend does not receive on Linux yet.
 - Body text is 14 px; Adwaita Sans 11 pt is 14.67 px at 96 dpi. Changing the scale moves every golden of every lane, so it waits for a coordinated pass.
 - Contrast: libadwaita's suggested buttons put white on `#3584e4` (3.8:1) and dim text on a selected sidebar row (4.3:1). nd's appearance audit requires 4.5:1, so the suggested fill is `accent_fill` (darkened just enough), dim text on selected rows darkens slightly, and coloured text stays legible on its own 15% tint (dark destructive `#ff9b94` rather than `#ff938c`).
 - Backdrop sidebar under a matugen palette: nd mixes sidebar and window 50/50, as libadwaita's own palette does; FormalShell's GTK theme sets `sidebar_backdrop_color` to the window colour, so Nautilus goes all the way.
