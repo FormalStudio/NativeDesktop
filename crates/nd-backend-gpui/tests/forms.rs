@@ -722,6 +722,26 @@ mod forms {
         assert!(width < titled, "icons are narrower than the titles: {width} against {titled}");
     }
 
+    pub fn adwaita_stepper_buttons_match_the_entry_at_large_text_sizes() {
+        let mut rig = open_in(Preset::Adwaita, WindowAppearance::Light, false);
+        for line in [27., 29.] {
+            let mut registry = ThemeRegistry::new(Preset::Adwaita);
+            let mut styles = registry.app_theme().text_styles;
+            let body = &mut styles[nd_theme::TextStyle::Body];
+            body.size = px(22.);
+            body.line_height = px(line);
+            let mut os = registry.os().clone();
+            os.fonts.text_styles = Some(styles);
+            registry.set_os(os);
+            rig.host.backend().set_theme(registry);
+            rig.settle();
+            let height = |id| rig.node(id).bounds.unwrap().size.height;
+            let focus_padding = 3.;
+            assert_eq!(height("stepper"), height("select") + 2. * focus_padding);
+            assert_eq!(height("stepper-field"), height("text"));
+        }
+    }
+
     pub fn stepper_and_pickers() {
         let mut rig = open();
         rig.click_at("stepper", 0.75, 0.5);
@@ -931,6 +951,10 @@ fn main() {
         ("forms::slider_drag_reports_normalised_values", forms::slider_drag_reports_normalised_values),
         ("forms::select_mappings", forms::select_mappings),
         ("forms::segmented_icons_pick_by_click_and_title", forms::segmented_icons_pick_by_click_and_title),
+        (
+            "forms::adwaita_stepper_buttons_match_the_entry_at_large_text_sizes",
+            forms::adwaita_stepper_buttons_match_the_entry_at_large_text_sizes,
+        ),
         ("forms::stepper_and_pickers", forms::stepper_and_pickers),
         ("forms::link_reports_activation", forms::link_reports_activation),
         ("forms::automation_set_value_reaches_the_app", forms::automation_set_value_reaches_the_app),
