@@ -304,6 +304,14 @@ impl GestureRouter {
         self.scrollers.get(&node).map_or(Point::default(), Scroller::offset)
     }
 
+    /// The window changed its look. Restore the platform's usual edge behavior.
+    #[cfg(target_os = "linux")]
+    pub fn clear_overshoot(&mut self) {
+        for s in self.scrollers.values_mut() {
+            s.set_overshoot_scale(0.);
+        }
+    }
+
     pub fn scroller(&self, node: NodeId) -> Option<&Scroller> {
         self.scrollers.get(&node)
     }
@@ -578,6 +586,10 @@ impl GestureRouter {
         if let Some(node) = self.pending_external.take()
             && axis == Axis::Horizontal
         {
+            if let Some(s) = self.scrollers.get_mut(&node) {
+                s.begin(time);
+                return Some(Route::Scroller(node));
+            }
             return Some(Route::External(node));
         }
         let along = match axis {
@@ -590,7 +602,7 @@ impl GestureRouter {
                 #[cfg(target_os = "linux")]
                 Candidate::External(node, room) => {
                     let can_scroll = if along < 0. { room.back } else { room.forward };
-                    if axis == Axis::Horizontal && can_scroll {
+                    if axis == Axis::Horizontal && can_scroll && !self.scrollers.contains_key(&node) {
                         return Some(Route::External(node));
                     }
                 }
@@ -717,6 +729,10 @@ impl GestureRouter {
                 // A pause without an XI2 stop can still have fingers on the touchpad.
                 if let Some(Route::External(node)) = session.route {
                     self.pending_external = Some(node);
+                } else if let Some(Route::Scroller(node)) = session.route
+                    && session.candidates.iter().any(|c| matches!(c, Candidate::External(n, _) if *n == node))
+                {
+                    self.pending_external = Some(node);
                 } else if session.lock.is_none() && !session.candidates.is_empty() {
                     self.pending_scroll = Some((std::mem::take(&mut session.candidates), session.accumulated, last));
                 }
@@ -766,14 +782,14 @@ impl GestureRouter {
         self.arena.next_deadline()
     }
 
-    fn offsets(&self) -> Vec<(NodeId, Point)> {
-        self.scrollers.iter().map(|(n, s)| (*n, s.offset())).collect()
+    fn offsets(&self) -> Vec<(NodeId, Point, Point)> {
+        self.scrollers.iter().map(|(n, s)| (*n, s.offset(), s.overshoot())).collect()
     }
 
-    fn push_moved(&self, before: &[(NodeId, Point)], out: &mut Vec<Output>) {
-        for (node, old) in before {
+    fn push_moved(&self, before: &[(NodeId, Point, Point)], out: &mut Vec<Output>) {
+        for (node, old, glow) in before {
             if let Some(s) = self.scrollers.get(node)
-                && s.offset() != *old
+                && (s.offset() != *old || s.overshoot() != *glow)
             {
                 out.push(Output::Scroll { node: *node, offset: s.offset() });
             }

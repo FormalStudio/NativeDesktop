@@ -668,6 +668,35 @@ mod gate_m4 {
         assert!(router.scroll_offset(carousel).x > 200.);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_owner_of_a_precise_scroll_can_show_overshoot() {
+        let (inner, outer) = (NodeId(1), NodeId(2));
+        let set = GestureSet { scroll: Axes::BOTH, ..Default::default() };
+        let page = GestureSet { navigate: true, ..Default::default() };
+        let mut router = GestureRouter::default();
+        for node in [inner, outer] {
+            router.set_scroll_extent(node, &set, size(400., 600.), size(800., 1200.));
+            router.scroller_mut(node).unwrap().set_overshoot_scale(2.5);
+        }
+        let hit = [
+            HitEntry { node: inner, gestures: &set, bounds: BOUNDS },
+            HitEntry { node: outer, gestures: &set, bounds: BOUNDS },
+            HitEntry { node: NodeId(3), gestures: &page, bounds: BOUNDS },
+        ];
+        router.scroller_mut(outer).unwrap().scroll_to(p(0., 20.));
+        fingers(&mut router, &hit, p(0., -20.), 2, 0.);
+        assert_eq!(router.scroller(inner).unwrap().overshoot(), Point::default());
+        assert_eq!(router.scroller(outer).unwrap().overshoot(), p(0., -50.));
+        lift(&mut router, 0.2);
+        router.step(2.);
+        fingers(&mut router, &hit, p(-25., 0.), 2, 3.);
+        assert!(router.tracking_navigation());
+        for node in [inner, outer] {
+            assert_eq!(router.scroller(node).unwrap().overshoot(), Point::default());
+        }
+    }
+
     #[test]
     fn a_nested_scroller_with_no_room_rubber_bands_when_nothing_outer_takes_it() {
         let (outer, inner) = (NodeId(1), NodeId(2));

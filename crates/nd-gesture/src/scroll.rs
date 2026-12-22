@@ -6,6 +6,10 @@ use crate::velocity::VelocityTracker;
 
 /// Velocity retained per millisecond. GtkScrolledWindow uses exp(-4t) with t in seconds.
 pub const DECELERATION_RATE: f64 = if cfg!(target_os = "linux") { 0.9960079893439915 } else { 0.998 };
+// GtkScrolledWindow caps the unclamped adjustment at 100 and GtkKineticScrolling uses friction 20.
+const MAX_OVERSHOOT: f32 = 100.;
+const RETURN: Spring = Spring { damping: 1., response: std::f64::consts::TAU / 10. };
+
 /// Apple's rubber band constant.
 const RUBBER_BAND: f32 = 0.55;
 /// Below this a fling stops, in points per second.
@@ -60,6 +64,7 @@ enum Motion {
         duration: f64,
     },
     Spring(SpringMotion),
+    Overshoot(SpringMotion),
 }
 
 /// One axis of a scroller.
@@ -76,6 +81,9 @@ struct AxisState {
     last_time: f64,
     /// Carries past an edge and springs back; otherwise stops at it.
     overscroll: bool,
+    /// GtkScrolledWindow holds the content still and paints this excess at the edge.
+    glow: f32,
+    glow_scale: f32,
 }
 
 impl AxisState {
@@ -89,6 +97,8 @@ impl AxisState {
             tracker: VelocityTracker::default(),
             last_time: 0.,
             overscroll: true,
+            glow: 0.,
+            glow_scale: 0.,
         }
     }
 
@@ -107,6 +117,16 @@ impl AxisState {
     }
 
     fn show_raw(&mut self) {
+        if self.glow_scale > 0. {
+            self.offset = self.edge(self.raw);
+            self.glow = if self.max > 0. {
+                (self.excess(self.raw) * self.glow_scale).clamp(-MAX_OVERSHOOT, MAX_OVERSHOOT)
+            } else {
+                0.
+            };
+            self.raw = self.offset + self.glow / self.glow_scale;
+            return;
+        }
         if !self.overscroll {
             // Pulling past the edge does nothing, and pulling back moves at once.
             self.raw = self.edge(self.raw);
@@ -117,8 +137,11 @@ impl AxisState {
 
     fn begin(&mut self, time: f64) {
         // Grabbing mid-flight continues from what is on screen.
-        let excess = self.excess(self.offset);
-        self.raw = self.edge(self.offset) + rubber_band_inverse(excess, self.viewport);
+        self.raw = if self.glow_scale > 0. {
+            self.offset + self.glow / self.glow_scale
+        } else {
+            self.edge(self.offset) + rubber_band_inverse(self.excess(self.offset), self.viewport)
+        };
         self.motion = Motion::Tracking;
         self.tracker.reset();
         self.tracker.add(time, self.raw);
@@ -141,7 +164,15 @@ impl AxisState {
     }
 
     fn release(&mut self, velocity: f64, time: f64) {
-        if self.excess(self.offset) != 0. {
+        if self.glow != 0. {
+            if self.overscroll {
+                self.motion =
+                    Motion::Overshoot(RETURN.start(self.glow.into(), 0., velocity * f64::from(self.glow_scale), time));
+            } else {
+                self.glow = 0.;
+                self.motion = Motion::Idle;
+            }
+        } else if self.excess(self.offset) != 0. {
             let to = self.edge(self.offset);
             self.motion = Motion::Spring(Spring::SETTLE.start(f64::from(self.offset), f64::from(to), velocity, time));
         } else if velocity.abs() > MIN_VELOCITY {
@@ -181,6 +212,7 @@ impl AxisState {
     }
 
     fn wheel(&mut self, delta: f32, time: f64, glide: f64) {
+        self.glow = 0.;
         // Notches that come while one glides add to where it is heading.
         let from_target = match self.motion {
             Motion::Glide { to, .. } => self.edge(to),
@@ -206,10 +238,16 @@ impl AxisState {
                 let x = x0 + v0 * (decay - 1.) / k;
                 let v = v0 * decay;
                 if (x < 0. || x > f64::from(self.max)) && !self.overscroll {
-                    // The fling stops dead at the edge, as GTK's and WinUI's do.
+                    // The fling stops at the edge.
                     self.offset = self.edge(x as f32);
                     self.motion = Motion::Idle;
                 } else if x < 0. || x > f64::from(self.max) {
+                    if self.glow_scale > 0. {
+                        self.raw = x as f32;
+                        self.show_raw();
+                        self.release(v, time);
+                        return;
+                    }
                     // The fling hit an edge: the content carries past it on the spring and comes
                     // back, the bounce.
                     let edge = self.edge(x as f32);
@@ -223,6 +261,20 @@ impl AxisState {
                     self.motion = Motion::Idle;
                 } else {
                     self.offset = x as f32;
+                }
+            }
+            Motion::Overshoot(spring) => {
+                let x = spring.sample(time).0 as f32;
+                // GTK tests displacement against the adjustment bounds plus half the overshoot width.
+                let limited = x.clamp(-MAX_OVERSHOOT / 2., self.max + MAX_OVERSHOOT / 2.);
+                if x.abs() < 0.1 || x.signum() != self.glow.signum() {
+                    self.glow = 0.;
+                    self.motion = Motion::Idle;
+                } else {
+                    if x != limited {
+                        self.motion = Motion::Overshoot(RETURN.start(limited.into(), 0., 0., time));
+                    }
+                    self.glow = limited.min(MAX_OVERSHOOT);
                 }
             }
             Motion::Spring(spring) => {
@@ -261,12 +313,22 @@ impl AxisState {
     }
 
     fn animating(&self) -> bool {
-        matches!(self.motion, Motion::Decay { .. } | Motion::Spring(_) | Motion::Glide { .. })
+        matches!(self.motion, Motion::Decay { .. } | Motion::Spring(_) | Motion::Overshoot(_) | Motion::Glide { .. })
     }
 
     fn set_extent(&mut self, viewport: f32, content: f32) {
         self.viewport = viewport;
         self.max = (content - viewport).max(0.);
+        if self.glow_scale > 0. {
+            self.offset = self.edge(self.offset);
+            if self.max == 0. || (self.glow > 0. && self.offset < self.max) {
+                self.glow = 0.;
+                if matches!(self.motion, Motion::Overshoot(_)) {
+                    self.motion = Motion::Idle;
+                }
+            }
+            self.raw = self.offset + self.glow / self.glow_scale;
+        }
         if matches!(self.motion, Motion::Idle) {
             self.offset = self.edge(self.offset);
         }
@@ -298,6 +360,24 @@ impl Scroller {
     pub fn set_overscroll(&mut self, overscroll: bool) {
         self.x.overscroll = overscroll;
         self.y.overscroll = overscroll;
+    }
+
+    /// Use a clamped adjustment and report excess separately. Zero restores the platform default.
+    pub fn set_overshoot_scale(&mut self, scale: f32) {
+        for a in [&mut self.x, &mut self.y] {
+            if a.glow_scale != scale {
+                a.glow_scale = scale;
+                a.glow = 0.;
+                a.raw = a.edge(a.offset);
+                a.offset = a.raw;
+                a.motion = Motion::Idle;
+            }
+        }
+    }
+
+    /// Signed whole pixels past the start or end, independent of the content offset.
+    pub fn overshoot(&self) -> Point {
+        Point { x: self.x.glow.trunc(), y: self.y.glow.trunc() }
     }
 
     pub fn axes(&self) -> Axes {
@@ -409,6 +489,8 @@ impl Scroller {
 
     /// Sets the offset (a programmatic scroll), clamped, stopping any animation.
     pub fn scroll_to(&mut self, offset: Point) {
+        self.x.glow = 0.;
+        self.y.glow = 0.;
         self.x.motion = Motion::Idle;
         self.y.motion = Motion::Idle;
         self.x.offset = self.x.edge(offset.x);
@@ -423,13 +505,12 @@ impl Scroller {
         self.y.shift(delta.y);
     }
 
-    /// Advances flings and springs to `time`, the frame being prepared. Returns whether the offset
-    /// changed.
+    /// Advances flings and springs to `time`. Returns whether the offset or edge effect changed.
     pub fn step(&mut self, time: f64) -> bool {
-        let before = self.offset();
+        let before = (self.offset(), self.overshoot());
         self.x.step(time);
         self.y.step(time);
-        self.offset() != before
+        (self.offset(), self.overshoot()) != before
     }
 
     /// A fling or a spring is in flight: the backend keeps requesting frames.
@@ -445,6 +526,55 @@ impl Scroller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overshoot_is_linear_capped_and_independent_of_the_content() {
+        let mut s = Scroller::new(Axes { horizontal: true, vertical: true });
+        s.set_overshoot_scale(2.5);
+        s.set_extent(Size { width: 100., height: 100. }, Size { width: 100., height: 300. });
+        s.track(Point { x: -40., y: -7.5 }, None, 0.);
+        assert_eq!(s.overshoot(), Point { x: 0., y: -18. });
+        s.track(Point { x: 0., y: -120. }, None, 0.01);
+        assert_eq!(s.overshoot().y, -100.);
+        assert_eq!(s.offset(), Point::default());
+        s.track(Point { x: 0., y: 48. }, None, 0.02);
+        assert_eq!(s.offset().y, 8.);
+        assert_eq!(s.overshoot(), Point::default());
+        s.wheel(Point { x: 0., y: 300. }, 0.03, 0.);
+        assert_eq!(s.offset().y, 200.);
+        assert_eq!(s.overshoot(), Point::default());
+    }
+
+    #[test]
+    fn overshoot_returns_on_the_gtk_spring_and_stops() {
+        let mut s = Scroller::new(Axes { horizontal: true, vertical: false });
+        s.set_overshoot_scale(1.);
+        s.set_extent(Size { width: 100., height: 100. }, Size { width: 300., height: 100. });
+        s.track(Point { x: -100., y: 0. }, None, 0.);
+        s.end(1.);
+        for (t, x) in [(0., -50.), (0.1, -36.), (0.2, -20.), (0.4, -4.), (0.9, 0.)] {
+            s.step(1. + t);
+            assert_eq!(s.overshoot().x, x);
+            assert_eq!(s.offset().x, 0.);
+        }
+        assert!(!s.is_animating());
+        s.track(Point { x: 120., y: 0. }, None, 2.);
+        s.track(Point { x: 60., y: 0. }, None, 2.02);
+        s.end(2.02);
+        s.step(2.04);
+        assert_eq!(s.offset().x, 200.);
+        assert!(s.overshoot().x > 0.);
+        s.step(2.08);
+        assert!(s.overshoot().x > 30.);
+        s.step(4.);
+        assert!(!s.is_animating());
+        s.set_overscroll(false);
+        s.track(Point { x: 20., y: 0. }, None, 5.);
+        assert_eq!(s.overshoot().x, 20.);
+        s.cancel(5.1);
+        assert!(!s.is_animating());
+        assert_eq!(s.overshoot().x, 0.);
+    }
 
     #[test]
     fn a_wheel_notch_glides_to_its_step_and_notches_add_up() {
