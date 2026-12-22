@@ -725,6 +725,7 @@ impl Backend for GpuiBackend {
         self.drawn.borrow_mut().remove(&node);
         let mut tabs = self.tab_seam.borrow_mut();
         tabs.strips.remove(&node);
+        tabs.scrolls.remove(&node);
         tabs.drop_on.remove(&node);
         tabs.detached.remove(&node);
     }

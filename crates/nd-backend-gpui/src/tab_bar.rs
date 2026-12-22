@@ -193,7 +193,30 @@ pub struct Bar {
     pub menus: bool,
 }
 
-/// What moves the selected tab's fill.
+/// How far a Fluent strip's tabs are scrolled, kept across renders.
+#[derive(Clone, Default)]
+pub(crate) struct TabScroll {
+    handle: gpui::ScrollHandle,
+    /// The selected tab last scrolled to, its index and the room it had. The strip leaves the
+    /// scroll to the user until one of them changes.
+    revealed: Rc<RefCell<Option<(SharedString, usize, Pixels)>>>,
+}
+
+impl TabScroll {
+    /// Brings the content from `left` to `right`, holding the tab `key` at `index`, into a view
+    /// `room` wide. A tab wider than the view shows its leading edge.
+    fn reveal(&self, key: SharedString, index: usize, room: Pixels, left: Pixels, right: Pixels) {
+        let now = Some((key, index, room));
+        if *self.revealed.borrow() == now {
+            return;
+        }
+        let x = self.handle.offset().x.max(room - right).min(-left);
+        self.handle.set_offset(point(x, px(0.)));
+        self.revealed.replace(now);
+    }
+}
+
+/// What moves in a bar: the selected tab's fill, and a Fluent strip's tabs past its width.
 #[derive(Clone, Default)]
 pub(crate) struct Motion {
     /// The frame's time, or `None` for no motion.
@@ -201,6 +224,7 @@ pub(crate) struct Motion {
     /// The selected tab's identity. Its index changes as the tabs before it come and go.
     pub key: SharedString,
     pub kept: Option<Kept<SharedString>>,
+    pub scroll: TabScroll,
 }
 
 impl Motion {
@@ -450,19 +474,21 @@ pub(crate) fn tab_bar_at(
     } else {
         div().rounded(look.radius).bg(selected_fill)
     };
-    // WinUI's tabs keep their own width, so the add button follows the last one.
+    let (scroll, selected_key) = (motion.scroll.clone(), motion.key.clone());
+    // The ears of a selected tab at either end stand out of the tabs' own width.
+    const EAR: f32 = 6.;
     let mut row = motion
         .track(bar.selected.map(|i| i * 2), face)
         .flex()
         .flex_row()
-        .when(fluent.is_none(), |r| r.flex_1())
-        .min_w_0()
-        .occlude()
-        // More tabs than fit even at their least would run over what follows the row, the
-        // window controls included.
-        .overflow_hidden()
-        // The ears of a selected tab at either end stand out of the tabs' own width.
-        .when(fluent.is_some(), |r| r.px(px(6.)).mx(px(-6.)))
+        .map(|r| match fluent {
+            // WinUI's tabs keep their own width, so the add button follows the last one, and
+            // scroll once they are at their least. Each has a separator after it.
+            Some(f) => r.px(px(EAR)).min_w((f.width.1 + px(1.)) * bar.tabs.len() as f32 + px(2. * EAR)),
+            // More tabs than fit even at their least would run over what follows the row, the
+            // window controls included.
+            None => r.flex_1().min_w_0().occlude().overflow_hidden(),
+        })
         .map(|r| if attached { r.items_start().h(tall) } else { r.items_center().h(look.tab_height) });
     for (i, tab) in bar.tabs.iter().enumerate() {
         let selected = bar.selected == Some(i);
@@ -572,6 +598,7 @@ pub(crate) fn tab_bar_at(
                 // TabViewSelectedItemHeaderMargin: 1 px over each neighbour.
                 element
                     .w(f.width.0 + px(2.))
+                    .min_w(f.width.1 + px(2.))
                     .mx(px(-1.))
                     .h(f.height)
                     .pb(px(1.))
@@ -638,6 +665,38 @@ pub(crate) fn tab_bar_at(
             );
         }
     }
+    let row = match fluent {
+        Some(f) => {
+            let (handle, selected) = (scroll.handle.clone(), bar.selected);
+            // Before the tabs, so the scroll it sets places them in the same frame.
+            let reveal = gpui::canvas(
+                move |room, _, _| {
+                    let Some(i) = selected else { return };
+                    let left = (f.width.1 + px(1.)) * i as f32;
+                    let right = left + f.width.1 + px(2. * EAR);
+                    scroll.reveal(selected_key.clone(), i, room.size.width, left, right);
+                },
+                |_, (), _, _| {},
+            );
+            let tabs = div()
+                .id(ElementId::Name(format!("{key}-tabs").into()))
+                .flex()
+                .min_w_0()
+                .occlude()
+                .overflow_hidden()
+                .overflow_x_scroll()
+                .track_scroll(&handle)
+                .child(row);
+            div()
+                .relative()
+                .flex()
+                .min_w_0()
+                .mx(px(-EAR))
+                .child(reveal.absolute().top_0().left_0().size_full())
+                .child(tabs)
+        }
+        None => row,
+    };
     let mut bar_row = div()
         .id(ElementId::Name(format!("{key}-bar").into()))
         .role(gpui::Role::TabList)
@@ -1050,6 +1109,7 @@ impl Build<'_> {
             time: self.selection_time(),
             key: selected.map(|i| props.tabs[i].id.clone()).unwrap_or_default(),
             kept: None,
+            scroll: self.backend.tab_seam.borrow_mut().scrolls.entry(id).or_default().clone(),
         };
         let element = if strip {
             tab_bar_at(&key, &bar, &theme, Some(on_input), Some(sink), &marks, motion)

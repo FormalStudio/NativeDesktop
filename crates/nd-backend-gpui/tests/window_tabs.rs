@@ -1014,20 +1014,60 @@ mod gate_m6 {
                 }
             }
         }
-        for width in [220., 180., 160., 140.] {
-            let mut s = strip(TabStyle::Strip);
-            let handle = s.host.window_handle(s.window).expect("open");
-            resize(&mut s.cx, handle, width);
-            s.settle();
-            for (i, id) in [(1, "b"), (2, "c"), (0, "a")] {
-                s.click(center(&s.layout().tabs[i]));
-                let log = s.take();
-                if log != [format!("select {id}")] {
-                    failed.push(format!("strip tab {i}, {width} wide: {log:?}"));
+        for preset in [nd_theme::Preset::current(), nd_theme::Preset::Adwaita, nd_theme::Preset::Fluent] {
+            for width in [220., 180., 160., 140.] {
+                let mut s = strip(TabStyle::Strip);
+                s.host.backend().set_theme(theme(preset, false));
+                let handle = s.host.window_handle(s.window).expect("open");
+                resize(&mut s.cx, handle, width);
+                s.settle();
+                for (i, id) in [(1, "b"), (2, "c"), (0, "a")] {
+                    // Fluent tabs keep a least width and scroll, the others share the strip.
+                    if preset == nd_theme::Preset::Fluent {
+                        s.wheel(400.);
+                        for _ in 0..20 {
+                            if s.layout().tabs[i].size.width >= 80. {
+                                break;
+                            }
+                            s.wheel(-20.);
+                        }
+                    }
+                    s.click(center(&s.layout().tabs[i]));
+                    let log = s.take();
+                    if log != [format!("select {id}")] {
+                        failed.push(format!("{preset:?} strip tab {i}, {width} wide: {log:?}"));
+                    }
                 }
             }
         }
         assert!(failed.is_empty(), "{} presses went astray:\n{}", failed.len(), failed.join("\n"));
+    }
+
+    /// Fluent tabs past the strip's width scroll: a tab selected out of sight comes into view,
+    /// the wheel then scrolls freely, and no tab runs over the add button.
+    pub fn a_crowded_fluent_strip_scrolls_to_its_selected_tab() {
+        let mut s = strip(TabStyle::Strip);
+        s.host.backend().set_theme(theme(nd_theme::Preset::Fluent, false));
+        let handle = s.host.window_handle(s.window).expect("open");
+        resize(&mut s.cx, handle, 220.);
+        s.settle();
+        assert_eq!(s.layout().tabs[2].size.width, 0., "Gamma starts past the end");
+        for (name, i, neighbour) in [("Gamma", 2, 0), ("Alpha", 0, 2)] {
+            let node = s.node().id;
+            s.cx.update(|cx| s.host.update(cx, |app| app.perform(node, &SemanticAction::SetValue(name.into()))))
+                .expect("set");
+            s.settle();
+            let layout = s.layout();
+            assert_eq!(layout.tabs[i].size.width, 102., "{name} shows whole: {layout:?}");
+            assert_eq!(layout.tabs[neighbour].size.width, 0., "{layout:?}");
+            let add = layout.add.expect("+").origin.x;
+            assert!(layout.tabs.iter().all(|t| t.size.width == 0. || t.origin.x + t.size.width <= add), "{layout:?}");
+        }
+        s.wheel(-400.);
+        assert_eq!(s.layout().tabs[0].size.width, 0., "the wheel leaves the selected tab");
+        resize(&mut s.cx, handle, 640.);
+        s.settle();
+        assert_eq!(s.layout().tabs.iter().filter(|t| t.size.width > 100.).count(), 3, "all fit again");
     }
 
     /// The selected tab gives up the space before its title, then its padding, for its close
@@ -1603,6 +1643,22 @@ impl StripRig {
         self.settle();
     }
 
+    /// Turns the wheel over the tabs, positive towards the first.
+    fn wheel(&mut self, dy: f32) {
+        let handle = self.host.window_handle(self.window).expect("open");
+        let event = gpui::ScrollEvent {
+            position: gpui::point(px(40.), px(24.)),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        };
+        self.cx
+            .update(|cx| handle.update(cx, |_, w, cx| w.dispatch_event(gpui::PlatformInput::Scroll(event), cx)))
+            .expect("window");
+        self.settle();
+    }
+
     fn take(&self) -> Vec<String> {
         std::mem::take(&mut self.state.borrow_mut().log)
     }
@@ -1777,6 +1833,10 @@ fn main() {
         ("gate_m6::a_strips_highlight_stays_off_the_add_button", gate_m6::a_strips_highlight_stays_off_the_add_button),
         ("gate_m6::every_tab_knows_the_windows_origin", gate_m6::every_tab_knows_the_windows_origin),
         ("gate_m6::crowded_tabs_take_their_own_presses", gate_m6::crowded_tabs_take_their_own_presses),
+        (
+            "gate_m6::a_crowded_fluent_strip_scrolls_to_its_selected_tab",
+            gate_m6::a_crowded_fluent_strip_scrolls_to_its_selected_tab,
+        ),
         (
             "gate_m6::a_narrow_selected_tab_keeps_its_close_button",
             gate_m6::a_narrow_selected_tab_keeps_its_close_button,
