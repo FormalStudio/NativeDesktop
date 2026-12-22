@@ -83,34 +83,34 @@ pub struct Presenter {
     pub(crate) drop_line: Option<f32>,
 }
 
+type HighlightKey = (RowId, usize, Option<NodeId>);
+
 #[derive(Default)]
 struct Highlight {
     slide: crate::selection::Slide,
-    last: Option<((RowId, Option<NodeId>), f64)>,
+    last: Option<(HighlightKey, f64)>,
 }
 
 impl Highlight {
     fn sample(
         &mut self,
-        row: (RowId, Option<NodeId>),
+        row: HighlightKey,
         target: Bounds<Pixels>,
         scroll: f64,
         height: Pixels,
         now: f64,
         reduce: bool,
     ) -> Bounds<Pixels> {
-        let mut travel = false;
+        let travel = self.last.is_some_and(|(key, _)| key != row);
         if let Some((id, previous)) = self.last
             && let Some(old) = self.slide.target()
         {
             let dy = px((scroll - previous) as f32);
             // When an arrow scrolls the next row into the same slot, the old row
             // moved too. Start there only while it is still on screen.
-            if id != row && old.bottom() - dy > px(0.) && old.top() - dy < height {
+            if id.0 != row.0 && old.bottom() - dy > px(0.) && old.top() - dy < height {
                 self.slide.scroll(dy);
             }
-            // The layout rounds the scrolled origin to a point.
-            travel = id != row || (target.top() - old.top() + dy).as_f32().abs() > 1.;
         }
         self.last = Some((row, scroll));
         self.slide.sample(target, now, reduce, travel)
@@ -540,6 +540,7 @@ impl gpui::Element for VirtualList {
             && !self.props.own_highlight
             && let [row] = self.props.selected.as_slice()
             && let [b] = sel.as_mut_slice()
+            && let Some(index) = handle.0.borrow().index_of(*row)
         {
             if let Some((id, bounds)) = &self.target
                 && let Some(r) = bounds.borrow().get(id)
@@ -551,7 +552,7 @@ impl gpui::Element for VirtualList {
             let target = Bounds::new(b.origin - view.origin, b.size);
             let scroll = layout.scroll_top + f64::from(overscroll);
             *b = state.highlight.sample(
-                (*row, self.target.as_ref().map(|t| t.0)),
+                (*row, index, self.target.as_ref().map(|t| t.0)),
                 target,
                 scroll,
                 view.size.height,
@@ -1267,7 +1268,7 @@ mod tests {
             let mut tile = row(10., 64. + i as f32);
             tile.origin.x = px(150. + 2. * i as f32);
             tile.size.width = px(60. + i as f32);
-            assert_eq!(h.sample((RowId(1), Some(NodeId(3))), tile, 0., px(240.), f64::from(i) / 60., false), tile);
+            assert_eq!(h.sample((RowId(1), 1, Some(NodeId(3))), tile, 0., px(240.), f64::from(i) / 60., false), tile);
         }
     }
 
@@ -1275,15 +1276,37 @@ mod tests {
     fn selection_slides_between_measured_rows_and_reverses_from_the_last_frame() {
         let mut h = Highlight::default();
         let (a, b) = (row(9., 53.), row(112., 84.));
-        assert_eq!(h.sample((RowId(1), None), a, 0., px(240.), 0., false), a);
-        assert_eq!(h.sample((RowId(3), None), b, 0., px(240.), 1., false), a);
-        let mid = h.sample((RowId(3), None), b, 0., px(240.), 1.034, false);
+        assert_eq!(h.sample((RowId(1), 1, None), a, 0., px(240.), 0., false), a);
+        assert_eq!(h.sample((RowId(3), 3, None), b, 0., px(240.), 1., false), a);
+        let mid = h.sample((RowId(3), 3, None), b, 0., px(240.), 1.034, false);
         assert!(mid.top() > a.top() && mid.top() < b.top());
         assert!(mid.size.height > a.size.height && mid.size.height < b.size.height);
-        assert_eq!(h.sample((RowId(1), None), a, 0., px(240.), 1.034, false), mid);
+        assert_eq!(h.sample((RowId(1), 1, None), a, 0., px(240.), 1.034, false), mid);
         assert!(h.slide.moving(1.034));
-        assert_eq!(h.sample((RowId(1), None), a, 0., px(240.), 2., false), a);
+        assert_eq!(h.sample((RowId(1), 1, None), a, 0., px(240.), 2., false), a);
         assert!(!h.slide.moving(2.));
+    }
+
+    #[test]
+    fn scrolling_up_while_correcting_an_estimate_keeps_the_highlight_on_its_row() {
+        let mut core = nd_virtual::Core::new();
+        core.set_estimate(40.);
+        core.set_viewport(240., 240.);
+        core.set_rows((0..30).map(RowId).collect());
+        core.scroll_to_offset(400.);
+        let mut h = Highlight::default();
+        let mut sample = |layout: nd_virtual::Layout, now| {
+            let p = layout.visible.iter().find(|p| p.row == RowId(12)).unwrap();
+            let target = row(p.y as f32, p.height as f32);
+            assert_eq!(h.sample((p.row, p.index, None), target, layout.scroll_top, px(240.), now, false), target);
+            p.y
+        };
+        assert_eq!(sample(core.layout(), 0.), 80.);
+        core.scroll_by(-10.);
+        core.report_height(RowId(8), 90.);
+        let layout = core.layout();
+        assert_eq!(layout.scroll_top, 440.);
+        assert_eq!(sample(layout, 0.016), 90.);
     }
 
     #[test]
@@ -1291,12 +1314,12 @@ mod tests {
         let mut h = Highlight::default();
         let key = RowId(42);
         let (before, after) = (row(26., 48.), row(81., 48.));
-        h.sample((key, None), before, 0., px(240.), 0., false);
-        assert_eq!(h.sample((key, None), after, 0., px(240.), 1., false), before);
-        let mid = h.sample((key, None), after, 0., px(240.), 1.034, false);
+        h.sample((key, 1, None), before, 0., px(240.), 0., false);
+        assert_eq!(h.sample((key, 2, None), after, 0., px(240.), 1., false), before);
+        let mid = h.sample((key, 2, None), after, 0., px(240.), 1.034, false);
         assert!(mid.top() > before.top() && mid.top() < after.top());
-        assert_eq!(h.sample((key, None), after, 0., px(240.), 2., false), after);
-        assert_eq!(h.sample((key, None), before, 55., px(240.), 3., false), before);
+        assert_eq!(h.sample((key, 2, None), after, 0., px(240.), 2., false), after);
+        assert_eq!(h.sample((key, 2, None), before, 55., px(240.), 3., false), before);
         assert!(!h.slide.moving(3.));
     }
 
@@ -1304,11 +1327,11 @@ mod tests {
     fn down_at_the_bottom_edge_starts_at_the_row_scrolled_up_one_place() {
         let mut h = Highlight::default();
         let bottom = row(200., 40.);
-        h.sample((RowId(5), None), bottom, 0., px(240.), 0., false);
-        assert_eq!(h.sample((RowId(6), None), bottom, 40., px(240.), 1., false), row(160., 40.));
-        let mid = h.sample((RowId(6), None), bottom, 40., px(240.), 1.034, false);
+        h.sample((RowId(5), 5, None), bottom, 0., px(240.), 0., false);
+        assert_eq!(h.sample((RowId(6), 6, None), bottom, 40., px(240.), 1., false), row(160., 40.));
+        let mid = h.sample((RowId(6), 6, None), bottom, 40., px(240.), 1.034, false);
         assert!(mid.top() > px(160.) && mid.top() < bottom.top());
-        assert_eq!(h.sample((RowId(6), None), bottom, 40., px(240.), 2., false), bottom);
+        assert_eq!(h.sample((RowId(6), 6, None), bottom, 40., px(240.), 2., false), bottom);
     }
 
     #[test]
@@ -1317,12 +1340,12 @@ mod tests {
         let a = row(0., 64.);
         let mut b = a;
         b.origin.x = px(250.);
-        h.sample((RowId(1), None), a, 0., px(240.), 0., false);
-        assert_eq!(h.sample((RowId(2), None), b, 0., px(240.), 1., false), a);
-        let mid = h.sample((RowId(2), None), b, 0., px(240.), 1.03, false);
+        h.sample((RowId(1), 1, None), a, 0., px(240.), 0., false);
+        assert_eq!(h.sample((RowId(2), 2, None), b, 0., px(240.), 1., false), a);
+        let mid = h.sample((RowId(2), 2, None), b, 0., px(240.), 1.03, false);
         assert!(mid.left() > a.left() && mid.left() < b.left());
-        assert_eq!(h.sample((RowId(2), None), b, 0., px(240.), 1.04, true), b);
-        assert_eq!(h.sample((RowId(1), None), a, 0., px(240.), 1.05, true), a);
+        assert_eq!(h.sample((RowId(2), 2, None), b, 0., px(240.), 1.04, true), b);
+        assert_eq!(h.sample((RowId(1), 1, None), a, 0., px(240.), 1.05, true), a);
         assert!(!h.slide.moving(1.05));
     }
 }
