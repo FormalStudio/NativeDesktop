@@ -112,6 +112,19 @@ fn check(kind: Kind) {
         cx.capture_screenshot(host.window_handle(window).unwrap()).unwrap()
     };
     let (start, mid, end) = (frame(0.), frame(0.034), frame(1.));
+    if kind == Kind::Calendar {
+        let scale = start.width() / 680;
+        let dark_digits = |frame: &image::RgbaImage, center: u32| {
+            (center - 10..center + 10).any(|x| {
+                (143..155).any(|y| {
+                    let [r, g, b, _] = frame.get_pixel(x * scale, y * scale).0;
+                    r.max(g).max(b) < 110
+                })
+            })
+        };
+        assert!(!dark_digits(&start, 55) && dark_digits(&start, 85));
+        assert!(dark_digits(&end, 55) && !dark_digits(&end, 85));
+    }
     let mut early = 0;
     let mut late = 0;
     for ((a, b), c) in start.pixels().zip(mid.pixels()).zip(end.pixels()) {

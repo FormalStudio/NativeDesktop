@@ -71,17 +71,112 @@ impl Slide {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct Coverage(Rc<Cell<Option<Bounds<Pixels>>>>);
+
+impl Coverage {
+    pub fn set(&self, bounds: Bounds<Pixels>) {
+        self.0.set(Some(bounds));
+    }
+
+    pub fn text(&self, text: gpui::SharedString, plain: gpui::Hsla, covered: gpui::Hsla) -> gpui::AnyElement {
+        SelectionText {
+            coverage: self.clone(),
+            plain: text.clone().into_any_element(),
+            covered: text.into_any_element(),
+            colors: [plain, covered],
+        }
+        .into_any_element()
+    }
+}
+
+// GPUI shapes text with its colour during layout. Only paint knows which run the pill covers.
+struct SelectionText {
+    coverage: Coverage,
+    plain: gpui::AnyElement,
+    covered: gpui::AnyElement,
+    colors: [gpui::Hsla; 2],
+}
+
+impl IntoElement for SelectionText {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui::Element for SelectionText {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> (gpui::LayoutId, ()) {
+        let style = gpui::TextStyleRefinement { color: Some(self.colors[0]), ..Default::default() };
+        (window.with_text_style(Some(style), |w| self.plain.request_layout(w, cx)), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        self.plain.prepaint(window, cx);
+        let style = gpui::TextStyleRefinement { color: Some(self.colors[1]), ..Default::default() };
+        window.with_text_style(Some(style), |w| {
+            self.covered.prepaint_as_root(bounds.origin, bounds.size.map(gpui::AvailableSpace::Definite), w, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        let Some(fill) = self.coverage.0.get().filter(|b| b.intersects(&bounds)) else {
+            self.plain.paint(window, cx);
+            return;
+        };
+        if fill.intersect(&bounds) != bounds {
+            self.plain.paint(window, cx);
+        }
+        window.with_content_mask(Some(gpui::ContentMask { bounds: fill }), |w| self.covered.paint(w, cx));
+    }
+}
+
 /// A group with a single moving background. The first child paints beneath the items,
 /// after prepaint has measured every item at its actual width.
 pub(crate) fn track(selected: Option<usize>, shape: gpui::Div, time: Option<f64>) -> gpui::Div {
     let Some(index) = selected else { return gpui::div() };
-    track_at(index, shape, time, move |items| items.get(index).copied())
+    track_at(index, shape, time, None, move |items| items.get(index).copied())
 }
 
 pub(crate) fn track_at<K: Copy + Eq + 'static>(
     key: K,
     shape: gpui::Div,
     time: Option<f64>,
+    coverage: Option<Coverage>,
     selected: impl Fn(&[Bounds<Pixels>]) -> Option<Bounds<Pixels>> + 'static,
 ) -> gpui::Div {
     let layer = Rc::new(RefCell::new(None::<gpui::AnyElement>));
@@ -121,6 +216,9 @@ pub(crate) fn track_at<K: Copy + Eq + 'static>(
                     (bounds, (key, slide))
                 })
             });
+            if let Some(coverage) = &coverage {
+                coverage.set(Bounds::new(position.get() + bounds.origin, bounds.size));
+            }
             let Some(shape) = shape.borrow_mut().take() else { return };
             let mut item = shape.w(bounds.size.width).h(bounds.size.height).into_any_element();
             item.prepaint_as_root(position.get() + bounds.origin, gpui::AvailableSpace::min_size(), window, cx);

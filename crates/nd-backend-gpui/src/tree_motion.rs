@@ -85,6 +85,7 @@ struct Row {
 /// One frame of a tree's motion: what the builder reads while drawing the rows.
 #[derive(Clone)]
 pub struct TreeFrame {
+    pub(crate) coverage: crate::selection::Coverage,
     motion: TreeMotion,
     now: f64,
     reduce: bool,
@@ -108,7 +109,7 @@ impl TreeMotion {
         now: f64,
         reduce: bool,
     ) -> TreeFrame {
-        let frame = TreeFrame { motion: self.clone(), now, reduce };
+        let frame = TreeFrame { motion: self.clone(), now, reduce, coverage: Default::default() };
         frame.sync(nodes, selected);
         frame
     }
@@ -244,6 +245,7 @@ impl TreeFrame {
         let target = Bounds::new(row.bounds.origin - list.origin, row.bounds.size);
         let mut bounds = pill.slide.sample(target, now, self.reduce, pill.changed);
         bounds.origin += list.origin;
+        self.coverage.set(bounds);
         let accent = row.accent.map(|(offset, color)| {
             let target = Bounds::new(target.origin + offset, gpui::size(gpui::px(3.), gpui::px(16.)));
             let mut mark = pill.accent.sample(target, now, self.reduce, pill.changed);
