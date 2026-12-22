@@ -71,6 +71,26 @@ fn show_items(path: &std::path::Path) -> zbus::Result<()> {
     Ok(())
 }
 
+fn icon_png(path: &std::path::Path, side: u32) -> Option<Vec<u8>> {
+    use resvg::{tiny_skia, usvg};
+    let bytes = std::fs::read(path).ok()?;
+    let mut output = tiny_skia::Pixmap::new(side, side)?;
+    let fit = |w: f32, h: f32| {
+        let side = side as f32;
+        let scale = side / w.max(h);
+        tiny_skia::Transform::from_scale(scale, scale).post_translate((side - w * scale) / 2., (side - h * scale) / 2.)
+    };
+    if path.extension().is_some_and(|e| e == "png") {
+        let source = tiny_skia::Pixmap::decode_png(&bytes).ok()?;
+        let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bicubic, ..Default::default() };
+        output.draw_pixmap(0, 0, source.as_ref(), &paint, fit(source.width() as f32, source.height() as f32), None);
+    } else {
+        let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).ok()?;
+        resvg::render(&tree, fit(tree.size().width(), tree.size().height()), &mut output.as_mut());
+    }
+    output.encode_png().ok()
+}
+
 impl Backend for LinuxBackend {
     fn attach(&self, events: Emitter) {
         self.audio.set_emitter(events.clone());
@@ -148,6 +168,12 @@ impl Backend for LinuxBackend {
         spawn("xdg-open", path.as_os_str())
     }
 
+    fn file_icon(&self, path: PathBuf, side: u32) -> Result<Vec<u8>> {
+        let icon = nd_icons::for_file(&path, side, 1)
+            .ok_or_else(|| Error::Invalid(format!("no icon for {}", path.display())))?;
+        icon_png(&icon, side).ok_or_else(|| Error::Invalid(format!("cannot draw {}", icon.display())))
+    }
+
     fn reveal_path(&self, path: PathBuf) -> Result<()> {
         // Without a file manager serving FileManager1, the folder opens without the selection.
         std::thread::spawn(move || {
@@ -177,5 +203,28 @@ impl Backend for LinuxBackend {
 
     fn audio_control(&self, id: PlayerId, control: AudioControl, reply: Reply<()>) {
         self.audio.control(id, control, reply)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::icon_png;
+    use resvg::tiny_skia::Pixmap;
+
+    #[test]
+    fn shell_icons_render_vectors_and_preserve_full_color_pngs() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nd-icons/lucide/icons/search.svg");
+        let bytes = icon_png(&path, 48).unwrap();
+        let image = Pixmap::decode_png(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (48, 48));
+        assert!(image.pixels().iter().any(|pixel| pixel.alpha() > 0));
+
+        let mut image = Pixmap::new(8, 8).unwrap();
+        image.fill(resvg::tiny_skia::Color::from_rgba8(10, 90, 220, 255));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("folder.png");
+        image.save_png(&path).unwrap();
+        let scaled = Pixmap::decode_png(&icon_png(&path, 32).unwrap()).unwrap();
+        assert_eq!(scaled.pixel(16, 16), image.pixel(4, 4));
     }
 }

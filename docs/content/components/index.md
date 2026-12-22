@@ -100,5 +100,40 @@ through the same code path. If you need a component that isn't here, define one 
 
 Icons share one vocabulary: `Icon` from `nd-icons`, named after Lucide. macOS draws the matching
 SF Symbol, and Windows draws the matching Segoe Fluent Icons glyph (the font that Windows 11's own
-apps use). Linux and the web draw the Lucide shape. When an app registers its own icon and no
-system glyph exists, nd draws the icon from its SVG.
+apps use). On Linux the Adwaita preset looks up the desktop's symbolic icon and tints it with
+the current text color. For example, `Icon::Search` uses `edit-find-symbolic`, `Icon::Menu` uses
+`open-menu-symbolic`, and `Icon::ArrowLeft` uses `go-previous-symbolic`. Missing symbols fall back
+to the bundled Lucide shapes, which the web also uses. An app's registered icon keeps its own SVG.
+
+## Linux icon files
+
+For full-color artwork, these Linux functions return an `Option<PathBuf>` you can pass to
+`image(path)` or turn into an `ImageSource`. The last two arguments are the logical size in pixels
+and the integer display scale. For a 32 px slot on a 2x display, use `32, 2`.
+
+| Request | Example |
+| --- | --- |
+| Freedesktop name, without the file extension | `nd::icons::themed("folder-download", 32, 2)` |
+| Known MIME type, such as a chat attachment | `nd::icons::for_mime("application/pdf", 32, 2)` |
+| Path to a file or directory | `nd::icons::for_file(&path, 32, 2)` |
+
+nd looks in the current theme, its inherited themes, `hicolor`, then the unthemed directories.
+It returns the closest available SVG or PNG, or `None` if no candidate exists. A MIME lookup also
+tries the generic file type. A named file keeps its original colors. Use
+`icon(Icon::Folder, 16.)` for a foreground-tinted control.
+
+Run path lookups on a worker thread. With GIO, `for_file` uses the local file URI from
+GNOME Files' `metadata::custom-icon`, then `metadata::custom-icon-name`, then the desktop's
+standard names. This picks up Home, Desktop and XDG folders such as Documents and Downloads,
+even if the user moved or renamed them. Without GIO, nd checks for a directory and matches
+file names against the shared MIME database. Use `for_mime` when you already know the type.
+
+For overlays, `nd::icons::file_icon(&path, 32, 2)` returns an `Option<FileIcon>` with the same
+`path` and a list of `emblems` from GVfs, including a symlink emblem for links. Resolve each
+emblem with `themed` at its own size. For virtual locations, pass `user-trash` or
+`user-trash-full`, `folder-remote`, `drive-harddisk` or `drive-removable-media` to `themed`
+according to the state of the item. If you cache results, include `nd::icons::theme_name()`,
+the path, size and scale in the key and refresh the entry when its metadata changes.
+
+For PNG bytes on Linux or macOS, check `nd::platform::has(Feature::FileIcons)` and call
+`Shell::file_icon(path, side)` off the UI thread. Here `side` is the output size in physical pixels.

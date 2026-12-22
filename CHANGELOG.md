@@ -5,6 +5,13 @@ and the one it moves to.
 
 ## Unreleased
 
+- On Linux, Adwaita controls draw the desktop's symbolic icons in the current foreground
+  color, with the bundled shapes for missing icons. `nd::icons::themed`, `for_mime` and
+  `for_file` find full-color artwork, including XDG folders and GNOME Files custom icons.
+  `nd::icons::file_icon` also returns emblem names. `Shell::file_icon` returns PNG bytes on Linux too.
+- Open Linux windows follow GNOME's fonts, text scale, accent, contrast, motion, middle-click
+  paste and window button layout. The Adwaita palette reads GTK 4's named color overrides.
+
 - `source_tree` rows for a browser's tab list, on both backends:
   `ActionVisibility::HoverOrSelected` keeps a row's actions on the selected row; `.busy(true)`
   shows a spinner where hidden actions sit; `.dimmed(true)` draws icon and title at

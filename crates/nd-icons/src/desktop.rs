@@ -1,0 +1,313 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
+
+use hyprforge_icons::{Icons, base_dirs, pixmap_dirs};
+use xdg_mime::SharedMimeInfo;
+
+use crate::Icon;
+
+mod gio;
+
+type Symbol = (Arc<Path>, Arc<[u8]>);
+type SymbolCache = HashMap<(&'static str, u32, u32), Option<Symbol>>;
+
+struct Desktop {
+    name: String,
+    icons: Icons,
+    symbols: Mutex<SymbolCache>,
+}
+
+impl Desktop {
+    fn new(name: &str) -> Self {
+        let roots = base_dirs();
+        let mut flat = roots.clone();
+        flat.extend(pixmap_dirs());
+        Self { name: name.to_owned(), icons: Icons::load_from(name, &roots, &flat), symbols: Mutex::default() }
+    }
+
+    fn symbol(&self, name: &'static str, size: u32, scale: u32) -> Option<Symbol> {
+        let mut cache = self.symbols.lock().ok()?;
+        cache
+            .entry((name, size, scale))
+            .or_insert_with(|| {
+                let path = self.icons.lookup(&[name], size, scale)?;
+                let bytes = std::fs::read(&path).ok()?;
+                Some((path.into(), bytes.into()))
+            })
+            .clone()
+    }
+}
+
+static DESKTOP: RwLock<Option<Desktop>> = RwLock::new(None);
+static MIME: LazyLock<SharedMimeInfo> = LazyLock::new(SharedMimeInfo::new);
+
+#[doc(hidden)]
+pub fn set_desktop_theme(name: &str) {
+    if let Ok(mut desktop) = DESKTOP.write()
+        && desktop.as_ref().is_none_or(|d| d.name != name)
+    {
+        *desktop = Some(Desktop::new(name));
+    }
+}
+
+fn desktop<T>(f: impl FnOnce(&Desktop) -> T) -> Option<T> {
+    if DESKTOP.read().ok()?.is_none() {
+        let mut desktop = DESKTOP.write().ok()?;
+        desktop.get_or_insert_with(|| {
+            Desktop::new(&hyprforge_icons::configured_theme().unwrap_or_else(|| "Adwaita".into()))
+        });
+    }
+    Some(f(DESKTOP.read().ok()?.as_ref()?))
+}
+
+/// The current freedesktop theme name, for keys in application image caches.
+pub fn theme_name() -> String {
+    desktop(|d| d.name.clone()).unwrap_or_default()
+}
+
+fn lookup(names: &[&str], size: u32, scale: u32) -> Option<PathBuf> {
+    if names.is_empty() || names.iter().any(|name| name.is_empty() || name.contains('/')) {
+        return None;
+    }
+    desktop(|d| d.icons.lookup(names, size, scale.max(1)))?
+}
+
+/// A freedesktop icon file in the current theme, for a logical pixel size and integer display scale.
+/// Pass the name without an extension. Use the returned path directly with `image`.
+pub fn themed(name: &str, size: u32, scale: u32) -> Option<PathBuf> {
+    lookup(&[name], size, scale)
+}
+
+/// Full-colour artwork for a MIME type, including its generic icon and folder fallback.
+pub fn for_mime(mime: &str, size: u32, scale: u32) -> Option<PathBuf> {
+    if mime == "inode/directory" {
+        return lookup(&["folder", "inode-directory"], size, scale);
+    }
+    let names = MIME.lookup_icon_names(&mime.parse().ok()?);
+    let mut names: Vec<_> = names.iter().map(String::as_str).collect();
+    names.extend(["application-octet-stream", "text-x-generic"]);
+    lookup(&names, size, scale)
+}
+
+/// Full-colour artwork and freedesktop emblem names for overlays.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileIcon {
+    pub path: PathBuf,
+    pub emblems: Vec<String>,
+}
+
+/// Query GIO for GNOME Files overrides, emblems and special folders. Run on a worker thread.
+pub fn file_icon(path: impl AsRef<Path>, size: u32, scale: u32) -> Option<FileIcon> {
+    let path = path.as_ref();
+    let info = gio::query(path).unwrap_or_default();
+    let artwork = from_info(&info, |names| lookup(names, size, scale)).or_else(|| from_name(path, size, scale))?;
+    Some(FileIcon { path: artwork, emblems: info.emblems })
+}
+
+fn from_info(info: &gio::Info, find: impl Fn(&[&str]) -> Option<PathBuf>) -> Option<PathBuf> {
+    info.custom_file
+        .as_ref()
+        .filter(|file| file.is_file())
+        .cloned()
+        .or_else(|| find(&[info.custom_name.as_deref()?]))
+        .or_else(|| {
+            let names: Vec<_> =
+                info.names.iter().map(String::as_str).filter(|name| !name.ends_with("-symbolic")).collect();
+            find(&names)
+        })
+}
+
+/// The base artwork from [`file_icon`], without emblems.
+pub fn for_file(path: impl AsRef<Path>, size: u32, scale: u32) -> Option<PathBuf> {
+    Some(file_icon(path, size, scale)?.path)
+}
+
+fn from_name(path: &Path, size: u32, scale: u32) -> Option<PathBuf> {
+    if path.is_dir() {
+        return for_mime("inode/directory", size, scale);
+    }
+    let types = MIME.get_mime_types_from_file_name(&path.file_name()?.to_string_lossy());
+    for_mime(types.first().map_or("application/octet-stream", |m| m.essence_str()), size, scale)
+}
+
+#[doc(hidden)]
+pub fn symbolic(icon: Icon, name: Option<&'static str>, size: u32, scale: u32) -> Option<Symbol> {
+    DESKTOP.read().ok()?.as_ref()?.symbol(name.or_else(|| symbolic_name(icon))?, size, scale)
+}
+
+fn symbolic_name(icon: Icon) -> Option<&'static str> {
+    use Icon::*;
+    Some(match icon {
+        AppWindow => "window-new-symbolic",
+        Archive => "package-x-generic-symbolic",
+        ArrowLeft | ChevronLeft => "go-previous-symbolic",
+        ArrowUp => "go-up-symbolic",
+        BellOff => "notifications-disabled-symbolic",
+        Calendar => "x-office-calendar-symbolic",
+        Car => "car-symbolic",
+        Check => "object-select-symbolic",
+        ChevronDown => "pan-down-symbolic",
+        ChevronRight => "go-next-symbolic",
+        ChevronUp => "pan-up-symbolic",
+        CircleCheck => "emblem-ok-symbolic",
+        CircleX => "edit-clear-symbolic",
+        Clock => "preferences-system-time-symbolic",
+        Code => "text-x-script-symbolic",
+        Copy => "edit-copy-symbolic",
+        Disc3 => "media-optical-symbolic",
+        Download => "download-symbolic",
+        Ellipsis => "view-more-symbolic",
+        ExternalLink => "external-link-symbolic",
+        Eye => "view-reveal-symbolic",
+        EyeOff => "view-conceal-symbolic",
+        File => "document-new-symbolic",
+        FileText => "text-x-generic-symbolic",
+        Flag => "flag-symbolic",
+        Folder => "folder-symbolic",
+        FolderPlus => "folder-new-symbolic",
+        Globe => "web-browser-symbolic",
+        Hand => "hand-open-symbolic",
+        Heart => "emblem-favorite-symbolic",
+        House => "go-home-symbolic",
+        Image => "image-x-generic-symbolic",
+        Inbox => "mail-inbox-symbolic",
+        Info => "dialog-information-symbolic",
+        LibraryBig => "library-symbolic",
+        Lightbulb => "lightbulb-symbolic",
+        ListMusic => "playlist-symbolic",
+        ListPlus => "playlist-new-symbolic",
+        LocateFixed => "find-location-symbolic",
+        Lock => "changes-prevent-symbolic",
+        Mail => "mail-unread-symbolic",
+        MapPin => "mark-location-symbolic",
+        Menu => "open-menu-symbolic",
+        MicVocal => "audio-input-microphone-symbolic",
+        Minus => "list-remove-symbolic",
+        Moon => "weather-clear-night-symbolic",
+        Music => "audio-x-generic-symbolic",
+        Notebook => "x-office-address-book-symbolic",
+        PanelBottom => "panel-bottom-symbolic",
+        PanelLeft => "sidebar-show-symbolic",
+        PanelRight => "sidebar-show-right-symbolic",
+        Paperclip => "mail-attachment-symbolic",
+        Pause => "media-playback-pause-symbolic",
+        Pin => "view-pin-symbolic",
+        Play => "media-playback-start-symbolic",
+        Plus => "list-add-symbolic",
+        Repeat => "media-playlist-repeat-symbolic",
+        Repeat1 => "media-playlist-repeat-song-symbolic",
+        Reply => "mail-reply-sender-symbolic",
+        RotateCw => "view-refresh-symbolic",
+        Search => "edit-find-symbolic",
+        Send => "mail-send-symbolic",
+        Settings => "preferences-system-symbolic",
+        Share => "emblem-shared-symbolic",
+        Shuffle => "media-playlist-shuffle-symbolic",
+        SkipBack => "media-skip-backward-symbolic",
+        SkipForward => "media-skip-forward-symbolic",
+        Smile => "face-smile-symbolic",
+        SquarePen => "document-edit-symbolic",
+        Star => "starred-symbolic",
+        Trash => "user-trash-symbolic",
+        TriangleAlert => "dialog-warning-symbolic",
+        User => "avatar-default-symbolic",
+        Utensils => "restaurant-symbolic",
+        Video => "video-x-generic-symbolic",
+        Volume => "audio-volume-low-symbolic",
+        Volume1 => "audio-volume-medium-symbolic",
+        Volume2 => "audio-volume-high-symbolic",
+        VolumeX => "audio-volume-muted-symbolic",
+        X => "window-close-symbolic",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn folder_overrides_precede_xdg_names_and_never_select_a_symbolic_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let art = tmp.path().join("Custom Art.png");
+        fs::write(&art, "custom").unwrap();
+        let mut info = gio::Info {
+            custom_file: Some(art.clone()),
+            custom_name: Some("folder-music".into()),
+            names: vec!["folder-download".into(), "folder".into(), "folder-symbolic".into()],
+            ..Default::default()
+        };
+        let find = |names: &[&str]| {
+            assert!(names.iter().all(|n| !n.ends_with("-symbolic")));
+            names.iter().find(|n| matches!(**n, "folder-music" | "folder-download")).map(PathBuf::from)
+        };
+        assert_eq!(from_info(&info, find), Some(art));
+        info.custom_file = Some(tmp.path().join("missing.png"));
+        assert_eq!(from_info(&info, find), Some("folder-music".into()));
+        info.custom_name = Some("missing".into());
+        assert_eq!(from_info(&info, find), Some("folder-download".into()));
+    }
+
+    #[test]
+    fn size_scale_inheritance_and_fallback() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        for (theme, inherits) in
+            [("child", "parent"), ("parent", "grandparent"), ("grandparent", "child"), ("hicolor", "")]
+        {
+            let root = base.join(theme);
+            for dir in ["16", "16@2", "scalable"] {
+                fs::create_dir_all(root.join(dir)).unwrap();
+            }
+            fs::write(
+                root.join("index.theme"),
+                format!(
+                    "[Icon Theme]
+Name={theme}
+Inherits={inherits}
+Directories=16,scalable
+ScaledDirectories=16@2
+[16]
+Size=16
+Type=Fixed
+[16@2]
+Size=16
+Type=Fixed
+Scale=2
+[scalable]
+Size=32
+MinSize=24
+MaxSize=512
+Type=Scalable
+"
+                ),
+            )
+            .unwrap();
+        }
+        let search = "edit-find-symbolic.svg";
+        for dir in ["child/16", "child/16@2", "child/scalable", "parent/16"] {
+            fs::write(base.join(dir).join(search), dir).unwrap();
+        }
+        fs::write(base.join("grandparent/16/go-previous-symbolic.svg"), "ancestor").unwrap();
+        fs::write(base.join("hicolor/16/open-menu-symbolic.svg"), "fallback").unwrap();
+        fs::write(base.join("child/scalable/folder.png"), "artwork").unwrap();
+        let desktop = Desktop {
+            name: "child".into(),
+            icons: Icons::load_from("child", &[base.to_owned()], &[]),
+            symbols: Mutex::default(),
+        };
+        let symbol = |icon, size, scale| {
+            symbolic_name(icon).and_then(|name| desktop.symbol(name, size, scale)).map(|(_, data)| data)
+        };
+        assert_eq!(symbol(Icon::Search, 16, 1).as_deref(), Some("child/16".as_bytes()));
+        assert_eq!(symbol(Icon::Search, 16, 2).as_deref(), Some("child/16@2".as_bytes()));
+        assert_eq!(symbol(Icon::Search, 64, 1).as_deref(), Some("child/scalable".as_bytes()));
+        assert_eq!(symbol(Icon::ArrowLeft, 16, 1).as_deref(), Some("ancestor".as_bytes()));
+        assert_eq!(symbol(Icon::Menu, 16, 1).as_deref(), Some("fallback".as_bytes()));
+        assert!(symbol(Icon::Settings, 16, 1).is_none());
+        assert!(Icon::Settings.shape().is_some());
+        assert_eq!(desktop.icons.lookup(&["folder"], 64, 1), Some(base.join("child/scalable/folder.png")));
+    }
+}

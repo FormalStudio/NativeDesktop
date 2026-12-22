@@ -1,14 +1,17 @@
 //! The icons nd names, one vocabulary on every backend. Each [`Icon`] is a Lucide name:
 //! macOS draws the matching SF Symbol (the first candidate the OS has, so a newer symbol can
 //! be listed ahead of its macOS 14 stand-in), Windows the matching Segoe Fluent Icons glyph,
-//! and Linux and the web draw the vendored Lucide shape, tinted by the theme. Apps add their own icons with [`register`],
-//! which gives them the same treatment.
+//! Linux resolves symbolic theme icons, and the web draws the vendored Lucide shape. Apps add
+//! their own icons with [`register`].
 //!
 //! The Lucide SVGs live in `lucide/` (pinned by `scripts/vendor-lucide`, license included) and
-//! `build.rs` bakes them into [`Path`] data, so nothing parses SVG at run time except an app's
-//! own.
+//! `build.rs` bakes them into [`Path`] data, so the fallback needs no asset files.
 
+#[cfg(target_os = "linux")]
+mod desktop;
 mod svg;
+#[cfg(target_os = "linux")]
+pub use desktop::{FileIcon, file_icon, for_file, for_mime, set_desktop_theme, symbolic, theme_name, themed};
 
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};

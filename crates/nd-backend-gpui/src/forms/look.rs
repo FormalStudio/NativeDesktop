@@ -235,9 +235,10 @@ impl FormLook {
         // libadwaita's slider: 80% white over the view, white when hovered.
         let white = nd_gpui::gpui::white();
         let view = if theme.is_dark() { nd_gpui::gpui::rgb(0x1d1d20).into() } else { white };
+        let body = theme.text_styles[nd_theme::TextStyle::Body];
         Self {
             preset: theme.preset,
-            control_height: px(34.),
+            control_height: px(34.).max(body.line_height + px(14.)),
             radius: theme.radius.md,
             popover_radius: theme.radius.xl,
             popover_inset: px(6.),
@@ -246,8 +247,8 @@ impl FormLook {
             field_padding_x: px(7.),
             padding_y: px(7.),
             gap: px(8.),
-            text_size: px(14.),
-            line_height: px(20.),
+            text_size: body.size,
+            line_height: body.line_height,
             icon_size: px(16.),
             glyph_stroke: px(1.75),
             text: theme.text.primary,
@@ -299,7 +300,7 @@ impl FormLook {
             spinner_seconds: 1.2,
             // `modelbutton`: 32 px rows at the button radius, 10% of the text colour hovered or
             // selected.
-            menu_row_height: px(32.),
+            menu_row_height: px(32.).max(body.line_height + px(12.)),
             menu_hover: tint(0.1),
             menu_highlight: tint(0.1),
             ring_settles: true,
@@ -669,6 +670,20 @@ pub(crate) fn cubic_bezier(c: [f32; 4], x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use nd_theme::{Metrics, Palette, Preset, Scheme, Theme};
+
+    #[test]
+    fn adwaita_fields_grow_with_the_body_style() {
+        let mut metrics = Metrics::preset(Preset::Adwaita);
+        let body = &mut metrics.text_styles[nd_theme::TextStyle::Body];
+        body.size = nd_gpui::gpui::px(21.);
+        body.line_height = nd_gpui::gpui::px(30.);
+        let palette = Palette::baked_for(Preset::Adwaita, Scheme::Light);
+        let theme = Theme::derive(Preset::Adwaita, Scheme::Light, palette, metrics, 1.);
+        let form = super::FormLook::of(&theme);
+        assert_eq!(form.text_size.as_f32(), 21.);
+        assert_eq!(form.line_height.as_f32(), 30.);
+        assert_eq!(form.control_height.as_f32(), 44.);
+    }
 
     #[test]
     fn fluent_links_take_the_accents_dark2_in_light_and_light3_in_dark() {

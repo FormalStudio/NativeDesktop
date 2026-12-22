@@ -235,7 +235,7 @@ impl OsHooks for WindowsHooks {
         crate::colors::os_palettes()
     }
 
-    fn on_os_colors_changed(&self, changed: Rc<dyn Fn(&mut gpui::App)>) {
+    fn on_os_settings_changed(&self, _cx: &mut gpui::App, changed: Rc<dyn Fn(&mut gpui::App)>) {
         *self.colors_changed.borrow_mut() = Some(changed);
     }
 

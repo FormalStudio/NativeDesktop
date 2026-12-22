@@ -19,8 +19,11 @@ nd-theme.workspace = true
 nd-backend-gpui.workspace = true
 nd-cef = { workspace = true, optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+futures = "0.3.34"
+notify = "8.2"
+zbus = "5.19"
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 ndshell.workspace = true
 nd-test.workspace = true
-# A fake print portal on the run's private bus (real_webview::real_print_cef).
-zbus = "5.19"

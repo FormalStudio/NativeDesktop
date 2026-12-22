@@ -89,12 +89,13 @@ pub const fn has(feature: Feature) -> bool {
     match target() {
         Target::Web => matches!(feature, Feature::Clipboard),
         Target::MacOs => !matches!(feature, Feature::DragFilesOut),
-        _ if matches!(feature, Feature::ToolbarTitle | Feature::FileIcons) => false,
+        _ if matches!(feature, Feature::ToolbarTitle) => false,
         Target::Linux => !matches!(feature, Feature::MenuBar | Feature::NativeOnlyWidgets),
         // nd-system has no Windows audio player yet.
-        Target::Windows => {
-            !matches!(feature, Feature::MenuBar | Feature::NativeOnlyWidgets | Feature::Audio | Feature::DragFilesOut)
-        }
+        Target::Windows => !matches!(
+            feature,
+            Feature::MenuBar | Feature::NativeOnlyWidgets | Feature::Audio | Feature::DragFilesOut | Feature::FileIcons
+        ),
     }
 }
 

@@ -1,0 +1,361 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use futures::{StreamExt, channel::mpsc};
+use nd_gpui::gpui::{self, Hsla, Rgba};
+use nd_theme::color::{is_dark, over, parse_hex, with_alpha};
+use nd_theme::{OsTheme, PaletteRefinement, Preset, Scheme, SchemePalettes, SystemMetrics};
+use notify::Watcher;
+use zbus::zvariant::OwnedValue;
+
+use crate::chrome::ButtonLayout;
+
+const INTERFACE: &str = "org.gnome.desktop.interface";
+const APPEARANCE: &str = "org.freedesktop.appearance";
+const WM: &str = "org.gnome.desktop.wm.preferences";
+const A11Y: &str = "org.gnome.desktop.a11y.interface";
+const GROUPS: [&str; 4] = [INTERFACE, APPEARANCE, WM, A11Y];
+type Settings = HashMap<String, HashMap<String, OwnedValue>>;
+
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Desktop {
+    pub layout: ButtonLayout,
+    icons: String,
+    body: Option<String>,
+    mono: Option<String>,
+    scale: Option<f32>,
+    scheme: Option<Scheme>,
+    accent: Option<Hsla>,
+    high_contrast: bool,
+    reduced: Option<bool>,
+    primary_paste: Option<bool>,
+    css: PaletteRefinement,
+}
+
+impl Desktop {
+    pub fn read() -> Self {
+        let mut desktop = Self { icons: "Adwaita".into(), ..Self::default() };
+        for group in [INTERFACE, WM, A11Y] {
+            if let Ok(out) = std::process::Command::new("gsettings").args(["list-recursively", group]).output() {
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let Some((key, value)) = line.strip_prefix(group).and_then(|s| s.trim().split_once(' ')) else {
+                        continue;
+                    };
+                    desktop.setting(group, key, value.trim().trim_matches('\''));
+                }
+            }
+        }
+        desktop.css = gtk_colors();
+        desktop
+    }
+
+    fn setting(&mut self, group: &str, key: &str, value: &str) {
+        match (group, key) {
+            (INTERFACE | APPEARANCE, "icon-theme") if !value.is_empty() && !value.contains('/') => {
+                self.icons = value.into()
+            }
+            (INTERFACE, "font-name") => self.body = Some(value.into()),
+            (INTERFACE, "monospace-font-name") => self.mono = Some(value.into()),
+            (INTERFACE, "text-scaling-factor") => self.scale = value.parse().ok(),
+            (INTERFACE, "accent-color") => self.accent = named_accent(value),
+            (INTERFACE, "color-scheme") => {
+                self.scheme = match value {
+                    "prefer-dark" => Some(Scheme::Dark),
+                    "prefer-light" | "default" => Some(Scheme::Light),
+                    _ => None,
+                }
+            }
+            (INTERFACE, "gtk-enable-primary-paste") => self.primary_paste = Some(value == "true"),
+            (INTERFACE, "enable-animations") => self.reduced = Some(value == "false"),
+            (WM, "button-layout") => self.layout = ButtonLayout::parse(value),
+            (A11Y, "high-contrast") => self.high_contrast = value == "true",
+            (A11Y, "reduced-motion") if value == "reduce" => self.reduced = Some(true),
+            _ => {}
+        }
+    }
+
+    fn portal(&mut self, mut settings: Settings) {
+        for group in [INTERFACE, WM, A11Y, APPEARANCE] {
+            let Some(values) = settings.remove(group) else { continue };
+            for (key, value) in values {
+                if let Ok(text) = <&str>::try_from(&value) {
+                    self.setting(group, &key, text);
+                } else if let Ok(flag) = bool::try_from(&value) {
+                    self.setting(group, &key, if flag { "true" } else { "false" });
+                } else if group == INTERFACE && key == "text-scaling-factor" {
+                    self.scale = f64::try_from(value).ok().map(|s| s as f32);
+                } else if group == APPEARANCE {
+                    match key.as_str() {
+                        "color-scheme" => {
+                            self.scheme = match u32::try_from(value) {
+                                Ok(1) => Some(Scheme::Dark),
+                                Ok(2) => Some(Scheme::Light),
+                                _ => None,
+                            }
+                        }
+                        "contrast" => self.high_contrast |= matches!(u32::try_from(value), Ok(1)),
+                        "reduced-motion" if matches!(u32::try_from(&value), Ok(1)) => self.reduced = Some(true),
+                        "accent-color" => {
+                            if let Ok((r, g, b)) = <(f64, f64, f64)>::try_from(value)
+                                && [r, g, b].iter().all(|v| (0.0..=1.0).contains(v))
+                            {
+                                self.accent = Some(Rgba { r: r as f32, g: g as f32, b: b as f32, a: 1. }.into());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn apply(&self, cx: &mut gpui::App) {
+        nd_icons::set_desktop_theme(&self.icons);
+        cx.set_global(nd_backend_gpui::os::PrimaryPaste(self.primary_paste.unwrap_or(true)));
+    }
+
+    pub fn theme(&self) -> OsTheme {
+        let adwaita = Preset::current() == Preset::Adwaita;
+        let mut palettes = SchemePalettes::default();
+        if adwaita {
+            for scheme in [Scheme::Light, Scheme::Dark] {
+                *palettes.get_mut(scheme) = self.palette(scheme);
+            }
+        }
+        OsTheme {
+            scheme: self.scheme,
+            palettes,
+            fonts: nd_theme::fonts::desktop_fonts(
+                self.body.as_deref(),
+                self.mono.as_deref(),
+                adwaita.then_some(self.scale.unwrap_or(1.)),
+            ),
+            metrics: SystemMetrics { reduce_motion: self.reduced, ..Default::default() },
+        }
+    }
+
+    fn palette(&self, scheme: Scheme) -> PaletteRefinement {
+        let dark = scheme.is_dark();
+        let mut p = self.css;
+        if p.surface.is_some_and(|c| is_dark(c) != dark) || self.high_contrast {
+            p = PaletteRefinement::default();
+        }
+        if let Some(accent) = p.accent.or(self.accent) {
+            let tint = with_alpha(accent, if dark { 0.4 } else { 0.25 });
+            p.accent = Some(accent);
+            p.on_accent.get_or_insert(gpui::white());
+            p.selection = Some(tint);
+            p.accent_container =
+                p.surface.or_else(|| parse_hex(if dark { "#1d1d20" } else { "#ffffff" })).map(|v| over(tint, v));
+            p.on_accent_container = p.text_primary.or_else(|| parse_hex(if dark { "#ffffff" } else { "#000006cc" }));
+        }
+        if self.high_contrast {
+            let ink = if dark { gpui::white() } else { gpui::black() };
+            p.text_primary = Some(ink);
+            p.text_secondary = Some(ink);
+            p.text_tertiary = Some(ink);
+            p.separator = Some(with_alpha(ink, 0.75));
+        }
+        p
+    }
+
+    pub fn listen(desktop: Rc<RefCell<Self>>, cx: &gpui::App, changed: Rc<dyn Fn(&mut gpui::App)>) -> gpui::Task<()> {
+        let (tx, mut rx) = mpsc::unbounded();
+        let watcher = watch_css(tx.clone());
+        let fallback = desktop.borrow().clone();
+        let portal = cx.background_executor().spawn(async move {
+            let _ = listen_portal(tx, fallback).await;
+        });
+        cx.spawn(async move |cx| {
+            let _keep_alive = (watcher, portal);
+            while let Some(next) = rx.next().await {
+                let mut current = desktop.borrow_mut();
+                let dirty = if let Some(mut next) = next {
+                    next.css = current.css;
+                    if *current == next {
+                        continue;
+                    }
+                    *current = next;
+                    true
+                } else {
+                    let colors = gtk_colors();
+                    let dirty = colors != current.css;
+                    current.css = colors;
+                    dirty
+                };
+                drop(current);
+                if dirty {
+                    cx.update(|cx| {
+                        desktop.borrow().apply(cx);
+                        changed(cx)
+                    });
+                }
+            }
+        })
+    }
+}
+
+async fn listen_portal(tx: mpsc::UnboundedSender<Option<Desktop>>, fallback: Desktop) -> zbus::Result<()> {
+    let bus = zbus::Connection::session().await?;
+    let proxy = zbus::Proxy::new(
+        &bus,
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.Settings",
+    )
+    .await?;
+    let mut signals = proxy.receive_signal("SettingChanged").await?;
+    loop {
+        let settings: Settings = proxy.call("ReadAll", &(GROUPS.as_slice(),)).await?;
+        let mut next = fallback.clone();
+        next.portal(settings);
+        if tx.unbounded_send(Some(next)).is_err() {
+            break;
+        }
+        loop {
+            let Some(signal) = signals.next().await else { return Ok(()) };
+            if let Ok((group, _, _)) = signal.body().deserialize::<(String, String, OwnedValue)>()
+                && GROUPS.contains(&group.as_str())
+            {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn css_file() -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(config.join("gtk-4.0/gtk.css"))
+}
+
+fn watch_css(tx: mpsc::UnboundedSender<Option<Desktop>>) -> Option<notify::RecommendedWatcher> {
+    let file = css_file()?;
+    let dir = file.parent()?.to_owned();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if let Ok(event) = event
+            && !event.kind.is_access()
+            && event.paths.contains(&file)
+        {
+            let _ = tx.unbounded_send(None);
+        }
+    })
+    .ok()?;
+    watcher.watch(&dir, notify::RecursiveMode::NonRecursive).ok()?;
+    Some(watcher)
+}
+
+fn gtk_colors() -> PaletteRefinement {
+    css_file().and_then(|path| std::fs::read_to_string(path).ok()).map(|s| colors(&s)).unwrap_or_default()
+}
+
+fn colors(css: &str) -> PaletteRefinement {
+    let mut p = PaletteRefinement::default();
+    for line in css.lines() {
+        let Some(def) = line.trim().strip_prefix("@define-color ") else { continue };
+        let Some((key, value)) = def.split_once(char::is_whitespace) else { continue };
+        let Some(color) = parse_hex(value.trim().trim_end_matches(';')) else { continue };
+        match key {
+            "window_bg_color" => p.surface = Some(color),
+            "sidebar_bg_color" => p.surface_sidebar = Some(color),
+            "card_bg_color" => p.surface_raised = Some(color),
+            "popover_bg_color" => p.surface_overlay = Some(color),
+            "window_fg_color" => {
+                p.text_primary = Some(color);
+                p.text_secondary = Some(with_alpha(color, 0.7));
+                p.text_tertiary = Some(with_alpha(color, 0.5));
+            }
+            "accent_bg_color" => p.accent = Some(color),
+            "accent_fg_color" => p.on_accent = Some(color),
+            "destructive_bg_color" => p.danger = Some(color),
+            "success_bg_color" => p.success = Some(color),
+            "warning_bg_color" => p.warning = Some(color),
+            _ => {}
+        }
+    }
+    p
+}
+
+fn named_accent(name: &str) -> Option<Hsla> {
+    let hex = match name {
+        "blue" => "#3584e4",
+        "teal" => "#2190a4",
+        "green" => "#3a944a",
+        "yellow" => "#c88800",
+        "orange" => "#ed5b00",
+        "red" => "#e62d42",
+        "pink" => "#d56199",
+        "purple" => "#9141ac",
+        "slate" => "#6f8396",
+        _ => return None,
+    };
+    parse_hex(hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zbus::zvariant::Str;
+
+    #[test]
+    fn gnome_accent_names_map_to_libadwaitas_colours() {
+        assert_eq!(named_accent("teal"), parse_hex("#2190a4"));
+        assert!(named_accent("chartreuse").is_none());
+    }
+
+    #[test]
+    fn gtk_colors_win_in_the_matching_scheme() {
+        let desktop = Desktop {
+            css: colors(
+                "@define-color window_bg_color #100f0f;\n@define-color window_fg_color #cecdc3;\n@define-color accent_bg_color #4385be;\n@define-color accent_fg_color #100f0f;",
+            ),
+            accent: named_accent("blue"),
+            ..Default::default()
+        };
+        let dark = desktop.palette(Scheme::Dark);
+        assert_eq!(dark.surface, parse_hex("#100f0f"));
+        assert_eq!(dark.text_primary, parse_hex("#cecdc3"));
+        assert_eq!(dark.accent, parse_hex("#4385be"));
+        assert_eq!(dark.on_accent, dark.surface);
+        assert!(dark.accent_container.is_some_and(|c| c.a > 0.99));
+        assert_eq!(desktop.palette(Scheme::Light).accent, named_accent("blue"));
+    }
+
+    #[test]
+    fn portal_applies_desktop_and_accessibility_settings_together() {
+        let mut desktop = Desktop::default();
+        let string = |v: &'static str| OwnedValue::from(Str::from(v));
+        desktop.portal(HashMap::from([
+            (
+                INTERFACE.into(),
+                HashMap::from([
+                    ("font-name".into(), string("Geist 11")),
+                    ("text-scaling-factor".into(), 1.25_f64.into()),
+                    ("icon-theme".into(), string("Colloid-Dark")),
+                    ("enable-animations".into(), true.into()),
+                ]),
+            ),
+            (WM.into(), HashMap::from([("button-layout".into(), string("close:maximize"))])),
+            (
+                APPEARANCE.into(),
+                HashMap::from([
+                    ("color-scheme".into(), 1u32.into()),
+                    ("contrast".into(), 1u32.into()),
+                    ("reduced-motion".into(), 1u32.into()),
+                ]),
+            ),
+        ]));
+        assert_eq!(desktop.icons, "Colloid-Dark");
+        assert_eq!(desktop.body.as_deref(), Some("Geist 11"));
+        assert_eq!(desktop.scale, Some(1.25));
+        assert_eq!(desktop.layout, ButtonLayout::parse("close:maximize"));
+        assert_eq!(desktop.reduced, Some(true));
+        assert_eq!(desktop.scheme, Some(Scheme::Dark));
+        assert_eq!(desktop.palette(Scheme::Dark).text_secondary, Some(gpui::white()));
+    }
+}

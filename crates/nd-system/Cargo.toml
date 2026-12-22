@@ -47,6 +47,8 @@ ksni = { version = "0.3.6", default-features = false, features = ["blocking", "a
 mpris-server = "0.10.0"
 libloading = "0.8.9"
 png = "0.17"
+nd-icons.workspace = true
+resvg = { version = "0.46", default-features = false }
 zbus = "5.19"
 
 [target.'cfg(windows)'.dependencies]

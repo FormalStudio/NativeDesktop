@@ -28,7 +28,7 @@ pub struct SystemFonts {
 pub use mac::resolve;
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-pub use desktop::resolve;
+pub use desktop::{desktop_fonts, resolve};
 
 /// Segoe UI Variable's text optical size, the WinUI 3 body font.
 #[cfg(windows)]
@@ -140,22 +140,56 @@ mod desktop {
     use super::SystemFonts;
 
     pub fn resolve() -> SystemFonts {
-        let body: [fn() -> Option<String>; 3] =
-            [|| dconf("font-name"), || settings_ini("gtk-font-name"), || gsettings("font-name")];
-        let mono: [fn() -> Option<String>; 2] = [|| dconf("monospace-font-name"), || gsettings("monospace-font-name")];
-        let pick = |sources: &[fn() -> Option<String>], generic: &str| {
-            sources
-                .iter()
-                .find_map(|source| source().and_then(|d| pango_family(&d)).filter(|f| fontconfig::has_family(f)))
+        desktop_fonts(None, None, None)
+    }
+
+    /// The portal's Pango descriptions, with the local desktop as fallback.
+    pub fn desktop_fonts(body: Option<&str>, mono: Option<&str>, scale: Option<f32>) -> SystemFonts {
+        let body = body
+            .map(str::to_owned)
+            .or_else(|| dconf("font-name"))
+            .or_else(|| settings_ini("gtk-font-name"))
+            .or_else(|| gsettings("font-name"));
+        let mono = mono
+            .map(str::to_owned)
+            .or_else(|| dconf("monospace-font-name"))
+            .or_else(|| gsettings("monospace-font-name"));
+        let family = |description: Option<&str>, generic: &str| {
+            description
+                .and_then(pango_family)
+                .filter(|f| fontconfig::has_family(f))
                 .or_else(|| fontconfig::default_family(generic))
                 .map(Into::into)
         };
         SystemFonts {
-            body: pick(&body, "sans-serif"),
+            body: family(body.as_deref(), "sans-serif"),
             rounded: None,
-            mono: pick(&mono, "monospace"),
-            text_styles: None,
+            mono: family(mono.as_deref(), "monospace"),
+            text_styles: scale.map(|s| scaled_styles(body.as_deref(), s)),
         }
+    }
+
+    pub(super) fn scaled_styles(description: Option<&str>, scale: f32) -> crate::TextStyles {
+        use crate::{Metrics, Preset, TextStyle};
+        let mut styles = Metrics::preset(Preset::Adwaita).text_styles;
+        let base = styles[TextStyle::Body].size.as_f32();
+        let size = description
+            .and_then(|s| s.split_whitespace().next_back())
+            .and_then(|s| {
+                if let Some(px) = s.strip_suffix("px") {
+                    px.parse::<f32>().ok()
+                } else {
+                    s.parse::<f32>().ok().map(|pt| pt * 96. / 72.)
+                }
+            })
+            .filter(|s| s.is_finite() && *s > 0.)
+            .unwrap_or(base);
+        let factor = size / base * if scale.is_finite() && scale > 0. { scale } else { 1. };
+        for style in TextStyle::ALL {
+            styles[style].size *= factor;
+            styles[style].line_height *= factor;
+        }
+        styles
     }
 
     /// A GVariant string as `gsettings` and `dconf` print it: `'Adwaita Sans 11'`.
@@ -301,7 +335,17 @@ mod desktop {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
 mod tests {
-    use super::desktop::pango_family;
+    use super::desktop::{pango_family, scaled_styles};
+
+    #[test]
+    fn gnome_points_and_pixels_scale_every_role_and_its_leading() {
+        use crate::TextStyle::*;
+        let styles = scaled_styles(Some("Geist 11"), 1.5);
+        assert!((styles[Body].size.as_f32() - 22.).abs() < 0.001);
+        assert!(styles[Caption1].size.as_f32() > 18.);
+        assert!(styles[Body].line_height.as_f32() > 30.);
+        assert_eq!(scaled_styles(Some("Geist 14px"), 1.)[Body].size.as_f32(), 14.);
+    }
 
     #[test]
     fn pango_descriptions_give_their_family() {

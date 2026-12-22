@@ -1245,6 +1245,9 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
         let (editor, sink) = (editor.clone(), ctl.sink.clone());
         move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
             let (editor, sink, position) = (editor.clone(), sink.clone(), event.position);
+            if cx.try_global::<crate::os::PrimaryPaste>().is_some_and(|p| !p.0) {
+                return;
+            }
             let read = cx.read_from_primary_async();
             window
                 .spawn(cx, async move |cx| {
