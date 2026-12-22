@@ -1134,6 +1134,7 @@ impl Build<'_> {
         // WinUI's TitleBar pane toggle: 40 wide, 2 px clear of the 48 px bar's edges.
         let (width, height) = match theme.preset {
             nd_theme::Preset::Fluent => (px(40.), px(44.)),
+            nd_theme::Preset::Adwaita => (px(34.), px(34.)),
             _ => (theme.control.regular, theme.control.regular),
         };
         div()
@@ -1314,12 +1315,15 @@ impl Build<'_> {
         // Defaults, then the app's style, then the OS insets added on top of both: the insets
         // pad out from whatever padding the row ends up with.
         let s = &theme.spacing;
-        // libadwaita's header bar is 47 px whether or not it draws its shade.
         let min_h = match theme.preset {
             nd_theme::Preset::Adwaita => px(47.),
             _ => theme.control.regular + s.sm * 2.,
         };
         let mut row = div().id(element_id).p(s.sm).min_h(min_h);
+        // libadwaita reserves a pixel for the shade even when the toolbar is flat.
+        if theme.preset == nd_theme::Preset::Adwaita {
+            row = row.pb(s.sm + px(1.));
+        }
         // WinUI's TitleBar: 2 px of padding and the buttons' own 2 px margin before the first.
         if theme.preset == nd_theme::Preset::Fluent {
             row = row.pl(px(4.)).py(px(2.));
@@ -1455,7 +1459,7 @@ impl Build<'_> {
         div()
             .id(ElementId::Integer(id.0))
             .flex_none()
-            .size(theme.control.regular)
+            .size(px(34.))
             .flex()
             .items_center()
             .justify_center()

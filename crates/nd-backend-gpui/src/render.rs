@@ -1265,7 +1265,6 @@ impl<'a> Build<'a> {
         // button's font: a player's play button over its skips.
         let icon = props.style.text.font_size.map_or(px(16.), |s| s.to_pixels(px(16.)));
         button = match (glyph, leading) {
-            // `button.image-button`: 34 px square; `button.text-button`: 17 px each side, 34 tall.
             (Some(g), _) if adwaita.is_some() => {
                 button.size(px(34.)).child(crate::forms::glyph::glyph(g, icon, ink, px(1.75)))
             }
@@ -1275,17 +1274,17 @@ impl<'a> Build<'a> {
                 .pl(px(10.))
                 .pr(px(12.))
                 .py(px(4.))
-                .min_h(px(if fluent.is_some() {
-                    32.
+                .min_h(if fluent.is_some() {
+                    px(32.)
                 } else if adwaita.is_some() {
-                    34.
+                    theme.control.regular
                 } else {
-                    0.
-                }))
+                    px(0.)
+                })
                 .child(crate::forms::glyph::glyph(g, px(16.), ink, px(1.75)))
                 .child(label),
             (None, None) if adwaita.is_some() => {
-                button.min_h(px(34.)).px(px(17.)).font_weight(gpui::FontWeight::BOLD).child(label)
+                button.min_h(theme.control.regular).px(px(17.)).font_weight(gpui::FontWeight::BOLD).child(label)
             }
             // WinUI's ButtonPadding (11, 5, 11, 6) inside a 1 px border, 32 px tall.
             (None, None) if fluent.is_some() => button.px(px(11.)).min_h(px(32.)).child(label),
@@ -1407,6 +1406,7 @@ impl<'a> Build<'a> {
             embedded: props.embedded,
             look: self.look(),
             in_title_row,
+            fills_title_row: parent(node).is_some_and(crate::window_tabs::is_title_row),
         };
         if let Some(custom) = self.hooks.window_controls(&cx, window) {
             return custom;

@@ -229,7 +229,13 @@ impl ThemeRegistry {
             palette = palette.over(*matugen.palettes.get(scheme));
         }
         let palette = palette.over(*self.os.palettes.get(scheme)).complete(&Palette::baked_for(self.preset, scheme));
-        let metrics = Metrics::preset(self.preset).with_system(&self.os.metrics).with_fonts(&self.os.fonts);
+        let mut metrics = Metrics::preset(self.preset);
+        if self.preset == Preset::Adwaita
+            && let Some(styles) = self.os.fonts.text_styles
+        {
+            metrics.scale_adwaita_controls(styles);
+        }
+        let metrics = metrics.with_system(&self.os.metrics).with_fonts(&self.os.fonts);
         let theme = Theme::derive(self.preset, scheme, palette, metrics, stack.radius_scale.unwrap_or(1.));
         stack.with_fonts(theme)
     }

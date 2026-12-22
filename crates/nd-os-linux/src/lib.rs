@@ -4,9 +4,13 @@
 //! backend's `OsHooks` seam along with `wp_presentation` frame times.
 
 pub mod chrome;
+#[cfg(target_os = "linux")]
+mod desktop;
+#[cfg(target_os = "linux")]
 mod hooks;
 pub mod window;
 
+#[cfg(target_os = "linux")]
 pub use hooks::{LinuxHooks, TITLEBAR_HEIGHT};
 /// The backend a Linux app runs on, for `nd`, which reaches it only through this crate so that
 /// an app's build script (`nd` with `build` alone) compiles no GPUI.

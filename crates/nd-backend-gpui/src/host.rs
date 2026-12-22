@@ -184,9 +184,7 @@ impl HostBuilder {
         cx.set_quit_mode(gpui::QuitMode::Explicit);
         self.hooks.app_started(cx);
         let backend = GpuiBackend::new();
-        backend.set_platform_scheme(scheme_of(cx.window_appearance()));
-        backend.set_os_palettes(self.hooks.os_palettes());
-        backend.set_os_reduce_motion(self.hooks.reduce_motion());
+        backend.set_os_theme(self.hooks.os_theme(), scheme_of(cx.window_appearance()));
         backend.gestures.set_smooth_wheel(self.hooks.smooth_wheel());
         let mut app = App::with_backend(Box::new(backend.clone()));
         init(&mut app);
@@ -228,11 +226,14 @@ impl HostBuilder {
         }
         inner.listen(cx, rx);
         let weak = Rc::downgrade(&inner);
-        inner.hooks.on_os_colors_changed(Rc::new(move |cx| {
-            if let Some(inner) = weak.upgrade() {
-                inner.os_colors(cx);
-            }
-        }));
+        inner.hooks.on_os_settings_changed(
+            cx,
+            Rc::new(move |cx| {
+                if let Some(inner) = weak.upgrade() {
+                    inner.os_settings(cx);
+                }
+            }),
+        );
         let weak = Rc::downgrade(&inner);
         cx.set_global(CloseHook(Rc::new(move |handle, cx| {
             if let Some(inner) = weak.upgrade() {
@@ -488,37 +489,26 @@ impl Inner {
         self.subscriptions.borrow_mut().extend([keys, closed]);
     }
 
-    /// The platform switched light and dark: the backend's own theme follows, then the app's
-    /// listener (`nd` feeds its registry), and every window redraws.
-    /// The system colours changed (the accent): the backend's theme takes them, then the app's
-    /// listener, which re-reads them into its registry, and every window redraws.
-    fn os_colors(self: &Rc<Self>, cx: &mut gpui::App) {
-        if !self.backend.set_os_palettes(self.hooks.os_palettes()) {
-            return;
+    fn os_settings(self: &Rc<Self>, cx: &mut gpui::App) {
+        if self.backend.set_os_theme(self.hooks.os_theme(), scheme_of(cx.window_appearance())) {
+            self.refresh_theme(cx);
         }
-        let scheme = scheme_of(cx.window_appearance());
-        let listener = self.backend.state.borrow().scheme_listener.clone();
-        if let Some(listener) = listener
-            && let Ok(mut app) = self.app.try_borrow_mut()
-        {
-            listener(&mut app, scheme);
-            app.flush_effects();
-        }
-        let all: Vec<WindowId> = self.windows.borrow().keys().copied().collect();
-        self.notify(cx, all.into_iter());
-        self.pump(cx);
     }
 
     fn platform_appearance(self: &Rc<Self>, cx: &mut gpui::App) {
         let scheme = scheme_of(cx.window_appearance());
-        if !self.backend.set_platform_scheme(scheme) {
-            return;
+        if self.backend.set_platform_scheme(scheme) {
+            self.refresh_theme(cx);
         }
-        let listener = self.backend.state.borrow().scheme_listener.clone();
+    }
+
+    fn refresh_theme(self: &Rc<Self>, cx: &mut gpui::App) {
+        let listener = self.backend.state.borrow().theme_listener.clone();
         if let Some(listener) = listener
             && let Ok(mut app) = self.app.try_borrow_mut()
         {
-            listener(&mut app, scheme);
+            listener(&mut app, self.backend.platform_theme());
+            app.refresh_windows();
             app.flush_effects();
         }
         let all: Vec<WindowId> = self.windows.borrow().keys().copied().collect();
@@ -1371,10 +1361,15 @@ impl Inner {
             let controls = if build.placed_controls.get() {
                 None
             } else {
-                self.hooks.window_controls(
-                    &crate::os::ChromeContext { window: id, at: None, embedded: false, look, in_title_row: false },
-                    window,
-                )
+                let cx = crate::os::ChromeContext {
+                    window: id,
+                    at: None,
+                    embedded: false,
+                    look,
+                    in_title_row: false,
+                    fills_title_row: false,
+                };
+                self.hooks.window_controls(&cx, window)
             };
             Some(
                 div()

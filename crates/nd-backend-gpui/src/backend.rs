@@ -43,8 +43,7 @@ pub(crate) type Wake = Rc<dyn Fn(&mut gpui::App)>;
 /// Work for the app at the host's next pump (see [`GpuiBackend::defer`]).
 pub(crate) type Deferred = Box<dyn FnOnce(&mut App)>;
 
-/// Told the platform's light or dark setting, with the app, when it changes.
-pub(crate) type SchemeListener = Rc<dyn Fn(&mut App, Scheme)>;
+pub(crate) type ThemeListener = Rc<dyn Fn(&mut App, OsTheme)>;
 
 /// Told of files dropped onto an app window, at a point in window coordinates.
 pub type FileDropListener = Rc<dyn Fn(WindowId, Vec<std::path::PathBuf>, (f32, f32))>;
@@ -73,7 +72,7 @@ pub(crate) struct State {
     /// over, until then one following the platform's scheme.
     pub theme: ThemeRegistry,
     pub platform_scheme: Option<Scheme>,
-    pub scheme_listener: Option<SchemeListener>,
+    pub theme_listener: Option<ThemeListener>,
     pub file_drop_listener: Option<FileDropListener>,
     pub activation_listener: Option<ActivationListener>,
     /// What each window painted in its last build.
@@ -206,7 +205,7 @@ impl GpuiBackend {
                 swallow_up: Default::default(),
                 theme: ThemeRegistry::new(Preset::current()),
                 platform_scheme: None,
-                scheme_listener: None,
+                theme_listener: None,
                 file_drop_listener: None,
                 activation_listener: None,
                 paints: HashMap::new(),
@@ -373,9 +372,9 @@ impl GpuiBackend {
         self.state.borrow().platform_scheme
     }
 
-    /// Calls `f` with the app whenever the platform's light or dark setting changes.
-    pub fn on_platform_scheme(&self, f: impl Fn(&mut App, Scheme) + 'static) {
-        self.state.borrow_mut().scheme_listener = Some(Rc::new(f));
+    /// Called after the backend has applied the new desktop settings.
+    pub fn on_platform_theme(&self, f: impl Fn(&mut App, OsTheme) + 'static) {
+        self.state.borrow_mut().theme_listener = Some(Rc::new(f));
     }
 
     /// Sets the one listener for files dropped onto any app window (`nd` routes them to
@@ -390,32 +389,24 @@ impl GpuiBackend {
         self.state.borrow_mut().activation_listener = Some(Rc::new(f));
     }
 
-    /// The OS's own colours (the system accent), as the OS hooks last read them.
-    pub fn platform_palettes(&self) -> nd_theme::SchemePalettes {
-        self.state.borrow().theme.os().palettes
+    pub fn platform_theme(&self) -> OsTheme {
+        self.state.borrow().theme.os().clone()
     }
 
-    /// The OS's animations-off setting, as the OS hooks read it at launch.
     pub fn platform_reduce_motion(&self) -> Option<bool> {
         self.state.borrow().theme.os().metrics.reduce_motion
     }
 
-    pub(crate) fn set_os_reduce_motion(&self, reduce: Option<bool>) {
-        let reduce = nd_theme::reduce_motion_or_env(reduce);
-        self.gestures.set_reduce_motion(reduce == Some(true));
+    pub(crate) fn set_os_theme(&self, mut os: OsTheme, fallback: Scheme) -> bool {
+        os.metrics.reduce_motion = nd_theme::reduce_motion_or_env(os.metrics.reduce_motion);
         let mut state = self.state.borrow_mut();
-        let mut os = state.theme.os().clone();
-        os.metrics.reduce_motion = reduce;
-        state.theme.set_os(os);
-    }
-
-    /// Records the OS's own colours; true when they changed.
-    pub(crate) fn set_os_palettes(&self, palettes: nd_theme::SchemePalettes) -> bool {
-        let mut state = self.state.borrow_mut();
-        if state.theme.os().palettes == palettes {
+        os.scheme = os.scheme.or(Some(fallback));
+        // Linux also reports icon theme and button layout changes through this callback.
+        if !cfg!(target_os = "linux") && state.theme.os() == &os {
             return false;
         }
-        let os = OsTheme { palettes, ..state.theme.os().clone() };
+        self.gestures.set_reduce_motion(os.metrics.reduce_motion == Some(true));
+        state.platform_scheme = os.scheme;
         state.theme.set_os(os);
         let windows: Vec<WindowId> = state.windows.keys().copied().collect();
         state.dirty.extend(windows);
@@ -1217,4 +1208,17 @@ fn reveal(offset: f32, start: f32, len: f32, view_start: f32, view_len: f32) -> 
     let to = if past_end > 0. { offset + past_end } else { offset };
     let before_start = view_start - (start - (to - offset));
     if before_start > 0. { to - before_start } else { to }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_linux_refreshes_for_identical_desktop_snapshots() {
+        let backend = GpuiBackend::new();
+        assert!(backend.set_os_theme(OsTheme::default(), Scheme::Light));
+        assert_eq!(backend.set_os_theme(OsTheme::default(), Scheme::Light), cfg!(target_os = "linux"));
+        assert!(backend.set_os_theme(OsTheme::default(), Scheme::Dark));
+    }
 }

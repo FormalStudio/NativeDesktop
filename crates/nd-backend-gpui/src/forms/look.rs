@@ -18,7 +18,7 @@ pub struct Elevation {
 pub struct FormLook {
     /// The look these values are for.
     pub preset: nd_theme::Preset,
-    /// Height of single-line controls: fields, pop-up buttons, segmented controls, steppers.
+    /// Height of pop-up buttons, segmented controls and steppers.
     pub control_height: Pixels,
     /// Corner radius of fields, buttons, segments and popover items.
     pub radius: Pixels,
@@ -223,6 +223,14 @@ pub struct FormLook {
 }
 
 impl FormLook {
+    pub fn entry_height(&self) -> Pixels {
+        if self.preset == nd_theme::Preset::Adwaita {
+            px(34.).max(self.line_height.ceil())
+        } else {
+            self.control_height
+        }
+    }
+
     /// The Linux look on libadwaita's stylesheet: 34 px controls at the 9 px button radius,
     /// fills of the text colour at 10% (15% hovered, 30% pressed), troughs at 15% (20% hovered,
     /// 25% pressed), a 46x26 switch and 20 px checks, a 6 px slider trough and 8 px progress
@@ -235,9 +243,10 @@ impl FormLook {
         // libadwaita's slider: 80% white over the view, white when hovered.
         let white = nd_gpui::gpui::white();
         let view = if theme.is_dark() { nd_gpui::gpui::rgb(0x1d1d20).into() } else { white };
+        let body = theme.text_styles[nd_theme::TextStyle::Body];
         Self {
             preset: theme.preset,
-            control_height: px(34.),
+            control_height: theme.control.regular,
             radius: theme.radius.md,
             popover_radius: theme.radius.xl,
             popover_inset: px(6.),
@@ -246,8 +255,8 @@ impl FormLook {
             field_padding_x: px(7.),
             padding_y: px(7.),
             gap: px(8.),
-            text_size: px(14.),
-            line_height: px(20.),
+            text_size: body.size,
+            line_height: body.line_height,
             icon_size: px(16.),
             glyph_stroke: px(1.75),
             text: theme.text.primary,
@@ -299,7 +308,7 @@ impl FormLook {
             spinner_seconds: 1.2,
             // `modelbutton`: 32 px rows at the button radius, 10% of the text colour hovered or
             // selected.
-            menu_row_height: px(32.),
+            menu_row_height: theme.control.menu_row,
             menu_hover: tint(0.1),
             menu_highlight: tint(0.1),
             ring_settles: true,
@@ -381,7 +390,7 @@ impl FormLook {
             slider_min_length: px(140.),
             spinner_size: px(18.),
             spinner_seconds: 0.9,
-            menu_row_height: adwaita.control_height,
+            control_height: px(34.),
             menu_hover: adwaita.fill_hover,
             menu_highlight: adwaita.fill_active,
             ring_settles: false,
@@ -523,7 +532,6 @@ impl FormLook {
             subtle_active: if dark { with_alpha(ink, 0.039) } else { with_alpha(black, 0.024) },
             item_pill: true,
             // ComboBoxItem: 5 and 7 px around a 21 px line, measured in the WinUI 3 Gallery.
-            menu_row_height: px(33.),
             popover_pad: (px(5.), px(6.)),
             item_gap: px(4.),
             menu_over: true,
@@ -669,6 +677,34 @@ pub(crate) fn cubic_bezier(c: [f32; 4], x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use nd_theme::{Metrics, Palette, Preset, Scheme, Theme};
+
+    #[test]
+    fn adwaita_controls_grow_only_when_the_line_needs_room() {
+        use nd_gpui::gpui::px;
+        use nd_theme::TextStyle::Body;
+        let mut registry = nd_theme::ThemeRegistry::new(Preset::Adwaita);
+        for (size, line, button, entry, menu) in [
+            (13.33, 17., 34., 34., 32.),
+            (14.67, 18., 34., 34., 32.),
+            (14.67, 20., 34., 34., 32.),
+            (18.33, 23., 34., 34., 32.),
+            (18.33, 24., 34., 34., 32.),
+            (22., 27., 37., 34., 32.),
+            (22., 29., 39., 34., 32.),
+            (29.33, 36., 46., 36., 36.),
+        ] {
+            let mut styles = Metrics::preset(Preset::Adwaita).text_styles;
+            styles[Body].size = px(size);
+            styles[Body].line_height = px(line);
+            let mut os = nd_theme::OsTheme::default();
+            os.fonts.text_styles = Some(styles);
+            registry.set_os(os);
+            let form = super::FormLook::of(registry.app_theme());
+            assert_eq!(form.control_height, px(button));
+            assert_eq!(form.entry_height(), px(entry));
+            assert_eq!(form.menu_row_height, px(menu));
+        }
+    }
 
     #[test]
     fn fluent_links_take_the_accents_dark2_in_light_and_light3_in_dark() {

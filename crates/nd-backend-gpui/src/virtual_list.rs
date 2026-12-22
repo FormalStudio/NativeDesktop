@@ -1121,11 +1121,11 @@ pub(crate) fn header(
         let (emit, wake) = (emit.clone(), wake.clone());
         let (id, sortable, sort) = (c.id.clone(), c.sortable, c.sort);
         let arrow = sort.map(|direction| {
-            let icon = match direction {
-                nd_virtual::SortDirection::Ascending => nd_icons::Icon::ChevronUp,
-                nd_virtual::SortDirection::Descending => nd_icons::Icon::ChevronDown,
+            let (icon, name) = match direction {
+                nd_virtual::SortDirection::Ascending => (nd_icons::Icon::ChevronUp, "pan-up-symbolic"),
+                nd_virtual::SortDirection::Descending => (nd_icons::Icon::ChevronDown, "pan-down-symbolic"),
             };
-            crate::icon_glyph(icon, px(16.), text, px(1.75))
+            crate::icon_glyph(icon, name, px(16.), text, px(1.75))
         });
         row = row.child(
             div()

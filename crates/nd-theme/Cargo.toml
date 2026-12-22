@@ -22,6 +22,7 @@ objc2-core-foundation = "0.3.2"
 objc2-core-text = "0.3.2"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+ttf-parser = "0.25.1"
 yeslogic-fontconfig-sys = "6.0.1"
 
 [dev-dependencies]

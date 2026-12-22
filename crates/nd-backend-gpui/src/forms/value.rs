@@ -246,6 +246,12 @@ pub(crate) fn stepper(b: &Build, id: NodeId, p: &StepperProps, window: &mut Wind
         None => (b.ctl(id, p.enabled, window, cx, || ()).0, None),
     };
     let look = ctl.look;
+    let name = p.label.clone().or_else(|| p.tooltip.clone()).unwrap_or_default();
+    let has_field = field.is_some();
+    if look.spin_inline {
+        return number_box(&ctl, id, p, field, name);
+    }
+    let button_size = if has_field { look.entry_height() } else { look.control_height };
     let button = |key: &'static str, g: Glyph, label: &'static str, next: f64, last: bool| {
         let available = p.enabled && p.normalise(next) != p.value;
         let mut b = div()
@@ -256,7 +262,7 @@ pub(crate) fn stepper(b: &Build, id: NodeId, p: &StepperProps, window: &mut Wind
             .flex_none()
             .items_center()
             .justify_center()
-            .size(look.control_height)
+            .size(button_size)
             .bg(look.fill)
             .child(glyph(
                 g,
@@ -278,11 +284,6 @@ pub(crate) fn stepper(b: &Build, id: NodeId, p: &StepperProps, window: &mut Wind
         }
         b
     };
-    let name = p.label.clone().or_else(|| p.tooltip.clone()).unwrap_or_default();
-    let has_field = field.is_some();
-    if look.spin_inline {
-        return number_box(&ctl, id, p, field, name);
-    }
     let mut group = div()
         .id(ElementId::Integer(id.0))
         .role(gpui::Role::SpinButton)

@@ -71,6 +71,37 @@ fn show_items(path: &std::path::Path) -> zbus::Result<()> {
     Ok(())
 }
 
+fn icon_png(path: &std::path::Path, side: u32) -> Option<Vec<u8>> {
+    use resvg::{tiny_skia, usvg};
+    let bytes = std::fs::read(path).ok()?;
+    let mut output = tiny_skia::Pixmap::new(side, side)?;
+    if let Ok(format) = image::guess_format(&bytes) {
+        let mut rgba = image::load_from_memory_with_format(&bytes, format).ok()?.into_rgba8();
+        for image::Rgba([r, g, b, a]) in rgba.pixels_mut() {
+            let color = tiny_skia::ColorU8::from_rgba(*r, *g, *b, *a).premultiply();
+            (*r, *g, *b) = (color.red(), color.green(), color.blue());
+        }
+        let scale = f64::from(side) / f64::from(rgba.width().max(rgba.height()));
+        let fit = |n: u32| ((f64::from(n) * scale).round() as u32).max(1);
+        let (w, h) = (fit(rgba.width()), fit(rgba.height()));
+        let scaled = image::imageops::resize(&rgba, w, h, image::imageops::FilterType::CatmullRom);
+        let (left, top) = ((side - w) / 2, (side - h) / 2);
+        for (x, y, &image::Rgba([r, g, b, a])) in scaled.enumerate_pixels() {
+            let offset = ((top + y) * side + left + x) as usize;
+            output.pixels_mut()[offset] = tiny_skia::PremultipliedColorU8::from_rgba(r.min(a), g.min(a), b.min(a), a)?;
+        }
+    } else {
+        let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).ok()?;
+        let (w, h) = (tree.size().width(), tree.size().height());
+        let side = side as f32;
+        let scale = side / w.max(h);
+        let transform = tiny_skia::Transform::from_scale(scale, scale)
+            .post_translate((side - w * scale) / 2., (side - h * scale) / 2.);
+        resvg::render(&tree, transform, &mut output.as_mut());
+    }
+    output.encode_png().ok()
+}
+
 impl Backend for LinuxBackend {
     fn attach(&self, events: Emitter) {
         self.audio.set_emitter(events.clone());
@@ -148,6 +179,12 @@ impl Backend for LinuxBackend {
         spawn("xdg-open", path.as_os_str())
     }
 
+    fn file_icon(&self, path: PathBuf, side: u32) -> Result<Vec<u8>> {
+        nd_icons::load_file_icon(&path, side, 1, |icon| icon_png(&icon, side))
+            .map(|(png, _)| png)
+            .ok_or_else(|| Error::Invalid(format!("no drawable icon for {}", path.display())))
+    }
+
     fn reveal_path(&self, path: PathBuf) -> Result<()> {
         // Without a file manager serving FileManager1, the folder opens without the selection.
         std::thread::spawn(move || {
@@ -177,5 +214,75 @@ impl Backend for LinuxBackend {
 
     fn audio_control(&self, id: PlayerId, control: AudioControl, reply: Reply<()>) {
         self.audio.control(id, control, reply)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::icon_png;
+    use resvg::tiny_skia::Pixmap;
+
+    #[test]
+    fn shrinking_a_large_icon_preserves_a_thin_line_between_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("line.png");
+        image::RgbaImage::from_fn(256, 256, |x, _| image::Rgba([if (126..130).contains(&x) { 255 } else { 0 }; 4]))
+            .save(&path)
+            .unwrap();
+        let icon = Pixmap::decode_png(&icon_png(&path, 32).unwrap()).unwrap();
+        for x in [15, 16] {
+            let alpha = icon.pixel(x, 16).unwrap().alpha();
+            assert!((50..=80).contains(&alpha), "expected quarter coverage at {x}, got {alpha}");
+        }
+    }
+
+    #[test]
+    fn resizing_a_white_disc_keeps_translucent_edges_white() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("disc.png");
+        image::RgbaImage::from_fn(256, 256, |x, y| {
+            let inside = x.abs_diff(128).pow(2) + y.abs_diff(128).pow(2) <= 100 * 100;
+            image::Rgba([if inside { 255 } else { 0 }; 4])
+        })
+        .save(&path)
+        .unwrap();
+        let icon = image::load_from_memory(&icon_png(&path, 48).unwrap()).unwrap().into_rgba8();
+        let mut edges = icon.pixels().filter(|p| (1..255).contains(&p[3])).peekable();
+        assert!(edges.peek().is_some());
+        assert!(edges.all(|p| p.0[..3] == [255; 3]));
+    }
+
+    #[test]
+    fn raster_icons_use_the_bytes_and_fit_inside_the_square() {
+        use image::ImageFormat::*;
+        let dir = tempfile::tempdir().unwrap();
+        let source = image::RgbImage::from_pixel(8, 4, image::Rgb([25, 100, 220]));
+        for (name, format) in [("art.PNG", Png), ("art.jpg", Jpeg), ("art.webp", WebP), ("art.svg", Jpeg)] {
+            let path = dir.path().join(name);
+            source.save_with_format(&path, format).unwrap();
+            let pixmap = Pixmap::decode_png(&icon_png(&path, 24).unwrap()).unwrap();
+            assert_eq!(pixmap.pixel(12, 0).unwrap().alpha(), 0);
+            assert!(pixmap.pixel(12, 12).unwrap().blue() > 200);
+        }
+        let broken = dir.path().join("broken.png");
+        std::fs::write(&broken, "broken").unwrap();
+        assert!(icon_png(&broken, 24).is_none());
+    }
+
+    #[test]
+    fn shell_icons_render_vectors_and_preserve_full_color_pngs() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nd-icons/lucide/icons/search.svg");
+        let bytes = icon_png(&path, 48).unwrap();
+        let image = Pixmap::decode_png(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (48, 48));
+        assert!(image.pixels().iter().any(|pixel| pixel.alpha() > 0));
+
+        let mut image = Pixmap::new(8, 8).unwrap();
+        image.fill(resvg::tiny_skia::Color::from_rgba8(10, 90, 220, 255));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("folder.png");
+        image.save_png(&path).unwrap();
+        let scaled = Pixmap::decode_png(&icon_png(&path, 32).unwrap()).unwrap();
+        assert_eq!(scaled.pixel(16, 16), image.pixel(4, 4));
     }
 }

@@ -56,7 +56,7 @@ dark), and it follows a change in Settings while the app runs. Grayscale text re
 fitting, the way Windows' own apps draw it on Mica.
 
 On the GPUI backend, text without a size uses the preset's body style (14 px on Fluent and
-Adwaita). On the Fluent preset, the last color source, the baked palette, is Fluent's own: WinUI 3's
+the Adwaita fallback). On the Fluent preset, the last color source, the baked palette, is Fluent's own: WinUI 3's
 Mica base, layer, and card fills, its text opacities, and the default accent. A Windows build with
 no system accent and the Fluent look drawn on another OS both read as Windows.
 
@@ -120,6 +120,28 @@ The file is read from `<config>/<app>/theme.toml`: `~/Library/Application Suppor
 `$XDG_CONFIG_HOME` (default `~/.config`) on Linux, and `%APPDATA%` on Windows.
 `ND_THEME_TOML=<path>` points somewhere else, and an empty value turns the source off. See
 [settings and config](../guides/settings-and-config.md) for the rest of the app's config files.
+
+## GNOME desktop settings
+
+On Linux, nd reads the desktop settings at launch and listens to the Settings portal.
+The Adwaita preset follows the icon theme, interface and monospace font families, interface
+font size and text scaling factor. A font size in points converts at 96 dpi before text scaling.
+For example, `Geist 11` at a scale of 1 gives a 14.67 px body. Headings, captions and line
+heights scale with it. See [Linux icon files](../components/index.md#linux-icon-files) for
+full-color file and folder icons.
+
+The color scheme, accent, high contrast, reduced motion and window button layout update in
+open windows. High contrast strengthens text and separators. Turning animations off also
+disables motion. The compositor controls which window buttons are available. On Wayland,
+GPUI follows the portal's cursor theme and size. Text fields respect GTK's middle-click paste
+preference.
+
+The OS palette also picks up direct hexadecimal `@define-color` entries in
+`$XDG_CONFIG_HOME/gtk-4.0/gtk.css` (normally `~/.config/gtk-4.0/gtk.css`). These include the
+window background and foreground, sidebar, card, popover, accent and status fills. A file with
+a dark window background applies to the dark scheme, and likewise for light. The app's
+`theme.toml` and matugen colors still take precedence. nd draws its own widgets and doesn't
+load GTK widget styles or evaluate CSS expressions.
 
 ## Matugen on Linux
 

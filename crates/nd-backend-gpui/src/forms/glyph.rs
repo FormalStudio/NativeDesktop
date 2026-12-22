@@ -1,5 +1,4 @@
-//! Every icon the controls draw, as alpha masks of `nd-icons`' Lucide shapes (Segoe Fluent
-//! Icons under the Fluent preset on Windows), plus the arcs of spinners and circular progress.
+//! Controls draw symbolic theme masks on Adwaita, Segoe Fluent Icons on Windows, and Lucide otherwise.
 
 use std::f32::consts::PI;
 
@@ -12,32 +11,32 @@ use nd_icons::{Seg, Shape};
 
 /// An icon drawn as one alpha mask: Lucide's strokes (round caps and joins), tinted by the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Glyph(Icon);
+pub(crate) struct Glyph(Icon, Option<&'static str>);
 
 #[allow(non_upper_case_globals)]
 impl Glyph {
-    pub const Check: Glyph = Glyph(Icon::Check);
-    pub const Dash: Glyph = Glyph(Icon::Minus);
-    pub const Minus: Glyph = Glyph(Icon::Minus);
-    pub const Plus: Glyph = Glyph(Icon::Plus);
-    pub const ChevronDown: Glyph = Glyph(Icon::ChevronDown);
-    pub const ChevronUp: Glyph = Glyph(Icon::ChevronUp);
-    pub const ChevronLeft: Glyph = Glyph(Icon::ChevronLeft);
-    pub const ChevronRight: Glyph = Glyph(Icon::ChevronRight);
-    pub const Search: Glyph = Glyph(Icon::Search);
-    pub const Clear: Glyph = Glyph(Icon::X);
-    pub const LocateFixed: Glyph = Glyph(Icon::LocateFixed);
-    pub const Person: Glyph = Glyph(Icon::User);
-    pub const Reveal: Glyph = Glyph(Icon::Eye);
+    pub const Check: Glyph = Self::of(Icon::Check);
+    pub const Dash: Glyph = Self::of(Icon::Minus);
+    pub const Minus: Glyph = Self::of(Icon::Minus);
+    pub const Plus: Glyph = Self::of(Icon::Plus);
+    pub const ChevronDown: Glyph = Self::of(Icon::ChevronDown);
+    pub const ChevronUp: Glyph = Self::of(Icon::ChevronUp);
+    pub const ChevronLeft: Glyph = Self::of(Icon::ChevronLeft);
+    pub const ChevronRight: Glyph = Self::of(Icon::ChevronRight);
+    pub const Search: Glyph = Self::of(Icon::Search);
+    pub const Clear: Glyph = Self::of(Icon::X);
+    pub const LocateFixed: Glyph = Self::of(Icon::LocateFixed);
+    pub const Person: Glyph = Self::of(Icon::User);
+    pub const Reveal: Glyph = Self::of(Icon::Eye);
 
-    pub fn of(icon: Icon) -> Self {
-        Glyph(icon)
+    pub const fn of(icon: Icon) -> Self {
+        Glyph(icon, None)
     }
 
     /// The glyph for a Lucide icon name (what a button's `icon` carries), when nd or the app
     /// has an icon by that name.
     pub fn named(name: &str) -> Option<Self> {
-        Icon::from_name(name).map(Glyph)
+        Icon::from_name(name).map(Self::of)
     }
 }
 
@@ -103,13 +102,9 @@ fn paint_glyph(
     window: &mut gpui::Window,
     cx: &gpui::App,
 ) {
-    let Some(shape) = glyph.0.shape() else { return };
     if bounds.size.width <= Pixels::ZERO {
         return;
     }
-    // Rounded so every frame of a box this size names the same atlas tile.
-    let units = (width / bounds.size.width * shape.size * 100.).round() / 100.;
-    let key = SharedString::from(format!("nd-glyph/{}/{units}", glyph.0.lucide()));
     let transformation = if turn == 0. {
         TransformationMatrix::unit()
     } else {
@@ -120,6 +115,27 @@ fn paint_glyph(
             .rotate(radians(turn))
             .translate(centre.scale(-scale))
     };
+    #[cfg(target_os = "linux")]
+    if ADWAITA.get()
+        && let Some((key, bytes)) = nd_icons::symbolic(
+            glyph.0,
+            glyph.1,
+            bounds.size.width.as_f32().round().max(1.) as u32,
+            window.scale_factor().ceil() as u32,
+        )
+        && window.paint_svg(bounds, key.into(), Some(&bytes), transformation, color, cx).is_ok()
+    {
+        return;
+    }
+    let bounds = if glyph.1.is_some() {
+        bounds.inset((bounds.size.width - gpui::px(12.)).max(Pixels::ZERO) / 2.)
+    } else {
+        bounds
+    };
+    let Some(shape) = glyph.0.shape() else { return };
+    // Rounded so every frame of a box this size names the same atlas tile.
+    let units = (width / bounds.size.width * shape.size * 100.).round() / 100.;
+    let key = SharedString::from(format!("nd-glyph/{}/{units}", glyph.0.lucide()));
     let _ = window.paint_svg(bounds, key, Some(svg(&shape, units).as_bytes()), transformation, color, cx);
 }
 
@@ -144,8 +160,8 @@ pub(crate) fn turned_glyph(
 
 /// `icon` drawn as [`glyph`] draws it, for chrome outside this crate (the OS hooks' window
 /// controls).
-pub fn icon_glyph(icon: Icon, size: Pixels, color: Hsla, width: Pixels) -> AnyElement {
-    glyph(Glyph(icon), size, color, width)
+pub fn icon_glyph(icon: Icon, symbolic: &'static str, size: Pixels, color: Hsla, width: Pixels) -> AnyElement {
+    glyph(Glyph(icon, Some(symbolic)), size, color, width)
 }
 
 /// `glyph` in a `size` square.
@@ -162,12 +178,17 @@ pub(crate) fn glyph(glyph: Glyph, size: Pixels, color: Hsla, width: Pixels) -> A
 }
 
 thread_local! {
+    #[cfg(target_os = "linux")]
+    static ADWAITA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
     /// Whether [`glyph`] draws from Segoe Fluent Icons, for the window being built: the
     /// Fluent preset on Windows, the one OS that ships the font.
     static ICON_FONT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub(crate) fn set_icon_font(theme: &nd_theme::Theme) {
+    #[cfg(target_os = "linux")]
+    ADWAITA.set(theme.preset == nd_theme::Preset::Adwaita);
     ICON_FONT.set(cfg!(target_os = "windows") && theme.preset == nd_theme::Preset::Fluent);
 }
 

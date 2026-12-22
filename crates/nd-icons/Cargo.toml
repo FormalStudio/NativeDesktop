@@ -3,7 +3,14 @@ name = "nd-icons"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-# The vendored Lucide icons are ISC (lucide/LICENSE).
-license = "MIT OR Apache-2.0 AND ISC"
+# Lucide icons are ISC (lucide/LICENSE), the adapted icon lookup is MIT (src/desktop/lookup/LICENSE).
+license = "(MIT OR Apache-2.0) AND MIT AND ISC"
 publish.workspace = true
 build = "build.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8.9"
+xdg-mime = "0.4"
+
+[dev-dependencies]
+tempfile = "3"

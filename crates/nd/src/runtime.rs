@@ -382,7 +382,7 @@ impl Application {
 #[cfg(any(not(target_os = "macos"), feature = "gpui"))]
 pub(crate) mod gpui_host {
     use crate::gpui_backend::GpuiBackend;
-    use nd_theme::{OsTheme, Preset, ThemeFiles, ThemeRefinement, ThemeRegistry};
+    use nd_theme::{Preset, ThemeFiles, ThemeRefinement, ThemeRegistry};
     use nd_ui::App;
 
     use crate::chrome::Patterns;
@@ -395,22 +395,8 @@ pub(crate) mod gpui_host {
             if cfg!(target_os = "macos") { Preset::forced().unwrap_or(Preset::Adwaita) } else { Preset::current() };
         let mut registry = ThemeRegistry::new(preset);
         if let Some(backend) = cx.backend_as::<GpuiBackend>() {
-            let palettes = backend.platform_palettes();
-            registry.set_os(OsTheme {
-                scheme: backend.platform_scheme(),
-                palettes,
-                fonts: nd_theme::fonts::resolve(),
-                metrics: nd_theme::SystemMetrics {
-                    reduce_motion: backend.platform_reduce_motion(),
-                    ..nd_theme::SystemMetrics::default()
-                },
-            });
-            // Called on a light or dark switch and when the system colours change (the accent).
-            let os = backend.clone();
-            backend.on_platform_scheme(move |app, scheme| {
-                let palettes = os.platform_palettes();
-                update_registry(app, |r| r.set_os(OsTheme { scheme: Some(scheme), palettes, ..r.os().clone() }));
-            });
+            registry.set_os(backend.platform_theme());
+            backend.on_platform_theme(|app, os| update_registry(app, |r| r.set_os(os)));
         }
         registry.set_app_override(app_theme);
         super::sources::load(&mut registry, files);

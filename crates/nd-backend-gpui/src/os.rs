@@ -28,6 +28,8 @@ pub struct ChromeContext {
     pub look: Look,
     /// The enclosing title row already dims its children when inactive.
     pub in_title_row: bool,
+    /// The controls' parent has the bounds of the whole title row, so they centre in its height.
+    pub fills_title_row: bool,
 }
 
 /// One frame about to be drawn, handed to [`OsHooks::frame_time`].
@@ -42,6 +44,12 @@ pub struct FrameRequest {
     /// The clock's previous frame.
     pub last: FrameTime,
 }
+
+/// GTK's middle-click paste preference. The primary selection itself remains available.
+#[cfg(target_os = "linux")]
+pub struct PrimaryPaste(pub bool);
+#[cfg(target_os = "linux")]
+impl gpui::Global for PrimaryPaste {}
 
 pub trait OsHooks: 'static {
     /// GPUI's app is up and the nd app is about to be built: fonts and app-wide platform state
@@ -107,14 +115,24 @@ pub trait OsHooks: 'static {
     /// The window closed; per-window state can go.
     fn window_closed(&self, _window: WindowId) {}
 
+    /// A single snapshot for the app and backend theme registries.
+    fn os_theme(&self) -> nd_theme::OsTheme {
+        nd_theme::OsTheme {
+            palettes: self.os_palettes(),
+            fonts: nd_theme::fonts::resolve(),
+            metrics: nd_theme::SystemMetrics { reduce_motion: self.reduce_motion(), ..Default::default() },
+            ..Default::default()
+        }
+    }
+
     /// The OS's own colours (the system accent) for both schemes, read at launch and again
-    /// whenever the callback from [`OsHooks::on_os_colors_changed`] fires.
+    /// whenever the callback from [`OsHooks::on_os_settings_changed`] fires.
     fn os_palettes(&self) -> nd_theme::SchemePalettes {
         nd_theme::SchemePalettes::default()
     }
 
-    /// Installs the one callback the OS crate calls when the system colours change.
-    fn on_os_colors_changed(&self, _changed: Rc<dyn Fn(&mut gpui::App)>) {}
+    /// Installs the one callback the OS crate calls when desktop settings change.
+    fn on_os_settings_changed(&self, _cx: &mut gpui::App, _changed: Rc<dyn Fn(&mut gpui::App)>) {}
 
     /// The user turned animations off (Windows' "Animation effects", GNOME's "Animations"):
     /// `Some(true)` makes nd skip motion. `None` when the OS gives no answer.

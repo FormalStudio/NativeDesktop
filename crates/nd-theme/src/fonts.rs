@@ -28,7 +28,7 @@ pub struct SystemFonts {
 pub use mac::resolve;
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-pub use desktop::resolve;
+pub use desktop::{desktop_fonts, resolve};
 
 /// Segoe UI Variable's text optical size, the WinUI 3 body font.
 #[cfg(windows)]
@@ -140,22 +140,59 @@ mod desktop {
     use super::SystemFonts;
 
     pub fn resolve() -> SystemFonts {
-        let body: [fn() -> Option<String>; 3] =
-            [|| dconf("font-name"), || settings_ini("gtk-font-name"), || gsettings("font-name")];
-        let mono: [fn() -> Option<String>; 2] = [|| dconf("monospace-font-name"), || gsettings("monospace-font-name")];
-        let pick = |sources: &[fn() -> Option<String>], generic: &str| {
-            sources
-                .iter()
-                .find_map(|source| source().and_then(|d| pango_family(&d)).filter(|f| fontconfig::has_family(f)))
-                .or_else(|| fontconfig::default_family(generic))
-                .map(Into::into)
-        };
+        desktop_fonts(None, None, None)
+    }
+
+    /// The portal's Pango descriptions, with the local desktop as fallback.
+    pub fn desktop_fonts(body: Option<&str>, mono: Option<&str>, scale: Option<f32>) -> SystemFonts {
+        use std::sync::LazyLock;
+        static BODY: LazyLock<Option<String>> = LazyLock::new(|| {
+            dconf("font-name").or_else(|| settings_ini("gtk-font-name")).or_else(|| gsettings("font-name"))
+        });
+        static MONO: LazyLock<Option<String>> =
+            LazyLock::new(|| dconf("monospace-font-name").or_else(|| gsettings("monospace-font-name")));
+        let body = body.or_else(|| BODY.as_deref());
+        let mono = mono.or_else(|| MONO.as_deref());
+        let matched = fontconfig::resolve(body.and_then(pango_family), "sans-serif");
+        let text_styles = scale.map(|s| scaled_styles(body, s, matched.line_height()));
         SystemFonts {
-            body: pick(&body, "sans-serif"),
+            body: matched.family.map(Into::into),
             rounded: None,
-            mono: pick(&mono, "monospace"),
-            text_styles: None,
+            mono: fontconfig::resolve(mono.and_then(pango_family), "monospace").family.map(Into::into),
+            text_styles,
         }
+    }
+
+    fn pango_description(description: &str) -> &str {
+        description.split(" @").next().unwrap_or_default().split(" #").next().unwrap_or_default()
+    }
+
+    pub(super) fn scaled_styles(description: Option<&str>, scale: f32, line_ratio: Option<f32>) -> crate::TextStyles {
+        use crate::{Metrics, Preset, TextStyle};
+        let mut styles = Metrics::preset(Preset::Adwaita).text_styles;
+        let base = styles[TextStyle::Body].size.as_f32();
+        let size = description
+            .and_then(|s| pango_description(s).split_whitespace().next_back())
+            .and_then(|s| {
+                if let Some(px) = s.strip_suffix("px") {
+                    px.parse::<f32>().ok()
+                } else {
+                    s.parse::<f32>().ok().map(|pt| pt * 96. / 72.)
+                }
+            })
+            .filter(|s| s.is_finite() && *s > 0.)
+            .unwrap_or(crate::preset::ADWAITA_BODY_PX);
+        let factor = size / base * if scale.is_finite() && scale > 0. { scale } else { 1. };
+        for style in TextStyle::ALL {
+            styles[style].size *= factor;
+            styles[style].line_height *= factor;
+        }
+        if let Some(ratio) = line_ratio {
+            let body = &mut styles[TextStyle::Body];
+            let height = body.size * ratio;
+            body.line_height = (height - height * (4. * f32::EPSILON)).ceil();
+        }
+        styles
     }
 
     /// A GVariant string as `gsettings` and `dconf` print it: `'Adwaita Sans 11'`.
@@ -237,7 +274,7 @@ mod desktop {
     /// The family of a Pango font description (`Adwaita Sans Bold 11`): the size and style
     /// words dropped, the first of a comma-separated list kept.
     pub(super) fn pango_family(description: &str) -> Option<String> {
-        let family = description.split(',').next()?;
+        let family = pango_description(description).split(',').next()?;
         let mut words: Vec<&str> = family.split_whitespace().collect();
         if words.last().is_some_and(|w| w.trim_end_matches("px").parse::<f32>().is_ok()) {
             words.pop();
@@ -250,22 +287,47 @@ mod desktop {
     }
 
     mod fontconfig {
-        use std::ffi::{CStr, CString};
+        use std::ffi::{CStr, CString, OsStr};
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::PathBuf;
 
-        use fontconfig_sys::constants::FC_FAMILY;
+        use fontconfig_sys::constants::{FC_FAMILY, FC_FILE, FC_INDEX};
         use fontconfig_sys::{
             FcChar8, FcConfigSubstitute, FcDefaultSubstitute, FcFontMatch, FcMatchPattern, FcPatternAddString,
-            FcPatternCreate, FcPatternDestroy, FcPatternGetString, FcResultMatch, FcResultNoMatch,
+            FcPatternCreate, FcPatternDestroy, FcPatternGetInteger, FcPatternGetString, FcResultMatch, FcResultNoMatch,
         };
 
-        /// Every family name on fontconfig's best match for `family`.
-        fn matched(family: &str) -> Vec<String> {
-            let Ok(name) = CString::new(family) else { return Vec::new() };
-            let mut families = Vec::new();
+        #[derive(Default)]
+        pub(super) struct Match {
+            pub family: Option<String>,
+            file: Option<PathBuf>,
+            index: u32,
+        }
+
+        impl Match {
+            pub fn line_height(&self) -> Option<f32> {
+                let data = std::fs::read(self.file.as_ref()?).ok()?;
+                let face = ttf_parser::Face::parse(&data, self.index).ok()?;
+                let height = f32::from(face.ascender()) - f32::from(face.descender());
+                (height > 0.).then(|| height / f32::from(face.units_per_em()))
+            }
+        }
+
+        pub fn resolve(family: Option<String>, generic: &str) -> Match {
+            if let Some(family) = family
+                && let Some(font) = matched(&family, true)
+            {
+                return font;
+            }
+            matched(generic, false).unwrap_or_default()
+        }
+
+        fn matched(family: &str, exact: bool) -> Option<Match> {
+            let name = CString::new(family).ok()?;
             unsafe {
                 let pattern = FcPatternCreate();
                 if pattern.is_null() {
-                    return families;
+                    return None;
                 }
                 FcPatternAddString(pattern, FC_FAMILY.as_ptr(), name.as_ptr().cast::<FcChar8>());
                 FcConfigSubstitute(std::ptr::null_mut(), pattern, FcMatchPattern);
@@ -274,34 +336,117 @@ mod desktop {
                 let font = FcFontMatch(std::ptr::null_mut(), pattern, &mut result);
                 FcPatternDestroy(pattern);
                 if font.is_null() {
-                    return families;
+                    return None;
                 }
                 let mut value: *mut FcChar8 = std::ptr::null_mut();
+                let mut found = Match::default();
                 let mut index = 0;
                 while FcPatternGetString(font, FC_FAMILY.as_ptr(), index, &mut value) == FcResultMatch {
-                    families.push(CStr::from_ptr(value.cast()).to_string_lossy().into_owned());
+                    let actual = CStr::from_ptr(value.cast()).to_string_lossy();
+                    if !exact || actual.eq_ignore_ascii_case(family) {
+                        found.family = Some(if exact { family.to_owned() } else { actual.into_owned() });
+                        break;
+                    }
                     index += 1;
                 }
+                if FcPatternGetString(font, FC_FILE.as_ptr(), 0, &mut value) == FcResultMatch {
+                    let path = CStr::from_ptr(value.cast()).to_bytes();
+                    found.file = Some(OsStr::from_bytes(path).into());
+                    // FreeType stores the named instance above the collection's face index.
+                    let mut face = 0;
+                    FcPatternGetInteger(font, FC_INDEX.as_ptr(), 0, &mut face);
+                    found.index = face as u32 & 0xffff;
+                }
                 FcPatternDestroy(font);
+                found.family.is_some().then_some(found)
             }
-            families
-        }
-
-        /// What fontconfig substitutes for a generic family (`sans-serif`, `monospace`).
-        pub fn default_family(generic: &str) -> Option<String> {
-            matched(generic).into_iter().next()
-        }
-
-        /// Whether `family` is installed, rather than substituted.
-        pub fn has_family(family: &str) -> bool {
-            matched(family).iter().any(|f| f.eq_ignore_ascii_case(family))
         }
     }
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
 mod tests {
-    use super::desktop::pango_family;
+    use super::desktop::{pango_family, scaled_styles};
+
+    #[test]
+    fn gnome_points_and_pixels_scale_every_role_and_its_leading() {
+        use crate::TextStyle::*;
+        let styles = scaled_styles(Some("Geist 11"), 1.5, None);
+        assert!((styles[Body].size.as_f32() - 22.).abs() < 0.001);
+        assert!(styles[Caption1].size.as_f32() > 18.);
+        assert!(styles[Body].line_height.as_f32() > 30.);
+        assert_eq!(scaled_styles(Some("Geist 14px"), 1., None)[Body].size.as_f32(), 14.);
+    }
+
+    #[test]
+    fn integral_body_line_height_does_not_gain_a_pixel() {
+        use crate::{Metrics, Preset, TextStyle::Body};
+        for (font, scale, ratio, line) in [("Sans 13", 1.25, 1.2, 26.), ("Sans 22", 1.2, 1.25, 44.)] {
+            let styles = scaled_styles(Some(font), scale, Some(ratio));
+            assert_eq!(styles[Body].line_height.as_f32(), line);
+            let mut metrics = Metrics::preset(Preset::Adwaita);
+            metrics.scale_adwaita_controls(styles);
+            assert_eq!(metrics.control.regular.as_f32(), line + 10.);
+        }
+    }
+
+    #[test]
+    fn fractional_body_line_height_rounds_up() {
+        use crate::TextStyle::Body;
+        let styles = scaled_styles(Some("Sans 22px"), 1., Some(1.2));
+        assert_eq!(styles[Body].line_height.as_f32(), 27.);
+    }
+
+    #[test]
+    fn desktop_body_uses_the_installed_faces_line_height() {
+        use crate::TextStyle::Body;
+        for (family, lines) in [("Adwaita Sans", [18., 23., 27.]), ("Geist", [20., 24., 29.])] {
+            for (scale, line) in [1., 1.25, 1.5].into_iter().zip(lines) {
+                let fonts = super::desktop_fonts(Some(&format!("{family} 11")), Some("Monospace 11"), Some(scale));
+                if fonts.body.as_deref() == Some(family) {
+                    assert_eq!(fonts.text_styles.unwrap()[Body].line_height.as_f32(), line, "{family} at {scale}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fallback_queries_run_once_across_settings_changes() {
+        use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+
+        if let Some(log) = env::var_os("ND_FONT_QUERY_LOG") {
+            super::desktop_fonts(None, None, Some(1.));
+            let first = fs::read_to_string(&log).unwrap();
+            assert!(first.contains("font-name") && first.contains("monospace-font-name"));
+            super::desktop_fonts(None, None, Some(1.25));
+            assert_eq!(fs::read_to_string(log).unwrap(), first);
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["dconf", "gsettings"] {
+            let bin = dir.path().join(name);
+            fs::write(&bin, "#!/bin/sh\necho \"$@\" >> \"$ND_FONT_QUERY_LOG\"\n").unwrap();
+            fs::set_permissions(bin, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let status = Command::new(env::current_exe().unwrap())
+            .arg("fallback_queries_run_once_across_settings_changes")
+            .env("ND_FONT_QUERY_LOG", dir.path().join("queries"))
+            .env("PATH", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn pango_variations_and_features_follow_the_size() {
+        for suffix in [" @wght=400", " #ss01=1", " @wght=400,wdth=90 #liga=0"] {
+            let description = format!("Inter Variable 11{suffix}");
+            assert_eq!(pango_family(&description).as_deref(), Some("Inter Variable"));
+            assert_eq!(scaled_styles(Some(&description), 1., None), scaled_styles(Some("Inter Variable 11"), 1., None));
+        }
+    }
 
     #[test]
     fn pango_descriptions_give_their_family() {

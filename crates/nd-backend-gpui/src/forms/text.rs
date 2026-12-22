@@ -1174,7 +1174,7 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
     chrome = if f.multiline {
         chrome.flex_col().py(look.padding_y).overflow_hidden()
     } else {
-        chrome.flex_row().items_center().h(look.control_height).min_w(look.field_min_width)
+        chrome.flex_row().items_center().h(look.entry_height()).min_w(look.field_min_width)
     };
     if !f.enabled {
         return chrome.opacity(look.disabled_opacity);
@@ -1245,6 +1245,9 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
         let (editor, sink) = (editor.clone(), ctl.sink.clone());
         move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
             let (editor, sink, position) = (editor.clone(), sink.clone(), event.position);
+            if cx.try_global::<crate::os::PrimaryPaste>().is_some_and(|p| !p.0) {
+                return;
+            }
             let read = cx.read_from_primary_async();
             window
                 .spawn(cx, async move |cx| {
@@ -1432,7 +1435,7 @@ pub(crate) fn text_field(
     // Only macOS has a larger field size; libadwaita's entries and WinUI's AutoSuggestBox
     // (a sidebar's search) stay at the control height and radius.
     if p.large && b.theme().preset == nd_theme::Preset::MacOs {
-        field = field.h(look.control_height * 1.5).rounded_full();
+        field = field.h(look.entry_height() * 1.5).rounded_full();
     }
     if p.field != FieldStyle::Secure {
         field = field.aria_value(p.text.clone());
@@ -1806,7 +1809,7 @@ pub(crate) fn combo_box(
         .flex_none()
         .items_center()
         .justify_center()
-        .size(look.control_height - px(8.))
+        .size(look.entry_height() - px(8.))
         .rounded(look.radius)
         .child(glyph(Glyph::ChevronDown, look.chevron_size, look.chevron_color, look.glyph_stroke));
     if p.enabled {

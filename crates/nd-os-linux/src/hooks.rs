@@ -23,6 +23,7 @@ use std::rc::Rc;
 use nd_backend_gpui::occlusion::Occluding;
 use nd_backend_gpui::{ChromeContext, FrameRequest, Look, OsHooks, icon_glyph};
 use nd_core::{FrameTime, WindowId};
+use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled,
     div, point, px,
@@ -31,10 +32,11 @@ use nd_icons::Icon;
 use nd_theme::color::with_alpha;
 use nd_ui::TitlebarInsets;
 
-use crate::chrome::{self, ButtonLayout, Control, ControlMetrics, Decorations, Frame};
-use crate::window::{REQUESTED_DECORATIONS, button_layout, chrome_state, perform};
+use crate::chrome::{self, Control, ControlMetrics, Decorations, Frame};
+use crate::desktop::Desktop;
+use crate::window::{REQUESTED_DECORATIONS, chrome_state, perform};
 
-/// The height the controls centre in: libadwaita's header bar without the line under it.
+/// The least height the controls centre in: libadwaita's header bar without the line under it.
 pub const TITLEBAR_HEIGHT: f32 = 46.;
 
 /// libadwaita's header bar.
@@ -51,9 +53,8 @@ pub struct LinuxHooks {
     app_id: String,
     metrics: ControlMetrics,
     diag: bool,
-    /// Read when a window opens and when the desktop changes it; the hooks that draw are not
-    /// handed GPUI's app.
-    layout: Rc<RefCell<ButtonLayout>>,
+    desktop: Rc<RefCell<Desktop>>,
+    listener: RefCell<Option<gpui::Task<()>>>,
     /// Flyouts, which take no controls and no frame.
     popups: RefCell<HashSet<WindowId>>,
     reported: RefCell<HashMap<WindowId, String>>,
@@ -65,14 +66,15 @@ impl LinuxHooks {
             app_id: app_id.into(),
             metrics: ControlMetrics::default(),
             diag: std::env::var_os("ND_DIAG_WINDOW").is_some_and(|v| v == "1"),
-            layout: Rc::default(),
+            desktop: Rc::default(),
+            listener: RefCell::default(),
             popups: RefCell::default(),
             reported: RefCell::default(),
         }
     }
 
     fn plan(&self, window: WindowId, gpui_window: &gpui::Window) -> chrome::ChromePlan {
-        let state = chrome_state(gpui_window, &self.layout.borrow());
+        let state = chrome_state(gpui_window, &self.desktop.borrow().layout);
         let plan = chrome::plan(&state, self.metrics);
         if self.diag {
             let line = chrome::describe(&state, &plan);
@@ -93,11 +95,11 @@ impl LinuxHooks {
         let maximized = gpui_window.is_maximized();
         let tint = |share: f32| with_alpha(look.text, look.text.a * share);
         let button = |control: Control| {
-            let icon = match control {
-                Control::Minimize => Icon::Minus,
-                Control::Maximize if maximized => Icon::Copy,
-                Control::Maximize => Icon::Square,
-                Control::Close => Icon::X,
+            let (icon, name) = match control {
+                Control::Minimize => (Icon::Minus, "window-minimize-symbolic"),
+                Control::Maximize if maximized => (Icon::Copy, "window-restore-symbolic"),
+                Control::Maximize => (Icon::Square, "window-maximize-symbolic"),
+                Control::Close => (Icon::X, "window-close-symbolic"),
             };
             let (hover, active) = (tint(0.15), tint(0.3));
             let circle = div()
@@ -110,7 +112,7 @@ impl LinuxHooks {
                 .bg(tint(0.1))
                 .group_hover(control.name(), move |s| s.bg(hover))
                 .group_active(control.name(), move |s| s.bg(active))
-                .child(icon_glyph(icon, px(12.), look.text, px(2.)));
+                .child(icon_glyph(icon, name, px(16.), look.text, px(2.)));
             div()
                 .id(control.name())
                 .group(control.name())
@@ -126,7 +128,6 @@ impl LinuxHooks {
             .flex()
             .flex_row()
             .items_center()
-            .h(px(TITLEBAR_HEIGHT))
             .px(px(m.edge - m.margin))
             .gap(px(m.spacing - 2. * m.margin))
             .opacity(control_opacity(gpui_window.is_window_active(), cx.in_title_row))
@@ -184,31 +185,18 @@ impl OsHooks for LinuxHooks {
         }
     }
 
-    /// GNOME's "Animations" switch (`org.gnome.desktop.interface enable-animations`), which
-    /// libadwaita honours; a desktop without the schema gives no answer.
-    fn reduce_motion(&self) -> Option<bool> {
-        match interface_setting("enable-animations")?.as_str() {
-            "false" => Some(true),
-            "true" => Some(false),
-            _ => None,
-        }
+    fn app_started(&self, cx: &mut gpui::App) {
+        let desktop = Desktop::read();
+        desktop.apply(cx);
+        *self.desktop.borrow_mut() = desktop;
     }
 
-    /// GNOME's accent colour (`org.gnome.desktop.interface accent-color`), which libadwaita
-    /// apps take; a matugen palette or `theme.toml` above it in the chain still wins.
-    fn os_palettes(&self) -> nd_theme::SchemePalettes {
-        interface_setting("accent-color").and_then(|name| accent_palettes(&name)).unwrap_or_default()
+    fn os_theme(&self) -> nd_theme::OsTheme {
+        self.desktop.borrow().theme()
     }
 
-    fn window_opened(&self, _window: WindowId, gpui_window: &mut gpui::Window, cx: &mut gpui::App) {
-        *self.layout.borrow_mut() = button_layout(cx);
-        let layout = self.layout.clone();
-        gpui_window
-            .observe_button_layout_changed(move |window, cx| {
-                *layout.borrow_mut() = button_layout(cx);
-                window.refresh();
-            })
-            .detach();
+    fn on_os_settings_changed(&self, cx: &mut gpui::App, changed: Rc<dyn Fn(&mut gpui::App)>) {
+        *self.listener.borrow_mut() = Some(Desktop::listen(self.desktop.clone(), cx, changed));
     }
 
     fn titlebar_insets(&self, window: WindowId, gpui_window: &gpui::Window) -> Option<TitlebarInsets> {
@@ -228,18 +216,27 @@ impl OsHooks for LinuxHooks {
         let element = match cx.at {
             None if cx.embedded => {
                 let all: Vec<Control> = plan.controls().collect();
-                row(&all).h_auto().flex_none().into_any_element()
+                row(&all).flex_none().into_any_element()
             }
             Some(at) => {
                 let all: Vec<Control> = plan.controls().collect();
-                row(&all).absolute().left(px(at.x)).top(px(at.y)).into_any_element()
+                row(&all).absolute().left(px(at.x)).top(px(at.y)).h(px(TITLEBAR_HEIGHT)).into_any_element()
             }
             None => {
                 let leading = (!plan.leading.is_empty())
-                    .then(|| Occluding::chrome(row(&plan.leading).absolute().top_0().left_0()));
+                    .then(|| Occluding::chrome(row(&plan.leading).absolute().top_0().bottom_0().left_0()));
                 let trailing = (!plan.trailing.is_empty())
-                    .then(|| Occluding::chrome(row(&plan.trailing).absolute().top_0().right_0()));
-                div().absolute().top_0().left_0().right_0().children(leading).children(trailing).into_any_element()
+                    .then(|| Occluding::chrome(row(&plan.trailing).absolute().top_0().bottom_0().right_0()));
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .min_h(px(TITLEBAR_HEIGHT))
+                    .when(cx.fills_title_row, |d| d.bottom(px(1.)))
+                    .children(leading)
+                    .children(trailing)
+                    .into_any_element()
             }
         };
         Some(element)
@@ -292,51 +289,6 @@ impl OsHooks for LinuxHooks {
     }
 }
 
-/// One key of `org.gnome.desktop.interface`, unquoted; `None` without the schema.
-fn interface_setting(key: &str) -> Option<String> {
-    let out = std::process::Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", key])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    let value = String::from_utf8_lossy(&out.stdout).trim().trim_matches('\'').to_owned();
-    (out.status.success() && !value.is_empty()).then_some(value)
-}
-
-/// libadwaita's accent for GNOME's accent name (`_colors.scss`), as the accent fill with white
-/// on it, and its 25% over the view as the selection and the container (40% on dark).
-fn accent_palettes(name: &str) -> Option<nd_theme::SchemePalettes> {
-    use nd_theme::color::{over, parse_hex};
-    let hex = match name {
-        "blue" => "#3584e4",
-        "teal" => "#2190a4",
-        "green" => "#3a944a",
-        "yellow" => "#c88800",
-        "orange" => "#ed5b00",
-        "red" => "#e62d42",
-        "pink" => "#d56199",
-        "purple" => "#9141ac",
-        "slate" => "#6f8396",
-        _ => return None,
-    };
-    let accent = parse_hex(hex)?;
-    let scheme = |view: &str, share: f32, ink: &str| {
-        let tint = with_alpha(accent, share);
-        nd_theme::PaletteRefinement {
-            accent: Some(accent),
-            on_accent: parse_hex("#ffffff"),
-            selection: Some(tint),
-            accent_container: parse_hex(view).map(|v| over(tint, v)),
-            on_accent_container: parse_hex(ink),
-            ..Default::default()
-        }
-    };
-    Some(nd_theme::SchemePalettes {
-        light: scheme("#ffffff", 0.25, "#000006cc"),
-        dark: scheme("#1d1d20", 0.4, "#ffffff"),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,15 +300,6 @@ mod tests {
             assert_eq!(control_opacity(active, false), row);
             assert_eq!(control_opacity(active, true) * row, row);
         }
-    }
-
-    #[test]
-    fn gnome_accent_names_map_to_libadwaitas_colours() {
-        let teal = accent_palettes("teal").expect("teal");
-        assert_eq!(teal.light.accent, nd_theme::color::parse_hex("#2190a4"));
-        assert_eq!(teal.dark.accent, teal.light.accent);
-        assert!(teal.light.accent_container.is_some_and(|c| c.a > 0.99), "the container is opaque");
-        assert!(accent_palettes("chartreuse").is_none());
     }
 
     #[test]
