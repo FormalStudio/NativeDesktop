@@ -107,6 +107,15 @@ impl crate::GpuiBackend {
             if self.sidebar_expanded(scaffold) {
                 self.dismiss_sidebar(scaffold);
             } else {
+                if let Some(reveal) = self.reveals.borrow_mut().remove(&pane) {
+                    let now = nd_core::time::Instant::now();
+                    let from = reveal.progress(now);
+                    if from > 0. {
+                        let width = reveal.area.map(|area| area.size.width);
+                        let slide = PaneSlide { open: true, from, since: now, width, drawn: None, floated: false };
+                        self.pane_slides.borrow_mut().insert(pane, slide);
+                    }
+                }
                 self.overlaid_sidebars.borrow_mut().insert(scaffold);
                 state.events.emitter(pane).emit(SidebarRevealed { revealed: true });
             }

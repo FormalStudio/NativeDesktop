@@ -1366,6 +1366,35 @@ mod gate_m6 {
         assert!(o.log.borrow().collapsed.is_empty());
     }
 
+    pub fn gpui_narrow_edge_panel_reverses_from_its_closing_position() {
+        let kind = Kind::Sidebar { collapsed: false, controlled: true, edge: true };
+        let mut o = open_hooked(kind, Preset::Adwaita, Scheme::Light, false, 509.);
+        o.move_to(350.);
+        o.move_to(2.);
+        o.move_to(100.);
+        o.past_slide();
+        assert_eq!(std::mem::take(&mut o.log.borrow_mut().revealed), [true]);
+        let toggle = |o: &mut Opened| {
+            o.cx.update(|cx| o.host.update(cx, |app| app.window_command(o.window, WindowCommand::ToggleSidebar)));
+        };
+        toggle(&mut o);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        settle(&mut o.cx, &o.host);
+        let closing = o.node("folders").bounds.unwrap();
+        assert!(closing.origin.x < 0. && closing.origin.x + closing.size.width > 0., "{closing:?}");
+        toggle(&mut o);
+        settle(&mut o.cx, &o.host);
+        let opening = o.node("folders").bounds.expect("the panel stays visible when it turns");
+        let visible = closing.origin.x + closing.size.width;
+        assert!(
+            opening.origin.x + opening.size.width > visible / 2. && opening.origin.x < 0.,
+            "{closing:?} -> {opening:?}"
+        );
+        o.past_slide();
+        assert_eq!(o.node("folders").bounds.unwrap().origin.x, 0.);
+        assert_eq!(o.log.borrow().revealed, [false, true]);
+    }
+
     pub fn gpui_narrow_edge_panel_slides_out_on_toggle_and_selection() {
         let kind = Kind::Sidebar { collapsed: false, controlled: true, edge: true };
         let mut o = open_hooked(kind, Preset::Adwaita, Scheme::Light, false, 509.);
@@ -1887,6 +1916,10 @@ fn main() {
         (
             "gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint",
             gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint,
+        ),
+        (
+            "gate_m6::gpui_narrow_edge_panel_reverses_from_its_closing_position",
+            gate_m6::gpui_narrow_edge_panel_reverses_from_its_closing_position,
         ),
         (
             "gate_m6::gpui_narrow_edge_panel_slides_out_on_toggle_and_selection",
