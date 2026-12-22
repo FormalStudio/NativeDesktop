@@ -78,10 +78,14 @@ pub(crate) fn platform_inputs(input: &SyntheticInput) -> Vec<PlatformInput> {
 }
 
 /// A wheel turn at `p` that scrolls the content under it by `dx`, `dy` (down and right positive).
-pub(crate) fn wheel(p: nd_core::Point, dx: f32, dy: f32) -> PlatformInput {
+pub(crate) fn wheel(p: nd_core::Point, dx: f32, dy: f32, notched: bool) -> PlatformInput {
     PlatformInput::Scroll(gpui::ScrollEvent {
         position: at(p),
-        delta: gpui::ScrollDelta::Pixels(point(px(-dx), px(-dy))),
+        delta: if notched {
+            gpui::ScrollDelta::Lines(point(-dx / nd_gesture::WHEEL_LINE, -dy / nd_gesture::WHEEL_LINE))
+        } else {
+            gpui::ScrollDelta::Pixels(point(px(-dx), px(-dy)))
+        },
         modifiers: Modifiers::default(),
         touch_phase: gpui::TouchPhase::Moved,
         source: gpui::ScrollSource::Pointer,

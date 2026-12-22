@@ -754,19 +754,26 @@ impl X11WindowState {
                 ),
             )?;
 
-            let mut xi_event_mask = xinput::XIEventMask::MOTION
+            let xi_event_mask = xinput::XIEventMask::MOTION
                 | xinput::XIEventMask::BUTTON_PRESS
                 | xinput::XIEventMask::BUTTON_RELEASE
                 | xinput::XIEventMask::ENTER
                 | xinput::XIEventMask::LEAVE;
+            let mut mask = vec![xi_event_mask];
             if supports_xinput_gestures {
-                // x11rb 0.13 doesn't define XIEventMask constants for gesture
-                // events, so we construct them from the event opcodes (each
-                // XInput event type N maps to mask bit N).
-                xi_event_mask |=
-                    xinput::XIEventMask::from(1u32 << xinput::GESTURE_PINCH_BEGIN_EVENT)
-                        | xinput::XIEventMask::from(1u32 << xinput::GESTURE_PINCH_UPDATE_EVENT)
-                        | xinput::XIEventMask::from(1u32 << xinput::GESTURE_PINCH_END_EVENT);
+                // XI_GestureSwipeEnd is bit 32, the first bit of the second mask word.
+                for code in [
+                    xinput::GESTURE_PINCH_BEGIN_EVENT,
+                    xinput::GESTURE_PINCH_UPDATE_EVENT,
+                    xinput::GESTURE_PINCH_END_EVENT,
+                    xinput::GESTURE_SWIPE_BEGIN_EVENT,
+                    xinput::GESTURE_SWIPE_UPDATE_EVENT,
+                    xinput::GESTURE_SWIPE_END_EVENT,
+                ] {
+                    let word = usize::from(code / 32);
+                    mask.resize(word + 1, xinput::XIEventMask::default());
+                    mask[word] |= xinput::XIEventMask::from(1u32 << (code % 32));
+                }
             }
             check_reply(
                 || "X11 XiSelectEvents failed.",
@@ -774,7 +781,7 @@ impl X11WindowState {
                     x_window,
                     &[xinput::EventMask {
                         deviceid: XINPUT_ALL_DEVICE_GROUPS,
-                        mask: vec![xi_event_mask],
+                        mask,
                     }],
                 ),
             )?;

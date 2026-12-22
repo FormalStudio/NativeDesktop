@@ -187,7 +187,7 @@ Rows are the same on every backend. Only the container differs:
 | List, table | View-based `NSTableView` | The GPUI presenter, an element of our own |
 | Tree | `NSOutlineView` | GPUI presenter with drawn disclosure |
 | Grid | `NSCollectionView` | GPUI presenter |
-| Scrolling | `NSScrollView`: native momentum and elastic overscroll | Framework momentum and rubber band |
+| Scrolling | `NSScrollView`: native momentum and elastic overscroll | Framework momentum, with an edge glow on Linux under Adwaita |
 | Row actions | Drawn in the row view, from the table's horizontal scroll gestures | Drawn, with a direction lock against the list |
 | Keyed update | `insertRows`, `removeRows` | Applied directly |
 

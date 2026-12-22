@@ -402,6 +402,7 @@ pub(crate) struct Build<'a> {
     pub wake: Wake,
     pub hooks: &'a Rc<dyn OsHooks>,
     pub window_id: nd_core::WindowId,
+    pub(crate) trackpad_roots: Rc<RefCell<Vec<(gpui::HitboxId, NodeId)>>>,
     /// The frame's display time in seconds, which drawn animations sample.
     pub time: f64,
     registry: &'a ThemeRegistry,
@@ -440,6 +441,8 @@ impl<'a> Build<'a> {
         window_id: nd_core::WindowId,
     ) -> Self {
         let theme = registry.window_theme(window_id).clone();
+        #[cfg(target_os = "linux")]
+        backend.gestures.set_adwaita(window_id, theme.preset == Preset::Adwaita);
         crate::forms::glyph::set_icon_font(&theme);
         let ink = Ink {
             text: theme.text.primary,
@@ -457,6 +460,7 @@ impl<'a> Build<'a> {
             wake,
             hooks,
             window_id,
+            trackpad_roots: Rc::default(),
             time: 0.,
             registry,
             ink: RefCell::new(vec![ink]),
@@ -955,6 +959,8 @@ impl<'a> Build<'a> {
             sidebar,
             disclosure_color: self.top().text,
             edges: crate::scrollbar::adwaita_edge_colors(&theme),
+            #[cfg(target_os = "linux")]
+            dark: theme.is_dark(),
             focus,
             accent: theme.accent,
             ring_color: crate::forms::FormLook::of(&theme).focus_ring,
@@ -1027,7 +1033,22 @@ impl<'a> Build<'a> {
                 }
                 shifted.extend(edges);
             }
+            #[cfg(target_os = "linux")]
+            if let Some(glow) = self.overshoot(id, &style, window) {
+                shifted.push(glow);
+            }
             shifted
+        } else {
+            children
+        };
+        let x = if props.gestures.navigate && !props.gestures.swipe_page {
+            gestures.navigation_offset(self.window_id, id)
+        } else {
+            0.
+        };
+        let children = if x != 0. {
+            style.overflow.x = Some(gpui::Overflow::Hidden);
+            children.into_iter().map(|child| crate::gestures::offset(child, gpui::point(px(x), px(0.)))).collect()
         } else {
             children
         };

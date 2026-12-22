@@ -24,6 +24,8 @@ pub mod nav;
 pub mod occlusion;
 pub mod os;
 mod overlay;
+#[cfg(target_os = "linux")]
+mod overshoot;
 mod pane_resize;
 pub mod render;
 mod reveal;

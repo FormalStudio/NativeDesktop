@@ -19,7 +19,7 @@ handler gets the same event type, always on the UI thread and never from inside 
 | `.on_long_press` | `LongPressEvent { position, phase }` | Fires after 0.5 s without movement |
 | `.on_drag` | `DragEvent` | Any direction. For one axis, use `.on_drag_axis(axis, ..)` |
 | `.on_middle_click` | `MiddleClickEvent { position, modifiers }` | The middle button released in place |
-| `.on_navigate` | `NavigateEvent { direction }` | The mouse's back and forward buttons, and the three-finger swipe on macOS |
+| `.on_navigate` | `NavigateEvent { direction }` | Back and forward mouse buttons, a two-finger page swipe on Linux and a three-finger swipe on macOS |
 
 A press is a tap until it moves more than 4 points. After that, a drag can claim it. Positions
 are in window coordinates.
@@ -111,29 +111,56 @@ the zoom crosses 100%:
 - `.on_force_click` is a deep press on a Force Touch trackpad. `.on_smart_magnify` is the
   two-finger double tap.
 
-Where these events arrive:
+| Gesture | macOS | Wayland | X11 | Windows and web |
+| --- | --- | --- | --- | --- |
+| Pinch | Yes | Pointer gestures | XI 2.4 | Where GPUI reports it |
+| Rotate | Yes | Pointer gestures | XI 2.4 | No |
+| Page swipe | AppKit | Two-finger scroll | Smooth touchpad scroll | Where GPUI reports precise scrolling |
+| Force click and smart magnify | Yes | No | No | No |
 
-| | macOS | Linux, Windows, web |
-| --- | --- | --- |
-| Pinch | `NSResponder` magnify events | Forwarded from GPUI where its platform reports one |
-| Rotate, force click, smart magnify | Yes | Never delivered |
-| Page swipe | `trackSwipeEvent` | Not delivered yet |
+### Linux navigation
 
-Windows DirectManipulation and Wayland swipe and hold gestures need patches to the GPUI fork
-that haven't landed. The framework never promises finger counts that the compositor owns, such
-as Hyprland's `gesture =` rules. Put the same action behind a button or a key as well.
+Put `.on_navigate` on the view that owns the history. In a split window, put it on the content
+pane to keep the sidebar still. As two fingers scroll sideways, the pane follows them. Lifting
+commits one navigation or returns the pane to its starting point. The handler chooses what to
+show next.
+
+To draw both pages during the transition, use `.on_swipe_page` on that view. It takes precedence
+over the built-in transition and reports progress throughout the swipe. Change history only on
+`Ended`. The mouse buttons still reach `.on_navigate`.
+
+Three- and four-finger swipes stay with the desktop. A compositor may reserve other gestures
+too, so give each action a button or a key as well.
 
 ## Scrolling
 
 `div().overflow_y_scroll()` (and `overflow_x_scroll`, `overflow_scroll`) makes a scroll view.
 On macOS, it's an `NSScrollView` with native momentum and elastic overscroll. On the GPUI
-backends, the framework provides both:
+backends, the framework handles momentum and the response at an edge.
 
-- Momentum decays exponentially at Apple's rate of 0.998 per millisecond. The framework evaluates
-  it in closed form, so the path is identical at 60 Hz and 240 Hz. Wayland has no kinetic
-  scrolling and GPUI ignores `momentumPhase`, so the framework owns momentum.
-- The rubber band uses `x * d * c / (d + c * x)` with `c = 0.55`, and a critically damped spring
-  brings the content back.
+- Momentum decays exponentially. Linux uses GTK's friction of 4 per second. Other platforms
+  retain 0.998 of the velocity per millisecond. The path is the same at 60 Hz and 240 Hz.
+- On Linux with Adwaita, pushing past an edge with a touchpad or touchscreen leaves the content
+  in place. A glow grows along that edge and fades when you lift your fingers. A fling that
+  reaches the edge does the same. A mouse wheel briefly lights the edge and the glow starts to
+  recede 50 ms after the last notch. An axis that fits shows no glow.
+- On backends with elastic scrolling, the rubber band uses `x * d * c / (d + c * x)` with
+  `c = 0.55`. A critically damped spring brings the content back.
+
+Linux follows the desktop's natural scrolling setting. On Wayland, finger scrolling keeps
+fractional pixel deltas and lift ends the scroll. Resting a finger on the touchpad stops a fling
+when the compositor supports hold gestures (pointer gestures version 3).
+
+On X11, a smooth scroll from an identified touchpad ends when the driver reports zero motion
+on both scroll axes. After 100 ms without a stop or another delta, nd settles the scroll without
+flinging or turning a page. Motion below the axis lock threshold carries over to the next
+delta over the same target. XWayland can combine the touchpad and mouse into a single pointer.
+When it does, nd treats scrolling as wheel input, so it never turns a page. Use native Wayland
+for two-finger page swipes in that session.
+
+With reduced motion, Linux skips flings, rubber-banding and the built-in page slide. Adwaita
+shows the glow during the pull and clears it on release. Wheel notches skip the glow.
+A custom page handler still gets progress and the final outcome.
 
 Lists scroll the same way. For details, see [virtualization](virtualization.md).
 
@@ -142,7 +169,10 @@ Lists scroll the same way. For details, see [virtualization](virtualization.md).
 A two-finger scroll locks to an axis after 8 points. After the lock, the innermost consumer of
 that axis wins: a scroller with room, a row swipe, or a page swipe. So a row swipe inside a
 vertical list never fights the list, and a horizontal scroller inside a vertical one keeps its
-own axis.
+own axis. On Linux, a shelf takes a horizontal swipe only if it can scroll in that direction.
+At the first card a back swipe reaches the page. At the last card a forward swipe does the
+same. When no page or outer view takes the swipe, the shelf can show the edge glow.
+Reversing direction after the axis locks keeps the swipe with its original owner.
 
 A row of lists wider than the window, as a column browser lays them out, is an `h_flex` with
 `overflow_x_scroll()` around fixed-width, `flex_shrink_0()` columns. A sideways wheel or swipe

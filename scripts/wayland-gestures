@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# The Linux M4 protocol gate. Requires wlroots 0.20, wayland-server, dbus-run-session and a Vulkan ICD.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+if [[ ${1:-} == --fast ]]; then
+    export ND_TEST_SUBSURFACE=1
+    example=trackpad_overlay
+    cargo build --locked -p nd-gpui -p nd-backend-gpui --features nd-gpui/fast --example "$example"
+else
+    example=trackpad
+    cargo build --locked -p nd-backend-gpui --example "$example"
+fi
+target=${CARGO_TARGET_DIR:-"$PWD/target"}
+mkdir -p "$target/gesture-runs"
+run=$(mktemp -d "$target/gesture-runs/wayland.XXXXXX")
+cc crates/nd-backend-gpui/tests/wayland/compositor.c -o "$run/compositor" \
+    $(pkg-config --cflags --libs wlroots-0.20 wayland-server)
+
+unset DISPLAY WAYLAND_SOCKET
+XDG_RUNTIME_DIR=$(mktemp -d)
+export XDG_RUNTIME_DIR
+export WLR_RENDERER=pixman WAYLAND_DISPLAY=nd-test
+"$run/compositor" >"$run/compositor.log" 2>&1 &
+server=$!
+cleanup() {
+    kill "$server" 2>/dev/null || true
+    wait "$server" 2>/dev/null || true
+    rm -rf "$XDG_RUNTIME_DIR"
+}
+trap cleanup EXIT
+echo "Wayland trace in $run"
+for _ in {1..100}; do
+    test -S "$XDG_RUNTIME_DIR/nd-test" && break
+    sleep .05
+done
+test -S "$XDG_RUNTIME_DIR/nd-test"
+WAYLAND_DEBUG=client ND_DEBUG_GESTURES=1 timeout 120 dbus-run-session -- \
+    "$target/debug/examples/$example" >"$run/handlers.log" 2>"$run/protocol.log"
+cat "$run/handlers.log"
+if [[ $example == trackpad_overlay ]]; then
+    grep -q 'Moved Pinch' "$run/handlers.log"
+    grep -q 'Ended Pinch' "$run/handlers.log"
+    grep -q 'Cancelled Pinch' "$run/handlers.log"
+    grep -q 'Started Hold' "$run/handlers.log"
+    echo ND_M4_SUBSURFACE_OK
+    exit 0
+fi
+grep -q 'pinch Changed 1.250' "$run/handlers.log"
+grep -q 'pinch Changed 1.200' "$run/handlers.log"
+grep -q 'rotate Changed -12.000' "$run/handlers.log"
+grep -q 'rotate Changed 4.000' "$run/handlers.log"
+grep -q 'pinch Cancelled' "$run/handlers.log"
+grep -q 'rotate Cancelled' "$run/handlers.log"
+grep -q 'page Back Changed' "$run/handlers.log"
+grep -q 'page Back Ended 1.000' "$run/handlers.log"
+grep -q 'page Forward Cancelled 0.000' "$run/handlers.log"
+test "$(grep -c 'page .* Began' "$run/handlers.log")" = 2
+grep -q 'nd: trackpad .*Swipe .*fingers: 3, phase: Changed' "$run/protocol.log"
+grep -q 'nd: trackpad .*Hold, fingers: 1, phase: Began' "$run/protocol.log"
+grep -q 'nd: trackpad .*Hold, fingers: 1, phase: Ended' "$run/protocol.log"
+grep -q 'nd: scroll .*Began Point { x: -80[.]25' "$run/protocol.log"
+grep -q 'nd: scroll .*Cancelled' "$run/protocol.log"
+grep -q 'nd: scroll .*Changed Point { .*y: 22[.]5' "$run/protocol.log"
+test "$(grep -c 'nd: scroll .*Ended' "$run/protocol.log")" = 2
+echo ND_M4_GESTURES_OK

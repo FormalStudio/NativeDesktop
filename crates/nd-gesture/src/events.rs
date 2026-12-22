@@ -76,7 +76,7 @@ pub struct MiddleClickEvent {
 }
 
 /// The user asked to go back or forward (`.on_navigate`): the mouse's back and forward buttons,
-/// or on macOS a three-finger swipe (`swipeWithEvent:`). Delivered to the innermost node under
+/// a Linux page swipe or a macOS three-finger swipe (`swipeWithEvent:`). Delivered to the innermost node under
 /// the pointer that listens, so a handler on a window's root hears every one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NavigateEvent {
@@ -109,7 +109,7 @@ pub struct PinchEvent {
     pub phase: GesturePhase,
 }
 
-/// A trackpad rotation, macOS only. `degrees` is this event's change, counterclockwise positive.
+/// A trackpad rotation. `degrees` is this event's change, counterclockwise positive.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RotateEvent {
     pub position: Point,

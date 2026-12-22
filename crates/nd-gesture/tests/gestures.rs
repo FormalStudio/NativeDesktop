@@ -14,50 +14,29 @@ mod gate_m4 {
 
     const BOUNDS: Rect = Rect::new(0., 0., 400., 600.);
 
+    fn scroll(phase: ScrollPhase, delta: Point, time: f64) -> ScrollInput {
+        ScrollInput {
+            position: p(10., 10.),
+            delta,
+            phase,
+            momentum: MomentumPhase::None,
+            time,
+            modifiers: KeyModifiers::default(),
+        }
+    }
+
     /// Feeds `steps` scroll deltas at 120 Hz starting at `t`; returns the time after the last.
-    fn fingers(router: &mut GestureRouter, hit: &[HitEntry<'_>], delta: Point, steps: usize, t: f64) -> f64 {
-        let mut t = t;
-        let mut out = Vec::new();
-        out.extend(router.scroll(
-            &ScrollInput {
-                position: p(10., 10.),
-                delta: p(0., 0.),
-                phase: ScrollPhase::Began,
-                momentum: MomentumPhase::None,
-                time: t,
-                modifiers: KeyModifiers::default(),
-            },
-            hit,
-        ));
+    fn fingers(router: &mut GestureRouter, hit: &[HitEntry<'_>], delta: Point, steps: usize, mut t: f64) -> f64 {
+        router.scroll(&scroll(ScrollPhase::Began, Point::default(), t), hit);
         for _ in 0..steps {
             t += 1. / 120.;
-            out.extend(router.scroll(
-                &ScrollInput {
-                    position: p(10., 10.),
-                    delta,
-                    phase: ScrollPhase::Changed,
-                    momentum: MomentumPhase::None,
-                    time: t,
-                    modifiers: KeyModifiers::default(),
-                },
-                hit,
-            ));
+            router.scroll(&scroll(ScrollPhase::Changed, delta, t), hit);
         }
         t
     }
 
     fn lift(router: &mut GestureRouter, t: f64) -> Vec<Output> {
-        router.scroll(
-            &ScrollInput {
-                position: p(10., 10.),
-                delta: p(0., 0.),
-                phase: ScrollPhase::Ended,
-                momentum: MomentumPhase::None,
-                time: t,
-                modifiers: KeyModifiers::default(),
-            },
-            &[],
-        )
+        router.scroll(&scroll(ScrollPhase::Ended, Point::default(), t), &[])
     }
 
     /// Steps the frame clock at `hz` until nothing animates; returns the offsets seen and the end.
@@ -102,7 +81,7 @@ mod gate_m4 {
         assert_eq!(router.scroll_offset(list).y, 400.);
     }
 
-    /// A trackpad that sends only moves (GPUI on Wayland): the gesture ends by itself once the
+    /// A trackpad that sends only moves (XI2 smooth scrolling): the gesture ends by itself once the
     /// deltas stop, and the next scroll over another scroller goes to that one.
     #[test]
     fn a_scroll_with_no_began_or_ended_ends_when_the_deltas_stop() {
@@ -114,17 +93,7 @@ mod gate_m4 {
         let on_sidebar = [HitEntry { node: sidebar, gestures: &set, bounds: Rect::new(0., 0., 300., 600.) }];
         let on_thread = [HitEntry { node: thread, gestures: &set, bounds: Rect::new(300., 0., 400., 600.) }];
         let moved = |router: &mut GestureRouter, hit: &[HitEntry<'_>], t: f64| {
-            router.scroll(
-                &ScrollInput {
-                    position: p(10., 10.),
-                    delta: p(0., 10.),
-                    phase: ScrollPhase::Changed,
-                    momentum: MomentumPhase::None,
-                    time: t,
-                    modifiers: KeyModifiers::default(),
-                },
-                hit,
-            );
+            router.scroll(&scroll(ScrollPhase::Changed, p(0., 10.), t), hit);
         };
         let mut t = 0.;
         for _ in 0..10 {
@@ -133,8 +102,12 @@ mod gate_m4 {
         }
         assert!(router.scroll_offset(sidebar).y > 0., "the sidebar follows the fingers");
         assert!(router.needs_frame(), "frames keep coming while the gesture may still be live");
+        let paused = router.scroll_offset(sidebar);
         let (_, end) = run(&mut router, sidebar, t, 120.);
-        assert!(!router.needs_frame(), "the gesture ended and its fling settled by {end}");
+        if cfg!(target_os = "linux") {
+            assert_eq!(router.scroll_offset(sidebar), paused, "a pause is not a fling");
+        }
+        assert!(!router.needs_frame(), "the gesture settled by {end}");
         let settled = router.scroll_offset(sidebar).y;
         t = end + 0.5;
         for _ in 0..10 {
@@ -143,6 +116,311 @@ mod gate_m4 {
         }
         assert!(router.scroll_offset(thread).y > 0., "the next scroll goes to the scroller under it");
         assert_eq!(router.scroll_offset(sidebar).y, settled, "and the sidebar stays put");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xi2_slow_motion_survives_idle_frames_and_gaps_between_events() {
+        let mut router = GestureRouter::default();
+        let list = NodeId(1);
+        let set = vertical();
+        router.set_scroll_extent(list, &set, size(400., 600.), size(400., 1000.));
+        let hit = [HitEntry { node: list, gestures: &set, bounds: BOUNDS }];
+        let moved = |t| scroll(ScrollPhase::Changed, p(0., 2.75), t);
+        router.scroll(&moved(0.), &hit);
+        router.step(0.11);
+        assert!(!router.needs_frame());
+        router.scroll(&moved(0.2), &hit);
+        router.scroll(&moved(0.4), &hit);
+        assert_eq!(router.scroll_offset(list), p(0., 8.25));
+        router.step(0.51);
+        assert!(!router.needs_frame());
+        assert_eq!(router.scroll_offset(list), p(0., 8.25));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xi2_pending_motion_expires_after_a_missed_stop() {
+        let mut router = GestureRouter::default();
+        let list = NodeId(1);
+        let set = vertical();
+        router.set_scroll_extent(list, &set, size(400., 600.), size(400., 1000.));
+        let hit = [HitEntry { node: list, gestures: &set, bounds: BOUNDS }];
+        let moved = |t| scroll(ScrollPhase::Changed, p(0., 5.), t);
+        router.scroll(&moved(0.), &hit);
+        router.step(0.11);
+        router.scroll(&moved(1.), &hit);
+        assert_eq!(router.scroll_offset(list).y, 0.);
+        router.scroll(&moved(2.), &hit);
+        assert_eq!(router.scroll_offset(list).y, 0.);
+        router.scroll(&moved(2.01), &hit);
+        assert_eq!(router.scroll_offset(list).y, 10.);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xi2_pending_motion_never_crosses_targets_or_an_explicit_stop() {
+        let mut router = GestureRouter::default();
+        let set = vertical();
+        let (a, b) = (NodeId(1), NodeId(2));
+        for node in [a, b] {
+            router.set_scroll_extent(node, &set, size(400., 600.), size(400., 1000.));
+        }
+        let hit = |node| [HitEntry { node, gestures: &set, bounds: BOUNDS }];
+        let moved = |t| scroll(ScrollPhase::Changed, p(0., 5.), t);
+        router.scroll(&moved(0.), &hit(a));
+        router.scroll(&moved(0.2), &hit(b));
+        assert_eq!(router.scroll_offset(b).y, 0.);
+        router.step(0.31);
+        lift(&mut router, 0.32);
+        router.scroll(&moved(0.4), &hit(b));
+        assert_eq!(router.scroll_offset(b).y, 0.);
+        router.scroll(&moved(0.6), &hit(b));
+        assert_eq!(router.scroll_offset(b).y, 10.);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xi2_shelf_keeps_the_swipe_at_its_edge_across_a_pause() {
+        let mut router = GestureRouter::default();
+        let shelf = NodeId(1);
+        let room = |back| GestureSet {
+            external_scroll: Some(HorizontalRoom { back, forward: true }),
+            ..GestureSet::default()
+        };
+        let page = GestureSet { navigate: true, ..GestureSet::default() };
+        let hit = |gestures| {
+            [
+                HitEntry { node: shelf, gestures, bounds: BOUNDS },
+                HitEntry { node: NodeId(2), gestures: &page, bounds: BOUNDS },
+            ]
+        };
+        let (middle, edge) = (room(true), room(false));
+        let moved = |t| scroll(ScrollPhase::Changed, p(-220., 0.), t);
+        let routed = [Output::ExternalScroll { node: shelf, dx: -220. }];
+        assert_eq!(router.scroll(&moved(0.), &hit(&middle)), routed);
+        assert!(router.step(0.11).is_empty());
+        let resumed = router.scroll(&moved(0.2), &hit(&edge));
+        assert!(lift(&mut router, 0.21).is_empty());
+        assert_eq!(resumed, routed);
+        router.scroll(&moved(0.3), &hit(&edge));
+        assert_eq!(
+            lift(&mut router, 0.31),
+            [Output::Event(NodeId(2), GestureEvent::Navigate(NavigateEvent { direction: SwipeDirection::Back }))]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xi2_only_an_explicit_stop_can_navigate() {
+        let mut router = GestureRouter::default();
+        let page = GestureSet { navigate: true, ..GestureSet::default() };
+        let hit = [HitEntry { node: NodeId(1), gestures: &page, bounds: BOUNDS }];
+        router.scroll(&scroll(ScrollPhase::Changed, p(-220., 0.), 0.), &hit);
+        assert!(router.step(0.11).is_empty());
+        assert!(lift(&mut router, 0.12).is_empty());
+        router.scroll(&scroll(ScrollPhase::Changed, p(-220., 0.), 1.), &hit);
+        assert_eq!(
+            lift(&mut router, 1.01),
+            [Output::Event(NodeId(1), GestureEvent::Navigate(NavigateEvent { direction: SwipeDirection::Back }))]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xi2_retargets_after_a_pause_even_before_the_next_frame() {
+        let mut router = GestureRouter::default();
+        let page = GestureSet { swipe_page: true, ..GestureSet::default() };
+        let mut moved = |node, time| {
+            let input = scroll(ScrollPhase::Changed, p(-250., 0.), time);
+            router.scroll(&input, &[HitEntry { node, gestures: &page, bounds: BOUNDS }])
+        };
+        moved(NodeId(1), 0.);
+        let out = moved(NodeId(2), 0.2);
+        assert!(matches!(
+            out.as_slice(),
+            [
+                Output::Event(
+                    NodeId(1),
+                    GestureEvent::SwipePage(SwipePageEvent { phase: GesturePhase::Cancelled, .. })
+                ),
+                Output::Event(NodeId(2), GestureEvent::SwipePage(SwipePageEvent { phase: GesturePhase::Began, .. })),
+            ]
+        ));
+    }
+
+    fn native(gesture: TrackpadGesture, fingers: u32, phase: GesturePhase, time: f64) -> TrackpadInput {
+        TrackpadInput { gesture, fingers, phase, time, position: p(10., 10.), modifiers: KeyModifiers::default() }
+    }
+
+    #[test]
+    fn pinch_and_rotation_keep_their_own_targets_until_cancellation() {
+        let mut router = GestureRouter::default();
+        let zoom = GestureSet { pinch: true, ..GestureSet::default() };
+        let turn = GestureSet { rotate: true, ..GestureSet::default() };
+        let hit = [
+            HitEntry { node: NodeId(1), gestures: &zoom, bounds: BOUNDS },
+            HitEntry { node: NodeId(2), gestures: &turn, bounds: BOUNDS },
+        ];
+        let pinch = |phase| native(TrackpadGesture::Pinch { scale: 1.25, degrees: -6. }, 2, phase, 0.);
+        router.trackpad(&pinch(GesturePhase::Began), &hit);
+        for phase in [GesturePhase::Changed, GesturePhase::Cancelled] {
+            assert_eq!(
+                router.trackpad(&pinch(phase), &[]),
+                [
+                    Output::Event(
+                        NodeId(1),
+                        GestureEvent::Pinch(PinchEvent { position: p(10., 10.), scale: 1.25, phase })
+                    ),
+                    Output::Event(
+                        NodeId(2),
+                        GestureEvent::Rotate(RotateEvent { position: p(10., 10.), degrees: -6., phase })
+                    ),
+                ]
+            );
+        }
+        assert!(router.trackpad(&pinch(GesturePhase::Changed), &hit).is_empty());
+    }
+
+    #[test]
+    fn native_swipe_reserves_shell_fingers_and_cancellation_never_commits() {
+        let mut router = GestureRouter::default();
+        let page = GestureSet { swipe_page: true, ..GestureSet::default() };
+        let hit = [HitEntry { node: NodeId(1), gestures: &page, bounds: BOUNDS }];
+        let swipe = |count, phase, x| native(TrackpadGesture::Swipe { delta: p(x, 0.) }, count, phase, 0.);
+        for count in [2, 3, 4] {
+            for phase in [GesturePhase::Began, GesturePhase::Changed, GesturePhase::Ended] {
+                assert!(router.trackpad(&swipe(count, phase, 300.), &hit).is_empty());
+            }
+        }
+        router.scroll(&scroll(ScrollPhase::Began, Point::default(), 0.), &hit);
+        for (x, progress, phase) in
+            [(100., 0.25, GesturePhase::Began), (200., 0.75, GesturePhase::Changed), (0., 0., GesturePhase::Cancelled)]
+        {
+            let input_phase = if x == 0. { ScrollPhase::Cancelled } else { ScrollPhase::Changed };
+            let event = SwipePageEvent { direction: SwipeDirection::Back, progress, phase };
+            assert_eq!(
+                router.scroll(&scroll(input_phase, p(-x, 0.), 0.), &[]),
+                [Output::Event(NodeId(1), GestureEvent::SwipePage(event))]
+            );
+        }
+    }
+
+    #[test]
+    fn cancelling_a_full_row_swipe_restores_the_row_without_an_action() {
+        let mut router = GestureRouter::default();
+        let row = NodeId(1);
+        let config = RowSwipeConfig { leading: 0., trailing: 80., full_swipe: Some(RowEdge::Trailing) };
+        let set = GestureSet { row_swipe: Some(config), ..GestureSet::default() };
+        router.set_row_config(row, &set, 400.);
+        let hit = [HitEntry { node: row, gestures: &set, bounds: BOUNDS }];
+        let t = fingers(&mut router, &hit, p(30., 0.), 10, 0.);
+        let out = router.scroll(&scroll(ScrollPhase::Cancelled, Point::default(), t), &hit);
+        assert!(matches!(
+            out.as_slice(),
+            [Output::Event(
+                _,
+                GestureEvent::RowSwipe(RowSwipeEvent { phase: GesturePhase::Cancelled, full: false, .. })
+            )]
+        ));
+        router.step(t + 2.);
+        assert_eq!(router.row(row).unwrap().offset(), 0.);
+    }
+
+    #[test]
+    fn cancelling_an_overscroll_springs_from_the_displayed_offset() {
+        let mut router = bouncy();
+        let list = NodeId(1);
+        let set = vertical();
+        router.set_scroll_extent(list, &set, size(400., 600.), size(400., 1000.));
+        let hit = [HitEntry { node: list, gestures: &set, bounds: BOUNDS }];
+        let t = fingers(&mut router, &hit, p(0., -30.), 10, 0.);
+        let pulled = router.scroll_offset(list).y;
+        assert!(pulled < 0.);
+        router.scroll(&scroll(ScrollPhase::Cancelled, Point::default(), t), &[]);
+        assert_eq!(router.scroll_offset(list).y, pulled);
+        router.step(t + 0.02);
+        assert!((pulled..0.).contains(&router.scroll_offset(list).y));
+        router.step(t + 2.);
+        assert_eq!(router.scroll_offset(list).y, 0.);
+    }
+
+    #[test]
+    fn holding_or_starting_twice_during_a_bounce_never_snaps_to_the_edge() {
+        for hold in [false, true] {
+            let mut router = bouncy();
+            let list = NodeId(1);
+            let set = vertical();
+            router.set_scroll_extent(list, &set, size(400., 600.), size(400., 1000.));
+            let hit = [HitEntry { node: list, gestures: &set, bounds: BOUNDS }];
+            let t = fingers(&mut router, &hit, p(0., -30.), 10, 0.) + 0.1;
+            lift(&mut router, t);
+            let t = t + 0.02;
+            router.step(t);
+            let bouncing = router.scroll_offset(list).y;
+            assert!(bouncing < 0.);
+            if hold {
+                router.trackpad(&native(TrackpadGesture::Hold, 1, GesturePhase::Began, t), &hit);
+            } else {
+                fingers(&mut router, &hit, Point::default(), 0, t);
+                fingers(&mut router, &hit, Point::default(), 0, t);
+                lift(&mut router, t);
+            }
+            assert_eq!(router.scroll_offset(list).y, bouncing, "hold = {hold}");
+            router.step(t + 0.02);
+            assert!(router.scroll_offset(list).y > bouncing);
+            router.step(t + 2.);
+            assert_eq!(router.scroll_offset(list).y, 0.);
+        }
+    }
+
+    #[test]
+    fn a_hold_catches_a_fling_and_only_linux_reduces_the_next_one() {
+        let mut router = bouncy();
+        let list = NodeId(1);
+        let set = vertical();
+        router.set_scroll_extent(list, &set, size(400., 600.), size(400., 10000.));
+        let hit = [HitEntry { node: list, gestures: &set, bounds: BOUNDS }];
+        let t = fingers(&mut router, &hit, p(0., 12.), 12, 0.);
+        lift(&mut router, t);
+        router.step(t + 0.05);
+        let caught = router.scroll_offset(list);
+        assert!(caught.y > 144.);
+        router.trackpad(&native(TrackpadGesture::Hold, 1, GesturePhase::Began, t + 0.05), &hit);
+        router.step(t + 1.);
+        assert_eq!(router.scroll_offset(list), caught);
+        assert!(!router.needs_frame());
+        router.set_reduce_motion(true);
+        let t = fingers(&mut router, &hit, p(0., 12.), 12, 2.);
+        lift(&mut router, t);
+        assert_eq!(router.needs_frame(), !cfg!(target_os = "linux"));
+        assert_eq!(router.scroll_offset(list).y, caught.y + 144.);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn navigation_tracks_its_own_pane_and_reverses_without_navigating() {
+        let mut router = GestureRouter::default();
+        let pane = NodeId(1);
+        let set = GestureSet { navigate: true, ..GestureSet::default() };
+        let hit = [HitEntry { node: pane, gestures: &set, bounds: BOUNDS }];
+        let t = fingers(&mut router, &hit, p(-15., 0.), 4, 0.);
+        assert_eq!(router.navigation_offset(pane, t), 60.);
+        assert_eq!(router.navigation_offset(NodeId(2), t), 0.);
+        assert!(lift(&mut router, t + 0.2).is_empty());
+        router.step(1.);
+        assert_eq!(router.navigation_offset(pane, 1.), 0.);
+        for (delta, direction) in [(30., SwipeDirection::Forward), (-30., SwipeDirection::Back)] {
+            let t = fingers(&mut router, &hit, p(delta, 0.), 10, 2.);
+            assert_eq!(
+                lift(&mut router, t),
+                [Output::Event(pane, GestureEvent::Navigate(NavigateEvent { direction }))]
+            );
+        }
+        router.set_reduce_motion(true);
+        assert_eq!(router.navigation_offset(pane, 3.), 0.);
+        assert!(!router.needs_frame());
+        assert!((project(1200.) - 300.).abs() < 0.01);
     }
 
     // Momentum and rubber band.
@@ -231,6 +509,9 @@ mod gate_m4 {
         let list = NodeId(1);
         let set = vertical();
         let mut router = bouncy();
+        if !cfg!(target_os = "linux") {
+            router.set_reduce_motion(true);
+        }
         router.set_scroll_extent(list, &set, size(400., 600.), size(400., 10_000.));
         let hit = [HitEntry { node: list, gestures: &set, bounds: BOUNDS }];
         let t = fingers(&mut router, &hit, p(0., 10.), 12, 0.);
@@ -385,6 +666,35 @@ mod gate_m4 {
         // Fingers left: the carousel has room and takes it.
         fingers(&mut router, &hit, p(30., 0.), 10, 1.);
         assert!(router.scroll_offset(carousel).x > 200.);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_the_owner_of_a_precise_scroll_can_show_overshoot() {
+        let (inner, outer) = (NodeId(1), NodeId(2));
+        let set = GestureSet { scroll: Axes::BOTH, ..Default::default() };
+        let page = GestureSet { navigate: true, ..Default::default() };
+        let mut router = GestureRouter::default();
+        for node in [inner, outer] {
+            router.set_scroll_extent(node, &set, size(400., 600.), size(800., 1200.));
+            router.scroller_mut(node).unwrap().set_overshoot_scale(2.5);
+        }
+        let hit = [
+            HitEntry { node: inner, gestures: &set, bounds: BOUNDS },
+            HitEntry { node: outer, gestures: &set, bounds: BOUNDS },
+            HitEntry { node: NodeId(3), gestures: &page, bounds: BOUNDS },
+        ];
+        router.scroller_mut(outer).unwrap().scroll_to(p(0., 20.));
+        fingers(&mut router, &hit, p(0., -20.), 2, 0.);
+        assert_eq!(router.scroller(inner).unwrap().overshoot(), Point::default());
+        assert_eq!(router.scroller(outer).unwrap().overshoot(), p(0., -50.));
+        lift(&mut router, 0.2);
+        router.step(2.);
+        fingers(&mut router, &hit, p(-25., 0.), 2, 3.);
+        assert!(router.tracking_navigation());
+        for node in [inner, outer] {
+            assert_eq!(router.scroller(node).unwrap().overshoot(), Point::default());
+        }
     }
 
     #[test]

@@ -212,6 +212,8 @@ pub(crate) struct VirtualList {
     pub disclosure_color: Hsla,
     /// libadwaita's raised and undershoot shades at the scroll edges, under that look.
     pub edges: Option<(Hsla, Hsla)>,
+    #[cfg(target_os = "linux")]
+    pub dark: bool,
     /// The list's keyboard focus: a press focuses it, keys move the selection while it holds it.
     pub focus: crate::forms::Sink,
     /// The marquee's band.
@@ -916,6 +918,14 @@ impl gpui::Element for VirtualList {
             if let Some(edges) = self.edges {
                 let (offset, max) = prepainted.scrolled;
                 crate::scrollbar::paint_adwaita_edges(window, view, edges, offset, max);
+                #[cfg(target_os = "linux")]
+                crate::overshoot::paint(
+                    window,
+                    view,
+                    crate::overshoot::radii(&self.props.style, window),
+                    self.dark,
+                    self.gestures.overshoot(self.window_id, self.node),
+                );
             }
         });
     }

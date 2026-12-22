@@ -53,6 +53,15 @@ and the one it moves to.
 - Open Linux windows follow GNOME's fonts, text scale, accent, contrast, motion, middle-click
   paste and window button layout. The Adwaita palette reads GTK 4's named color overrides.
 
+- On Linux with Adwaita, scroll views show GTK's edge glow when a touchpad scroll, touch drag,
+  wheel turn or fling reaches the end. The content stays in place. With reduced motion, the
+  glow clears as soon as you lift your fingers.
+
+- On Linux, two fingers scroll lists with momentum, reveal row actions and swipe through
+  history with `.on_navigate` or `.on_swipe_page`. Pinch and rotation reach `.on_pinch` and
+  `.on_rotate` on Wayland and XInput 2.4. On Wayland, resting a finger stops a fling where
+  the compositor sends hold gestures. Three- and four-finger swipes stay with the desktop.
+
 - `source_tree` rows for a browser's tab list, on both backends:
   `ActionVisibility::HoverOrSelected` keeps a row's actions on the selected row; `.busy(true)`
   shows a spinner where hidden actions sit; `.dimmed(true)` draws icon and title at

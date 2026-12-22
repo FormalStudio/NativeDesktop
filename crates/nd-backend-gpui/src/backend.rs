@@ -949,7 +949,8 @@ impl Backend for GpuiBackend {
                 if state.windows.get(&window).and_then(|r| r.handle).is_none() {
                     return Err(ActionError::WindowGone);
                 }
-                state.pending.push((window, crate::input::wheel(at, *dx, *dy)));
+                let notched = cfg!(target_os = "linux") && state.theme.window_theme(window).preset == Preset::Adwaita;
+                state.pending.push((window, crate::input::wheel(at, *dx, *dy, notched)));
             }
             _ => return Err(ActionError::Unsupported(format!("{action:?} on {kind:?}"))),
         }
@@ -1092,8 +1093,7 @@ impl GpuiBackend {
             let bounds = self.bounds.borrow();
             f(&self.gestures, (&state.nodes, &bounds, root))
         };
-        let events = self.state.borrow().events.clone();
-        let (queued, scrolled) = crate::gestures::deliver(&events, outputs);
+        let (queued, scrolled) = crate::gestures::deliver(self, outputs);
         if queued {
             wake(cx);
         }

@@ -721,9 +721,16 @@ mod gate_m4 {
 
     impl Render for Feed {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let (rotate, page) = (self.log.clone(), self.log.clone());
             let (pinch, drag, zoom) = (self.log.clone(), self.log.clone(), self.log.clone());
             v_flex()
                 .size_full()
+                .on_rotate(move |e: &nd_ui::RotateEvent, _, _| {
+                    rotate.borrow_mut().push(format!("rotate {:?} {:.1}", e.phase, e.degrees))
+                })
+                .on_swipe_page(move |e: &nd_ui::SwipePageEvent, _, _| {
+                    page.borrow_mut().push(format!("page {:?} {:?} {:.2}", e.direction, e.phase, e.progress))
+                })
                 .on_pinch(move |e: &PinchEvent, _, _| {
                     pinch.borrow_mut().push(format!("pinch {:?} {:.2}", e.phase, e.scale))
                 })
@@ -806,6 +813,707 @@ mod gate_m4 {
         by_test_id(host, window, "row-0").bounds.expect("row bounds").origin.y
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn adwaita_swipe_starts_at_the_revealed_caret() {
+        struct Editor;
+        impl Render for Editor {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                nd_components::forms::text_area("editor").text(format!("{}Last paragraph", "\n".repeat(80))).size_full()
+            }
+        }
+        let mut cx = headless();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let opts = WindowOptions::main("editor").size(size(px(320.), px(180.)));
+                window = Some(app.open_window(opts, |_, cx| cx.new(|_| Editor)).id());
+            })
+        });
+        let window = window.unwrap();
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        settle(&mut cx, &host);
+        let id = by_test_id(&host, window, "editor").id;
+        assert!(cx.update(|cx| host.update(cx, |app| app.focus(window, id))));
+        settle(&mut cx, &host);
+        let end = SyntheticInput::Key(Keystroke::parse("ctrl-end").unwrap());
+        cx.update(|cx| host.update(cx, |app| app.synthesize(window, &end))).unwrap();
+        cx.update(|cx| host.pump(cx));
+        scroll(&mut cx, &host, window, 5., TouchPhase::Started);
+        scroll(&mut cx, &host, window, 5., TouchPhase::Moved);
+        settle(&mut cx, &host);
+        let image = image::load_from_memory(&host.job(|app| app.capture(window)).unwrap().png).unwrap().to_luma8();
+        let scale = image.width() / 320;
+        let ink = image.enumerate_pixels().filter(|(x, y, p)| {
+            (20 * scale..90 * scale).contains(x) && (145 * scale..170 * scale).contains(y) && p[0] < 140
+        });
+        assert!(ink.count() > 25, "the last paragraph must still be visible after two 5 px deltas");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sidebar_scrolls(preset: nd_theme::Preset, edge: bool) {
+        use nd_components::forms::text_area;
+        use nd_components::{
+            Lyrics, ShelfHandle, form, lyrics_view, scaffold, shelf, sidebar, source_node, source_tree,
+        };
+        use nd_ui::backend::{Backend, WindowCommand};
+        struct Panels {
+            edge: bool,
+            cards: ShelfHandle,
+            pinches: Rc<Cell<usize>>,
+        }
+        impl Render for Panels {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let pinches = self.pinches.clone();
+                let pane = sidebar().width(px(240.));
+                let pane = if self.edge { pane.collapsed(true).edge_reveal() } else { pane };
+                let rows = || (0..30).map(|i| format!("Line {i}\n")).collect::<String>();
+                let slot = || div().w_full().h(px(100.)).flex_none();
+                scaffold()
+                    .sidebar(
+                        pane.child(
+                            v_flex()
+                                .size_full()
+                                .child(
+                                    slot().id("tree-slot").child(
+                                        source_tree("tree").nodes(
+                                            (0..30).map(|i| source_node(format!("item-{i}"), format!("Item {i}"))),
+                                        ),
+                                    ),
+                                )
+                                .child(slot().child(
+                                    form().children(
+                                        (0..30).map(|i| div().flex_none().h(px(30.)).child(format!("Row {i}"))),
+                                    ),
+                                ))
+                                .child(text_area("area").text(rows()).w_full().h(px(100.)).flex_none())
+                                .child(
+                                    lyrics_view("lyrics", Lyrics::plain(&rows()), Default::default())
+                                        .w_full()
+                                        .h(px(100.))
+                                        .flex_none(),
+                                )
+                                .child(shelf("cards", &self.cards).free_scrolling().h(px(100.)).flex_none().children(
+                                    (0..10).map(|i| div().flex_none().size(px(100.)).child(format!("Card {i}"))),
+                                ))
+                                .child(
+                                    slot()
+                                        .overflow_y_scroll()
+                                        .on_pinch(move |_: &PinchEvent, _, _| pinches.set(pinches.get() + 1))
+                                        .child(div().id("view-content").h(px(900.)).child("Scroll view")),
+                                ),
+                        ),
+                    )
+                    .content(div().size_full().overflow_y_scroll().child(div().id("page").h(px(2000.))))
+            }
+        }
+        let mut cx = headless();
+        let pinches = Rc::new(Cell::new(0));
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let opts = WindowOptions::main("panels").size(size(px(if edge { 800. } else { 480. }), px(640.)));
+                window = Some(
+                    app.open_window(opts, |_, cx| {
+                        cx.new(|_| Panels { edge, cards: ShelfHandle::new(), pinches: pinches.clone() })
+                    })
+                    .id(),
+                );
+            })
+        });
+        let window = window.unwrap();
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(preset));
+        settle(&mut cx, &host);
+        if edge {
+            for x in [300., 2.] {
+                let input = SyntheticInput::Pointer {
+                    phase: PointerPhase::Move,
+                    at: nd_ui::Point { x, y: 50. },
+                    button: MouseButton::Left,
+                    click_count: 0,
+                };
+                cx.update(|cx| host.update(cx, |app| app.synthesize(window, &input))).unwrap();
+                settle(&mut cx, &host);
+            }
+        } else {
+            cx.update(|cx| host.update(cx, |app| app.window_command(window, WindowCommand::ToggleSidebar)));
+            settle(&mut cx, &host);
+        }
+        std::thread::sleep(Duration::from_millis(350));
+        settle(&mut cx, &host);
+        let origin = by_test_id(&host, window, "tree-slot").bounds.unwrap().origin;
+        let page = || by_test_id(&host, window, "page").bounds.unwrap();
+        let behind = page();
+        let handle = host.window_handle(window).unwrap();
+        let capture = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| handle.update(cx, |_, w, _| w.render_to_image().unwrap()).unwrap())
+        };
+        let mut failed = Vec::new();
+        for (row, name) in ["tree", "form", "area", "lyrics", "shelf", "view", "tree pixels"].into_iter().enumerate() {
+            let y = origin.y + (row % 6) as f32 * 100.;
+            let (delta, touch_phase) = match name {
+                "tree pixels" => (ScrollDelta::Pixels(point(px(0.), px(-37.))), TouchPhase::Started),
+                "shelf" => (ScrollDelta::Lines(point(-2., 0.)), TouchPhase::Moved),
+                _ => (ScrollDelta::Lines(point(0., -2.)), TouchPhase::Moved),
+            };
+            let before = capture(&mut cx);
+            send(
+                &mut cx,
+                &host,
+                window,
+                PlatformInput::Scroll(ScrollEvent {
+                    position: point(px(origin.x + 100.), px(y + 50.)),
+                    delta,
+                    touch_phase,
+                    modifiers: Default::default(),
+                    source: ScrollSource::Pointer,
+                }),
+            );
+            settle(&mut cx, &host);
+            let after = capture(&mut cx);
+            let scale = before.height() / 640;
+            let changed = (y as u32 + 10..y as u32 + 90).any(|v| {
+                (origin.x as u32 + 12..origin.x as u32 + 180).any(|u| {
+                    before.get_pixel(u * scale, v * scale)[0].abs_diff(after.get_pixel(u * scale, v * scale)[0]) > 50
+                })
+            });
+            if !changed {
+                failed.push(name);
+            }
+            assert_eq!(page(), behind, "{name} scrolled the page underneath");
+        }
+        assert!(failed.is_empty(), "{preset:?} edge={edge} did not scroll {failed:?}");
+
+        for (name, y) in [("view", 550.), ("tree", 50.)] {
+            if name == "tree" && preset != nd_theme::Preset::Adwaita {
+                continue;
+            }
+            let position = point(px(origin.x + 100.), px(origin.y + y));
+            let top = || {
+                if name == "tree" {
+                    let tree = by_test_id(&host, window, "tree").id;
+                    host.backend().probe(tree).parts[0].1.origin.y
+                } else {
+                    by_test_id(&host, window, "view-content").bounds.unwrap().origin.y
+                }
+            };
+            cx.update(|cx| {
+                handle
+                    .update(cx, |_, window, cx| {
+                        let mut finger = |touch_phase, dy| {
+                            window.dispatch_event(
+                                PlatformInput::Scroll(ScrollEvent {
+                                    position,
+                                    delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                                    touch_phase,
+                                    modifiers: Default::default(),
+                                    source: ScrollSource::Pointer,
+                                }),
+                                cx,
+                            );
+                        };
+                        finger(TouchPhase::Started, 0.);
+                        for _ in 0..4 {
+                            std::thread::sleep(Duration::from_millis(12));
+                            finger(TouchPhase::Moved, -6.);
+                        }
+                        finger(TouchPhase::Ended, 0.);
+                    })
+                    .unwrap();
+            });
+            frames(&mut cx, &host, 16);
+            let lifted = top();
+            frames(&mut cx, &host, 32);
+            let held = top();
+            assert!(held < lifted, "{name} did not fling ({lifted} -> {held})");
+            send(
+                &mut cx,
+                &host,
+                window,
+                PlatformInput::Trackpad(gpui::TrackpadEvent {
+                    position,
+                    modifiers: Default::default(),
+                    fingers: 2,
+                    phase: TouchPhase::Started,
+                    gesture: gpui::TrackpadGesture::Hold,
+                }),
+            );
+            frames(&mut cx, &host, 64);
+            assert_eq!(top(), held, "hold missed {name} in {preset:?} edge={edge}");
+            assert_eq!(page(), behind);
+        }
+
+        for (phase, x) in [(TouchPhase::Started, 100.), (TouchPhase::Moved, 300.), (TouchPhase::Ended, 300.)] {
+            let event = gpui::TrackpadEvent {
+                position: point(px(origin.x + x), px(origin.y + 550.)),
+                modifiers: Default::default(),
+                fingers: 2,
+                phase,
+                gesture: gpui::TrackpadGesture::Pinch { scale: 1., rotation: 0. },
+            };
+            send(&mut cx, &host, window, PlatformInput::Trackpad(event));
+        }
+        settle(&mut cx, &host);
+        assert_eq!(pinches.get(), 3, "the sidebar owns the pinch through lift");
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn adwaita_overlaid_sidebar_scrolls() {
+        sidebar_scrolls(nd_theme::Preset::Adwaita, false);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn adwaita_revealed_sidebar_scrolls() {
+        sidebar_scrolls(nd_theme::Preset::Adwaita, true);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn fluent_sidebar_scrolls() {
+        for edge in [false, true] {
+            sidebar_scrolls(nd_theme::Preset::Fluent, edge);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn adwaita_held_glow_clears_on_the_first_frame_that_fits() {
+        use nd_components::{ShelfHandle, form, shelf, source_node, source_tree};
+
+        struct Views {
+            count: usize,
+            cards: ShelfHandle,
+        }
+        impl Render for Views {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let slot = || div().w_full().h(px(100.)).flex_none();
+                v_flex()
+                    .size_full()
+                    .bg(rgb(0xfafafb))
+                    .child(slot().child(
+                        source_tree("tree").nodes((0..self.count).map(|i| source_node(format!("item-{i}"), "Row"))),
+                    ))
+                    .child(slot().child(form().child(div().h(px(self.count as f32 * 40.)).flex_none())))
+                    .child(
+                        shelf("cards", &self.cards)
+                            .free_scrolling()
+                            .h(px(100.))
+                            .flex_none()
+                            .children((0..self.count).map(|_| div().size(px(100.)).flex_none())),
+                    )
+            }
+        }
+        let mut cx = headless();
+        let host = cx.update(|cx| GpuiHost::builder().quit_when_empty(false).start(cx, |_| {}));
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        let mut stale = Vec::new();
+        for (row, name) in ["tree", "form", "shelf"].into_iter().enumerate() {
+            let view = cx.update(|cx| {
+                host.update(cx, |app| {
+                    let opts = WindowOptions::main(name).size(size(px(320.), px(300.)));
+                    app.open_window(opts, |_, cx| cx.new(|_| Views { count: 20, cards: ShelfHandle::new() }))
+                })
+            });
+            settle(&mut cx, &host);
+            let y = row as u32 * 100;
+            let horizontal = name == "shelf";
+            let handle = host.window_handle(view.id()).unwrap();
+            let rim = |w: &gpui::Window| {
+                let image = w.render_to_image().unwrap();
+                let scale = image.width() / 320;
+                let (x, y) = if horizontal { (0, y + 50) } else { (160, y) };
+                image.get_pixel(x * scale, y * scale)[0]
+            };
+            let idle = cx.update_window(handle, |_, w, _| rim(w)).unwrap();
+            let (dx, dy) = if horizontal { (40., 0.) } else { (0., 40.) };
+            send(
+                &mut cx,
+                &host,
+                view.id(),
+                PlatformInput::Scroll(ScrollEvent {
+                    position: point(px(160.), px(y as f32 + 50.)),
+                    delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                    modifiers: Default::default(),
+                    touch_phase: TouchPhase::Started,
+                    source: ScrollSource::Pointer,
+                }),
+            );
+            settle(&mut cx, &host);
+            assert!(idle.abs_diff(cx.update_window(handle, |_, w, _| rim(w)).unwrap()) > 24, "{name} did not glow");
+            host.job(|app| {
+                view.root().update(app, |v, cx| {
+                    v.count = 1;
+                    cx.notify();
+                })
+            });
+            // Read back before GPUI can flush effects and draw a second frame.
+            let first = cx
+                .update_window(handle, |_, w, cx| {
+                    w.draw(cx).clear(cx);
+                    rim(w)
+                })
+                .unwrap();
+            if first != idle {
+                stale.push(name);
+            }
+        }
+        assert!(stale.is_empty(), "held glow survived the new layout on {stale:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn adwaita_lyrics_keep_following_as_the_glow_fades() {
+        use nd_components::{LyricLine, Lyrics, LyricsFollowChanged, lyrics_view};
+
+        struct Song(Rc<RefCell<Vec<bool>>>);
+        impl Render for Song {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let changes = self.0.clone();
+                let lines = (0..20).map(|i| LyricLine::new(Duration::from_secs(i), format!("Line {i}")));
+                lyrics_view("lyrics", Lyrics::synced(lines), Default::default())
+                    .size_full()
+                    .on_follow_change(move |e: &LyricsFollowChanged, _, _| changes.borrow_mut().push(e.following))
+            }
+        }
+
+        let mut cx = headless();
+        let changes = Rc::default();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let opts = WindowOptions::main("song").size(size(px(320.), px(240.)));
+                window = Some(app.open_window(opts, |_, cx| cx.new(|_| Song(Rc::clone(&changes)))).id());
+            })
+        });
+        let window = window.unwrap();
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        settle(&mut cx, &host);
+        scroll(&mut cx, &host, window, -40., TouchPhase::Started);
+        scroll(&mut cx, &host, window, 100., TouchPhase::Moved);
+        settle(&mut cx, &host);
+        assert_eq!(*changes.borrow(), [false]);
+        for phase in [PointerPhase::Down, PointerPhase::Up] {
+            let input = SyntheticInput::Pointer {
+                phase,
+                at: nd_ui::Point { x: 286., y: 212. },
+                button: MouseButton::Left,
+                click_count: 1,
+            };
+            cx.update(|cx| host.update(cx, |app| app.synthesize(window, &input))).unwrap();
+        }
+        settle(&mut cx, &host);
+        assert_eq!(*changes.borrow(), [false, true]);
+        scroll(&mut cx, &host, window, 0., TouchPhase::Ended);
+        std::thread::sleep(Duration::from_millis(32));
+        settle(&mut cx, &host);
+        assert_eq!(*changes.borrow(), [false, true], "the glow moved, the lyrics stayed at the first line");
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn adwaita_overshoot() {
+        use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
+        struct Canvas(bool);
+        impl Render for Canvas {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("view")
+                    .size_full()
+                    .overflow_scroll()
+                    .bg(rgb(if self.0 { 0x222226 } else { 0xfafafb }))
+                    .child(div().id("content").flex_none().w(px(640.)).h(px(480.)))
+            }
+        }
+        for (mode, dark, pull, reference) in [
+            ("light", false, 40., include_bytes!("goldens/linux/gtk-overshoot-light.png").as_slice()),
+            ("dark", true, 40., include_bytes!("goldens/linux/gtk-overshoot-dark.png").as_slice()),
+            ("partial", false, 16., include_bytes!("goldens/linux/gtk-overshoot-partial.png").as_slice()),
+        ] {
+            let gtk = image::load_from_memory(reference).unwrap().to_rgb8();
+            for (i, (edge, dx, dy)) in
+                [("top", 0., 1.), ("bottom", 0., -1.), ("left", 1., 0.), ("right", -1., 0.)].into_iter().enumerate()
+            {
+                let mut cx = headless();
+                let mut window = None;
+                let host = cx.update(|cx| {
+                    GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                        let opts = WindowOptions::main("overshoot").size(size(px(320.), px(240.)));
+                        window = Some(app.open_window(opts, |_, cx| cx.new(|_| Canvas(dark))).id());
+                    })
+                });
+                let window = window.unwrap();
+                let mut theme = ThemeRegistry::new(Preset::Adwaita);
+                theme.set_os(OsTheme {
+                    scheme: Some(if dark { Scheme::Dark } else { Scheme::Light }),
+                    ..Default::default()
+                });
+                host.backend().set_theme(theme);
+                settle(&mut cx, &host);
+                let capture =
+                    || image::load_from_memory(&host.job(|app| app.capture(window)).unwrap().png).unwrap().to_rgb8();
+                let event = |delta, phase| {
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(160.), px(120.)),
+                        delta,
+                        modifiers: Default::default(),
+                        touch_phase: phase,
+                        source: ScrollSource::Pointer,
+                    })
+                };
+                if dx < 0. || dy < 0. {
+                    let end = ScrollDelta::Lines(point(
+                        dx * 320. / nd_gesture::WHEEL_LINE,
+                        dy * 240. / nd_gesture::WHEEL_LINE,
+                    ));
+                    send(&mut cx, &host, window, event(end, TouchPhase::Moved));
+                    settle(&mut cx, &host);
+                }
+                let before = capture();
+                let content = || by_test_id(&host, window, "content").bounds.unwrap();
+                let at = content();
+                send(
+                    &mut cx,
+                    &host,
+                    window,
+                    event(ScrollDelta::Pixels(point(px(dx * pull), px(dy * pull))), TouchPhase::Started),
+                );
+                settle(&mut cx, &host);
+                assert_eq!(at, content(), "content moved at {edge}");
+                let result = capture();
+                if let Some(dir) = std::env::var_os("ND_OVERSHOOT_SHOTS") {
+                    result.save(std::path::Path::new(&dir).join(format!("nd-{mode}-{edge}.png"))).unwrap();
+                }
+                let scale = result.width() / 320;
+                assert_eq!(result.dimensions(), (320 * scale, 240 * scale));
+                let (x0, y0) = (i as u32 % 2 * 320, i as u32 / 2 * 240);
+                let length = if i < 2 { 320 } else { 240 };
+                let mut error = [0u64; 2];
+                for u in 0..length {
+                    for d in 0..50 {
+                        let (x, y) = match i {
+                            0 => (u, d),
+                            1 => (u, 239 - d),
+                            2 => (d, u),
+                            _ => (319 - d, u),
+                        };
+                        let want = gtk.get_pixel(x + x0, y + y0);
+                        let got = result.get_pixel(x * scale + scale / 2, y * scale + scale / 2);
+                        if d == 0 && u == length / 2 {
+                            let idle = before.get_pixel(x * scale + scale / 2, y * scale + scale / 2);
+                            assert!(idle[0].abs_diff(got[0]) > 25, "{mode} {edge} needs a pull to light up");
+                        }
+                        for channel in 0..3 {
+                            error[usize::from(d >= 3)] += u64::from(want[channel].abs_diff(got[channel]));
+                        }
+                    }
+                }
+                let mean = [error[0] as f32 / (length * 9) as f32, error[1] as f32 / (length * 141) as f32];
+                assert!(mean[0] < 3. && mean[1] < 1.2, "{mode} {edge} rim and halo errors {mean:?}");
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn adwaita_widget_edges() {
+        use nd_components::forms::text_area;
+        use nd_components::{Lyrics, ShelfHandle, lyrics_view, shelf, source_node, source_tree};
+        use nd_virtual::{ListState, list};
+
+        struct Views {
+            shelf: ShelfHandle,
+            rows: ListState<u64>,
+        }
+        impl Render for Views {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                v_flex()
+                    .size_full()
+                    .bg(rgb(0xfafafb))
+                    .child(
+                        shelf("cards", &self.shelf)
+                            .free_scrolling()
+                            .rounded(px(32.))
+                            .flex_none()
+                            .h(px(100.))
+                            .children((0..10).map(|_| div().size(px(100.)).flex_none())),
+                    )
+                    .child(
+                        div().h(px(100.)).w_full().flex_none().child(
+                            source_tree("sources").nodes((0..20).map(|i| source_node(format!("item-{i}"), "Row"))),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .h(px(100.))
+                            .w_full()
+                            .flex_none()
+                            .child(list("rows", &self.rows, |_, _, _| div().h(px(40.)))),
+                    )
+                    .child(div().h(px(100.)).w_full().flex_none().overflow_y_scroll().child(div().h(px(50.))))
+                    .child(text_area("area").text("Line\n".repeat(20)).w_full().h(px(100.)).flex_none())
+                    .child(
+                        lyrics_view("lyrics", Lyrics::plain(&"Line\n".repeat(20)), Default::default())
+                            .w_full()
+                            .h(px(100.))
+                            .flex_none(),
+                    )
+            }
+        }
+        let mut cx = headless();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let opts = WindowOptions::main("edges").size(size(px(320.), px(600.)));
+                window = Some(
+                    app.open_window(opts, |_, cx| {
+                        cx.new(|cx| {
+                            let mut rows = ListState::new(cx).estimated_row_height(px(40.));
+                            rows.set_items(0..20, cx);
+                            Views { shelf: ShelfHandle::new(), rows }
+                        })
+                    })
+                    .id(),
+                );
+            })
+        });
+        let window = window.unwrap();
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        settle(&mut cx, &host);
+        let capture = || image::load_from_memory(&host.job(|app| app.capture(window)).unwrap().png).unwrap().to_rgb8();
+        let initial = capture();
+        let scale = initial.width() / 320;
+        for (row, name) in ["shelf", "source", "virtual", "fits", "area", "lyrics"].into_iter().enumerate() {
+            let y = row as u32 * 100;
+            let (dx, dy) = if row == 0 { (40., 0.) } else { (0., 40.) };
+            let event = |touch_phase, dx, dy| {
+                PlatformInput::Scroll(ScrollEvent {
+                    position: point(px(160.), px(y as f32 + 50.)),
+                    delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+                    modifiers: Default::default(),
+                    touch_phase,
+                    source: ScrollSource::Touch,
+                })
+            };
+            send(&mut cx, &host, window, event(TouchPhase::Started, dx, dy));
+            settle(&mut cx, &host);
+            let result = capture();
+            if row == 0 {
+                assert_eq!(
+                    initial.get_pixel(0, 14 * scale),
+                    result.get_pixel(0, 14 * scale),
+                    "outside the shelf radius"
+                );
+            }
+            let diff = (0..5 * scale)
+                .map(|d| {
+                    let (x, y) = if row == 0 { (d, 50 * scale) } else { (160 * scale, y * scale + d) };
+                    initial.get_pixel(x, y)[0].abs_diff(result.get_pixel(x, y)[0])
+                })
+                .max()
+                .unwrap();
+            if name == "fits" {
+                assert_eq!(diff, 0);
+            } else {
+                assert!(diff > 24, "{name} edge changed by {diff}");
+            }
+            send(&mut cx, &host, window, event(TouchPhase::Ended, 0., 0.));
+        }
+
+        struct Body(bool);
+        impl Render for Body {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let body = nd_components::form().child(div().h(px(1200.)).flex_none());
+                if self.0 { body.title("Settings").pin_title() } else { body }
+            }
+        }
+        let sheet = WindowOptions::main("sheet").kind(nd_ui::WindowKind::Sheet { parent: window });
+        let dialog =
+            WindowOptions::main("dialog").child_of(ForeignParent::from_portal("wayland:1f2e").unwrap()).modal();
+        for (name, opts, pinned) in [("sheet", sheet, true), ("dialog", dialog, false)] {
+            let child = cx.update(|cx| {
+                host.update(cx, |app| {
+                    app.open_window(opts.size(size(px(320.), px(240.))), |_, cx| cx.new(|_| Body(pinned))).id()
+                })
+            });
+            settle(&mut cx, &host);
+            assert_top_glow(&mut cx, &host, child, name, 160., 120.);
+        }
+
+        struct Picker(u64);
+        impl Render for Picker {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                v_flex().size_full().justify_end().child(text_area("field").emoji_picker(self.0).w_full())
+            }
+        }
+        let picker = cx.update(|cx| {
+            host.update(cx, |app| {
+                let opts = WindowOptions::main("emoji").size(size(px(340.), px(520.)));
+                app.open_window(opts, |_, cx| cx.new(|_| Picker(0)))
+            })
+        });
+        settle(&mut cx, &host);
+        cx.update(|cx| {
+            host.update(cx, |app| {
+                picker.root().update(app, |p, cx| {
+                    p.0 += 1;
+                    cx.notify();
+                });
+            })
+        });
+        settle(&mut cx, &host);
+        let search = SyntheticInput::Key(Keystroke::parse("a").unwrap());
+        cx.update(|cx| host.update(cx, |app| app.synthesize(picker.id(), &search))).unwrap();
+        settle(&mut cx, &host);
+        assert_top_glow(&mut cx, &host, picker.id(), "emoji", 170., 250.);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn assert_top_glow(cx: &mut HeadlessAppContext, host: &GpuiHost, window: WindowId, name: &str, x: f32, y: f32) {
+        let capture = || image::load_from_memory(&host.job(|app| app.capture(window)).unwrap().png).unwrap().to_rgb8();
+        let initial = capture();
+        send(
+            cx,
+            host,
+            window,
+            PlatformInput::Scroll(ScrollEvent {
+                position: point(px(x), px(y)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(40.))),
+                modifiers: Default::default(),
+                touch_phase: TouchPhase::Started,
+                source: ScrollSource::Pointer,
+            }),
+        );
+        settle(cx, host);
+        let pulled = capture();
+        let x = initial.width() / 2;
+        let rim = (0..initial.height() / 2).any(|y| {
+            (x - 30..x + 30).filter(|&x| initial.get_pixel(x, y)[0].abs_diff(pulled.get_pixel(x, y)[0]) > 20).count()
+                >= 50
+        });
+        assert!(rim, "expected a top rim in {name}");
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn adwaita_popup_scrolls() {
+        struct Palette;
+        impl Render for Palette {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                use nd_components::{command_palette, palette_item};
+                div().size_full().child(
+                    command_palette("picker").open(true).items(
+                        (0..60).map(|i| palette_item(format!("{i}"), format!("Choice {i}"))).collect::<Vec<_>>(),
+                    ),
+                )
+            }
+        }
+        let mut cx = headless();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let opts = WindowOptions::main("picker").size(size(px(800.), px(640.)));
+                window = Some(app.open_window(opts, |_, cx| cx.new(|_| Palette)).id());
+            })
+        });
+        let window = window.unwrap();
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        settle(&mut cx, &host);
+        assert_top_glow(&mut cx, &host, window, "command palette", 400., 280.);
+    }
+
     pub fn a_fling_carries_on_and_a_pull_springs_back() {
         let (mut cx, host, window, _) = open_feed();
         let top = by_test_id(&host, window, "list").bounds.expect("list").origin.y;
@@ -824,15 +1532,16 @@ mod gate_m4 {
         assert!(rested < at_lift - 100., "the fling travelled on ({at_lift} -> {rested})");
         assert!(rested >= top - (40. * 30. - 200.) - 0.5, "and stopped at the end at most ({rested}, top {top})");
 
-        // Back to the top and past it. macOS stretches the list, then springs it back to the
-        // edge; Linux and Windows have no rubber band and stop at the edge.
+        // Back to the top and past it. Windows stops at the edge.
         scroll(&mut cx, &host, window, 0., TouchPhase::Started);
         for _ in 0..80 {
             scroll(&mut cx, &host, window, 25., TouchPhase::Moved);
         }
         frames(&mut cx, &host, 16);
         let stretched = row_top(&host, window);
-        if cfg!(target_os = "macos") {
+        if cfg!(target_os = "macos")
+            || (cfg!(target_os = "linux") && nd_theme::Preset::current() != nd_theme::Preset::Adwaita)
+        {
             assert!(stretched > top, "pulled past the top ({stretched} > {top})");
             assert!(stretched < top + 200., "but resisted ({stretched})");
         } else {
@@ -842,6 +1551,224 @@ mod gate_m4 {
         scroll(&mut cx, &host, window, 0., TouchPhase::Ended);
         frames(&mut cx, &host, 1200);
         assert!((row_top(&host, window) - top).abs() < 0.5, "rests at the top");
+    }
+
+    pub fn linux_trackpad_routes_rotation_and_precise_page_swipes() {
+        use gpui::TrackpadGesture;
+        let (mut cx, host, window, log) = open_feed();
+        let position = point(px(100.), px(100.));
+        let mut native = |phase, fingers, gesture| {
+            let event = gpui::TrackpadEvent { position, modifiers: Default::default(), fingers, phase, gesture };
+            send(&mut cx, &host, window, PlatformInput::Trackpad(event));
+        };
+        for (phase, scale, rotation) in
+            [(TouchPhase::Started, 1., 0.), (TouchPhase::Moved, 1.25, 12.), (TouchPhase::Cancelled, 1., 0.)]
+        {
+            native(phase, 2, TrackpadGesture::Pinch { scale, rotation });
+        }
+        for phase in [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended] {
+            native(phase, 3, TrackpadGesture::Swipe { delta: point(px(300.), px(0.)) });
+        }
+        for (touch_phase, dx) in [(TouchPhase::Started, 80.), (TouchPhase::Moved, 160.), (TouchPhase::Ended, 0.)] {
+            let event = ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
+                modifiers: Default::default(),
+                touch_phase,
+                source: ScrollSource::Pointer,
+            };
+            send(&mut cx, &host, window, PlatformInput::Scroll(event));
+        }
+        settle(&mut cx, &host);
+        let log = log.borrow();
+        assert_eq!(log.len(), 9, "{log:?}");
+        assert_eq!(&log[2..5], ["pinch Changed 1.25", "rotate Changed -12.0", "pinch Cancelled 1.00"]);
+        assert_eq!(&log[6..], ["page Back Began 0.25", "page Back Changed 0.75", "page Back Ended 1.00"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn shelf_swipes(cards: usize, swipes: &[&[(f32, f32)]]) -> (Vec<f32>, Vec<SwipeDirection>, f32) {
+        shelf_swipes_from(cards, cards, swipes)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn shelf_swipes_from(
+        initial: usize,
+        cards: usize,
+        swipes: &[&[(f32, f32)]],
+    ) -> (Vec<f32>, Vec<SwipeDirection>, f32) {
+        use nd_components::{ShelfHandle, shelf};
+
+        struct Page {
+            shelf: ShelfHandle,
+            cards: usize,
+            log: Rc<RefCell<Vec<SwipeDirection>>>,
+        }
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let log = self.log.clone();
+                v_flex()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .on_navigate(move |e: &nd_ui::NavigateEvent, _, _| log.borrow_mut().push(e.direction))
+                    .child(
+                        shelf("cards", &self.shelf)
+                            .free_scrolling()
+                            .flex_none()
+                            .h(px(120.))
+                            .children((0..self.cards).map(|_| div().size(px(120.)).flex_none())),
+                    )
+                    .child(div().h(px(800.)).flex_none())
+            }
+        }
+        let mut cx = headless();
+        let shelf = ShelfHandle::new();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("page").size(size(px(320.), px(260.)));
+                let page = Page { shelf: shelf.clone(), cards: initial, log: log.clone() };
+                let handle = app.open_window(options, |_, cx| cx.new(|_| page));
+                window = Some((handle.id(), handle.root().clone()));
+            })
+        });
+        let (window, page) = window.expect("window");
+        settle(&mut cx, &host);
+        if initial != cards {
+            cx.update(|cx| {
+                host.update(cx, |app| {
+                    page.update(app, |page, cx| {
+                        page.cards = cards;
+                        cx.notify();
+                    })
+                })
+            });
+            cx.run_until_parked();
+        }
+        let top = || by_test_id(&host, window, "cards").bounds.unwrap().origin.y;
+        let y = top();
+        let mut offsets = Vec::new();
+        for swipe in swipes {
+            for (i, &(x, y)) in swipe.iter().chain([(0., 0.)].iter()).enumerate() {
+                let touch_phase = if i == 0 {
+                    TouchPhase::Started
+                } else if i == swipe.len() {
+                    TouchPhase::Ended
+                } else {
+                    TouchPhase::Moved
+                };
+                let event = ScrollEvent {
+                    position: point(px(100.), px(80.)),
+                    delta: ScrollDelta::Pixels(point(px(x), px(y))),
+                    modifiers: Default::default(),
+                    touch_phase,
+                    source: ScrollSource::Pointer,
+                };
+                send(&mut cx, &host, window, PlatformInput::Scroll(event));
+                settle(&mut cx, &host);
+                if touch_phase != TouchPhase::Ended {
+                    offsets.push(shelf.offset());
+                }
+            }
+        }
+        (offsets, log.take(), top() - y)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn shelf_keeps_sideways_swipes_and_passes_vertical_scrolls_to_the_page() {
+        let (offsets, log, dy) = shelf_swipes(6, &[&[(-3., 0.), (-217., 0.)], &[(100., 0.)], &[(0., -40.)]]);
+        assert_eq!(offsets, [0., 220., 120., 120.]);
+        assert!(log.is_empty());
+        assert!(dy < 0.);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn shelf_takes_the_first_swipe_after_cards_load() {
+        let (offsets, log, _) = shelf_swipes_from(0, 6, &[&[(-220., 0.)]]);
+        assert_eq!(offsets, [220.]);
+        assert!(log.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn shelf_yields_at_either_edge() {
+        let (offsets, log, _) = shelf_swipes(6, &[&[(220., 0.)]]);
+        assert_eq!(offsets, [0.]);
+        assert_eq!(log, [SwipeDirection::Back]);
+        let (offsets, log, _) = shelf_swipes(6, &[&[(-600., 0.)], &[(-220., 0.)]]);
+        assert_eq!(offsets, [400., 400.]);
+        assert_eq!(log, [SwipeDirection::Forward]);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn shelf_that_fits_yields_in_both_directions() {
+        for (dx, direction) in [(220., SwipeDirection::Back), (-220., SwipeDirection::Forward)] {
+            let (offsets, log, _) = shelf_swipes(2, &[&[(dx, 0.)]]);
+            assert_eq!(offsets, [0.]);
+            assert_eq!(log, [direction]);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn shelf_and_page_keep_their_swipes_on_reversal() {
+        let (offsets, log, _) = shelf_swipes(6, &[&[(40., 0.), (-260., 0.)]]);
+        assert_eq!(offsets, [0., 0.]);
+        assert_eq!(log, [SwipeDirection::Forward]);
+        let (offsets, log, _) = shelf_swipes(6, &[&[(-40., 0.), (260., 0.)]]);
+        assert_eq!(offsets, [40., 0.]);
+        assert!(log.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn split_history_tracks_the_fingers_in_the_content_pane() {
+        struct Split(Rc<RefCell<Vec<String>>>);
+        impl Render for Split {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let log = self.0.clone();
+                nd_components::split("panes", nd_components::split::Axis::Horizontal)
+                    .size_full()
+                    .ratio(0.25)
+                    .first(div().id("sidebar").size_full())
+                    .second(
+                        div()
+                            .size_full()
+                            .on_navigate(move |e: &nd_ui::NavigateEvent, _, _| {
+                                log.borrow_mut().push(format!("{:?}", e.direction))
+                            })
+                            .child(div().id("page").size_full()),
+                    )
+            }
+        }
+        let mut cx = headless();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("split").size(size(px(320.), px(260.)));
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| Split(log.clone()))).id());
+            })
+        });
+        let window = window.expect("window");
+        settle(&mut cx, &host);
+        let x = |id| by_test_id(&host, window, id).bounds.unwrap().origin.x;
+        let (sidebar, page) = (x("sidebar"), x("page"));
+        for (touch_phase, dx) in [(TouchPhase::Started, 60.), (TouchPhase::Moved, 100.), (TouchPhase::Ended, 0.)] {
+            let event = ScrollEvent {
+                position: point(px(150.), px(100.)),
+                delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
+                modifiers: Default::default(),
+                touch_phase,
+                source: ScrollSource::Pointer,
+            };
+            send(&mut cx, &host, window, PlatformInput::Scroll(event));
+            settle(&mut cx, &host);
+            assert_eq!(x("sidebar"), sidebar);
+            if touch_phase != TouchPhase::Ended {
+                assert!(log.borrow().is_empty());
+                assert_eq!(x("page") - page, if touch_phase == TouchPhase::Started { 60. } else { 160. });
+            }
+        }
+        assert_eq!(*log.borrow(), ["Back"]);
     }
 
     pub fn pinch_and_drag_reach_their_handlers() {
@@ -1214,7 +2141,59 @@ fn main() {
             "gate_m2::the_backend_releases_what_the_reconciler_drops",
             gate_m2::the_backend_releases_what_the_reconciler_drops,
         ),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::adwaita_swipe_starts_at_the_revealed_caret", gate_m4::adwaita_swipe_starts_at_the_revealed_caret),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::adwaita_overlaid_sidebar_scrolls", gate_m4::adwaita_overlaid_sidebar_scrolls),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::adwaita_revealed_sidebar_scrolls", gate_m4::adwaita_revealed_sidebar_scrolls),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::fluent_sidebar_scrolls", gate_m4::fluent_sidebar_scrolls),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m4::adwaita_held_glow_clears_on_the_first_frame_that_fits",
+            gate_m4::adwaita_held_glow_clears_on_the_first_frame_that_fits,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m4::adwaita_lyrics_keep_following_as_the_glow_fades",
+            gate_m4::adwaita_lyrics_keep_following_as_the_glow_fades,
+        ),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::adwaita_overshoot", gate_m4::adwaita_overshoot),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::adwaita_widget_edges", gate_m4::adwaita_widget_edges),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::adwaita_popup_scrolls", gate_m4::adwaita_popup_scrolls),
         ("gate_m4::a_fling_carries_on_and_a_pull_springs_back", gate_m4::a_fling_carries_on_and_a_pull_springs_back),
+        (
+            "gate_m4::linux_trackpad_routes_rotation_and_precise_page_swipes",
+            gate_m4::linux_trackpad_routes_rotation_and_precise_page_swipes,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m4::shelf_keeps_sideways_swipes_and_passes_vertical_scrolls_to_the_page",
+            gate_m4::shelf_keeps_sideways_swipes_and_passes_vertical_scrolls_to_the_page,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m4::shelf_takes_the_first_swipe_after_cards_load",
+            gate_m4::shelf_takes_the_first_swipe_after_cards_load,
+        ),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::shelf_yields_at_either_edge", gate_m4::shelf_yields_at_either_edge),
+        #[cfg(target_os = "linux")]
+        ("gate_m4::shelf_that_fits_yields_in_both_directions", gate_m4::shelf_that_fits_yields_in_both_directions),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m4::shelf_and_page_keep_their_swipes_on_reversal",
+            gate_m4::shelf_and_page_keep_their_swipes_on_reversal,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m4::split_history_tracks_the_fingers_in_the_content_pane",
+            gate_m4::split_history_tracks_the_fingers_in_the_content_pane,
+        ),
         ("gate_m4::pinch_and_drag_reach_their_handlers", gate_m4::pinch_and_drag_reach_their_handlers),
         (
             "gate_m4::a_wheel_with_the_secondary_key_zooms_instead_of_scrolling",

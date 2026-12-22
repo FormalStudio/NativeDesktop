@@ -1285,8 +1285,7 @@ impl Inner {
 
         // Flings, springs and gesture timers advance on this window's frames.
         let (outputs, more) = self.backend.gestures.step(id);
-        let events = self.backend.state.borrow().events.clone();
-        if crate::gestures::deliver(&events, outputs).0 {
+        if crate::gestures::deliver(&self.backend, outputs).0 {
             (self.wake())(cx);
         }
         if more {
@@ -1389,6 +1388,7 @@ impl Inner {
             overlay
         };
         let mut paints = build.take_paints();
+        let trackpad_roots = build.trackpad_roots;
         paints.extend(ghost_paints);
         drop(state);
         self.backend.state.borrow_mut().paints.insert(id, paints);
@@ -1534,6 +1534,25 @@ impl Inner {
             .child(gpui::canvas(
                 |_, _, _| (),
                 move |_, (), window, _| {
+                    let trackpad = up.clone();
+                    let roots = trackpad_roots.clone();
+                    window.on_mouse_event(move |event: &gpui::TrackpadEvent, phase, window, cx| {
+                        if phase == gpui::DispatchPhase::Capture
+                            && let Some(inner) = trackpad.upgrade()
+                        {
+                            if matches!(event.gesture, gpui::TrackpadGesture::Pinch { .. }) {
+                                window.prevent_default();
+                            }
+                            let panel = roots
+                                .borrow()
+                                .iter()
+                                .rev()
+                                .find_map(|(hitbox, root)| hitbox.should_handle_scroll(window).then_some(*root));
+                            inner.gesture_input(id, window, cx, |g, (nodes, bounds, root)| {
+                                g.trackpad(id, event, (nodes, bounds, panel.unwrap_or(root)))
+                            });
+                        }
+                    });
                     let up = up.clone();
                     window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Capture {
