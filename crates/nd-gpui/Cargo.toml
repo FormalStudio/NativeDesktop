@@ -44,3 +44,7 @@ gpui_fast_linux = { workspace = true, optional = true }
 [[example]]
 name = "raw_window"
 required-features = ["platform"]
+
+[[example]]
+name = "trackpad_overlay"
+required-features = ["fast"]

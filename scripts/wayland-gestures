@@ -3,7 +3,14 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-cargo build --locked -p nd-backend-gpui --example trackpad
+if [[ ${1:-} == --fast ]]; then
+    export ND_TEST_SUBSURFACE=1
+    example=trackpad_overlay
+    cargo build --locked -p nd-gpui -p nd-backend-gpui --features nd-gpui/fast --example "$example"
+else
+    example=trackpad
+    cargo build --locked -p nd-backend-gpui --example "$example"
+fi
 target=${CARGO_TARGET_DIR:-"$PWD/target"}
 mkdir -p "$target/gesture-runs"
 run=$(mktemp -d "$target/gesture-runs/wayland.XXXXXX")
@@ -29,8 +36,16 @@ for _ in {1..100}; do
 done
 test -S "$XDG_RUNTIME_DIR/nd-test"
 WAYLAND_DEBUG=client ND_DEBUG_GESTURES=1 timeout 120 dbus-run-session -- \
-    "$target/debug/examples/trackpad" >"$run/handlers.log" 2>"$run/protocol.log"
+    "$target/debug/examples/$example" >"$run/handlers.log" 2>"$run/protocol.log"
 cat "$run/handlers.log"
+if [[ $example == trackpad_overlay ]]; then
+    grep -q 'Moved Pinch' "$run/handlers.log"
+    grep -q 'Ended Pinch' "$run/handlers.log"
+    grep -q 'Cancelled Pinch' "$run/handlers.log"
+    grep -q 'Started Hold' "$run/handlers.log"
+    echo ND_M4_SUBSURFACE_OK
+    exit 0
+fi
 grep -q 'pinch Changed 1.250' "$run/handlers.log"
 grep -q 'pinch Changed 1.200' "$run/handlers.log"
 grep -q 'rotate Changed -12.000' "$run/handlers.log"

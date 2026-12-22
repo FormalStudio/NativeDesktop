@@ -1,6 +1,7 @@
 #define WLR_USE_UNSTABLE
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 #include <wlr/backend/headless.h>
 #include <wlr/render/wlr_renderer.h>
@@ -23,6 +24,18 @@ static void axis(uint32_t time, enum wl_pointer_axis axis, double value) {
     wlr_seat_pointer_notify_frame(seat);
 }
 
+static void enter(void) {
+    struct wlr_surface *surface = view->base->surface;
+    if (getenv("ND_TEST_SUBSURFACE")) {
+        struct wl_list *children = &surface->current.subsurfaces_above;
+        assert(!wl_list_empty(children));
+        struct wlr_subsurface *overlay = wl_container_of(children->next, overlay, current.link);
+        surface = overlay->surface;
+    }
+    wlr_seat_pointer_notify_enter(seat, surface, 150, 150);
+    wlr_seat_pointer_notify_frame(seat);
+}
+
 static int tick(void *unused) {
     static int frame;
     struct timespec now;
@@ -30,10 +43,7 @@ static int tick(void *unused) {
     uint32_t t = now.tv_sec * 1000 + now.tv_nsec / 1000000;
     wlr_surface_send_frame_done(view->base->surface, &now);
     switch (frame++) {
-    case 0:
-        wlr_seat_pointer_notify_enter(seat, view->base->surface, 150, 150);
-        wlr_seat_pointer_notify_frame(seat);
-        break;
+    case 0: enter(); break;
     case 3: wlr_pointer_gestures_v1_send_pinch_begin(gestures, seat, t, 2); break;
     case 4: wlr_pointer_gestures_v1_send_pinch_update(gestures, seat, t, 0, 0, 1.25, 12); break;
     case 5: wlr_pointer_gestures_v1_send_pinch_update(gestures, seat, t, 0, 0, 1.5, -4); break;
@@ -50,10 +60,7 @@ static int tick(void *unused) {
         wlr_seat_pointer_notify_clear_focus(seat);
         wlr_seat_pointer_notify_frame(seat);
         break;
-    case 18:
-        wlr_seat_pointer_notify_enter(seat, view->base->surface, 150, 150);
-        wlr_seat_pointer_notify_frame(seat);
-        break;
+    case 18: enter(); break;
     case 19: case 20: case 21: case 22: axis(t, WL_POINTER_AXIS_VERTICAL_SCROLL, 22.5); break;
     case 23: axis(t, WL_POINTER_AXIS_VERTICAL_SCROLL, 0); break;
     case 27: wlr_pointer_gestures_v1_send_hold_begin(gestures, seat, t, 1); break;
