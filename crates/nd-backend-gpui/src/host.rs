@@ -482,8 +482,9 @@ impl Inner {
     }
 
     fn os_settings(self: &Rc<Self>, cx: &mut gpui::App) {
-        self.backend.set_os_theme(self.hooks.os_theme(), scheme_of(cx.window_appearance()));
-        self.refresh_theme(cx);
+        if self.backend.set_os_theme(self.hooks.os_theme(), scheme_of(cx.window_appearance())) {
+            self.refresh_theme(cx);
+        }
     }
 
     fn platform_appearance(self: &Rc<Self>, cx: &mut gpui::App) {
@@ -499,7 +500,6 @@ impl Inner {
             && let Ok(mut app) = self.app.try_borrow_mut()
         {
             listener(&mut app, self.backend.platform_theme());
-            // Icon themes and titlebar button layouts can change without altering any colour.
             app.refresh_windows();
             app.flush_effects();
         }

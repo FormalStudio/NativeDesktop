@@ -406,15 +406,20 @@ impl GpuiBackend {
         self.state.borrow().theme.os().metrics.reduce_motion
     }
 
-    pub(crate) fn set_os_theme(&self, mut os: OsTheme, fallback: Scheme) {
+    pub(crate) fn set_os_theme(&self, mut os: OsTheme, fallback: Scheme) -> bool {
         os.metrics.reduce_motion = nd_theme::reduce_motion_or_env(os.metrics.reduce_motion);
-        self.gestures.set_reduce_motion(os.metrics.reduce_motion == Some(true));
         let mut state = self.state.borrow_mut();
         os.scheme = os.scheme.or(Some(fallback));
+        // Linux also reports icon theme and button layout changes through this callback.
+        if !cfg!(target_os = "linux") && state.theme.os() == &os {
+            return false;
+        }
+        self.gestures.set_reduce_motion(os.metrics.reduce_motion == Some(true));
         state.platform_scheme = os.scheme;
         state.theme.set_os(os);
         let windows: Vec<WindowId> = state.windows.keys().copied().collect();
         state.dirty.extend(windows);
+        true
     }
 
     /// Records the platform's scheme; true when it changed.
@@ -1183,4 +1188,17 @@ fn reveal(offset: f32, start: f32, len: f32, view_start: f32, view_len: f32) -> 
     let to = if past_end > 0. { offset + past_end } else { offset };
     let before_start = view_start - (start - (to - offset));
     if before_start > 0. { to - before_start } else { to }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_linux_refreshes_for_identical_desktop_snapshots() {
+        let backend = GpuiBackend::new();
+        assert!(backend.set_os_theme(OsTheme::default(), Scheme::Light));
+        assert_eq!(backend.set_os_theme(OsTheme::default(), Scheme::Light), cfg!(target_os = "linux"));
+        assert!(backend.set_os_theme(OsTheme::default(), Scheme::Dark));
+    }
 }
