@@ -240,6 +240,8 @@ pub(crate) fn contains(r: &Rect, x: f32, y: f32) -> bool {
 struct Measured {
     inner: AnyElement,
     sink: Box<dyn Fn(Rect)>,
+    /// Leaves the child out, its input too, where what holds it cuts off its side.
+    whole: bool,
 }
 
 impl IntoElement for Measured {
@@ -252,7 +254,7 @@ impl IntoElement for Measured {
 
 impl gpui::Element for Measured {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = bool;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -280,8 +282,12 @@ impl gpui::Element for Measured {
         _: &mut (),
         window: &mut gpui::Window,
         cx: &mut gpui::App,
-    ) {
-        let shown = bounds.intersect(&window.content_mask().bounds);
+    ) -> bool {
+        let clip = window.content_mask().bounds;
+        if self.whole && (bounds.left() < clip.left() || bounds.right() > clip.right()) {
+            return false;
+        }
+        let shown = bounds.intersect(&clip);
         (self.sink)(Rect::new(
             shown.origin.x.as_f32(),
             shown.origin.y.as_f32(),
@@ -289,6 +295,7 @@ impl gpui::Element for Measured {
             shown.size.height.as_f32(),
         ));
         self.inner.prepaint(window, cx);
+        true
     }
 
     fn paint(
@@ -297,11 +304,13 @@ impl gpui::Element for Measured {
         _inspector_id: Option<&InspectorElementId>,
         _bounds: Bounds<Pixels>,
         _: &mut (),
-        _: &mut (),
+        drawn: &mut bool,
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) {
-        self.inner.paint(window, cx);
+        if *drawn {
+            self.inner.paint(window, cx);
+        }
     }
 }
 
@@ -313,8 +322,8 @@ fn measured(
     match sink {
         Some(sink) => {
             let sink = sink.clone();
-            Measured { inner: inner.into_any_element(), sink: Box::new(move |r| f(&mut sink.borrow_mut(), r)) }
-                .into_any_element()
+            let sink = Box::new(move |r| f(&mut sink.borrow_mut(), r));
+            Measured { inner: inner.into_any_element(), sink, whole: false }.into_any_element()
         }
         None => inner.into_any_element(),
     }
@@ -377,7 +386,7 @@ pub fn tab_bar_view(
             .when(fluent.is_none(), |r| r.flex_1())
             .min_w_0()
             .occlude()
-            // A tab too narrow for its close button would push it over what follows the row, the
+            // More tabs than fit even at their least would run over what follows the row, the
             // window controls included.
             .map(|r| {
                 if attached { r.items_start().h(tall) } else { r.items_center().h(look.tab_height).overflow_hidden() }
@@ -428,11 +437,15 @@ pub fn tab_bar_view(
                     on_input(BarInput::Close(i), window, cx);
                 });
             }
-            measured(button, sink.as_ref(), move |l, r| {
-                if let Some(slot) = l.closes.get_mut(i) {
+            let sink = sink.clone();
+            let sink = Box::new(move |r| {
+                if let Some(sink) = &sink
+                    && let Some(slot) = sink.borrow_mut().closes.get_mut(i)
+                {
                     *slot = Some(r);
                 }
-            })
+            });
+            Measured { inner: button.into_any_element(), sink, whole: fluent.is_none() }.into_any_element()
         });
         let mut element = div()
             .id(ElementId::Name(group.clone()))
@@ -460,6 +473,7 @@ pub fn tab_bar_view(
             None => element
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .h(look.tab_height)
                 .px(look.padding)
                 .gap(look.padding)

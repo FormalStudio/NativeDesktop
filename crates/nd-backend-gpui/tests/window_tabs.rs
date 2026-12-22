@@ -38,6 +38,17 @@ fn settle(cx: &mut HeadlessAppContext, host: &GpuiHost) {
     cx.run_until_parked();
 }
 
+fn resize(cx: &mut HeadlessAppContext, handle: gpui::AnyWindowHandle, width: f32) {
+    cx.update(|cx| {
+        handle.update(cx, |_, w, cx| {
+            let height = w.viewport_size().height;
+            w.resize(gpui::size(px(width), height));
+            w.bounds_changed(cx);
+        })
+    })
+    .expect("window");
+}
+
 fn find<'a>(node: &'a SemanticNode, f: &impl Fn(&SemanticNode) -> bool) -> Option<&'a SemanticNode> {
     if f(node) {
         return Some(node);
@@ -505,6 +516,74 @@ mod gate_m6 {
         r.drag(first, from, Point { x: to.x - at.x + bar.origin.x + 8., y: to.y - at.y + center(&bar).y });
         assert_eq!(r.handle(first), handle);
         assert!(moved().contains(&(first, here)), "and so does dropping it on another bar");
+    }
+
+    /// Every tab of a crowded bar takes the press at its own middle, whatever its neighbours
+    /// have no room for.
+    pub fn crowded_tabs_take_their_own_presses() {
+        struct Insets(TitlebarInsets);
+        impl nd_backend_gpui::OsHooks for Insets {
+            fn titlebar_insets(&self, _: WindowId, _: &gpui::Window) -> Option<TitlebarInsets> {
+                Some(self.0)
+            }
+        }
+        let mut failed = Vec::new();
+        for (leading, trailing) in [(0., 0.), (0., 114.), (114., 0.), (40., 80.)] {
+            for count in [4, 8, 12] {
+                let (mut cx, log) = (headless(), Shared::default());
+                let host = cx.update(|cx| {
+                    let hooks = Insets(TitlebarInsets { leading, trailing, height: 46. });
+                    GpuiHost::builder().quit_when_empty(false).hooks(hooks).start(cx, |app| {
+                        for n in 1..=count {
+                            open_tab(app, "t", n, (480., 300.), &log);
+                        }
+                    })
+                });
+                host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+                let t = log.borrow().opened.clone();
+                log.borrow_mut().held.extend(&t);
+                let mut r = Rig { cx, host, log, t: t.clone(), u: vec![] };
+                let handle = r.handle(t[0]);
+                for width in [480., 360., 300.] {
+                    resize(&mut r.cx, handle, width);
+                    r.settle();
+                    for (i, tab) in t.iter().enumerate() {
+                        let shown = r.group(t[0]).selected;
+                        let layout = r.group(shown).layout;
+                        let at = layout.tabs[i];
+                        if at.size.width < 1. {
+                            continue;
+                        }
+                        assert!(at.size.width < 72. || layout.closes[i].is_some(), "room for the close button: {at:?}");
+                        r.click(shown, center(&at));
+                        let closes = std::mem::take(&mut r.log.borrow_mut().closes);
+                        let selected = r.group(t[0]).selected;
+                        if selected != *tab || !closes.is_empty() {
+                            let closed: Vec<_> = closes.iter().map(|c| t.iter().position(|t| t == c)).collect();
+                            let selected = t.iter().position(|t| *t == selected);
+                            failed.push(format!(
+                                "tab {i} of {count}, {width} wide, insets {leading} and {trailing}: \
+                                 selected {selected:?}, closed {closed:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for width in [220., 180., 160., 140.] {
+            let mut s = strip(TabStyle::Strip);
+            let handle = s.host.window_handle(s.window).expect("open");
+            resize(&mut s.cx, handle, width);
+            s.settle();
+            for (i, id) in [(1, "b"), (2, "c"), (0, "a")] {
+                s.click(center(&s.layout().tabs[i]));
+                let log = s.take();
+                if log != [format!("select {id}")] {
+                    failed.push(format!("strip tab {i}, {width} wide: {log:?}"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{} presses went astray:\n{}", failed.len(), failed.join("\n"));
     }
 
     pub fn gpui_window_tabs_group_by_name() {
@@ -1092,6 +1171,7 @@ fn main() {
             gate_m6::tabs_keep_clear_of_the_controls_when_the_title_row_folds,
         ),
         ("gate_m6::every_tab_knows_the_windows_origin", gate_m6::every_tab_knows_the_windows_origin),
+        ("gate_m6::crowded_tabs_take_their_own_presses", gate_m6::crowded_tabs_take_their_own_presses),
         ("gate_m6::gpui_window_tabs_group_by_name", gate_m6::gpui_window_tabs_group_by_name),
         ("gate_m6::gpui_window_tabs_click_selects", gate_m6::gpui_window_tabs_click_selects),
         ("gate_m6::gpui_window_tabs_close_holds_or_closes", gate_m6::gpui_window_tabs_close_holds_or_closes),
