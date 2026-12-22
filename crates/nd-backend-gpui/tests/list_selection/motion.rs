@@ -36,7 +36,10 @@ impl Render for Demo {
                 .into_any_element(),
             Kind::Palette => command_palette("palette")
                 .open(true)
-                .items(vec![palette_item("a", "Alpha"), palette_item("b", "Beta")])
+                .items(vec![
+                    palette_item("a", "Alpha").icon(Icon::Settings),
+                    palette_item("b", "Beta").icon(Icon::User),
+                ])
                 .into_any_element(),
             Kind::Toolbar => toolbar()
                 .tab("a", "General", Icon::Settings)
@@ -110,7 +113,8 @@ fn check(kind: Kind) {
         })
     });
     let (window, view) = opened.unwrap();
-    host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+    let preset = if kind == Kind::Palette { nd_theme::Preset::MacOs } else { nd_theme::Preset::Adwaita };
+    host.backend().set_theme(nd_theme::ThemeRegistry::new(preset));
     frames(&mut cx, &host, 6);
     if kind == Kind::Pinned {
         use nd_ui::Point;
@@ -135,7 +139,10 @@ fn check(kind: Kind) {
         frames(&mut cx, &host, 3);
     }
     if kind == Kind::Palette {
+        let before = cx.capture_screenshot(host.window_handle(window).unwrap()).unwrap();
         dispatch(&mut cx, &host, window, key("down"));
+        let start = cx.capture_screenshot(host.window_handle(window).unwrap()).unwrap();
+        assert!(start == before, "the palette icons must wait for the highlight");
     } else {
         cx.update(|cx| {
             host.update(cx, |app| {

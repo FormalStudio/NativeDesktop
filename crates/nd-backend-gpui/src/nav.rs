@@ -195,19 +195,35 @@ pub(crate) fn icon_glyph(icon: Option<nd_components::Icon>) -> Option<Glyph> {
     icon.filter(|i| i.shape().is_some()).map(Glyph::of)
 }
 
+fn selection_colors(theme: &Theme, secondary: bool) -> (Hsla, Hsla) {
+    if secondary {
+        (theme.text.secondary, theme.accent_container.fg.opacity(0.8))
+    } else {
+        (theme.text.primary, theme.accent_container.fg)
+    }
+}
+
 fn selection_labels(
     coverage: Option<&crate::selection::Coverage>,
     theme: &Theme,
 ) -> impl Fn(SharedString, bool) -> AnyElement {
     move |text, secondary| {
         let Some(coverage) = coverage else { return text.into_any_element() };
-        let (plain, accent) = if secondary {
-            (theme.text.secondary, theme.accent_container.fg.opacity(0.8))
-        } else {
-            (theme.text.primary, theme.accent_container.fg)
-        };
+        let (plain, accent) = selection_colors(theme, secondary);
         coverage.text(text, plain, accent)
     }
+}
+
+fn selection_icon(
+    coverage: Option<&crate::selection::Coverage>,
+    theme: &Theme,
+    secondary: bool,
+    color: Hsla,
+    render: impl Fn(Hsla) -> AnyElement,
+) -> AnyElement {
+    let Some(coverage) = coverage else { return render(color) };
+    let (plain, accent) = selection_colors(theme, secondary);
+    coverage.element(plain, accent, render)
 }
 
 fn palette_card_width(window_width: f32) -> f32 {
@@ -405,7 +421,9 @@ fn palette_at(
                 .text_size(theme.type_scale.body)
                 .text_color(fg)
                 // A row without an icon (or whose icon draws nothing) has no slot at all.
-                .children(icon_glyph(item.icon).map(|g| glyph(g, px(m.icon_side), fg, px(1.5))))
+                .children(icon_glyph(item.icon).map(|g| {
+                    selection_icon(coverage.as_ref(), theme, false, fg, |ink| glyph(g, px(m.icon_side), ink, px(1.5)))
+                }))
                 .child(
                     div()
                         .flex()
@@ -717,7 +735,8 @@ pub fn source_tree_view(
             .size_0(),
         );
     }
-    let row_label = selection_labels(motion.filter(|_| !fluent && !adwaita).map(|m| &m.coverage), theme);
+    let coverage = motion.filter(|_| !fluent && !adwaita).map(|m| &m.coverage);
+    let row_label = selection_labels(coverage, theme);
     let mut blocks = Blocks::new(motion, gap, pitch);
     let mut first = true;
     for (at, &(i, depth)) in visible.iter().enumerate() {
@@ -828,12 +847,15 @@ pub fn source_tree_view(
             None if node.expanded => 1.,
             None => 0.,
         };
-        let mut disclosure = div()
-            .id(ElementId::Name(format!("{}-disclosure", node.id).into()))
-            .flex_shrink_0()
-            .w(disclosure_width)
-            .text_color(secondary)
-            .children(expandable.then(|| disclosure_triangle(turn, body, secondary)));
+        let mut disclosure =
+            div()
+                .id(ElementId::Name(format!("{}-disclosure", node.id).into()))
+                .flex_shrink_0()
+                .w(disclosure_width)
+                .text_color(secondary)
+                .children(expandable.then(|| {
+                    selection_icon(coverage, theme, true, secondary, |ink| disclosure_triangle(turn, body, ink))
+                }));
         if fluent {
             // WinUI puts the expand chevron at the row's trailing edge, and turns it over to open.
             let chevron = turned_glyph(Glyph::ChevronDown, Glyph::ChevronUp, turn * PI, px(12.), secondary, px(1.));
@@ -935,7 +957,13 @@ pub fn source_tree_view(
                                 .items_center()
                                 .justify_center()
                                 .hover(move |s| s.bg(hover))
-                                .child(glyph(g, px(16.), color, px(1.5)))
+                                .child(selection_icon(
+                                    coverage.filter(|_| !action.destructive),
+                                    theme,
+                                    true,
+                                    color,
+                                    |ink| glyph(g, px(16.), ink, px(1.5)),
+                                ))
                         }
                         (label, _) => button.px(theme.spacing.xs).text_size(theme.type_scale.footnote).child({
                             let text = label.clone().unwrap_or_else(|| action.accessible_label());

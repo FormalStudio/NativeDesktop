@@ -80,10 +80,19 @@ impl Coverage {
     }
 
     pub fn text(&self, text: gpui::SharedString, plain: gpui::Hsla, covered: gpui::Hsla) -> gpui::AnyElement {
-        SelectionText {
+        self.element(plain, covered, |_| text.clone().into_any_element())
+    }
+
+    pub fn element(
+        &self,
+        plain: gpui::Hsla,
+        covered: gpui::Hsla,
+        render: impl Fn(gpui::Hsla) -> gpui::AnyElement,
+    ) -> gpui::AnyElement {
+        SelectionInk {
             coverage: self.clone(),
-            plain: text.clone().into_any_element(),
-            covered: text.into_any_element(),
+            plain: render(plain),
+            covered: render(covered),
             colors: [plain, covered],
         }
         .into_any_element()
@@ -91,21 +100,21 @@ impl Coverage {
 }
 
 // GPUI shapes text with its colour during layout. Only paint knows which run the pill covers.
-struct SelectionText {
+struct SelectionInk {
     coverage: Coverage,
     plain: gpui::AnyElement,
     covered: gpui::AnyElement,
     colors: [gpui::Hsla; 2],
 }
 
-impl IntoElement for SelectionText {
+impl IntoElement for SelectionInk {
     type Element = Self;
     fn into_element(self) -> Self {
         self
     }
 }
 
-impl gpui::Element for SelectionText {
+impl gpui::Element for SelectionInk {
     type RequestLayoutState = ();
     type PrepaintState = ();
 
