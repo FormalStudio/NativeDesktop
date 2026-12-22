@@ -122,6 +122,14 @@ fn in_hidden(nodes: &HashMap<NodeId, Node>, mut at: NodeId) -> bool {
     false
 }
 
+/// The root of the window `at` is in: `nodes` holds every window's tree.
+fn window_root(nodes: &HashMap<NodeId, Node>, mut at: NodeId) -> NodeId {
+    while let Some(parent) = nodes.get(&at).and_then(|n| n.parent) {
+        at = parent;
+    }
+    at
+}
+
 fn contains(r: &Rect, p: Point) -> bool {
     p.x >= r.origin.x && p.y >= r.origin.y && p.x < r.origin.x + r.size.width && p.y < r.origin.y + r.size.height
 }
@@ -153,10 +161,11 @@ fn hit_start(
     at: Point,
     scroll: bool,
 ) -> Option<NodeId> {
+    let window = window_root(nodes, root);
     let mut overlays: Vec<(NodeId, Modality)> = nodes
         .iter()
         .filter_map(|(id, n)| n.props.downcast_ref::<OverlayProps>().map(|p| (*id, p.modality)))
-        .filter(|(id, m)| *m != Modality::Passive && !in_hidden(nodes, *id))
+        .filter(|(id, m)| *m != Modality::Passive && window_root(nodes, *id) == window && !in_hidden(nodes, *id))
         .collect();
     // Node ids grow with creation, and a nested overlay is created after the one holding it.
     overlays.sort_by_key(|(id, _)| std::cmp::Reverse(*id));
@@ -1091,6 +1100,36 @@ mod tests {
         ]);
         assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 50., y: 5. }, false, &|_| false), vec![title, bar, root]);
         assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 50., y: 50. }, false, &|_| false), vec![content, root]);
+    }
+
+    #[test]
+    fn an_overlay_takes_input_only_in_its_own_window() {
+        let (root, sidebar, other, dialog) = (NodeId(1), NodeId(2), NodeId(3), NodeId(4));
+        let mut modal = view(Some(other), vec![], false);
+        modal.props = Rc::new(OverlayProps {
+            kind: nd_ui::OverlayKind::Panel,
+            modality: Modality::Modal,
+            placement: nd_ui::Placement::Below,
+            style: Default::default(),
+        });
+        let nodes = HashMap::from([
+            (root, view(None, vec![sidebar], false)),
+            (sidebar, view(Some(root), vec![], true)),
+            (other, view(None, vec![dialog], false)),
+            (dialog, modal),
+        ]);
+        let full = Rect::new(0., 0., 100., 100.);
+        let mut bounds = HashMap::from([(root, full), (sidebar, full), (other, full), (dialog, full)]);
+        let at = Point { x: 50., y: 50. };
+        let hit = |bounds: &_, start, scroll| hit_path(&nodes, bounds, start, at, scroll, &|_| false);
+        for dialog_at in [full, Rect::new(200., 200., 50., 50.)] {
+            bounds.insert(dialog, dialog_at);
+            for scroll in [false, true] {
+                assert_eq!(hit(&bounds, root, scroll), vec![sidebar, root]);
+                assert_eq!(hit(&bounds, sidebar, scroll), vec![sidebar], "from a floating panel");
+            }
+        }
+        assert_eq!(hit(&bounds, other, true), vec![], "its own window stays blocked");
     }
 
     #[test]
