@@ -13,7 +13,11 @@ and the one it moves to.
 - On Adwaita the toolbar search button announces its name and toggle state to assistive technology.
 
 - On Adwaita, `.inset()` lists and tables in the content pane give rows a 24 px side margin
-  and align padded cells with their column titles.
+  and align padded cells with their column titles. Remove any matching padding your cells
+  already add to avoid double indentation. Columns totalling the full view width now overflow
+  by 48 px. Subtract twice `theme.spacing.list_gutter` when sizing them. Use `.narrow_inset()`
+  in narrow panes for a 6 px gutter on each side. The gutters accept empty-space presses and
+  the keyboard focus and drop outlines follow the rounded fill.
 
 - On Adwaita and Fluent, pressing a button or scrolling cancels a pending tooltip.
   Leaving the window or switching to another window also dismisses visible and pending tooltips.

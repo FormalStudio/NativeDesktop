@@ -951,7 +951,7 @@ impl<'a> Build<'a> {
             && matches!(props.kind, nd_virtual::ListKind::List | nd_virtual::ListKind::Table(_))
             && theme.preset == Preset::Adwaita
             && !self.in_source_pane(node))
-        .then_some(px(24.));
+        .then_some(if props.narrow_inset { theme.spacing.narrow_list_gutter } else { theme.spacing.list_gutter });
         let rest = if props.inset { theme.hover(self.top().background) } else { look.control_active };
         let emphasized = if props.inset {
             theme.preset == Preset::Adwaita && focus.ring(window) && !self.in_source_pane(node)

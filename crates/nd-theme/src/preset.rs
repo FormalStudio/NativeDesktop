@@ -105,6 +105,10 @@ pub struct Spacing {
     pub xl: Pixels,
     /// The platform's margin between window edge and content.
     pub content_margin: Pixels,
+    /// Space on each side of the columns of an inset table in a content pane.
+    pub list_gutter: Pixels,
+    /// The same space for a list or table requesting a narrow inset.
+    pub narrow_list_gutter: Pixels,
     /// The widest a readable column grows.
     pub content_width: Pixels,
 }
@@ -302,6 +306,8 @@ impl Metrics {
             lg: px(lg),
             xl: px(xl),
             content_margin: px(margin),
+            list_gutter: px(if preset == Preset::Adwaita { 24. } else { 0. }),
+            narrow_list_gutter: px(if preset == Preset::Adwaita { 6. } else { 0. }),
             content_width: px(width),
         };
         let radii = |sm, md, lg, xl| Radii { sm: px(sm), md: px(md), lg: px(lg), xl: px(xl) };

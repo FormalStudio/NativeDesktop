@@ -254,7 +254,7 @@ pub fn grid_fills_lanes_and_reaches_the_end() {
     assert!(bottom <= viewport.origin.y + viewport.size.height + 0.5, "last item fully in view: {last:?}");
 }
 
-struct Inset(ListState<u32>, bool);
+struct Inset(ListState<u32>, bool, bool);
 
 impl Render for Inset {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -268,16 +268,17 @@ impl Render for Inset {
         } else {
             list("files", &self.0, |row, _, _| div().id(format!("value-{row}-0")).w_full().h(px(40.)))
         };
-        div().size_full().bg(rgb(0xffffff)).child(view.inset().selection(nd_virtual::Selection::multiple()))
+        let view = if self.2 { view.narrow_inset() } else { view.inset() };
+        div().size_full().bg(rgb(0xffffff)).child(view.selection(nd_virtual::Selection::multiple()))
     }
 }
 
-fn inset_view(table: bool) -> (HeadlessAppContext, GpuiHost, WindowId) {
+fn inset_view(table: bool, narrow: bool) -> (HeadlessAppContext, GpuiHost, WindowId) {
     let (mut cx, host, window, _) = open(352., move |cx| {
         let mut list = ListState::new(cx);
         list.set_items(vec![0, 1, 2, 3], cx);
         list.set_selected(vec![1, 2], cx);
-        Inset(list, table)
+        Inset(list, table, narrow)
     });
     host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
     frames(&mut cx, &host, 6);
@@ -285,31 +286,35 @@ fn inset_view(table: bool) -> (HeadlessAppContext, GpuiHost, WindowId) {
 }
 
 fn inset_content_lines_up_with_titles() {
-    for table in [false, true] {
-        let (_cx, host, window) = inset_view(table);
-        let x = |id: &str| {
-            let node = host.read(|app| app.node_with_id(window, id).unwrap().0);
-            host.backend().bounds(node).unwrap().origin.x
-        };
-        assert_eq!(x("value-1-0"), 30.);
-        if table {
-            assert_eq!(x("value-1-1"), 24. + 208. + 7.);
-            let Ok(capture) = host.job(|app| app.capture(window)) else { return };
-            let image = image::load_from_memory(&capture.png).unwrap().to_rgb8();
-            let scale = image.width() / 352;
-            for (id, edge) in [("value-1-0", 0), ("value-1-1", 232)] {
-                let first = (edge * scale..image.width())
-                    .find(|&x| (0..30 * scale).any(|y| image.get_pixel(x, y) != image.get_pixel(0, 0)))
-                    .unwrap();
-                assert!((first as f32 / scale as f32 - x(id)).abs() < 3.);
+    let spacing = nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita).app_theme().spacing;
+    assert_eq!(spacing.list_gutter, px(24.));
+    assert_eq!(spacing.narrow_list_gutter, px(6.));
+    for (narrow, gutter) in [(false, spacing.list_gutter.as_f32()), (true, spacing.narrow_list_gutter.as_f32())] {
+        for table in [false, true] {
+            let (_cx, host, window) = inset_view(table, narrow);
+            let x = |id: &str| {
+                let node = host.read(|app| app.node_with_id(window, id).unwrap().0);
+                host.backend().bounds(node).unwrap().origin.x
+            };
+            assert_eq!(x("value-1-0"), gutter + 6.);
+            if table {
+                assert_eq!(x("value-1-1"), gutter + 208. + 7.);
+                let Ok(capture) = host.job(|app| app.capture(window)) else { return };
+                let image = image::load_from_memory(&capture.png).unwrap().to_rgb8();
+                let scale = image.width() / 352;
+                for (id, edge) in [("value-1-0", 0), ("value-1-1", gutter as u32 + 208)] {
+                    let first = (edge * scale..image.width())
+                        .find(|&x| (0..30 * scale).any(|y| image.get_pixel(x, y) != image.get_pixel(0, 0)))
+                        .unwrap();
+                    assert!((first as f32 / scale as f32 - x(id)).abs() < 3.);
+                }
             }
         }
     }
 }
-
 fn inset_rows_keep_separate_rounded_fills() {
     for table in [false, true] {
-        let (mut cx, host, window) = inset_view(table);
+        let (mut cx, host, window) = inset_view(table, false);
         let y: u32 = if table { 30 } else { 0 };
         let Ok(capture) = host.job(|app| app.capture(window)) else { return };
         let image = image::load_from_memory(&capture.png).unwrap().to_rgba8();
@@ -360,7 +365,7 @@ fn inset_rows_keep_separate_rounded_fills() {
 }
 
 fn inset_keyboard_ring_follows_the_fill() {
-    let (mut cx, host, window) = inset_view(false);
+    let (mut cx, host, window) = inset_view(false, false);
     let modifiers = if cfg!(target_os = "macos") { Modifiers::command() } else { Modifiers::control() };
     let handle = host.window_handle(window).unwrap();
     click_with(&mut cx, &host, window, 100., 60., modifiers);

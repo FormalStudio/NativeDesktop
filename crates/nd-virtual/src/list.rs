@@ -164,6 +164,8 @@ pub struct ListProps {
     /// A sidebar's list: rows inset from the edges, the selection a rounded inset highlight
     /// (the source list style on macOS).
     pub inset: bool,
+    /// Use the sidebar gutter even in a content pane.
+    pub narrow_inset: bool,
     /// The rows draw their own selected and hovered look ([`List::own_highlight`]).
     pub own_highlight: bool,
     /// Rows drag as this kind ([`List::drag_rows`]).
@@ -902,7 +904,7 @@ impl<K: RowKey> ListState<K> {
         }
     }
 
-    fn props(&self, kind: ListKind, selection: Selection, style: StyleRefinement, inset: bool) -> ListProps {
+    fn props(&self, kind: ListKind, selection: Selection, style: StyleRefinement, inset: Inset) -> ListProps {
         let inner = self.inner.borrow();
         let generation = inner.core.borrow().generation();
         let selected = inner.selected.iter().filter_map(|k| inner.id(k)).collect();
@@ -918,7 +920,8 @@ impl<K: RowKey> ListState<K> {
             selected,
             style,
             gestures,
-            inset,
+            inset: !matches!(inset, Inset::None),
+            narrow_inset: matches!(inset, Inset::Narrow),
             own_highlight: false,
             drag_kind: None,
             drag_ids: HashMap::new(),
@@ -1078,6 +1081,12 @@ impl<K: RowKey> Render for RowView<K> {
     }
 }
 
+enum Inset {
+    None,
+    Automatic,
+    Narrow,
+}
+
 /// A virtualized container of any [`ListKind`] under construction.
 pub struct List<K: RowKey> {
     id: SharedString,
@@ -1087,7 +1096,7 @@ pub struct List<K: RowKey> {
     style: StyleRefinement,
     selection: Selection,
     selected: Option<Option<K>>,
-    inset: bool,
+    inset: Inset,
     own_highlight: bool,
     empty: Option<AnyElement>,
     on_select: Option<Handler<SelectEvent<K>>>,
@@ -1118,7 +1127,7 @@ fn build<K: RowKey>(id: SharedString, state: &ListState<K>, kind: ListKind, rend
         style: StyleRefinement::default(),
         selection: Selection::None,
         selected: None,
-        inset: false,
+        inset: Inset::None,
         own_highlight: false,
         empty: None,
         on_select: None,
@@ -1248,7 +1257,13 @@ impl<K: RowKey> List<K> {
     /// Inset list or table rows with rounded highlights. On Adwaita the header and cells
     /// share a gutter, narrower in sidebars. AppKit uses `NSTableView`'s source list style.
     pub fn inset(mut self) -> Self {
-        self.inset = true;
+        self.inset = Inset::Automatic;
+        self
+    }
+
+    /// Like [`Self::inset`], with the narrow sidebar gutter on Adwaita even in a content pane.
+    pub fn narrow_inset(mut self) -> Self {
+        self.inset = Inset::Narrow;
         self
     }
 
