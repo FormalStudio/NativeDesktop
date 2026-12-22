@@ -148,7 +148,10 @@ mod gate_m4 {
         assert!(matches!(
             out.as_slice(),
             [
-                Output::Event(NodeId(1), GestureEvent::SwipePage(SwipePageEvent { phase: GesturePhase::Cancelled, .. })),
+                Output::Event(
+                    NodeId(1),
+                    GestureEvent::SwipePage(SwipePageEvent { phase: GesturePhase::Cancelled, .. })
+                ),
                 Output::Event(NodeId(2), GestureEvent::SwipePage(SwipePageEvent { phase: GesturePhase::Began, .. })),
             ]
         ));
