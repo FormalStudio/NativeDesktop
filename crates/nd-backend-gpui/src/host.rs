@@ -1327,7 +1327,10 @@ impl Inner {
             let controls = if build.placed_controls.get() {
                 None
             } else {
-                self.hooks.window_controls(&crate::os::ChromeContext { window: id, at: None, look }, window)
+                self.hooks.window_controls(
+                    &crate::os::ChromeContext { window: id, at: None, look, in_title_row: false },
+                    window,
+                )
             };
             Some(
                 div()

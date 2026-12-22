@@ -87,7 +87,8 @@ impl LinuxHooks {
 
     /// libadwaita's window buttons: a circle of the text colour at 10% (15% hovered, 30%
     /// pressed) behind a symbolic icon, close included, at half opacity in an inactive window.
-    fn controls(&self, controls: &[Control], height: f32, look: Look, gpui_window: &gpui::Window) -> gpui::Div {
+    fn controls(&self, controls: &[Control], cx: &ChromeContext, gpui_window: &gpui::Window) -> gpui::Div {
+        let look = cx.look;
         let m = self.metrics;
         let maximized = gpui_window.is_maximized();
         let tint = |share: f32| with_alpha(look.text, look.text.a * share);
@@ -125,10 +126,10 @@ impl LinuxHooks {
             .flex()
             .flex_row()
             .items_center()
-            .h(px(height))
+            .h(px(TITLEBAR_HEIGHT))
             .px(px(m.edge - m.margin))
             .gap(px(m.spacing - 2. * m.margin))
-            .opacity(if gpui_window.is_window_active() { 1. } else { 0.5 })
+            .opacity(control_opacity(gpui_window.is_window_active(), cx.in_title_row))
             .children(controls.iter().map(|c| button(*c)))
     }
 }
@@ -166,6 +167,10 @@ fn client_frame(frame: Frame, look: Look, window: &gpui::Window) -> Option<gpui:
         resize_edge: px(if resizable { RESIZE_EDGE } else { 0. }),
         resize_corner: px(RESIZE_CORNER),
     })
+}
+
+fn control_opacity(active: bool, in_title_row: bool) -> f32 {
+    if active || in_title_row { 1. } else { 0.5 }
 }
 
 impl OsHooks for LinuxHooks {
@@ -219,7 +224,7 @@ impl OsHooks for LinuxHooks {
         if plan.is_empty() {
             return Some(div().absolute().into_any_element());
         }
-        let row = |controls: &[Control]| self.controls(controls, TITLEBAR_HEIGHT, cx.look, gpui_window);
+        let row = |controls: &[Control]| self.controls(controls, cx, gpui_window);
         let element = match cx.at {
             Some(at) => {
                 let all: Vec<Control> = plan.controls().collect();
@@ -331,6 +336,15 @@ fn accent_palettes(name: &str) -> Option<nd_theme::SchemePalettes> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inactive_controls_dim_once() {
+        for active in [true, false] {
+            let row = if active { 1. } else { 0.5 };
+            assert_eq!(control_opacity(active, false), row);
+            assert_eq!(control_opacity(active, true) * row, row);
+        }
+    }
 
     #[test]
     fn gnome_accent_names_map_to_libadwaitas_colours() {

@@ -771,7 +771,7 @@ impl<'a> Build<'a> {
             NodeKind::Widget(_) if is_button(node.kind) => self.button(id, node, window, cx),
             NodeKind::Widget(w) if w.type_id == std::any::TypeId::of::<WindowControls>() => {
                 let props = node.props.downcast_ref::<WindowControlsProps>().expect("WindowControlsProps");
-                self.window_controls(props, window)
+                self.window_controls(node, props, window)
             }
             // Its bounds are its content's, which the overlay layer places and records after this
             // node's placeholder.
@@ -1382,9 +1382,11 @@ impl<'a> Build<'a> {
 
     /// The OS's own controls where it draws them (macOS traffic lights, server decorations);
     /// drawn buttons only under client-side decorations, for the actions the compositor offers.
-    fn window_controls(&self, props: &WindowControlsProps, window: &mut gpui::Window) -> AnyElement {
+    fn window_controls(&self, node: &Node, props: &WindowControlsProps, window: &mut gpui::Window) -> AnyElement {
         self.placed_controls.set(true);
-        let cx = ChromeContext { window: self.window_id, at: props.at, look: self.look() };
+        let parent = |node: &Node| node.parent.and_then(|id| self.nodes.get(&id));
+        let in_title_row = std::iter::successors(parent(node), |n| parent(n)).any(crate::window_tabs::is_title_row);
+        let cx = ChromeContext { window: self.window_id, at: props.at, look: self.look(), in_title_row };
         if let Some(custom) = self.hooks.window_controls(&cx, window) {
             return custom;
         }

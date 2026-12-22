@@ -24,6 +24,8 @@ pub struct ChromeContext {
     /// Pinned position (`window_controls().at(..)`); `None` means the OS side.
     pub at: Option<Point>,
     pub look: Look,
+    /// The enclosing title row already dims its children when inactive.
+    pub in_title_row: bool,
 }
 
 /// One frame about to be drawn, handed to [`OsHooks::frame_time`].
