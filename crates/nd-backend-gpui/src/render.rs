@@ -1008,6 +1008,17 @@ impl<'a> Build<'a> {
         } else {
             children
         };
+        let x = if props.gestures.navigate && !props.gestures.swipe_page {
+            gestures.navigation_offset(self.window_id, id)
+        } else {
+            0.
+        };
+        let children = if x != 0. {
+            style.overflow.x = Some(gpui::Overflow::Hidden);
+            children.into_iter().map(|child| crate::gestures::offset(child, gpui::point(px(x), px(0.)))).collect()
+        } else {
+            children
+        };
         // A drawn scroll bar shows while the pointer moves over its view.
         let bar_activity = (props.gestures.scroll.vertical
             && crate::scrollbar::ScrollbarLook::of(&self.theme()).is_some())

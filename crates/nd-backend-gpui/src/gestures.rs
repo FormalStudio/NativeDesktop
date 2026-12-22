@@ -105,10 +105,8 @@ fn contains(r: &Rect, p: Point) -> bool {
 /// A view drawn moved or scaled (`b` its layout bounds): the box it is drawn in, and `at` in the
 /// space its children's bounds were recorded in, which the scale leaves unscaled. `None` untransformed.
 fn scaled(node: &Node, b: &Rect, at: Point) -> Option<(Rect, Point)> {
-    let props = node
-        .props
-        .downcast_ref::<DivProps>()
-        .filter(|d| d.transform.scale != 1. || d.transform.offset != (0., 0.))?;
+    let props =
+        node.props.downcast_ref::<DivProps>().filter(|d| d.transform.scale != 1. || d.transform.offset != (0., 0.))?;
     // GPUI's floor for a scale, below which nothing is drawn.
     let s = props.transform.scale.max(1e-4);
     let (x, y) = props.transform.offset;
@@ -202,7 +200,11 @@ pub(crate) type Tree<'a> = (&'a HashMap<NodeId, Node>, &'a HashMap<NodeId, Rect>
 
 impl Gestures {
     pub(crate) fn set_reduce_motion(&self, reduce: bool) {
-        self.reduce_motion.set(reduce);
+        if self.reduce_motion.replace(reduce) != reduce {
+            for w in self.windows.borrow_mut().values_mut() {
+                w.router.set_reduce_motion(reduce);
+            }
+        }
     }
 
     pub(crate) fn set_smooth_wheel(&self, smooth: Option<bool>) {
@@ -214,11 +216,17 @@ impl Gestures {
         if self.reduce_motion.get() || self.smooth_wheel.get() == Some(false) {
             config.wheel_glide = 0.;
         }
-        WindowGestures { router: GestureRouter::new(config), ..WindowGestures::default() }
+        let mut router = GestureRouter::new(config);
+        router.set_reduce_motion(self.reduce_motion.get());
+        WindowGestures { router, ..WindowGestures::default() }
     }
 
     pub fn needs_frame(&self, window: WindowId) -> bool {
-        self.windows.borrow().get(&window).is_some_and(|w| w.router.needs_frame())
+        self.windows.borrow().get(&window).is_some_and(|w| w.router.needs_frame() || w.router.tracking_navigation())
+    }
+
+    pub fn navigation_offset(&self, window: WindowId, node: NodeId) -> f32 {
+        self.windows.borrow().get(&window).map_or(0., |w| w.router.navigation_offset(node, self.now()))
     }
 
     pub fn now(&self) -> f64 {
@@ -304,7 +312,11 @@ impl Gestures {
         };
         let mut windows = self.windows.borrow_mut();
         let w = windows.entry(window).or_insert_with(|| self.window_state());
-        let (phase, momentum) = w.momentum.classify(finger);
+        let (phase, momentum) = if cfg!(target_os = "linux") {
+            (finger.unwrap_or(ScrollPhase::Wheel), nd_gesture::MomentumPhase::None)
+        } else {
+            w.momentum.classify(finger)
+        };
         let modifiers = key_modifiers(&event.modifiers);
         let input = ScrollInput { position: at, delta, phase, momentum, time: self.now(), modifiers };
         self.with_hit(tree.0, tree.1, tree.2, at, true, |hit| {
@@ -313,6 +325,36 @@ impl Gestures {
                 eprintln!("nd: scroll at {at:?} {:?} {:?} to {path:?}", input.phase, input.delta);
             }
             w.router.scroll(&input, hit)
+        })
+    }
+
+    pub fn trackpad(&self, window: WindowId, event: &gpui::TrackpadEvent, tree: Tree<'_>) -> Vec<Output> {
+        use nd_gesture::{TrackpadGesture, TrackpadInput};
+
+        let position = Point { x: event.position.x.as_f32(), y: event.position.y.as_f32() };
+        let gesture = match event.gesture {
+            gpui::TrackpadGesture::Pinch { scale, rotation } => TrackpadGesture::Pinch { scale, degrees: -rotation },
+            gpui::TrackpadGesture::Swipe { delta } => {
+                TrackpadGesture::Swipe { delta: Point { x: delta.x.as_f32(), y: delta.y.as_f32() } }
+            }
+            gpui::TrackpadGesture::Hold => TrackpadGesture::Hold,
+        };
+        let input = TrackpadInput {
+            gesture,
+            fingers: event.fingers,
+            phase: gesture_phase(event.phase),
+            position,
+            time: self.now(),
+            modifiers: key_modifiers(&event.modifiers),
+        };
+        let mut windows = self.windows.borrow_mut();
+        let w = windows.entry(window).or_insert_with(|| self.window_state());
+        let scroll = !matches!(gesture, TrackpadGesture::Pinch { .. });
+        self.with_hit(tree.0, tree.1, tree.2, position, scroll, |hit| {
+            if debug() {
+                eprintln!("nd: trackpad {input:?}");
+            }
+            w.router.trackpad(&input, hit)
         })
     }
 
@@ -478,13 +520,17 @@ pub(crate) fn other_button(button: gpui::MouseButton) -> Option<PointerButton> {
     }
 }
 
-pub(crate) fn pinch_event(event: &gpui::PinchEvent) -> GestureEvent {
-    let phase = match event.phase {
+fn gesture_phase(phase: TouchPhase) -> GesturePhase {
+    match phase {
         TouchPhase::Started => GesturePhase::Began,
         TouchPhase::Moved => GesturePhase::Changed,
         TouchPhase::Ended => GesturePhase::Ended,
         TouchPhase::Cancelled => GesturePhase::Cancelled,
-    };
+    }
+}
+
+pub(crate) fn pinch_event(event: &gpui::PinchEvent) -> GestureEvent {
+    let phase = gesture_phase(event.phase);
     GestureEvent::Pinch(PinchEvent {
         position: Point { x: event.position.x.as_f32(), y: event.position.y.as_f32() },
         scale: 1. + event.delta,
@@ -782,8 +828,11 @@ mod tests {
         let mut props = moved.props.downcast_ref::<DivProps>().unwrap().clone();
         props.transform.offset = (-117., 0.);
         moved.props = Rc::new(props);
-        let nodes =
-            HashMap::from([(root, view(None, vec![tile], false)), (tile, moved), (label, view(Some(tile), vec![], false))]);
+        let nodes = HashMap::from([
+            (root, view(None, vec![tile], false)),
+            (tile, moved),
+            (label, view(Some(tile), vec![], false)),
+        ]);
         let bounds = HashMap::from([
             (root, Rect::new(0., 0., 240., 100.)),
             (tile, Rect::new(123., 40., 52., 39.)),

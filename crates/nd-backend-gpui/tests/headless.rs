@@ -560,9 +560,16 @@ mod gate_m4 {
 
     impl Render for Feed {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let (rotate, page) = (self.log.clone(), self.log.clone());
             let (pinch, drag, zoom) = (self.log.clone(), self.log.clone(), self.log.clone());
             v_flex()
                 .size_full()
+                .on_rotate(move |e: &nd_ui::RotateEvent, _, _| {
+                    rotate.borrow_mut().push(format!("rotate {:?} {:.1}", e.phase, e.degrees))
+                })
+                .on_swipe_page(move |e: &nd_ui::SwipePageEvent, _, _| {
+                    page.borrow_mut().push(format!("page {:?} {:?} {:.2}", e.direction, e.phase, e.progress))
+                })
                 .on_pinch(move |e: &PinchEvent, _, _| {
                     pinch.borrow_mut().push(format!("pinch {:?} {:.2}", e.phase, e.scale))
                 })
@@ -663,15 +670,14 @@ mod gate_m4 {
         assert!(rested < at_lift - 100., "the fling travelled on ({at_lift} -> {rested})");
         assert!(rested >= top - (40. * 30. - 200.) - 0.5, "and stopped at the end at most ({rested}, top {top})");
 
-        // Back to the top and past it. macOS stretches the list, then springs it back to the
-        // edge; Linux and Windows have no rubber band and stop at the edge.
+        // Back to the top and past it. Windows stops at the edge.
         scroll(&mut cx, &host, window, 0., TouchPhase::Started);
         for _ in 0..80 {
             scroll(&mut cx, &host, window, 25., TouchPhase::Moved);
         }
         frames(&mut cx, &host, 16);
         let stretched = row_top(&host, window);
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             assert!(stretched > top, "pulled past the top ({stretched} > {top})");
             assert!(stretched < top + 200., "but resisted ({stretched})");
         } else {
@@ -681,6 +687,91 @@ mod gate_m4 {
         scroll(&mut cx, &host, window, 0., TouchPhase::Ended);
         frames(&mut cx, &host, 1200);
         assert!((row_top(&host, window) - top).abs() < 0.5, "rests at the top");
+    }
+
+    pub fn linux_trackpad_routes_rotation_and_precise_page_swipes() {
+        use gpui::TrackpadGesture;
+        let (mut cx, host, window, log) = open_feed();
+        let position = point(px(100.), px(100.));
+        let mut native = |phase, fingers, gesture| {
+            let event = gpui::TrackpadEvent { position, modifiers: Default::default(), fingers, phase, gesture };
+            send(&mut cx, &host, window, PlatformInput::Trackpad(event));
+        };
+        for (phase, scale, rotation) in
+            [(TouchPhase::Started, 1., 0.), (TouchPhase::Moved, 1.25, 12.), (TouchPhase::Cancelled, 1., 0.)]
+        {
+            native(phase, 2, TrackpadGesture::Pinch { scale, rotation });
+        }
+        for phase in [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended] {
+            native(phase, 3, TrackpadGesture::Swipe { delta: point(px(300.), px(0.)) });
+        }
+        for (touch_phase, dx) in [(TouchPhase::Started, 80.), (TouchPhase::Moved, 160.), (TouchPhase::Ended, 0.)] {
+            let event = ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
+                modifiers: Default::default(),
+                touch_phase,
+                source: ScrollSource::Pointer,
+            };
+            send(&mut cx, &host, window, PlatformInput::Scroll(event));
+        }
+        settle(&mut cx, &host);
+        let log = log.borrow();
+        assert_eq!(log.len(), 9, "{log:?}");
+        assert_eq!(&log[2..5], ["pinch Changed 1.25", "rotate Changed -12.0", "pinch Cancelled 1.00"]);
+        assert_eq!(&log[6..], ["page Back Began 0.25", "page Back Changed 0.75", "page Back Ended 1.00"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn split_history_tracks_the_fingers_in_the_content_pane() {
+        struct Split(Rc<RefCell<Vec<String>>>);
+        impl Render for Split {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let log = self.0.clone();
+                nd_components::split("panes", nd_components::split::Axis::Horizontal)
+                    .size_full()
+                    .ratio(0.25)
+                    .first(div().id("sidebar").size_full())
+                    .second(
+                        div()
+                            .size_full()
+                            .on_navigate(move |e: &nd_ui::NavigateEvent, _, _| {
+                                log.borrow_mut().push(format!("{:?}", e.direction))
+                            })
+                            .child(div().id("page").size_full()),
+                    )
+            }
+        }
+        let mut cx = headless();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("split").size(size(px(320.), px(260.)));
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| Split(log.clone()))).id());
+            })
+        });
+        let window = window.expect("window");
+        settle(&mut cx, &host);
+        let x = |id| by_test_id(&host, window, id).bounds.unwrap().origin.x;
+        let (sidebar, page) = (x("sidebar"), x("page"));
+        for (touch_phase, dx) in [(TouchPhase::Started, 60.), (TouchPhase::Moved, 100.), (TouchPhase::Ended, 0.)] {
+            let event = ScrollEvent {
+                position: point(px(150.), px(100.)),
+                delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
+                modifiers: Default::default(),
+                touch_phase,
+                source: ScrollSource::Pointer,
+            };
+            send(&mut cx, &host, window, PlatformInput::Scroll(event));
+            settle(&mut cx, &host);
+            assert_eq!(x("sidebar"), sidebar);
+            if touch_phase != TouchPhase::Ended {
+                assert!(log.borrow().is_empty());
+                assert_eq!(x("page") - page, if touch_phase == TouchPhase::Started { 60. } else { 160. });
+            }
+        }
+        assert_eq!(*log.borrow(), ["Back"]);
     }
 
     pub fn pinch_and_drag_reach_their_handlers() {
@@ -1038,6 +1129,15 @@ fn main() {
             gate_m2::the_backend_releases_what_the_reconciler_drops,
         ),
         ("gate_m4::a_fling_carries_on_and_a_pull_springs_back", gate_m4::a_fling_carries_on_and_a_pull_springs_back),
+        (
+            "gate_m4::linux_trackpad_routes_rotation_and_precise_page_swipes",
+            gate_m4::linux_trackpad_routes_rotation_and_precise_page_swipes,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m4::split_history_tracks_the_fingers_in_the_content_pane",
+            gate_m4::split_history_tracks_the_fingers_in_the_content_pane,
+        ),
         ("gate_m4::pinch_and_drag_reach_their_handlers", gate_m4::pinch_and_drag_reach_their_handlers),
         (
             "gate_m4::a_wheel_with_the_secondary_key_zooms_instead_of_scrolling",

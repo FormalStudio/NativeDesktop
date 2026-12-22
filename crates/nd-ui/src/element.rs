@@ -743,8 +743,8 @@ impl Div {
         self.on(handler)
     }
 
-    /// Back and forward: the mouse's side buttons anywhere over the element, and macOS's
-    /// three-finger swipe. The innermost element listening gets it; put it on a window's root
+    /// Back and forward: the mouse's side buttons, a two-finger page swipe on Linux and
+    /// a three-finger swipe on macOS. The innermost element listening gets it; put it on a window's root
     /// to drive that window's history.
     pub fn on_navigate(mut self, handler: impl Fn(&NavigateEvent, &mut Window, &mut App) + 'static) -> Self {
         self.gestures.navigate = true;
@@ -765,7 +765,7 @@ impl Div {
         self.on(handler)
     }
 
-    /// A trackpad rotation. macOS only; other platforms have none to report.
+    /// A trackpad rotation on macOS and Linux.
     pub fn on_rotate(mut self, handler: impl Fn(&RotateEvent, &mut Window, &mut App) + 'static) -> Self {
         self.gestures.rotate = true;
         self.on(handler)

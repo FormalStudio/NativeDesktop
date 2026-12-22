@@ -1408,6 +1408,17 @@ impl Inner {
             .child(gpui::canvas(
                 |_, _, _| (),
                 move |_, (), window, _| {
+                    let trackpad = up.clone();
+                    window.on_mouse_event(move |event: &gpui::TrackpadEvent, phase, window, cx| {
+                        if phase == gpui::DispatchPhase::Capture
+                            && let Some(inner) = trackpad.upgrade()
+                        {
+                            if matches!(event.gesture, gpui::TrackpadGesture::Pinch { .. }) {
+                                window.prevent_default();
+                            }
+                            inner.gesture_input(id, window, cx, |g, tree| g.trackpad(id, event, tree));
+                        }
+                    });
                     let up = up.clone();
                     window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Capture {
