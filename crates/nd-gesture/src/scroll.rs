@@ -4,8 +4,8 @@ use crate::set::{Axes, Axis};
 use crate::spring::{Spring, SpringMotion};
 use crate::velocity::VelocityTracker;
 
-/// UIScrollView's normal deceleration: velocity keeps this fraction per millisecond.
-pub const DECELERATION_RATE: f64 = 0.998;
+/// Velocity retained per millisecond. GtkScrolledWindow uses exp(-4t) with t in seconds.
+pub const DECELERATION_RATE: f64 = if cfg!(target_os = "linux") { 0.9960079893439915 } else { 0.998 };
 /// Apple's rubber band constant.
 const RUBBER_BAND: f32 = 0.55;
 /// Below this a fling stops, in points per second.

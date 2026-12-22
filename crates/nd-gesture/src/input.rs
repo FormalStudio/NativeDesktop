@@ -107,3 +107,28 @@ impl MomentumInference {
         }
     }
 }
+
+/// A gesture recognized by a trackpad driver, retaining its contact count through arbitration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrackpadInput {
+    pub gesture: TrackpadGesture,
+    pub fingers: u32,
+    pub phase: crate::GesturePhase,
+    pub position: Point,
+    pub time: f64,
+    pub modifiers: crate::KeyModifiers,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TrackpadGesture {
+    /// Changes since the last update, counterclockwise positive.
+    Pinch {
+        scale: f32,
+        degrees: f32,
+    },
+    /// Finger travel in logical points.
+    Swipe {
+        delta: Point,
+    },
+    Hold,
+}

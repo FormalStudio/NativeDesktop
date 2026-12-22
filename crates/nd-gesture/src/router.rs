@@ -12,6 +12,7 @@ use crate::input::{MomentumPhase, PointerInput, PointerPhase, ScrollInput, Scrol
 use crate::recognizer::{LongPress, Pan, Tap};
 use crate::scroll::Scroller;
 use crate::set::{Axis, GestureConfig, GestureSet};
+use crate::spring::{Spring, SpringMotion};
 use crate::swipe::{PageSwipe, RowSwipe};
 
 /// One node under the pointer, as the backend's hit test found it. A hit path lists them
@@ -38,16 +39,22 @@ pub enum Output {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+enum PageHandler {
+    Preview,
+    History,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Candidate {
     Scroller(NodeId),
     Row(NodeId, f32),
-    Page(NodeId, f32),
+    Page(NodeId, f32, PageHandler),
 }
 
 enum Route {
     Scroller(NodeId),
     Row(NodeId),
-    Page(NodeId, PageSwipe),
+    Page(NodeId, PageSwipe, PageHandler),
 }
 
 struct ScrollSession {
@@ -57,9 +64,8 @@ struct ScrollSession {
     route: Option<Route>,
     /// Scrollers whose fling the touch caught, released again if they do not win.
     caught: Vec<NodeId>,
-    /// For a trackpad that sends no Began and no Ended (GPUI on Wayland passes every axis event
-    /// as a move): when its last delta came. The gesture ends after [`IMPLICIT_SCROLL_END`]
-    /// without one, so the content settles and the next scroll starts where the pointer is.
+    /// XI2 smooth valuators have no lift event. After [`IMPLICIT_SCROLL_END`] without a
+    /// delta, the next scroll starts where the pointer is.
     implicit: Option<f64>,
 }
 
@@ -76,6 +82,10 @@ pub struct GestureRouter {
     scrollers: HashMap<NodeId, Scroller>,
     rows: HashMap<NodeId, RowSwipe>,
     session: Option<ScrollSession>,
+    momentum_target: Option<NodeId>,
+    pinch_targets: Option<(Option<NodeId>, Option<NodeId>)>,
+    navigation: Option<(NodeId, SpringMotion)>,
+    reduce_motion: bool,
     /// A press of a non-primary button: which, where, and the node that listens for it there.
     pressed: Option<(PointerButton, Point, NodeId)>,
 }
@@ -110,6 +120,41 @@ impl GestureRouter {
 
     pub fn set_config(&mut self, config: GestureConfig) {
         self.config = config;
+    }
+
+    pub fn set_reduce_motion(&mut self, reduce: bool) {
+        self.reduce_motion = reduce;
+        if reduce {
+            self.navigation = None;
+            self.momentum_target = None;
+            for s in self.scrollers.values_mut().filter(|s| s.is_animating()) {
+                s.scroll_to(s.offset());
+            }
+            for row in self.rows.values_mut() {
+                row.finish_motion();
+            }
+        }
+        for s in self.scrollers.values_mut() {
+            s.set_overscroll(self.config.overscroll && !reduce);
+        }
+    }
+
+    /// The built-in transition for a history handler without a custom page preview.
+    pub fn navigation_offset(&self, node: NodeId, time: f64) -> f32 {
+        if self.reduce_motion {
+            return 0.;
+        }
+        if let Some(Route::Page(target, page, PageHandler::History)) =
+            self.session.as_ref().and_then(|s| s.route.as_ref())
+            && *target == node
+        {
+            return page.offset();
+        }
+        self.navigation.filter(|(target, _)| *target == node).map_or(0., |(_, motion)| motion.sample(time).0 as f32)
+    }
+
+    pub fn tracking_navigation(&self) -> bool {
+        matches!(self.session.as_ref().and_then(|s| s.route.as_ref()), Some(Route::Page(_, _, PageHandler::History)))
     }
 
     // Pointer gestures.
@@ -227,7 +272,7 @@ impl GestureRouter {
     /// Registers a scroll view and its laid-out extent. Called every frame for each scroller the
     /// backend shows.
     pub fn set_scroll_extent(&mut self, node: NodeId, set: &GestureSet, viewport: Size, content: Size) {
-        let overscroll = self.config.overscroll;
+        let overscroll = self.config.overscroll && !self.reduce_motion;
         let scroller = self.scrollers.entry(node).or_insert_with(|| {
             let mut s = Scroller::new(set.scroll);
             s.set_overscroll(overscroll);
@@ -266,20 +311,85 @@ impl GestureRouter {
 
     /// The node was released: its physics go with it.
     pub fn forget(&mut self, node: NodeId) {
+        if let Some((pinch, rotate)) = &mut self.pinch_targets {
+            pinch.take_if(|target| *target == node);
+            rotate.take_if(|target| *target == node);
+        }
         self.scrollers.remove(&node);
         self.rows.remove(&node);
     }
 
+    /// A native gesture. Pinch and rotation share a sequence, but can have different owners.
+    pub fn trackpad(&mut self, input: &crate::TrackpadInput, hit: &[HitEntry<'_>]) -> Vec<Output> {
+        use crate::{GesturePhase, PinchEvent, RotateEvent, TrackpadGesture};
+        let crate::TrackpadInput { gesture, fingers, phase, position, time, modifiers } = *input;
+        match gesture {
+            TrackpadGesture::Pinch { scale, degrees } => {
+                if phase == GesturePhase::Began {
+                    self.pinch_targets = Some((
+                        hit.iter().find(|e| e.gestures.pinch).map(|e| e.node),
+                        hit.iter().find(|e| e.gestures.rotate).map(|e| e.node),
+                    ));
+                }
+                let Some((pinch, rotate)) = self.pinch_targets else { return Vec::new() };
+                if matches!(phase, GesturePhase::Ended | GesturePhase::Cancelled) {
+                    self.pinch_targets = None;
+                }
+                let mut out = Vec::new();
+                if let Some(node) = pinch {
+                    out.push(Output::Event(node, GestureEvent::Pinch(PinchEvent { position, scale, phase })));
+                }
+                if let Some(node) = rotate {
+                    out.push(Output::Event(node, GestureEvent::Rotate(RotateEvent { position, degrees, phase })));
+                }
+                out
+            }
+            TrackpadGesture::Hold if phase == GesturePhase::Began && fingers <= 2 => self.hold(hit),
+            TrackpadGesture::Swipe { delta } if fingers == 2 => {
+                let phase = match phase {
+                    GesturePhase::Began => ScrollPhase::Began,
+                    GesturePhase::Changed => ScrollPhase::Changed,
+                    GesturePhase::Ended => ScrollPhase::Ended,
+                    GesturePhase::Cancelled => ScrollPhase::Cancelled,
+                };
+                let delta = Point { x: -delta.x, y: -delta.y };
+                let input = ScrollInput { position, delta, phase, momentum: MomentumPhase::None, time, modifiers };
+                self.scroll(&input, hit)
+            }
+            TrackpadGesture::Swipe { .. } | TrackpadGesture::Hold => Vec::new(),
+        }
+    }
+
+    /// Stop kinetic motion under a resting finger without opening a scroll session.
+    fn hold(&mut self, hit: &[HitEntry<'_>]) -> Vec<Output> {
+        let mut out = Vec::new();
+        for entry in hit {
+            if let Some(s) = self.scrollers.get_mut(&entry.node)
+                && s.is_animating()
+            {
+                let offset = s.offset();
+                s.scroll_to(offset);
+                if s.offset() != offset {
+                    out.push(Output::Scroll { node: entry.node, offset: s.offset() });
+                }
+            }
+        }
+        out
+    }
+
     /// One scroll event with the hit path under it, read when a gesture begins and for wheels.
     pub fn scroll(&mut self, input: &ScrollInput, hit: &[HitEntry<'_>]) -> Vec<Output> {
+        let mut out = Vec::new();
+        self.end_idle_scroll(input.time, &mut out);
         if let Some(zoom) = self.scroll_zoom(input, hit) {
-            return zoom.into_iter().collect();
+            out.extend(zoom);
+            return out;
         }
         let before = self.offsets();
-        let mut out = Vec::new();
         match (input.phase, input.momentum) {
             (ScrollPhase::Wheel, _) => self.wheel(input, hit),
             (ScrollPhase::Began, MomentumPhase::None) => {
+                self.end_fingers(input.time, true, &mut out);
                 self.begin_session(hit, input.time);
                 self.track(input, &mut out);
             }
@@ -297,17 +407,17 @@ impl GestureRouter {
                 self.track(input, &mut out);
             }
             (ScrollPhase::Ended | ScrollPhase::Cancelled, MomentumPhase::None) => {
-                self.end_fingers(input.time, &mut out)
+                self.end_fingers(input.time, input.phase == ScrollPhase::Cancelled, &mut out)
             }
             (_, MomentumPhase::Began | MomentumPhase::Changed) => {
-                if let Some(ScrollSession { route: Some(Route::Scroller(node)), .. }) = &self.session
-                    && let Some(s) = self.scrollers.get_mut(node)
+                if let Some(node) = self.momentum_target
+                    && let Some(s) = self.scrollers.get_mut(&node)
                 {
                     s.os_momentum(input.delta, input.time);
                 }
             }
             (_, MomentumPhase::Ended) => {
-                if let Some(ScrollSession { route: Some(Route::Scroller(node)), .. }) = self.session.take()
+                if let Some(node) = self.momentum_target.take()
                     && let Some(s) = self.scrollers.get_mut(&node)
                 {
                     s.os_momentum_end(input.time);
@@ -350,6 +460,7 @@ impl GestureRouter {
     }
 
     fn begin_session(&mut self, hit: &[HitEntry<'_>], time: f64) {
+        self.momentum_target = None;
         let mut candidates = Vec::new();
         let mut caught = Vec::new();
         for entry in hit {
@@ -365,8 +476,9 @@ impl GestureRouter {
             if set.row_swipe.is_some() {
                 candidates.push(Candidate::Row(entry.node, entry.bounds.size.width));
             }
-            if set.swipe_page {
-                candidates.push(Candidate::Page(entry.node, entry.bounds.size.width));
+            if set.swipe_page || (cfg!(target_os = "linux") && set.navigate) {
+                let handler = if set.swipe_page { PageHandler::Preview } else { PageHandler::History };
+                candidates.push(Candidate::Page(entry.node, entry.bounds.size.width, handler));
             }
         }
         self.session = Some(ScrollSession {
@@ -412,9 +524,11 @@ impl GestureRouter {
                     out.extend(haptic.map(Output::Haptic));
                 }
             }
-            Some(Route::Page(node, page)) => {
+            Some(Route::Page(node, page, handler)) => {
                 let event = page.update(-delta.x, input.time);
-                out.push(Output::Event(*node, GestureEvent::SwipePage(event)));
+                if *handler == PageHandler::Preview {
+                    out.push(Output::Event(*node, GestureEvent::SwipePage(event)));
+                }
             }
             None => {}
         }
@@ -437,9 +551,9 @@ impl GestureRouter {
         for candidate in candidates {
             match *candidate {
                 Candidate::Scroller(node) => {
-                    let s = &self.scrollers[&node];
+                    let Some(s) = self.scrollers.get_mut(&node) else { continue };
                     if s.has_room(axis, along) {
-                        self.scrollers.get_mut(&node).expect("scroller").begin(time);
+                        s.begin(time);
                         return Some(Route::Scroller(node));
                     }
                     if fallback.is_none() && s.scrolls(axis) {
@@ -450,8 +564,10 @@ impl GestureRouter {
                     self.open_row(node, width, time, out);
                     return Some(Route::Row(node));
                 }
-                Candidate::Page(node, width) if axis == Axis::Horizontal => {
-                    return Some(Route::Page(node, PageSwipe::new(width)));
+                Candidate::Page(node, width, handler) if axis == Axis::Horizontal => {
+                    self.navigation = None;
+                    let distance = if cfg!(target_os = "linux") { width.min(400.) } else { width };
+                    return Some(Route::Page(node, PageSwipe::new(distance), handler));
                 }
                 Candidate::Row(..) | Candidate::Page(..) => {}
             }
@@ -466,6 +582,9 @@ impl GestureRouter {
         for (other, row) in self.rows.iter_mut() {
             if *other != node && row.open_edge().is_some() {
                 row.close(time);
+                if self.reduce_motion {
+                    row.finish_motion();
+                }
                 out.push(Output::Event(*other, GestureEvent::RowSwipe(close_event(row))));
             }
         }
@@ -489,33 +608,68 @@ impl GestureRouter {
         }
     }
 
-    fn end_fingers(&mut self, time: f64, out: &mut Vec<Output>) {
-        let Some(session) = self.session.as_mut() else { return };
-        for node in std::mem::take(&mut session.caught) {
+    fn end_fingers(&mut self, time: f64, cancelled: bool, out: &mut Vec<Output>) {
+        let Some(session) = self.session.take() else { return };
+        for node in session.caught {
             if let Some(s) = self.scrollers.get_mut(&node) {
-                s.end(time);
-            }
-        }
-        match session.route.take() {
-            Some(Route::Scroller(node)) => {
-                if let Some(s) = self.scrollers.get_mut(&node) {
+                if cancelled || self.reduce_motion {
+                    s.scroll_to(s.offset());
+                } else {
                     s.end(time);
                 }
+            }
+        }
+        match session.route {
+            Some(Route::Scroller(node)) => {
+                if let Some(s) = self.scrollers.get_mut(&node) {
+                    if cancelled || self.reduce_motion {
+                        s.scroll_to(s.offset());
+                    } else {
+                        s.end(time);
+                    }
+                }
                 // Kept for the OS momentum that may follow.
-                session.route = Some(Route::Scroller(node));
+                self.momentum_target = (!cancelled && !self.reduce_motion).then_some(node);
             }
             Some(Route::Row(node)) => {
                 if let Some(row) = self.rows.get_mut(&node) {
-                    let event = row.end(time);
+                    let mut event = if cancelled { row.cancel(time) } else { row.end(time) };
+                    if self.reduce_motion {
+                        row.finish_motion();
+                        event.offset = row.offset();
+                    }
                     out.push(Output::Event(node, GestureEvent::RowSwipe(event)));
                 }
-                self.session = None;
             }
-            Some(Route::Page(node, mut page)) => {
-                out.push(Output::Event(node, GestureEvent::SwipePage(page.end(time))));
-                self.session = None;
+            Some(Route::Page(node, mut page, handler)) => {
+                let event = if cancelled { page.cancel() } else { page.end(time) };
+                if handler == PageHandler::History {
+                    let committed = event.phase == crate::GesturePhase::Ended;
+                    if committed {
+                        let direction = event.direction;
+                        out.push(Output::Event(node, GestureEvent::Navigate(NavigateEvent { direction })));
+                    }
+                    if !self.reduce_motion {
+                        let x = page.offset();
+                        let from = if committed { -x * 0.25 } else { x };
+                        self.navigation = Some((node, Spring::SETTLE.start(f64::from(from), 0., 0., time)));
+                    }
+                } else {
+                    out.push(Output::Event(node, GestureEvent::SwipePage(event)));
+                }
             }
-            None => self.session = None,
+            None => {}
+        }
+    }
+
+    fn end_idle_scroll(&mut self, now: f64, out: &mut Vec<Output>) {
+        if let Some(ScrollSession { implicit: Some(last), .. }) = &self.session
+            && now - *last >= IMPLICIT_SCROLL_END
+        {
+            let last = *last;
+            self.end_fingers(last, false, out);
+            // No OS momentum follows such a trackpad: the next delta starts a new gesture.
+            self.momentum_target = None;
         }
     }
 
@@ -525,13 +679,9 @@ impl GestureRouter {
     pub fn step(&mut self, now: f64) -> Vec<Output> {
         let mut out: Vec<Output> = self.arena.tick(now).into_iter().map(|(n, e)| Output::Event(n, e)).collect();
         let before = self.offsets();
-        if let Some(ScrollSession { implicit: Some(last), .. }) = &self.session
-            && now - *last >= IMPLICIT_SCROLL_END
-        {
-            let last = *last;
-            self.end_fingers(last, &mut out);
-            // No OS momentum follows such a trackpad: the next delta starts a new gesture.
-            self.session = None;
+        self.end_idle_scroll(now, &mut out);
+        if self.navigation.is_some_and(|(_, motion)| motion.settled(now)) {
+            self.navigation = None;
         }
         for s in self.scrollers.values_mut() {
             s.step(now);
@@ -547,7 +697,8 @@ impl GestureRouter {
 
     /// A fling, spring or timer needs the next frame.
     pub fn needs_frame(&self) -> bool {
-        self.scrollers.values().any(Scroller::is_animating)
+        self.navigation.is_some()
+            || self.scrollers.values().any(Scroller::is_animating)
             || self.session.as_ref().is_some_and(|s| s.implicit.is_some())
             || self.rows.values().any(RowSwipe::is_animating)
             || self.arena.next_deadline().is_some()

@@ -42,8 +42,25 @@ impl PageSwipe {
         }
     }
 
+    pub(crate) fn offset(&self) -> f32 {
+        self.travel.clamp(-self.width, self.width)
+    }
+
+    pub(crate) fn cancel(&self) -> SwipePageEvent {
+        SwipePageEvent { direction: self.direction(), progress: 0., phase: GesturePhase::Cancelled }
+    }
+
     pub fn end(&mut self, time: f64) -> SwipePageEvent {
-        let projected = self.travel + project(self.tracker.velocity(time));
+        let v = self.tracker.velocity(time);
+        // AdwSwipeTracker projects touchpad flings over 0.6 px/ms at 0.997 per ms.
+        let remaining = if !cfg!(target_os = "linux") {
+            project(v)
+        } else if v.abs() < 600. {
+            0.
+        } else {
+            v / 3.
+        };
+        let projected = self.travel + remaining;
         let committed = projected.signum() == self.travel.signum() && projected.abs() > self.width * 0.5;
         SwipePageEvent {
             direction: self.direction(),
@@ -160,6 +177,23 @@ impl RowSwipe {
         let spring = if velocity.abs() > 300. { Spring::FLING } else { Spring::SETTLE };
         self.spring = Some(spring.start(f64::from(self.offset), f64::from(target), f64::from(velocity), time));
         self.event(GesturePhase::Ended)
+    }
+
+    pub(crate) fn cancel(&mut self, time: f64) -> RowSwipeEvent {
+        let target = match self.open {
+            Some(RowEdge::Leading) => self.config.leading,
+            Some(RowEdge::Trailing) => -self.config.trailing,
+            None => 0.,
+        };
+        self.full = false;
+        self.spring = Some(Spring::SETTLE.start(f64::from(self.offset), f64::from(target), 0., time));
+        self.event(GesturePhase::Cancelled)
+    }
+
+    pub(crate) fn finish_motion(&mut self) {
+        if let Some(spring) = self.spring.take() {
+            self.offset = spring.target() as f32;
+        }
     }
 
     /// Closes an open row (another row opened, an action ran).

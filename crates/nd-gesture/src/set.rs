@@ -56,7 +56,7 @@ pub struct GestureSet {
     /// Axes the node scrolls on (its style's `overflow: scroll`).
     pub scroll: Axes,
     pub middle_click: bool,
-    /// The mouse's back and forward buttons and macOS's three-finger swipe.
+    /// Back and forward buttons and platform navigation gestures.
     pub navigate: bool,
 }
 
@@ -72,7 +72,7 @@ impl GestureSet {
 
     /// Takes part in two-finger scroll arbitration.
     pub fn has_scroll(&self) -> bool {
-        self.scroll.any() || self.swipe_page || self.row_swipe.is_some()
+        self.scroll.any() || self.swipe_page || self.row_swipe.is_some() || (cfg!(target_os = "linux") && self.navigate)
     }
 }
 
@@ -89,8 +89,7 @@ pub struct GestureConfig {
     /// Seconds a notched wheel's step eases over; 0 jumps. WinUI's ScrollViewer eases a wheel
     /// notch, so Windows builds glide (120 ms); GTK and AppKit move the content by the step.
     pub wheel_glide: f64,
-    /// Content carries past an edge and springs back (AppKit's rubber band). GTK and WinUI stop
-    /// at the edge, so only macOS builds overscroll.
+    /// Content carries past an edge and springs back.
     pub overscroll: bool,
 }
 
@@ -102,7 +101,7 @@ impl Default for GestureConfig {
             long_press: 0.5,
             double_tap: 0.5,
             wheel_glide: if cfg!(target_os = "windows") { 0.12 } else { 0. },
-            overscroll: cfg!(target_os = "macos"),
+            overscroll: cfg!(any(target_os = "macos", target_os = "linux")),
         }
     }
 }

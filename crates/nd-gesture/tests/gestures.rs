@@ -102,7 +102,7 @@ mod gate_m4 {
         assert_eq!(router.scroll_offset(list).y, 400.);
     }
 
-    /// A trackpad that sends only moves (GPUI on Wayland): the gesture ends by itself once the
+    /// A trackpad that sends only moves (XI2 smooth scrolling): the gesture ends by itself once the
     /// deltas stop, and the next scroll over another scroller goes to that one.
     #[test]
     fn a_scroll_with_no_began_or_ended_ends_when_the_deltas_stop() {
@@ -143,6 +143,160 @@ mod gate_m4 {
         }
         assert!(router.scroll_offset(thread).y > 0., "the next scroll goes to the scroller under it");
         assert_eq!(router.scroll_offset(sidebar).y, settled, "and the sidebar stays put");
+    }
+
+    #[test]
+    fn xi2_retargets_after_a_pause_even_before_the_next_frame() {
+        let mut router = GestureRouter::default();
+        let page = GestureSet { swipe_page: true, ..GestureSet::default() };
+        let mut moved = |node, time| {
+            let input = ScrollInput {
+                position: p(10., 10.),
+                delta: p(-250., 0.),
+                phase: ScrollPhase::Changed,
+                momentum: MomentumPhase::None,
+                time,
+                modifiers: KeyModifiers::default(),
+            };
+            router.scroll(&input, &[HitEntry { node, gestures: &page, bounds: BOUNDS }])
+        };
+        moved(NodeId(1), 0.);
+        let out = moved(NodeId(2), 0.2);
+        assert!(matches!(
+            out.as_slice(),
+            [
+                Output::Event(NodeId(1), GestureEvent::SwipePage(SwipePageEvent { phase: GesturePhase::Ended, .. })),
+                Output::Event(NodeId(2), GestureEvent::SwipePage(SwipePageEvent { phase: GesturePhase::Began, .. })),
+            ]
+        ));
+    }
+
+    fn native(gesture: TrackpadGesture, fingers: u32, phase: GesturePhase, time: f64) -> TrackpadInput {
+        TrackpadInput { gesture, fingers, phase, time, position: p(10., 10.), modifiers: KeyModifiers::default() }
+    }
+
+    #[test]
+    fn pinch_and_rotation_keep_their_own_targets_until_cancellation() {
+        let mut router = GestureRouter::default();
+        let zoom = GestureSet { pinch: true, ..GestureSet::default() };
+        let turn = GestureSet { rotate: true, ..GestureSet::default() };
+        let hit = [
+            HitEntry { node: NodeId(1), gestures: &zoom, bounds: BOUNDS },
+            HitEntry { node: NodeId(2), gestures: &turn, bounds: BOUNDS },
+        ];
+        let pinch = |phase| native(TrackpadGesture::Pinch { scale: 1.25, degrees: -6. }, 2, phase, 0.);
+        router.trackpad(&pinch(GesturePhase::Began), &hit);
+        for phase in [GesturePhase::Changed, GesturePhase::Cancelled] {
+            assert_eq!(
+                router.trackpad(&pinch(phase), &[]),
+                [
+                    Output::Event(
+                        NodeId(1),
+                        GestureEvent::Pinch(PinchEvent { position: p(10., 10.), scale: 1.25, phase })
+                    ),
+                    Output::Event(
+                        NodeId(2),
+                        GestureEvent::Rotate(RotateEvent { position: p(10., 10.), degrees: -6., phase })
+                    ),
+                ]
+            );
+        }
+        assert!(router.trackpad(&pinch(GesturePhase::Changed), &hit).is_empty());
+    }
+
+    #[test]
+    fn native_swipe_reserves_shell_fingers_and_cancellation_never_commits() {
+        let mut router = GestureRouter::default();
+        let page = GestureSet { swipe_page: true, ..GestureSet::default() };
+        let hit = [HitEntry { node: NodeId(1), gestures: &page, bounds: BOUNDS }];
+        let swipe = |count, phase, x| native(TrackpadGesture::Swipe { delta: p(x, 0.) }, count, phase, 0.);
+        for count in [3, 4] {
+            for phase in [GesturePhase::Began, GesturePhase::Changed, GesturePhase::Ended] {
+                assert!(router.trackpad(&swipe(count, phase, 300.), &hit).is_empty());
+            }
+        }
+        router.trackpad(&swipe(2, GesturePhase::Began, 0.), &hit);
+        for (x, progress, phase) in
+            [(100., 0.25, GesturePhase::Began), (200., 0.75, GesturePhase::Changed), (0., 0., GesturePhase::Cancelled)]
+        {
+            let input_phase = if x == 0. { GesturePhase::Cancelled } else { GesturePhase::Changed };
+            let event = SwipePageEvent { direction: SwipeDirection::Back, progress, phase };
+            assert_eq!(
+                router.trackpad(&swipe(2, input_phase, x), &[]),
+                [Output::Event(NodeId(1), GestureEvent::SwipePage(event))]
+            );
+        }
+    }
+
+    #[test]
+    fn cancelling_a_full_row_swipe_restores_the_row_without_an_action() {
+        let mut router = GestureRouter::default();
+        let row = NodeId(1);
+        let config = RowSwipeConfig { leading: 0., trailing: 80., full_swipe: Some(RowEdge::Trailing) };
+        let set = GestureSet { row_swipe: Some(config), ..GestureSet::default() };
+        router.set_row_config(row, &set, 400.);
+        let hit = [HitEntry { node: row, gestures: &set, bounds: BOUNDS }];
+        let t = fingers(&mut router, &hit, p(30., 0.), 10, 0.);
+        let input = native(TrackpadGesture::Swipe { delta: Point::default() }, 2, GesturePhase::Cancelled, t);
+        let out = router.trackpad(&input, &hit);
+        assert!(matches!(
+            out.as_slice(),
+            [Output::Event(
+                _,
+                GestureEvent::RowSwipe(RowSwipeEvent { phase: GesturePhase::Cancelled, full: false, .. })
+            )]
+        ));
+        router.step(t + 2.);
+        assert_eq!(router.row(row).unwrap().offset(), 0.);
+    }
+
+    #[test]
+    fn a_hold_catches_a_fling_and_reduced_motion_skips_the_next_one() {
+        let mut router = bouncy();
+        let list = NodeId(1);
+        let set = vertical();
+        router.set_scroll_extent(list, &set, size(400., 600.), size(400., 10000.));
+        let hit = [HitEntry { node: list, gestures: &set, bounds: BOUNDS }];
+        let t = fingers(&mut router, &hit, p(0., 12.), 12, 0.);
+        lift(&mut router, t);
+        router.step(t + 0.05);
+        let caught = router.scroll_offset(list);
+        assert!(caught.y > 144.);
+        router.trackpad(&native(TrackpadGesture::Hold, 1, GesturePhase::Began, t + 0.05), &hit);
+        router.step(t + 1.);
+        assert_eq!(router.scroll_offset(list), caught);
+        assert!(!router.needs_frame());
+        router.set_reduce_motion(true);
+        let t = fingers(&mut router, &hit, p(0., 12.), 12, 2.);
+        lift(&mut router, t);
+        assert!(!router.needs_frame());
+        assert_eq!(router.scroll_offset(list).y, caught.y + 144.);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn navigation_tracks_its_own_pane_and_reverses_without_navigating() {
+        let mut router = GestureRouter::default();
+        let pane = NodeId(1);
+        let set = GestureSet { navigate: true, ..GestureSet::default() };
+        let hit = [HitEntry { node: pane, gestures: &set, bounds: BOUNDS }];
+        let t = fingers(&mut router, &hit, p(-15., 0.), 4, 0.);
+        assert_eq!(router.navigation_offset(pane, t), 60.);
+        assert_eq!(router.navigation_offset(NodeId(2), t), 0.);
+        assert!(lift(&mut router, t + 0.2).is_empty());
+        router.step(1.);
+        assert_eq!(router.navigation_offset(pane, 1.), 0.);
+        for (delta, direction) in [(30., SwipeDirection::Forward), (-30., SwipeDirection::Back)] {
+            let t = fingers(&mut router, &hit, p(delta, 0.), 10, 2.);
+            assert_eq!(
+                lift(&mut router, t),
+                [Output::Event(pane, GestureEvent::Navigate(NavigateEvent { direction }))]
+            );
+        }
+        router.set_reduce_motion(true);
+        assert_eq!(router.navigation_offset(pane, 3.), 0.);
+        assert!(!router.needs_frame());
+        assert!((project(1200.) - 300.).abs() < 0.01);
     }
 
     // Momentum and rubber band.
