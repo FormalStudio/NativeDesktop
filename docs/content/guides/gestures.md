@@ -138,6 +138,10 @@ too, so give each action a button or a key as well.
 On macOS, it's an `NSScrollView` with native momentum and elastic overscroll. On the GPUI
 backends, the framework handles momentum and the response at an edge.
 
+Use `.scrollbar_policy(ScrollbarPolicy::External)` to hide both indicators while keeping wheel
+and touchpad scrolling. The default is `Automatic`. Adwaita leaves a horizontal strip under
+58 px tall or a vertical view under 58 px wide clear of the overlay so its buttons stay usable.
+
 - Momentum decays exponentially. Linux uses GTK's friction of 4 per second. Other platforms
   retain 0.998 of the velocity per millisecond. The path is the same at 60 Hz and 240 Hz.
 - On Linux with Adwaita, pushing past an edge with a touchpad or touchscreen leaves the content

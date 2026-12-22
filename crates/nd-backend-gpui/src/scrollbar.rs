@@ -224,6 +224,7 @@ pub(crate) struct Frame<'a> {
     pub time: f64,
     pub axis: Axis,
     pub length: f32,
+    pub cross: f32,
     pub reduce_motion: bool,
 }
 
@@ -314,7 +315,8 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
     };
     let bars = f.backend.scrollbars.clone();
     let end = if look.adwaita() { 9. } else { look.size };
-    if range <= 0. || f.length < end * 2. + look.min_thumb {
+    // Leave room for one 34 px Adwaita button beside the expanded track.
+    if range <= 0. || f.length < end * 2. + look.min_thumb || (look.adwaita() && f.cross < 34. + look.size) {
         bars.bars.borrow_mut().remove(&key);
         return None;
     }
@@ -631,6 +633,7 @@ impl crate::render::Build<'_> {
             time: self.time,
             axis: Axis::Vertical,
             length: height,
+            cross: handle.bounds().size.width.as_f32(),
             reduce_motion: self.backend.platform_reduce_motion() == Some(true),
         };
         let bar = indicator(look, frame, window);

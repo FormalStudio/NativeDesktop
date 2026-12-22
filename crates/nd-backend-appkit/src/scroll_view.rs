@@ -4,6 +4,7 @@
 //! transaction to the children's extent, on the axes that scroll.
 
 use nd_gesture::Axes;
+use nd_ui::ScrollbarPolicy;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSScrollView};
 use objc2_foundation::{MainThreadMarker, NSEdgeInsets, NSSize};
@@ -17,7 +18,7 @@ pub(crate) struct ScrollBox {
 }
 
 impl ScrollBox {
-    pub fn new(mtm: MainThreadMarker, outer: &NdLayerView, axes: Axes) -> Self {
+    pub fn new(mtm: MainThreadMarker, outer: &NdLayerView, axes: Axes, policy: ScrollbarPolicy) -> Self {
         let scroll = NSScrollView::new(mtm);
         scroll.setDrawsBackground(false);
         scroll.setAutomaticallyAdjustsContentInsets(false);
@@ -29,14 +30,14 @@ impl ScrollBox {
         scroll.setDocumentView(Some(&document));
         outer.addSubview(&scroll);
         let this = Self { scroll, document };
-        this.set_axes(axes);
+        this.set_axes(axes, policy);
         this
     }
 
     /// A div that starts scrolling after it was created: its children move into the document.
-    pub fn adopt(mtm: MainThreadMarker, outer: &NdLayerView, axes: Axes) -> Self {
+    pub fn adopt(mtm: MainThreadMarker, outer: &NdLayerView, axes: Axes, policy: ScrollbarPolicy) -> Self {
         let children = outer.subviews();
-        let this = Self::new(mtm, outer, axes);
+        let this = Self::new(mtm, outer, axes, policy);
         for child in children.iter() {
             this.document.addSubview(&child);
         }
@@ -51,9 +52,10 @@ impl ScrollBox {
         self.scroll.removeFromSuperview();
     }
 
-    pub fn set_axes(&self, axes: Axes) {
-        self.scroll.setHasVerticalScroller(axes.vertical);
-        self.scroll.setHasHorizontalScroller(axes.horizontal);
+    pub fn set_axes(&self, axes: Axes, policy: ScrollbarPolicy) {
+        let show = policy == ScrollbarPolicy::Automatic;
+        self.scroll.setHasVerticalScroller(show && axes.vertical);
+        self.scroll.setHasHorizontalScroller(show && axes.horizontal);
         self.scroll.setHorizontalScrollElasticity(if axes.horizontal {
             objc2_app_kit::NSScrollElasticity::Automatic
         } else {

@@ -38,8 +38,8 @@ pub use drag::{
 pub use element::{
     AnyElement, Bezel, Button, ButtonProps, ButtonVariant, ClickEvent, DispatchProps, Div, DivProps, HeroFrom,
     HeroPart, HoverChanged, InteractiveElement, IntoElement, Key, NativeElement, ParentElement, PressChanged, Resized,
-    RootProps, Scope, Text, TextProps, WindowControls, WindowControlsProps, button, deferred, div, drag_region, h_flex,
-    rich_text, text, v_flex, window_controls,
+    RootProps, Scope, ScrollbarPolicy, Text, TextProps, WindowControls, WindowControlsProps, button, deferred, div,
+    drag_region, h_flex, rich_text, text, v_flex, window_controls,
 };
 pub use layout::with_titlebar_insets;
 pub use nd_core::semantic::{Role, SemanticNode, SemanticTree, SemanticWindow};
@@ -81,8 +81,9 @@ pub mod prelude {
     };
     pub use crate::{
         AnyElement, AnyView, App, Button, ClickEvent, Context, Div, Entity, EntityId, FluentBuilder,
-        InteractiveElement, IntoElement, NativeElement, ParentElement, Render, Styled, Subscription, Text, WeakEntity,
-        Window, WindowHandle, WindowOptions, button, deferred, div, drag_region, h_flex, text, v_flex, window_controls,
+        InteractiveElement, IntoElement, NativeElement, ParentElement, Render, ScrollbarPolicy, Styled, Subscription,
+        Text, WeakEntity, Window, WindowHandle, WindowOptions, button, deferred, div, drag_region, h_flex, text,
+        v_flex, window_controls,
     };
     pub use nd_gesture::{
         DoubleTapEvent, DragEvent, ForceClickEvent, GesturePhase, Haptic, KeyModifiers, LongPressEvent,

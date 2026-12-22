@@ -355,8 +355,12 @@ fn adwaita_scrollbars_follow_the_view() {
     impl Render for Page {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let view = match self.0 {
-                "horizontal" => {
-                    h_flex().size_full().overflow_x_scroll().child(div().w(px(4000.)).flex_none()).into_any_element()
+                "horizontal" | "short" | "external" => {
+                    let height = if self.0 == "short" { 34. } else { 300. };
+                    let strip = h_flex().w_full().h(px(height)).overflow_x_scroll();
+                    let strip =
+                        if self.0 == "external" { strip.scrollbar_policy(ScrollbarPolicy::External) } else { strip };
+                    strip.child(div().id("strip").w(px(4000.)).flex_none()).into_any_element()
                 }
                 "plain" => div().size_full().overflow_y_scroll().child(div().h(px(4000.))).into_any_element(),
                 "list" => list("list", &self.1, |_, _, _| div().h(px(40.))).into_any_element(),
@@ -372,7 +376,7 @@ fn adwaita_scrollbars_follow_the_view() {
         }
     }
 
-    for kind in ["list", "table", "grid", "plain", "horizontal"] {
+    for kind in ["list", "table", "grid", "plain", "horizontal", "short", "external"] {
         let mut cx = headless();
         let clock = Rc::new(std::cell::Cell::new(1.));
         let mut opened = None;
@@ -394,7 +398,8 @@ fn adwaita_scrollbars_follow_the_view() {
         let window = opened.unwrap();
         host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
         let handle = host.window_handle(window).unwrap();
-        let horizontal = kind == "horizontal";
+        let horizontal = matches!(kind, "horizontal" | "short" | "external");
+        let height = if kind == "short" { 34 } else { 300 };
         let position = |x: f32, y: f32| if horizontal { point(px(y), px(x - 20.)) } else { point(px(x), px(y)) };
         let y = if kind == "table" { 50 } else { 20 };
         let draw = |cx: &mut HeadlessAppContext, time| {
@@ -403,7 +408,7 @@ fn adwaita_scrollbars_follow_the_view() {
             let image = cx.capture_screenshot(handle).unwrap();
             let scale = image.width() / 320;
             let dark = |x: u32, y: u32| {
-                let (x, y) = if horizontal { (y, x - 20) } else { (x, y) };
+                let (x, y) = if horizontal { (y, x - (320 - height)) } else { (x, y) };
                 image.get_pixel(x * scale, y * scale)[0] < 230
             };
             ((296..320u32).filter(|x| dark(*x, y)).count(), (9..291u32).find(|y| (296..320).any(|x| dark(x, *y))))
@@ -412,8 +417,16 @@ fn adwaita_scrollbars_follow_the_view() {
             return;
         }
         assert_eq!(draw(&mut cx, 1.).0, 0, "{kind} idle");
-        move_to(&mut cx, &host, window, 160., 150.);
+        move_to(&mut cx, &host, window, 160., height as f32 / 2.);
         draw(&mut cx, 1.1);
+        if matches!(kind, "short" | "external") {
+            assert_eq!(draw(&mut cx, 2.2).0, 0, "{kind} hides the bar");
+            wheel(&mut cx, &host, window, (160., 16.), 80., 0.);
+            draw(&mut cx, 2.3);
+            let strip = host.read(|app| app.node_with_id(window, "strip").unwrap().0);
+            assert!(host.backend().bounds(strip).unwrap().origin.x < 0., "{kind} still scrolls");
+            continue;
+        }
         assert_eq!(draw(&mut cx, 2.2).0, 3, "{kind} thin");
         let over = position(315., y as f32);
         move_to(&mut cx, &host, window, over.x.as_f32(), over.y.as_f32());

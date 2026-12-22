@@ -1170,7 +1170,10 @@ impl Backend for AppKitBackend {
                 view.set_hover_target(div.tracks_hover.then(|| (emit(), state.wake.clone())));
                 view.set_press_target(div.active.is_some().then(|| (emit(), state.wake.clone())));
                 if div.gestures.scroll.any() {
-                    state.scrolls.insert(node, crate::scroll_view::ScrollBox::new(mtm, &view, div.gestures.scroll));
+                    state.scrolls.insert(
+                        node,
+                        crate::scroll_view::ScrollBox::new(mtm, &view, div.gestures.scroll, div.scrollbar_policy),
+                    );
                 }
                 Native::Layer(view)
             }
@@ -1416,7 +1419,7 @@ impl Backend for AppKitBackend {
                 }
                 if props::<DivProps>(&patch.old, "View").gestures != div.gestures {
                     v.set_gestures(gesture_host(div, events.emitter(node), &wake));
-                    scroll_axes = Some(div.gestures.scroll);
+                    scroll_axes = Some((div.gestures.scroll, div.scrollbar_policy));
                 }
             }
             Native::Titlebar(v) => {
@@ -1508,10 +1511,10 @@ impl Backend for AppKitBackend {
                 l.set_row_tag(&tag);
             }
         }
-        if let (Some(axes), Some(Native::Layer(v))) = (scroll_axes, state.nodes.get(&node)) {
+        if let (Some((axes, policy)), Some(Native::Layer(v))) = (scroll_axes, state.nodes.get(&node)) {
             let v = v.clone();
             match (state.scrolls.get(&node), axes.any()) {
-                (Some(s), true) => s.set_axes(axes),
+                (Some(s), true) => s.set_axes(axes, policy),
                 (Some(_), false) => {
                     if let Some(s) = state.scrolls.remove(&node) {
                         s.dissolve(&v);
@@ -1519,7 +1522,7 @@ impl Backend for AppKitBackend {
                 }
                 (None, true) => {
                     let mtm = state.mtm;
-                    state.scrolls.insert(node, crate::scroll_view::ScrollBox::adopt(mtm, &v, axes));
+                    state.scrolls.insert(node, crate::scroll_view::ScrollBox::adopt(mtm, &v, axes, policy));
                 }
                 (None, false) => {}
             }

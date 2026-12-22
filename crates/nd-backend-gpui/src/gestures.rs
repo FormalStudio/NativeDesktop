@@ -1049,6 +1049,7 @@ mod tests {
             scope: None,
             drag_region: false,
             titlebar_insets: false,
+            scrollbar_policy: Default::default(),
             gestures: GestureSet { tap, ..GestureSet::default() },
             role: None,
             transform: Default::default(),

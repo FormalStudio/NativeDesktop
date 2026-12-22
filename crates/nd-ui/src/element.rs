@@ -239,6 +239,15 @@ pub trait ParentElement: Sized {
     }
 }
 
+/// Whether a scroll view draws its own scrollbars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScrollbarPolicy {
+    #[default]
+    Automatic,
+    /// Keep scrolling enabled and leave the indicators to the app.
+    External,
+}
+
 /// Props of a `div`. Backends map the visual part (background, radius, border, shadow,
 /// opacity); layout fields are Taffy's and arrive as frames.
 #[derive(Clone, Debug, PartialEq)]
@@ -257,6 +266,7 @@ pub struct DivProps {
     /// The gestures this node listens for, and the axes it scrolls on. Backends recognize them
     /// and report the events through the queue (ARCHITECTURE.md 6.1).
     pub gestures: GestureSet,
+    pub scrollbar_policy: ScrollbarPolicy,
     /// What the container is to the semantic tree when it is more than a group (a tab page, a
     /// split pane), with its accessible name.
     pub role: Option<(Role, SharedString)>,
@@ -387,6 +397,7 @@ pub struct Div {
     drag_region: bool,
     titlebar_insets: bool,
     gestures: GestureSet,
+    scrollbar_policy: ScrollbarPolicy,
     role: Option<(Role, SharedString)>,
     transform: Transform,
     hover: Option<StyleRefinement>,
@@ -441,6 +452,7 @@ impl Div {
             drag_region: false,
             titlebar_insets: false,
             gestures: GestureSet::default(),
+            scrollbar_policy: ScrollbarPolicy::Automatic,
             role: None,
             transform: Transform::default(),
             hover: None,
@@ -703,6 +715,12 @@ impl Div {
         self
     }
 
+    /// Controls the indicators on both axes without changing which axes scroll.
+    pub fn scrollbar_policy(mut self, policy: ScrollbarPolicy) -> Self {
+        self.scrollbar_policy = policy;
+        self
+    }
+
     pub fn overflow_scroll(self) -> Self {
         self.overflow_x_scroll().overflow_y_scroll()
     }
@@ -889,6 +907,7 @@ impl IntoElement for Div {
                 drag_region: self.drag_region,
                 titlebar_insets: self.titlebar_insets,
                 gestures,
+                scrollbar_policy: self.scrollbar_policy,
                 role: self.role,
                 transform: self.transform,
                 hover: self.hover,

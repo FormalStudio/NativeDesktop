@@ -652,6 +652,7 @@ impl gpui::Element for VirtualList {
                 time: self.time,
                 axis: gpui::Axis::Vertical,
                 length: view.size.height.as_f32(),
+                cross: view.size.width.as_f32(),
                 reduce_motion: self.reduce,
             };
             let bar = crate::scrollbar::indicator(look, frame, window)?;
