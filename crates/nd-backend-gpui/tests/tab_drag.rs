@@ -167,7 +167,7 @@ pub fn gpui_a_hidden_sidebar_reveals_from_the_edge() {
     // The headless pointer starts at the window's corner, on the edge: away from it first.
     for y in [300., 301.] {
         r.move_to(Point { x: 300., y });
-        std::thread::sleep(Duration::from_millis(300));
+        r.cx.advance_clock(Duration::from_millis(300));
         settle(&mut r.cx, &r.host);
     }
     log.borrow_mut().clear();
@@ -175,20 +175,20 @@ pub fn gpui_a_hidden_sidebar_reveals_from_the_edge() {
     assert!(log.borrow().is_empty(), "{:?}", log.borrow());
     r.move_to(Point { x: 2., y: 300. });
     assert_eq!(*log.borrow(), ["revealed true"]);
-    std::thread::sleep(Duration::from_millis(260));
+    r.cx.advance_clock(Duration::from_millis(260));
     settle(&mut r.cx, &r.host);
     let inside = r.bounds("in-sidebar").expect("the sidebar's content shows");
     assert_eq!(inside.origin.x, 9., "the panel floats 8 in from the edge, inside its border");
     assert_eq!(r.bounds("page").expect("page").size.width, page.size.width, "the page keeps its size");
     r.move_to(Point { x: 100., y: 300. });
-    std::thread::sleep(Duration::from_millis(300));
+    r.cx.advance_clock(Duration::from_millis(300));
     settle(&mut r.cx, &r.host);
     assert_eq!(*log.borrow(), ["revealed true"], "the pointer over the panel keeps it");
     r.move_to(Point { x: 600., y: 300. });
-    std::thread::sleep(Duration::from_millis(300));
+    r.cx.advance_clock(Duration::from_millis(300));
     settle(&mut r.cx, &r.host);
     assert_eq!(*log.borrow(), ["revealed true", "revealed false"], "250 ms after the pointer left");
-    std::thread::sleep(Duration::from_millis(200));
+    r.cx.advance_clock(Duration::from_millis(200));
     settle(&mut r.cx, &r.host);
     let hidden = r.host.read(|app| {
         let tree = app.semantic_window(r.window)?;
@@ -222,7 +222,7 @@ fn dock(r: &mut Rig, view: &Entity<Docking>, docked: bool) -> Vec<(f32, f32, Opt
     r.cx.update(|cx| r.host.update(cx, |app| view.update(app, |v, cx| (v.docked = docked, cx.notify()).1)));
     let mut seen = Vec::new();
     for _ in 0..60 {
-        std::thread::sleep(Duration::from_millis(16));
+        r.cx.advance_clock(Duration::from_millis(16));
         settle(&mut r.cx, &r.host);
         let page = r.bounds("page").expect("page laid out");
         seen.push((page.origin.x, page.size.width, r.bounds("in-sidebar")));
@@ -268,7 +268,7 @@ pub fn gpui_a_floating_sidebar_docks_where_it_is() {
     dock(&mut r, &view, false);
     r.move_to(Point { x: 300., y: 300. });
     r.move_to(Point { x: 2., y: 300. });
-    std::thread::sleep(Duration::from_millis(900));
+    r.cx.advance_clock(Duration::from_millis(900));
     settle(&mut r.cx, &r.host);
     assert!(r.bounds("in-sidebar").is_some_and(|b| b.origin.x > 0.), "the floating panel is in");
     let seen = dock(&mut r, &view, true);

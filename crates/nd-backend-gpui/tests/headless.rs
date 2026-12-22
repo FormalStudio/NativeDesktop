@@ -1057,7 +1057,7 @@ mod gate_m4 {
             cx.update(|cx| host.update(cx, |app| app.window_command(window, WindowCommand::ToggleSidebar)));
             settle(&mut cx, &host);
         }
-        std::thread::sleep(Duration::from_millis(350));
+        cx.advance_clock(Duration::from_millis(350));
         settle(&mut cx, &host);
         let origin = by_test_id(&host, window, "tree-slot").bounds.unwrap().origin;
         let page = || by_test_id(&host, window, "page").bounds.unwrap();

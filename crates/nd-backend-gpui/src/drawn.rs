@@ -133,6 +133,10 @@ impl crate::GpuiBackend {
         }
     }
 
+    fn pane_now(&self) -> nd_core::time::Instant {
+        self.state.borrow().app.as_ref().map_or_else(nd_core::time::Instant::now, |app| app.background_executor().now())
+    }
+
     pub(crate) fn toggle_pane(&self, scaffold: NodeId) {
         let state = self.state.borrow();
         let Some((pane, p)) = state.sidebar(scaffold) else { return };
@@ -141,7 +145,7 @@ impl crate::GpuiBackend {
                 self.dismiss_sidebar(scaffold);
             } else {
                 if let Some(reveal) = self.reveals.borrow_mut().remove(&pane) {
-                    let now = nd_core::time::Instant::now();
+                    let now = self.pane_now();
                     let from = reveal.progress(now);
                     if from > 0. {
                         let width = reveal.area.map(|area| area.size.width);
@@ -172,7 +176,7 @@ impl crate::GpuiBackend {
         let Some((pane, _)) = state.sidebar(scaffold) else { return };
         let mut reveals = self.reveals.borrow_mut();
         let revealed = if animate {
-            reveals.get_mut(&pane).is_some_and(|r| r.set(false, nd_core::time::Instant::now()))
+            reveals.get_mut(&pane).is_some_and(|r| r.set(false, self.pane_now()))
         } else {
             reveals.remove(&pane).is_some_and(|r| r.shown())
         };
@@ -940,7 +944,7 @@ impl Build<'_> {
         cx: &mut gpui::App,
     ) -> AnyElement {
         use crate::reveal::{INSET, RADIUS};
-        let now = nd_core::time::Instant::now();
+        let now = self.backend.pane_now();
         let emit = self.backend.state.borrow().events.emitter(id);
         let wake = self.wake.clone();
         let (progress, moving, shown) = {
@@ -966,7 +970,7 @@ impl Build<'_> {
             .w(px(REVEAL_EDGE))
             .when(progress > 0. && progress < 1., |edge| edge.occlude())
             .on_hover(move |inside: &bool, window, cx| {
-                let now = nd_core::time::Instant::now();
+                let now = cx.background_executor().now();
                 let mut reveals = reveals.borrow_mut();
                 let reveal = reveals.entry(id).or_default();
                 // Off the strip without reaching the panel hides it as leaving the panel does.
@@ -1011,8 +1015,8 @@ impl Build<'_> {
                 .opacity(if reduce { progress } else { 1. })
                 .occlude()
                 .map(|panel| self.forward_scroll(id, panel))
-                .on_hover(move |inside: &bool, window, _| {
-                    let left = (!*inside).then(nd_core::time::Instant::now);
+                .on_hover(move |inside: &bool, window, cx| {
+                    let left = (!*inside).then(|| cx.background_executor().now());
                     reveals.borrow_mut().entry(id).or_default().pointer_left(left);
                     window.refresh();
                 })
@@ -1095,7 +1099,7 @@ impl Build<'_> {
     /// While the pane slides open or shut, the share of it shown and its width. `None` once it
     /// rests, and on the first draw: a pane the window opens with is simply there.
     fn pane_slide(&self, id: NodeId, open: bool, theme: &nd_theme::Theme) -> Option<(f32, f32)> {
-        let now = nd_core::time::Instant::now();
+        let now = self.backend.pane_now();
         let mut slides = self.backend.pane_slides.borrow_mut();
         let slide = slides.entry(id).or_insert(PaneSlide {
             open,
@@ -1161,7 +1165,7 @@ impl Build<'_> {
     /// An edge-reveal sidebar docking: from a floating panel that was in, it docks where it is
     /// and the content moves out to it, rather than the panel going and the sidebar sliding in.
     fn dock_floated(&self, id: NodeId) {
-        let now = nd_core::time::Instant::now();
+        let now = self.backend.pane_now();
         let Some(reveal) = self.backend.reveals.borrow_mut().remove(&id) else { return };
         if reveal.shown() {
             self.backend.state.borrow().events.emitter(id).emit(SidebarRevealed { revealed: false });

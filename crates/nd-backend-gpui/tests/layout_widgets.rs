@@ -697,7 +697,7 @@ impl Opened {
             return;
         }
         for _ in 0..8 {
-            std::thread::sleep(std::time::Duration::from_millis(60));
+            self.cx.advance_clock(std::time::Duration::from_millis(60));
             settle(&mut self.cx, &self.host);
         }
     }
@@ -1466,7 +1466,7 @@ mod gate_m6 {
             o.cx.update(|cx| o.host.update(cx, |app| app.window_command(o.window, WindowCommand::ToggleSidebar)));
         };
         toggle(&mut o);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        o.cx.advance_clock(std::time::Duration::from_millis(10));
         settle(&mut o.cx, &o.host);
         let closing = o.node("folders").bounds.unwrap();
         assert!(closing.origin.x < 0. && closing.origin.x + closing.size.width > 0., "{closing:?}");
@@ -1519,7 +1519,7 @@ mod gate_m6 {
             } else {
                 o.cx.update(|cx| o.host.update(cx, |app| app.window_command(o.window, WindowCommand::ToggleSidebar)));
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            o.cx.advance_clock(std::time::Duration::from_millis(20));
             settle(&mut o.cx, &o.host);
             assert_eq!(std::mem::take(&mut o.log.borrow_mut().revealed), [true, false]);
             assert_eq!(sidebar_button(&o).expanded, Some(false));
@@ -1774,7 +1774,7 @@ mod gate_m6 {
             o.cx.update(|cx| o.host.update(cx, |app| app.window_command(window, WindowCommand::ToggleSidebar)));
             let mut seen = Vec::new();
             for _ in 0..80 {
-                std::thread::sleep(std::time::Duration::from_millis(16));
+                o.cx.advance_clock(std::time::Duration::from_millis(16));
                 settle(&mut o.cx, &o.host);
                 let b = o.node("nd-content").bounds.expect("content laid out");
                 seen.push((b.origin.x, b.size.width));

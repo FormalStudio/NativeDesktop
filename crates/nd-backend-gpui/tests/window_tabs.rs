@@ -348,7 +348,7 @@ impl FoldingRig {
             let input =
                 SyntheticInput::Pointer { phase: PointerPhase::Move, at, button: MouseButton::Left, click_count: 0 };
             self.r.input(self.shown, vec![input]);
-            std::thread::sleep(std::time::Duration::from_millis(270));
+            self.r.cx.advance_clock(std::time::Duration::from_millis(270));
             self.r.settle();
         }
         let places = by_test_id(&self.r.host, self.shown, "places").is_some_and(|n| n.visible);
