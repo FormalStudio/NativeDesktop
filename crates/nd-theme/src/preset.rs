@@ -516,6 +516,7 @@ impl Metrics {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub(crate) const ADWAITA_BODY_PX: f32 = 11. * 96. / 72.;
 
 fn adwaita_text_styles() -> TextStyles {
