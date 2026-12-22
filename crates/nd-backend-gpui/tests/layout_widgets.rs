@@ -119,6 +119,12 @@ struct Scene {
     widths: (f32, f32),
 }
 
+impl Scene {
+    fn new(kind: Kind, log: Rc<RefCell<Log>>) -> Self {
+        Self { kind, log, ratio: 0.5, refuse: false, search: None, widths: (220., 260.) }
+    }
+}
+
 impl Render for Scene {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = v_flex().size_full();
@@ -473,9 +479,7 @@ fn open_hooked(kind: Kind, preset: Preset, scheme: Scheme, end_controls: bool, w
                 Kind::Settings => options.title("Settings"),
                 _ => options,
             };
-            let handle = app.open_window(options, |_, cx| {
-                cx.new(|_| Scene { kind, log: l, ratio: 0.5, refuse: false, search: None, widths: (220., 260.) })
-            });
+            let handle = app.open_window(options, |_, cx| cx.new(|_| Scene::new(kind, l)));
             opened = Some((handle.id(), handle.root().clone()));
         })
     });
@@ -589,14 +593,7 @@ impl Opened {
             let mut other = None;
             self.host.update(cx, |app| {
                 let handle = app.open_window(WindowOptions::main("other").size(size(px(200.), px(100.))), |_, cx| {
-                    cx.new(|_| Scene {
-                        kind: Kind::Plain,
-                        log: Rc::default(),
-                        ratio: 0.5,
-                        refuse: false,
-                        search: None,
-                        widths: (220., 260.),
-                    })
+                    cx.new(|_| Scene::new(Kind::Plain, Rc::default()))
                 });
                 other = Some(handle.id());
             });
@@ -1369,9 +1366,32 @@ mod gate_m6 {
         assert!(o.log.borrow().collapsed.is_empty());
     }
 
+    pub fn gpui_second_window_restores_its_controlled_sidebar() {
+        let Opened { mut cx, host, window, .. } = open(Kind::Plain);
+        let log = Rc::new(RefCell::new(Log::default()));
+        let first = host.window_handle(window).unwrap();
+        // A window callback defers the second window's wake until the opening pump returns.
+        let handle = cx
+            .update_window(first, |_, _, cx| {
+                host.update(cx, |app| {
+                    let options = WindowOptions::main("second").size(size(px(509.), px(560.)));
+                    app.open_window(options, |_, cx| cx.new(|_| Scene::new(Kind::controlled(false), log.clone())))
+                })
+            })
+            .unwrap();
+        settle(&mut cx, &host);
+        let mut o = Opened { cx, host, window: handle.id(), log, view: handle.root().clone() };
+        assert_eq!(o.log.borrow().collapsed, [true]);
+        assert!(!o.node("folders").visible);
+        o.resize(510.);
+        assert_eq!(o.log.borrow().collapsed, [true, false]);
+        assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 220.);
+    }
+
     pub fn gpui_sidebar_transitions() {
         #[derive(Clone, Copy, Debug)]
         enum Step {
+            OpenNarrow,
             Toggle,
             Reveal,
             App(bool),
@@ -1391,7 +1411,7 @@ mod gate_m6 {
             for controlled in [true, false] {
                 for edge in [false, true] {
                     let kind = Kind::Sidebar { collapsed: false, controlled, edge };
-                    let mut o = open_in(kind, preset, Scheme::Light);
+                    let mut o = open_hooked(kind, preset, Scheme::Light, false, 509.);
                     let mut theme = registry_in(preset, Scheme::Light);
                     let mut os = theme.os().clone();
                     os.metrics.reduce_motion = Some(true);
@@ -1400,6 +1420,8 @@ mod gate_m6 {
                     o.move_to(350.);
                     let shut = if preset == Preset::Fluent && !edge { Rail } else { Hidden };
                     for (step, state, collapse, reveal) in [
+                        (OpenNarrow, Hidden, Some(true), None),
+                        (Widen, Docked, Some(false), None),
                         (Toggle, shut, Some(true), None),
                         (Narrow, Hidden, None, None),
                         (Reveal, Panel, None, Some(true)),
@@ -1425,6 +1447,7 @@ mod gate_m6 {
                         (App(false), Docked, None, None),
                     ] {
                         match step {
+                            OpenNarrow => {}
                             Reveal if edge => {
                                 o.move_to(2.);
                                 o.move_to(100.);
@@ -1831,6 +1854,10 @@ fn main() {
         (
             "gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint",
             gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint,
+        ),
+        (
+            "gate_m6::gpui_second_window_restores_its_controlled_sidebar",
+            gate_m6::gpui_second_window_restores_its_controlled_sidebar,
         ),
         ("gate_m6::gpui_sidebar_transitions", gate_m6::gpui_sidebar_transitions),
         (

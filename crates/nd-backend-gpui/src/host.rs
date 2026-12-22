@@ -579,7 +579,7 @@ impl Inner {
                 });
             }
         }
-        let needs_frame = {
+        let (needs_frame, feedback) = {
             let Ok(mut app) = self.app.try_borrow_mut() else { return };
             // A drawn control the app did not make focusable still takes nd focus off the
             // node that had it, so bindings stop matching in that node's contexts.
@@ -589,8 +589,17 @@ impl Inner {
                 }
             }
             app.flush_effects();
+            // sync_windows can draw a new window and fold its sidebar after this drain.
+            // The app cannot commit that fold's reply until the next pump.
+            let feedback: Vec<_> = self
+                .backend
+                .narrow_sidebars
+                .borrow()
+                .iter()
+                .filter_map(|(&id, fold)| fold.awaiting_feedback.then_some(id))
+                .collect();
             app.drain_events();
-            app.needs_frame()
+            (app.needs_frame(), feedback)
         };
         self.sync_windows(cx);
         if needs_frame {
@@ -600,9 +609,11 @@ impl Inner {
             let dirty = self.backend.take_dirty();
             self.notify(cx, dirty.into_iter());
         }
-        // Only the frame delivering a fold can echo its collapse. Later changes are app choices.
-        for fold in self.backend.narrow_sidebars.borrow_mut().values_mut() {
-            fold.awaiting_feedback = false;
+        let mut folds = self.backend.narrow_sidebars.borrow_mut();
+        for id in feedback {
+            if let Some(fold) = folds.get_mut(&id) {
+                fold.awaiting_feedback = false;
+            }
         }
     }
 
