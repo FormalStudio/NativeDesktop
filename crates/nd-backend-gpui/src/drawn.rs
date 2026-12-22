@@ -896,6 +896,7 @@ impl Build<'_> {
             .left_0()
             .h_full()
             .w(px(REVEAL_EDGE))
+            .when(progress > 0. && progress < 1., |edge| edge.occlude())
             .on_hover(move |inside: &bool, window, cx| {
                 let now = nd_core::time::Instant::now();
                 let mut reveals = reveals.borrow_mut();
@@ -911,7 +912,8 @@ impl Build<'_> {
             });
         // A grab, so a page's native surface under the strip gives it the pointer.
         let edge = crate::occlusion::Occluding::grab(edge);
-        let mut slot = div().relative().flex_none().w(px(0.)).h_full().child(gpui::deferred(edge));
+        // GPUI rechecks hover on paint. The moving panel must never cover and uncover the strip.
+        let mut slot = div().relative().flex_none().w(px(0.)).h_full().child(gpui::deferred(edge).with_priority(2));
         if progress > 0. || shown {
             let width = p.width.unwrap_or(240.).max(p.min_width.unwrap_or(0.));
             let reduce = cx.reduce_motion();

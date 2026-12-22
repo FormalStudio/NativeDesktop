@@ -1395,6 +1395,23 @@ mod gate_m6 {
         assert_eq!(o.log.borrow().revealed, [false, true]);
     }
 
+    pub fn gpui_stationary_pointer_does_not_reopen_the_edge_panel() {
+        let kind = Kind::Sidebar { collapsed: false, controlled: true, edge: true };
+        let mut o = open_hooked(kind, Preset::Adwaita, Scheme::Light, false, 509.);
+        o.move_to(350.);
+        o.move_to(2.);
+        o.move_to(100.);
+        o.past_slide();
+        o.move_to(2.);
+        assert_eq!(std::mem::take(&mut o.log.borrow_mut().revealed), [true]);
+        o.toggle_sidebar();
+        assert_eq!(o.log.borrow().revealed, [false]);
+        assert!(!o.node("folders").visible);
+        o.move_to(350.);
+        o.move_to(2.);
+        assert_eq!(o.log.borrow().revealed, [false, true]);
+    }
+
     pub fn gpui_narrow_edge_panel_slides_out_on_toggle_and_selection() {
         let kind = Kind::Sidebar { collapsed: false, controlled: true, edge: true };
         let mut o = open_hooked(kind, Preset::Adwaita, Scheme::Light, false, 509.);
@@ -1920,6 +1937,10 @@ fn main() {
         (
             "gate_m6::gpui_narrow_edge_panel_reverses_from_its_closing_position",
             gate_m6::gpui_narrow_edge_panel_reverses_from_its_closing_position,
+        ),
+        (
+            "gate_m6::gpui_stationary_pointer_does_not_reopen_the_edge_panel",
+            gate_m6::gpui_stationary_pointer_does_not_reopen_the_edge_panel,
         ),
         (
             "gate_m6::gpui_narrow_edge_panel_slides_out_on_toggle_and_selection",
