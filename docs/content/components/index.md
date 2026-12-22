@@ -109,7 +109,7 @@ Pass a freedesktop name including `-symbolic` and a fallback anywhere a widget t
 
 ```rust
 let grid = Icon::symbolic("view-grid-symbolic", Icon::Image);
-let toggle = icon_button("grid", grid);
+let toggle = icon_button("grid", grid).tooltip("Grid View");
 ```
 
 On Linux the Adwaita preset looks in the current icon theme, inherited themes and `hicolor`.

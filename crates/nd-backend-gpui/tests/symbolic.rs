@@ -4,10 +4,11 @@ use std::process::Command;
 use std::sync::Arc;
 
 use nd_backend_gpui::GpuiHost;
-use nd_components::{Icon, icon};
+use nd_components::{ButtonExt, Icon, icon, icon_button};
 use nd_gpui::gpui::HeadlessAppContext;
 use nd_gpui::gpui_platform::{current_headless_renderer, current_platform};
 use nd_theme::{Preset, ThemeRegistry};
+use nd_ui::backend::Backend;
 use nd_ui::prelude::*;
 
 const NAMES: [&str; 6] = [
@@ -23,9 +24,16 @@ struct Symbols;
 
 impl Render for Symbols {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        h_flex().size_full().items_start().bg(rgb(0x000000)).children(
-            NAMES.map(|name| icon(Icon::symbolic(name, Icon::Square), 16.).id(name).text_color(rgb(0xff0000))),
-        )
+        let grid = Icon::symbolic("view-grid-symbolic", Icon::Image);
+        h_flex()
+            .size_full()
+            .items_start()
+            .bg(rgb(0x000000))
+            .children(
+                NAMES.map(|name| icon(Icon::symbolic(name, Icon::Square), 16.).id(name).text_color(rgb(0xff0000))),
+            )
+            .child(icon_button("grid", grid))
+            .child(icon_button("toggle", grid).tooltip("Grid View"))
     }
 }
 
@@ -59,6 +67,10 @@ fn desktop_symbols_match_librsvg_across_theme_changes() {
                 host.draw(cx);
             });
         }
+        let paints = host.backend().paints(window).unwrap();
+        assert!(paints.iter().any(|p| p.label == "image"));
+        assert!(paints.iter().any(|p| p.label == "Grid View"));
+        assert!(!paints.iter().any(|p| p.label.contains("nd-symbol/")));
         let capture = host.job(|app| app.capture(window)).unwrap();
         let image = image::load_from_memory(&capture.png).unwrap().to_rgb8();
         let scale = image.width() / 320;

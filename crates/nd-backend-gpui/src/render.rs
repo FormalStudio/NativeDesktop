@@ -1271,17 +1271,22 @@ impl<'a> Build<'a> {
         let filled_circle = (props.variant == ButtonVariant::Accent || explicit_fill.is_some())
             && props.label.is_empty()
             && props.icon.as_deref().is_some_and(|i| i.strip_prefix("circle-").and_then(Glyph::named).is_some());
+        let button_icon = props.icon.as_deref().and_then(nd_icons::Icon::from_name);
         let glyph = match props.icon.as_deref() {
             _ if !props.label.is_empty() => None,
             Some(icon) if filled_circle => icon.strip_prefix("circle-").and_then(Glyph::named),
-            icon => icon.and_then(Glyph::named),
+            _ => button_icon.map(Glyph::of),
         };
         let label = if props.label.is_empty() {
-            props.tooltip.clone().or_else(|| props.icon.clone()).unwrap_or_default()
+            props
+                .tooltip
+                .clone()
+                .or_else(|| button_icon.map(|icon| icon.fallback().lucide().into()))
+                .or_else(|| props.icon.clone())
+                .unwrap_or_default()
         } else {
             props.label.clone()
         };
-        let name = if props.label.is_empty() { label.clone() } else { props.label.clone() };
         // A background the element sets is the bezel colour, as on AppKit.
         let explicit = explicit_fill;
         let accent = props.variant == ButtonVariant::Accent || explicit.is_some();
@@ -1361,7 +1366,7 @@ impl<'a> Build<'a> {
         let mut button = div()
             .id(ElementId::Integer(id.0))
             .role(gpui::Role::Button)
-            .aria_label(name)
+            .aria_label(label.clone())
             .flex()
             .items_center()
             .justify_center()
@@ -1375,7 +1380,7 @@ impl<'a> Build<'a> {
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
         // A labelled button with an icon leads with it, as libadwaita's button content does.
-        let leading = (!props.label.is_empty()).then(|| props.icon.as_deref().and_then(Glyph::named)).flatten();
+        let leading = button_icon.filter(|_| !props.label.is_empty()).map(Glyph::of);
         // A text size on an icon-only button sizes its glyph, as AppKit sizes a symbol from the
         // button's font: a player's play button over its skips.
         let icon = props.style.text.font_size.map_or(px(16.), |s| s.to_pixels(px(16.)));

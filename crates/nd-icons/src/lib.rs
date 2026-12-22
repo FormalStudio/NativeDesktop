@@ -242,6 +242,15 @@ impl Icon {
         }
     }
 
+    #[doc(hidden)]
+    pub fn fallback(self) -> Self {
+        #[cfg(target_os = "linux")]
+        if let Some(Custom::Symbolic { fallback, .. }) = self.custom() {
+            return fallback.fallback();
+        }
+        self
+    }
+
     fn custom(self) -> Option<Custom> {
         let Self::Custom(key) = self else { return None };
         custom().read().expect("icon registry lock").get(key).copied()
