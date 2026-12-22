@@ -116,6 +116,19 @@ impl OsHooks for Captions {
     }
 }
 
+/// An OS that leaves the title bar to the app, as `nd-os-linux` reports GNOME.
+struct ClientDecorated;
+
+impl OsHooks for ClientDecorated {
+    fn titlebar_insets(&self, _: WindowId, _: &gpui::Window) -> Option<TitlebarInsets> {
+        Some(TitlebarInsets { leading: 0., trailing: 40., height: 46. })
+    }
+
+    fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+        Some(47.)
+    }
+}
+
 /// Keeps what each window asked GPUI for, after the backend filled the options in.
 #[derive(Clone, Default)]
 struct Asked(Rc<std::cell::RefCell<Vec<AskedFor>>>);
@@ -418,6 +431,29 @@ mod gate_m2 {
         // The test platform decorates on the server side: the controls draw nothing.
         let controls = node(&host, window, |n| n.role == Role::WindowControls);
         assert!(controls.bounds.is_none_or(|b| b.size.width == 0.), "{:?}", controls.bounds);
+    }
+
+    pub fn a_window_without_a_title_row_goes_under_a_title_bar() {
+        let mut cx = headless();
+        let mut windows = Vec::new();
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).hooks(ClientDecorated).start(cx, |app| {
+                let options = |id: &'static str| WindowOptions::main(id).size(size(px(400.), px(200.)));
+                let bare = |_: &mut Window, cx: &mut nd_ui::App| {
+                    cx.new(|_| RowWithButton { hovered: Rc::default(), row_taps: Rc::default(), clicks: Rc::default() })
+                };
+                windows.push(app.open_window(options("bare"), bare).id());
+                windows.push(app.open_window(options("custom").titlebar(nd_ui::Titlebar::Custom), bare).id());
+                windows.push(app.open_window(options("titled"), |_, cx| cx.new(|_| TitleRow)).id());
+            })
+        });
+        settle(&mut cx, &host);
+        let height = |w: WindowId| host.read(|app| app.window(w).expect("window").viewport_size().height);
+        assert_eq!(height(windows[0]), 153., "the title bar's height is not the content's");
+        assert_eq!(height(windows[1]), 200., "a custom title bar is the app's to draw");
+        assert_eq!(height(windows[2]), 200., "the app drew a title row");
+        let insets = host.read(|app| app.window(windows[0]).expect("window").titlebar_insets());
+        assert_eq!(insets, TitlebarInsets::default(), "the controls are over the title bar, not the content");
     }
 
     pub fn a_window_of_another_app_parents_a_modal_child() {
@@ -1020,6 +1056,10 @@ fn main() {
         ("gate_m2::fluent_pressed_button_drops_its_elevation", gate_m2::fluent_pressed_button_drops_its_elevation),
         ("gate_m2::windows_open_and_close_with_the_app", gate_m2::windows_open_and_close_with_the_app),
         ("gate_m2::titlebar_insets_come_from_the_os_hooks", gate_m2::titlebar_insets_come_from_the_os_hooks),
+        (
+            "gate_m2::a_window_without_a_title_row_goes_under_a_title_bar",
+            gate_m2::a_window_without_a_title_row_goes_under_a_title_bar,
+        ),
         (
             "gate_m2::a_window_of_another_app_parents_a_modal_child",
             gate_m2::a_window_of_another_app_parents_a_modal_child,

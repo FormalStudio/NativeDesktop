@@ -20,8 +20,8 @@ pub fn chrome_state(window: &Window, layout: &ButtonLayout) -> ChromeState {
     ChromeState {
         decorations,
         capabilities: Capabilities {
-            maximize: c.maximize,
-            minimize: c.minimize,
+            maximize: c.maximize && window.is_resizable(),
+            minimize: c.minimize && window.is_minimizable(),
             fullscreen: c.fullscreen,
             window_menu: c.window_menu,
         },
@@ -56,10 +56,10 @@ fn from_gpui(layout: WindowButtonLayout) -> ButtonLayout {
 }
 
 /// The OS action of a drawn control.
-pub fn perform(control: Control, window: &mut Window) {
+pub fn perform(control: Control, window: &mut Window, cx: &mut App) {
     match control {
         Control::Minimize => window.minimize_window(),
         Control::Maximize => window.zoom_window(),
-        Control::Close => window.remove_window(),
+        Control::Close => nd_backend_gpui::user_close(window, cx),
     }
 }

@@ -227,7 +227,8 @@ pub(crate) struct CloseHook(pub Rc<CloseFn>);
 
 impl gpui::Global for CloseHook {}
 
-pub(crate) fn user_close(window: &mut gpui::Window, cx: &mut gpui::App) {
+/// Closes a window as its close button does, the app asked first (3.13).
+pub fn user_close(window: &mut gpui::Window, cx: &mut gpui::App) {
     match cx.try_global::<CloseHook>().map(|h| h.0.clone()) {
         Some(close) => close(window.window_handle(), cx),
         None => window.remove_window(),
@@ -258,19 +259,30 @@ impl Inner {
         }
     }
 
-    /// Whether the window's tree has a title row for the bar to sit under.
-    fn has_title_row(&self, window: WindowId) -> bool {
+    fn tree_has(&self, window: WindowId, matches: impl Fn(&crate::backend::Node) -> bool) -> Option<bool> {
         let state = self.backend.state.borrow();
-        let Some(root) = state.windows.get(&window).and_then(|w| w.root) else { return false };
+        let root = state.windows.get(&window)?.root?;
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
             let Some(node) = state.nodes.get(&id) else { continue };
-            if is_title_row(node) {
-                return true;
+            if matches(node) {
+                return Some(true);
             }
             stack.extend(node.children.iter().copied());
         }
-        false
+        Some(false)
+    }
+
+    /// Wait for the first tree before reserving space for a header.
+    pub(crate) fn needs_title_bar(&self, window: WindowId) -> bool {
+        let native =
+            |app: &nd_ui::App| app.window(window).is_some_and(|w| w.options().titlebar == nd_ui::Titlebar::Native);
+        self.app.try_borrow().is_ok_and(|app| native(&app))
+            && self.tree_has(window, |node| {
+                is_title_row(node)
+                    || node.props.downcast_ref::<nd_ui::WindowControlsProps>().is_some()
+                    || node.props.downcast_ref::<nd_ui::DivProps>().is_some_and(|d| d.titlebar_insets)
+            }) == Some(false)
     }
 
     /// A group window's GPUI root.
@@ -343,7 +355,7 @@ impl Inner {
         let theme = self.backend.state.borrow().theme.window_theme(selected).clone();
         let look = TabLook::of(&theme);
         let shown = tabs.len() > 1;
-        let under_title = shown && self.has_title_row(selected);
+        let under_title = shown && self.tree_has(selected, is_title_row) == Some(true);
         let marks = Marks::default();
         let index = tabs.iter().position(|t| *t == selected);
         let bar_tabs: Vec<BarTab> = titles.iter().map(|t| BarTab { title: t.clone(), closable: true }).collect();
@@ -378,7 +390,7 @@ impl Inner {
             let size = Size { width: size.width, height: (size.height - look.bar_height()).max(1.) };
             (self.render_window_at(selected, size, TitlebarInsets::default(), None, window, cx), bar)
         } else {
-            (self.render_window_at(selected, size, insets, None, window, cx), None)
+            (self.render_titled(selected, size, insets, window, cx), None)
         };
         let overview = (overview && shown).then(|| {
             let weak = Rc::downgrade(self);

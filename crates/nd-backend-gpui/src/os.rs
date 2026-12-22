@@ -80,6 +80,13 @@ pub trait OsHooks: 'static {
         None
     }
 
+    /// The height of the title bar nd draws over a window whose app draws none, where the OS
+    /// leaves that to the app (a compositor without server-side decorations). `None` where the
+    /// OS has a title bar of its own, or the window takes none.
+    fn title_bar(&self, _window: WindowId, _gpui_window: &gpui::Window) -> Option<f32> {
+        None
+    }
+
     /// The OS draws a material behind the window (Mica), so the window's root paints no surface
     /// of its own and the material shows wherever the app's content is not filled.
     fn backdrop(&self, _window: WindowId) -> bool {

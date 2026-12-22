@@ -968,7 +968,66 @@ impl Inner {
         let size = window.viewport_size();
         let size = Size { width: size.width.as_f32(), height: size.height.as_f32() };
         let insets = self.hooks.titlebar_insets(id, window).unwrap_or_else(|| default_insets(window));
-        self.render_window_at(id, size, insets, None, window, cx)
+        self.render_titled(id, size, insets, window, cx)
+    }
+
+    /// The app window, under the title bar the OS leaves to nd when its app draws none.
+    pub(crate) fn render_titled(
+        self: &Rc<Self>,
+        id: WindowId,
+        size: Size,
+        insets: TitlebarInsets,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> AnyElement {
+        let height = self.hooks.title_bar(id, window).filter(|_| !self.single_canvas);
+        let Some(height) = height else { return self.render_window_at(id, size, insets, None, window, cx) };
+        let drawn = self.needs_title_bar(id);
+        let element = if drawn {
+            let bar = self.title_bar(id, height, insets, window);
+            let size = Size { width: size.width, height: (size.height - height).max(1.) };
+            let content = self.render_window_at(id, size, TitlebarInsets::default(), None, window, cx);
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(bar)
+                .child(div().flex_1().min_h_0().w_full().child(content))
+                .into_any_element()
+        } else {
+            self.render_window_at(id, size, insets, None, window, cx)
+        };
+        // The tree this decided from is the previous frame's.
+        if self.needs_title_bar(id) != drawn {
+            window.request_animation_frame();
+        }
+        element
+    }
+
+    /// A header bar with the window's title in the middle, which moves the window.
+    fn title_bar(&self, id: WindowId, height: f32, insets: TitlebarInsets, window: &gpui::Window) -> AnyElement {
+        let state = self.backend.state.borrow();
+        let theme = state.theme.window_theme(id);
+        let look = crate::render::Look::of(theme);
+        let title = state.windows.get(&id).map(|w| w.title.clone()).unwrap_or_default();
+        div()
+            .id("nd-title-bar")
+            .w_full()
+            .h(px(height))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(px(insets.leading.max(insets.trailing)))
+            .bg(look.background)
+            .font(theme.fonts.body.clone())
+            .font_weight(gpui::FontWeight::BOLD)
+            .text_size(theme.text_styles[nd_theme::TextStyle::Body].size)
+            .text_color(look.text)
+            .window_control_area(gpui::WindowControlArea::Drag)
+            .on_mouse_down(gpui::MouseButton::Left, crate::render::press_title_bar)
+            .child(div().min_w_0().truncate().when(!window.is_window_active(), |d| d.opacity(0.5)).child(title))
+            .into_any_element()
     }
 
     /// The app windows of a single canvas: the oldest normal window fills it, the rest float
@@ -1262,6 +1321,28 @@ impl Inner {
         };
         let look = crate::render::Look::of(state.theme.window_theme(id));
         let overlay = self.hooks.window_overlay(id, look, build.title_bottom.get(), window);
+        let overlay = if self.hooks.title_bar(id, window).is_some() && !self.single_canvas {
+            // The client frame spans the whole window even when a title or tab bar precedes the tree.
+            let above = window.viewport_size().height.as_f32() - size.height;
+            let controls = if build.placed_controls.get() {
+                None
+            } else {
+                self.hooks.window_controls(&crate::os::ChromeContext { window: id, at: None, look }, window)
+            };
+            Some(
+                div()
+                    .absolute()
+                    .top(px(-above))
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .children(controls)
+                    .children(overlay)
+                    .into_any_element(),
+            )
+        } else {
+            overlay
+        };
         let mut paints = build.take_paints();
         paints.extend(ghost_paints);
         drop(state);

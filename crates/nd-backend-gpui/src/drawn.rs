@@ -15,8 +15,8 @@ use nd_components::{PANE_MIN_WIDTH, PaneCollapsed, REVEAL_EDGE, SidebarRevealed}
 use nd_core::NodeId;
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
-    self, AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Refineable, StatefulInteractiveElement, StyleRefinement, Styled, WindowControlArea, div, px,
+    self, AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Refineable,
+    StatefulInteractiveElement, StyleRefinement, Styled, WindowControlArea, div, px,
 };
 use nd_theme::preset::{GlassVariant, Material};
 use nd_ui::backend::WidgetKind;
@@ -1213,14 +1213,7 @@ impl Build<'_> {
             .w_full()
             .opacity(content)
             .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                if event.click_count >= 2 {
-                    window.zoom_window();
-                } else {
-                    crate::render::start_window_move(window);
-                }
-            })
+            .on_mouse_down(MouseButton::Left, crate::render::press_title_bar)
             .children(items);
         div()
             .w_full()

@@ -101,18 +101,23 @@ pub struct ChromeState {
     pub fullscreen: bool,
 }
 
-/// Size of one drawn control and the gap between controls, in logical pixels. libadwaita's
-/// titlebar buttons are 24 px circles with 9 px spacing, and the header bar pads 6 px.
+/// Where the drawn controls sit, in logical pixels. libadwaita's window buttons are 24 px circles
+/// in buttons with 5 px of padding, 3 px apart, and its header bar pads them 6 px from the edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ControlMetrics {
+    /// One control's circle.
     pub size: f32,
+    /// Between two circles.
     pub spacing: f32,
-    pub padding: f32,
+    /// From the window's edge to the first circle.
+    pub edge: f32,
+    /// Padding around each circle, included in its hit area.
+    pub margin: f32,
 }
 
 impl Default for ControlMetrics {
     fn default() -> Self {
-        Self { size: 24., spacing: 9., padding: 6. }
+        Self { size: 24., spacing: 13., edge: 11., margin: 5. }
     }
 }
 
@@ -136,6 +141,26 @@ impl ChromePlan {
     }
 }
 
+/// What surrounds the window (GPUI's `ClientFrame`), as libadwaita's `window.csd` draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Frame {
+    /// The compositor's, or none: server-side decorations, maximized, full screen.
+    None,
+    /// Square, with a line around it and no shadow.
+    Tiled,
+    /// Rounded, with a shadow.
+    Floating,
+}
+
+pub fn frame(decorations: Decorations, tiled: bool, maximized: bool, fullscreen: bool) -> Frame {
+    match decorations {
+        Decorations::Server => Frame::None,
+        Decorations::Client if maximized || fullscreen => Frame::None,
+        Decorations::Client if tiled => Frame::Tiled,
+        Decorations::Client => Frame::Floating,
+    }
+}
+
 pub fn plan(state: &ChromeState, metrics: ControlMetrics) -> ChromePlan {
     if state.decorations == Decorations::Server || state.fullscreen {
         return ChromePlan::default();
@@ -149,7 +174,11 @@ pub fn plan(state: &ChromeState, metrics: ControlMetrics) -> ChromePlan {
     let leading: Vec<Control> = state.layout.leading.iter().copied().filter(allowed).collect();
     let trailing: Vec<Control> = state.layout.trailing.iter().copied().filter(allowed).collect();
     let inset = |n: usize| {
-        if n == 0 { 0. } else { metrics.padding * 2. + metrics.size * n as f32 + metrics.spacing * (n - 1) as f32 }
+        if n == 0 {
+            0.
+        } else {
+            metrics.edge + metrics.size * n as f32 + metrics.spacing * (n - 1) as f32 + metrics.margin
+        }
     };
     ChromePlan { leading_inset: inset(leading.len()), trailing_inset: inset(trailing.len()), leading, trailing }
 }
