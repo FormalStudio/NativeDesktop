@@ -176,44 +176,30 @@ pub fn symbolic(icon: Icon, name: Option<&'static str>, size: u32, scale: u32) -
 fn symbolic_name(icon: Icon) -> Option<&'static str> {
     use Icon::*;
     Some(match icon {
-        AppWindow => "window-new-symbolic",
         Archive => "package-x-generic-symbolic",
         ArrowLeft | ChevronLeft => "go-previous-symbolic",
         ArrowUp => "go-up-symbolic",
         BellOff => "notifications-disabled-symbolic",
         Calendar => "x-office-calendar-symbolic",
-        Car => "car-symbolic",
         Check => "object-select-symbolic",
         ChevronDown => "pan-down-symbolic",
         ChevronRight => "go-next-symbolic",
         ChevronUp => "pan-up-symbolic",
-        CircleCheck => "emblem-ok-symbolic",
-        CircleX => "edit-clear-symbolic",
         Clock => "preferences-system-time-symbolic",
-        Code => "text-x-script-symbolic",
         Copy => "edit-copy-symbolic",
         Disc3 => "media-optical-symbolic",
-        Download => "download-symbolic",
-        Ellipsis => "view-more-symbolic",
-        ExternalLink => "external-link-symbolic",
+        Download => "folder-download-symbolic",
+        Ellipsis => "view-more-horizontal-symbolic",
         Eye => "view-reveal-symbolic",
         EyeOff => "view-conceal-symbolic",
-        File => "document-new-symbolic",
-        FileText => "text-x-generic-symbolic",
-        Flag => "flag-symbolic",
+        File => "text-x-generic-symbolic",
+        FileText => "x-office-document-symbolic",
         Folder => "folder-symbolic",
         FolderPlus => "folder-new-symbolic",
-        Globe => "web-browser-symbolic",
-        Hand => "hand-open-symbolic",
-        Heart => "emblem-favorite-symbolic",
+        Heart => "emote-love-symbolic",
         House => "go-home-symbolic",
         Image => "image-x-generic-symbolic",
-        Inbox => "mail-inbox-symbolic",
-        Info => "dialog-information-symbolic",
-        LibraryBig => "library-symbolic",
-        Lightbulb => "lightbulb-symbolic",
-        ListMusic => "playlist-symbolic",
-        ListPlus => "playlist-new-symbolic",
+        Info => "help-about-symbolic",
         LocateFixed => "find-location-symbolic",
         Lock => "changes-prevent-symbolic",
         Mail => "mail-unread-symbolic",
@@ -223,8 +209,6 @@ fn symbolic_name(icon: Icon) -> Option<&'static str> {
         Minus => "list-remove-symbolic",
         Moon => "weather-clear-night-symbolic",
         Music => "audio-x-generic-symbolic",
-        Notebook => "x-office-address-book-symbolic",
-        PanelBottom => "panel-bottom-symbolic",
         PanelLeft => "sidebar-show-symbolic",
         PanelRight => "sidebar-show-right-symbolic",
         Paperclip => "mail-attachment-symbolic",
@@ -235,11 +219,11 @@ fn symbolic_name(icon: Icon) -> Option<&'static str> {
         Repeat => "media-playlist-repeat-symbolic",
         Repeat1 => "media-playlist-repeat-song-symbolic",
         Reply => "mail-reply-sender-symbolic",
-        RotateCw => "view-refresh-symbolic",
+        RotateCw => "object-rotate-right-symbolic",
         Search => "edit-find-symbolic",
         Send => "mail-send-symbolic",
         Settings => "preferences-system-symbolic",
-        Share => "emblem-shared-symbolic",
+        Share => "send-to-symbolic",
         Shuffle => "media-playlist-shuffle-symbolic",
         SkipBack => "media-skip-backward-symbolic",
         SkipForward => "media-skip-forward-symbolic",
@@ -249,7 +233,6 @@ fn symbolic_name(icon: Icon) -> Option<&'static str> {
         Trash => "user-trash-symbolic",
         TriangleAlert => "dialog-warning-symbolic",
         User => "avatar-default-symbolic",
-        Utensils => "restaurant-symbolic",
         Video => "video-x-generic-symbolic",
         Volume => "audio-volume-low-symbolic",
         Volume1 => "audio-volume-medium-symbolic",
@@ -287,6 +270,32 @@ mod tests {
         assert_eq!(from_info(&info, find, Some), Some("folder-music".into()));
         info.custom_name = Some("missing".into());
         assert_eq!(from_info(&info, find, Some), Some("folder-download".into()));
+    }
+
+    #[test]
+    fn subjects_do_not_turn_into_actions() {
+        assert_eq!(symbolic_name(Icon::File), Some("text-x-generic-symbolic"));
+        assert_eq!(symbolic_name(Icon::Download), Some("folder-download-symbolic"));
+        assert_eq!(symbolic_name(Icon::Share), Some("send-to-symbolic"));
+        for icon in [Icon::AppWindow, Icon::CircleX, Icon::Notebook, Icon::Inbox, Icon::CircleCheck] {
+            assert_eq!(symbolic_name(icon), None);
+            assert!(icon.shape().is_some());
+        }
+    }
+
+    #[test]
+    fn adwaita_symbols_exist() {
+        let base = PathBuf::from("/usr/share/icons");
+        if !base.join("Adwaita/symbolic").is_dir() {
+            return;
+        }
+        let icons = Icons::load_from("Adwaita", &[base], &[]);
+        for &icon in Icon::ALL {
+            if let Some(name) = symbolic_name(icon) {
+                let path = icons.lookup(&[name], 16, 1).unwrap_or_else(|| panic!("{icon:?}: {name}"));
+                assert!(path.starts_with("/usr/share/icons/Adwaita") && path.extension().unwrap() == "svg", "{path:?}");
+            }
+        }
     }
 
     #[test]
