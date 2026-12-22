@@ -940,24 +940,22 @@ impl gpui::Element for VirtualList {
                     window.paint_quad(fill(full, self.hover_color));
                 }
             }
+            let default_radius = if self.props.inset { self.sidebar.radius } else { 0. };
+            let radius = self.target.as_ref().and_then(|tile| tile.radius).unwrap_or(px(default_radius));
             for b in prepainted.selected.iter().filter(|_| !own) {
-                if self.props.inset {
-                    let s = self.sidebar;
-                    let inner = *b;
-                    let radius = self.target.as_ref().and_then(|tile| tile.radius).unwrap_or(px(s.radius));
-                    window.paint_quad(fill(inner, self.selection_color).corner_radii(radius));
-                    if self.target.is_some() {
-                        if let Some(pill) = s.pill {
-                            let at = point(inner.center().x - px(8.), inner.bottom() - px(5.));
-                            window.paint_quad(fill(Bounds::new(at, size(px(16.), px(3.))), pill).corner_radii(px(1.5)));
-                        }
-                    } else if let Some(pill) = s.pill {
-                        let h = px(16.).min(inner.size.height - px(8.));
-                        let at = point(inner.origin.x, inner.origin.y + (inner.size.height - h) / 2.);
-                        window.paint_quad(fill(Bounds::new(at, size(px(3.), h)), pill).corner_radii(px(1.5)));
-                    }
-                } else {
-                    window.paint_quad(fill(*b, self.selection_color));
+                window.paint_quad(fill(*b, self.selection_color).corner_radii(radius));
+                if self.props.inset
+                    && let Some(pill) = self.sidebar.pill
+                {
+                    let mark = if self.target.is_some() {
+                        let at = point(b.center().x - px(8.), b.bottom() - px(5.));
+                        Bounds::new(at, size(px(16.), px(3.)))
+                    } else {
+                        let h = px(16.).min(b.size.height - px(8.));
+                        let at = point(b.origin.x, b.origin.y + (b.size.height - h) / 2.);
+                        Bounds::new(at, size(px(3.), h))
+                    };
+                    window.paint_quad(fill(mark, pill).corner_radii(px(1.5)));
                 }
             }
             for (b, expanded) in &prepainted.disclosures {

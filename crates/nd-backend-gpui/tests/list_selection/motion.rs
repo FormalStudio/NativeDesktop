@@ -63,7 +63,7 @@ impl Render for Demo {
                             .id("selected")
                             .relative()
                             .size(px(64.))
-                            .child(nd_virtual::list_selection_target().bg(rgb(0xff0000))),
+                            .child(nd_virtual::list_selection_target().bg(rgb(0xff0000)).rounded(px(16.))),
                     )
                 })
                 .selected(0)
@@ -176,6 +176,7 @@ fn check(kind: Kind) {
         let left = |frame: &image::RgbaImage| {
             (0..160).find(|x| frame.get_pixel(x * scale, 32 * scale).0 == [255, 0, 0, 255]).unwrap()
         };
+        assert_ne!(end.get_pixel(65 * scale, scale).0, [255, 0, 0, 255], "the tile corner is rounded");
         assert_eq!(left(&start), 0);
         assert!((1..64).contains(&left(&mid)));
         assert_eq!(left(&end), 64);
