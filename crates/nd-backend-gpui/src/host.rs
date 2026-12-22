@@ -722,6 +722,7 @@ impl Inner {
         if let Some((surface, handle, view)) = joined {
             self.windows.borrow_mut().insert(id, self.host_window(Some(handle), Some(view), size));
             self.backend.set_window_handle(id, handle);
+            self.set_origins(handle, cx);
             self.had_windows.set(true);
             self.refresh_hidden();
             self.notify_surface(surface, cx);
@@ -903,24 +904,13 @@ impl Inner {
             self.subscriptions.borrow_mut().push(activation);
             if !self.single_canvas {
                 let weak = Rc::downgrade(self);
-                let mut last_origin = window.bounds().origin;
-                if let Ok(mut app) = self.app.try_borrow_mut() {
-                    app.set_window_origin(id, point_of(last_origin));
-                }
                 let moved = cx.observe_window_bounds(window, move |_, window, cx| {
-                    let b = window.bounds();
-                    if b.origin == last_origin {
-                        return;
-                    }
-                    last_origin = b.origin;
-                    let origin = point_of(b.origin);
+                    let origin = point_of(window.bounds().origin);
                     let weak = weak.clone();
                     cx.defer(move |cx| {
-                        let Some(inner) = weak.upgrade() else { return };
-                        if let Ok(mut app) = inner.app.try_borrow_mut() {
-                            app.window_frame_changed(id, Some(origin));
+                        if let Some(inner) = weak.upgrade() {
+                            inner.window_moved(any, origin, cx);
                         }
-                        inner.pump(cx);
                     });
                 });
                 self.subscriptions.borrow_mut().push(moved);
@@ -936,7 +926,51 @@ impl Inner {
         if let Ok(view) = view {
             self.bind(id, surface, any, view);
         }
+        self.set_origins(any, cx);
         Some(any)
+    }
+
+    /// Where the GPUI window `handle` is on screen. An in-canvas window has no place of its own.
+    pub(crate) fn origin_of(&self, handle: AnyWindowHandle, cx: &mut gpui::App) -> Option<Point> {
+        if self.single_canvas {
+            return None;
+        }
+        handle.update(cx, |_, window, _| point_of(window.bounds().origin)).ok()
+    }
+
+    /// The app windows the GPUI window `handle` shows whose recorded origin is not `origin`, a
+    /// group window's selected tab last: an app that saves one frame for all its windows keeps
+    /// the last it hears of.
+    fn misplaced(&self, handle: AnyWindowHandle, origin: Point, app: &App) -> Vec<WindowId> {
+        let mut ids: Vec<WindowId> =
+            self.windows.borrow().iter().filter(|(_, w)| w.handle == Some(handle)).map(|(id, _)| *id).collect();
+        ids.retain(|id| app.window(*id).is_some_and(|w| w.origin() != Some(origin)));
+        let hidden = self.groups.borrow().hidden();
+        ids.sort_by_key(|id| !hidden.contains(id));
+        ids
+    }
+
+    /// Records where `handle` opened for the app windows it shows.
+    fn set_origins(&self, handle: AnyWindowHandle, cx: &mut gpui::App) {
+        let Some(origin) = self.origin_of(handle, cx) else { return };
+        let Ok(mut app) = self.app.try_borrow_mut() else { return };
+        for id in self.misplaced(handle, origin, &app) {
+            app.set_window_origin(id, origin);
+        }
+    }
+
+    fn window_moved(self: &Rc<Self>, handle: AnyWindowHandle, origin: Point, cx: &mut gpui::App) {
+        {
+            let Ok(mut app) = self.app.try_borrow_mut() else { return };
+            let moved = self.misplaced(handle, origin, &app);
+            if moved.is_empty() {
+                return;
+            }
+            for id in moved {
+                app.window_frame_changed(id, Some(origin));
+            }
+        }
+        self.pump(cx);
     }
 
     /// Points the app window and its group window at the GPUI window `handle`.

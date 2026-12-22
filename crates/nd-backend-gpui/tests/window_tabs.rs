@@ -77,6 +77,7 @@ struct Log {
     new_tabs: Vec<WindowId>,
     held: HashSet<WindowId>,
     opened: Vec<WindowId>,
+    moved: Vec<(WindowId, Option<Point>)>,
 }
 
 type Shared = Rc<RefCell<Log>>;
@@ -86,7 +87,7 @@ fn open_tab(app: &mut App, group: &str, n: usize, size: (f32, f32), log: &Shared
         .title(format!("Tab {n}"))
         .size(gpui::size(px(size.0), px(size.1)))
         .tab_group(group.to_owned());
-    let (close_log, new_log, group) = (log.clone(), log.clone(), group.to_owned());
+    let (close_log, new_log, move_log, group) = (log.clone(), log.clone(), log.clone(), group.to_owned());
     let id = app
         .open_window(options, move |window, cx| {
             window.on_should_close(move |window, _| {
@@ -94,6 +95,7 @@ fn open_tab(app: &mut App, group: &str, n: usize, size: (f32, f32), log: &Shared
                 log.closes.push(window.id());
                 !log.held.contains(&window.id())
             });
+            window.on_frame_changed(move |w, _| move_log.borrow_mut().moved.push((w.id(), w.origin())));
             window.on_new_tab(move |window, cx| {
                 new_log.borrow_mut().new_tabs.push(window.id());
                 let n = new_log.borrow().opened.len() + 1;
@@ -301,6 +303,74 @@ mod gate_m6 {
             r.click(t[1], center(&layout.tabs[0]));
             assert_eq!(r.group(t[1]).selected, t[0], "a tab in the pane takes the press");
         }
+    }
+
+    pub fn every_tab_knows_the_windows_origin() {
+        let mut r = open(2, 0, false);
+        let (first, second) = (r.t[0], r.t[1]);
+        let origin = |r: &Rig, id| r.host.read(|app| app.window(id).expect("tab").origin());
+        let on_screen = |r: &mut Rig, id| Some(r.bounds(id).origin);
+        assert_eq!(origin(&r, second), on_screen(&mut r, second), "a tab joins at its window's place");
+
+        let log = r.log.clone();
+        let third = r.cx.update(|cx| r.host.update(cx, |app| open_tab(app, "t", 3, (640., 480.), &log)));
+        r.settle();
+        let moved = || std::mem::take(&mut log.borrow_mut().moved);
+        moved();
+
+        let handle = r.handle(first);
+        let here = on_screen(&mut r, first);
+        r.cx.update(|cx| {
+            handle.update(cx, |_, w, cx| (w.resize(gpui::size(px(700.), px(500.))), w.bounds_changed(cx)))
+        })
+        .expect("window");
+        r.settle();
+        assert_eq!(moved(), [(third, here)], "the shown tab resized where the window is");
+
+        // The headless platform cannot move a window, so the tabs are told a stale place instead.
+        let elsewhere = Point { x: 1., y: 1. };
+        let nudge = |r: &mut Rig| {
+            r.cx.update(|cx| {
+                r.host.update(cx, |app| [first, second, third].map(|id| app.set_window_origin(id, elsewhere)));
+                handle.update(cx, |_, w, cx| w.bounds_changed(cx)).expect("window");
+            });
+            r.settle();
+        };
+        nudge(&mut r);
+        assert_eq!(moved(), [(first, here), (second, here), (third, here)], "the shown tab hears it last");
+
+        // The tab the window opened for leaves it.
+        let from = center(&r.tab(first, first));
+        r.drag(third, from, Point { x: from.x, y: from.y + 240. });
+        let there = on_screen(&mut r, first);
+        assert_ne!(there, here);
+        assert!(moved().contains(&(first, there)), "tearing off moves it");
+        assert_eq!(origin(&r, first), there);
+        nudge(&mut r);
+        assert_eq!(
+            moved(),
+            [(third, here), (second, here)],
+            "only the tabs still in the window, now showing the second"
+        );
+        assert_eq!(origin(&r, first), Some(elsewhere));
+
+        // Back onto the bar it left.
+        r.cx.update(|cx| r.host.update(cx, |app| app.set_window_origin(first, there.expect("bounds"))));
+        r.cx.update(|cx| {
+            r.host.update(cx, |app| {
+                app.activate_window(first);
+                app.flush_effects();
+                open_tab(app, "t", 4, (640., 480.), &log)
+            })
+        });
+        r.settle();
+        moved();
+        let bar = r.group(second).layout.bar.expect("bar");
+        let (at, to) = (there.expect("bounds"), here.expect("bounds"));
+        let from = center(&r.tab(first, first));
+        r.drag(first, from, Point { x: to.x - at.x + bar.origin.x + 8., y: to.y - at.y + center(&bar).y });
+        assert_eq!(r.handle(first), handle);
+        assert!(moved().contains(&(first, here)), "and so does dropping it on another bar");
     }
 
     pub fn gpui_window_tabs_group_by_name() {
@@ -883,6 +953,7 @@ fn main() {
     let tests: Vec<(&str, fn())> = vec![
         ("gate_m6::the_tab_bar_replaces_the_automatic_header", gate_m6::the_tab_bar_replaces_the_automatic_header),
         ("gate_m6::tabs_go_under_the_split_headers", gate_m6::tabs_go_under_the_split_headers),
+        ("gate_m6::every_tab_knows_the_windows_origin", gate_m6::every_tab_knows_the_windows_origin),
         ("gate_m6::gpui_window_tabs_group_by_name", gate_m6::gpui_window_tabs_group_by_name),
         ("gate_m6::gpui_window_tabs_click_selects", gate_m6::gpui_window_tabs_click_selects),
         ("gate_m6::gpui_window_tabs_close_holds_or_closes", gate_m6::gpui_window_tabs_close_holds_or_closes),

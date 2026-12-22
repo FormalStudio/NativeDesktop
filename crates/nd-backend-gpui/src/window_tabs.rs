@@ -767,6 +767,14 @@ impl Inner {
         }
     }
 
+    /// Tells the app where a tab that changed windows is now.
+    fn tab_moved(&self, tab: WindowId, cx: &mut gpui::App) {
+        let handle = self.windows.borrow().get(&tab).and_then(|w| w.handle);
+        if let Some(origin) = handle.and_then(|h| self.origin_of(h, cx)) {
+            self.with_app(|app| app.window_frame_changed(tab, Some(origin)));
+        }
+    }
+
     /// Drops a surface the last tab left, closing its GPUI window unless others still show
     /// there (a single canvas).
     fn drop_surface(&self, surface: SurfaceId, cx: &mut gpui::App) {
@@ -798,6 +806,7 @@ impl Inner {
             (from, false) => self.notify_surface(from, cx),
         }
         self.notify_surface(to, cx);
+        self.tab_moved(tab, cx);
     }
 
     fn tear_off(self: &Rc<Self>, tab: WindowId, at: Point, size: Size, cx: &mut gpui::App) {
@@ -834,5 +843,6 @@ impl Inner {
         self.refresh_hidden();
         self.notify_surface(from, cx);
         self.notify_surface(surface, cx);
+        self.tab_moved(tab, cx);
     }
 }
