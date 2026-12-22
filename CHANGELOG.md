@@ -24,7 +24,8 @@ and the one it moves to.
   name and expanded state and shows a tooltip. The folded header drops the sidebar heading.
 
 - Escape in a GPUI toolbar search bar closes it even when an app shortcut handles the key.
-  `App::dismiss_search(window)` closes the bar and clears the query from an action.
+  `App::dismiss_search(window)` clears the query and releases focus on GPUI and AppKit.
+  Persistent toolbar searches keep their text and focus.
 
 - On GPUI, `menu_button` opens below the button. `App::node_with_id` now returns the frame
   GPUI laid out, so the anchor includes the button's height.

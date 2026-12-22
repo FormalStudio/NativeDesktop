@@ -890,6 +890,14 @@ impl FormControl for TextFieldControl {
         &self.field
     }
 
+    fn dismiss_search(&self) -> bool {
+        if self.props.field != FieldStyle::Search {
+            return false;
+        }
+        self.core.replace("");
+        self.field.currentEditor().is_some()
+    }
+
     fn focused(&self) {
         let (Some(r), Some(editor)) = (self.props.select_on_focus.clone(), self.field.currentEditor()) else { return };
         let text = self.core.current();

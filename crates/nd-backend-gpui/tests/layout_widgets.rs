@@ -1308,6 +1308,28 @@ mod gate_m6 {
         assert!(!hidden.node("folders").visible);
     }
 
+    pub fn gpui_dismiss_search_clears_inline_toolbar_fields() {
+        for preset in [Preset::Fluent, Preset::MacOs, Preset::Plain, Preset::Adwaita] {
+            for kind in [Kind::Search, Kind::PersistentSearch] {
+                if preset == Preset::Adwaita && kind == Kind::Search {
+                    continue;
+                }
+                let mut o = open_in(kind, preset, Scheme::Light);
+                let find = o.node("find").bounds.unwrap();
+                o.click(Point { x: find.origin.x + 40., y: find.origin.y + find.size.height / 2. });
+                o.keys(&["a"]);
+                assert_eq!(o.node("find").value.as_deref(), Some("a"));
+                o.cx.update(|cx| o.host.update(cx, |app| app.dismiss_search(o.window)));
+                settle(&mut o.cx, &o.host);
+                let field = o.node("find");
+                let persistent = kind == Kind::PersistentSearch;
+                assert_eq!(field.value.as_deref(), Some(if persistent { "a" } else { "" }), "{preset:?}");
+                assert_eq!(field.focused, persistent);
+                assert!(field.visible);
+            }
+        }
+    }
+
     fn sidebar_button(o: &Opened) -> SemanticNode {
         o.host.read(|app| {
             let tree = app.semantic_window(o.window).unwrap();
@@ -1618,6 +1640,10 @@ fn main() {
         (
             "gate_m6::gpui_controlled_sidebar_restores_only_a_reported_fold",
             gate_m6::gpui_controlled_sidebar_restores_only_a_reported_fold,
+        ),
+        (
+            "gate_m6::gpui_dismiss_search_clears_inline_toolbar_fields",
+            gate_m6::gpui_dismiss_search_clears_inline_toolbar_fields,
         ),
         (
             "gate_m6::gpui_pointer_and_shortcut_report_sidebar_visibility",

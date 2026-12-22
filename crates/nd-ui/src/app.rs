@@ -605,7 +605,8 @@ impl App {
         result
     }
 
-    /// Leaves toolbar search mode and clears the query. Persistent fields stay in the header.
+    /// Clears this window's non-persistent toolbar searches and gives up their focus.
+    /// A collapsible search bar closes. Inline fields stay visible.
     pub fn dismiss_search(&mut self, window: WindowId) {
         self.window_command(window, crate::backend::WindowCommand::DismissSearch);
     }

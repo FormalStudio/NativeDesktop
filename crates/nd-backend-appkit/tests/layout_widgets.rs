@@ -114,12 +114,19 @@ mod layout {
     struct Shell {
         log: Rc<RefCell<Log>>,
         collapsed: bool,
+        query: Entity<TextFieldState>,
+        persistent: Entity<TextFieldState>,
     }
 
     impl Render for Shell {
         fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             scaffold()
-                .toolbar(toolbar().inspector_toggle())
+                .toolbar(
+                    toolbar()
+                        .item(search_field("find", &self.query).w(px(150.)))
+                        .persistent_search(search_field("persistent", &self.persistent).w(px(150.)))
+                        .inspector_toggle(),
+                )
                 .sidebar(sidebar().child(div()))
                 .content(div().size_full().on_resize({
                     let log = self.log.clone();
@@ -264,7 +271,14 @@ mod layout {
             });
             main = Some((handle.id(), handle.root().clone()));
             let opts = WindowOptions::main("shell").title("Shell").size(size(px(900.), px(500.)));
-            let handle = cx.open_window(opts, move |_, cx| cx.new(|_| Shell { log: l2, collapsed: false }));
+            let handle = cx.open_window(opts, move |_, cx| {
+                cx.new(|cx| Shell {
+                    log: l2,
+                    collapsed: false,
+                    query: cx.new(|_| TextFieldState::default().with_text("note")),
+                    persistent: cx.new(|_| TextFieldState::default().with_text("keep")),
+                })
+            });
             shell = Some((handle.id(), handle.root().clone()));
         });
         let (main, root) = main.expect("layout window");
@@ -495,6 +509,23 @@ mod layout {
         make_key(&host, &shell_window);
         menu.update();
         c.check(role.title().to_string() == "Show Sidebar", &format!("then the item reads {}", role.title()));
+
+        let find = node_id(&host, shell, "find");
+        host.update(|app| assert!(app.focus(shell, find)));
+        pump(&host, Duration::from_millis(250));
+        c.check(node(&host, shell, "find").unwrap().focused, "the toolbar search takes focus");
+        host.update(|app| app.dismiss_search(shell));
+        pump(&host, Duration::from_millis(250));
+        let field = node(&host, shell, "find").unwrap();
+        c.check(!field.focused && field.value.as_deref() == Some(""), "dismissal clears and blurs the search");
+        c.check(
+            node(&host, shell, "persistent").unwrap().value.as_deref() == Some("keep"),
+            "dismissal leaves the persistent search alone",
+        );
+        c.check(
+            host.update(|app| shell_root.read(app).query.read(app).text().is_empty()),
+            "the query change reaches the app",
+        );
 
         shell_window.close();
         window.close();

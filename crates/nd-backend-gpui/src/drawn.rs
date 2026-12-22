@@ -53,6 +53,19 @@ fn props<T: 'static>(node: &Node) -> Option<&T> {
 /// at a breakpoint and AppKit's split view collapses its sidebar when the window shrinks.
 const NARROW_CONTENT: f32 = 360.;
 
+fn toolbar_search_field<'a>(
+    nodes: &'a std::collections::HashMap<NodeId, Node>,
+    item: &Node,
+) -> Option<(NodeId, &'a TextFieldProps)> {
+    if props::<ToolbarItemProps>(item)?.persistent {
+        return None;
+    }
+    let [field] = item.children.as_slice() else { return None };
+    let node = nodes.get(field).filter(|n| is_kind::<TextFieldKind>(n))?;
+    let props = props::<TextFieldProps>(node).filter(|p| p.field == FieldStyle::Search)?;
+    Some((*field, props))
+}
+
 impl crate::backend::State {
     pub(crate) fn sidebar(&self, scaffold: NodeId) -> Option<(NodeId, &PaneProps)> {
         let node = self.nodes.get(&scaffold).filter(|n| is_kind::<Scaffold>(n))?;
@@ -149,9 +162,11 @@ impl crate::GpuiBackend {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) {
-        let fields: Vec<_> =
-            self.search_bars.borrow().keys().copied().filter(|f| self.window_of(*f) == Some(id)).collect();
-        for field in fields {
+        let state = self.state.borrow();
+        for (field, _) in state.nodes.values().filter_map(|item| toolbar_search_field(&state.nodes, item)) {
+            if self.window_of(field) != Some(id) {
+                continue;
+            }
             let focused = self.form_drawn.borrow().get(&field).is_some_and(|d| d.focus.is_focused(window));
             if focused || !focused_only {
                 self.close_search(id, field, window, cx);
@@ -160,9 +175,7 @@ impl crate::GpuiBackend {
     }
 
     fn close_search(&self, id: nd_core::WindowId, field: NodeId, window: &mut gpui::Window, cx: &mut gpui::App) {
-        if self.search_bars.borrow_mut().remove(&field).is_none() {
-            return;
-        }
+        self.search_bars.borrow_mut().remove(&field);
         let mut requests = self.focus_requests.borrow_mut();
         if requests.get(&id) == Some(&Some(field)) {
             requests.remove(&id);
@@ -480,8 +493,7 @@ impl Build<'_> {
             with_bar(header, bar)
         } else if is::<ToolbarItem>(kind)
             && theme.preset == nd_theme::Preset::Adwaita
-            && !props::<ToolbarItemProps>(node).is_some_and(|p| p.persistent)
-            && let Some((field, _)) = self.search_field_in(node)
+            && let Some((field, _)) = toolbar_search_field(self.nodes, node)
         {
             self.search_toggle(id, field, window)
         } else if is::<ToolbarItem>(kind) {
@@ -1342,23 +1354,11 @@ impl Build<'_> {
             .into_any_element()
     }
 
-    /// The search field a toolbar item holds, with its props, when the item is one.
-    fn search_field_in(&self, item: &Node) -> Option<(NodeId, &TextFieldProps)> {
-        let [field] = item.children.as_slice() else { return None };
-        let node = self.nodes.get(field).filter(|n| is_kind::<TextFieldKind>(n))?;
-        let props = props::<TextFieldProps>(node).filter(|p| p.field == FieldStyle::Search)?;
-        Some((*field, props))
-    }
-
     /// A toolbar's first search field: the item's index, the field and the width the app gave it.
     /// A persistent one is an item like any other.
     fn toolbar_search(&self, node: &Node) -> Option<(usize, NodeId, f32)> {
         node.children.iter().enumerate().find_map(|(at, c)| {
-            let item = self.nodes.get(c).filter(|n| is_kind::<ToolbarItem>(n))?;
-            if props::<ToolbarItemProps>(item).is_some_and(|p| p.persistent) {
-                return None;
-            }
-            let (field, props) = self.search_field_in(item)?;
+            let (field, props) = toolbar_search_field(self.nodes, self.nodes.get(c)?)?;
             let width = match props.style.size.width {
                 Some(gpui::Length::Definite(gpui::DefiniteLength::Absolute(gpui::AbsoluteLength::Pixels(w)))) => {
                     w.as_f32()
