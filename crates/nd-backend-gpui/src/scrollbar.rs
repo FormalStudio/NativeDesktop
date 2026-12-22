@@ -535,7 +535,7 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
             .opacity(opacity)
             .rounded(px(size / 2.))
             .bg(if look.adwaita() { gpui::transparent_black() } else { with_alpha(look.track, look.track.a * e) })
-            .occlude()
+            .block_mouse_except_scroll()
             .on_hover(move |over: &bool, window, _| {
                 hover.update(key, |b| b.over_bar = *over);
                 window.refresh();

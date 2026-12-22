@@ -406,7 +406,7 @@ fn adwaita_scrollbars_follow_the_view() {
                 let (x, y) = if horizontal { (y, x - 20) } else { (x, y) };
                 image.get_pixel(x * scale, y * scale)[0] < 230
             };
-            ((296..320u32).filter(|x| dark(*x, y)).count(), (9..291u32).find(|y| dark(315u32, *y)))
+            ((296..320u32).filter(|x| dark(*x, y)).count(), (9..291u32).find(|y| (296..320).any(|x| dark(x, *y))))
         };
         if nd_gpui::gpui_platform::current_headless_renderer().ok().flatten().is_none() {
             return;
@@ -449,7 +449,33 @@ fn adwaita_scrollbars_follow_the_view() {
         assert_eq!(draw(&mut cx, 6.2).1, None, "{kind} fade");
         let (dx, dy) = if horizontal { (-80., 0.) } else { (0., -80.) };
         wheel(&mut cx, &host, window, (160., 150.), dx, dy);
-        assert!(draw(&mut cx, 7.3).1.is_some(), "{kind} wheel");
+        let top = draw(&mut cx, 7.3).1.expect("wheel shows the bar");
+        let over = position(315., top as f32 + 15.);
+        move_to(&mut cx, &host, window, over.x.as_f32(), over.y.as_f32());
+        draw(&mut cx, 7.4);
+        draw(&mut cx, 7.8);
+        let at = position(308., top as f32 + 15.);
+        move_to(&mut cx, &host, window, at.x.as_f32(), at.y.as_f32());
+        wheel(&mut cx, &host, window, (at.x.as_f32(), at.y.as_f32()), dx * 3., dy * 3.);
+        let wheeled = draw(&mut cx, 8.).1.unwrap();
+        assert!(wheeled < top, "{kind} wheel over thumb: {top} to {wheeled}");
+        for phase in [TouchPhase::Started, TouchPhase::Moved, TouchPhase::Ended] {
+            let delta =
+                if phase == TouchPhase::Moved { point(px(-dx * 4.), px(-dy * 4.)) } else { point(px(0.), px(0.)) };
+            dispatch(
+                &mut cx,
+                PlatformInput::Scroll(ScrollEvent {
+                    position: at,
+                    delta: ScrollDelta::Pixels(delta),
+                    modifiers: Modifiers::default(),
+                    touch_phase: phase,
+                    source: ScrollSource::Touch,
+                }),
+            );
+            frames(&mut cx, &host, 2);
+        }
+        let touched = draw(&mut cx, 8.2).1.unwrap();
+        assert!(touched < wheeled, "{kind} touch over bar: {wheeled} to {touched}");
     }
 }
 
