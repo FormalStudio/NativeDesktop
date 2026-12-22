@@ -652,14 +652,18 @@ impl<'a> Build<'a> {
             }
         }
         if crate::window_tabs::is_title_row(node)
-            && let Some(bar) = self.under_title.borrow_mut().take()
+            && let Some(bar) = self.take_tab_bar(id, window)
         {
-            // A tab bar under the title row dims with it in an inactive window, as libadwaita's
-            // tab bar does.
-            let bar = div().w_full().opacity(1. - 0.5 * self.inactive(id, window)).child(bar);
             return div().w_full().flex_none().flex().flex_col().child(tracked).child(bar).into_any_element();
         }
         tracked
+    }
+
+    /// The group window's tab bar for the title row `id`, once. It dims with the row in an
+    /// inactive window, as libadwaita's tab bar does.
+    pub(crate) fn take_tab_bar(&self, id: NodeId, window: &mut gpui::Window) -> Option<AnyElement> {
+        let bar = self.under_title.borrow_mut().take()?;
+        Some(div().w_full().opacity(1. - 0.5 * self.inactive(id, window)).child(bar).into_any_element())
     }
 
     /// Whether `id`'s subtree holds a native surface ([`crate::custom::CustomWidget::native_surface`]).

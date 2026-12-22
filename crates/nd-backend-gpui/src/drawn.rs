@@ -513,7 +513,14 @@ impl Build<'_> {
                 if let Some(head) = split.sidebar.take() {
                     split.sidebar = Some(with_bar(head, sidebar_bar));
                 }
-                split.content = Some(with_bar(header, bar));
+                let header = with_bar(header, bar);
+                // As in Nautilus, a group window's tab bar is the content's own, under its header.
+                split.content = Some(match self.take_tab_bar(id, window) {
+                    Some(tabs) => {
+                        div().w_full().flex_none().flex().flex_col().child(header).child(tabs).into_any_element()
+                    }
+                    None => header,
+                });
                 // Nothing goes over the inspector but the window's end controls: with none
                 // there (a tiling compositor), the inspector runs to the top.
                 if let Some(insets) = inspector.filter(|i| i.trailing > 0.) {

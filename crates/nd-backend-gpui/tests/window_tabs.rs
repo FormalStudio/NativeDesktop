@@ -20,7 +20,7 @@ use nd_theme::Scheme;
 use nd_ui::backend::WindowCommand;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{MouseButton, PointerPhase, SemanticAction, SyntheticInput};
-use nd_ui::{Keystroke, Point, Rect, SemanticNode, WindowId};
+use nd_ui::{Keystroke, Point, Rect, SemanticNode, Size, TitlebarInsets, WindowId};
 
 fn headless() -> HeadlessAppContext {
     let text = nd_gpui::gpui_platform::current_platform(true).text_system();
@@ -244,6 +244,63 @@ mod gate_m6 {
         assert_ne!(r.handle(torn), r.handle(first));
         check(&mut r, torn, 47.);
         check(&mut r, first, 47.);
+    }
+
+    /// Nautilus' order: the tab bar under the content's own header bar, so the window controls
+    /// stay in the header row on whichever side `button-layout` puts them.
+    pub fn tabs_go_under_the_split_headers() {
+        struct Controls(TitlebarInsets);
+        impl nd_backend_gpui::OsHooks for Controls {
+            fn titlebar_insets(&self, _: WindowId, _: &gpui::Window) -> Option<TitlebarInsets> {
+                Some(self.0)
+            }
+
+            fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+                Some(47.)
+            }
+        }
+        struct Split;
+        impl Render for Split {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                scaffold()
+                    .toolbar(toolbar().title("Files").sidebar_toggle().flexible_space().item(button("new", "New")))
+                    .sidebar(sidebar().width(px(220.)).child(div().id("places").size_full()))
+                    .content(div().id("page").size_full())
+            }
+        }
+
+        for (leading, trailing) in [(0., 114.), (114., 0.), (40., 80.)] {
+            let mut cx = headless();
+            let ids: Rc<RefCell<Vec<WindowId>>> = Rc::default();
+            let out = ids.clone();
+            let host = cx.update(|cx| {
+                let hooks = Controls(TitlebarInsets { leading, trailing, height: 46. });
+                GpuiHost::builder().quit_when_empty(false).hooks(hooks).start(cx, move |app| {
+                    for id in ["a", "b"] {
+                        let options = WindowOptions::main(id).size(gpui::size(px(800.), px(600.))).tab_group("t");
+                        out.borrow_mut().push(app.open_window(options, |_, cx| cx.new(|_| Split)).id());
+                    }
+                })
+            });
+            host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+            let t = ids.borrow().clone();
+            let mut r = Rig { cx, host, log: Shared::default(), t: t.clone(), u: vec![] };
+            r.settle();
+            let bounds = |r: &Rig, id: &str| by_test_id(&r.host, t[1], id).and_then(|n| n.bounds).expect("laid out");
+            let layout = r.group(t[1]).layout;
+            let bar = layout.bar.expect("tab bar");
+            let (content, page) = (bounds(&r, "nd-content"), bounds(&r, "page"));
+            assert_eq!((bar.origin.x, bar.origin.y, bar.size.width), (content.origin.x, 47., content.size.width));
+            assert_eq!((page.origin.y, page.size.height), (47. + bar.size.height, 600. - 47. - bar.size.height));
+            assert_eq!(bounds(&r, "nd-sidebar").origin.y, 0., "the sidebar keeps its own header");
+            assert_eq!(r.bounds(t[1]).size, Size { width: 800., height: 600. });
+            for part in layout.tabs.iter().chain(&layout.overview) {
+                let over = part.origin.x < leading || part.origin.x + part.size.width > 800. - trailing;
+                assert!(!over || part.origin.y >= 46., "{part:?} is under the window controls");
+            }
+            r.click(t[1], center(&layout.tabs[0]));
+            assert_eq!(r.group(t[1]).selected, t[0], "a tab in the pane takes the press");
+        }
     }
 
     pub fn gpui_window_tabs_group_by_name() {
@@ -825,6 +882,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: Vec<(&str, fn())> = vec![
         ("gate_m6::the_tab_bar_replaces_the_automatic_header", gate_m6::the_tab_bar_replaces_the_automatic_header),
+        ("gate_m6::tabs_go_under_the_split_headers", gate_m6::tabs_go_under_the_split_headers),
         ("gate_m6::gpui_window_tabs_group_by_name", gate_m6::gpui_window_tabs_group_by_name),
         ("gate_m6::gpui_window_tabs_click_selects", gate_m6::gpui_window_tabs_click_selects),
         ("gate_m6::gpui_window_tabs_close_holds_or_closes", gate_m6::gpui_window_tabs_close_holds_or_closes),
