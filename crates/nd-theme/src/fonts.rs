@@ -351,6 +351,35 @@ mod tests {
     }
 
     #[test]
+    fn fallback_queries_run_once_across_settings_changes() {
+        use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+
+        if let Some(log) = env::var_os("ND_FONT_QUERY_LOG") {
+            super::desktop_fonts(None, None, Some(1.));
+            let first = fs::read_to_string(&log).unwrap();
+            assert!(first.contains("font-name") && first.contains("monospace-font-name"));
+            super::desktop_fonts(None, None, Some(1.25));
+            assert_eq!(fs::read_to_string(log).unwrap(), first);
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["dconf", "gsettings"] {
+            let bin = dir.path().join(name);
+            fs::write(&bin, "#!/bin/sh\necho \"$@\" >> \"$ND_FONT_QUERY_LOG\"\n").unwrap();
+            fs::set_permissions(bin, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let status = Command::new(env::current_exe().unwrap())
+            .arg("fallback_queries_run_once_across_settings_changes")
+            .env("ND_FONT_QUERY_LOG", dir.path().join("queries"))
+            .env("PATH", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
     fn pango_variations_and_features_follow_the_size() {
         for suffix in [" @wght=400", " #ss01=1", " @wght=400,wdth=90 #liga=0"] {
             let description = format!("Inter Variable 11{suffix}");
