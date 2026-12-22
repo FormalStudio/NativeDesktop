@@ -26,6 +26,8 @@ pub trait ButtonExt: Sized {
     fn prominent(self) -> Self;
     /// No bezel until hovered or pressed.
     fn borderless(self) -> Self;
+    /// A compact, regular-weight text button for a path bar. The bezel appears on hover.
+    fn flat(self) -> Self;
     /// The toolbar's own button style.
     fn toolbar_style(self) -> Self;
 }
@@ -72,6 +74,10 @@ impl ButtonExt for Button {
 
     fn borderless(self) -> Self {
         Button::bezel(self, Bezel::Borderless)
+    }
+
+    fn flat(self) -> Self {
+        self.borderless().font_weight(FontWeight::NORMAL).px(px(10.))
     }
 
     fn toolbar_style(self) -> Self {

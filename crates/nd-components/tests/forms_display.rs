@@ -137,6 +137,7 @@ fn button_styles_map_to_variant_and_bezel() {
             .child(button("primary", "Primary").primary())
             .child(button("prominent", "Prominent").prominent())
             .child(button("borderless", "Borderless").borderless())
+            .child(button("path", "Home").flat())
             .child(button("toolbar", "Toolbar").toolbar_style())
             .child(button("destructive", "Delete").destructive())
             .into_any_element()
@@ -150,6 +151,11 @@ fn button_styles_map_to_variant_and_bezel() {
     assert_eq!(of("primary").0, ButtonVariant::Primary);
     assert_eq!(of("prominent").0, ButtonVariant::Accent);
     assert_eq!(of("borderless").1, Bezel::Borderless);
+    let path = rig.props::<ButtonProps>("path");
+    assert_eq!(path.bezel, Bezel::Borderless);
+    assert_eq!(path.style.text.font_weight, Some(FontWeight::NORMAL));
+    assert_eq!(path.style.padding.left, Some(px(10.).into()));
+    assert_eq!(path.style.padding.right, Some(px(10.).into()));
     assert_eq!(of("toolbar").1, Bezel::Toolbar);
     assert_eq!(of("destructive").0, ButtonVariant::Destructive);
     rig.perform("push", SemanticAction::Click).unwrap();
