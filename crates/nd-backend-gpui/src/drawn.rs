@@ -987,9 +987,9 @@ impl Build<'_> {
         let mut at = node.parent;
         while let Some(id) = at {
             let Some(n) = self.nodes.get(&id) else { return false };
-            if props::<PaneProps>(n).is_some_and(|p| p.role == PaneRole::Sidebar) {
+            if let Some(p) = props::<PaneProps>(n).filter(|p| p.role == PaneRole::Sidebar) {
                 let narrow = n.parent.is_some_and(|s| self.backend.narrow_sidebars.borrow().contains_key(&s));
-                return !narrow && self.sidebar_hidden(n);
+                return !p.edge_reveal && !narrow && self.sidebar_hidden(n);
             }
             at = n.parent;
         }

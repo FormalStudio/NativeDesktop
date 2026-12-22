@@ -304,7 +304,10 @@ impl Render for Scene {
                     .sidebar(
                         pane.width(px(220.))
                             .collapsed(collapsed)
-                            .child(text("Folders").id("folders"))
+                            .child(
+                                source_list("folders")
+                                    .section("Library", [source_item("inbox", "Inbox").icon(Icon::Inbox)]),
+                            )
                             .on_collapse_change(cx.listener(|this, e: &PaneCollapsed, _, cx| {
                                 this.log.borrow_mut().collapsed.push(e.collapsed);
                                 if let Kind::Sidebar { collapsed, controlled: true, .. } = &mut this.kind
@@ -1314,6 +1317,27 @@ mod gate_m6 {
         }
     }
 
+    pub fn gpui_fluent_edge_panel_draws_full_rows() {
+        for controlled in [true, false] {
+            let kind = Kind::Sidebar { collapsed: false, controlled, edge: true };
+            let mut o = open_in(kind, Preset::Fluent, Scheme::Light);
+            o.move_to(300.);
+            o.toggle_sidebar();
+            assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 0.);
+            o.move_to(2.);
+            o.move_to(100.);
+            o.past_slide();
+            assert_eq!(o.log.borrow().revealed, [true]);
+            assert!(o.node("folders").visible);
+            let paints = o.host.backend().paints(o.window).unwrap();
+            assert!(paints.iter().any(|p| p.label == "Library"), "the section header is present in the panel");
+            o.toggle_sidebar();
+            assert_eq!(o.log.borrow().collapsed, [true, false]);
+            assert_eq!(o.log.borrow().revealed, [true, false]);
+            assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 220.);
+        }
+    }
+
     pub fn gpui_narrow_edge_reveal_survives_the_breakpoint() {
         let mut o = open(Kind::Sidebar { collapsed: true, controlled: false, edge: true });
         o.move_to(300.);
@@ -1710,6 +1734,7 @@ fn main() {
             "gate_m6::gpui_controlled_sidebar_toggles_and_reopens_from_the_app",
             gate_m6::gpui_controlled_sidebar_toggles_and_reopens_from_the_app,
         ),
+        ("gate_m6::gpui_fluent_edge_panel_draws_full_rows", gate_m6::gpui_fluent_edge_panel_draws_full_rows),
         (
             "gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint",
             gate_m6::gpui_narrow_edge_reveal_survives_the_breakpoint,

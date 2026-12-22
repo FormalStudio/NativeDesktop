@@ -18,7 +18,8 @@ and the one it moves to.
   inset content rows the accent selection while sidebar rows keep their neutral fill.
 
 - The GPUI sidebar toggle and F9 report both directions even when the app feeds the
-  change back to `.collapsed(..)`. Fluent keeps the collapsed icon rail. In a narrow window,
+  change back to `.collapsed(..)`. Fluent keeps the collapsed icon rail except on
+  edge-reveal sidebars, whose floating panels show full rows. In a narrow window,
   opening and closing the panel reports `SidebarRevealed` separately. The leading edge
   can still reveal a collapsed `edge_reveal()` sidebar. Widening the window
   restores a sidebar that folded automatically. The GPUI button shows a tooltip.
