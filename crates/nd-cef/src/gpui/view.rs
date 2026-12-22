@@ -507,8 +507,9 @@ impl OsrView {
             // GPUI's frame around it, so this shows beside the page: in the pane's ground.
             let under: gpui::Hsla = match (&st.frame, self.chrome()) {
                 (Some(f), _) => f.edge.into(),
-                (None, Some(chrome)) => nd_backend_gpui::occlusion::sliding(window)
-                    .unwrap_or_else(|| gpui::rgb(chrome.edge()).into()),
+                (None, Some(chrome)) => {
+                    nd_backend_gpui::occlusion::sliding(window).unwrap_or_else(|| gpui::rgb(chrome.edge()).into())
+                }
                 (None, None) => gpui::white(),
             };
             let corners = st.radii;

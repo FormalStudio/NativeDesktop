@@ -36,12 +36,13 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CBT_CREATEWNDW, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows, EnumThreadWindows, GWL_STYLE, GetClassNameW,
-    GetParent, GetWindowLongPtrW, GetWindowRect, HCBT_CREATEWND, HHOOK, HWND_TOP, IsChild, IsWindowVisible, PW_RENDERFULLCONTENT,
-    RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetParent,
-    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, WINDOWPOS, WM_DESTROY, WM_NCDESTROY, WM_WINDOWPOSCHANGING, WNDCLASSW,
-    WH_CBT, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    CBT_CREATEWNDW, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, EnumChildWindows,
+    EnumThreadWindows, GWL_STYLE, GetClassNameW, GetParent, GetWindowLongPtrW, GetWindowRect, HCBT_CREATEWND, HHOOK,
+    HWND_TOP, IsChild, IsWindowVisible, PW_RENDERFULLCONTENT, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetParent, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    WH_CBT, WINDOWPOS, WM_DESTROY, WM_NCDESTROY, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU, WS_THICKFRAME,
 };
 use windows::core::{BOOL, w};
 
@@ -779,14 +780,19 @@ unsafe extern "system" fn under_top(
         // SAFETY: reads the rectangle of the window being positioned.
         let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
         let (x, y) = if pos.flags.contains(SWP_NOMOVE) { (rect.left, rect.top) } else { (pos.x, pos.y) };
-        let (w, h) =
-            if pos.flags.contains(SWP_NOSIZE) { (rect.right - rect.left, rect.bottom - rect.top) } else { (pos.cx, pos.cy) };
+        let (w, h) = if pos.flags.contains(SWP_NOSIZE) {
+            (rect.right - rect.left, rect.bottom - rect.top)
+        } else {
+            (pos.cx, pos.cy)
+        };
         let containers = CONTAINERS.with(|c| c.borrow().clone());
         for container in containers {
             let container = HWND(container as *mut c_void);
             let mut page = RECT::default();
             // SAFETY: reads geometry of a window of this thread.
-            if !unsafe { IsWindowVisible(container) }.as_bool() || unsafe { GetWindowRect(container, &mut page) }.is_err() {
+            if !unsafe { IsWindowVisible(container) }.as_bool()
+                || unsafe { GetWindowRect(container, &mut page) }.is_err()
+            {
                 continue;
             }
             if y < page.top && y + h > page.top && x < page.right && x + w > page.left {

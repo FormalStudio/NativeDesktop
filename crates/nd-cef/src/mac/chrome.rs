@@ -28,8 +28,8 @@ use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadOnly, Message, msg_send};
 use objc2_app_kit::{
     NSApplication, NSEvent, NSEventMask, NSView, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
-    NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidChangeScreenNotification, NSWindowDidDeminiaturizeNotification,
-    NSWindowDidEndLiveResizeNotification, NSWindowDidEnterFullScreenNotification,
+    NSWindowDidBecomeKeyNotification, NSWindowDidChangeOcclusionStateNotification, NSWindowDidChangeScreenNotification,
+    NSWindowDidDeminiaturizeNotification, NSWindowDidEndLiveResizeNotification, NSWindowDidEnterFullScreenNotification,
     NSWindowDidExitFullScreenNotification, NSWindowDidMoveNotification, NSWindowDidResizeNotification,
     NSWindowOrderingMode,
 };
@@ -633,7 +633,8 @@ impl Chrome {
         }
         self.untrack_popup();
         let center = NSNotificationCenter::defaultCenter();
-        let observers = self.observers.borrow_mut().drain(..).chain(self.key_back.borrow_mut().take()).collect::<Vec<_>>();
+        let observers =
+            self.observers.borrow_mut().drain(..).chain(self.key_back.borrow_mut().take()).collect::<Vec<_>>();
         for observer in observers.into_iter().chain(self.under_top.borrow_mut().drain(..)) {
             unsafe { center.removeObserver(observer.as_ref()) };
         }
