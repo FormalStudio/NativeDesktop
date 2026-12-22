@@ -112,7 +112,7 @@ let grid = Icon::symbolic("view-grid-symbolic", Icon::Image);
 let toggle = icon_button("grid", grid).tooltip("Grid View");
 ```
 
-On Linux the Adwaita preset looks in the current icon theme, inherited themes and `hicolor`.
+On Linux the Adwaita preset looks in the current icon theme, inherited themes, Adwaita, then `hicolor`.
 It fits the original SVG into the icon slot, tints it with the widget's foreground color and
 follows changes to the desktop theme. If the symbol is missing, nd draws the fallback icon.
 Other presets, macOS, Windows and the web always draw the fallback.
@@ -129,7 +129,7 @@ and the integer display scale. For a 32 px slot on a 2x display, use `32, 2`.
 | Known MIME type, such as a chat attachment | `nd::icons::for_mime("application/pdf", 32, 2)` |
 | Path to a file or directory | `nd::icons::for_file(&path, 32, 2)` |
 
-nd looks in the current theme, its inherited themes, `hicolor`, then the unthemed directories.
+nd looks in the current theme, its inherited themes, Adwaita, `hicolor`, then the unthemed directories.
 It returns the closest available SVG or PNG, or `None` if no candidate exists. A MIME lookup also
 tries the generic file type. A named file keeps its original colors. Use
 `icon(Icon::Folder, 16.)` for a foreground-tinted control.
