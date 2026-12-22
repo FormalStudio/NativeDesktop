@@ -783,6 +783,61 @@ mod gate_m6 {
         assert!(failed.is_empty(), "{} wrong:\n{}", failed.len(), failed.join("\n"));
     }
 
+    /// Moving the selected tab while its highlight is still on the way puts the highlight on it.
+    pub fn the_tab_highlight_stays_on_a_reordered_tab() {
+        let mut failed = Vec::new();
+        for (from, to) in [(0, 3), (3, 0), (1, 2)] {
+            let mut f = open_folding(TitlebarInsets::default(), nd_theme::Preset::Adwaita, 4, false);
+            f.fold_every_tab();
+            f.animate(1000.);
+            let t = f.r.t.clone();
+            f.select(t[3 - from]);
+            f.step(1.);
+            let tabs = f.r.group(f.shown).layout.tabs;
+            let (start, end) = (center(&tabs[from]), &tabs[to]);
+            let end = Point { x: end.origin.x + if to > from { end.size.width - 4. } else { 4. }, y: start.y };
+            f.r.drag(f.shown, start, end);
+            f.shown = t[from];
+            let g = f.r.group(f.shown);
+            assert_eq!((g.selected, g.tabs[to]), (t[from], t[from]), "the drag selects and moves the tab");
+            for _ in 0..3 {
+                let (at, tab) = (f.highlight(), f.shown_tab());
+                if !over(at, tab) {
+                    failed.push(format!("window tab {from} to {to}: {at:?}, not {tab:?}"));
+                }
+                f.step(0.017);
+            }
+            let (rest, next) = (f.shown_tab(), g.tabs[from]);
+            f.select(next);
+            let start = f.highlight();
+            f.step(0.034);
+            let mid = f.highlight();
+            if !over(start, rest) || over(mid, rest) || over(mid, f.shown_tab()) {
+                failed.push(format!("window tab {from} to {to}: then slides from {start:?} over {mid:?}"));
+            }
+        }
+        for style in [TabStyle::Strip, TabStyle::Automatic] {
+            for preset in [nd_theme::Preset::Adwaita, nd_theme::Preset::Fluent] {
+                let mut s = strip(style);
+                s.host.backend().set_theme(theme(preset, false));
+                s.settle();
+                s.click(center(&s.layout().tabs[2]));
+                s.press(Point { x: 600., y: 200. }, MouseButton::Left);
+                s.state.borrow_mut().reversed = true;
+                let window = s.host.window_handle(s.window).expect("open");
+                s.cx.update(|cx| s.host.update(cx, |app| app.refresh_window(s.window)));
+                s.settle();
+                let moved = s.cx.capture_screenshot(window).expect("frame");
+                s.time.set(1003.);
+                s.settle();
+                if moved != s.cx.capture_screenshot(window).expect("frame") {
+                    failed.push(format!("{preset:?} {style:?}: the highlight trails its tab"));
+                }
+            }
+        }
+        assert!(failed.is_empty(), "{} wrong:\n{}", failed.len(), failed.join("\n"));
+    }
+
     pub fn every_tab_knows_the_windows_origin() {
         let mut r = open(2, 0, false);
         let (first, second) = (r.t[0], r.t[1]);
@@ -1299,6 +1354,7 @@ struct StripState {
     selected: SharedString,
     accept: bool,
     closed: Vec<&'static str>,
+    reversed: bool,
     log: Vec<String>,
 }
 
@@ -1309,7 +1365,11 @@ struct StripView {
 
 impl Render for StripView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = [("a", "Alpha", false), ("b", "Beta", true), ("c", "Gamma", true)]
+        let mut tabs = [("a", "Alpha", false), ("b", "Beta", true), ("c", "Gamma", true)];
+        if self.state.borrow().reversed {
+            tabs.reverse();
+        }
+        let tabs = tabs
             .into_iter()
             .filter(|(id, ..)| !self.state.borrow().closed.contains(id))
             .map(|(id, title, closable)| TabSpec { id: id.into(), title: title.into(), icon: None, closable });
@@ -1361,8 +1421,13 @@ struct StripRig {
 fn strip(presentation: TabStyle) -> StripRig {
     let mut cx = headless();
     let time = Rc::new(std::cell::Cell::new(1000.));
-    let state =
-        Rc::new(RefCell::new(StripState { selected: "a".into(), accept: true, closed: Vec::new(), log: Vec::new() }));
+    let state = Rc::new(RefCell::new(StripState {
+        selected: "a".into(),
+        accept: true,
+        closed: Vec::new(),
+        reversed: false,
+        log: Vec::new(),
+    }));
     let (s, slot) = (state.clone(), Rc::new(RefCell::new(None)));
     let out = slot.clone();
     let host = cx.update(|cx| {
@@ -1580,6 +1645,7 @@ fn main() {
             "gate_m6::the_tab_highlight_follows_its_tab_when_others_close",
             gate_m6::the_tab_highlight_follows_its_tab_when_others_close,
         ),
+        ("gate_m6::the_tab_highlight_stays_on_a_reordered_tab", gate_m6::the_tab_highlight_stays_on_a_reordered_tab),
         ("gate_m6::every_tab_knows_the_windows_origin", gate_m6::every_tab_knows_the_windows_origin),
         ("gate_m6::crowded_tabs_take_their_own_presses", gate_m6::crowded_tabs_take_their_own_presses),
         ("gate_m6::gpui_window_tabs_group_by_name", gate_m6::gpui_window_tabs_group_by_name),

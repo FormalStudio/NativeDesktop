@@ -212,7 +212,7 @@ impl Motion {
             self.kept.inspect(|kept| drop(kept.take()));
             return div();
         };
-        track_in(self.key, face, self.time, None, self.kept, move |items| items.get(i).copied())
+        track_in((self.key, i), face, self.time, None, self.kept, move |items| items.get(i).copied())
     }
 }
 

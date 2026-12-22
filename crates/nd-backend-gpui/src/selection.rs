@@ -188,14 +188,19 @@ pub(crate) fn track_at<K: Clone + Eq + 'static>(
     coverage: Option<Coverage>,
     selected: impl Fn(&[Bounds<Pixels>]) -> Option<Bounds<Pixels>> + 'static,
 ) -> gpui::Div {
-    track_in(key, shape, time, coverage, None, selected)
+    track_in((key, 0), shape, time, coverage, None, selected)
 }
 
-/// A slide kept outside the element tree, for a group whose place in it changes.
-pub(crate) type Kept<K> = Rc<RefCell<Option<(K, Slide)>>>;
+/// A slide with the item it goes to and that item's index in the group.
+type Going<K> = ((K, usize), Slide);
 
+/// A slide kept outside the element tree, for a group whose place in it changes.
+pub(crate) type Kept<K> = Rc<RefCell<Option<Going<K>>>>;
+
+/// [`track_at`] for a group whose items change places. The background is on an item that moved
+/// at once: what is left of a slide to its old place would take it off the item.
 pub(crate) fn track_in<K: Clone + Eq + 'static>(
-    key: K,
+    item: (K, usize),
     shape: gpui::Div,
     time: Option<f64>,
     coverage: Option<Coverage>,
@@ -228,14 +233,15 @@ pub(crate) fn track_in<K: Clone + Eq + 'static>(
             let Some(b) = selected(items) else { return };
             let origin = anchor.origin;
             let target = Bounds::new(b.origin - origin, b.size);
-            let step = |last: Option<(K, Slide)>, window: &mut gpui::Window| {
-                let (previous, mut slide) = last.unwrap_or_else(|| (key.clone(), Slide::default()));
+            let step = |last: Option<Going<K>>, window: &mut gpui::Window| {
+                let (previous, mut slide) = last.unwrap_or_else(|| (item.clone(), Slide::default()));
                 let now = time.unwrap_or_default();
-                let bounds = slide.sample(target, now, time.is_none(), previous != key);
+                let travel = previous.0 != item.0;
+                let bounds = slide.sample(target, now, time.is_none() || (!travel && previous != item), travel);
                 if slide.moving(now) {
                     window.request_animation_frame();
                 }
-                (bounds, (key.clone(), slide))
+                (bounds, (item.clone(), slide))
             };
             let bounds = if let Some(kept) = &kept {
                 let (bounds, next) = step(kept.take(), window);
@@ -248,9 +254,9 @@ pub(crate) fn track_in<K: Clone + Eq + 'static>(
                 coverage.set(Bounds::new(position.get() + bounds.origin, bounds.size));
             }
             let Some(shape) = shape.borrow_mut().take() else { return };
-            let mut item = shape.w(bounds.size.width).h(bounds.size.height).into_any_element();
-            item.prepaint_as_root(position.get() + bounds.origin, gpui::AvailableSpace::min_size(), window, cx);
-            layer.replace(Some(item));
+            let mut face = shape.w(bounds.size.width).h(bounds.size.height).into_any_element();
+            face.prepaint_as_root(position.get() + bounds.origin, gpui::AvailableSpace::min_size(), window, cx);
+            layer.replace(Some(face));
         })
 }
 
