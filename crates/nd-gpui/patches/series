@@ -42,3 +42,4 @@
 0040-gpui-windows-tooltips-centre-on-the-pointer-20-px-ab.patch
 0041-gpui-document-the-fullscreen-field-of-a-configure.patch
 0042-gpui_wgpu-keep-the-two-argument-create_surface-that-.patch
+0043-gpui_linux-route-trackpad-gestures-and-precise-scroll.patch

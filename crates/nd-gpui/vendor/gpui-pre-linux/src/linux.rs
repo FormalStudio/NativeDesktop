@@ -54,3 +54,14 @@ pub fn current_platform(headless: bool) -> Rc<dyn gpui::Platform> {
 pub fn linux_platform(allowed_modes: WindowingModes) -> Rc<dyn gpui::Platform> {
     Rc::new(LinuxPlatform::new(allowed_modes))
 }
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn pinch_update(previous: &mut f32, scale: f32, rotation: f32) -> gpui::TrackpadGesture {
+    // Both protocols give scale since begin but rotation since the last update.
+    let scale = if scale > 0.0 {
+        scale / std::mem::replace(previous, scale)
+    } else {
+        1.0
+    };
+    gpui::TrackpadGesture::Pinch { scale, rotation }
+}

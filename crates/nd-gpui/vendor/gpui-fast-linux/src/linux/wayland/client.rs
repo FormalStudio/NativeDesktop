@@ -46,7 +46,8 @@ use wayland_protocols::ext::background_effect::v1::client::{
     ext_background_effect_manager_v1, ext_background_effect_surface_v1,
 };
 use wayland_protocols::wp::pointer_gestures::zv1::client::{
-    zwp_pointer_gesture_pinch_v1, zwp_pointer_gestures_v1,
+    zwp_pointer_gesture_hold_v1, zwp_pointer_gesture_pinch_v1, zwp_pointer_gesture_swipe_v1,
+    zwp_pointer_gestures_v1,
 };
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::{
     self, ZwpPrimarySelectionOfferV1,
@@ -377,6 +378,9 @@ pub(crate) struct WaylandClientState {
     wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
     wl_pointer: Option<wl_pointer::WlPointer>,
     pinch_gesture: Option<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1>,
+    swipe_gesture: Option<zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1>,
+    hold_gesture: Option<zwp_pointer_gesture_hold_v1::ZwpPointerGestureHoldV1>,
+    trackpad: Option<(ObjectId, gpui::TrackpadEvent)>,
     pinch_scale: f32,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
     cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
@@ -407,17 +411,9 @@ pub(crate) struct WaylandClientState {
     repeat: KeyRepeat,
     pub modifiers: Modifiers,
     pub capslock: Capslock,
-    axis_source: AxisSource,
     pub mouse_location: Option<Point<Pixels>>,
-    continuous_scroll_delta: Option<Point<Pixels>>,
-    discrete_scroll_delta: Option<Point<f32>>,
-    vertical_modifier: f32,
-    horizontal_modifier: f32,
-    scroll_event_received: bool,
-    /// A touchpad scroll is under way: its first frame went out as `TouchPhase::Started`.
-    finger_scroll: bool,
-    /// `axis_stop` came for a touchpad scroll; the frame ends it with `TouchPhase::Ended`.
-    axis_stopped: bool,
+    axis_frame: AxisFrame,
+    finger_axes: u8,
     enter_token: Option<()>,
     button_pressed: Option<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
@@ -1103,6 +1099,9 @@ impl WaylandConnection {
             wl_pointer: None,
             wl_keyboard: None,
             pinch_gesture: None,
+            swipe_gesture: None,
+            hold_gesture: None,
+            trackpad: None,
             pinch_scale: 1.0,
             cursor_shape_device: None,
             data_device,
@@ -1150,15 +1149,9 @@ impl WaylandConnection {
                 platform: false,
             },
             capslock: Capslock { on: false },
-            scroll_event_received: false,
-            axis_source: AxisSource::Wheel,
             mouse_location: None,
-            continuous_scroll_delta: None,
-            discrete_scroll_delta: None,
-            finger_scroll: false,
-            axis_stopped: false,
-            vertical_modifier: -1.0,
-            horizontal_modifier: -1.0,
+            axis_frame: AxisFrame::default(),
+            finger_axes: 0,
             button_pressed: None,
             mouse_focused_window: None,
             keyboard_focused_window: None,
@@ -1650,6 +1643,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                         log::error!("ignoring wl_seat below the required version");
                         return;
                     };
+                    state.release_gestures();
                     if let Some(wl_pointer) = state.wl_pointer.take() {
                         wl_pointer.release();
                     }
@@ -1658,6 +1652,12 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                     }
                     state.wl_seat.release();
                     state.wl_seat = registry.bind::<wl_seat::WlSeat, _, _>(name, version, qh, ());
+                    let gesture = state.end_trackpad(true);
+                    let scroll = state.cancel_scroll();
+                    drop(state);
+                    for (window, input) in gesture.into_iter().chain(scroll) {
+                        window.handle_input(input);
+                    }
                 }
                 "wl_output" => {
                     let Ok(version) = wl_output_version(version) else {
@@ -2058,7 +2058,7 @@ fn removed_pointer_inputs(
             position,
             delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
             modifiers,
-            touch_phase: TouchPhase::Ended,
+            touch_phase: TouchPhase::Cancelled,
             source: ScrollSource::Pointer,
         }));
     }
@@ -2100,6 +2100,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
             // added, release what was removed, and keep the rest.
             let mut keyboard_left = None;
             let mut pointer_left = None;
+            let mut cancelled_gesture = None;
             let keyboard = seat_device(
                 state.wl_keyboard.is_some(),
                 capabilities.contains(wl_seat::Capability::Keyboard),
@@ -2160,34 +2161,32 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                             .map(|cursor_shape_manager| {
                                 cursor_shape_manager.get_pointer(&pointer, qh, ())
                             });
-                    state.pinch_gesture = state.globals.gesture_manager.as_ref().map(
-                        |gesture_manager: &zwp_pointer_gestures_v1::ZwpPointerGesturesV1| {
-                            gesture_manager.get_pinch_gesture(&pointer, qh, ())
-                        },
-                    );
+                    if let Some(manager) = state.globals.gesture_manager.clone() {
+                        state.pinch_gesture = Some(manager.get_pinch_gesture(&pointer, qh, ()));
+                        state.swipe_gesture = Some(manager.get_swipe_gesture(&pointer, qh, ()));
+                        if manager.version() >= 3 {
+                            state.hold_gesture = Some(manager.get_hold_gesture(&pointer, qh, ()));
+                        }
+                    }
                     state.wl_pointer = Some(pointer);
                 }
                 SeatDevice::Release => {
                     if let Some(cursor_shape_device) = state.cursor_shape_device.take() {
                         cursor_shape_device.destroy();
                     }
-                    if let Some(pinch_gesture) = state.pinch_gesture.take() {
-                        pinch_gesture.destroy();
-                    }
+                    state.release_gestures();
                     if let Some(wl_pointer) = state.wl_pointer.take() {
                         wl_pointer.release();
                     }
                     // Nor does a leave follow a removed pointer: a window left focused
                     // by it would set its cursor through a pointer that is gone.
+                    cancelled_gesture = state.end_trackpad(true);
                     let window = state.mouse_focused_window.take();
                     let position = state.mouse_location.take();
                     let pressed_button = state.button_pressed.take();
-                    let finger_scroll = std::mem::take(&mut state.finger_scroll);
+                    let finger_scroll = std::mem::take(&mut state.finger_axes) != 0;
                     state.cursor_hidden_window = None;
-                    state.continuous_scroll_delta = None;
-                    state.discrete_scroll_delta = None;
-                    state.scroll_event_received = false;
-                    state.axis_stopped = false;
+                    state.axis_frame = AxisFrame::default();
                     if let (Some(window), Some(position)) = (window, position) {
                         let inputs = removed_pointer_inputs(
                             position,
@@ -2201,6 +2200,9 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                 SeatDevice::Keep => {}
             }
             drop(state);
+            if let Some((window, input)) = cancelled_gesture {
+                window.handle_input(input);
+            }
             if let Some((window, modifiers)) = keyboard_left {
                 window.handle_ime(ImeInput::DeleteText);
                 if let Some(modifiers) = modifiers {
@@ -2580,6 +2582,96 @@ fn linux_button_to_gpui(button: u32) -> Option<MouseButton> {
     })
 }
 
+#[derive(Default)]
+struct AxisFrame {
+    source: Option<AxisSource>,
+    pixels: Point<f32>,
+    lines: Option<Point<f32>>,
+    moved: u8,
+    stopped: u8,
+}
+
+fn axis_bit(axis: wl_pointer::Axis) -> u8 {
+    match axis {
+        wl_pointer::Axis::VerticalScroll => 1,
+        wl_pointer::Axis::HorizontalScroll => 2,
+        _ => 0,
+    }
+}
+
+fn add_axis(delta: &mut Point<f32>, axis: wl_pointer::Axis, value: f32) {
+    // The compositor already applied natural scrolling. GPUI uses content motion.
+    match axis {
+        wl_pointer::Axis::VerticalScroll => delta.y -= value,
+        wl_pointer::Axis::HorizontalScroll => delta.x -= value,
+        _ => {}
+    }
+}
+
+impl AxisFrame {
+    fn finish(
+        self,
+        active: &mut u8,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+    ) -> SmallVec<[ScrollEvent; 2]> {
+        let mut events = SmallVec::new();
+        let mut push = |delta, touch_phase| {
+            events.push(ScrollEvent {
+                position,
+                delta,
+                modifiers,
+                touch_phase,
+                source: ScrollSource::Pointer,
+            })
+        };
+        let orient = |d: Point<f32>| {
+            if modifiers.shift {
+                point(d.x + d.y, 0.0)
+            } else {
+                d
+            }
+        };
+        if let Some(lines) = self.lines {
+            push(ScrollDelta::Lines(orient(lines)), TouchPhase::Moved);
+        } else if self.moved != 0
+            && matches!(self.source, Some(AxisSource::Wheel | AxisSource::WheelTilt))
+        {
+            let lines = orient(self.pixels) * (SCROLL_LINES / 10.0);
+            push(ScrollDelta::Lines(lines), TouchPhase::Moved);
+        } else if self.moved != 0 {
+            let finger =
+                self.source == Some(AxisSource::Finger) || (self.source.is_none() && *active != 0);
+            let phase = if finger && *active == 0 {
+                TouchPhase::Started
+            } else {
+                TouchPhase::Moved
+            };
+            if finger {
+                *active |= self.moved;
+            }
+            let d = if finger {
+                self.pixels
+            } else {
+                orient(self.pixels)
+            };
+            let factor = if finger { 1.0 } else { 3.0 };
+            push(
+                ScrollDelta::Pixels(point(px(d.x * factor), px(d.y * factor))),
+                phase,
+            );
+        }
+        // axis_stop is per axis and may accompany the last delta in the same frame.
+        if *active != 0 {
+            *active &= !self.stopped;
+            if *active == 0 {
+                push(ScrollDelta::Pixels(Point::default()), TouchPhase::Ended);
+            }
+        }
+        events
+    }
+}
+
 impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
     fn event(
         this: &mut Self,
@@ -2654,12 +2746,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         pressed_button: state.button_pressed,
                         modifiers: state.modifiers,
                     });
+                    let cancelled = state.cancel_scroll();
                     state.mouse_focused_window = None;
                     state.mouse_location = None;
                     state.button_pressed = None;
                     state.cursor_hidden_window = None;
 
                     drop(state);
+                    if let Some((window, input)) = cancelled {
+                        window.handle_input(input);
+                    }
                     focused_window.handle_input(input);
                     focused_window.set_hovered(false);
                 }
@@ -2817,169 +2913,49 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 }
             }
 
-            // Axis Events
             wl_pointer::Event::AxisSource {
-                axis_source: WEnum::Value(axis_source),
+                axis_source: WEnum::Value(source),
             } => {
-                state.axis_source = axis_source;
+                state.axis_frame.source = Some(source);
             }
             wl_pointer::Event::Axis {
                 axis: WEnum::Value(axis),
                 value,
                 ..
             } => {
-                if state.axis_source == AxisSource::Wheel {
-                    return;
-                }
-                let axis = if state.modifiers.shift {
-                    wl_pointer::Axis::HorizontalScroll
-                } else {
-                    axis
-                };
-                let axis_modifier = match axis {
-                    wl_pointer::Axis::VerticalScroll => state.vertical_modifier,
-                    wl_pointer::Axis::HorizontalScroll => state.horizontal_modifier,
-                    _ => 1.0,
-                };
-                state.scroll_event_received = true;
-                // A touchpad's deltas are already in surface pixels and move the content one to
-                // one, as GTK and the compositor's own clients scroll them.
-                let modifier = if state.axis_source == AxisSource::Finger {
-                    1.0
-                } else {
-                    3.0
-                };
-                let scroll_delta = state
-                    .continuous_scroll_delta
-                    .get_or_insert(point(px(0.0), px(0.0)));
-                match axis {
-                    wl_pointer::Axis::VerticalScroll => {
-                        scroll_delta.y += px(value as f32 * modifier * axis_modifier);
-                    }
-                    wl_pointer::Axis::HorizontalScroll => {
-                        scroll_delta.x += px(value as f32 * modifier * axis_modifier);
-                    }
-                    _ => unreachable!(),
-                }
+                state.axis_frame.moved |= axis_bit(axis);
+                add_axis(&mut state.axis_frame.pixels, axis, value as f32);
             }
-            wl_pointer::Event::AxisStop { .. } => {
-                if state.axis_source == AxisSource::Finger && state.finger_scroll {
-                    state.axis_stopped = true;
-                    state.scroll_event_received = true;
-                }
+            wl_pointer::Event::AxisStop {
+                axis: WEnum::Value(axis),
+                ..
+            } => {
+                state.axis_frame.stopped |= axis_bit(axis);
             }
             wl_pointer::Event::AxisDiscrete {
                 axis: WEnum::Value(axis),
                 discrete,
             } => {
-                state.scroll_event_received = true;
-                let axis = if state.modifiers.shift {
-                    wl_pointer::Axis::HorizontalScroll
-                } else {
-                    axis
-                };
-                let axis_modifier = match axis {
-                    wl_pointer::Axis::VerticalScroll => state.vertical_modifier,
-                    wl_pointer::Axis::HorizontalScroll => state.horizontal_modifier,
-                    _ => 1.0,
-                };
-
-                let scroll_delta = state.discrete_scroll_delta.get_or_insert(point(0.0, 0.0));
-                match axis {
-                    wl_pointer::Axis::VerticalScroll => {
-                        scroll_delta.y += discrete as f32 * axis_modifier * SCROLL_LINES;
-                    }
-                    wl_pointer::Axis::HorizontalScroll => {
-                        scroll_delta.x += discrete as f32 * axis_modifier * SCROLL_LINES;
-                    }
-                    _ => unreachable!(),
-                }
+                let lines = state.axis_frame.lines.get_or_insert_with(Point::default);
+                add_axis(lines, axis, discrete as f32 * SCROLL_LINES);
             }
             wl_pointer::Event::AxisValue120 {
                 axis: WEnum::Value(axis),
                 value120,
             } => {
-                state.scroll_event_received = true;
-                let axis = if state.modifiers.shift {
-                    wl_pointer::Axis::HorizontalScroll
-                } else {
-                    axis
-                };
-                let axis_modifier = match axis {
-                    wl_pointer::Axis::VerticalScroll => state.vertical_modifier,
-                    wl_pointer::Axis::HorizontalScroll => state.horizontal_modifier,
-                    _ => unreachable!(),
-                };
-
-                let scroll_delta = state.discrete_scroll_delta.get_or_insert(point(0.0, 0.0));
-                let wheel_percent = value120 as f32 / 120.0;
-                match axis {
-                    wl_pointer::Axis::VerticalScroll => {
-                        scroll_delta.y += wheel_percent * axis_modifier * SCROLL_LINES;
-                    }
-                    wl_pointer::Axis::HorizontalScroll => {
-                        scroll_delta.x += wheel_percent * axis_modifier * SCROLL_LINES;
-                    }
-                    _ => unreachable!(),
-                }
+                let lines = state.axis_frame.lines.get_or_insert_with(Point::default);
+                add_axis(lines, axis, value120 as f32 / 120.0 * SCROLL_LINES);
             }
             wl_pointer::Event::Frame => {
-                if state.scroll_event_received {
-                    state.scroll_event_received = false;
-                    let continuous = state.continuous_scroll_delta.take();
-                    let discrete = state.discrete_scroll_delta.take();
-                    // A touchpad scroll carries its phases, from `axis_source(finger)` to
-                    // `axis_stop`, so the app can end the gesture and start its own momentum
-                    // the way it does for macOS's phased scroll events.
-                    let finger = state.axis_source == AxisSource::Finger;
-                    let stopped = std::mem::take(&mut state.axis_stopped);
-                    if continuous.is_some() || stopped {
-                        if let Some(window) = state.mouse_focused_window.clone() {
-                            let position = state.mouse_location.unwrap();
-                            let modifiers = state.modifiers;
-                            let mut inputs = Vec::new();
-                            if let Some(continuous) = continuous {
-                                let touch_phase = if finger && !state.finger_scroll {
-                                    state.finger_scroll = true;
-                                    TouchPhase::Started
-                                } else {
-                                    TouchPhase::Moved
-                                };
-                                inputs.push(ScrollEvent {
-                                    position,
-                                    delta: ScrollDelta::Pixels(continuous),
-                                    modifiers,
-                                    touch_phase,
-                                    source: ScrollSource::Pointer,
-                                });
-                            }
-                            if stopped {
-                                state.finger_scroll = false;
-                                inputs.push(ScrollEvent {
-                                    position,
-                                    delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
-                                    modifiers,
-                                    touch_phase: TouchPhase::Ended,
-                                    source: ScrollSource::Pointer,
-                                });
-                            }
-                            drop(state);
-                            for input in inputs {
-                                window.handle_input(PlatformInput::Scroll(input));
-                            }
-                        }
-                    } else if let Some(discrete) = discrete
-                        && let Some(window) = state.mouse_focused_window.clone()
-                    {
-                        let input = PlatformInput::Scroll(ScrollEvent {
-                            position: state.mouse_location.unwrap(),
-                            delta: ScrollDelta::Lines(discrete),
-                            modifiers: state.modifiers,
-                            touch_phase: TouchPhase::Moved,
-                            source: ScrollSource::Pointer,
-                        });
-                        drop(state);
-                        window.handle_input(input);
+                let frame = std::mem::take(&mut state.axis_frame);
+                if let (Some(window), Some(position)) =
+                    (state.mouse_focused_window.clone(), state.mouse_location)
+                {
+                    let modifiers = state.modifiers;
+                    let events = frame.finish(&mut state.finger_axes, position, modifiers);
+                    drop(state);
+                    for event in events {
+                        window.handle_input(PlatformInput::Scroll(event));
                     }
                 }
             }
@@ -3001,77 +2977,202 @@ impl Dispatch<zwp_pointer_gestures_v1::ZwpPointerGesturesV1, ()> for WaylandClie
     }
 }
 
+type TrackpadDelivery = (WaylandWindowStatePtr, PlatformInput);
+
+impl WaylandClientState {
+    fn cancel_scroll(&mut self) -> Option<TrackpadDelivery> {
+        self.axis_frame = AxisFrame::default();
+        if std::mem::take(&mut self.finger_axes) == 0 {
+            return None;
+        }
+        let event = ScrollEvent {
+            position: self.mouse_location?,
+            delta: ScrollDelta::Pixels(Point::default()),
+            modifiers: self.modifiers,
+            touch_phase: TouchPhase::Cancelled,
+            source: ScrollSource::Pointer,
+        };
+        Some((
+            self.mouse_focused_window.clone()?,
+            PlatformInput::Scroll(event),
+        ))
+    }
+
+    fn release_gestures(&mut self) {
+        if let Some(pinch) = self.pinch_gesture.take() {
+            pinch.destroy();
+        }
+        if let Some(swipe) = self.swipe_gesture.take() {
+            swipe.destroy();
+        }
+        if let Some(hold) = self.hold_gesture.take() {
+            hold.destroy();
+        }
+    }
+
+    fn begin_trackpad(
+        &mut self,
+        surface: wl_surface::WlSurface,
+        fingers: u32,
+        gesture: gpui::TrackpadGesture,
+    ) -> Option<TrackpadDelivery> {
+        let window = self.windows.get(&surface.id())?.clone();
+        let event = gpui::TrackpadEvent {
+            position: self.mouse_location?,
+            modifiers: self.modifiers,
+            phase: TouchPhase::Started,
+            fingers,
+            gesture,
+        };
+        // Only begin names a surface. Updates and end belong to it even after pointer leave.
+        self.trackpad = Some((surface.id(), event));
+        Some((window, PlatformInput::Trackpad(event)))
+    }
+
+    fn update_trackpad(&self, gesture: gpui::TrackpadGesture) -> Option<TrackpadDelivery> {
+        let (id, begin) = self.trackpad.as_ref()?;
+        let event = gpui::TrackpadEvent {
+            phase: TouchPhase::Moved,
+            modifiers: self.modifiers,
+            gesture,
+            ..*begin
+        };
+        Some((
+            self.windows.get(id)?.clone(),
+            PlatformInput::Trackpad(event),
+        ))
+    }
+
+    fn end_trackpad(&mut self, cancelled: bool) -> Option<TrackpadDelivery> {
+        let (id, mut event) = self.trackpad.take()?;
+        event.phase = if cancelled {
+            TouchPhase::Cancelled
+        } else {
+            TouchPhase::Ended
+        };
+        Some((
+            self.windows.get(&id)?.clone(),
+            PlatformInput::Trackpad(event),
+        ))
+    }
+}
+
 impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
     for WaylandClientStatePtr
 {
     fn event(
         this: &mut Self,
-        pinch_gesture: &zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1,
-        event: <zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1 as Proxy>::Event,
+        proxy: &zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1,
+        event: zwp_pointer_gesture_pinch_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        use gpui::PinchEvent;
-
+        use zwp_pointer_gesture_pinch_v1::Event;
         let client = this.get_client();
         let mut state = client.borrow_mut();
-        if !is_bound(state.pinch_gesture.as_ref(), pinch_gesture) {
+        if !is_bound(state.pinch_gesture.as_ref(), proxy) {
             return;
         }
-
-        let Some(window) = state.mouse_focused_window.clone() else {
-            return;
+        let delivery = match event {
+            Event::Begin {
+                surface, fingers, ..
+            } => {
+                state.pinch_scale = 1.0;
+                let gesture = gpui::TrackpadGesture::Pinch {
+                    scale: 1.0,
+                    rotation: 0.0,
+                };
+                state.begin_trackpad(surface, fingers, gesture)
+            }
+            Event::Update {
+                scale, rotation, ..
+            } => {
+                let gesture = crate::linux::pinch_update(
+                    &mut state.pinch_scale,
+                    scale as f32,
+                    rotation as f32,
+                );
+                state.update_trackpad(gesture)
+            }
+            Event::End { cancelled, .. } => state.end_trackpad(cancelled != 0),
+            _ => None,
         };
+        drop(state);
+        if let Some((window, input)) = delivery {
+            window.handle_input(input);
+        }
+    }
+}
 
-        match event {
-            zwp_pointer_gesture_pinch_v1::Event::Begin {
-                serial: _,
-                time: _,
-                surface: _,
-                fingers: _,
+impl Dispatch<zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1, ()>
+    for WaylandClientStatePtr
+{
+    fn event(
+        this: &mut Self,
+        proxy: &zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1,
+        event: zwp_pointer_gesture_swipe_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_swipe_v1::Event;
+        let client = this.get_client();
+        let mut state = client.borrow_mut();
+        if !is_bound(state.swipe_gesture.as_ref(), proxy) {
+            return;
+        }
+        let delivery = match event {
+            Event::Begin {
+                surface, fingers, ..
             } => {
-                state.pinch_scale = 1.0;
-                let input = PlatformInput::Pinch(PinchEvent {
-                    position: state.mouse_location.unwrap_or(point(px(0.0), px(0.0))),
-                    delta: 0.0,
-                    modifiers: state.modifiers,
-                    phase: TouchPhase::Started,
-                });
-                drop(state);
-                window.handle_input(input);
+                let gesture = gpui::TrackpadGesture::Swipe {
+                    delta: Point::default(),
+                };
+                state.begin_trackpad(surface, fingers, gesture)
             }
-            zwp_pointer_gesture_pinch_v1::Event::Update { time: _, scale, .. } => {
-                let new_absolute_scale = scale as f32;
-                let previous_scale = state.pinch_scale;
-                let zoom_delta = new_absolute_scale - previous_scale;
-                state.pinch_scale = new_absolute_scale;
+            Event::Update { dx, dy, .. } => {
+                let delta = point(px(dx as f32), px(dy as f32));
+                state.update_trackpad(gpui::TrackpadGesture::Swipe { delta })
+            }
+            Event::End { cancelled, .. } => state.end_trackpad(cancelled != 0),
+            _ => None,
+        };
+        drop(state);
+        if let Some((window, input)) = delivery {
+            window.handle_input(input);
+        }
+    }
+}
 
-                let input = PlatformInput::Pinch(PinchEvent {
-                    position: state.mouse_location.unwrap_or(point(px(0.0), px(0.0))),
-                    delta: zoom_delta,
-                    modifiers: state.modifiers,
-                    phase: TouchPhase::Moved,
-                });
-                drop(state);
-                window.handle_input(input);
-            }
-            zwp_pointer_gesture_pinch_v1::Event::End {
-                serial: _,
-                time: _,
-                cancelled: _,
+impl Dispatch<zwp_pointer_gesture_hold_v1::ZwpPointerGestureHoldV1, ()> for WaylandClientStatePtr {
+    fn event(
+        this: &mut Self,
+        proxy: &zwp_pointer_gesture_hold_v1::ZwpPointerGestureHoldV1,
+        event: zwp_pointer_gesture_hold_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_pointer_gesture_hold_v1::Event;
+        let client = this.get_client();
+        let mut state = client.borrow_mut();
+        if !is_bound(state.hold_gesture.as_ref(), proxy) {
+            return;
+        }
+        let delivery = match event {
+            Event::Begin {
+                surface, fingers, ..
             } => {
-                state.pinch_scale = 1.0;
-                let input = PlatformInput::Pinch(PinchEvent {
-                    position: state.mouse_location.unwrap_or(point(px(0.0), px(0.0))),
-                    delta: 0.0,
-                    modifiers: state.modifiers,
-                    phase: TouchPhase::Ended,
-                });
-                drop(state);
-                window.handle_input(input);
+                let gesture = gpui::TrackpadGesture::Hold;
+                state.begin_trackpad(surface, fingers, gesture)
             }
-            _ => {}
+            Event::End { cancelled, .. } => state.end_trackpad(cancelled != 0),
+            _ => None,
+        };
+        drop(state);
+        if let Some((window, input)) = delivery {
+            window.handle_input(input);
         }
     }
 }
@@ -3531,6 +3632,58 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    #[test]
+    fn trackpad_axes_stop_independently_and_preserve_fractional_pixels() {
+        let mut active = 0;
+        let mut frame = AxisFrame::default();
+        for (axis, value) in [
+            (wl_pointer::Axis::HorizontalScroll, 1.25),
+            (wl_pointer::Axis::VerticalScroll, -7.5),
+        ] {
+            frame.moved |= axis_bit(axis);
+            add_axis(&mut frame.pixels, axis, value);
+        }
+        frame.source = Some(AxisSource::Finger);
+        let at = Point::default();
+        let events = frame.finish(&mut active, at, Modifiers::none());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].touch_phase, TouchPhase::Started);
+        assert!(
+            matches!(events[0].delta, ScrollDelta::Pixels(d) if d == point(px(-1.25), px(7.5)))
+        );
+
+        let last = AxisFrame {
+            stopped: 1,
+            ..AxisFrame::default()
+        };
+        assert!(last.finish(&mut active, at, Modifiers::none()).is_empty());
+        let last = AxisFrame {
+            moved: 2,
+            stopped: 2,
+            pixels: point(0.5, 0.0),
+            ..AxisFrame::default()
+        };
+        let events = last.finish(&mut active, at, Modifiers::none());
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].touch_phase, TouchPhase::Moved);
+        assert_eq!(events[1].touch_phase, TouchPhase::Ended);
+        assert_eq!(active, 0);
+    }
+
+    #[test]
+    fn trackpad_wheel_companion_axis_is_not_a_second_scroll() {
+        let frame = AxisFrame {
+            source: Some(AxisSource::Wheel),
+            moved: 1,
+            pixels: point(0.0, 10.0),
+            lines: Some(point(0.0, 3.0)),
+            ..AxisFrame::default()
+        };
+        let events = frame.finish(&mut 0, Point::default(), Modifiers::none());
+        assert_eq!(events.len(), 1);
+        assert!(matches!(events[0].delta, ScrollDelta::Lines(d) if d.y == 3.0));
+    }
 
     #[test]
     fn seat_devices_survive_capability_changes() {

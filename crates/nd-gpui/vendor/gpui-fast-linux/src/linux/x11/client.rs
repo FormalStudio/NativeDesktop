@@ -162,6 +162,7 @@ pub struct Xdnd {
 
 #[derive(Debug)]
 struct PointerDeviceState {
+    touchpad: bool,
     horizontal: ScrollAxisState,
     vertical: ScrollAxisState,
 }
@@ -171,13 +172,13 @@ struct ScrollAxisState {
     /// Valuator number for looking up this axis's scroll value.
     valuator_number: Option<u16>,
     /// Conversion factor from scroll units to lines.
-    multiplier: f32,
+    multiplier: f64,
     /// Last scroll value for calculating scroll delta.
     ///
     /// This gets set to `None` whenever it might be invalid - when devices change or when window focus changes.
     /// The logic errs on the side of invalidating this, since the consequence is just skipping the delta of one scroll event.
     /// The consequence of not invalidating it can be large invalid deltas, which are much more user visible.
-    scroll_value: Option<f32>,
+    scroll_value: Option<f64>,
 }
 
 pub struct X11ClientState {
@@ -1413,14 +1414,26 @@ impl X11Client {
 
                 state = self.0.borrow_mut();
                 if let Some(pointer) = state.pointer_device_states.get_mut(&event.sourceid) {
+                    let touchpad = pointer.touchpad;
                     let scroll_delta = get_scroll_delta_and_update_state(pointer, &event);
                     drop(state);
                     if let Some(scroll_delta) = scroll_delta {
-                        window.handle_input(PlatformInput::Scroll(make_scroll_wheel_event(
-                            position,
-                            scroll_delta,
-                            modifiers,
-                        )));
+                        let scroll = if touchpad {
+                            // XI2 valuators have no lift event. A run of precise moves lets
+                            // the consumer infer lift from inactivity.
+                            gpui::ScrollEvent {
+                                position,
+                                delta: ScrollDelta::Pixels(
+                                    ScrollDelta::Lines(scroll_delta).pixel_delta(px(20.0)),
+                                ),
+                                modifiers,
+                                touch_phase: TouchPhase::Moved,
+                                source: gpui::ScrollSource::Pointer,
+                            }
+                        } else {
+                            make_scroll_wheel_event(position, scroll_delta, modifiers)
+                        };
+                        window.handle_input(PlatformInput::Scroll(scroll));
                     }
                 }
             }
@@ -1487,63 +1500,26 @@ impl X11Client {
                     reset_pointer_device_scroll_positions(pointer);
                 }
             }
-            Event::XinputGesturePinchBegin(event) => {
+            Event::XinputGesturePinchBegin(event)
+            | Event::XinputGesturePinchUpdate(event)
+            | Event::XinputGesturePinchEnd(event) => {
                 let window = self.get_window(event.event)?;
                 let mut state = self.0.borrow_mut();
-                state.pinch_scale = 1.0;
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
-                let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
-                );
+                let input = pinch_event(event, state.scale_factor, &mut state.pinch_scale);
                 drop(state);
-                window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {
-                    position,
-                    delta: 0.0,
-                    modifiers,
-                    phase: gpui::TouchPhase::Started,
-                }));
+                window.handle_input(PlatformInput::Trackpad(input));
             }
-            Event::XinputGesturePinchUpdate(event) => {
+            Event::XinputGestureSwipeBegin(event)
+            | Event::XinputGestureSwipeUpdate(event)
+            | Event::XinputGestureSwipeEnd(event) => {
                 let window = self.get_window(event.event)?;
                 let mut state = self.0.borrow_mut();
-                let modifiers = modifiers_from_xinput_info(event.mods);
-                state.modifiers = modifiers;
-                let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
-                );
-                // scale is in FP16.16 format: divide by 65536 to get the float value
-                let new_absolute_scale = event.scale as f32 / 65536.0;
-                let previous_scale = state.pinch_scale;
-                let zoom_delta = new_absolute_scale - previous_scale;
-                state.pinch_scale = new_absolute_scale;
+                state.modifiers = modifiers_from_xinput_info(event.mods);
+                let input = swipe_event(event, state.scale_factor);
                 drop(state);
-                window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {
-                    position,
-                    delta: zoom_delta,
-                    modifiers,
-                    phase: gpui::TouchPhase::Moved,
-                }));
-            }
-            Event::XinputGesturePinchEnd(event) => {
-                let window = self.get_window(event.event)?;
-                let mut state = self.0.borrow_mut();
-                state.pinch_scale = 1.0;
-                let modifiers = modifiers_from_xinput_info(event.mods);
-                state.modifiers = modifiers;
-                let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
-                );
-                drop(state);
-                window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {
-                    position,
-                    delta: 0.0,
-                    modifiers,
-                    phase: gpui::TouchPhase::Ended,
-                }));
+                window.handle_input(PlatformInput::Trackpad(input));
             }
             _ => {}
         };
@@ -2395,8 +2371,77 @@ fn handle_visibility_changed(mut state: RefMut<'_, X11ClientState>, x_window: xp
     window.set_visibility(visibility);
 }
 
-fn fp3232_to_f32(value: xinput::Fp3232) -> f32 {
-    value.integral as f32 + value.frac as f32 / u32::MAX as f32
+fn gesture_position(x: xinput::Fp1616, y: xinput::Fp1616, scale: f32) -> Point<Pixels> {
+    point(
+        px(x as f32 / 65536.0 / scale),
+        px(y as f32 / 65536.0 / scale),
+    )
+}
+
+fn pinch_event(
+    event: xinput::GesturePinchBeginEvent,
+    scale: f32,
+    previous: &mut f32,
+) -> gpui::TrackpadEvent {
+    let phase = match event.event_type {
+        xinput::GESTURE_PINCH_BEGIN_EVENT => {
+            *previous = 1.0;
+            TouchPhase::Started
+        }
+        xinput::GESTURE_PINCH_UPDATE_EVENT => TouchPhase::Moved,
+        _ if event
+            .flags
+            .contains(xinput::GesturePinchEventFlags::GESTURE_PINCH_CANCELLED) =>
+        {
+            TouchPhase::Cancelled
+        }
+        _ => TouchPhase::Ended,
+    };
+    let gesture = if phase == TouchPhase::Moved {
+        crate::linux::pinch_update(
+            previous,
+            event.scale as f32 / 65536.0,
+            event.delta_angle as f32 / 65536.0,
+        )
+    } else {
+        gpui::TrackpadGesture::Pinch {
+            scale: 1.0,
+            rotation: 0.0,
+        }
+    };
+    gpui::TrackpadEvent {
+        position: gesture_position(event.event_x, event.event_y, scale),
+        modifiers: modifiers_from_xinput_info(event.mods),
+        fingers: event.detail,
+        phase,
+        gesture,
+    }
+}
+
+fn swipe_event(event: xinput::GestureSwipeBeginEvent, scale: f32) -> gpui::TrackpadEvent {
+    let phase = match event.event_type {
+        xinput::GESTURE_SWIPE_BEGIN_EVENT => TouchPhase::Started,
+        xinput::GESTURE_SWIPE_UPDATE_EVENT => TouchPhase::Moved,
+        _ if event
+            .flags
+            .contains(xinput::GestureSwipeEventFlags::GESTURE_SWIPE_CANCELLED) =>
+        {
+            TouchPhase::Cancelled
+        }
+        _ => TouchPhase::Ended,
+    };
+    let delta = gesture_position(event.delta_x, event.delta_y, scale);
+    gpui::TrackpadEvent {
+        position: gesture_position(event.event_x, event.event_y, scale),
+        modifiers: modifiers_from_xinput_info(event.mods),
+        fingers: event.detail,
+        phase,
+        gesture: gpui::TrackpadGesture::Swipe { delta },
+    }
+}
+
+fn fp3232(value: xinput::Fp3232) -> f64 {
+    f64::from(value.integral) + f64::from(value.frac) / 4294967296.0
 }
 
 fn detect_compositor_gpu(
@@ -2645,6 +2690,15 @@ fn current_pointer_device_states(
                     Some((
                         info.deviceid,
                         PointerDeviceState {
+                            touchpad: info.classes.iter().any(|class| {
+                                class.data.as_gesture().is_some()
+                                    || class
+                                        .data
+                                        .as_touch()
+                                        .is_some_and(|t| t.mode == xinput::TouchMode::DEPENDENT)
+                            }) || String::from_utf8_lossy(&info.name)
+                                .to_ascii_lowercase()
+                                .contains("touchpad"),
                             horizontal: horizontal.unwrap_or_else(Default::default),
                             vertical: vertical.unwrap_or_else(Default::default),
                         },
@@ -2669,7 +2723,7 @@ fn scroll_data_to_axis_state(
 ) -> ScrollAxisState {
     ScrollAxisState {
         valuator_number: Some(data.number),
-        multiplier: SCROLL_LINES / fp3232_to_f32(data.increment),
+        multiplier: f64::from(SCROLL_LINES) / fp3232(data.increment),
         scroll_value: old_axis_state_with_valid_scroll_value.and_then(|state| state.scroll_value),
     }
 }
@@ -2707,10 +2761,10 @@ fn get_axis_scroll_delta_and_update_state(
 ) -> Option<f32> {
     let axis_index = get_valuator_axis_index(&event.valuator_mask, axis.valuator_number?)?;
     if let Some(axis_value) = event.axisvalues.get(axis_index) {
-        let new_scroll = fp3232_to_f32(*axis_value);
+        let new_scroll = fp3232(*axis_value);
         let delta_scroll = axis
             .scroll_value
-            .map(|old_scroll| (old_scroll - new_scroll) * axis.multiplier);
+            .map(|old_scroll| ((old_scroll - new_scroll) * axis.multiplier) as f32);
         axis.scroll_value = Some(new_scroll);
         delta_scroll
     } else {
@@ -3064,6 +3118,69 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trackpad_xi2_scale_is_relative_to_the_previous_update() {
+        let mut previous = 1.0;
+        let mut event = xinput::GesturePinchBeginEvent {
+            event_type: xinput::GESTURE_PINCH_UPDATE_EVENT,
+            scale: 81920,
+            delta_angle: -32768,
+            detail: 2,
+            ..Default::default()
+        };
+        let first = pinch_event(event, 1.0, &mut previous);
+        assert_eq!(first.fingers, 2);
+        assert!(matches!(
+            first.gesture,
+            gpui::TrackpadGesture::Pinch {
+                scale: 1.25,
+                rotation: -0.5
+            }
+        ));
+        event.scale = 98304;
+        let second = pinch_event(event, 1.0, &mut previous);
+        assert!(matches!(
+            second.gesture,
+            gpui::TrackpadGesture::Pinch { scale: 1.2, .. }
+        ));
+        event.event_type = xinput::GESTURE_PINCH_END_EVENT;
+        event.flags = xinput::GesturePinchEventFlags::GESTURE_PINCH_CANCELLED;
+        assert_eq!(
+            pinch_event(event, 1.0, &mut previous).phase,
+            TouchPhase::Cancelled
+        );
+
+        let swipe = xinput::GestureSwipeBeginEvent {
+            event_type: xinput::GESTURE_SWIPE_END_EVENT,
+            detail: 3,
+            flags: xinput::GestureSwipeEventFlags::GESTURE_SWIPE_CANCELLED,
+            ..Default::default()
+        };
+        let end = swipe_event(swipe, 1.0);
+        assert_eq!((end.fingers, end.phase), (3, TouchPhase::Cancelled));
+    }
+
+    #[test]
+    fn trackpad_valuator_keeps_small_deltas_after_large_scrolls() {
+        let mut axis = ScrollAxisState {
+            valuator_number: Some(3),
+            multiplier: 1.0,
+            scroll_value: Some(1_000_000.0),
+        };
+        let event = xinput::MotionEvent {
+            valuator_mask: vec![8],
+            axisvalues: vec![xinput::Fp3232 {
+                integral: 1_000_000,
+                frac: 1 << 24,
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            get_axis_scroll_delta_and_update_state(&event, &mut axis),
+            Some(-1.0 / 256.0)
+        );
+    }
 
     #[test]
     fn a_window_is_paced_by_the_crtc_it_is_on() {

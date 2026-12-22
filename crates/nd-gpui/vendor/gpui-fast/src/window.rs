@@ -6223,6 +6223,11 @@ impl Window {
                 self.modifiers = scroll_wheel.modifiers;
                 PlatformInput::Scroll(scroll_wheel)
             }
+            PlatformInput::Trackpad(trackpad) => {
+                self.mouse_position = trackpad.position;
+                self.modifiers = trackpad.modifiers;
+                PlatformInput::Trackpad(trackpad)
+            }
             PlatformInput::Pinch(pinch) => {
                 self.mouse_position = pinch.position;
                 self.modifiers = pinch.modifiers;
@@ -6330,6 +6335,20 @@ impl Window {
                 }
                 crate::TouchPhase::Started | crate::TouchPhase::Moved => {}
             }
+        }
+        if let PlatformInput::Trackpad(trackpad) = &event
+            && let crate::TrackpadGesture::Pinch { scale, .. } = trackpad.gesture
+            && !self.default_prevented
+        {
+            self.dispatch_mouse_event(
+                &crate::PinchEvent {
+                    position: trackpad.position,
+                    delta: scale - 1.0,
+                    modifiers: trackpad.modifiers,
+                    phase: trackpad.phase,
+                },
+                cx,
+            );
         }
 
         // Must run after the move is dispatched: the platform owns the gesture afterwards, so this

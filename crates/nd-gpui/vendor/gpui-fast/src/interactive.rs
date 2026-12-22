@@ -585,6 +585,49 @@ impl Default for ScrollDelta {
     }
 }
 
+/// A gesture recognized by the trackpad driver.
+#[derive(Clone, Copy, Debug)]
+pub enum TrackpadGesture {
+    /// Combined magnification and rotation.
+    Pinch {
+        /// Scale relative to the preceding update.
+        scale: f32,
+        /// Clockwise rotation in degrees since the preceding update.
+        rotation: f32,
+    },
+    /// A directional gesture.
+    Swipe {
+        /// Finger travel in logical pixels.
+        delta: Point<Pixels>,
+    },
+    /// Contact without motion, e.g. to stop kinetic scrolling.
+    Hold,
+}
+
+/// A platform gesture with the contact count reported at its start.
+#[derive(Clone, Copy, Debug)]
+pub struct TrackpadEvent {
+    /// Pointer location at the gesture's start.
+    pub position: Point<Pixels>,
+    /// Modifiers held during the gesture.
+    pub modifiers: Modifiers,
+    /// Number of fingers in contact.
+    pub fingers: u32,
+    /// Start, update, completion or cancellation.
+    pub phase: TouchPhase,
+    /// The gesture and its incremental change.
+    pub gesture: TrackpadGesture,
+}
+
+impl Sealed for TrackpadEvent {}
+impl InputEvent for TrackpadEvent {
+    fn to_platform_input(self) -> PlatformInput {
+        PlatformInput::Trackpad(self)
+    }
+}
+impl GestureEvent for TrackpadEvent {}
+impl MouseEvent for TrackpadEvent {}
+
 /// A pinch gesture event from the platform, generated when the user performs
 /// a pinch-to-zoom gesture (typically on a trackpad).
 ///
@@ -811,6 +854,8 @@ pub enum PlatformInput {
     Scroll(ScrollEvent),
     /// A pinch gesture was performed.
     Pinch(PinchEvent),
+    /// A trackpad gesture with a finger count.
+    Trackpad(TrackpadEvent),
     /// A long-press gesture recognized from touch input.
     LongPress(LongPressEvent),
     /// A direct touch drag claimed by an element.
@@ -836,6 +881,7 @@ impl PlatformInput {
             PlatformInput::MouseExited(event) => Some(event),
             PlatformInput::Scroll(event) => Some(event),
             PlatformInput::Pinch(event) => Some(event),
+            PlatformInput::Trackpad(event) => Some(event),
             PlatformInput::LongPress(event) => Some(event),
             PlatformInput::TouchDrag(event) => Some(event),
             PlatformInput::BackGesture(event) => Some(event),
@@ -856,6 +902,7 @@ impl PlatformInput {
             PlatformInput::MouseExited(_) => None,
             PlatformInput::Scroll(_) => None,
             PlatformInput::Pinch(_) => None,
+            PlatformInput::Trackpad(_) => None,
             PlatformInput::LongPress(_) => None,
             PlatformInput::TouchDrag(_) => None,
             PlatformInput::BackGesture(_) => None,
@@ -878,6 +925,7 @@ impl PlatformInput {
             PlatformInput::MouseExited(_) => "mouse_exited",
             PlatformInput::Scroll(_) => "scroll",
             PlatformInput::Pinch(_) => "pinch",
+            PlatformInput::Trackpad(_) => "trackpad",
             PlatformInput::LongPress(_) => "long_press",
             PlatformInput::TouchDrag(_) => "touch_drag",
             PlatformInput::BackGesture(_) => "back_gesture",
