@@ -724,6 +724,15 @@ mod gate_m4 {
 
     #[cfg(target_os = "linux")]
     fn shelf_swipes(cards: usize, swipes: &[&[(f32, f32)]]) -> (Vec<f32>, Vec<SwipeDirection>, f32) {
+        shelf_swipes_from(cards, cards, swipes)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn shelf_swipes_from(
+        initial: usize,
+        cards: usize,
+        swipes: &[&[(f32, f32)]],
+    ) -> (Vec<f32>, Vec<SwipeDirection>, f32) {
         use nd_components::{ShelfHandle, shelf};
 
         struct Page {
@@ -755,12 +764,24 @@ mod gate_m4 {
         let host = cx.update(|cx| {
             GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
                 let options = WindowOptions::main("page").size(size(px(320.), px(260.)));
-                let page = Page { shelf: shelf.clone(), cards, log: log.clone() };
-                window = Some(app.open_window(options, |_, cx| cx.new(|_| page)).id());
+                let page = Page { shelf: shelf.clone(), cards: initial, log: log.clone() };
+                let handle = app.open_window(options, |_, cx| cx.new(|_| page));
+                window = Some((handle.id(), handle.root().clone()));
             })
         });
-        let window = window.expect("window");
+        let (window, page) = window.expect("window");
         settle(&mut cx, &host);
+        if initial != cards {
+            cx.update(|cx| {
+                host.update(cx, |app| {
+                    page.update(app, |page, cx| {
+                        page.cards = cards;
+                        cx.notify();
+                    })
+                })
+            });
+            cx.run_until_parked();
+        }
         let top = || by_test_id(&host, window, "cards").bounds.unwrap().origin.y;
         let y = top();
         let mut offsets = Vec::new();
@@ -796,6 +817,13 @@ mod gate_m4 {
         assert_eq!(offsets, [0., 220., 120., 120.]);
         assert!(log.is_empty());
         assert!(dy < 0.);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn shelf_takes_the_first_swipe_after_cards_load() {
+        let (offsets, log, _) = shelf_swipes_from(0, 6, &[&[(-220., 0.)]]);
+        assert_eq!(offsets, [220.]);
+        assert!(log.is_empty());
     }
 
     #[cfg(target_os = "linux")]
@@ -1242,6 +1270,11 @@ fn main() {
         (
             "gate_m4::shelf_keeps_sideways_swipes_and_passes_vertical_scrolls_to_the_page",
             gate_m4::shelf_keeps_sideways_swipes_and_passes_vertical_scrolls_to_the_page,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m4::shelf_takes_the_first_swipe_after_cards_load",
+            gate_m4::shelf_takes_the_first_swipe_after_cards_load,
         ),
         #[cfg(target_os = "linux")]
         ("gate_m4::shelf_yields_at_either_edge", gate_m4::shelf_yields_at_either_edge),

@@ -201,9 +201,20 @@ pub(super) fn shelf(
     // the shelf's own hitbox, so its hover state would drop under them.
     let tracker = {
         let state = state.clone();
+        #[cfg(target_os = "linux")]
+        let handle = p.handle.clone();
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
+                #[cfg(target_os = "linux")]
+                {
+                    // GPUI clamps the offset during layout. A swipe can arrive before the arrows redraw.
+                    let laid_out_max = scroll.max_offset().x.as_f32().abs();
+                    if laid_out_max != max {
+                        handle.report(-scroll.offset().x.as_f32(), laid_out_max, scroll.bounds().size.width.as_f32());
+                        window.request_animation_frame();
+                    }
+                }
                 let state = state.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
                     if phase != DispatchPhase::Bubble {
