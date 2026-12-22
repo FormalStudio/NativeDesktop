@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost, OsHooks};
+use nd_backend_gpui::{ChromeContext, GpuiBackend, GpuiChrome, GpuiHost, NoOsHooks, OsHooks};
 use nd_components::services::{self, Chrome};
 use nd_components::split::Axis;
 use nd_components::*;
@@ -457,19 +457,53 @@ impl OsHooks for EndControls {
     }
 }
 
+/// The row the host gives the window controls, as `nd-os-linux` fills it.
+#[derive(Clone, Default)]
+struct ControlRow(Rc<std::cell::Cell<nd_ui::Rect>>);
+
+impl OsHooks for ControlRow {
+    fn titlebar_insets(&self, _: WindowId, _: &gpui::Window) -> Option<TitlebarInsets> {
+        Some(TitlebarInsets { leading: 0., trailing: 40., height: 46. })
+    }
+
+    fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+        Some(47.)
+    }
+
+    fn window_controls(&self, cx: &ChromeContext, _: &mut gpui::Window) -> Option<gpui::AnyElement> {
+        use gpui::{IntoElement as _, Styled as _};
+        let row = self.0.clone();
+        let place = gpui::canvas(
+            move |b, _, _| {
+                let (at, size) = (b.origin, b.size);
+                row.set(nd_ui::Rect::new(at.x.as_f32(), at.y.as_f32(), size.width.as_f32(), size.height.as_f32()));
+            },
+            |_, (), _, _| {},
+        );
+        let place = place.absolute().top_0().left_0().right_0();
+        Some(if cx.fills_title_row { place.bottom(px(1.)) } else { place.h(px(46.)) }.into_any_element())
+    }
+}
+
 fn open_in(kind: Kind, preset: Preset, scheme: Scheme) -> Opened {
     open_hooked(kind, preset, scheme, false, 800.)
 }
 
 fn open_hooked(kind: Kind, preset: Preset, scheme: Scheme, end_controls: bool, width: f32) -> Opened {
+    if end_controls {
+        open_under(EndControls, kind, preset, scheme, width)
+    } else {
+        open_under(NoOsHooks, kind, preset, scheme, width)
+    }
+}
+
+fn open_under(hooks: impl OsHooks, kind: Kind, preset: Preset, scheme: Scheme, width: f32) -> Opened {
     let mut cx = headless();
     let log: Rc<RefCell<Log>> = Rc::default();
     let l = log.clone();
     let mut opened = None;
     let host = cx.update(|cx| {
-        let builder = GpuiHost::builder().quit_when_empty(false);
-        let builder = if end_controls { builder.hooks(EndControls) } else { builder };
-        builder.start(cx, |app| {
+        GpuiHost::builder().quit_when_empty(false).hooks(hooks).start(cx, |app| {
             let backend = app.backend_as::<GpuiBackend>().expect("GPUI backend").clone();
             backend.set_theme(registry_in(preset, scheme));
             app.set_global(Chrome(GpuiChrome::new(backend)));
@@ -1002,6 +1036,33 @@ mod gate_m6 {
         assert!(o.node("find").focused, "opening the bar focuses the field");
         o.keys(&["escape"]);
         assert!(o.node("find").bounds.is_none(), "Esc closes the search bar");
+    }
+
+    pub fn gpui_window_controls_centre_in_the_header_row() {
+        let row = ControlRow::default();
+        let centre = |r: nd_ui::Rect| r.origin.y + r.size.height / 2.;
+        // Folded, one header with its search bar under it; wider, a header per pane.
+        for width in [480., 800.] {
+            let mut o = open_under(row.clone(), Kind::Search, Preset::Adwaita, Scheme::Light, width);
+            let button = |o: &Opened| centre(o.node("new").bounds.expect("new laid out"));
+            assert_eq!((centre(row.0.get()), button(&o)), (23., 23.), "{width}");
+            let toggle = o.node("nd-toolbar-item-1").bounds.expect("search toggle laid out");
+            o.click(Point { x: toggle.origin.x + 17., y: toggle.origin.y + 17. });
+            assert!(o.node("find").bounds.expect("the search bar opened").origin.y >= 47.);
+            assert_eq!((centre(row.0.get()), button(&o)), (23., 23.), "{width} with the search bar open");
+
+            let mut registry = registry(Scheme::Light);
+            let mut os = registry.os().clone();
+            let mut styles = registry.app_theme().text_styles;
+            let body = &mut styles[nd_theme::TextStyle::Body];
+            (body.size, body.line_height) = (px(22.), px(29.));
+            os.fonts.text_styles = Some(styles);
+            registry.set_os(os);
+            o.host.backend().set_theme(registry);
+            settle(&mut o.cx, &o.host);
+            assert!(button(&o) > 24., "the row grew with its text");
+            assert!((centre(row.0.get()) - button(&o)).abs() <= 0.5, "{width} at a large text size: {:?}", row.0.get());
+        }
     }
 
     pub fn gpui_handled_escape_and_app_dismissal_close_toolbar_search() {
@@ -1906,6 +1967,10 @@ fn main() {
         (
             "gate_m6::gpui_flexible_toolbar_item_gives_way_in_a_short_header",
             gate_m6::gpui_flexible_toolbar_item_gives_way_in_a_short_header,
+        ),
+        (
+            "gate_m6::gpui_window_controls_centre_in_the_header_row",
+            gate_m6::gpui_window_controls_centre_in_the_header_row,
         ),
         (
             "gate_m6::gpui_inspector_header_only_under_window_controls",

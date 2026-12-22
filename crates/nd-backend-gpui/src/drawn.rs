@@ -1401,10 +1401,21 @@ impl Build<'_> {
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, crate::render::press_title_bar)
             .children(items);
+        let row = div().w_full().flex_none().when(edge, |d| d.border_b_1().border_color(look.border)).child(row);
+        if self.ghost || self.picture {
+            return row.into_any_element();
+        }
+        let (rows, window_id) = (self.backend.header_rows.clone(), self.window_id);
         div()
             .w_full()
             .flex_none()
-            .when(edge, |d| d.border_b_1().border_color(look.border))
+            .on_children_prepainted(move |bounds, _, _| {
+                for b in bounds.iter().filter(|b| b.origin.y < px(1.)) {
+                    let mut rows = rows.borrow_mut();
+                    let height = rows.entry(window_id).or_default();
+                    *height = height.max(b.size.height.as_f32());
+                }
+            })
             .child(row)
             .into_any_element()
     }

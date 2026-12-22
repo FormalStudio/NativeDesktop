@@ -1297,6 +1297,7 @@ impl Inner {
         let mut build = Build::new(&self.backend, &state.nodes, &state.theme, insets, self.wake(), &self.hooks, id);
         build.time = frame_time.unwrap_or_else(|| self.origin.elapsed().as_secs_f64());
         *build.under_title.borrow_mut() = under_title;
+        let header_row = self.backend.header_rows.borrow_mut().remove(&id).unwrap_or_default();
         let element = build.node(root, window, cx);
         let element = match build.under_title.take() {
             Some(bar) => div()
@@ -1360,7 +1361,7 @@ impl Inner {
             let controls = if build.placed_controls.get() {
                 None
             } else {
-                let row = if above > 0. { above } else { build.title_height.get() };
+                let row = if above > 0. { above } else { header_row };
                 let cx = crate::os::ChromeContext {
                     window: id,
                     at: None,

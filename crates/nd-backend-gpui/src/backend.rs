@@ -104,6 +104,9 @@ pub struct GpuiBackend {
     /// Each node's bounds in window coordinates as of the last paint, written by the elements
     /// while GPUI prepaints; kept apart from `state` so a paint never contends with a seam op.
     pub(crate) bounds: Rc<RefCell<HashMap<NodeId, Rect>>>,
+    /// Height of the header row along each window's top edge as of the last paint. A toolbar's
+    /// node bounds do not give it: they hold its search bar too, and nothing once it splits.
+    pub(crate) header_rows: Rc<RefCell<HashMap<WindowId, f32>>>,
     /// Where GPUI last laid each node out, written beside `bounds`.
     pub(crate) laid: Rc<RefCell<crate::render::Layouts>>,
     /// What a drawn forms control keeps between frames (a text field's caret and selection, a
@@ -213,6 +216,7 @@ impl GpuiBackend {
                 quit: false,
             })),
             bounds: Rc::default(),
+            header_rows: Rc::default(),
             laid: Rc::default(),
             form_drawn: Rc::default(),
             reported_sizes: Rc::default(),
@@ -440,6 +444,7 @@ impl GpuiBackend {
     pub(crate) fn forget_window(&self, window: WindowId) {
         self.gestures.forget_window(window);
         self.forget_dialogs(window);
+        self.header_rows.borrow_mut().remove(&window);
         let mut state = self.state.borrow_mut();
         state.windows.remove(&window);
         state.dirty.remove(&window);
