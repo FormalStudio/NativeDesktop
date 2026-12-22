@@ -66,6 +66,39 @@ fn toolbar_search_field<'a>(
     Some((*field, props))
 }
 
+fn search_toggle(
+    id: NodeId,
+    name: gpui::SharedString,
+    shown: bool,
+    ink: gpui::Hsla,
+    radius: gpui::Pixels,
+    mode: impl Fn(bool, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    // `%button_basic_flat`: 7% hovered, 16% pressed; checked `$selected_color` 10%, 13%
+    // hovered, 19% pressed.
+    let tint = |share: f32| nd_theme::color::with_alpha(ink, ink.a * share);
+    let (rest, hover, active) =
+        if shown { (tint(0.10), tint(0.13), tint(0.19)) } else { (gpui::transparent_black(), tint(0.07), tint(0.16)) };
+    div()
+        .id(ElementId::Integer(id.0))
+        .role(gpui::Role::Button)
+        .aria_label(name)
+        .aria_toggled(if shown { gpui::Toggled::True } else { gpui::Toggled::False })
+        .flex_none()
+        .size(px(34.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(radius)
+        .bg(rest)
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(active))
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| mode(!shown, window, cx))
+        .child(glyph(Glyph::Search, px(16.), ink, px(1.75)))
+}
+
 impl crate::backend::State {
     pub(crate) fn sidebar(&self, scaffold: NodeId) -> Option<(NodeId, &PaneProps)> {
         let node = self.nodes.get(&scaffold).filter(|n| is_kind::<Scaffold>(n))?;
@@ -543,9 +576,23 @@ impl Build<'_> {
             && let Some((field, search)) = toolbar_search_field(self.nodes, node)
         {
             let tip = props::<ToolbarItemProps>(node)?.tooltip.as_ref().or(search.tooltip.as_ref());
-            self.search_toggle(id, field, window)
-                .when_some(tip, |button, text| crate::overlay::hover_tip(button, &theme, text.clone()))
-                .into_any_element()
+            let name = search
+                .label
+                .as_ref()
+                .or(tip)
+                .or(search.placeholder.as_ref())
+                .cloned()
+                .unwrap_or_else(|| "Search".into());
+            search_toggle(
+                id,
+                name,
+                self.search_shown(field, window),
+                self.ink_text(),
+                theme.radius.md,
+                self.search_mode(field),
+            )
+            .when_some(tip, |button, text| crate::overlay::hover_tip(button, &theme, text.clone()))
+            .into_any_element()
         } else if is::<ToolbarItem>(kind) {
             let fills = self.fill_field.get().is_some_and(|f| node.children.contains(&f));
             let item = props::<ToolbarItemProps>(node)?;
@@ -1481,38 +1528,6 @@ impl Build<'_> {
         }
     }
 
-    /// libadwaita's search button: a flat toggle in the header bar, checked while the search
-    /// bar shows.
-    fn search_toggle(&self, id: NodeId, field: NodeId, window: &mut gpui::Window) -> gpui::Stateful<gpui::Div> {
-        let theme = self.theme();
-        let ink = self.ink_text();
-        let shown = self.search_shown(field, window);
-        // `%button_basic_flat`: 7% hovered, 16% pressed; checked `$selected_color` 10%, 13%
-        // hovered, 19% pressed.
-        let tint = |share: f32| nd_theme::color::with_alpha(ink, ink.a * share);
-        let (rest, hover, active) = if shown {
-            (tint(0.10), tint(0.13), tint(0.19))
-        } else {
-            (gpui::transparent_black(), tint(0.07), tint(0.16))
-        };
-        let mode = self.search_mode(field);
-        div()
-            .id(ElementId::Integer(id.0))
-            .flex_none()
-            .size(px(34.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(theme.radius.md)
-            .bg(rest)
-            .hover(move |s| s.bg(hover))
-            .active(move |s| s.bg(active))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, window, cx| mode(!shown, window, cx))
-            .child(glyph(Glyph::Search, px(16.), ink, px(1.75)))
-    }
-
     /// libadwaita's search bar under the header that holds the toggle: the field centred in
     /// a flat bar, as a toolbar view's top bar draws `GtkSearchBar` (6 px all round, no
     /// shade). Esc leaves search mode. `None` while it is closed.
@@ -1749,5 +1764,23 @@ fn glass_backdrop(
         highlight: (0.25, px(0.5)),
         desktop: false,
         fallback: if tint == fitted { fallback } else { tint.opacity(1.) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Element;
+
+    #[test]
+    fn search_toggle_reports_its_name_and_state_to_accesskit() {
+        for (shown, state) in [(false, gpui::Toggled::False), (true, gpui::Toggled::True)] {
+            let toggle = search_toggle(NodeId(1), "Search Notes".into(), shown, gpui::black(), px(9.), |_, _, _| {});
+            assert_eq!(toggle.a11y_role(), Some(gpui::Role::Button));
+            let mut node = gpui::accesskit::Node::new(gpui::Role::Button);
+            toggle.write_a11y_info(&mut node);
+            assert_eq!(node.label(), Some("Search Notes"));
+            assert_eq!(node.toggled(), Some(state));
+        }
     }
 }

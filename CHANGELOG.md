@@ -5,6 +5,8 @@ and the one it moves to.
 
 ## Unreleased
 
+- On Adwaita the toolbar search button announces its name and toggle state to assistive technology.
+
 - On Adwaita, `.inset()` lists and tables in the content pane give rows a 24 px side margin
   and align padded cells with their column titles.
 
