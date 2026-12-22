@@ -19,7 +19,7 @@ handler gets the same event type, always on the UI thread and never from inside 
 | `.on_long_press` | `LongPressEvent { position, phase }` | Fires after 0.5 s without movement |
 | `.on_drag` | `DragEvent` | Any direction. For one axis, use `.on_drag_axis(axis, ..)` |
 | `.on_middle_click` | `MiddleClickEvent { position, modifiers }` | The middle button released in place |
-| `.on_navigate` | `NavigateEvent { direction }` | The mouse's back and forward buttons, and the three-finger swipe on macOS |
+| `.on_navigate` | `NavigateEvent { direction }` | Back and forward mouse buttons, a two-finger page swipe on Linux and a three-finger swipe on macOS |
 
 A press is a tap until it moves more than 4 points. After that, a drag can claim it. Positions
 are in window coordinates.
@@ -111,17 +111,26 @@ the zoom crosses 100%:
 - `.on_force_click` is a deep press on a Force Touch trackpad. `.on_smart_magnify` is the
   two-finger double tap.
 
-Where these events arrive:
+| Gesture | macOS | Wayland | X11 | Windows and web |
+| --- | --- | --- | --- | --- |
+| Pinch | Yes | Pointer gestures | XI 2.4 | Where GPUI reports it |
+| Rotate | Yes | Pointer gestures | XI 2.4 | No |
+| Page swipe | AppKit | Two-finger scroll | Smooth touchpad scroll | Where GPUI reports precise scrolling |
+| Force click and smart magnify | Yes | No | No | No |
 
-| | macOS | Linux, Windows, web |
-| --- | --- | --- |
-| Pinch | `NSResponder` magnify events | Forwarded from GPUI where its platform reports one |
-| Rotate, force click, smart magnify | Yes | Never delivered |
-| Page swipe | `trackSwipeEvent` | Not delivered yet |
+### Linux navigation
 
-Windows DirectManipulation and Wayland swipe and hold gestures need patches to the GPUI fork
-that haven't landed. The framework never promises finger counts that the compositor owns, such
-as Hyprland's `gesture =` rules. Put the same action behind a button or a key as well.
+Put `.on_navigate` on the view that owns the history. In a split window, put it on the content
+pane to keep the sidebar still. As two fingers scroll sideways, the pane follows them. Lifting
+commits one navigation or returns the pane to its starting point. The handler chooses what to
+show next.
+
+To draw both pages during the transition, use `.on_swipe_page` on that view. It takes precedence
+over the built-in transition and reports progress throughout the swipe. Change history only on
+`Ended`. The mouse buttons still reach `.on_navigate`.
+
+Three- and four-finger swipes stay with the desktop. A compositor may reserve other gestures
+too, so give each action a button or a key as well.
 
 ## Scrolling
 
@@ -129,11 +138,19 @@ as Hyprland's `gesture =` rules. Put the same action behind a button or a key as
 On macOS, it's an `NSScrollView` with native momentum and elastic overscroll. On the GPUI
 backends, the framework provides both:
 
-- Momentum decays exponentially at Apple's rate of 0.998 per millisecond. The framework evaluates
-  it in closed form, so the path is identical at 60 Hz and 240 Hz. Wayland has no kinetic
-  scrolling and GPUI ignores `momentumPhase`, so the framework owns momentum.
+- Momentum decays exponentially. Linux uses GTK's friction of 4 per second. Other platforms
+  retain 0.998 of the velocity per millisecond. The path is the same at 60 Hz and 240 Hz.
 - The rubber band uses `x * d * c / (d + c * x)` with `c = 0.55`, and a critically damped spring
   brings the content back.
+
+Linux follows the desktop's natural scrolling setting. On Wayland, finger scrolling keeps
+fractional pixel deltas and lift ends the scroll. Resting a finger on the touchpad stops a fling
+when the compositor supports hold gestures (pointer gestures version 3). X11 reports smooth
+scrolling without a lift event, so 100 ms of inactivity ends the gesture. A wheel notch stays
+a wheel notch and never turns a page.
+
+With reduced motion, Linux skips flings, rubber-banding and the built-in page slide. A custom
+page handler still gets progress and the final outcome.
 
 Lists scroll the same way. For details, see [virtualization](virtualization.md).
 
