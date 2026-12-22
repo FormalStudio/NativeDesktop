@@ -671,17 +671,7 @@ impl Inner {
     /// Ctrl-Tab, Ctrl-Shift-Tab and Ctrl-Page Up/Down cycle a group window's tabs, when nd's
     /// bindings left the key alone.
     pub(crate) fn tab_key_last(&self, window: WindowId, keystroke: &Keystroke) -> bool {
-        let m = &keystroke.modifiers;
-        if !m.control || m.alt || m.platform {
-            return false;
-        }
-        let step: isize = match keystroke.key.as_str() {
-            "tab" if m.shift => -1,
-            "tab" => 1,
-            "pageup" => -1,
-            "pagedown" => 1,
-            _ => return false,
-        };
+        let Some(step) = crate::strip_keys::tab_step(keystroke) else { return false };
         let mut groups = self.groups.borrow_mut();
         let Some(id) = groups.surface_of(window) else { return false };
         let s = &groups.surfaces[&id];

@@ -6,15 +6,17 @@
 //! an element out. The host and the strip's arm wire the handlers; goldens render them as they
 //! are.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use nd_components::{TabAddRequested, TabChanged, TabCloseRequested, TabMenuRequested, TabStripProps, TabStyle};
 use nd_core::{NodeId, Rect};
 use nd_gpui::gpui::{
-    self, AnyElement, Bounds, BoxShadow, ElementId, FontWeight, GlobalElementId, Hsla, InspectorElementId,
-    InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels, Refineable,
-    SharedString, StatefulInteractiveElement, Styled, WindowControlArea, anchored, deferred, div, point, px,
+    self, AnyElement, AvailableSpace, Bounds, BoxShadow, ElementId, FontWeight, GlobalElementId, Hsla,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    Refineable, SharedString, StatefulInteractiveElement, Styled, WindowControlArea, anchored, deferred, div, point,
+    px,
 };
 use nd_theme::Theme;
 
@@ -200,7 +202,16 @@ pub(crate) struct TabScroll {
     /// The selected tab last scrolled to, its index and the room it had. The strip leaves the
     /// scroll to the user until one of them changes.
     revealed: Rc<RefCell<Option<(SharedString, usize, Pixels)>>>,
+    /// How far the tabs scroll at most.
+    limit: Rc<Cell<Pixels>>,
+    /// Scrolls on while a scroll button is held.
+    held: Rc<RefCell<Option<gpui::Task<()>>>>,
 }
+
+/// TabView's `c_scrollAmount`, and the Delay and Interval of its scroll buttons.
+const SCROLL_STEP: Pixels = px(50.);
+const SCROLL_DELAY: Duration = Duration::from_millis(50);
+const SCROLL_INTERVAL: Duration = Duration::from_millis(100);
 
 impl TabScroll {
     /// Brings the content from `left` to `right`, holding the tab `key` at `index`, into a view
@@ -213,6 +224,60 @@ impl TabScroll {
         let x = self.handle.offset().x.min(room - right).max(-left);
         self.handle.set_offset(point(x, px(0.)));
         self.revealed.replace(now);
+    }
+
+    /// The tabs all fit.
+    fn rest(&self) {
+        self.handle.set_offset(point(px(0.), px(0.)));
+        self.limit.set(px(0.));
+        self.revealed.take();
+        self.held.take();
+    }
+
+    /// Holds the scroll to what a view leaves of the tabs, `limit`.
+    fn fit(&self, limit: Pixels) {
+        self.limit.set(limit);
+        self.handle.set_offset(point(self.handle.offset().x.min(px(0.)).max(-limit), px(0.)));
+    }
+
+    /// Whether there are tabs to scroll to, towards the last or the first.
+    fn more(&self, forward: bool) -> bool {
+        let at = -self.handle.offset().x;
+        if forward { at < self.limit.get() - px(0.1) } else { at > px(0.1) }
+    }
+
+    fn step(&self, forward: bool) {
+        let by = if forward { -SCROLL_STEP } else { SCROLL_STEP };
+        self.handle.set_offset(point(self.handle.offset().x + by, px(0.)));
+        self.fit(self.limit.get());
+    }
+
+    /// A press on the scroll button at `button`: steps now, then on while the pointer holds it
+    /// there. A pointer that leaves the button pauses it, as a WinUI RepeatButton does.
+    fn hold(&self, forward: bool, button: Bounds<Pixels>, window: &mut gpui::Window, cx: &mut gpui::App) {
+        self.step(forward);
+        window.refresh();
+        let handle = window.window_handle();
+        // Without `held`, which would keep the task it holds alive.
+        let scroll = TabScroll { held: Rc::default(), ..self.clone() };
+        let task = cx.spawn(async move |cx| {
+            let mut wait = SCROLL_DELAY;
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = SCROLL_INTERVAL;
+                let more = handle.update(cx, |_, window, _| {
+                    if button.contains(&window.mouse_position()) {
+                        scroll.step(forward);
+                        window.refresh();
+                    }
+                    scroll.more(forward)
+                });
+                if !more.unwrap_or(false) {
+                    break;
+                }
+            }
+        });
+        self.held.replace(Some(task));
     }
 }
 
@@ -270,6 +335,9 @@ pub struct BarLayout {
     pub closes: Vec<Option<Rect>>,
     pub add: Option<Rect>,
     pub overview: Option<Rect>,
+    /// A Fluent strip's scroll buttons, while its tabs do not fit.
+    pub back: Option<Rect>,
+    pub forward: Option<Rect>,
     /// The overview's cards, while it is open.
     pub cards: Vec<Rect>,
 }
@@ -387,6 +455,120 @@ fn flat_button(id: ElementId, look: &TabLook, hover: Hsla, label: &str) -> gpui:
         .hover(move |s| s.bg(hover))
 }
 
+/// The ears of a selected Fluent tab at either end stand out of the tabs' own width.
+const EAR: Pixels = px(6.);
+
+/// The room between a Fluent strip's tabs and the buttons after them.
+const FLUENT_GAP: Pixels = px(6.);
+
+/// A Fluent strip's tabs with what follows them. Tabs that do not fit at their least width scroll
+/// between two buttons, as WinUI's TabView shows them.
+struct FluentRow {
+    key: SharedString,
+    f: FluentTabs,
+    look: TabLook,
+    row: AnyElement,
+    /// The add and overview buttons, and the room they take with the gaps before them.
+    ends: Vec<AnyElement>,
+    ends_width: Pixels,
+    count: usize,
+    selected: Option<(SharedString, usize)>,
+    enabled: bool,
+    scroll: TabScroll,
+    sink: Option<LayoutSink>,
+}
+
+impl FluentRow {
+    fn view(self) -> AnyElement {
+        let height = self.f.height;
+        let natural = (self.f.width.0 + px(1.)) * self.count as f32 + self.ends_width;
+        // Which of the two it is depends on the width, which only prepaint knows.
+        gpui::canvas(
+            move |room, window, cx| {
+                let mut row = self.laid_out(room);
+                row.prepaint_as_root(room.origin, room.size.map(AvailableSpace::Definite), window, cx);
+                row
+            },
+            |_, mut row, window, cx| row.paint(window, cx),
+        )
+        .w(natural)
+        .min_w_0()
+        .h(height)
+        .into_any_element()
+    }
+
+    fn laid_out(self, room: Bounds<Pixels>) -> AnyElement {
+        let slot = self.f.width.1 + px(1.);
+        let least = slot * self.count as f32;
+        let row = div().flex().items_start().gap(FLUENT_GAP).w(room.size.width).h(room.size.height);
+        let tabs = div()
+            .id(ElementId::Name(format!("{}-tabs", self.key).into()))
+            .flex()
+            .min_w_0()
+            .occlude()
+            .overflow_hidden()
+            .overflow_x_scroll()
+            .track_scroll(&self.scroll.handle)
+            .child(self.row);
+        if least <= room.size.width - self.ends_width {
+            self.scroll.rest();
+            return row.child(div().flex().min_w_0().mx(-EAR).child(tabs)).children(self.ends).into_any_element();
+        }
+        let button = gpui::size(px(32.), px(24.));
+        let view = (room.size.width - self.ends_width - button.width * 2.).max(px(0.));
+        if let Some((key, i)) = self.selected {
+            let left = slot * i as f32;
+            self.scroll.reveal(key, i, view, left, left + self.f.width.1 + EAR * 2.);
+        }
+        self.scroll.fit((least + EAR * 2. - view).max(px(0.)));
+        if !self.enabled {
+            self.scroll.held.take();
+        }
+        let top = self.f.height - px(27.);
+        let scroll_button = |forward: bool| {
+            let enabled = self.enabled && self.scroll.more(forward);
+            let (name, icon) = if forward {
+                ("forward", crate::forms::glyph::Glyph::ChevronRight)
+            } else {
+                ("back", crate::forms::glyph::Glyph::ChevronLeft)
+            };
+            let x = if forward { button.width + view } else { px(0.) };
+            let at = Bounds::new(room.origin + point(x, top), button);
+            let ink = if enabled { self.f.idle_text } else { self.look.disabled_text };
+            let (hover, pressed) = (self.f.button_hover, self.f.button_pressed);
+            let (scroll, held, held_out) = (self.scroll.clone(), self.scroll.held.clone(), self.scroll.held.clone());
+            let element = div()
+                .id(ElementId::Name(format!("{}-{name}", self.key).into()))
+                .flex_none()
+                .w(button.width)
+                .h(button.height)
+                .mt(top)
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(self.look.radius)
+                .occlude()
+                .when(enabled, |e| e.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)))
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    if enabled {
+                        scroll.hold(forward, at, window, cx);
+                    }
+                })
+                .on_mouse_up(MouseButton::Left, move |_, _, _| drop(held.take()))
+                .on_mouse_up_out(MouseButton::Left, move |_, _, _| drop(held_out.take()))
+                .child(crate::forms::glyph::glyph(icon, px(8.), ink, px(1.)));
+            measured(element, self.sink.as_ref(), move |l, r| {
+                *(if forward { &mut l.forward } else { &mut l.back }) = Some(r);
+            })
+        };
+        let (back, forward) = (scroll_button(false), scroll_button(true));
+        row.child(div().flex_none().flex().child(back).child(tabs.flex_none().w(view)).child(forward))
+            .children(self.ends)
+            .into_any_element()
+    }
+}
+
 /// The drawn `AdwTabBar`: tabs sharing the bar's width, the selected one filled, a close button
 /// on the selected and the hovered tab, separators between unselected neighbours, and the
 /// `+` and overview buttons at the end.
@@ -475,8 +657,6 @@ pub(crate) fn tab_bar_at(
         div().rounded(look.radius).bg(selected_fill)
     };
     let (scroll, selected_key) = (motion.scroll.clone(), motion.key.clone());
-    // The ears of a selected tab at either end stand out of the tabs' own width.
-    const EAR: f32 = 6.;
     let mut row = motion
         .track(bar.selected.map(|i| i * 2), face)
         .flex()
@@ -484,7 +664,7 @@ pub(crate) fn tab_bar_at(
         .map(|r| match fluent {
             // WinUI's tabs keep their own width, so the add button follows the last one, and
             // scroll once they are at their least. Each has a separator after it.
-            Some(f) => r.px(px(EAR)).min_w((f.width.1 + px(1.)) * bar.tabs.len() as f32 + px(2. * EAR)),
+            Some(f) => r.px(EAR).min_w((f.width.1 + px(1.)) * bar.tabs.len() as f32 + EAR * 2.),
             // More tabs than fit even at their least would run over what follows the row, the
             // window controls included.
             None => r.flex_1().min_w_0().occlude().overflow_hidden(),
@@ -665,38 +845,6 @@ pub(crate) fn tab_bar_at(
             );
         }
     }
-    let row = match fluent {
-        Some(f) => {
-            let (handle, selected) = (scroll.handle.clone(), bar.selected);
-            // Before the tabs, so the scroll it sets places them in the same frame.
-            let reveal = gpui::canvas(
-                move |room, _, _| {
-                    let Some(i) = selected else { return };
-                    let left = (f.width.1 + px(1.)) * i as f32;
-                    let right = left + f.width.1 + px(2. * EAR);
-                    scroll.reveal(selected_key.clone(), i, room.size.width, left, right);
-                },
-                |_, (), _, _| {},
-            );
-            let tabs = div()
-                .id(ElementId::Name(format!("{key}-tabs").into()))
-                .flex()
-                .min_w_0()
-                .occlude()
-                .overflow_hidden()
-                .overflow_x_scroll()
-                .track_scroll(&handle)
-                .child(row);
-            div()
-                .relative()
-                .flex()
-                .min_w_0()
-                .mx(px(-EAR))
-                .child(reveal.absolute().top_0().left_0().size_full())
-                .child(tabs)
-        }
-        None => row,
-    };
     let mut bar_row = div()
         .id(ElementId::Name(format!("{key}-bar").into()))
         .role(gpui::Role::TabList)
@@ -706,7 +854,7 @@ pub(crate) fn tab_bar_at(
         .h(fluent.map_or(px(look.bar_height()), |f| f.margin + f.height))
         .flex()
         .flex_row()
-        .gap(fluent.map_or(look.padding, |_| px(6.)))
+        .gap(look.padding)
         .pl(fluent.map_or(look.padding, |f| f.margin) + px(bar.insets.0))
         .pr(look.padding + px(bar.insets.1))
         .bg(background)
@@ -720,8 +868,8 @@ pub(crate) fn tab_bar_at(
             } else {
                 b.items_center().border_b_1().border_color(look.border)
             }
-        })
-        .child(row);
+        });
+    let mut ends = Vec::new();
     if bar.add {
         marks.text("+", text, &under, look.text_size, regular);
         let add_hover = fluent.map_or(hover, |f| f.button_hover);
@@ -739,7 +887,7 @@ pub(crate) fn tab_bar_at(
         if let Some(on_input) = on_input.clone() {
             add = add.on_click(move |_, window, cx| on_input(BarInput::Add, window, cx));
         }
-        bar_row = bar_row.child(measured(add, sink.as_ref(), |l, r| l.add = Some(r)));
+        ends.push(measured(add, sink.as_ref(), |l, r| l.add = Some(r)));
     }
     if bar.overview {
         let count = bar.tabs.len().to_string();
@@ -763,8 +911,28 @@ pub(crate) fn tab_bar_at(
         if let Some(on_input) = on_input.clone() {
             button = button.on_click(move |_, window, cx| on_input(BarInput::Overview, window, cx));
         }
-        bar_row = bar_row.child(measured(button, sink.as_ref(), |l, r| l.overview = Some(r)));
+        ends.push(measured(button, sink.as_ref(), |l, r| l.overview = Some(r)));
     }
+    bar_row = match fluent {
+        Some(f) => {
+            let widths = [bar.add.then_some(px(32.)), bar.overview.then_some(look.tab_height)];
+            let row = FluentRow {
+                key: key.to_owned().into(),
+                f,
+                look,
+                row: row.into_any_element(),
+                ends,
+                ends_width: widths.into_iter().flatten().fold(px(0.), |sum, w| sum + w + FLUENT_GAP),
+                count: bar.tabs.len(),
+                selected: bar.selected.map(|i| (selected_key, i)),
+                enabled: bar.enabled,
+                scroll,
+                sink: sink.clone(),
+            };
+            bar_row.child(row.view())
+        }
+        None => bar_row.child(row).children(ends),
+    };
     if bar.drag_region {
         bar_row = bar_row.window_control_area(WindowControlArea::Drag).on_mouse_down(
             MouseButton::Left,

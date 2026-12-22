@@ -450,13 +450,16 @@ impl Inner {
                 && !app.is_dragging()
                 && app.open_overlays(id).is_empty();
             let result = app.dispatch_keystroke(id, &event.keystroke);
+            let focused = app.focused(id);
             drop(app);
             if escape && result == KeyDispatch::Handled {
                 inner.backend.dismiss_search(id, true, window, cx);
             }
             if result != KeyDispatch::Unhandled {
                 cx.stop_propagation();
-            } else if inner.tab_key_last(id, &event.keystroke) {
+            } else if inner.backend.strip_key_last(id, focused, &event.keystroke)
+                || inner.tab_key_last(id, &event.keystroke)
+            {
                 cx.stop_propagation();
                 window.refresh();
             }

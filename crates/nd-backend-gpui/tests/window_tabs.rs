@@ -1029,18 +1029,22 @@ mod gate_m6 {
             }
         }
         for preset in [nd_theme::Preset::current(), nd_theme::Preset::Adwaita, nd_theme::Preset::Fluent] {
-            for width in [220., 180., 160., 140.] {
+            for width in [340., 260., 220., 180., 160., 140.] {
                 let mut s = strip(TabStyle::Strip);
                 s.host.backend().set_theme(theme(preset, false));
                 let handle = s.host.window_handle(s.window).expect("open");
                 resize(&mut s.cx, handle, width);
                 s.settle();
                 for (i, id) in [(1, "b"), (2, "c"), (0, "a")] {
-                    // Fluent tabs keep a least width and scroll, the others share the strip.
+                    // Fluent tabs keep a least width and scroll between two buttons, the others
+                    // share the strip.
                     if preset == nd_theme::Preset::Fluent {
                         s.wheel(400.);
+                        let layout = s.layout();
+                        let (back, forward) = (layout.back.expect("back"), layout.forward.expect("forward"));
+                        let view = forward.origin.x - back.origin.x - back.size.width;
                         for _ in 0..20 {
-                            if s.layout().tabs[i].size.width >= 80. {
+                            if s.layout().tabs[i].size.width >= view.min(80.) {
                                 break;
                             }
                             s.wheel(-20.);
@@ -1063,7 +1067,7 @@ mod gate_m6 {
         let mut s = strip(TabStyle::Strip);
         s.host.backend().set_theme(theme(nd_theme::Preset::Fluent, false));
         let handle = s.host.window_handle(s.window).expect("open");
-        resize(&mut s.cx, handle, 220.);
+        resize(&mut s.cx, handle, 240.);
         s.settle();
         assert_eq!(s.layout().tabs[2].size.width, 0., "Gamma starts past the end");
         for (name, i, neighbour) in [("Gamma", 2, 0), ("Alpha", 0, 2)] {
@@ -1074,8 +1078,8 @@ mod gate_m6 {
             let layout = s.layout();
             assert_eq!(layout.tabs[i].size.width, 102., "{name} shows whole: {layout:?}");
             assert_eq!(layout.tabs[neighbour].size.width, 0., "{layout:?}");
-            let add = layout.add.expect("+").origin.x;
-            assert!(layout.tabs.iter().all(|t| t.size.width == 0. || t.origin.x + t.size.width <= add), "{layout:?}");
+            let end = layout.forward.expect("scroll button").origin.x;
+            assert!(layout.tabs.iter().all(|t| t.size.width == 0. || t.origin.x + t.size.width <= end), "{layout:?}");
         }
         s.wheel(-400.);
         assert_eq!(s.layout().tabs[0].size.width, 0., "the wheel leaves the selected tab");
@@ -1102,6 +1106,147 @@ mod gate_m6 {
             assert_eq!(s.layout().tabs[1].origin.x, before[1].origin.x - 1., "{width} wide");
             s.click(at);
             assert_eq!(s.take(), Vec::<String>::new(), "{width} wide: the second press selects nothing");
+        }
+    }
+
+    /// WinUI's scroll buttons: there while the tabs do not fit, 50 px a step, held to go on, off
+    /// at the end they scroll to. The add button stays outside what scrolls.
+    pub fn a_crowded_fluent_strip_has_scroll_buttons() {
+        let mut s = strip(TabStyle::Strip);
+        s.host.backend().set_theme(theme(nd_theme::Preset::Fluent, false));
+        let handle = s.host.window_handle(s.window).expect("open");
+        // Three tabs of 100 px and their separators, the add button and the strip's padding.
+        for (width, shown) in [(640., false), (353., false), (352., true), (260., true)] {
+            resize(&mut s.cx, handle, width);
+            s.settle();
+            let layout = s.layout();
+            assert_eq!((layout.back.is_some(), layout.forward.is_some()), (shown, shown), "{width} wide: {layout:?}");
+        }
+        let layout = s.layout();
+        let (back, forward) = (layout.back.expect("back"), layout.forward.expect("forward"));
+        let add = layout.add.expect("+");
+        let start = back.origin.x + back.size.width;
+        assert_eq!((back.size.width, back.size.height, back.origin.y), (32., 24., add.origin.y));
+        assert_eq!(add.origin.x, forward.origin.x + forward.size.width + 6., "beside the scrolled tabs");
+        assert!(add.origin.x + add.size.width <= 260., "{layout:?}");
+        // Where the second and the third tab start in the row, for how far it is scrolled.
+        let scrolled = |s: &StripRig| {
+            let tabs = s.layout().tabs;
+            let (tab, at) = if tabs[1].origin.x > start { (tabs[1], 107.) } else { (tabs[2], 208.) };
+            at - (tab.origin.x - start)
+        };
+        let end = 3. * 101. + 12. - (forward.origin.x - start);
+
+        s.click(center(&back));
+        assert_eq!(scrolled(&s), 0., "nothing before the first tab");
+        s.click(center(&forward));
+        assert_eq!(scrolled(&s), 50.);
+        s.wait(1000);
+        assert_eq!(scrolled(&s), 50., "a click is one step");
+        s.click(center(&back));
+        assert_eq!(scrolled(&s), 0.);
+
+        s.pointer(PointerPhase::Down, center(&forward), MouseButton::Left);
+        assert_eq!(scrolled(&s), 50., "at the press");
+        s.wait(49);
+        assert_eq!(scrolled(&s), 50.);
+        s.wait(1);
+        assert_eq!(scrolled(&s), 100., "after 50 ms");
+        s.wait(99);
+        assert_eq!(scrolled(&s), 100.);
+        s.pointer(PointerPhase::Move, Point { x: 130., y: 100. }, MouseButton::Left);
+        s.wait(1000);
+        assert_eq!(scrolled(&s), 100., "not while the pointer is off the button");
+        s.pointer(PointerPhase::Move, center(&forward), MouseButton::Left);
+        s.wait(100);
+        assert_eq!(scrolled(&s), 150., "then every 100 ms");
+        s.wait(100);
+        assert_eq!(scrolled(&s), end, "to the last tab");
+        s.pointer(PointerPhase::Up, center(&forward), MouseButton::Left);
+        s.click(center(&forward));
+        assert_eq!(scrolled(&s), end, "nothing after the last tab");
+        assert_eq!(s.take(), Vec::<String>::new(), "the buttons select nothing");
+
+        s.pointer(PointerPhase::Down, center(&back), MouseButton::Left);
+        s.pointer(PointerPhase::Up, Point { x: 130., y: 100. }, MouseButton::Left);
+        s.wait(1000);
+        assert_eq!(scrolled(&s), end - 50., "a release off the button lets go of it");
+        s.click(center(&add));
+        assert_eq!(s.take(), ["add"]);
+
+        s.host.backend().set_theme(theme(nd_theme::Preset::Adwaita, false));
+        s.settle();
+        let layout = s.layout();
+        assert_eq!((layout.back, layout.forward), (None, None), "Adwaita's tabs share the strip");
+    }
+
+    /// Ctrl-Tab goes around the tabs of a strip and shows the one it selects.
+    pub fn ctrl_tab_cycles_a_strips_tabs() {
+        use nd_theme::Preset::{Adwaita, Fluent, MacOs};
+        for preset in [Fluent, Adwaita] {
+            let mut s = strip(TabStyle::Strip);
+            s.host.backend().set_theme(theme(preset, false));
+            let handle = s.host.window_handle(s.window).expect("open");
+            resize(&mut s.cx, handle, 240.);
+            s.settle();
+            for (key, i, id) in [
+                ("ctrl-tab", 1, "b"),
+                ("ctrl-tab", 2, "c"),
+                ("ctrl-tab", 0, "a"),
+                ("ctrl-shift-tab", 2, "c"),
+                ("ctrl-shift-tab", 1, "b"),
+            ] {
+                s.key(key);
+                assert_eq!(s.take(), [format!("select {id}")], "{preset:?} {key}");
+                if preset == Fluent {
+                    assert_eq!(s.layout().tabs[i].size.width, 102., "{id} shows whole after {key}");
+                }
+            }
+            s.key("ctrl-pagedown");
+            let paged: &[&str] = if preset == Adwaita { &["select c"] } else { &[] };
+            assert_eq!(s.take(), paged, "{preset:?}");
+        }
+        for (preset, style) in [(MacOs, TabStyle::Strip), (Fluent, TabStyle::Automatic), (Adwaita, TabStyle::Automatic)]
+        {
+            let mut s = strip(style);
+            s.host.backend().set_theme(theme(preset, false));
+            s.settle();
+            s.key("ctrl-tab");
+            assert_eq!(s.take(), Vec::<String>::new(), "{preset:?} {style:?}");
+        }
+    }
+
+    /// Of several strips, Ctrl-Tab goes to the innermost the focus is in.
+    pub fn ctrl_tab_stays_in_the_focused_strip() {
+        for preset in [nd_theme::Preset::Fluent, nd_theme::Preset::Adwaita] {
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let (view, slot) = (log.clone(), Rc::new(Cell::new(None)));
+            let (mut cx, out) = (headless(), slot.clone());
+            let host = cx.update(|cx| {
+                GpuiHost::builder().quit_when_empty(false).start(cx, move |app| {
+                    let options = WindowOptions::main("nested").size(gpui::size(px(640.), px(300.)));
+                    out.set(Some(app.open_window(options, |_, cx| cx.new(|_| Nested(view))).id()));
+                })
+            });
+            host.backend().set_theme(theme(preset, false));
+            settle(&mut cx, &host);
+            let window = slot.get().expect("window");
+            let key = |cx: &mut HeadlessAppContext, key: &'static str| {
+                let input = SyntheticInput::Key(Keystroke::parse(key).expect("key"));
+                cx.update(|cx| host.update(cx, |app| app.synthesize(window, &input))).expect("posted");
+                settle(cx, &host);
+                std::mem::take(&mut *log.borrow_mut())
+            };
+            assert_eq!(key(&mut cx, "ctrl-tab"), Vec::<String>::new(), "two strips and no focus");
+            for (id, next, previous) in
+                [("in-outer", "outer o2", "outer o3"), ("in-inner", "inner i2", "inner i3"), ("side", "", "")]
+            {
+                let node = by_test_id(&host, window, id).expect("field").id;
+                assert!(cx.update(|cx| host.update(cx, |app| app.focus(window, node))), "{id} takes the focus");
+                settle(&mut cx, &host);
+                assert_eq!(key(&mut cx, "ctrl-tab").concat(), next, "{preset:?}, {id} focused");
+                assert_eq!(key(&mut cx, "ctrl-shift-tab").concat(), previous, "{preset:?}, {id} focused");
+            }
         }
     }
 
@@ -1483,7 +1628,11 @@ mod gate_m6 {
                 let mut s = strip(style);
                 s.host.backend().set_theme(nd_theme::ThemeRegistry::new(preset));
                 s.settle();
-                s.click(center(&s.layout().tabs[2]));
+                if style == TabStyle::Strip && preset != MacOs {
+                    s.key("ctrl-shift-tab");
+                } else {
+                    s.click(center(&s.layout().tabs[2]));
+                }
                 let mut frame = |t| {
                     s.time.set(1000. + t);
                     s.settle();
@@ -1571,6 +1720,30 @@ mod gate_m6 {
             }
         }
         assert!(failed.is_empty(), "{failed:#?}");
+    }
+}
+
+/// A strip in a page of another, beside a field outside both. Each logs what it is asked to
+/// select and stays on its first tab.
+struct Nested(Rc<RefCell<Vec<String>>>);
+
+impl Render for Nested {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tabs = |id: &'static str| {
+            let log = self.0.clone();
+            tab_view(id)
+                .presentation(TabStyle::Strip)
+                .on_select(move |e: &TabChanged, _, _| log.borrow_mut().push(format!("{id} {}", e.id)))
+        };
+        let inner = tabs("inner")
+            .tab(tab_page("i1", "One").child(text_field("in-inner")))
+            .tab(tab_page("i2", "Two"))
+            .tab(tab_page("i3", "Three"));
+        let outer = tabs("outer")
+            .tab(tab_page("o1", "One").child(v_flex().child(text_field("in-outer")).child(inner)))
+            .tab(tab_page("o2", "Two"))
+            .tab(tab_page("o3", "Three"));
+        h_flex().size_full().child(text_field("side")).child(outer)
     }
 }
 
@@ -1709,11 +1882,35 @@ impl StripRig {
         self.settle();
     }
 
+    fn pointer(&mut self, phase: PointerPhase, at: Point, button: MouseButton) {
+        self.synthesize(SyntheticInput::Pointer { phase, at, button, click_count: 1 });
+    }
+
+    fn key(&mut self, key: &'static str) {
+        self.synthesize(SyntheticInput::Key(Keystroke::parse(key).expect("key")));
+    }
+
+    fn synthesize(&mut self, input: SyntheticInput) {
+        let window = self.window;
+        self.cx.update(|cx| self.host.update(cx, |app| app.synthesize(window, &input))).expect("posted");
+        self.settle();
+    }
+
+    /// Lets GPUI's timers run for `ms`, one millisecond at a time: a timer set by another starts
+    /// from when that one ran.
+    fn wait(&mut self, ms: u64) {
+        for _ in 0..ms {
+            self.cx.advance_clock(std::time::Duration::from_millis(1));
+            self.cx.run_until_parked();
+        }
+        self.settle();
+    }
+
     /// Turns the wheel over the tabs, positive towards the first.
     fn wheel(&mut self, dy: f32) {
         let handle = self.host.window_handle(self.window).expect("open");
         let event = gpui::ScrollEvent {
-            position: gpui::point(px(40.), px(24.)),
+            position: gpui::point(px(60.), px(24.)),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(dy))),
             modifiers: Default::default(),
             touch_phase: gpui::TouchPhase::Moved,
@@ -1907,10 +2104,10 @@ fn main() {
             "gate_m6::selecting_a_whole_fluent_tab_keeps_the_scroll",
             gate_m6::selecting_a_whole_fluent_tab_keeps_the_scroll,
         ),
-        (
-            "gate_m6::a_cut_fluent_close_button_takes_no_press",
-            gate_m6::a_cut_fluent_close_button_takes_no_press,
-        ),
+        ("gate_m6::a_crowded_fluent_strip_has_scroll_buttons", gate_m6::a_crowded_fluent_strip_has_scroll_buttons),
+        ("gate_m6::ctrl_tab_cycles_a_strips_tabs", gate_m6::ctrl_tab_cycles_a_strips_tabs),
+        ("gate_m6::ctrl_tab_stays_in_the_focused_strip", gate_m6::ctrl_tab_stays_in_the_focused_strip),
+        ("gate_m6::a_cut_fluent_close_button_takes_no_press", gate_m6::a_cut_fluent_close_button_takes_no_press),
         (
             "gate_m6::a_narrow_selected_tab_keeps_its_close_button",
             gate_m6::a_narrow_selected_tab_keeps_its_close_button,

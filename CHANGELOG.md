@@ -5,8 +5,12 @@ and the one it moves to.
 
 ## Unreleased
 
-- On the Fluent preset, tabs of a `TabStyle::Strip` that don't fit scroll with the wheel, and
-  a tab selected out of sight scrolls into view. Before, they could not be reached.
+- On the Fluent preset, tabs of a `TabStyle::Strip` that don't fit scroll with the wheel or the
+  two scroll buttons beside them, and a tab selected out of sight scrolls into view. Before,
+  they could not be reached.
+
+- Ctrl+Tab and Ctrl+Shift+Tab cycle the tabs of the `TabStyle::Strip` the focus is in, on every
+  GPUI look but the macOS one. A binding of your own for the key comes first.
 
 - With an Icon Composer bundle in `app.icon`, Windows builds and Linux and Windows packages use
   the PNG of the same name beside it.

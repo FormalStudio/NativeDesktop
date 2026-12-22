@@ -105,7 +105,7 @@ fn gestures_of(node: &Node) -> Option<&GestureSet> {
 
 /// A `visibility: Hidden` view keeps its box but shows nothing, and an inert one (on its way
 /// out) still shows; nothing in either is hit.
-fn hidden(node: &Node) -> bool {
+pub(crate) fn hidden(node: &Node) -> bool {
     node.props
         .downcast_ref::<DivProps>()
         .is_some_and(|d| d.inert || d.style.visibility == Some(gpui::Visibility::Hidden))
