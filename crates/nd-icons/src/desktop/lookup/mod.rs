@@ -56,6 +56,7 @@ impl Icons {
 
     pub(super) fn load_from(name: &str, bases: &[PathBuf], flat: &[PathBuf]) -> Self {
         let mut icons = Self { flat: flat.to_vec(), ..Self::default() };
+        icons.roots.extend(flat.iter().map(|dir| (dir.clone(), modified(dir))));
         let mut visited = HashSet::new();
         // GTK defers hicolor until after Adwaita, even when a parent explicitly inherits it.
         if name != "hicolor" {
@@ -217,6 +218,25 @@ mod tests {
             fs::create_dir(&path).unwrap();
             fs::write(path.join("settings.ini"), format!("[Settings]\ngtk-icon-theme-name = \"{name}\"")).unwrap();
             assert_eq!(settings_theme(config.path()).as_deref(), Some(name));
+        }
+    }
+
+    #[test]
+    fn adding_flat_icons_expires_cached_misses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("icons");
+        let flat = [base.clone(), tmp.path().join("pixmaps")];
+        let load = || Icons::load_from("Mine", std::slice::from_ref(&base), &flat);
+        for (dir, name) in flat.iter().zip(["app", "newapp"]) {
+            fs::create_dir(dir).unwrap();
+            fs::File::open(dir).unwrap().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+            let icons = load();
+            assert!(icons.lookup(&[name], 16, 1).is_none());
+            assert!(!icons.stale());
+            let path = dir.join(format!("{name}.png"));
+            fs::write(&path, "").unwrap();
+            assert!(icons.stale());
+            assert_eq!(load().lookup(&[name], 16, 1), Some(path));
         }
     }
 
