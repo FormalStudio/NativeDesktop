@@ -57,8 +57,11 @@ instead, for a window whose search is always in use. `.flexible_item(..)` takes 
 row leaves and gives it back first when the window narrows, down to its content's least width:
 a path bar, so the buttons after it never run under the inspector.
 
-On GPUI, `.on_collapse_change(..)` reports whether the sidebar still takes space beside
-the content. F9 and the toolbar button have the same effect. In a narrow window they open
+On GPUI, `.on_collapse_change(..)` reports `collapsed: true` when the full sidebar closes
+and `false` when it docks again. You can pass that value back to `.collapsed(..)`.
+On Fluent the toggle leaves a 48 px icon rail. An app can still hide the whole pane
+by setting `.collapsed(true)` itself. F9 and the toolbar
+button have the same effect. In a narrow window they open
 or close a temporary panel over the content. Use `.on_reveal_change(..)` to follow that panel
 without changing the app's saved sidebar preference.
 

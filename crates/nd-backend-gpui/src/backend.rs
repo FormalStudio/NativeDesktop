@@ -640,6 +640,16 @@ impl Backend for GpuiBackend {
 
     fn update(&mut self, node: NodeId, patch: &PropsPatch) {
         let mut state = self.state.borrow_mut();
+        if let Some(new) = patch.new.downcast_ref::<nd_components::PaneProps>()
+            && new.role == nd_components::PaneRole::Sidebar
+            && patch.old.downcast_ref::<nd_components::PaneProps>().is_some_and(|old| old.collapsed != new.collapsed)
+            // Fluent retains the toggle's rail when the app accepts a collapse. An app-only
+            // collapse (for example to show a compact page) has no rail.
+            && (!new.collapsed || state.theme.app_theme().preset != nd_theme::Preset::Fluent)
+            && let Some(scaffold) = state.nodes.get(&node).and_then(|n| n.parent)
+        {
+            self.hidden_sidebars.borrow_mut().remove(&scaffold);
+        }
         state.nodes.get_mut(&node).expect("live node").props = patch.new.clone();
     }
 

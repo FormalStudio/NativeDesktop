@@ -67,6 +67,7 @@ enum Kind {
     /// A window's chrome: a titled toolbar over a sidebar with a source list and the content.
     Chrome,
     SidebarHeading,
+    Controlled(bool),
     /// A sidebar whose list overflows, with Trash pinned in its footer.
     Footer,
     /// The same with a list that fits, its first row selected.
@@ -280,6 +281,26 @@ impl Render for Scene {
                             .navigation(button("back", "Back")),
                     )
                     .sidebar(sidebar().min_w(px(220.)).child(text("Folders")))
+                    .content(text("Body"))
+                    .into_any_element();
+            }
+            Kind::Controlled(collapsed) => {
+                return scaffold()
+                    .toolbar(toolbar().sidebar_toggle())
+                    .sidebar(
+                        sidebar()
+                            .width(px(220.))
+                            .collapsed(collapsed)
+                            .child(text("Folders").id("folders"))
+                            .on_collapse_change(cx.listener(|this, e: &PaneCollapsed, _, cx| {
+                                this.log.borrow_mut().collapsed.push(e.collapsed);
+                                this.kind = Kind::Controlled(e.collapsed);
+                                cx.notify();
+                            }))
+                            .on_reveal_change(cx.listener(|this, e: &SidebarRevealed, _, _| {
+                                this.log.borrow_mut().revealed.push(e.revealed);
+                            })),
+                    )
                     .content(text("Body"))
                     .into_any_element();
             }
@@ -1224,6 +1245,36 @@ mod gate_m6 {
         assert!(search.origin.x >= content.origin.x && search.origin.y < 47., "search heads the content");
     }
 
+    pub fn gpui_controlled_sidebar_toggles_and_reopens_from_the_app() {
+        let hidden = open_in(Kind::Controlled(true), Preset::Fluent, Scheme::Light);
+        assert_eq!(hidden.node("nd-content").bounds.unwrap().origin.x, 0.);
+        drop(hidden);
+        for preset in [Preset::Adwaita, Preset::Fluent] {
+            let mut o = open_in(Kind::Controlled(false), preset, Scheme::Light);
+            o.toggle_sidebar();
+            assert_eq!(o.log.borrow().collapsed, [true]);
+            assert_eq!(sidebar_button(&o).expanded, Some(false));
+            let rail = if preset == Preset::Fluent { 48. } else { 0. };
+            assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, rail);
+            o.toggle_sidebar();
+            assert_eq!(o.log.borrow().collapsed, [true, false]);
+            assert_eq!(sidebar_button(&o).expanded, Some(true));
+            o.toggle_sidebar();
+            o.cx.update(|cx| {
+                o.host.update(cx, |app| {
+                    o.view.update(app, |s, cx| {
+                        s.kind = Kind::Controlled(false);
+                        cx.notify();
+                    })
+                })
+            });
+            o.past_slide();
+            assert_eq!(sidebar_button(&o).expanded, Some(true));
+            assert_eq!(o.node("nd-content").bounds.unwrap().origin.x, 220.);
+            assert_eq!(o.log.borrow().collapsed, [true, false, true]);
+        }
+    }
+
     fn sidebar_button(o: &Opened) -> SemanticNode {
         o.host.read(|app| {
             let tree = app.semantic_window(o.window).unwrap();
@@ -1526,6 +1577,10 @@ fn main() {
         (
             "gate_m6::gpui_toolbar_splits_into_a_header_bar_per_pane",
             gate_m6::gpui_toolbar_splits_into_a_header_bar_per_pane,
+        ),
+        (
+            "gate_m6::gpui_controlled_sidebar_toggles_and_reopens_from_the_app",
+            gate_m6::gpui_controlled_sidebar_toggles_and_reopens_from_the_app,
         ),
         (
             "gate_m6::gpui_pointer_and_shortcut_report_sidebar_visibility",

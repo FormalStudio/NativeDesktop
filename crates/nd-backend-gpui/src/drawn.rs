@@ -85,9 +85,6 @@ impl crate::GpuiBackend {
     pub(crate) fn toggle_pane(&self, scaffold: NodeId) {
         let state = self.state.borrow();
         let Some((pane, p)) = state.sidebar(scaffold) else { return };
-        if p.collapsed {
-            return;
-        }
         if self.narrow_sidebars.borrow().contains(&scaffold) {
             if self.overlaid_sidebars.borrow_mut().insert(scaffold) {
                 state.events.emitter(pane).emit(SidebarRevealed { revealed: true });
@@ -96,7 +93,7 @@ impl crate::GpuiBackend {
             }
         } else {
             let mut hidden = self.hidden_sidebars.borrow_mut();
-            let collapsed = !hidden.remove(&scaffold);
+            let collapsed = !hidden.remove(&scaffold) && !p.collapsed;
             if collapsed {
                 hidden.insert(scaffold);
             }
@@ -248,10 +245,9 @@ impl Build<'_> {
             {
                 return Some(self.overlaid_sidebar(id, node, p, window, cx));
             }
-            // Hidden by the toolbar toggle: WinUI's navigation pane folds to an icon rail,
-            // elsewhere the sidebar goes.
-            let rail = p.role == PaneRole::Sidebar && self.sidebar_hidden(node);
-            let gone = p.role != PaneRole::Content && (p.collapsed || (rail && !fluent));
+            let folded = p.role == PaneRole::Sidebar && self.sidebar_hidden(node);
+            let rail = fluent && folded && !p.edge_reveal;
+            let gone = p.role != PaneRole::Content && !rail && (p.collapsed || folded);
             if p.role == PaneRole::Sidebar && !p.collapsed && p.edge_reveal {
                 self.dock_floated(id);
             }
@@ -262,7 +258,6 @@ impl Build<'_> {
                 self.forget_bounds(node);
                 return Some(div().into_any_element());
             }
-            let rail = rail && !gone;
             let pane = styled(&p.style);
             let pane = match self.dragged_width(id, p) {
                 Some(width) if !rail => pane.w(px(width)),
@@ -938,8 +933,10 @@ impl Build<'_> {
         let Some(parent) = node.parent.and_then(|p| self.nodes.get(&p)) else { return false };
         let rails = self.theme().preset == nd_theme::Preset::Fluent;
         parent.children.iter().filter_map(|c| self.nodes.get(c)).any(|n| {
-            props::<PaneProps>(n).is_some_and(|p| p.role == PaneRole::Sidebar && !p.collapsed)
-                && (rails || !self.sidebar_hidden(n))
+            props::<PaneProps>(n).is_some_and(|p| {
+                p.role == PaneRole::Sidebar
+                    && if self.sidebar_hidden(n) { rails && !p.edge_reveal } else { !p.collapsed }
+            })
         })
     }
 
@@ -1064,8 +1061,6 @@ impl Build<'_> {
         }
     }
 
-    /// Whether the drawn toolbar toggle hid the sidebar of the scaffold `pane` sits in, or the
-    /// scaffold is too narrow for it beside the content.
     fn sidebar_hidden(&self, pane: &Node) -> bool {
         pane.parent.is_some_and(|scaffold| {
             self.backend.hidden_sidebars.borrow().contains(&scaffold)
