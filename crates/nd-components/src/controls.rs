@@ -26,7 +26,8 @@ pub trait ButtonExt: Sized {
     fn prominent(self) -> Self;
     /// No bezel until hovered or pressed.
     fn borderless(self) -> Self;
-    /// A compact, regular-weight text button for a path bar. The bezel appears on hover.
+    /// A regular-weight, borderless path bar button. Layout adds 10 px on each side,
+    /// including around the native AppKit button.
     fn flat(self) -> Self;
     /// The toolbar's own button style.
     fn toolbar_style(self) -> Self;

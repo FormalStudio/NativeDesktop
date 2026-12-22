@@ -55,9 +55,9 @@ The Gallery shows one page per component. Select a component in its source list,
   below the control or above it when there is too little space below. Long tips wrap at
   50 characters or the available width, with 6 px clear at the window edges. Source list
   actions also show their tooltips on hover.
-  For a path bar, use `button("home", "Home").flat()`. It draws a borderless button with
-  regular-weight text and 10 px of padding on each side on GPUI. AppKit uses its native
-  borderless button. Use `.borderless()` to keep the usual text weight and padding.
+  For a path bar, use `button("home", "Home").flat()`. It uses regular-weight text and adds
+  10 px of layout padding on each side, including around AppKit’s native borderless
+  button. Use `.borderless()` to keep the usual text weight and padding.
 - `text_field`, `secure_field`, `search_field`, `text_area`, `combo_box`: the
   AppKit text classes on macOS. The native control owns the text while it has focus, so IME and
   undo work as expected. For an inline rename in a list cell, give the field
