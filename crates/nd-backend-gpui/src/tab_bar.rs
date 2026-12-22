@@ -1,7 +1,6 @@
-//! The drawn tab bar, view switcher and tab overview of the GPUI backends: `AdwTabBar` for a
-//! group window's tabs, tabs attached to the content below them for `tab_strip` with
-//! `TabStyle::Strip` (as Explorer's and GNOME Text Editor's), `AdwInlineViewSwitcher` (a toggle
-//! group) for the other strip styles, and `AdwTabOverview` for a group window's overview. Colours and metrics come from the theme ([`TabLook`]).
+//! Window tabs and Adwaita document strips share the `AdwTabBar` look. Other presets attach
+//! document tabs to the content below. The switcher and overview follow `AdwInlineViewSwitcher`
+//! and `AdwTabOverview`. Colours and metrics come from the theme ([`TabLook`]).
 //!
 //! The builders are pure, as in [`crate::nav`]: a model, a theme and optional input handlers in,
 //! an element out. The host and the strip's arm wire the handlers; goldens render them as they
@@ -188,8 +187,7 @@ pub struct Bar {
     /// Empty parts of the bar move the window.
     pub drag_region: bool,
     pub label: Option<SharedString>,
-    /// The selected tab takes the content's surface and opens into the content below it; the
-    /// rest sit on the header's surface. Otherwise the selected tab is a filled pill.
+    /// A document strip. Outside Adwaita the selected tab opens into the content below.
     pub attached: bool,
     /// A right click on a tab reports [`BarInput::Menu`] instead of passing to the bar's parent.
     pub menus: bool,
@@ -367,8 +365,7 @@ fn flat_button(id: ElementId, look: &TabLook, hover: Hsla, label: &str) -> gpui:
 
 /// The drawn `AdwTabBar`: tabs sharing the bar's width, the selected one filled, a close button
 /// on the selected and the hovered tab, separators between unselected neighbours, and the
-/// `+` and overview buttons at the end. [`Bar::attached`] draws the selected tab in the
-/// content's colour, open at the bottom, with the bar's bottom line under the other tabs only.
+/// `+` and overview buttons at the end.
 pub fn tab_bar_view(
     key: &str,
     bar: &Bar,
@@ -400,7 +397,7 @@ pub(crate) fn tab_bar_at(
             ..BarLayout::default()
         };
     }
-    let attached = bar.attached;
+    let attached = bar.attached && theme.preset != nd_theme::Preset::Adwaita;
     let fluent = look.fluent.filter(|_| attached);
     let (background, hover, selected_fill) = if attached {
         (look.strip, look.strip_hover, look.content)
