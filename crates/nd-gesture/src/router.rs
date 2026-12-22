@@ -66,8 +66,7 @@ struct ScrollSession {
     route: Option<Route>,
     /// Scrollers whose fling the touch caught, released again if they do not win.
     caught: Vec<NodeId>,
-    /// XI2 smooth valuators have no lift event. After [`IMPLICIT_SCROLL_END`] without a
-    /// delta, the next scroll starts where the pointer is.
+    /// Last move of a sequence without a begin, in case the driver omits the stop.
     implicit: Option<f64>,
 }
 
@@ -372,7 +371,9 @@ impl GestureRouter {
     /// One scroll event with the hit path under it, read when a gesture begins and for wheels.
     pub fn scroll(&mut self, input: &ScrollInput, hit: &[HitEntry<'_>]) -> Vec<Output> {
         let mut out = Vec::new();
-        self.end_idle_scroll(input.time, &mut out);
+        if cfg!(target_os = "linux") {
+            self.end_idle_scroll(input.time, &mut out);
+        }
         if let Some(zoom) = self.scroll_zoom(input, hit) {
             out.extend(zoom);
             return out;
@@ -661,10 +662,13 @@ impl GestureRouter {
         if let Some(ScrollSession { implicit: Some(last), .. }) = &self.session
             && now - *last >= IMPLICIT_SCROLL_END
         {
-            let last = *last;
-            self.end_fingers(last, false, out);
-            // No OS momentum follows such a trackpad: the next delta starts a new gesture.
-            self.momentum_target = None;
+            if cfg!(target_os = "linux") {
+                // A pause without an XI2 stop can still have fingers on the touchpad.
+                self.end_fingers(now, true, out);
+            } else {
+                self.end_fingers(*last, false, out);
+                self.momentum_target = None;
+            }
         }
     }
 

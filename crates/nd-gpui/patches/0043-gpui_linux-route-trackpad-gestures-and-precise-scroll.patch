@@ -809,7 +809,7 @@ index ba950348cf0335a2e322e767c61b8a9308f47cf0..2cc5d5fb9ddfd05674ab1c5053f71fd7
      fn seat_devices_survive_capability_changes() {
          // Pointer and keyboard, then a virtual keyboard leaving, coming back, the pointer
 diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
-index 9ce8964ea24909f15f250daecce043603ca1bbe3..ec2d74440e36bceba7ba2864ded2dd19d9b0fa66 100644
+index 9ce8964ea24909f15f250daecce043603ca1bbe3..bdfdb05673466adb0bfbedfc3cd8b6ee3ab4865d 100644
 --- a/crates/gpui_linux/src/linux/x11/client.rs
 +++ b/crates/gpui_linux/src/linux/x11/client.rs
 @@ -161,6 +161,7 @@ pub struct Xdnd {
@@ -836,7 +836,7 @@ index 9ce8964ea24909f15f250daecce043603ca1bbe3..ec2d74440e36bceba7ba2864ded2dd19
  }
 
  pub struct X11ClientState {
-@@ -1387,14 +1388,26 @@ impl X11Client {
+@@ -1387,14 +1388,16 @@ impl X11Client {
 
                  state = self.0.borrow_mut();
                  if let Some(pointer) = state.pointer_device_states.get_mut(&event.sourceid) {
@@ -850,17 +850,7 @@ index 9ce8964ea24909f15f250daecce043603ca1bbe3..ec2d74440e36bceba7ba2864ded2dd19
 -                            modifiers,
 -                        )));
 +                        let scroll = if touchpad {
-+                            // XI2 valuators have no lift event. A run of precise moves lets
-+                            // the consumer infer lift from inactivity.
-+                            gpui::ScrollEvent {
-+                                position,
-+                                delta: ScrollDelta::Pixels(
-+                                    ScrollDelta::Lines(scroll_delta).pixel_delta(px(20.0)),
-+                                ),
-+                                modifiers,
-+                                touch_phase: TouchPhase::Moved,
-+                                source: gpui::ScrollSource::Pointer,
-+                            }
++                            make_touchpad_scroll_event(position, scroll_delta, modifiers)
 +                        } else {
 +                            make_scroll_wheel_event(position, scroll_delta, modifiers)
 +                        };
@@ -868,11 +858,61 @@ index 9ce8964ea24909f15f250daecce043603ca1bbe3..ec2d74440e36bceba7ba2864ded2dd19
                      }
                  }
              }
-@@ -1450,63 +1463,26 @@ impl X11Client {
+@@ -1450,63 +1453,26 @@ impl X11Client {
                      reset_pointer_device_scroll_positions(pointer);
                  }
              }
 -            Event::XinputGesturePinchBegin(event) => {
++            Event::XinputGesturePinchBegin(event)
++            | Event::XinputGesturePinchUpdate(event)
++            | Event::XinputGesturePinchEnd(event) => {
+                 let window = self.get_window(event.event)?;
+                 let mut state = self.0.borrow_mut();
+-                state.pinch_scale = 1.0;
+                 let modifiers = modifiers_from_xinput_info(event.mods);
+                 state.modifiers = modifiers;
+-                let position = point(
+-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
+-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+-                );
++                let input = pinch_event(event, state.scale_factor, &mut state.pinch_scale);
+                 drop(state);
+-                window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {
+-                    position,
+-                    delta: 0.0,
+-                    modifiers,
+-                    phase: gpui::TouchPhase::Started,
+-                }));
++                window.handle_input(PlatformInput::Trackpad(input));
+             }
+-            Event::XinputGesturePinchUpdate(event) => {
++            Event::XinputGestureSwipeBegin(event)
++            | Event::XinputGestureSwipeUpdate(event)
++            | Event::XinputGestureSwipeEnd(event) => {
+                 let window = self.get_window(event.event)?;
+                 let mut state = self.0.borrow_mut();
+-                let modifiers = modifiers_from_xinput_info(event.mods);
+-                state.modifiers = modifiers;
+-                let position = point(
+-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
+-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+-                );
+-                // scale is in FP16.16 format: divide by 65536 to get the float value
+-                let new_absolute_scale = event.scale as f32 / 65536.0;
+-                let previous_scale = state.pinch_scale;
+-                let zoom_delta = new_absolute_scale - previous_scale;
+-                state.pinch_scale = new_absolute_scale;
++                state.modifiers = modifiers_from_xinput_info(event.mods);
++                let input = swipe_event(event, state.scale_factor);
+                 drop(state);
+-                window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {
+-                    position,
+-                    delta: zoom_delta,
+-                    modifiers,
+-                    phase: gpui::TouchPhase::Moved,
+-                }));
+-            }
+-            Event::XinputGesturePinchEnd(event) => {
 -                let window = self.get_window(event.event)?;
 -                let mut state = self.0.borrow_mut();
 -                state.pinch_scale = 1.0;
@@ -887,63 +927,13 @@ index 9ce8964ea24909f15f250daecce043603ca1bbe3..ec2d74440e36bceba7ba2864ded2dd19
 -                    position,
 -                    delta: 0.0,
 -                    modifiers,
--                    phase: gpui::TouchPhase::Started,
--                }));
--            }
--            Event::XinputGesturePinchUpdate(event) => {
-+            Event::XinputGesturePinchBegin(event)
-+            | Event::XinputGesturePinchUpdate(event)
-+            | Event::XinputGesturePinchEnd(event) => {
-                 let window = self.get_window(event.event)?;
-                 let mut state = self.0.borrow_mut();
-                 let modifiers = modifiers_from_xinput_info(event.mods);
-                 state.modifiers = modifiers;
--                let position = point(
--                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
--                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
--                );
--                // scale is in FP16.16 format: divide by 65536 to get the float value
--                let new_absolute_scale = event.scale as f32 / 65536.0;
--                let previous_scale = state.pinch_scale;
--                let zoom_delta = new_absolute_scale - previous_scale;
--                state.pinch_scale = new_absolute_scale;
-+                let input = pinch_event(event, state.scale_factor, &mut state.pinch_scale);
-                 drop(state);
--                window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {
--                    position,
--                    delta: zoom_delta,
--                    modifiers,
--                    phase: gpui::TouchPhase::Moved,
--                }));
-+                window.handle_input(PlatformInput::Trackpad(input));
-             }
--            Event::XinputGesturePinchEnd(event) => {
-+            Event::XinputGestureSwipeBegin(event)
-+            | Event::XinputGestureSwipeUpdate(event)
-+            | Event::XinputGestureSwipeEnd(event) => {
-                 let window = self.get_window(event.event)?;
-                 let mut state = self.0.borrow_mut();
--                state.pinch_scale = 1.0;
--                let modifiers = modifiers_from_xinput_info(event.mods);
--                state.modifiers = modifiers;
--                let position = point(
--                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
--                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
--                );
-+                state.modifiers = modifiers_from_xinput_info(event.mods);
-+                let input = swipe_event(event, state.scale_factor);
-                 drop(state);
--                window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {
--                    position,
--                    delta: 0.0,
--                    modifiers,
 -                    phase: gpui::TouchPhase::Ended,
 -                }));
 +                window.handle_input(PlatformInput::Trackpad(input));
              }
              _ => {}
          };
-@@ -2358,8 +2334,77 @@ fn handle_visibility_changed(mut state: RefMut<'_, X11ClientState>, x_window: xp
+@@ -2358,8 +2324,77 @@ fn handle_visibility_changed(mut state: RefMut<'_, X11ClientState>, x_window: xp
      window.set_visibility(visibility);
  }
 
@@ -1023,7 +1013,7 @@ index 9ce8964ea24909f15f250daecce043603ca1bbe3..ec2d74440e36bceba7ba2864ded2dd19
  }
 
  fn detect_compositor_gpu(
-@@ -2608,6 +2653,15 @@ fn current_pointer_device_states(
+@@ -2608,6 +2643,15 @@ fn current_pointer_device_states(
                      Some((
                          info.deviceid,
                          PointerDeviceState {
@@ -1039,7 +1029,7 @@ index 9ce8964ea24909f15f250daecce043603ca1bbe3..ec2d74440e36bceba7ba2864ded2dd19
                              horizontal: horizontal.unwrap_or_else(Default::default),
                              vertical: vertical.unwrap_or_else(Default::default),
                          },
-@@ -2632,7 +2686,7 @@ fn scroll_data_to_axis_state(
+@@ -2632,7 +2676,7 @@ fn scroll_data_to_axis_state(
  ) -> ScrollAxisState {
      ScrollAxisState {
          valuator_number: Some(data.number),
@@ -1048,7 +1038,7 @@ index 9ce8964ea24909f15f250daecce043603ca1bbe3..ec2d74440e36bceba7ba2864ded2dd19
          scroll_value: old_axis_state_with_valid_scroll_value.and_then(|state| state.scroll_value),
      }
  }
-@@ -2670,10 +2724,10 @@ fn get_axis_scroll_delta_and_update_state(
+@@ -2670,10 +2714,10 @@ fn get_axis_scroll_delta_and_update_state(
  ) -> Option<f32> {
      let axis_index = get_valuator_axis_index(&event.valuator_mask, axis.valuator_number?)?;
      if let Some(axis_value) = event.axisvalues.get(axis_index) {
@@ -1061,7 +1051,39 @@ index 9ce8964ea24909f15f250daecce043603ca1bbe3..ec2d74440e36bceba7ba2864ded2dd19
          axis.scroll_value = Some(new_scroll);
          delta_scroll
      } else {
-@@ -3024,6 +3078,69 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
+@@ -2682,6 +2726,31 @@ fn get_axis_scroll_delta_and_update_state(
+     }
+ }
+
++fn make_touchpad_scroll_event(
++    position: Point<Pixels>,
++    delta: Point<f32>,
++    modifiers: Modifiers,
++) -> gpui::ScrollEvent {
++    // libinput signals stop by repeating the scroll valuators, as in GDK's XI2 handler.
++    let touch_phase = if delta == Point::default() {
++        TouchPhase::Ended
++    } else {
++        TouchPhase::Moved
++    };
++    let delta = if modifiers.shift {
++        point(delta.x + delta.y, 0.0)
++    } else {
++        delta
++    };
++    gpui::ScrollEvent {
++        position,
++        delta: ScrollDelta::Pixels(ScrollDelta::Lines(delta).pixel_delta(px(20.0))),
++        modifiers,
++        touch_phase,
++        source: gpui::ScrollSource::Pointer,
++    }
++}
++
+ fn make_scroll_wheel_event(
+     position: Point<Pixels>,
+     scroll_delta: Point<f32>,
+@@ -3024,6 +3093,98 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
  mod tests {
      use super::*;
 
@@ -1105,6 +1127,35 @@ index 9ce8964ea24909f15f250daecce043603ca1bbe3..ec2d74440e36bceba7ba2864ded2dd19
 +        };
 +        let end = swipe_event(swipe, 1.0);
 +        assert_eq!((end.fingers, end.phase), (3, TouchPhase::Cancelled));
++    }
++
++    #[test]
++    fn trackpad_stop_requires_a_scroll_valuator_and_zero_motion() {
++        let mut pointer = PointerDeviceState {
++            touchpad: true,
++            horizontal: ScrollAxisState::default(),
++            vertical: ScrollAxisState {
++                valuator_number: Some(3),
++                multiplier: 1.0,
++                ..Default::default()
++            },
++        };
++        let mut phase = |event: &xinput::MotionEvent| {
++            let delta = get_scroll_delta_and_update_state(&mut pointer, event)?;
++            Some(make_touchpad_scroll_event(Point::default(), delta, Modifiers::none()).touch_phase)
++        };
++        let mut event = xinput::MotionEvent {
++            valuator_mask: vec![8],
++            axisvalues: vec![xinput::Fp3232::default()],
++            ..Default::default()
++        };
++        assert_eq!(phase(&event), None);
++        event.axisvalues[0].frac = 1 << 24;
++        assert_eq!(phase(&event), Some(TouchPhase::Moved));
++        event.valuator_mask[0] = 1;
++        assert_eq!(phase(&event), None);
++        event.valuator_mask[0] = 8;
++        assert_eq!(phase(&event), Some(TouchPhase::Ended));
 +    }
 +
 +    #[test]

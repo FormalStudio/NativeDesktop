@@ -1419,17 +1419,7 @@ impl X11Client {
                     drop(state);
                     if let Some(scroll_delta) = scroll_delta {
                         let scroll = if touchpad {
-                            // XI2 valuators have no lift event. A run of precise moves lets
-                            // the consumer infer lift from inactivity.
-                            gpui::ScrollEvent {
-                                position,
-                                delta: ScrollDelta::Pixels(
-                                    ScrollDelta::Lines(scroll_delta).pixel_delta(px(20.0)),
-                                ),
-                                modifiers,
-                                touch_phase: TouchPhase::Moved,
-                                source: gpui::ScrollSource::Pointer,
-                            }
+                            make_touchpad_scroll_event(position, scroll_delta, modifiers)
                         } else {
                             make_scroll_wheel_event(position, scroll_delta, modifiers)
                         };
@@ -2773,6 +2763,31 @@ fn get_axis_scroll_delta_and_update_state(
     }
 }
 
+fn make_touchpad_scroll_event(
+    position: Point<Pixels>,
+    delta: Point<f32>,
+    modifiers: Modifiers,
+) -> gpui::ScrollEvent {
+    // libinput signals stop by repeating the scroll valuators, as in GDK's XI2 handler.
+    let touch_phase = if delta == Point::default() {
+        TouchPhase::Ended
+    } else {
+        TouchPhase::Moved
+    };
+    let delta = if modifiers.shift {
+        point(delta.x + delta.y, 0.0)
+    } else {
+        delta
+    };
+    gpui::ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(ScrollDelta::Lines(delta).pixel_delta(px(20.0))),
+        modifiers,
+        touch_phase,
+        source: gpui::ScrollSource::Pointer,
+    }
+}
+
 fn make_scroll_wheel_event(
     position: Point<Pixels>,
     scroll_delta: Point<f32>,
@@ -3159,6 +3174,35 @@ mod tests {
         };
         let end = swipe_event(swipe, 1.0);
         assert_eq!((end.fingers, end.phase), (3, TouchPhase::Cancelled));
+    }
+
+    #[test]
+    fn trackpad_stop_requires_a_scroll_valuator_and_zero_motion() {
+        let mut pointer = PointerDeviceState {
+            touchpad: true,
+            horizontal: ScrollAxisState::default(),
+            vertical: ScrollAxisState {
+                valuator_number: Some(3),
+                multiplier: 1.0,
+                ..Default::default()
+            },
+        };
+        let mut phase = |event: &xinput::MotionEvent| {
+            let delta = get_scroll_delta_and_update_state(&mut pointer, event)?;
+            Some(make_touchpad_scroll_event(Point::default(), delta, Modifiers::none()).touch_phase)
+        };
+        let mut event = xinput::MotionEvent {
+            valuator_mask: vec![8],
+            axisvalues: vec![xinput::Fp3232::default()],
+            ..Default::default()
+        };
+        assert_eq!(phase(&event), None);
+        event.axisvalues[0].frac = 1 << 24;
+        assert_eq!(phase(&event), Some(TouchPhase::Moved));
+        event.valuator_mask[0] = 1;
+        assert_eq!(phase(&event), None);
+        event.valuator_mask[0] = 8;
+        assert_eq!(phase(&event), Some(TouchPhase::Ended));
     }
 
     #[test]

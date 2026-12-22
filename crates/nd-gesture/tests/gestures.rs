@@ -93,17 +93,7 @@ mod gate_m4 {
         let on_sidebar = [HitEntry { node: sidebar, gestures: &set, bounds: Rect::new(0., 0., 300., 600.) }];
         let on_thread = [HitEntry { node: thread, gestures: &set, bounds: Rect::new(300., 0., 400., 600.) }];
         let moved = |router: &mut GestureRouter, hit: &[HitEntry<'_>], t: f64| {
-            router.scroll(
-                &ScrollInput {
-                    position: p(10., 10.),
-                    delta: p(0., 10.),
-                    phase: ScrollPhase::Changed,
-                    momentum: MomentumPhase::None,
-                    time: t,
-                    modifiers: KeyModifiers::default(),
-                },
-                hit,
-            );
+            router.scroll(&scroll(ScrollPhase::Changed, p(0., 10.), t), hit);
         };
         let mut t = 0.;
         for _ in 0..10 {
@@ -112,8 +102,12 @@ mod gate_m4 {
         }
         assert!(router.scroll_offset(sidebar).y > 0., "the sidebar follows the fingers");
         assert!(router.needs_frame(), "frames keep coming while the gesture may still be live");
+        let paused = router.scroll_offset(sidebar);
         let (_, end) = run(&mut router, sidebar, t, 120.);
-        assert!(!router.needs_frame(), "the gesture ended and its fling settled by {end}");
+        if cfg!(target_os = "linux") {
+            assert_eq!(router.scroll_offset(sidebar), paused, "a pause is not a fling");
+        }
+        assert!(!router.needs_frame(), "the gesture settled by {end}");
         let settled = router.scroll_offset(sidebar).y;
         t = end + 0.5;
         for _ in 0..10 {
@@ -124,19 +118,29 @@ mod gate_m4 {
         assert_eq!(router.scroll_offset(sidebar).y, settled, "and the sidebar stays put");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xi2_only_an_explicit_stop_can_navigate() {
+        let mut router = GestureRouter::default();
+        let page = GestureSet { navigate: true, ..GestureSet::default() };
+        let hit = [HitEntry { node: NodeId(1), gestures: &page, bounds: BOUNDS }];
+        router.scroll(&scroll(ScrollPhase::Changed, p(-220., 0.), 0.), &hit);
+        assert!(router.step(0.11).is_empty());
+        assert!(lift(&mut router, 0.12).is_empty());
+        router.scroll(&scroll(ScrollPhase::Changed, p(-220., 0.), 1.), &hit);
+        assert_eq!(
+            lift(&mut router, 1.01),
+            [Output::Event(NodeId(1), GestureEvent::Navigate(NavigateEvent { direction: SwipeDirection::Back }))]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn xi2_retargets_after_a_pause_even_before_the_next_frame() {
         let mut router = GestureRouter::default();
         let page = GestureSet { swipe_page: true, ..GestureSet::default() };
         let mut moved = |node, time| {
-            let input = ScrollInput {
-                position: p(10., 10.),
-                delta: p(-250., 0.),
-                phase: ScrollPhase::Changed,
-                momentum: MomentumPhase::None,
-                time,
-                modifiers: KeyModifiers::default(),
-            };
+            let input = scroll(ScrollPhase::Changed, p(-250., 0.), time);
             router.scroll(&input, &[HitEntry { node, gestures: &page, bounds: BOUNDS }])
         };
         moved(NodeId(1), 0.);
@@ -144,7 +148,7 @@ mod gate_m4 {
         assert!(matches!(
             out.as_slice(),
             [
-                Output::Event(NodeId(1), GestureEvent::SwipePage(SwipePageEvent { phase: GesturePhase::Ended, .. })),
+                Output::Event(NodeId(1), GestureEvent::SwipePage(SwipePageEvent { phase: GesturePhase::Cancelled, .. })),
                 Output::Event(NodeId(2), GestureEvent::SwipePage(SwipePageEvent { phase: GesturePhase::Began, .. })),
             ]
         ));
