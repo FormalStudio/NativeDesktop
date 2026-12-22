@@ -254,30 +254,58 @@ fn gtk_colors() -> PaletteRefinement {
     css_file().and_then(|path| std::fs::read_to_string(path).ok()).map(|s| colors(&s)).unwrap_or_default()
 }
 
-fn colors(css: &str) -> PaletteRefinement {
+fn css_hex(value: &str) -> Option<Hsla> {
+    let hex = value.trim().strip_prefix('#')?;
+    if hex.len() == 3 {
+        return parse_hex(&hex.chars().flat_map(|c| [c, c]).collect::<String>());
+    }
+    parse_hex(hex)
+}
+
+fn colors(mut css: &str) -> PaletteRefinement {
+    let mut source = String::new();
+    while let Some((before, comment)) = css.split_once("/*") {
+        source.push_str(before);
+        source.push(' ');
+        css = comment.split_once("*/").map_or("", |(_, after)| after);
+    }
+    source.push_str(css);
+
     let mut p = PaletteRefinement::default();
-    for line in css.lines() {
-        let Some(def) = line.trim().strip_prefix("@define-color ") else { continue };
-        let Some((key, value)) = def.split_once(char::is_whitespace) else { continue };
-        let Some(color) = parse_hex(value.trim().trim_end_matches(';')) else { continue };
+    let mut unknown_window = false;
+    let mut unknown_accent = false;
+    for statement in source.split([';', '}']) {
+        let mut words = statement.split_whitespace();
+        let (Some("@define-color"), Some(key)) = (words.next(), words.next()) else { continue };
+        let color = words.next().and_then(css_hex);
         match key {
-            "window_bg_color" => p.surface = Some(color),
-            "sidebar_bg_color" => p.surface_sidebar = Some(color),
-            "card_bg_color" => p.surface_raised = Some(color),
-            "popover_bg_color" => p.surface_overlay = Some(color),
-            "window_fg_color" => {
-                p.text_primary = Some(color);
-                p.text_secondary = Some(with_alpha(color, 0.7));
-                p.text_tertiary = Some(with_alpha(color, 0.5));
+            "window_bg_color" => {
+                unknown_window = color.is_none();
+                p.surface = color;
             }
-            "accent_bg_color" => p.accent = Some(color),
-            "accent_fg_color" => p.on_accent = Some(color),
-            "destructive_bg_color" => p.danger = Some(color),
-            "success_bg_color" => p.success = Some(color),
-            "warning_bg_color" => p.warning = Some(color),
+            "sidebar_bg_color" => p.surface_sidebar = color,
+            "card_bg_color" => p.surface_raised = color,
+            "popover_bg_color" => p.surface_overlay = color,
+            "window_fg_color" => p.text_primary = color,
+            "accent_bg_color" => {
+                unknown_accent = color.is_none();
+                p.accent = color;
+            }
+            "accent_fg_color" => p.on_accent = color,
+            "destructive_bg_color" => p.danger = color,
+            "success_bg_color" => p.success = color,
+            "warning_bg_color" => p.warning = color,
             _ => {}
         }
     }
+    if unknown_window {
+        p.text_primary = None;
+    }
+    if unknown_accent {
+        p.on_accent = None;
+    }
+    p.text_secondary = p.text_primary.map(|c| with_alpha(c, 0.7));
+    p.text_tertiary = p.text_primary.map(|c| with_alpha(c, 0.5));
     p
 }
 
@@ -306,6 +334,33 @@ mod tests {
     fn gnome_accent_names_map_to_libadwaitas_colours() {
         assert_eq!(named_accent("teal"), parse_hex("#2190a4"));
         assert!(named_accent("chartreuse").is_none());
+    }
+
+    #[test]
+    fn gtk_definitions_ignore_comments_and_share_lines() {
+        let p = colors(
+            "/* old theme
+            @define-color accent_bg_color #123456;
+            */ @define-color window_bg_color #abc; @define-color window_fg_color /* ink */ #123;",
+        );
+        assert_eq!(p.accent, None);
+        assert_eq!(p.surface, parse_hex("#aabbcc"));
+        assert_eq!(p.text_primary, parse_hex("#112233"));
+    }
+
+    #[test]
+    fn unknown_background_never_exports_its_foreground_to_both_schemes() {
+        for bg in ["rgba(0, 0, 0, 1)", "black", "@dark"] {
+            let p = colors(&format!(
+                "@define-color window_fg_color #ffffff;
+                @define-color window_bg_color {bg}; @define-color accent_bg_color {bg};
+                @define-color accent_fg_color #fff;"
+            ));
+            assert_eq!(p.text_primary, None);
+            assert_eq!(p.text_secondary, None);
+            assert_eq!(p.text_tertiary, None);
+            assert_eq!(p.on_accent, None);
+        }
     }
 
     #[test]
