@@ -277,10 +277,12 @@ fn form_field_shows_help_until_an_error_replaces_it() {
     let mut rig = Rig::new(Rows::default(), field_view);
     let labels = labels_of(&rig);
     let texts: Vec<_> = labels.iter().map(|l| (l.text.as_ref(), l.text_style, l.tone)).collect();
+    // WinUI field headers are regular weight.
+    let header = if cfg!(target_os = "windows") { TextStyle::Body } else { TextStyle::Headline };
     assert_eq!(
         texts,
         [
-            ("Email", TextStyle::Headline, LabelTone::Primary),
+            ("Email", header, LabelTone::Primary),
             ("Used for receipts", TextStyle::Footnote, LabelTone::Secondary)
         ]
     );
