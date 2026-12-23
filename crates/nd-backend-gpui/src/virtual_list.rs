@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use nd_core::{NodeId, Rect};
+use nd_core::{NodeId, Rect, WindowId};
 use nd_gpui::gpui::{
     self, AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, ElementId, GlobalElementId, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
@@ -79,6 +79,8 @@ pub struct Presenter {
     /// The y in window coordinates of the line between rows a drag over the list would drop
     /// into.
     pub(crate) drop_line: Option<f32>,
+    /// The row a menu key scrolled to, whose menu opens once a frame has painted it.
+    pub(crate) menu_due: Option<(WindowId, RowId)>,
 }
 
 impl Presenter {
@@ -604,6 +606,9 @@ impl gpui::Element for VirtualList {
         }
         state.painted = painted;
         state.viewport = rect(view);
+        if state.menu_due.is_some_and(|(_, row)| crate::menu_keys::shown(state, row).is_some()) {
+            (self.wake)(cx);
+        }
         if state.seen != self.props.selected {
             state.seen = self.props.selected.clone();
             if state.reported != self.props.selected {

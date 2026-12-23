@@ -590,12 +590,42 @@ mod gate_m4_overlays {
             key(&mut o, "enter");
             assert_eq!(o.host.read(|app| o.scene.read(app).chosen), 1, "{preset:?}: the first enabled item ran");
 
+            for (row, menu) in [("up", None), ("down", Some(vec!["Open".into(), "Rename".into()]))] {
+                key(&mut o, row);
+                scroll_files(&mut o, f64::MAX);
+                assert!(by_test_id(&o.host, o.window, "file-2").and_then(|n| n.bounds).is_none(), "out of view");
+                key(&mut o, "menu");
+                assert_eq!(menu_rows(&o), menu, "{preset:?}: {row}: the row's own menu, never the list's");
+                key(&mut o, "escape");
+            }
+            opens_from_out_of_view(&mut o);
+
             // A right click leaves the keyboard on no item.
             let row = center(&o.host, o.window, "file-2");
             post(&mut o, click(row, GpuiButton::Right));
             key(&mut o, "enter");
-            assert_eq!(o.host.read(|app| o.scene.read(app).chosen), 1, "{preset:?}: a right click highlights nothing");
+            assert_eq!(o.host.read(|app| o.scene.read(app).chosen), 2, "{preset:?}: a right click highlights nothing");
         }
+    }
+
+    /// The row scrolls in, its menu opens under it, and Enter runs its first enabled item.
+    #[cfg(not(target_os = "macos"))]
+    fn opens_from_out_of_view(o: &mut Opened) {
+        let chosen = o.host.read(|app| o.scene.read(app).chosen);
+        scroll_files(o, f64::MAX);
+        key(o, "contextmenu");
+        opens_under(o, "file-2");
+        key(o, "enter");
+        assert_eq!(o.host.read(|app| o.scene.read(app).chosen), chosen + 1);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn scroll_files(o: &mut Opened, to: f64) {
+        let files = o.host.read(|app| o.scene.read(app).files.clone()).expect("files");
+        files.handle().0.borrow_mut().scroll_to_offset(to);
+        let scene = o.scene.clone();
+        o.cx.update(|cx| o.host.update(cx, |app| scene.update(app, |_, cx| cx.notify())));
+        settle(&mut o.cx, &o.host);
     }
 
     #[cfg(not(target_os = "macos"))]

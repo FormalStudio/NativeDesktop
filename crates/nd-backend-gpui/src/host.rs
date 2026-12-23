@@ -429,6 +429,7 @@ impl Inner {
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let Some(inner) = weak.upgrade() else { return };
             let Some(id) = inner.backend.window_for(window.window_handle()) else { return };
+            inner.backend.forget_due_menu(id);
             if let Some(diag) = nd_diag::global() {
                 diag.record_input(InputRecord {
                     t: inner.origin.elapsed().as_secs_f64(),
@@ -577,6 +578,9 @@ impl Inner {
     }
 
     fn pump(self: &Rc<Self>, cx: &mut gpui::App) {
+        if let Ok(app) = self.app.try_borrow() {
+            self.backend.open_due_menus(|window| app.focused(window));
+        }
         let actions = self.backend.take_actions();
         if !actions.is_empty()
             && let Ok(mut app) = self.app.try_borrow_mut()
@@ -1641,6 +1645,7 @@ impl Inner {
                     eprintln!("nd: press {}", press_line(event));
                 }
                 fresh.clear_swallow(id);
+                fresh.forget_due_menu(id);
                 fresh.invoker.borrow_mut().remove(&id);
                 fresh.forget_menu(id);
                 if fresh.hide_key_tips(id) {
