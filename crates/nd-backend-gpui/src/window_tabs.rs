@@ -407,7 +407,7 @@ impl Inner {
         let size = if shown && !self.single_canvas {
             let header =
                 if !under_title && self.hooks.title_bar(selected, window).is_some() { look.bar_height() } else { 0. };
-            window.set_client_titlebar_height(px(header));
+            self.set_header(selected, header, window);
             if let Some(s) = self.groups.borrow_mut().surfaces.get_mut(&surface) {
                 s.header_height = header;
             }
@@ -716,6 +716,7 @@ impl Inner {
                         });
                     }
                 }
+                WindowCommand::Resize(size) => self.resize_content(id, size, cx),
                 WindowCommand::ToggleTabOverview => {
                     let Some(s) = surface else { continue };
                     if let Some(s) = self.groups.borrow_mut().surfaces.get_mut(&s) {

@@ -1,7 +1,7 @@
 //! An action dispatched from inside an event handler (a button's click) reaches listeners that
 //! need the window, which that handler holds, and they can move focus.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use nd_gpui::gpui::{self, actions};
@@ -44,6 +44,81 @@ fn a_click_can_dispatch_an_action_that_needs_the_window_and_focus() {
     cx.run_until_idle();
     assert_eq!(ran.get(), 1, "the listener ran once the click handler returned");
     assert_eq!(cx.focused(window.id()), Some(node(&cx, "field")), "and its focus request landed");
+}
+
+actions!(dispatch_test, [Pick, First, Second, Nested]);
+
+/// A menu's focused row, whose Return dispatches the row's own actions to listeners around it.
+struct Menu {
+    ran: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl Render for Menu {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let log = |name: &'static str| {
+            let ran = self.ran.clone();
+            move || ran.borrow_mut().push(name)
+        };
+        let (picked, first, second, nested) = (log("pick"), log("first"), log("second"), log("nested"));
+        v_flex()
+            .on_action(cx.listener(move |_, _: &First, window, cx| {
+                cx.dispatch_action(window.id(), &Nested);
+                first();
+            }))
+            .on_action(cx.listener(move |_, _: &Second, _, _| second()))
+            .on_action(cx.listener(move |_, _: &Nested, _, _| nested()))
+            .child(div().id("row").focusable().key_context("Row").on_action(move |_: &Pick, window, cx| {
+                assert!(cx.dispatch_action(window.id(), &First));
+                assert!(cx.dispatch_action(window.id(), &Second));
+                picked();
+            }))
+    }
+}
+
+/// Dispatched from a key press, with no native event behind it to drain the queue.
+#[test]
+fn actions_dispatched_by_an_actions_handler_run_after_it_in_order() {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let mut cx = TestApp::new();
+    cx.bind_keys([KeyBinding::new("enter", Pick, Some("Row"))]);
+    let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Menu { ran: ran.clone() })).id();
+    assert!(cx.focus_id(window, "row"));
+    cx.dispatch_keystroke(window, &Keystroke::parse("enter").expect("key"));
+    assert_eq!(*ran.borrow(), ["pick", "first", "second", "nested"]);
+}
+
+/// Two fields, and a listener that moves focus between the actions it dispatches.
+struct Fields {
+    ran: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl Render for Fields {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let field = |id: &'static str| {
+            let ran = self.ran.clone();
+            div().id(id).focusable().on_action(move |_: &First, _, _| ran.borrow_mut().push(id))
+        };
+        v_flex()
+            .on_action(|_: &Pick, window, cx| {
+                cx.dispatch_action(window.id(), &First);
+                window.focus_id(cx, "b");
+                cx.dispatch_action(window.id(), &First);
+            })
+            .child(field("a"))
+            .child(field("b"))
+    }
+}
+
+#[test]
+fn focus_moves_between_the_actions_a_handler_dispatches() {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let mut cx = TestApp::new();
+    let window =
+        cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Fields { ran: ran.clone() })).id();
+    assert!(cx.focus_id(window, "a"));
+    assert!(cx.dispatch_action(window, &Pick));
+    assert_eq!(*ran.borrow(), ["a", "b"]);
+    assert_eq!(cx.focused(window), Some(node(&cx, "b")));
 }
 
 struct Plain;

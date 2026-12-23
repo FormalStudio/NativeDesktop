@@ -2708,6 +2708,10 @@ pub struct WindowOptions {
     /// windows: a file chooser over the app that asked for it.
     pub foreign_parent: Option<ForeignParent>,
 
+    /// The app's own window that a [`WindowKind::Floating`] or [`WindowKind::Dialog`] window is a
+    /// child of, in place of the focused one (Linux). On Windows it owns a floating window.
+    pub parent: Option<AnyWindowHandle>,
+
     /// Whether the window can be moved by the user. When `false`, the user cannot drag
     /// the window (on macOS this sets `NSWindow.isMovable`, which also disables the
     /// Window-menu tiling items); programmatic moves are still allowed.
@@ -2800,6 +2804,12 @@ pub struct WindowParams {
 
     #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
     pub foreign_parent: Option<ForeignParent>,
+
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "freebsd", target_os = "windows")),
+        allow(dead_code)
+    )]
+    pub parent: Option<AnyWindowHandle>,
 
     /// Whether the window should be movable by the user
     #[cfg_attr(any(target_os = "linux", target_os = "freebsd"), allow(dead_code))]
@@ -2896,6 +2906,7 @@ impl Default for WindowOptions {
             show: true,
             kind: WindowKind::Normal,
             foreign_parent: None,
+            parent: None,
             is_movable: true,
             app_owns_titlebar_drag: false,
             inactive_frame_interval: Some(Duration::from_micros(33_333)),

@@ -192,6 +192,16 @@ struct Slot {
 pub(crate) struct WindowSlot {
     pub window: Option<Window>,
     pub tree: Option<Tree>,
+    /// The window a floating one is over.
+    over: Option<WindowId>,
+    min_size: Option<nd_gpui::gpui::Size<nd_gpui::gpui::Pixels>>,
+}
+
+/// What waits in [`App::deferred`].
+enum Deferred {
+    Action(Box<dyn Action>),
+    /// The element id to focus.
+    Focus(String),
 }
 
 pub struct App {
@@ -213,13 +223,17 @@ pub struct App {
     bindings: Vec<KeyBinding>,
     /// Set by [`App::propagate`] inside an `on_action` listener.
     pub(crate) propagate_action: bool,
-    /// Actions dispatched while their window was lent to a native event handler (a button's
-    /// click dispatching a menu command): listeners need that window, so they run once the
-    /// handler hands it back.
-    deferred_actions: Vec<(WindowId, Box<dyn Action>)>,
-    /// Focus requests by element id made while the window's dispatch tree was leased to an action
-    /// listener: they land once the tree is back.
-    deferred_focus: Vec<(WindowId, String)>,
+    /// Actions dispatched and focus requested while their window or its dispatch tree was lent to
+    /// a handler (a button's click, another action's listener), oldest first: they need both, so
+    /// they run once the handler hands them back.
+    deferred: Vec<(WindowId, Deferred)>,
+    /// Windows closed while an entity was being updated: their views and the observers a close
+    /// runs may need it, so they close once effects flush.
+    deferred_closes: Vec<WindowId>,
+    /// Entities and globals being updated or built now. Effects wait until there are none.
+    leases: usize,
+    /// Elements to scroll into view, by id, once the next frame has mounted and laid them out.
+    scrolls: Vec<(WindowId, String)>,
     /// The views rendering now, innermost last.
     pub(crate) rendering: Vec<EntityId>,
     /// The window whose views are rendering or whose handlers are running.
@@ -268,8 +282,10 @@ impl App {
             events,
             bindings: Vec::new(),
             propagate_action: false,
-            deferred_actions: Vec::new(),
-            deferred_focus: Vec::new(),
+            deferred: Vec::new(),
+            deferred_closes: Vec::new(),
+            leases: 0,
+            scrolls: Vec::new(),
             rendering: Vec::new(),
             current_window: None,
             moved: HashSet::new(),
@@ -336,8 +352,10 @@ impl App {
         let alive = Rc::new(());
         self.entities.insert(id, Slot { value: None, alive: Rc::downgrade(&alive), type_name: type_name::<T>() });
         let entity = Entity { id, alive, _type: PhantomData };
+        self.leases += 1;
         let mut cx = Context { app: self, entity: entity.downgrade() };
         let value = build(&mut cx);
+        self.leases -= 1;
         self.entities.get_mut(&id).expect("entity slot").value = Some(Box::new(value));
         entity
     }
@@ -357,7 +375,9 @@ impl App {
             panic!("{} {id:?} is already being updated", slot.type_name);
         };
         let mut value = value.downcast::<T>().expect("entity type");
+        self.leases += 1;
         let result = f(&mut value, &mut Context { app: self, entity });
+        self.leases -= 1;
         self.entities.get_mut(&id).expect("entity slot").value = Some(value);
         result
     }
@@ -401,7 +421,9 @@ impl App {
     pub fn update_global<G: 'static, R>(&mut self, f: impl FnOnce(&mut G, &mut App) -> R) -> R {
         let mut global =
             self.globals.remove(&TypeId::of::<G>()).unwrap_or_else(|| panic!("no global {}", type_name::<G>()));
+        self.leases += 1;
         let result = f(global.downcast_mut().expect("global type"), self);
+        self.leases -= 1;
         self.globals.insert(TypeId::of::<G>(), global);
         result
     }
@@ -410,9 +432,11 @@ impl App {
         self.globals.contains_key(&TypeId::of::<G>())
     }
 
-    /// Runs observers of notified entities and drops entities no handle refers to.
+    /// Runs what an update put off (windows it closed, actions it dispatched) and the observers
+    /// of notified entities, and drops entities no handle refers to. Inside an entity's update
+    /// it does nothing: those effects may need the entity, so they wait for the flush after it.
     pub fn flush_effects(&mut self) {
-        if self.flushing {
+        if self.flushing || self.leases > 0 {
             return;
         }
         self.flushing = true;
@@ -430,11 +454,38 @@ impl App {
             while let Some(id) = self.notified.pop_front() {
                 self.run_observers(id);
             }
-            if !self.release_dropped() && self.notified.is_empty() {
+            for id in std::mem::take(&mut self.deferred_closes) {
+                self.close_now(id);
+            }
+            let acted = self.run_deferred();
+            if !self.release_dropped() && !acted && self.notified.is_empty() && self.deferred_closes.is_empty() {
                 break;
             }
         }
         self.flushing = false;
+    }
+
+    /// Runs what was deferred for the windows that are back in their slots, in the order it was
+    /// asked for. Returns whether any ran.
+    fn run_deferred(&mut self) -> bool {
+        let mut ran = false;
+        for (window, what) in std::mem::take(&mut self.deferred) {
+            let Some(slot) = self.windows.get(&window) else { continue };
+            if slot.window.is_none() || slot.tree.is_none() {
+                self.deferred.push((window, what));
+                continue;
+            }
+            match what {
+                Deferred::Action(action) => {
+                    self.with_dispatch(window, false, |tree, app| tree.dispatch_action(&*action, app));
+                }
+                Deferred::Focus(id) => {
+                    self.focus_now(window, &id);
+                }
+            }
+            ran = true;
+        }
+        ran
     }
 
     fn run_observers(&mut self, id: EntityId) {
@@ -486,7 +537,12 @@ impl App {
         let entity = build(&mut window, self);
         let tree = Tree::new(id, root, window.viewport_size(), entity.clone().into(), self.bindings.clone());
         self.dirty.insert(entity.entity_id());
-        self.windows.insert(id, WindowSlot { window: Some(window), tree: Some(tree) });
+        let over = match options.kind {
+            crate::WindowKind::Floating { parent } => Some(parent),
+            _ => None,
+        };
+        let slot = WindowSlot { window: Some(window), tree: Some(tree), over, min_size: options.min_size };
+        self.windows.insert(id, slot);
         WindowHandle::new(id, entity)
     }
 
@@ -560,10 +616,14 @@ impl App {
     }
 
     /// Bubbles `action` from the window's focused node to its root. Menus and toolbar items
-    /// dispatch through here. Returns whether a listener handled it.
+    /// dispatch through here. Returns whether a listener handled it. Called while an entity is
+    /// being updated or a handler holds the window, another action's listener included, it waits
+    /// for them to finish, since its own listeners may need either, and returns true for any open
+    /// window. Actions that wait run in the order they were dispatched.
     pub fn dispatch_action(&mut self, window: WindowId, action: &dyn Action) -> bool {
-        if self.windows.get(&window).is_some_and(|slot| slot.window.is_none()) {
-            self.deferred_actions.push((window, action.boxed_clone()));
+        let Some(slot) = self.windows.get(&window) else { return false };
+        if self.leases > 0 || slot.window.is_none() || slot.tree.is_none() {
+            self.deferred.push((window, Deferred::Action(action.boxed_clone())));
             return true;
         }
         self.with_dispatch(window, false, |tree, app| tree.dispatch_action(action, app))
@@ -626,22 +686,42 @@ impl App {
 
     /// Moves the window's focus to the element given `.id(id)`, or to its first focusable
     /// descendant when it is not focusable itself. False when none is mounted or nothing there
-    /// takes focus. Inside an action listener the tree is out, so the request waits for it.
+    /// takes focus. Inside an action listener the request waits for the listener to finish, and
+    /// after [`Self::dispatch_action`] for an action that waits, and returns true.
     pub fn focus_id(&mut self, window: WindowId, id: &str) -> bool {
-        if self.windows.get(&window).is_some_and(|w| w.tree.is_none()) {
-            self.deferred_focus.push((window, id.to_owned()));
+        let Some(slot) = self.windows.get(&window) else { return false };
+        if slot.tree.is_none() || self.deferred.iter().any(|(w, _)| *w == window) {
+            self.deferred.push((window, Deferred::Focus(id.to_owned())));
             return true;
         }
+        self.focus_now(window, id)
+    }
+
+    fn focus_now(&mut self, window: WindowId, id: &str) -> bool {
         let node = self.windows.get(&window).and_then(|w| w.tree.as_ref()).and_then(|t| t.focus_target(id));
         node.is_some_and(|node| self.focus(window, node))
     }
 
     /// Scrolls the element given `.id(id)` into view: a list to its row, and every scroll view
-    /// around it, horizontal ones included, until it shows. False when none is mounted or
-    /// nothing around it scrolls.
-    pub fn scroll_into_view(&mut self, window: WindowId, id: &str) -> bool {
-        let Some((node, _)) = self.node_with_id(window, id) else { return false };
-        self.perform(node, &crate::semantics::SemanticAction::ScrollIntoView).is_ok()
+    /// around it, horizontal ones included, until it shows. It happens in the window's next
+    /// frame, against that frame's layout, so the element may be one the same update adds.
+    /// Nothing happens when that frame mounts no such element or nothing around it scrolls.
+    pub fn scroll_into_view(&mut self, window: WindowId, id: &str) {
+        if self.windows.contains_key(&window) {
+            self.scrolls.push((window, id.to_owned()));
+        }
+    }
+
+    /// Carries out the scrolls asked for in the windows just drawn.
+    fn run_scrolls(&mut self, drawn: &[WindowId]) {
+        let (now, later) = std::mem::take(&mut self.scrolls).into_iter().partition(|(w, _)| drawn.contains(w));
+        self.scrolls = later;
+        let now: Vec<(WindowId, String)> = now;
+        for (window, id) in now {
+            if let Some((node, _)) = self.node_with_id(window, &id) {
+                let _ = self.perform(node, &crate::semantics::SemanticAction::ScrollIntoView);
+            }
+        }
     }
 
     pub fn blur(&mut self, window: WindowId) {
@@ -763,6 +843,19 @@ impl App {
         self.backend.set_window_title(id, &title);
     }
 
+    /// Asks for a content size for an open window, no smaller than its
+    /// [`WindowOptions::min_size`]. The top-left corner stays put. A window the OS sizes
+    /// (maximized, tiled or fullscreen) keeps its size. [`Window::viewport_size`] follows once
+    /// the platform has resized it.
+    pub fn set_window_size(&mut self, id: WindowId, size: nd_gpui::gpui::Size<nd_gpui::gpui::Pixels>) {
+        let min = match self.windows.get(&id) {
+            Some(slot) => slot.min_size.unwrap_or_default(),
+            None => return,
+        };
+        let size = Size { width: size.width.max(min.width).as_f32(), height: size.height.max(min.height).as_f32() };
+        self.window_command(id, crate::backend::WindowCommand::Resize(size));
+    }
+
     /// Whether the app quits once its last window closes (the default). An app with a tray
     /// item turns it off to keep running behind the item with no window open.
     pub fn set_quit_when_windows_close(&mut self, quit: bool) {
@@ -852,13 +945,28 @@ impl App {
         self.windows.get_mut(&window)?.tree.as_mut()?.lift(id, frame)
     }
 
-    /// Closes the window: releases its retained tree in one last transaction.
+    /// Closes the window, and the [`Floating`](crate::WindowKind::Floating) ones over it.
+    /// Called while an entity is being updated, it closes them when that update's effects run.
     pub fn close_window(&mut self, id: WindowId) {
+        if self.leases > 0 {
+            self.deferred_closes.push(id);
+            return;
+        }
+        self.close_now(id);
+        self.flush_effects();
+    }
+
+    /// Releases the window's retained tree in one last transaction.
+    fn close_now(&mut self, id: WindowId) {
         let Some(slot) = self.windows.remove(&id) else { return };
+        self.scrolls.retain(|(window, _)| *window != id);
         if let Some(tree) = slot.tree {
             tree.close(self);
         }
-        self.flush_effects();
+        let over: Vec<WindowId> = self.windows.iter().filter(|(_, w)| w.over == Some(id)).map(|(w, _)| *w).collect();
+        for window in over {
+            self.close_now(window);
+        }
     }
 
     pub fn window_ids(&self) -> impl Iterator<Item = WindowId> + '_ {
@@ -953,6 +1061,7 @@ impl App {
     /// A frame would do work without the clock moving on.
     fn needs_render(&self) -> bool {
         self.dirty.iter().any(|e| self.view_windows.contains_key(e))
+            || self.scrolls.iter().any(|(w, _)| self.backend.hosts(*w))
             || self.windows.values().any(|w| w.window.as_ref().is_some_and(|w| w.focus_request.is_some()))
             || self.windows.values().any(|w| w.tree.as_ref().is_some_and(|t| t.needs_frame()))
     }
@@ -968,6 +1077,7 @@ impl App {
         for id in &ids {
             self.draw(*id);
         }
+        self.run_scrolls(&ids);
         for id in ids {
             let Some(mut tree) = self.windows.get_mut(&id).and_then(|w| w.tree.take()) else { continue };
             tree.release_parked(self);
@@ -979,6 +1089,10 @@ impl App {
         // render; models need no frame and renders notifying themselves would loop.
         self.dirty.retain(|e| self.view_windows.contains_key(e));
         self.drag_frame();
+        // A render closed a window or dispatched an action.
+        if !self.deferred_closes.is_empty() || !self.deferred.is_empty() {
+            self.flush_effects();
+        }
         self.drain_events();
     }
 
@@ -1050,12 +1164,7 @@ impl App {
                     tree.reaffirm.insert(event.node);
                 }
             }
-            for (window, action) in std::mem::take(&mut self.deferred_actions) {
-                self.dispatch_action(window, &*action);
-            }
-            for (window, id) in std::mem::take(&mut self.deferred_focus) {
-                self.focus_id(window, &id);
-            }
+            self.run_deferred();
             self.flush_effects();
         }
     }

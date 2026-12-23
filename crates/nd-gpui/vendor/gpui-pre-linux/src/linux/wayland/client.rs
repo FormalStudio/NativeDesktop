@@ -1382,6 +1382,14 @@ impl WaylandConnection {
             }
             // A window of another client takes the place of the app's own.
             _ if params.foreign_parent.is_some() => (None, None),
+            _ if params.parent.is_some() => {
+                let parent = state
+                    .windows
+                    .values()
+                    .find(|window| Some(window.handle()) == params.parent)
+                    .cloned();
+                (parent, None)
+            }
             _ => (state.keyboard_focused_window.clone(), None),
         };
 

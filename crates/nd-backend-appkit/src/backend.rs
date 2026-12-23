@@ -1941,6 +1941,21 @@ impl Backend for AppKitBackend {
             {
                 ns.toggleFullScreen(None);
             }
+            nd_ui::backend::WindowCommand::Resize(size) => {
+                if ns.styleMask().contains(objc2_app_kit::NSWindowStyleMask::FullScreen) {
+                    return;
+                }
+                // Resizing lays the content out at once, which needs the app this call holds.
+                crate::events::defer(move || {
+                    let frame = ns.frame();
+                    ns.setContentSize(objc2_foundation::NSSize::new(size.width.into(), size.height.into()));
+                    // AppKit keeps the bottom-left corner.
+                    ns.setFrameTopLeftPoint(objc2_foundation::NSPoint::new(
+                        frame.origin.x,
+                        frame.origin.y + frame.size.height,
+                    ));
+                });
+            }
             _ => {}
         }
     }

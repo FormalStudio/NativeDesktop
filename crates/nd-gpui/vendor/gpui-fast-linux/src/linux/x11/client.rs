@@ -1699,11 +1699,17 @@ impl X11Client {
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
         let mut state = self.0.borrow_mut();
         // A window of another client takes the place of the app's own.
-        let parent_window = state
-            .keyboard_focused_window
-            .filter(|_| params.foreign_parent.is_none())
-            .and_then(|focused_window| state.windows.get(&focused_window))
-            .map(|w| w.window.clone());
+        let parent_window = match params.parent {
+            _ if params.foreign_parent.is_some() => None,
+            Some(parent) => state
+                .windows
+                .values()
+                .find(|w| w.window.state.borrow().handle == parent),
+            None => state
+                .keyboard_focused_window
+                .and_then(|focused_window| state.windows.get(&focused_window)),
+        }
+        .map(|w| w.window.clone());
         let x_window = state
             .xcb_connection
             .generate_id()

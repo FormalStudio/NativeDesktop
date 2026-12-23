@@ -475,6 +475,10 @@ impl Backend for TestBackend {
             self.performed.push((node, action.clone()));
             return Ok(());
         }
+        if *action == SemanticAction::ScrollIntoView {
+            self.performed.push((node, action.clone()));
+            return Ok(());
+        }
         let button = n.kind == NodeKind::Widget(crate::backend::WidgetKind::of::<Button>());
         if button && n.props.downcast_ref::<crate::ButtonProps>().is_some_and(|p| !p.enabled) {
             return Err(ActionError::NotActionable(format!("{node:?} is disabled")));

@@ -196,7 +196,7 @@ pub struct BoundaryInsets {
 }
 
 /// A window-level request from the app, outside any transaction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum WindowCommand {
     /// Brings the window forward and makes it key; in a tab group, selects its tab.
@@ -211,6 +211,9 @@ pub enum WindowCommand {
     /// Takes the window into the OS's fullscreen (`true`) or out of it; nothing when it is
     /// already there.
     Fullscreen(bool),
+    /// Gives the window's content this size, its top-left corner staying put; nothing while the
+    /// OS holds the size (maximized, tiled or fullscreen).
+    Resize(Size),
 }
 
 /// Where an op runs inside a transaction. Ordered: a transaction never sends an op of an

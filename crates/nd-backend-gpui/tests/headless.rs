@@ -734,6 +734,120 @@ mod gate_m2 {
         assert_eq!(asked, expected);
     }
 
+    /// The options of a floating window name its parent's window, and it opens in the middle of it.
+    pub fn a_floating_window_opens_over_its_parent() {
+        type Seen = (gpui::WindowKind, Option<gpui::AnyWindowHandle>, bool, Option<gpui::WindowBounds>);
+        #[derive(Clone, Default)]
+        struct Over(Rc<std::cell::RefCell<Vec<Seen>>>);
+        impl OsHooks for Over {
+            fn window_options(&self, _: WindowId, o: &mut gpui::WindowOptions) {
+                self.0.borrow_mut().push((o.kind.clone(), o.parent, o.is_minimizable, o.window_bounds));
+            }
+        }
+        let mut cx = headless();
+        let seen = Over::default();
+        let mut parent = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).hooks(seen.clone()).start(cx, |app| {
+                let options = WindowOptions::main("main").size(size(px(600.), px(400.)));
+                parent = Some(app.open_window(options, |_, cx| cx.new(|_| TitleRow)).id());
+            })
+        });
+        settle(&mut cx, &host);
+        let parent = parent.expect("window");
+        let handle = host.window_handle(parent).expect("parent");
+        let around = cx.update(|cx| handle.update(cx, |_, window, _| window.bounds()).expect("bounds"));
+        let preview = cx.update(|cx| {
+            host.update(cx, |app| {
+                let options = WindowOptions::main("preview")
+                    .kind(nd_ui::WindowKind::Floating { parent })
+                    .size(size(px(300.), px(200.)));
+                app.open_window(options, |_, cx| cx.new(|_| TitleRow)).id()
+            })
+        });
+        settle(&mut cx, &host);
+        {
+            let seen = seen.0.borrow();
+            assert_eq!((seen[0].1, seen[0].2), (None, true));
+            assert_eq!((&seen[1].0, seen[1].1, seen[1].2), (&gpui::WindowKind::Floating, Some(handle), false));
+            let bounds = seen[1].3.expect("placed").get_bounds();
+            assert_eq!(bounds.center(), around.center(), "{bounds:?} over {around:?}");
+        }
+        cx.update(|cx| host.update(cx, |app| app.close_window(parent)));
+        settle(&mut cx, &host);
+        assert!(host.window_handle(parent).is_none() && host.window_handle(preview).is_none(), "both closed");
+    }
+
+    /// The frame a window's own draw runs closes that window.
+    pub fn a_render_can_close_the_window_being_drawn() {
+        struct Closes {
+            now: Rc<Cell<bool>>,
+        }
+        impl Render for Closes {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                cx.notify();
+                if self.now.get() {
+                    cx.close_window(window.id());
+                }
+                div().size_full()
+            }
+        }
+        let mut cx = headless();
+        let mut id = None;
+        let now = Rc::new(Cell::new(false));
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                app.open_window(WindowOptions::main("main"), |_, cx| cx.new(|_| TitleRow));
+                let now = now.clone();
+                id = Some(app.open_window(WindowOptions::main("closes"), |_, cx| cx.new(|_| Closes { now })).id());
+            })
+        });
+        settle(&mut cx, &host);
+        let id = id.expect("window");
+        let handle = host.window_handle(id).expect("handle");
+        now.set(true);
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                })
+                .expect("window");
+        });
+        assert!(host.read(|app| app.window(id).is_none()), "the draw ran the frame that closed it");
+        settle(&mut cx, &host);
+        assert!(host.window_handle(id).is_none(), "the OS window closed");
+    }
+
+    pub fn an_open_window_takes_a_new_content_size() {
+        let mut cx = headless();
+        let mut id = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).hooks(ClientDecorated).start(cx, |app| {
+                let options = WindowOptions::main("main").size(size(px(400.), px(200.)));
+                let bare = |_: &mut Window, cx: &mut nd_ui::App| {
+                    cx.new(|_| RowWithButton { hovered: Rc::default(), row_taps: Rc::default(), clicks: Rc::default() })
+                };
+                id = Some(app.open_window(options.min_size(size(px(300.), px(150.))), bare).id());
+            })
+        });
+        settle(&mut cx, &host);
+        let id = id.expect("window");
+        let handle = host.window_handle(id).expect("handle");
+        cx.update(|cx| {
+            host.update(cx, |app| {
+                app.set_window_size(id, size(px(640.), px(100.)));
+            })
+        });
+        settle(&mut cx, &host);
+        let outer = cx.update(|cx| handle.update(cx, |_, window, _| window.bounds().size).expect("bounds"));
+        assert_eq!(outer, size(px(640.), px(197.)), "the header nd draws is on top of the content");
+        cx.update(|cx| handle.update(cx, |_, window, cx| window.bounds_changed(cx)).expect("window"));
+        settle(&mut cx, &host);
+        let viewport = host.read(|app| app.window(id).expect("window").viewport_size());
+        assert_eq!((viewport.width, viewport.height), (640., 150.));
+    }
+
     pub fn the_settings_window_asks_for_a_fixed_floating_window() {
         let mut cx = headless();
         let asked = Asked::default();
@@ -2295,6 +2409,9 @@ fn main() {
             "gate_m2::a_window_of_another_app_parents_a_modal_child",
             gate_m2::a_window_of_another_app_parents_a_modal_child,
         ),
+        ("gate_m2::a_floating_window_opens_over_its_parent", gate_m2::a_floating_window_opens_over_its_parent),
+        ("gate_m2::a_render_can_close_the_window_being_drawn", gate_m2::a_render_can_close_the_window_being_drawn),
+        ("gate_m2::an_open_window_takes_a_new_content_size", gate_m2::an_open_window_takes_a_new_content_size),
         (
             "gate_m2::the_settings_window_asks_for_a_fixed_floating_window",
             gate_m2::the_settings_window_asks_for_a_fixed_floating_window,

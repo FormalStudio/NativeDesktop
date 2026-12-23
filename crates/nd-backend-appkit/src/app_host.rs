@@ -48,7 +48,8 @@ impl Host {
         let mut windows = self.windows.borrow_mut();
         let gone: Vec<WindowId> = windows.keys().filter(|id| !ids.contains(id)).copied().collect();
         let mut closed = Vec::new();
-        for id in gone {
+        // The newest first: a floating window lets go of its parent before the parent closes.
+        for id in gone.into_iter().rev() {
             if let Some(diag) = nd_diag::global() {
                 diag.close_window(id.0);
             }
@@ -90,51 +91,59 @@ impl Host {
             let this = Rc::downgrade(self);
             host.clock().on_frame(move |_| tick(&this));
             ns_window.set_router(Some(Rc::new(AppRouter { host: Rc::downgrade(self), window: id })));
-            let sheet_parent = match options.kind {
-                WindowKind::Sheet { parent } => windows.get(&parent).map(|p| p.window().retain()),
+            let parent = match options.kind {
+                WindowKind::Sheet { parent } | WindowKind::Floating { parent } => {
+                    windows.get(&parent).map(|p| p.window().retain())
+                }
                 WindowKind::Normal | WindowKind::Settings | WindowKind::Popup => None,
             };
             windows.insert(id, host);
-            opened.push((ns_window, options, sheet_parent));
+            opened.push((ns_window, options, parent));
         }
         // AppKit runs display ticks and layout inside beginSheet, endSheet and showing a window,
         // and those read the hosts.
         drop(windows);
         drop(closed);
-        for (ns_window, options, sheet_parent) in opened {
-            match (sheet_parent, &options.tab_group) {
+        for (ns_window, options, parent) in opened {
+            match (parent, &options.tab_group) {
+                (Some(parent), _) if matches!(options.kind, WindowKind::Floating { .. }) => {
+                    self.place(&ns_window, &options, Some(&parent));
+                    self.show(&ns_window, &options);
+                    // SAFETY: both are live windows on the main thread, and the child leaves its
+                    // parent before it closes (`WindowHost::drop`).
+                    unsafe { parent.addChildWindow_ordered(&ns_window, NSWindowOrderingMode::Above) };
+                }
                 (Some(parent), _) => parent.beginSheet_completionHandler(&ns_window, None),
                 (None, Some(group)) if !matches!(options.kind, WindowKind::Sheet { .. }) => {
                     join_tab_group(&ns_window, group);
                     self.show(&ns_window, &options);
                 }
                 (None, _) => {
-                    match options.origin {
-                        Some(at) => {
-                            let screens = objc2_app_kit::NSScreen::screens(MainThreadMarker::from(&*ns_window));
-                            let primary = screens.firstObject().map_or(0., |s| s.frame().size.height);
-                            let top_left = objc2_foundation::NSPoint::new(f64::from(at.x), primary - f64::from(at.y));
-                            ns_window.setFrameTopLeftPoint(top_left);
-                            let flip = |r: objc2_foundation::NSRect| {
-                                let top = primary - (r.origin.y + r.size.height);
-                                nd_ui::Rect::new(
-                                    r.origin.x as f32,
-                                    top as f32,
-                                    r.size.width as f32,
-                                    r.size.height as f32,
-                                )
-                            };
-                            let visible: Vec<_> = screens.iter().map(|s| flip(s.visibleFrame())).collect();
-                            if !nd_ui::title_bar_on_a_display(flip(ns_window.frame()), &visible) {
-                                // Its display is gone, or it was dragged almost off every one.
-                                ns_window.center();
-                            }
-                        }
-                        None => ns_window.center(),
-                    }
+                    self.place(&ns_window, &options, None);
                     self.show(&ns_window, &options);
                 }
             }
+        }
+    }
+
+    /// Puts a new window where its options ask, else centred over `parent` or the screen.
+    fn place(&self, window: &NdWindow, options: &nd_ui::WindowOptions, parent: Option<&NdWindow>) {
+        let screens = objc2_app_kit::NSScreen::screens(MainThreadMarker::from(window));
+        let primary = screens.firstObject().map_or(0., |s| s.frame().size.height);
+        let flip = |r: objc2_foundation::NSRect| {
+            let top = primary - (r.origin.y + r.size.height);
+            nd_ui::Rect::new(r.origin.x as f32, top as f32, r.size.width as f32, r.size.height as f32)
+        };
+        let visible: Vec<_> = screens.iter().map(|s| flip(s.visibleFrame())).collect();
+        let over = || Some(nd_ui::centred_over(flip(parent?.frame()), flip(window.frame()).size, &visible));
+        let Some(at) = options.origin.or_else(over) else {
+            window.center();
+            return;
+        };
+        window.setFrameTopLeftPoint(objc2_foundation::NSPoint::new(f64::from(at.x), primary - f64::from(at.y)));
+        if !nd_ui::title_bar_on_a_display(flip(window.frame()), &visible) {
+            // Its display is gone, or it was dragged almost off every one.
+            window.center();
         }
     }
 

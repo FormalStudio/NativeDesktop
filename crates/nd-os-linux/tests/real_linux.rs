@@ -236,6 +236,87 @@ mod gate_m2 {
         assert!(!app.has("unexpected frame change"), "{}", app.log());
     }
 
+    /// A preview over the window that opened it, as the compositor sees it: the toplevel's
+    /// parent, then a new title and a new size while it is open, then a close from inside the
+    /// opener's update. `ND_FLOATING_PROBE` is the time between the steps, in milliseconds.
+    #[test]
+    fn real_floating_window_follows_its_parent() {
+        use nd_ui::prelude::*;
+
+        struct Preview;
+        impl Render for Preview {
+            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let size = window.viewport_size();
+                eprintln!("preview {}x{}", size.width, size.height);
+                div().size_full().bg(rgb(0x3366ff))
+            }
+        }
+
+        struct Opener {
+            pause: Duration,
+            since: Instant,
+            step: usize,
+            preview: Option<nd_ui::WindowId>,
+        }
+        impl Render for Opener {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                cx.notify();
+                if self.since.elapsed() >= self.pause {
+                    self.since = Instant::now();
+                    self.step += 1;
+                    match (self.step, self.preview) {
+                        (1, _) => {
+                            let options = WindowOptions::main("preview")
+                                .title("one.png")
+                                .kind(nd_ui::WindowKind::Floating { parent: window.id() })
+                                .size(size(px(400.), px(300.)));
+                            self.preview = Some(cx.open_window(options, |_, cx| cx.new(|_| Preview)).id());
+                        }
+                        (2, Some(preview)) => {
+                            cx.set_window_title(preview, "two.png");
+                            cx.set_window_size(preview, size(px(520.), px(360.)));
+                        }
+                        (3, Some(preview)) => cx.close_window(preview),
+                        _ => {}
+                    }
+                }
+                div().size_full().bg(rgb(0xffffff))
+            }
+        }
+
+        if let Ok(pause) = std::env::var("ND_FLOATING_PROBE") {
+            let pause = Duration::from_millis(pause.parse().expect("milliseconds"));
+            nd_backend_gpui::run(nd_os_linux::LinuxHooks::new("nd.preview"), move |app| {
+                let options = WindowOptions::main("main").title("Files").size(size(px(800.), px(600.)));
+                app.open_window(options, |_, cx| {
+                    cx.new(|_| Opener { pause, since: Instant::now(), step: 0, preview: None })
+                });
+            });
+            return;
+        }
+        let weston = ndshell::weston::Weston::start(1280, 800).expect("headless weston");
+        let mut command = weston.command(std::env::current_exe().unwrap());
+        command.args(["--exact", "gate_m2::real_floating_window_follows_its_parent", "--nocapture"]);
+        let app = Probe::launch(command, &[("ND_FLOATING_PROBE", "1000"), ("WAYLAND_DEBUG", "client")]);
+        let seen = |needle: &str| {
+            assert!(app.wait_for(needle, Duration::from_secs(20)), "missing {needle}: {}", app.log());
+        };
+        seen(".set_parent(xdg_toplevel");
+        seen(".set_title(\"one.png\")");
+        seen("preview 400x300");
+        seen(".set_title(\"two.png\")");
+        seen("preview 520x360");
+        seen(".set_window_geometry(0, 0, 520, 407)");
+        let end = Instant::now() + Duration::from_secs(20);
+        let closed =
+            || app.lines.lock().unwrap().iter().any(|l| l.contains("xdg_toplevel") && l.contains(".destroy()"));
+        while Instant::now() < end && !closed() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(closed(), "the preview closed: {}", app.log());
+        assert!(!app.has("panicked"), "{}", app.log());
+    }
+
     #[test]
     fn real_drag_region_moves_window() {
         let hyprland = start();

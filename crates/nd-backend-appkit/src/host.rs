@@ -328,6 +328,14 @@ impl WindowHost {
                     & !(objc2_app_kit::NSWindowStyleMask::Miniaturizable | objc2_app_kit::NSWindowStyleMask::Resizable);
                 window.setStyleMask(mask);
             }
+            nd_ui::WindowKind::Floating { .. } => {
+                let mask = window.styleMask() & !objc2_app_kit::NSWindowStyleMask::Miniaturizable;
+                window.setStyleMask(mask);
+                // Shows over a parent in fullscreen, in its space.
+                window.setCollectionBehavior(
+                    window.collectionBehavior() | objc2_app_kit::NSWindowCollectionBehavior::FullScreenAuxiliary,
+                );
+            }
             nd_ui::WindowKind::Sheet { .. } => {
                 let mask = window.styleMask() & !objc2_app_kit::NSWindowStyleMask::Miniaturizable;
                 window.setStyleMask(mask);
@@ -401,6 +409,9 @@ impl Drop for WindowHost {
         if let Some(parent) = self.inner.window.sheetParent() {
             parent.endSheet(&self.inner.window);
         } else {
+            if let Some(parent) = self.inner.window.parentWindow() {
+                parent.removeChildWindow(&self.inner.window);
+            }
             self.inner.window.close();
         }
         self.inner.backend.remove_window(self.inner.id);

@@ -2053,6 +2053,12 @@ impl PlatformWindow for WaylandWindow {
             return;
         }
 
+        // The compositor sets the size of a tiled window, and holds a maximized or fullscreen one
+        // to it.
+        if state.tiling.is_tiled() || state.maximized || state.fullscreen {
+            return;
+        }
+
         // Keep window geometry consistent with configure handling. On Wayland, window geometry is
         // surface-local: resizing should not attempt to translate the window; the compositor
         // controls placement. We also account for client-side decoration insets and tiling.
@@ -2075,7 +2081,22 @@ impl PlatformWindow for WaylandWindow {
         );
         let committed = (window_geometry.size.map(|v| px(v as f32)), size);
         drop(state);
-        self.borrow_mut().committed = committed;
+        let mut state = self.borrow_mut();
+        state.committed = committed;
+        state.window_bounds.size = size;
+        // A fixed-size window's limits are its size, so they move with it.
+        if state.fixed_size
+            && let Some(min) = state.client_content_min
+        {
+            let header = state.bounds.size.height - min.height;
+            state.client_content_min = Some(gpui::size(size.width, size.height - header));
+            if let WaylandSurfaceState::Xdg(xdg) = &state.surface_state {
+                let (w, h) = (f32::from(size.width) as i32, f32::from(size.height) as i32);
+                xdg.toplevel.set_min_size(w, h);
+                xdg.toplevel.set_max_size(w, h);
+            }
+        }
+        drop(state);
         let state = self.borrow();
 
         state

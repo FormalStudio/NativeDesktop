@@ -188,8 +188,9 @@ scrolls the row and an upright one scrolls the list under the pointer.
 
 `window.scroll_into_view(cx, "column-3")` (or `cx.scroll_into_view(window_id, id)`) scrolls
 every scroll view around the element given that id until it shows, the nearest edge first, and
-a list to the row holding it. It returns false when no element has the id or nothing around it
-scrolls. A list mounts only the rows near its viewport, so reach an unmounted row with the
+a list to the row holding it. It takes effect in the window's next frame, with that frame's
+layout, so you can add an element and scroll to it in the same update. Nothing happens when that
+frame has no element with the id or nothing around it scrolls. A list mounts only the rows near its viewport, so reach an unmounted row with the
 list's `scroll_to` or `jump_to` first. Automation's `scrollIntoView` does the same. On macOS
 it's `scrollRectToVisible:` on the element's view.
 

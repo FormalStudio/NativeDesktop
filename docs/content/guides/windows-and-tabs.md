@@ -20,7 +20,7 @@ window, and in-window tabs, where the tabs are one view.
 | `.title(..)` | The title. On a native tab, it's the tab's label. To change it later, call `cx.set_window_title`. |
 | `.size(..)`, `.min_size(..)` | The initial and minimum content size |
 | `.titlebar(Titlebar::Custom)` | Content runs under a transparent title bar, and you draw the row |
-| `.kind(..)` | `Normal`, `Sheet { parent }`, or `Settings` |
+| `.kind(..)` | `Normal`, `Sheet { parent }`, `Floating { parent }`, or `Settings` |
 | `.tab_group(..)` | Opens the window as a tab of a group (see [window tabs](#window-tabs)) |
 
 Sheets and the settings window have helpers, so you don't build the options by hand.
@@ -38,6 +38,39 @@ forward and returns `None`. On macOS, it's a fixed-size preference-style window,
 The root view renders again when the viewport changes size, including when the window manager
 adjusts the initial size. Read `window.viewport_size()` in `render` to choose a compact layout.
 
+## Floating windows
+
+`WindowKind::Floating { parent }` opens a window that stays above the window that opened it, such
+as a file preview or an inspector. The parent still takes input.
+
+```rust
+let options = WindowOptions::main("preview")
+    .title("photo.jpg")
+    .kind(WindowKind::Floating { parent: window.id() })
+    .size(size(px(640.), px(480.)));
+let preview = cx.open_window(options, |_, cx| cx.new(Preview::new)).id();
+```
+
+It opens centered over its parent, unless you pass `.origin(..)`, and closes with it. It has no
+minimize button.
+
+- macOS: a child window, which moves with its parent.
+- Wayland and X11: the parent is set with `xdg_toplevel.set_parent` or `WM_TRANSIENT_FOR`. The
+  compositor or window manager places the window.
+- Windows: an owned window. It has no taskbar button and minimizes with its parent.
+- Web: Not available, because the page is one canvas.
+
+## Changing an open window
+
+`cx.set_window_title(id, title)` changes the title in the title bar, the taskbar and the window
+switcher.
+
+`cx.set_window_size(id, size)` asks for a new content size, no smaller than the window's
+`min_size`. On Wayland, a tiled window keeps the size that the compositor gave it, and so does a
+maximized or fullscreen window on every GPUI backend. The compositor decides which point stays
+fixed. `viewport_size()` changes when the platform has resized the window, and the root view
+renders again.
+
 ## Several windows
 
 You can open as many windows as you need. Each `open_window` call creates an independent OS
@@ -46,7 +79,10 @@ clone an `Entity` into each root. The pacing example opens two:
 
 <!-- docs:snippet examples/pacing/src/main.rs -->
 
-To close a window, call `cx.close_window(id)`. When a window has a `Window::on_should_close`
+To close a window, call `cx.close_window(id)`. You can call it and `cx.dispatch_action` inside an
+entity's update, an observer, a render, or another action's listener. They then run once it ends,
+actions in the order you dispatched them, so the window's views and the action's listeners can
+use the same entity. When a window has a `Window::on_should_close`
 handler, a close by the user goes to it first. For details, see [held closes](#held-closes).
 
 ## Monitors and frame pacing

@@ -596,19 +596,27 @@ impl Gestures {
         (out, w.router.needs_frame())
     }
 
-    /// The scroll view's offset, after registering its extent from the last paint.
-    pub fn scroll_offset(&self, window: WindowId, node: NodeId, set: &GestureSet, viewport: Option<Rect>) -> Point {
-        let content = self.content.borrow().get(&node).copied();
-        let mut windows = self.windows.borrow_mut();
-        let w = windows.entry(window).or_insert_with(|| self.window_state());
+    /// Registers the scroll view's extent from the last paint.
+    pub fn register_scroll(&self, window: WindowId, node: NodeId, set: &GestureSet, viewport: Option<Rect>) {
+        let content = self.content(node);
         if let (Some(viewport), Some(content)) = (viewport, content) {
             let extent = Size {
                 width: content.origin.x + content.size.width - viewport.origin.x,
                 height: content.origin.y + content.size.height - viewport.origin.y,
             };
-            w.router.set_scroll_extent(node, set, viewport.size, extent);
+            self.set_extent(window, node, set, viewport.size, extent);
         }
-        w.router.scroll_offset(node)
+    }
+
+    /// The scroll view's content as last painted, unshifted.
+    pub fn content(&self, node: NodeId) -> Option<Rect> {
+        self.content.borrow().get(&node).copied()
+    }
+
+    pub fn set_extent(&self, window: WindowId, node: NodeId, set: &GestureSet, viewport: Size, content: Size) {
+        let mut windows = self.windows.borrow_mut();
+        let w = windows.entry(window).or_insert_with(|| self.window_state());
+        w.router.set_scroll_extent(node, set, viewport, content);
     }
 
     /// A scroll view's offset and furthest offset, for a drawn scroll bar.
@@ -696,9 +704,10 @@ impl Gestures {
         self.content.borrow_mut().remove(&node);
     }
 
-    /// Wraps a scroll view's child so it lays out in place and paints shifted by the offset.
-    pub fn shifted(&self, scroller: NodeId, offset: Point, child: AnyElement) -> AnyElement {
-        Shifted { scroller, offset, inner: child, content: self.content.clone() }.into_any_element()
+    /// Wraps a scroll view's child so it lays out in place and paints shifted by the offset the
+    /// view has once layout is known.
+    pub fn shifted(&self, window: WindowId, scroller: NodeId, child: AnyElement) -> AnyElement {
+        Shifted { window, scroller, inner: child, gestures: self.clone() }.into_any_element()
     }
 }
 
@@ -906,10 +915,10 @@ impl gpui::Element for Scaled {
 }
 
 struct Shifted {
+    window: WindowId,
     scroller: NodeId,
-    offset: Point,
     inner: AnyElement,
-    content: Rc<RefCell<HashMap<NodeId, Rect>>>,
+    gestures: Gestures,
 }
 
 impl IntoElement for Shifted {
@@ -958,7 +967,7 @@ impl gpui::Element for Shifted {
             bounds.size.height.as_f32(),
         );
         {
-            let mut content = self.content.borrow_mut();
+            let mut content = self.gestures.content.borrow_mut();
             let union = content.entry(self.scroller).or_insert(rect);
             let right = (union.origin.x + union.size.width).max(rect.origin.x + rect.size.width);
             let bottom = (union.origin.y + union.size.height).max(rect.origin.y + rect.size.height);
@@ -967,7 +976,8 @@ impl gpui::Element for Shifted {
             union.size.width = right - union.origin.x;
             union.size.height = bottom - union.origin.y;
         }
-        let shift = point(px(-self.offset.x), px(-self.offset.y));
+        let offset = self.gestures.scroll_metrics(self.window, self.scroller).map_or(Point::default(), |(at, _)| at);
+        let shift = point(px(-offset.x), px(-offset.y));
         window.with_element_offset(shift, |window| self.inner.prepaint(window, cx));
     }
 

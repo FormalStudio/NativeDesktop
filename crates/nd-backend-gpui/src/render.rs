@@ -50,6 +50,9 @@ pub(crate) struct Tracked {
 #[derive(Default)]
 pub(crate) struct Layouts {
     nodes: HashMap<NodeId, Laid>,
+    /// GPUI's layout of each node of the tree being laid out, kept while a scroll into view waits
+    /// for it.
+    pub ids: Option<HashMap<NodeId, LayoutId>>,
     /// A gliding node moved and was drawn where it was. nd has to run a frame before the next
     /// paint to start its glide, or that paint would draw it at its new place.
     pub moved: bool,
@@ -109,7 +112,13 @@ impl gpui::Element for Tracked {
         window: &mut gpui::Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        (self.inner.request_layout(window, cx), ())
+        let id = self.inner.request_layout(window, cx);
+        if self.parent.is_some()
+            && let Some(ids) = self.laid.borrow_mut().ids.as_mut()
+        {
+            ids.insert(self.node, id);
+        }
+        (id, ())
     }
 
     fn prepaint(
@@ -1129,7 +1138,7 @@ impl<'a> Build<'a> {
             .flatten();
         let children = if props.gestures.scroll.any() {
             // nd scrolls it (momentum, rubber band); GPUI only clips.
-            let offset = gestures.scroll_offset(self.window_id, id, &props.gestures, last_bounds);
+            gestures.register_scroll(self.window_id, id, &props.gestures, last_bounds);
             gestures.clear_content(id);
             for (axis, scrolls) in [
                 (&mut style.overflow.x, props.gestures.scroll.horizontal),
@@ -1139,7 +1148,8 @@ impl<'a> Build<'a> {
                     *axis = Some(gpui::Overflow::Hidden);
                 }
             }
-            let mut shifted: Vec<AnyElement> = children.into_iter().map(|c| gestures.shifted(id, offset, c)).collect();
+            let mut shifted: Vec<AnyElement> =
+                children.into_iter().map(|c| gestures.shifted(self.window_id, id, c)).collect();
             if let (Some(look), Some(bounds)) = (scrollbar, last_bounds) {
                 let scroll = props.gestures.scroll;
                 for (axis, length, cross, enabled) in [

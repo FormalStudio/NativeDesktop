@@ -945,29 +945,63 @@ pub fn columns_scroll_sideways_and_into_view() {
     assert!((at(&host, "column-0").origin.x - first).abs() < 0.5, "an upright wheel leaves the row where it was");
     assert_eq!(tops(&host), vec![Some(0), Some(3), Some(0), Some(0)], "only the list under the pointer scrolls");
     let host2 = host.clone();
-    let ok = cx.update(|cx| host2.update(cx, |app| app.scroll_into_view(window, "column-3")));
-    assert!(ok, "scroll_into_view finds the column");
+    cx.update(|cx| host2.update(cx, |app| app.scroll_into_view(window, "column-3")));
     frames(&mut cx, &host, 6);
     let last = at(&host, "column-3");
     assert!((last.origin.x + last.size.width - 300.).abs() < 1., "the last column ends at the window's edge, {last:?}");
     let host2 = host.clone();
-    assert!(cx.update(|cx| host2.update(cx, |app| app.scroll_into_view(window, "column-0"))));
+    cx.update(|cx| host2.update(cx, |app| app.scroll_into_view(window, "column-0")));
     frames(&mut cx, &host, 6);
     assert!(at(&host, "column-0").origin.x.abs() < 1., "and back to the first");
     // A row past the fold of a column off screen, a revealed file's shape: rows a list never
     // mounted have no id to find, so the list jumps to the row and the column scrolls in.
     let host2 = host.clone();
-    let shown = cx.update(|cx| {
+    cx.update(|cx| {
         host2.update(cx, |app| {
             view.update(app, |this, cx| this.lists[2].jump_to(25, nd_virtual::Align::End, px(0.), cx));
-            app.scroll_into_view(window, "column-2")
+            app.scroll_into_view(window, "column-2");
         })
     });
-    assert!(shown);
     frames(&mut cx, &host, 6);
     let column = at(&host, "column-2");
     assert!((column.origin.x + column.size.width - 300.).abs() < 1., "column 2 ends at the window's edge, {column:?}");
     assert_eq!(tops(&host)[2], Some(16), "row 25 is column 2's last whole row");
+}
+
+/// The update that adds a column also scrolls to it. The first draw that holds the column
+/// already shows it whole: nothing is drawn at the old offset in between.
+pub fn a_column_scrolls_into_view_in_the_frame_that_adds_it() {
+    fn column(cx: &mut Context<Columns>) -> ListState<u32> {
+        let mut list = ListState::new(cx);
+        list.set_items((0..30).collect::<Vec<u32>>(), cx);
+        list
+    }
+    let (mut cx, host, window, view) = open(300., |cx| Columns { lists: vec![column(cx)] });
+    let handle = host.window_handle(window).expect("gpui window");
+    for c in 1..4 {
+        let id = format!("column-{c}");
+        cx.update(|cx| {
+            host.update(cx, |app| {
+                view.update(app, |this, cx| {
+                    let list = column(cx);
+                    this.lists.push(list);
+                    cx.notify();
+                    cx.scroll_into_view(window, &id);
+                })
+            });
+            host.pump(cx);
+            handle
+                .update(cx, |_, window, cx| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                })
+                .expect("window");
+        });
+        let node = host.read(|app| app.node_with_id(window, &id).map(|(n, _)| n)).expect("mounted");
+        let at = host.backend().bounds(node).expect("laid out");
+        assert!((at.origin.x + at.size.width - 300.).abs() < 1., "{id} ends at the window's edge, {at:?}");
+        frames(&mut cx, &host, 3);
+    }
 }
 
 struct SelectionPane {
@@ -1019,7 +1053,11 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
 }
 
 fn main() {
-    let tests: [(&str, fn()); 14] = [
+    let tests: [(&str, fn()); 15] = [
+        (
+            "gate_m5::gpui_kinds::a_column_scrolls_into_view_in_the_frame_that_adds_it",
+            a_column_scrolls_into_view_in_the_frame_that_adds_it,
+        ),
         ("gate_m5::gpui_kinds::inset_keyboard_ring_matches_the_preset", inset_keyboard_ring_matches_the_preset),
         ("gate_m5::gpui_kinds::adwaita_scrollbars_follow_the_view", adwaita_scrollbars_follow_the_view),
         ("gate_m5::gpui_kinds::inset_rows_keep_separate_rounded_fills", inset_rows_keep_separate_rounded_fills),
