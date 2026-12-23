@@ -35,7 +35,7 @@ use crate::tab_bar::{
 
 /// Builds a group window's tab bar once its place is known: the window's top row (`true`), or
 /// under a title row.
-pub(crate) type PlaceBar = Box<dyn FnOnce(bool) -> AnyElement>;
+pub(crate) type PlaceBar = Box<dyn FnOnce(bool, &nd_theme::Theme) -> AnyElement>;
 
 /// A GPUI window (or, on a single canvas, an in-canvas window) showing a tab group.
 pub(crate) type SurfaceId = u64;
@@ -389,11 +389,11 @@ impl Inner {
                 attached: false,
                 menus: false,
             };
-            let (theme, layout, marks) = (theme.clone(), layout.clone(), marks.clone());
+            let (layout, marks) = (layout.clone(), marks.clone());
             let on_input = self.bar_input(surface, tabs.clone());
             let (inner, key) = (self.clone(), selected.0.to_string().into());
             let kept = Some(highlight.clone());
-            Box::new(move |top_row| {
+            Box::new(move |top_row, theme| {
                 if top_row {
                     bar.insets = (insets.leading, insets.trailing);
                     bar.drag_region = true;
@@ -401,7 +401,7 @@ impl Inner {
                 let moves = inner.backend.platform_reduce_motion() != Some(true);
                 let time = inner.windows.borrow().get(&selected).filter(|_| moves).map(|w| w.clock.last().target);
                 let motion = Motion { time, key, kept, ..Motion::default() };
-                tab_bar_at("nd-tabbar", &bar, &theme, Some(on_input), Some(layout), &marks, motion)
+                tab_bar_at("nd-tabbar", &bar, theme, Some(on_input), Some(layout), &marks, motion)
             })
         });
         if !shown {
@@ -422,7 +422,7 @@ impl Inner {
             let size = Size { width: size.width, height: (size.height - look.bar_height()).max(1.) };
             (
                 self.render_window_at(selected, size, TitlebarInsets::default(), None, window, cx),
-                bar.map(|place| place(true)),
+                bar.map(|place| place(true, &theme)),
             )
         } else {
             (self.render_titled(selected, size, insets, window, cx), None)

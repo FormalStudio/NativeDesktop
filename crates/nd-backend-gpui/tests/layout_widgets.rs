@@ -79,6 +79,12 @@ enum Kind {
     /// What each region holds that has a colour of its own: a banner, a themed subtree, a popover,
     /// a card and a list.
     RegionContents,
+    /// Header bars with a button over the sidebar and one over the content, which sits on `on`.
+    Headers {
+        on: nd_theme::Ground,
+        sidebar: bool,
+        inspector: bool,
+    },
     SidebarHeading(bool),
     Sidebar {
         collapsed: bool,
@@ -382,6 +388,25 @@ impl Render for Scene {
                     .inspector(inspector().min_w(px(200.)).child(text("Details")))
                     .into_any_element();
             }
+            Kind::Headers { on, sidebar: shown, inspector: details } => {
+                let scaffold = scaffold()
+                    .toolbar(
+                        toolbar()
+                            .leading(button("add", "Add"))
+                            .title("Files")
+                            .flexible_space()
+                            .item(button("go", "Go")),
+                    )
+                    .sidebar(sidebar().min_w(px(200.)).collapsed(!shown).child(text("Places")))
+                    .content(text("Body"))
+                    .when(details, |s| s.inspector(inspector().min_w(px(200.)).child(text("Details"))));
+                return match on {
+                    nd_theme::Ground::View => scaffold.content_on_view_ground(),
+                    nd_theme::Ground::Sidebar => scaffold.content_on_sidebar_ground(),
+                    _ => scaffold,
+                }
+                .into_any_element();
+            }
             Kind::RegionContents => {
                 let opener = |id: &'static str, says: &'static str| div().child(popover(id).child(text(says)));
                 return scaffold()
@@ -595,6 +620,25 @@ impl OsHooks for ControlRow {
         );
         let place = place.absolute().top_0().left_0().right_0();
         Some(if cx.fills_title_row { place.bottom(px(1.)) } else { place.h(px(46.)) }.into_any_element())
+    }
+}
+
+/// The text colours the host gives each window's leading and trailing controls.
+#[derive(Clone, Default)]
+struct ControlInks(Rc<RefCell<std::collections::HashMap<WindowId, [Hsla; 2]>>>);
+
+impl OsHooks for ControlInks {
+    fn titlebar_insets(&self, _: WindowId, _: &gpui::Window) -> Option<TitlebarInsets> {
+        Some(TitlebarInsets { leading: 40., trailing: 40., height: 46. })
+    }
+
+    fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+        Some(47.)
+    }
+
+    fn window_controls(&self, cx: &ChromeContext, _: &mut gpui::Window) -> Option<gpui::AnyElement> {
+        self.0.borrow_mut().insert(cx.window, [cx.leading.text, cx.look.text]);
+        None
     }
 }
 
@@ -2255,6 +2299,53 @@ mod gate_m6 {
         assert_eq!(to_hex(under("Themed inner card")), to_hex(under("Inner card")), "one card under both");
     }
 
+    /// What lies on a header bar has the text colour of the pane under it, as in libadwaita's flat
+    /// header bars, and the window's own controls do too.
+    pub fn gpui_header_controls_take_the_colour_of_their_pane() {
+        use nd_theme::Ground;
+        use nd_theme::color::{parse_hex, to_hex};
+        let (window, view, side, second) = ("#eeeeee", "#ff00ff", "#ffcc00", "#00ffcc");
+        // What the content sits on, whether the sidebar and the inspector show, then the colours
+        // of the leading controls, "Add", "Go" and the trailing controls.
+        for (on, sidebar, inspector, want) in [
+            (Ground::View, true, false, [side, side, view, view]),
+            (Ground::View, true, true, [side, side, view, second]),
+            (Ground::View, false, false, [view, view, view, view]),
+            (Ground::Window, true, false, [side, side, window, window]),
+            (Ground::Window, false, false, [window, window, window, window]),
+            (Ground::Sidebar, true, false, [side, side, side, side]),
+        ] {
+            let inks = ControlInks::default();
+            let kind = Kind::Headers { on, sidebar, inspector };
+            let mut o = open_under(inks.clone(), kind, Preset::Adwaita, Scheme::Dark, 1000.);
+            let mut registry = registry(Scheme::Dark);
+            let mut os = registry.os().clone();
+            for (key, color) in [
+                ("text.primary", window),
+                ("text.on_view", view),
+                ("text.on_sidebar", side),
+                ("text.on_secondary_sidebar", second),
+            ] {
+                assert!(os.palettes.dark.set(key, parse_hex(color).unwrap()), "{key}");
+            }
+            registry.set_os(os);
+            o.host.backend().set_theme(registry);
+            o.activate();
+            for state in ["active", "backdrop"] {
+                let paints = o.host.backend().paints(o.window).expect("paints");
+                let label = |name: &str| paints.iter().find(|p| p.label == name).expect("painted").color;
+                let [leading, trailing] = inks.0.borrow()[&o.window];
+                let got = [leading, label("Add"), label("Go"), trailing].map(to_hex);
+                assert_eq!(got, want, "{on:?} sidebar {sidebar} inspector {inspector} {state}");
+                let title = if on == Ground::Window { window } else { want[2] };
+                assert_eq!(to_hex(label("Files")), title, "{on:?} {state}");
+                if state == "active" {
+                    o.deactivate();
+                }
+            }
+        }
+    }
+
     pub fn gpui_layout_goldens() {
         // GPUI renders headless only on macOS (Metal) and Linux (wgpu); Windows captures arrive
         // with the Fluent goldens (M3).
@@ -2547,6 +2638,10 @@ fn main() {
         (
             "gate_m6::gpui_region_contents_take_the_regions_colours",
             gate_m6::gpui_region_contents_take_the_regions_colours,
+        ),
+        (
+            "gate_m6::gpui_header_controls_take_the_colour_of_their_pane",
+            gate_m6::gpui_header_controls_take_the_colour_of_their_pane,
         ),
         ("gate_m6::gpui_layout_goldens", gate_m6::gpui_layout_goldens),
     ];

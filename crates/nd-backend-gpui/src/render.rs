@@ -442,6 +442,9 @@ pub(crate) struct Build<'a> {
     /// Bottom edge of the title rows (toolbar or titlebar) as last laid out, 0 without one.
     pub(crate) title_bottom: Cell<f32>,
     pub(crate) placed_controls: Cell<bool>,
+    /// The looks where the first title row leaves room for the window's leading and trailing
+    /// controls.
+    pub(crate) ends: Cell<(Option<Look>, Option<Look>)>,
     /// The header bars of the scaffold being built when its toolbar splits over its panes.
     pub(crate) split: RefCell<Option<crate::drawn::SplitHeaders>>,
     /// The toolbar search field being built to fill its title bar slot (WinUI's TitleBar
@@ -503,6 +506,7 @@ impl<'a> Build<'a> {
             in_panel: Cell::default(),
             title_bottom: Cell::default(),
             placed_controls: Cell::default(),
+            ends: Cell::default(),
             split: RefCell::default(),
             fill_field: Cell::default(),
             ghost: false,
@@ -537,6 +541,16 @@ impl<'a> Build<'a> {
 
     pub fn look(&self) -> Look {
         Look::of(&self.top().theme)
+    }
+
+    /// The window's controls lie over what is being built, at the ends where `insets` keep clear.
+    pub(crate) fn leaves_room(&self, insets: TitlebarInsets) {
+        if self.in_panel.get() {
+            return;
+        }
+        let (leading, trailing) = self.ends.get();
+        let look = |room: f32| (room > 0.).then(|| self.look());
+        self.ends.set((leading.or_else(|| look(insets.leading)), trailing.or_else(|| look(insets.trailing))));
     }
 
     /// How far the window is into its inactive look: 0 while it is the active window, 1 once
@@ -575,6 +589,14 @@ impl<'a> Build<'a> {
         let out = inside();
         self.ink.borrow_mut().pop();
         out
+    }
+
+    /// [`Build::grounded`] on `ground`, or `inside` as it is without one.
+    pub(crate) fn over_ground<R>(&self, ground: Option<Ground>, inside: impl FnOnce() -> R) -> R {
+        match ground {
+            Some(ground) => self.grounded(ground, inside),
+            None => inside(),
+        }
     }
 
     /// Records a fill under `node` and builds what `inside` returns over it, with `text` as
@@ -717,7 +739,13 @@ impl<'a> Build<'a> {
     /// inactive window, as libadwaita's tab bar does.
     pub(crate) fn take_tab_bar(&self, id: NodeId, window: &mut gpui::Window) -> Option<AnyElement> {
         let place = if self.in_panel.get() { None } else { self.under_title.take() }?;
-        Some(div().w_full().opacity(1. - 0.5 * self.inactive(id, window)).child(place(false)).into_any_element())
+        Some(
+            div()
+                .w_full()
+                .opacity(1. - 0.5 * self.inactive(id, window))
+                .child(place(false, &self.theme()))
+                .into_any_element(),
+        )
     }
 
     /// The children of a panel over the window's content.
@@ -1150,6 +1178,9 @@ impl<'a> Build<'a> {
         children: Vec<AnyElement>,
         window: &mut gpui::Window,
     ) -> AnyElement {
+        if props.titlebar_insets {
+            self.leaves_room(self.insets);
+        }
         let mut style =
             if props.titlebar_insets { with_titlebar_insets(&props.style, self.insets) } else { props.style.clone() };
         if self.inset_cells.get()
@@ -1648,6 +1679,7 @@ impl<'a> Build<'a> {
             at: props.at,
             embedded: props.embedded,
             look: self.look(),
+            leading: self.look(),
             in_title_row,
             fills_title_row: parent(node).is_some_and(crate::window_tabs::is_title_row),
         };

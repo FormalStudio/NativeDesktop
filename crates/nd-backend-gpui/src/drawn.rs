@@ -444,10 +444,7 @@ impl Build<'_> {
                     None => pane.children(children(window, cx)).children(edge).into_any_element(),
                 })
             };
-            let pane = match ground {
-                Some(ground) => self.grounded(ground, build),
-                None => build(),
-            };
+            let pane = self.over_ground(ground, build);
             let floated = self.backend.pane_slides.borrow().get(&id).is_some_and(|s| s.floated);
             match slide {
                 // Whole, over the content, while the slot under it opens.
@@ -509,17 +506,17 @@ impl Build<'_> {
             let fill = search.filter(|_| preset == nd_theme::Preset::Fluent);
             self.fill_field.set(fill.map(|(_, field, _)| field));
             let over_sidebar = self.over_sidebar(node);
-            let split = self.split.borrow().as_ref().is_some_and(|s| node.parent == Some(s.scaffold));
+            let content_ground =
+                self.split.borrow().as_ref().filter(|s| node.parent == Some(s.scaffold)).map(|s| s.content_ground);
+            let split = content_ground.is_some();
+            let content_ground = content_ground.flatten();
             let mut items = node
                 .children
                 .iter()
                 .enumerate()
                 .map(|(i, c)| {
-                    if split && i < over_sidebar {
-                        self.grounded(Ground::Sidebar, || self.node(*c, window, cx))
-                    } else {
-                        self.node(*c, window, cx)
-                    }
+                    let ground = if split && i < over_sidebar { Some(Ground::Sidebar) } else { content_ground };
+                    self.over_ground(ground, || self.node(*c, window, cx))
                 })
                 .collect();
             self.fill_field.set(None);
@@ -543,7 +540,11 @@ impl Build<'_> {
             // libadwaita's view switcher takes the title's place in the header bar, and a macOS
             // preferences toolbar shows its tabs where the title would be. A WinUI title bar
             // keeps its caption at the leading edge, ahead of the tabs and set apart from them.
-            let title = if tabbed && preset != nd_theme::Preset::Fluent { None } else { self.toolbar_title(id, node) };
+            let title = if tabbed && preset != nd_theme::Preset::Fluent {
+                None
+            } else {
+                self.over_ground(content_ground, || self.toolbar_title(id, node))
+            };
             if let Some((at, title)) = title {
                 // libadwaita centres the title widget between the start and end widgets; the
                 // start ones run up to the first flexible space.
@@ -569,9 +570,10 @@ impl Build<'_> {
                 }
                 items.insert(at, title);
             }
-            let bar = search
-                .filter(|_| preset == nd_theme::Preset::Adwaita)
-                .and_then(|(_, field, _)| self.search_bar(field, window, cx));
+            let bar = search.filter(|_| preset == nd_theme::Preset::Adwaita).and_then(|(at, field, _)| {
+                let ground = if split && at < over_sidebar { Some(Ground::Sidebar) } else { content_ground };
+                self.over_ground(ground, || self.search_bar(field, window, cx))
+            });
             let with_bar = |header: AnyElement, bar: Option<AnyElement>| match bar {
                 Some(bar) => div().w_full().flex_none().flex().flex_col().child(header).child(bar).into_any_element(),
                 None => header,
@@ -592,17 +594,12 @@ impl Build<'_> {
                             .is_some_and(|p| matches!(p.item, SystemItem::ToggleSidebar | SystemItem::ToggleInspector))
                 });
                 split.sidebar = (holds || sidebar.leading > 0. || sidebar.trailing > 0.).then(|| {
-                    self.title_row(
-                        id,
-                        ElementId::NamedInteger("sidebar".into(), id.0),
-                        node,
-                        items,
-                        None,
-                        sidebar,
-                        window,
-                    )
+                    let name = ElementId::NamedInteger("sidebar".into(), id.0);
+                    self.grounded(Ground::Sidebar, || self.title_row(id, name, node, items, None, sidebar, window))
                 });
-                let header = self.title_row(id, ElementId::Integer(id.0), node, rest, centered, content, window);
+                let header = self.over_ground(content_ground, || {
+                    self.title_row(id, ElementId::Integer(id.0), node, rest, centered, content, window)
+                });
                 // A search over the sidebar opens its bar under the sidebar's header, as a
                 // conversation list's search does in Fractal and Polari.
                 let (sidebar_bar, bar) = match search {
@@ -614,7 +611,7 @@ impl Build<'_> {
                 }
                 let header = with_bar(header, bar);
                 // As in Nautilus, a group window's tab bar is the content's own, under its header.
-                split.content = Some(match self.take_tab_bar(id, window) {
+                split.content = Some(match self.over_ground(content_ground, || self.take_tab_bar(id, window)) {
                     Some(tabs) => {
                         div().w_full().flex_none().flex().flex_col().child(header).child(tabs).into_any_element()
                     }
@@ -623,15 +620,10 @@ impl Build<'_> {
                 // Nothing goes over the inspector but the window's end controls: with none
                 // there (a tiling compositor), the inspector runs to the top.
                 if let Some(insets) = inspector.filter(|i| i.trailing > 0.) {
-                    split.inspector = Some(self.title_row(
-                        id,
-                        ElementId::NamedInteger("inspector".into(), id.0),
-                        node,
-                        Vec::new(),
-                        None,
-                        insets,
-                        window,
-                    ));
+                    let name = ElementId::NamedInteger("inspector".into(), id.0);
+                    split.inspector = Some(self.grounded(Ground::SecondarySidebar, || {
+                        self.title_row(id, name, node, Vec::new(), None, insets, window)
+                    }));
                 }
                 return Some(div().into_any_element());
             }
@@ -1289,6 +1281,14 @@ impl Build<'_> {
             nd_theme::Preset::Adwaita => (px(34.), px(34.)),
             _ => (theme.control.regular, theme.control.regular),
         };
+        let (hover, active) = if theme.preset == nd_theme::Preset::Adwaita {
+            // `%button_basic_flat`.
+            let ink = self.ink_text();
+            let tint = |share: f32| nd_theme::color::with_alpha(ink, ink.a * share);
+            (tint(0.07), tint(0.16))
+        } else {
+            (look.control_hover, look.control_hover)
+        };
         div()
             .id(ElementId::Integer(id.0))
             .flex_none()
@@ -1298,7 +1298,8 @@ impl Build<'_> {
             .items_center()
             .justify_center()
             .rounded(theme.radius.md)
-            .hover(move |s| s.bg(look.control_hover))
+            .hover(move |s| s.bg(hover))
+            .active(move |s| s.bg(active))
             .occlude()
             // The title row's own press starts a window move.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1553,6 +1554,7 @@ impl Build<'_> {
         if self.ghost || self.picture || self.in_panel.get() {
             return row.into_any_element();
         }
+        self.leaves_room(insets);
         let (rows, window_id) = (self.backend.header_rows.clone(), self.window_id);
         div()
             .w_full()
@@ -1723,8 +1725,14 @@ impl Build<'_> {
                     && !(role == PaneRole::Sidebar && self.sidebar_hidden(n))
             })
         };
+        let on_sidebar = node
+            .children
+            .iter()
+            .filter_map(|c| props::<PaneProps>(self.nodes.get(c)?))
+            .any(|p| p.role == PaneRole::Content && p.sidebar_ground);
         shown(PaneRole::Sidebar).then(|| SplitHeaders {
             scaffold: id,
+            content_ground: on_sidebar.then_some(Ground::Sidebar),
             inspector_shown: shown(PaneRole::Inspector),
             sidebar: None,
             content: None,
@@ -1787,6 +1795,8 @@ impl Build<'_> {
 /// A scaffold's header bars while its toolbar splits over its panes, each taken by its pane.
 pub(crate) struct SplitHeaders {
     scaffold: NodeId,
+    /// The content pane's own ground, where it is not the scaffold's.
+    content_ground: Option<Ground>,
     inspector_shown: bool,
     sidebar: Option<AnyElement>,
     content: Option<AnyElement>,
