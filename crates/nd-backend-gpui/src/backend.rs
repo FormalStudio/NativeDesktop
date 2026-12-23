@@ -148,6 +148,7 @@ pub struct GpuiBackend {
     refresh_timers: Rc<RefCell<std::collections::HashSet<WindowId>>>,
     /// Each open overlay's subtree as last drawn, and the closed ones still animating out.
     pub(crate) overlay_exits: crate::overlay::Exits,
+    pub(crate) menu_icons: crate::menu_pictures::Found,
     /// Each window's lifted drag picture.
     pub(crate) drag_pictures: crate::drag_picture::Pictures,
     /// Per-node state of the drawn navigation widgets ([`crate::nav`]).
@@ -241,6 +242,7 @@ impl GpuiBackend {
             scrollbars: crate::scrollbar::Scrollbars::default(),
             refresh_timers: Rc::default(),
             overlay_exits: crate::overlay::Exits::default(),
+            menu_icons: Rc::default(),
             drag_pictures: crate::drag_picture::Pictures::default(),
             drawn: Rc::default(),
             hidden_sidebars: Rc::default(),

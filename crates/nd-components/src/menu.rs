@@ -111,6 +111,18 @@ impl MenuImage {
     }
 }
 
+impl MenuImage {
+    /// The files to try in turn: an app's own icon, which may not decode, then the generic one.
+    #[doc(hidden)]
+    pub fn sources(&self, scale: f32) -> Vec<ImageSource> {
+        let generic = matches!(self, Self::App(_)).then(|| Self::Themed("application-x-executable".into()));
+        let images = std::iter::once(self).chain(&generic);
+        let mut sources: Vec<_> = images.filter_map(|image| image.source(scale)).collect();
+        sources.dedup();
+        sources
+    }
+}
+
 impl From<ImageSource> for MenuImage {
     fn from(source: ImageSource) -> Self {
         Self::Source(source)
@@ -484,4 +496,45 @@ pub fn primary_menu_items() -> Vec<MenuItem> {
         }
         items
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use nd_gpui::gpui;
+
+    use super::*;
+
+    gpui::actions!(menu_test, [Go]);
+
+    fn shape(items: &[MenuItem]) -> Vec<String> {
+        items
+            .iter()
+            .map(|item| match item {
+                MenuItem::Action { label, .. } => label.to_string(),
+                MenuItem::Heading(label) => format!("# {label}"),
+                MenuItem::Separator => "-".into(),
+                MenuItem::Submenu(sub) => format!("{} {:?}", sub.title, shape(&sub.items)),
+                _ => "?".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_heading_goes_with_its_items_and_its_separator() {
+        let (item, heading, line) = (|| MenuItem::action("Item", Go), MenuItem::heading, MenuItem::separator);
+        let pruned = |items: Vec<MenuItem>| shape(&prune(items));
+        assert_eq!(
+            pruned(vec![heading("A"), item(), line(), heading("B"), item()]),
+            ["# A", "Item", "-", "# B", "Item"]
+        );
+        assert_eq!(pruned(vec![heading("Empty"), heading("B"), item()]), ["# B", "Item"]);
+        assert_eq!(pruned(vec![item(), line(), heading("Empty"), line(), item()]), ["Item", "-", "Item"]);
+        assert_eq!(pruned(vec![item(), line(), heading("Empty")]), ["Item"]);
+        assert_eq!(pruned(vec![heading("Empty"), line(), item()]), ["Item"]);
+        assert!(pruned(vec![heading("Empty"), line(), heading("Empty")]).is_empty());
+        let nested = Menu::new("More").items([item(), line(), heading("Empty")]);
+        assert_eq!(pruned(vec![heading("A"), MenuItem::submenu(nested)]), ["# A", "More [\"Item\"]"]);
+        let empty = Menu::new("More").item(heading("Empty"));
+        assert!(pruned(vec![heading("A"), MenuItem::submenu(empty)]).is_empty());
+    }
 }

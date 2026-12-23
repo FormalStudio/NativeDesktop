@@ -217,6 +217,14 @@ fn find_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
     find
 }
 
+/// macOS 27 and later hide a menu item's image unless the item asks for it.
+fn show_image(item: &NSMenuItem) {
+    if item.respondsToSelector(sel!(setPreferredImageVisibility:)) {
+        // NSMenuItemImageVisibilityVisible.
+        let _: () = unsafe { msg_send![item, setPreferredImageVisibility: 1isize] };
+    }
+}
+
 struct Builder<'a> {
     mtm: MainThreadMarker,
     target: &'a NdMenuTarget,
@@ -275,15 +283,17 @@ impl Builder<'_> {
                     }
                     if let Some(icon) = icon {
                         i.setImage(crate::icons::symbol(icon.lucide()).as_deref());
-                        if self.icons_shown && i.respondsToSelector(sel!(setPreferredImageVisibility:)) {
-                            // NSMenuItemImageVisibilityVisible, macOS 27 and later.
-                            let _: () = unsafe { msg_send![&*i, setPreferredImageVisibility: 1isize] };
+                        if self.icons_shown {
+                            show_image(&i);
                         }
                     }
                     if let Some(picture) = image.and_then(|image| crate::icons::picture(&image.source(1.)?)) {
                         let side = f64::from(nd_components::MenuImage::SIZE);
-                        picture.setSize(NSSize::new(side, side));
+                        let NSSize { width, height } = picture.size();
+                        let scale = side / width.max(height).max(1.);
+                        picture.setSize(NSSize::new(width * scale, height * scale));
                         i.setImage(Some(&picture));
+                        show_image(&i);
                     }
                     i.setTag(self.target.add(action, enabled));
                     menu.addItem(&i);

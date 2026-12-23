@@ -47,7 +47,8 @@ and the one it moves to.
   of a desktop file (theme name, Flatpak export or path), `.image(MenuImage::Themed(..))` a name in
   the icon theme, and `.image(ImageSource::path(..))` any picture. `MenuItem::heading("Sort")`
   titles the items under it and `.radio(on)` makes an item one choice of several. An exhaustive
-  `match` on `MenuItem` needs a `Heading` arm. `nd_icons::app_icon` resolves the same names.
+  `match` on `MenuItem` needs a `Heading` arm, and code that builds `MenuItem::Action { .. }` itself
+  needs the new `radio` and `image` fields. `nd_icons::app_icon` resolves the same names.
 
 - Drawn context menus take Home, End, Tab and Shift+Tab. Those keys, Page Up, Page Down, Insert,
   Delete and Backspace, alone or with Shift, no longer reach the app under an open menu.

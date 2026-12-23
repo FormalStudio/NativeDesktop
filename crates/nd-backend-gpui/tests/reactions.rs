@@ -41,6 +41,7 @@ enum Over {
 const WIDTH: f32 = 480.;
 const HEIGHT: f32 = 560.;
 
+type Items = fn(ContextMenu) -> ContextMenu;
 type Log = Rc<RefCell<Vec<String>>>;
 
 struct Scene {
@@ -48,8 +49,8 @@ struct Scene {
     log: Log,
     /// Adds the app's own controls, made of plain elements.
     plain: bool,
-    /// The message's menu holds one of each kind of item instead.
-    kinds: bool,
+    /// The message's menu, in place of the reactions.
+    items: Option<Items>,
     over: Option<Over>,
 }
 
@@ -96,6 +97,29 @@ fn every_kind(menu: ContextMenu) -> ContextMenu {
         ]))
 }
 
+/// Taller than the window, and so is its last row's submenu.
+fn tall(menu: ContextMenu) -> ContextMenu {
+    let rows = |name: &'static str| (1..=40).map(move |i| MenuItem::action(format!("{name} {i}"), Copy));
+    rows("Row").fold(menu.heading("Rows"), ContextMenu::entry).submenu(Menu::new("More").items(rows("Deep")))
+}
+
+/// A closed submenu with a thousand rows, the widest of them in its middle.
+fn long_submenu(menu: ContextMenu) -> ContextMenu {
+    let rows = (0..1000).map(|i| match i {
+        500 => MenuItem::action("WAVE after WAVE, the widest row there is", Copy),
+        _ => MenuItem::action(format!("Folder {i}"), Copy),
+    });
+    menu.item("Copy", Copy).submenu(Menu::new("Go To").items(rows))
+}
+
+/// An app whose icon file is no picture, one whose icon is missing, and one with none.
+fn broken_icons(menu: ContextMenu) -> ContextMenu {
+    let not_a_picture = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    menu.entry(MenuItem::action("Broken", Copy).app_icon(not_a_picture))
+        .entry(MenuItem::action("Missing", Copy).app_icon("org.example.Gone"))
+        .item("None", Copy)
+}
+
 impl Render for Scene {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let reply = self.log.clone();
@@ -109,7 +133,7 @@ impl Render for Scene {
         };
         let (heart, up, laugh, party, copy) = (say("heart"), say("up"), say("laugh"), say("party"), say("copy"));
         let (delete, plain) = (say("delete for good"), self.plain);
-        let kinds = self.kinds;
+        let items = self.items;
         let (more, at_message, at_nothing) = (picked(), picked(), picked());
         v_flex()
             .id("scene")
@@ -134,8 +158,8 @@ impl Render for Scene {
                     .w(px(200.))
                     .h(px(40.))
                     .context_menu(move |menu, _, _| {
-                        if kinds {
-                            return every_kind(menu);
+                        if let Some(items) = items {
+                            return items(menu);
                         }
                         let menu = if plain {
                             menu.entry(MenuItem::action("Pinned", Copy).checked(true))
@@ -202,10 +226,10 @@ struct Rig {
 }
 
 fn open(preset: Preset, scheme: Scheme) -> Rig {
-    open_with(preset, scheme, false, false)
+    open_with(preset, scheme, false, None)
 }
 
-fn open_with(preset: Preset, scheme: Scheme, plain: bool, kinds: bool) -> Rig {
+fn open_with(preset: Preset, scheme: Scheme, plain: bool, items: Option<Items>) -> Rig {
     let text = nd_gpui::gpui_platform::current_platform(true).text_system();
     let mut cx =
         HeadlessAppContext::with_platform(text, Arc::new(()), nd_gpui::gpui_platform::current_headless_renderer);
@@ -221,7 +245,7 @@ fn open_with(preset: Preset, scheme: Scheme, plain: bool, kinds: bool) -> Rig {
                 cx.new(|cx| {
                     let mut list = ListState::new(cx);
                     list.set_items((0..40).collect::<Vec<u32>>(), cx);
-                    Scene { list, log: scene_log, plain, kinds, over: None }
+                    Scene { list, log: scene_log, plain, items, over: None }
                 })
             });
             window = Some(handle.id());
@@ -549,7 +573,7 @@ fn focus(tree: &serde_json::Value) -> Option<&str> {
 
 fn plain_elements_reach_the_accessibility_tree() {
     use serde_json::json;
-    let mut r = open_with(Preset::Adwaita, Scheme::Light, true, false);
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, true, None);
     let tree = r.a11y();
     assert_eq!(named(&tree, "Reactions"), json!({ "role": "Toolbar", "label": "Reactions" }));
     assert_eq!(named(&tree, "Mine"), json!({ "role": "Button", "label": "Mine", "toggled": "True" }));
@@ -678,7 +702,7 @@ fn home_end_and_tab_stay_in_the_menu() {
 }
 
 fn a_plain_toggle_tells_its_state() {
-    let mut r = open_with(Preset::Adwaita, Scheme::Light, true, false);
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, true, None);
     r.open_menu();
     let checked = |r: &Rig, name: &str| {
         let menu = r.overlay("Menu").expect("open");
@@ -686,6 +710,169 @@ fn a_plain_toggle_tells_its_state() {
     };
     assert_eq!((checked(&r, "Pinned"), checked(&r, "Muted")), (Some(true), Some(false)));
     assert_eq!(checked(&r, "Copy"), None);
+}
+
+fn checked(r: &Rig, name: &str) -> Option<bool> {
+    let menu = r.overlay("Menu").expect("open");
+    menu.children.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no {name}")).checked
+}
+
+fn space_changes_a_toggle_and_keeps_the_menu() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(every_kind));
+    r.open_menu();
+    r.keys(&["down", "down", "down"]);
+    assert_eq!(r.on().as_deref(), Some("Pinned"));
+    r.key("space");
+    assert_eq!(checked(&r, "Pinned"), Some(false));
+    r.key("space");
+    assert_eq!(checked(&r, "Pinned"), Some(true));
+    assert_eq!(r.take_log(), ["copy", "copy"], "each ran the action");
+
+    r.keys(&["down", "right", "down", "down"]);
+    assert_eq!(r.on().as_deref(), Some("Size"));
+    r.key("space");
+    let marks = ["Name", "Size", "Folders First"].map(|name| checked(&r, name));
+    assert_eq!(marks, [Some(false), Some(true), Some(true)], "one of its group, and none past the separator");
+    r.key("space");
+    assert_eq!(checked(&r, "Size"), Some(true), "a choice does not switch off");
+    r.keys(&["down", "space"]);
+    let marks = ["Name", "Size", "Folders First"].map(|name| checked(&r, name));
+    assert_eq!(marks, [Some(false), Some(true), Some(false)]);
+    r.take_log();
+
+    r.key("escape");
+    r.open_menu();
+    r.keys(&["down", "down", "space"]);
+    assert_eq!(r.take_log(), ["delete for good"]);
+    assert!(!r.host.backend().menu_open(r.window), "space on a command closes the menu");
+}
+
+fn menus_tell_their_headings_and_radio_items() {
+    for preset in [Preset::Adwaita, Preset::Fluent] {
+        let mut r = open_with(preset, Scheme::Light, false, Some(every_kind));
+        r.open_menu();
+        let heading = named(&r.a11y(), "Default App");
+        assert_eq!(heading["role"], "Label", "{preset:?}");
+    }
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(every_kind));
+    r.open_menu();
+    r.keys(&["end", "right"]);
+    r.wait(300);
+    let tree = r.a11y();
+    for (name, role, toggled) in [
+        ("Name", "MenuItemRadio", "True"),
+        ("Size", "MenuItemRadio", "False"),
+        ("Folders First", "MenuItemCheckBox", "True"),
+    ] {
+        let node = named(&tree, name);
+        assert_eq!((node["role"].as_str(), node["toggled"].as_str()), (Some(role), Some(toggled)), "{node}");
+    }
+}
+
+/// A press that opened the menu and is let go over a row chooses it; one that began in the menu has
+/// to end on the row it began on.
+fn a_release_over_a_row_chooses_it() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(every_kind));
+    let release = |r: &mut Rig, y: f32| {
+        let (position, modifiers) = (point(px(100.), px(y)), Modifiers::default());
+        r.send(PlatformInput::MouseUp(MouseUpEvent { button: GpuiButton::Left, position, modifiers, click_count: 1 }));
+    };
+    r.open_menu();
+    let menu = r.overlay("Menu").and_then(|n| n.bounds).expect("laid out");
+    // From the bottom: Sort By, then Pinned, Paste and Delete, 32 px each over 6 px of padding.
+    let row = |up: f32| menu.origin.y + menu.size.height - 6. - 32. * up + 16.;
+    let (pinned, delete) = (row(2.), row(4.));
+    r.point(100., delete);
+    release(&mut r, delete);
+    assert_eq!(r.take_log(), ["delete for good"]);
+    assert!(!r.host.backend().menu_open(r.window));
+
+    r.open_menu();
+    r.point(100., pinned);
+    let (position, modifiers) = (point(px(100.), px(pinned)), Modifiers::default());
+    r.send(PlatformInput::MouseDown(MouseDownEvent {
+        button: GpuiButton::Left,
+        position,
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    }));
+    r.point(100., delete);
+    release(&mut r, delete);
+    assert!(r.take_log().is_empty(), "dragged from one row to another");
+    assert!(r.host.backend().menu_open(r.window));
+}
+
+fn the_keyboard_scrolls_a_tall_menu_clear_of_its_fades() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(tall));
+    r.open_menu();
+    let menu = r.overlay("Menu").and_then(|n| n.bounds).expect("laid out");
+    let (top, bottom) = (menu.origin.y, menu.origin.y + menu.size.height);
+    assert!(menu.size.height <= HEIGHT - 16., "it keeps inside the window");
+    let at = |r: &mut Rig, y: f32| {
+        r.point(100., y);
+        r.on()
+    };
+    r.key("end");
+    assert_eq!(r.on().as_deref(), Some("More"));
+    assert_eq!(at(&mut r, bottom - 7.).as_deref(), Some("More"), "6 px of padding under the last row");
+    assert_eq!(at(&mut r, bottom - 5.), None);
+    r.key("end");
+    for _ in 0..20 {
+        r.key("up");
+    }
+    assert_eq!(r.on().as_deref(), Some("Row 21"));
+    assert_eq!(at(&mut r, top + 17.).as_deref(), Some("Row 21"), "a row at the edge starts under the fade");
+    assert_eq!(at(&mut r, top + 15.).as_deref(), Some("Row 20"));
+    r.key("home");
+    assert_eq!(r.on().as_deref(), Some("Row 1"));
+    let first = (0..80).find_map(|y| at(&mut r, top + y as f32).map(|name| (name, y)));
+    let (name, y) = first.expect("a row");
+    assert!(name == "Row 1" && y > 20, "the heading over the first row shows: {name} at {y}");
+    r.key("home");
+    for _ in 0..20 {
+        r.key("down");
+    }
+    assert_eq!(at(&mut r, bottom - 17.).as_deref(), Some("Row 21"));
+    assert_eq!(at(&mut r, bottom - 15.).as_deref(), Some("Row 22"));
+
+    r.keys(&["end", "right"]);
+    r.wait(300);
+    assert_eq!(at(&mut r, top + 7.).as_deref(), Some("More"), "the back row starts the page");
+    r.keys(&["home", "left"]);
+    r.wait(300);
+    assert_eq!(r.on().as_deref(), Some("More"));
+    assert_eq!(at(&mut r, bottom - 7.).as_deref(), Some("More"), "back at the row that had opened it");
+}
+
+fn a_long_submenu_sets_the_width_before_it_opens() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(long_submenu));
+    r.open_menu();
+    let width = |r: &Rig| r.overlay("Menu").and_then(|n| n.bounds).expect("laid out").size.width;
+    let before = width(&r);
+    assert!(before > 250., "as wide as the submenu's widest row: {before}");
+    r.keys(&["end", "right"]);
+    r.wait(16);
+    assert_eq!(width(&r), before, "the page slides in without the menu growing");
+}
+
+fn an_icon_that_does_not_decode_gives_way_to_the_generic_one() {
+    if common::no_captures() || nd_icons::themed("application-x-executable", 16, 1).is_none() {
+        return;
+    }
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(broken_icons));
+    r.open_menu();
+    r.wait(400);
+    let menu = r.overlay("Menu").and_then(|n| n.bounds).expect("laid out");
+    let image = r.image();
+    let scale = image.width() as f32 / WIDTH;
+    let icon = |row: u32| {
+        let at = |v: f32| (v * scale).round() as u32;
+        let (x, y) = (menu.origin.x + 18., menu.origin.y + 6. + 32. * row as f32 + 8.);
+        image::imageops::crop_imm(&image, at(x), at(y), at(16.), at(16.)).to_image()
+    };
+    assert_ne!(icon(1), icon(2), "a missing icon shows the generic one");
+    assert_eq!(icon(0), icon(1), "and so does a file that is no picture");
 }
 
 const LOOKS: [(Preset, &str); 3] = [(Preset::Adwaita, "adwaita"), (Preset::Fluent, "fluent"), (Preset::MacOs, "macos")];
@@ -720,7 +907,7 @@ fn goldens() {
         }
     }
     for (scheme, tone) in SCHEMES {
-        let mut r = open_with(Preset::Adwaita, scheme, false, true);
+        let mut r = open_with(Preset::Adwaita, scheme, false, Some(every_kind));
         r.open_menu();
         r.keys(&["down", "down"]);
         r.wait(200);
@@ -761,6 +948,18 @@ fn main() {
         ("reactions::a_surface_over_the_picker_closes_it", a_surface_over_the_picker_closes_it),
         ("reactions::home_end_and_tab_stay_in_the_menu", home_end_and_tab_stay_in_the_menu),
         ("reactions::a_plain_toggle_tells_its_state", a_plain_toggle_tells_its_state),
+        ("reactions::space_changes_a_toggle_and_keeps_the_menu", space_changes_a_toggle_and_keeps_the_menu),
+        ("reactions::menus_tell_their_headings_and_radio_items", menus_tell_their_headings_and_radio_items),
+        ("reactions::a_release_over_a_row_chooses_it", a_release_over_a_row_chooses_it),
+        (
+            "reactions::the_keyboard_scrolls_a_tall_menu_clear_of_its_fades",
+            the_keyboard_scrolls_a_tall_menu_clear_of_its_fades,
+        ),
+        ("reactions::a_long_submenu_sets_the_width_before_it_opens", a_long_submenu_sets_the_width_before_it_opens),
+        (
+            "reactions::an_icon_that_does_not_decode_gives_way_to_the_generic_one",
+            an_icon_that_does_not_decode_gives_way_to_the_generic_one,
+        ),
         ("reactions::plain_elements_reach_the_accessibility_tree", plain_elements_reach_the_accessibility_tree),
         ("reactions::an_open_menu_and_picker_are_announced", an_open_menu_and_picker_are_announced),
     ];

@@ -4,6 +4,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+/// A desktop file can name any file on the disk as its icon.
+const MAX_APP_ICON_BYTES: u64 = 16 * 1024 * 1024;
+
 type Key = (Vec<String>, u32, u32);
 
 #[derive(Default)]
@@ -125,7 +128,8 @@ impl Icons {
             let stem = [".png", ".svg", ".xpm"].iter().find_map(|ext| icon.strip_suffix(ext));
             self.lookup(&[icon], size, scale).or_else(|| self.lookup(&[stem?], size, scale))
         };
-        own.or_else(|| self.lookup(&["application-x-executable"], size, scale))
+        own.filter(|path| path.metadata().is_ok_and(|file| file.len() <= MAX_APP_ICON_BYTES))
+            .or_else(|| self.lookup(&["application-x-executable"], size, scale))
     }
 
     pub(super) fn svg(&self, name: &str, size: u32, scale: u32) -> Option<PathBuf> {
@@ -299,7 +303,9 @@ mod tests {
         assert_eq!(icons.app("org.gimp.GIMP", 16, 2), Some(exported), "a Flatpak export, in the size it has");
         assert_eq!(icons.app("viewer.png", 16, 1), Some(named), "a name written with its extension");
         assert_eq!(icons.app(absolute.to_str().unwrap(), 16, 1), Some(absolute.clone()));
-        for missing in ["org.example.Gone", "/opt/gone/icon.png", ""] {
+        let huge = put(tmp.path().join("huge.png"));
+        fs::File::create(&huge).unwrap().set_len(MAX_APP_ICON_BYTES + 1).unwrap();
+        for missing in ["org.example.Gone", "/opt/gone/icon.png", huge.to_str().unwrap(), ""] {
             assert_eq!(icons.app(missing, 16, 1), Some(generic.clone()), "{missing:?}");
         }
     }

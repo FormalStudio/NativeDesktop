@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nd_components::{DecodeRequest, ImageFit, MenuButton, MenuButtonFace, MenuImage, MenuItem};
+use nd_components::{ImageFit, MenuButton, MenuButtonFace, MenuImage, MenuItem};
 use nd_core::{Rect, WindowId};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
@@ -23,7 +23,6 @@ use nd_theme::{TextStyle, Theme};
 use nd_ui::semantics::part_id;
 
 use crate::forms::glyph::{Glyph, glyph};
-use crate::media::image::Picture;
 use crate::occlusion::Occluding;
 use crate::overlay::{MenuContent, MenuOverlay, MenuRow, hover_tip};
 use crate::render::Build;
@@ -43,8 +42,37 @@ const MARGIN: Pixels = px(8.);
 /// How far a scrolled page fades out at an edge it continues past.
 const FADE: Pixels = px(16.);
 
-/// The pictures of a menu's items, decoded once while it is open.
-pub(crate) type Pictures = RefCell<HashMap<MenuImage, Rc<RefCell<Picture>>>>;
+/// Pages' sizes by their path, before the window's room limits them.
+pub(crate) type Sizes = Rc<RefCell<HashMap<Vec<usize>, Size<Pixels>>>>;
+
+/// How many of the widest rows of a menu are laid out to find its width.
+const WIDEST: usize = 24;
+
+/// A row the keyboard went to, as a child of its page. The first and the last take the page to its
+/// very end, past the headings and the padding there.
+#[derive(Clone, Copy)]
+pub(crate) struct Reveal {
+    child: usize,
+    first: bool,
+    last: bool,
+}
+
+impl Reveal {
+    /// Scrolls the row clear of the fades. False while the page is still to be laid out.
+    fn apply(self, scroll: &ScrollHandle) -> bool {
+        let (view, max) = (scroll.bounds(), scroll.max_offset().y);
+        let Some(row) = scroll.bounds_for_item(self.child).filter(|_| view.size.height > px(0.)) else { return false };
+        let from = match self {
+            Self { first: true, .. } => px(0.),
+            Self { last: true, .. } => -max,
+            _ => scroll.offset().y,
+        };
+        let (top, bottom) = (row.top() - view.top(), row.bottom() - view.top());
+        let y = from.min(view.size.height - FADE - bottom).max(FADE - top).max(-max).min(px(0.));
+        scroll.set_offset(point(px(0.), y));
+        true
+    }
+}
 
 /// A row under the pointer, and the button in it.
 pub(crate) type Over = (usize, Option<usize>);
@@ -87,15 +115,18 @@ impl MenuOverlay {
         self.reveal();
     }
 
-    /// Scrolls the row the keyboard is on into view.
+    /// Has the next frame scroll the row the keyboard is on into view.
     pub(crate) fn reveal(&self) {
         let Some(hot) = self.hot else { return };
-        let child = match self.back_row() {
-            Some(back) if hot == back => 0,
-            Some(_) => hot + 1,
-            None => hot,
-        };
-        self.scroll.scroll_to_item(child);
+        let rows = self.innermost();
+        let back = self.back_row();
+        let items = &rows[..back.unwrap_or(rows.len())];
+        let (first, last) = (items.iter().position(|r| r.0), items.iter().rposition(|r| r.0));
+        self.reveal.set(Some(Reveal {
+            child: if back == Some(hot) { 0 } else { hot + usize::from(back.is_some()) },
+            first: Some(hot) == back.or(first),
+            last: Some(hot) == last,
+        }));
     }
 
     /// The path of every page: the menu itself and each submenu.
@@ -111,6 +142,12 @@ impl MenuOverlay {
         let mut out = Vec::new();
         walk(self.page(&[]).0, &[], &mut out);
         out
+    }
+
+    /// The items of the open levels, and of a page on its way out.
+    pub(crate) fn on_show(&self) -> impl Iterator<Item = &MenuItem> {
+        let open = (0..=self.open.len()).map(|depth| &self.open[..depth]);
+        open.chain(self.turn.iter().map(|turn| &turn.from[..])).flat_map(|path| self.page(path).0)
     }
 
     /// The title of the open submenu.
@@ -147,11 +184,71 @@ enum Line<'a> {
     Nothing,
 }
 
+impl MenuOverlay {
+    fn lines(&self, path: &[usize]) -> Vec<Line<'_>> {
+        match &self.content {
+            MenuContent::Actions(_) => self
+                .page(path)
+                .0
+                .iter()
+                .map(|item| match item {
+                    MenuItem::Action { label, action, enabled, checked, radio, image, .. } => Line::Row(Row {
+                        label,
+                        enabled: *enabled,
+                        checked: *checked,
+                        radio: *radio,
+                        image: image.as_ref(),
+                        shortcut: self.shortcut(&**action),
+                        submenu: false,
+                    }),
+                    MenuItem::Submenu(sub) => Line::Row(Row {
+                        label: &sub.title,
+                        enabled: true,
+                        checked: None,
+                        radio: false,
+                        image: None,
+                        shortcut: None,
+                        submenu: true,
+                    }),
+                    MenuItem::Buttons { label, buttons } => Line::Buttons(label, buttons),
+                    MenuItem::Heading(label) => Line::Heading(label),
+                    MenuItem::Separator => Line::Separator,
+                    MenuItem::Role(_) => Line::Nothing,
+                })
+                .collect(),
+            MenuContent::Rows(rows, _) => rows
+                .iter()
+                .map(|row| match row {
+                    MenuRow::Separator => Line::Separator,
+                    MenuRow::Item { label, enabled, checked } => Line::Row(Row {
+                        label,
+                        enabled: *enabled,
+                        checked: *checked,
+                        radio: false,
+                        image: None,
+                        shortcut: None,
+                        submenu: false,
+                    }),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Which leading columns a page keeps: GTK holds one for all its rows once any of them has a mark.
 #[derive(Clone, Copy, Default)]
 struct Columns {
     mark: bool,
     image: bool,
+}
+
+impl Columns {
+    fn of(lines: &[Line<'_>]) -> Self {
+        lines.iter().fold(Self::default(), |c, line| match line {
+            Line::Row(row) => Self { mark: c.mark || row.checked.is_some(), image: c.image || row.image.is_some() },
+            _ => c,
+        })
+    }
 }
 
 /// The colours and sizes every page shares.
@@ -219,46 +316,6 @@ impl Spot {
 }
 
 impl Build<'_> {
-    /// The pictures of the items at `path`, asking for the ones still to come.
-    pub(crate) fn menu_pictures(
-        &self,
-        menu: &MenuOverlay,
-        window: &mut gpui::Window,
-        cx: &mut gpui::App,
-    ) -> HashMap<MenuImage, Arc<RenderImage>> {
-        fn collect<'a>(items: &'a [MenuItem], out: &mut Vec<&'a MenuImage>) {
-            for item in items {
-                match item {
-                    MenuItem::Action { image: Some(image), .. } => out.push(image),
-                    MenuItem::Submenu(sub) => collect(&sub.items, out),
-                    _ => {}
-                }
-            }
-        }
-        let MenuContent::Actions(items) = &menu.content else { return HashMap::new() };
-        let mut wanted = Vec::new();
-        collect(items, &mut wanted);
-        let scale = window.scale_factor();
-        let app = self.backend.state.borrow().app.clone();
-        let mut shown = HashMap::new();
-        for image in wanted {
-            let picture = menu.pictures.borrow_mut().entry(image.clone()).or_default().clone();
-            picture.borrow_mut().attach(None, app.clone());
-            // The exact size in device pixels: a coarser decode scaled down by the GPU blurs an icon.
-            let side = (MenuImage::SIZE * scale).ceil() as u32;
-            let request = image.source(scale).map(|source| DecodeRequest {
-                width: side,
-                height: side,
-                ..DecodeRequest::at(source, MenuImage::SIZE, MenuImage::SIZE, scale, ImageFit::Contain)
-            });
-            Picture::want(&picture, request, window, cx);
-            if let Some(art) = Picture::current(&picture, false, None, window, cx) {
-                shown.insert(image.clone(), art);
-            }
-        }
-        shown
-    }
-
     pub(crate) fn adwaita_menu(&self, menu: &MenuOverlay, window: &mut gpui::Window, cx: &mut gpui::App) -> AnyElement {
         let theme = self.theme();
         let (surface, ink) = (theme.surface.overlay, theme.text.primary);
@@ -274,8 +331,8 @@ impl Build<'_> {
         marks.fill("context menu", surface, &[]);
         // A page laid out only for its size leaves no marks.
         let unseen = crate::nav::Marks::default();
-        let page = |path: &[usize], live: bool, marks: &crate::nav::Marks| {
-            self.adwaita_page(menu, path, live, &sheet, marks)
+        let page = |path: &[usize], only: Option<&[usize]>, live: bool, marks: &crate::nav::Marks| {
+            self.adwaita_page(menu, path, only, live, &sheet, marks)
                 .p(INSET)
                 .min_w(MIN_WIDTH)
                 .text_size(body.size)
@@ -292,18 +349,31 @@ impl Build<'_> {
             turn.shown.set(ease_out(t));
             (t < 1.).then_some((turn, ease_out(t)))
         });
-        let coming = (page(&menu.open, true, &unseen), page(&menu.open, true, &marks), menu.scroll.clone());
+        let sizes = menu.sizes.clone();
+        // A page is measured once: a toggle that changes keeps its size.
+        let measured = |path: &[usize]| {
+            let page = (!sizes.borrow().contains_key(path)).then(|| page(path, None, false, &unseen));
+            (path.to_vec(), page)
+        };
+        if let Some(reveal) = menu.reveal.get()
+            && reveal.apply(&menu.scroll)
+        {
+            menu.reveal.set(None);
+        }
+        let unrevealed = menu.reveal.get().is_some();
+        let coming = (measured(&menu.open), page(&menu.open, None, true, &marks), menu.scroll.clone());
         let wide = menu.wide.clone();
         // GtkStack gives all its pages the width of the widest.
-        let pages: Vec<_> = if wide.get().is_none() {
-            menu.pages().iter().map(|path| page(path, false, &unseen)).collect()
+        let widest: Vec<_> = if wide.get().is_none() {
+            let rows = self.widest_rows(menu, &sheet, window);
+            rows.iter().map(|(path, rows)| page(path, Some(rows), false, &unseen)).collect()
         } else {
             Vec::new()
         };
         let leaving = turn.map(|(turn, eased)| {
             window.request_animation_frame();
             let forward = menu.open.len() > turn.from.len();
-            (page(&turn.from, false, &unseen), page(&turn.from, false, &marks), turn.scroll.clone(), eased, forward)
+            (measured(&turn.from), page(&turn.from, None, false, &marks), turn.scroll.clone(), eased, forward)
         });
         self.record_marks(menu.node, marks.take());
 
@@ -369,19 +439,25 @@ impl Build<'_> {
                 let mut natural = |page: Stateful<gpui::Div>| {
                     let any = Size::new(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
                     let size = page.into_any_element().layout_as_root(any, window, cx);
-                    Size::new(size.width.ceil().min(px(room.size.width)), size.height.ceil().min(px(room.size.height)))
+                    Size::new(size.width.ceil(), size.height.ceil())
                 };
                 let (measured, coming, scroll) = coming;
-                let width = wide
-                    .get()
-                    .unwrap_or_else(|| pages.into_iter().map(|page| natural(page).width).fold(px(0.), Pixels::max));
+                let widest = widest.into_iter().map(|page| natural(page).width).fold(px(0.), Pixels::max);
+                let mut size_of = |(path, page): (Vec<usize>, Option<Stateful<gpui::Div>>)| match page {
+                    Some(page) => *sizes.borrow_mut().entry(path).or_insert(natural(page)),
+                    None => sizes.borrow()[&path],
+                };
+                let target = size_of(measured);
+                let width = wide.get().unwrap_or(widest).max(target.width);
                 wide.set(Some(width));
-                let mut natural = |page| Size::new(width.min(px(room.size.width)), natural(page).height);
-                let target = natural(measured);
+                let fit = |page: Size<Pixels>| {
+                    Size::new(width.min(px(room.size.width)), page.height.min(px(room.size.height)))
+                };
+                let target = fit(target);
                 let (size, pages) = match leaving {
                     None => (target, vec![(coming, scroll, target, px(0.))]),
                     Some((measured, leaving, left, eased, forward)) => {
-                        let from = natural(measured);
+                        let from = fit(size_of(measured));
                         let height = (from.height + (target.height - from.height) * eased).round();
                         let size = Size::new(target.width, height);
                         let travel = if forward { size.width } else { -size.width };
@@ -445,6 +521,9 @@ impl Build<'_> {
                 let exact = Size::new(AvailableSpace::Definite(size.width), AvailableSpace::Definite(size.height));
                 popover.layout_as_root(exact, window, cx);
                 popover.prepaint_at(origin, window, cx);
+                if unrevealed {
+                    window.request_animation_frame();
+                }
                 shown.set(Some(Rect::new(
                     origin.x.as_f32(),
                     origin.y.as_f32(),
@@ -475,65 +554,68 @@ impl Build<'_> {
         .into_any_element()
     }
 
-    /// The rows of the page at `path`, one child each. A page that is not `live` is on its way out
-    /// and takes no input.
+    /// The rows that can be a menu's widest, by page. Every page counts, so a long submenu is not
+    /// laid out for it: the rows are ranked by their characters' advances, which leave out kerning.
+    fn widest_rows(
+        &self,
+        menu: &MenuOverlay,
+        sheet: &Sheet<'_>,
+        window: &gpui::Window,
+    ) -> Vec<(Vec<usize>, Vec<usize>)> {
+        let text = window.text_system();
+        let font = text.resolve_font(&sheet.theme.fonts.body);
+        let size = sheet.theme.text_styles[TextStyle::Body].size;
+        let mut advances = HashMap::new();
+        let mut run = |label: &str| {
+            let advance = |c| text.advance(font, size, c).map_or(size, |advance| advance.width);
+            label.chars().map(|c| *advances.entry(c).or_insert_with(|| advance(c))).fold(px(0.), |sum, a| sum + a)
+        };
+        let pages = menu.pages();
+        let mut rows = Vec::new();
+        for (page, path) in pages.iter().enumerate() {
+            let lines = menu.lines(path);
+            let columns = Columns::of(&lines);
+            let column = px(22.);
+            let lead = PADDING * 2. + column * f32::from(u8::from(columns.mark) + u8::from(columns.image));
+            if let Some(title) = menu.page(path).1 {
+                rows.push((run(title) + PADDING * 2. + px(40.), page, lines.len()));
+            }
+            rows.extend(lines.iter().enumerate().map(|(i, line)| {
+                let width = match line {
+                    Line::Row(row) => {
+                        let keys = row.shortcut.as_ref().map_or(px(0.), |keys| run(keys) + PADDING);
+                        lead + run(row.label) + keys + if row.submenu { px(20.) } else { px(0.) }
+                    }
+                    Line::Buttons(_, buttons) => lead + sheet.row_height * buttons.len() as f32,
+                    // Bold runs wider than the regular advances.
+                    Line::Heading(label) => run(label) * 1.1 + px(64.),
+                    Line::Separator | Line::Nothing => px(0.),
+                };
+                (width, page, i)
+            }));
+        }
+        rows.sort_by(|a, b| b.0.as_f32().total_cmp(&a.0.as_f32()));
+        let mut widest: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+        for (_, page, row) in rows.into_iter().take(WIDEST) {
+            widest.entry(page).or_default().push(row);
+        }
+        widest.into_iter().map(|(page, rows)| (pages[page].clone(), rows)).collect()
+    }
+
+    /// The rows of the page at `path`, one child each, or only the ones named in `only`. A page that
+    /// is not `live` is on its way out and takes no input.
     fn adwaita_page(
         &self,
         menu: &MenuOverlay,
         path: &[usize],
+        only: Option<&[usize]>,
         live: bool,
         sheet: &Sheet<'_>,
         marks: &crate::nav::Marks,
     ) -> Stateful<gpui::Div> {
         let (items, title) = menu.page(path);
-        let lines: Vec<Line<'_>> = match &menu.content {
-            MenuContent::Actions(_) => items
-                .iter()
-                .map(|item| match item {
-                    MenuItem::Action { label, action, enabled, checked, radio, image, .. } => Line::Row(Row {
-                        label,
-                        enabled: *enabled,
-                        checked: *checked,
-                        radio: *radio,
-                        image: image.as_ref(),
-                        shortcut: menu.shortcut(&**action),
-                        submenu: false,
-                    }),
-                    MenuItem::Submenu(sub) => Line::Row(Row {
-                        label: &sub.title,
-                        enabled: true,
-                        checked: None,
-                        radio: false,
-                        image: None,
-                        shortcut: None,
-                        submenu: true,
-                    }),
-                    MenuItem::Buttons { label, buttons } => Line::Buttons(label, buttons),
-                    MenuItem::Heading(label) => Line::Heading(label),
-                    MenuItem::Separator => Line::Separator,
-                    MenuItem::Role(_) => Line::Nothing,
-                })
-                .collect(),
-            MenuContent::Rows(rows, _) => rows
-                .iter()
-                .map(|row| match row {
-                    MenuRow::Separator => Line::Separator,
-                    MenuRow::Item { label, enabled, checked } => Line::Row(Row {
-                        label,
-                        enabled: *enabled,
-                        checked: *checked,
-                        radio: false,
-                        image: None,
-                        shortcut: None,
-                        submenu: false,
-                    }),
-                })
-                .collect(),
-        };
-        let columns = lines.iter().fold(Columns::default(), |c, line| match line {
-            Line::Row(row) => Columns { mark: c.mark || row.checked.is_some(), image: c.image || row.image.is_some() },
-            _ => c,
-        });
+        let lines = menu.lines(path);
+        let columns = Columns::of(&lines);
         let hot = menu.hot.filter(|_| live);
         let mut page = div().id(SharedString::from(format!("page-{path:?}-{live}"))).flex().flex_col();
         if let Some(title) = title {
@@ -558,7 +640,7 @@ impl Build<'_> {
             let row = sheet.button(row, lit, sheet.theme.radius.md);
             page = page.child(if live { self.row_input(row, menu, back, None) } else { row });
         }
-        for (i, line) in lines.iter().enumerate() {
+        for (i, line) in lines.iter().enumerate().filter(|(i, _)| only.is_none_or(|only| only.contains(i))) {
             let after_line = i > 0 && matches!(lines[i - 1], Line::Separator);
             page = page.child(match line {
                 Line::Row(row) => {
@@ -578,6 +660,9 @@ impl Build<'_> {
                     marks.text(label, color, &[sheet.theme.surface.overlay], sheet.line_height, FontWeight::BOLD);
                     // The section's line comes with its title.
                     div()
+                        .id(ElementId::Integer(i as u64))
+                        .role(gpui::Role::Label)
+                        .aria_label((*label).clone())
                         .flex_none()
                         .flex()
                         .flex_col()

@@ -216,7 +216,11 @@ pub(crate) struct MenuOverlay {
     pub over: Rc<std::cell::Cell<Option<crate::adwaita_menu::Over>>>,
     /// The width of its widest page, once measured.
     pub wide: Rc<std::cell::Cell<Option<Pixels>>>,
-    pub pictures: crate::adwaita_menu::Pictures,
+    /// The size of each page shown so far, by its path.
+    pub sizes: crate::adwaita_menu::Sizes,
+    /// Where the open page has to scroll to for the row the keyboard went to.
+    pub reveal: std::cell::Cell<Option<crate::adwaita_menu::Reveal>>,
+    pub pictures: crate::menu_pictures::Pictures,
     /// Bumped by every hover and key, so a delayed submenu switch from an older hover lapses.
     pub hover_generation: u64,
     /// The levels the pointer is over, by depth.
@@ -258,6 +262,8 @@ impl MenuOverlay {
             pointed: None,
             over: Default::default(),
             wide: Default::default(),
+            sizes: Default::default(),
+            reveal: Default::default(),
             pictures: Default::default(),
             hover_generation: 0,
             pointer_in: Default::default(),
@@ -371,7 +377,7 @@ impl MenuOverlay {
     }
 
     /// The rows of the innermost open level.
-    fn innermost(&self) -> Vec<KeyRow> {
+    pub(crate) fn innermost(&self) -> Vec<KeyRow> {
         let mut rows: Vec<KeyRow> = match &self.content {
             MenuContent::Actions(_) => self
                 .level()
@@ -1144,7 +1150,7 @@ impl Build<'_> {
             }
         };
         // WinUI's MenuFlyout has no titled groups; its Caption style is what its settings lists use.
-        let heading = |label: &SharedString| {
+        let heading = |i: usize, label: &SharedString| {
             marks.text(label, secondary, &[surface], px(12.), gpui::FontWeight::SEMIBOLD);
             div()
                 .px(fluent.map_or(px(12.), |look| px(4.) + look.padding_x))
@@ -1153,6 +1159,9 @@ impl Build<'_> {
                 .text_size(px(12.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(secondary)
+                .id(ElementId::Name(format!("heading-{i}").into()))
+                .role(gpui::Role::Label)
+                .aria_label(label.clone())
                 .child(label.clone())
                 .into_any_element()
         };
@@ -1202,7 +1211,7 @@ impl Build<'_> {
                         };
                         level = level.child(match item {
                             MenuItem::Separator => separator(),
-                            MenuItem::Heading(label) => heading(label),
+                            MenuItem::Heading(label) => heading(i, label),
                             MenuItem::Action { label, action, enabled, checked, icon, image, .. } => {
                                 let shortcut = menu.shortcut(&**action);
                                 let cell = Cell {
