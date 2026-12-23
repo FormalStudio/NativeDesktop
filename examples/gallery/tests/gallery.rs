@@ -1,7 +1,6 @@
 //! Tier 1: the Forms page on the test backend. Every control family shows up in the semantic
 //! tree with its role, and one control of each family answers automation.
 
-use gallery::message::React;
 use gallery::{Gallery, Page, Start};
 use nd::prelude::*;
 use nd::test::{Role, SemanticAction, SemanticNode, Size, TestApp};
@@ -12,13 +11,9 @@ struct Rig {
 }
 
 fn open() -> Rig {
-    open_page(Page::Forms)
-}
-
-fn open_page(page: Page) -> Rig {
     let mut cx = TestApp::new();
     let win = cx.open_window(Size { width: 960., height: 2400. }, |_, cx| {
-        cx.new(|cx| Gallery::new(&Start { page, ..Start::default() }, cx))
+        cx.new(|cx| Gallery::new(&Start { page: Page::Forms, ..Start::default() }, cx))
     });
     Rig { cx, win }
 }
@@ -180,14 +175,4 @@ fn the_sidebar_lists_the_pages_and_selecting_keeps_forms_state() {
     let node = list.id;
     rig.cx.emit(node, SourceSelected { id: "forms".into() });
     assert_eq!(rig.value("name").as_deref(), Some("Grace"));
-}
-
-#[test]
-fn the_messages_menu_reacts_while_nothing_has_focus() {
-    let mut rig = open_page(Page::Dialogs);
-    let window = rig.win.id();
-    assert_eq!(rig.cx.focused(window), None, "a right-click moves no focus");
-    assert!(rig.cx.dispatch_action(window, &React("🎉".into())));
-    rig.cx.run_until_idle();
-    assert_eq!(rig.sem("reaction").name, "🎉");
 }

@@ -25,6 +25,11 @@ nd = { path = "../../crates/nd", features = ["audit"] }
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 nd = { path = "../../crates/nd", features = ["test"] }
 
+# The message's menu is driven through a GPUI window's own input.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nd-backend-gpui = { path = "../../crates/nd-backend-gpui" }
+nd-gpui = { path = "../../crates/nd-gpui", features = ["platform", "test-support"] }
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 block2 = "0.6.2"
 ndshell = { path = "../../crates/ndshell" }

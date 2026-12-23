@@ -2566,6 +2566,8 @@ dependencies = [
  "block2 0.6.2",
  "image",
  "nd",
+ "nd-backend-gpui",
+ "nd-gpui",
  "ndshell",
  "objc2-core-graphics",
  "objc2-screen-capture-kit",

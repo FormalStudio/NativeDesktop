@@ -7,7 +7,7 @@ actions!(gallery_message, [Copy, MoreReactions]);
 
 #[derive(Clone, PartialEq, Debug, Action)]
 #[action(namespace = gallery_message, no_json)]
-pub struct React(pub SharedString);
+struct React(SharedString);
 
 const LINES: [&str; 3] = ["Dinner on Friday?", "Yes, eight o'clock works", "I'll book the terrace"];
 
