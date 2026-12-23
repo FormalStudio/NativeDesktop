@@ -233,7 +233,7 @@ fn dock(r: &mut Rig, view: &Entity<Docking>, docked: bool) -> Vec<(f32, f32, Opt
     seen
 }
 
-fn open_docking() -> (Rig, Entity<Docking>) {
+fn open_docking(preset: Preset) -> (Rig, Entity<Docking>) {
     unsafe { std::env::set_var("ND_ANIMATION_SLOWDOWN", "4") };
     let mut cx = headless();
     let mut opened = None;
@@ -244,6 +244,7 @@ fn open_docking() -> (Rig, Entity<Docking>) {
             opened = Some((handle.id(), handle.root().clone()));
         })
     });
+    host.backend().set_theme(ThemeRegistry::new(preset));
     settle(&mut cx, &host);
     let (window, view) = opened.expect("window");
     (Rig { cx, host, window }, view)
@@ -252,7 +253,13 @@ fn open_docking() -> (Rig, Entity<Docking>) {
 /// An edge-reveal sidebar slides when the app docks or undocks it, the page beside it laid out
 /// at one of its two widths on every frame, and only once it is shut does the edge take over.
 pub fn gpui_an_edge_reveal_sidebar_slides_when_it_docks_and_undocks() {
-    let (mut r, view) = open_docking();
+    for preset in [Preset::native(), Preset::Fluent] {
+        slides_when_docking(preset);
+    }
+}
+
+fn slides_when_docking(preset: Preset) {
+    let (mut r, view) = open_docking(preset);
     for (docked, x, width) in [(false, 0., 800.), (true, 240., 560.)] {
         let seen = dock(&mut r, &view, docked);
         assert!(seen.iter().any(|(x, ..)| *x > 1. && *x < 239.), "the page's edge follows the sidebar: {seen:?}");
@@ -267,7 +274,13 @@ pub fn gpui_an_edge_reveal_sidebar_slides_when_it_docks_and_undocks() {
 /// Docking from the floating panel keeps the sidebar whole where it is while the page's edge
 /// moves out to it, instead of the panel going and the sidebar sliding in from the edge.
 pub fn gpui_a_floating_sidebar_docks_where_it_is() {
-    let (mut r, view) = open_docking();
+    for preset in [Preset::native(), Preset::Fluent] {
+        docks_from_floating(preset);
+    }
+}
+
+fn docks_from_floating(preset: Preset) {
+    let (mut r, view) = open_docking(preset);
     dock(&mut r, &view, false);
     r.move_to(Point { x: 300., y: 300. });
     r.move_to(Point { x: 2., y: 300. });

@@ -722,7 +722,13 @@ mod forms {
     }
 
     pub fn select_mappings() {
-        let mut rig = open();
+        for preset in [Preset::native(), Preset::Fluent] {
+            select_maps_in(preset);
+        }
+    }
+
+    fn select_maps_in(preset: Preset) {
+        let mut rig = open_in(preset, WindowAppearance::Light, false);
         rig.click("select");
         assert_eq!(rig.take(), Vec::<String>::new(), "a click opens the menu and picks nothing");
         rig.keys(&["down", "enter"]);

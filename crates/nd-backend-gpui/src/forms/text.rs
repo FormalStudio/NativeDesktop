@@ -1885,8 +1885,11 @@ pub(crate) fn menu_item(
     highlighted: bool,
     current: bool,
 ) -> gpui::Stateful<gpui::Div> {
-    let (hover, active) =
-        if look.item_pill { (look.subtle_hover, look.subtle_active) } else { (look.menu_hover, look.menu_highlight) };
+    let (hover, active) = match (look.item_pill, current) {
+        (true, true) => (look.subtle_active, look.subtle_hover),
+        (true, false) => (look.subtle_hover, look.subtle_active),
+        (false, _) => (look.menu_hover, look.menu_highlight),
+    };
     let mut item = div()
         .id(ElementId::Integer(index as u64))
         .role(gpui::Role::MenuItem)
@@ -1908,14 +1911,10 @@ pub(crate) fn menu_item(
         // WinUI's ComboBoxItem: the selected item is filled and marked by the 3x16 pill.
         item = item.active(move |s| s.bg(active));
         if current {
-            item = item
-                .bg(hover)
-                .hover(move |s| s.bg(active))
-                .active(move |s| s.bg(hover))
-                .child(selection_pill(look.accent, px(16.)));
+            item = item.child(selection_pill(look.accent, px(16.)));
         }
-        if highlighted {
-            item = item.bg(hover);
+        if current || highlighted {
+            item = item.bg(look.subtle_hover);
         }
         return item;
     }

@@ -407,11 +407,12 @@ impl Build<'_> {
                     } else {
                         theme.surface.layer
                     };
-                    let layer = pane
-                        .bg(fill)
-                        .rounded_tl(theme.radius.lg)
-                        .when(fluent, |p| p.border_t_1().border_l_1().border_color(card_stroke(&theme)));
-                    (layer, Some(if fluent { theme.surface.base } else { theme.surface.layer }), None)
+                    let layer = pane.relative().bg(fill).rounded_tl(theme.radius.lg);
+                    let edge = fluent.then(|| {
+                        let stroke = div().absolute().inset_0().rounded_tl(theme.radius.lg);
+                        stroke.border_t_1().border_l_1().border_color(card_stroke(&theme))
+                    });
+                    (layer, Some(if fluent { theme.surface.base } else { theme.surface.layer }), edge)
                 }
                 PaneRole::Content if p.sidebar_ground => (pane.bg(sidebar), Some(sidebar), None),
                 PaneRole::Content | PaneRole::Overlay => (pane, None, None),
