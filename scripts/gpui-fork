@@ -131,7 +131,9 @@ fast_fork() {
 # cannot: its patch block replaces the ones the queue touches.
 fetch_published() {
   local tmp
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/nd-gpui-fetch.XXXXXX")
+  # Not in /tmp: cargo takes a .cargo/config.toml from any parent directory.
+  mkdir -p "$root/target"
+  tmp=$(mktemp -d "$root/target/nd-gpui-fetch.XXXXXX")
   mkdir "$tmp/src"
   : >"$tmp/src/lib.rs"
   printf '[package]\nname = "fetch"\nversion = "0.0.0"\nedition = "2024"\n[workspace]\n[dependencies]\ngpui-pre-platform = "=%s"\ngpui-fast-platform = "=%s"\n' "$1" "$2" >"$tmp/Cargo.toml"
