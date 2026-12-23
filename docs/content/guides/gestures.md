@@ -113,6 +113,9 @@ the zoom crosses 100%:
   `FellShort` when the fingers lifted too early, or `Cancelled` when the gesture was taken away.
   An app with a shorter distance of its own can act on `FellShort` by its `travel`, and never on
   `Cancelled`. AppKit doesn't tell the last two apart, so macOS reports both as `Cancelled`.
+- Some X11 touchpad drivers never report that the fingers lifted. There a swipe ends a tenth of a
+  second after the motion does: a row swipe is released where it stands, and a page swipe short of
+  half the width is `FellShort`. One past half is `Cancelled`.
 - `.on_force_click` is a deep press on a Force Touch trackpad. `.on_smart_magnify` is the
   two-finger double tap.
 

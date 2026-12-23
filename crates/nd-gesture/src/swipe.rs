@@ -48,6 +48,11 @@ impl PageSwipe {
         self.travel.clamp(-self.width, self.width)
     }
 
+    /// Far enough for a release at rest to turn the page.
+    pub(crate) fn past_half(&self) -> bool {
+        self.travel.abs() > self.width * 0.5
+    }
+
     pub(crate) fn cancel(&self) -> SwipePageEvent {
         self.finished(SwipeEnd::Cancelled)
     }

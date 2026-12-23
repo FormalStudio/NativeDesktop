@@ -891,6 +891,66 @@ mod gate_m4 {
         assert_eq!((router.row(row).unwrap().offset(), router.row(row).unwrap().armed()), (0., None));
     }
 
+    /// A touchpad that says neither when the fingers land nor when they lift
+    /// (xf86-input-synaptics): the swipe ends where the motion stops.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_swipe_to_act_ends_with_the_motion_when_the_driver_sends_no_stop() {
+        let (row, set) = (NodeId(2), act_row(0.));
+        let hit = [HitEntry { node: row, gestures: &set, bounds: Rect::new(0., 0., 400., 44.) }];
+        let mut router = GestureRouter::default();
+        router.set_row_config(row, &set, 400.);
+        for (dx, start, acts) in [(80., 0., true), (40., 5., false), (80., 10., true)] {
+            router.scroll(&scroll(ScrollPhase::Changed, p(-dx, 0.), start), &hit);
+            assert!(row_events(&router.step(start + 0.05)).iter().all(|e| e.phase != GesturePhase::Ended));
+            let out = router.step(start + 0.11);
+            let end = row_events(&out).into_iter().find(|e| e.phase == GesturePhase::Ended).expect("released");
+            assert_eq!((end.full, end.armed.is_some()), (acts, acts), "{dx}");
+            router.step(start + 3.);
+            assert_eq!(router.row(row).unwrap().offset(), 0.);
+        }
+    }
+
+    /// libinput repeats the valuators as the fingers lift, so still fingers are not a release.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_swipe_to_act_waits_for_the_stop_of_a_driver_that_sends_them() {
+        let (row, set) = (NodeId(2), act_row(0.));
+        let hit = [HitEntry { node: row, gestures: &set, bounds: Rect::new(0., 0., 400., 44.) }];
+        let mut router = GestureRouter::default();
+        router.set_row_config(row, &set, 400.);
+        lift(&mut router, 0.);
+        let pull = scroll(ScrollPhase::Changed, p(-80., 0.), 1.);
+        router.scroll(&pull, &hit);
+        assert!(row_events(&router.step(2.)).is_empty(), "held past the distance");
+        let end = *row_events(&lift(&mut router, 2.1)).last().unwrap();
+        assert_eq!((end.phase, end.full), (GesturePhase::Ended, true));
+        router.step(5.);
+
+        router.scroll(&ScrollInput { time: 6., ..pull }, &hit);
+        let end = *row_events(&router.step(7.6)).first().unwrap();
+        assert_eq!((end.phase, end.full), (GesturePhase::Cancelled, false), "the stop went elsewhere");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_page_swipe_without_a_stop_falls_short_or_is_cancelled() {
+        let node = NodeId(1);
+        let set = GestureSet { swipe_page: true, ..GestureSet::default() };
+        let hit = [HitEntry { node, gestures: &set, bounds: BOUNDS }];
+        let end = |dx: f32| {
+            let mut router = GestureRouter::default();
+            router.scroll(&scroll(ScrollPhase::Changed, p(-dx, 0.), 0.), &hit);
+            let out = router.step(0.11);
+            match events(&out).last() {
+                Some((_, GestureEvent::SwipePage(e))) => (e.end, e.travel),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(end(80.), (Some(SwipeEnd::FellShort), 80.));
+        assert_eq!(end(250.), (Some(SwipeEnd::Cancelled), 250.));
+    }
+
     #[test]
     fn a_swipe_to_act_released_early_or_pulled_back_does_nothing() {
         let (row, set) = (NodeId(2), act_row(0.));

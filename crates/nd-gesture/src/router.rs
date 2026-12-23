@@ -86,6 +86,11 @@ const PENDING_SCROLL_TIMEOUT: f64 = 0.5;
 #[cfg(target_os = "linux")]
 const PENDING_EXTERNAL_TIMEOUT: f64 = 1.5;
 
+/// How long a swipe rests under still fingers before it is given up, on a driver whose stops
+/// have been seen. A stop that went to another window never arrives here.
+#[cfg(target_os = "linux")]
+const HELD_SWIPE_TIMEOUT: f64 = 1.5;
+
 /// A window's gesture state: the pointer arena, the scroll arbiter, every scroller's physics and
 /// every row's swipe state. The backend feeds it raw input with the hit path and applies its
 /// [`Output`]s; it calls [`Self::step`] once per frame while [`Self::needs_frame`].
@@ -100,6 +105,10 @@ pub struct GestureRouter {
     pending_scroll: Option<(Vec<Candidate>, Point, f64)>,
     #[cfg(target_os = "linux")]
     pending_external: Option<(NodeId, f64)>,
+    /// The touchpad driver reports the fingers lifting. libinput does; xf86-input-synaptics does
+    /// not, and there the end of the motion is the only release a swipe gets.
+    #[cfg(target_os = "linux")]
+    sends_stops: bool,
     momentum_target: Option<NodeId>,
     pinch_targets: Option<(Option<NodeId>, Option<NodeId>)>,
     navigation: Option<(NodeId, SpringMotion)>,
@@ -390,6 +399,10 @@ impl GestureRouter {
         let mut out = Vec::new();
         if cfg!(target_os = "linux") {
             self.end_idle_scroll(input.time, &mut out);
+        }
+        #[cfg(target_os = "linux")]
+        if input.phase == ScrollPhase::Ended {
+            self.sends_stops = true;
         }
         #[cfg(target_os = "linux")]
         let pending = {
@@ -738,6 +751,18 @@ impl GestureRouter {
             #[cfg(target_os = "linux")]
             {
                 // A pause without an XI2 stop can still have fingers on the touchpad.
+                let swipe = matches!(session.route, Some(Route::Row(_) | Route::Page(..)));
+                if swipe && self.sends_stops && now - last < HELD_SWIPE_TIMEOUT {
+                    return;
+                }
+                // GTK ends an overshoot the same way when its driver sent no begin or stop. A page
+                // past half stays a cancel: turning it is left to a release that was seen.
+                let released = !self.sends_stops
+                    && match &session.route {
+                        Some(Route::Row(_)) => true,
+                        Some(Route::Page(_, page, _)) => !page.past_half(),
+                        _ => false,
+                    };
                 if let Some(Route::External(node)) = session.route {
                     self.pending_external = Some((node, last));
                 } else if let Some(Route::Scroller(node)) = session.route
@@ -747,7 +772,7 @@ impl GestureRouter {
                 } else if session.lock.is_none() && !session.candidates.is_empty() {
                     self.pending_scroll = Some((std::mem::take(&mut session.candidates), session.accumulated, last));
                 }
-                self.end_fingers(now, true, out);
+                self.end_fingers(now, !released, out);
             }
             #[cfg(not(target_os = "linux"))]
             {
