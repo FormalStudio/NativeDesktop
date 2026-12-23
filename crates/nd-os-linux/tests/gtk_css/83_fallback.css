@@ -1,0 +1,1 @@
+:root { --mine: var(--nope); --sidebar-bg-color: var(--mine, #123456); --card-bg-color: var(--nope, var(--also-nope, #654321)); --popover-bg-color: rgb(var(--parts)); --parts: 10 20 30; --dialog-bg-color: color-mix(in srgb, var(--red-3) var(--half), blue); --half: 50%; }

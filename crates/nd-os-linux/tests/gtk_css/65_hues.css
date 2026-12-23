@@ -1,0 +1,7 @@
+@define-color view_bg_color color-mix(in hsl longer hue, red, blue);
+@define-color sidebar_bg_color color-mix(in hsl increasing hue, red, blue 30%);
+@define-color sidebar_backdrop_color color-mix(in hsl decreasing hue, red, blue 30%);
+@define-color card_bg_color color-mix(in hwb shorter hue, #336699, #993366 40%);
+@define-color popover_bg_color color-mix(in oklch longer hue, #336699, #997766);
+@define-color dialog_bg_color color-mix(in hsl, grey, blue);
+@define-color thumbnail_bg_color color-mix(in hsl, #33669980, #ff0000 25%);

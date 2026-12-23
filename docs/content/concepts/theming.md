@@ -150,14 +150,20 @@ The OS palette also picks up libadwaita's named colors from `$XDG_CONFIG_HOME/gt
 (normally `~/.config/gtk-4.0/gtk.css`), so an nd app gets the same surfaces as a libadwaita app:
 window, view, sidebar, second sidebar, card, popover, dialog, and thumbnail with their text, border,
 shade, and inactive-window colors, plus the accent and status fills. nd reads `@define-color name
-value` and `--name: value` on `:root` or `*`, in the file and in what it imports with `@import`, and
-inside media queries for the color scheme. A value can be anything GTK takes for a color except
-`hwb()`, `color()`, `calc()` and a color made `from` another, and it can name libadwaita's own
-colors, such as `@purple_3`. As in GTK, the last valid definition of a name wins. A file with a dark
-window background applies to the dark scheme, and likewise for light. The app's `theme.toml` and
-matugen colors still take precedence. nd draws its own widgets and doesn't load GTK widget styles.
-Open windows follow a change to the file, to a file it imports, or to a symbolic link on the way to
-either.
+value` and `--name: value` on `:root`, `window` or `*`, in the file and in what it imports with `@import`, and
+inside media queries for the color scheme. A value can be any color GTK takes, relative colors and
+`calc()` included, and it can name libadwaita's own colors, such as `@purple_3`. As in GTK, the last
+valid definition of a name wins, and a background whose color doesn't resolve isn't painted. A file
+with a dark window background applies to the dark scheme, and likewise for light. The app's
+`theme.toml` and matugen colors still take precedence. nd draws its own widgets and doesn't load GTK
+widget styles. Open windows follow a change to the file, to a file it imports, or to a directory or
+symbolic link on the way to either.
+
+A few things that GTK reads leave the region with libadwaita's own color in nd:
+
+- the color spaces `display-p3`, `xyz`, `rec2020` and `rec2100-pq`, in `color()` and `color-mix()`
+- math functions other than `calc()`, `min()`, `max()` and `clamp()`, and the constants `infinity`
+  and `nan`
 
 nd's header bars lie flat on their pane and take its color, as libadwaita's do by default. The colors
 of a raised header bar are in `surface.header` and `surface.header_backdrop` for an app that draws

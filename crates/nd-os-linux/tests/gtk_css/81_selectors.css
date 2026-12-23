@@ -1,0 +1,6 @@
+:root { --sidebar-bg-color: #111111; --card-bg-color: #111111; --popover-bg-color: #111111; --view-bg-color: #111111; }
+window { --sidebar-bg-color: #222222; }
+.background { --card-bg-color: #222222; }
+window, window:root { --popover-bg-color: #333333; }
+:root:not(button) { --view-bg-color: #666666; }
+:root { --view-bg-color: #777777; }

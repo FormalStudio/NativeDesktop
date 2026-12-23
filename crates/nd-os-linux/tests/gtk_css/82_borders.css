@@ -1,0 +1,3 @@
+@define-color sidebar_bg_color @borders;
+@define-color card_bg_color mix(@window_bg_color, @borders, 0.5);
+:root { --popover-bg-color: var(--borders, #123456); --dialog-bg-color: var(--window-fg-color); --thumbnail-bg-color: var(--accent-color); }

@@ -1,0 +1,7 @@
+@define-color view_bg_color rgb(from @accent_bg_color r g 0);
+@define-color sidebar_bg_color hsl(from @blue_3 h s 30%);
+@define-color sidebar_backdrop_color oklab(from @blue_3 calc(l * 0.8) a b);
+@define-color card_bg_color oklch(from @blue_3 0.6 0.1 calc(h + 40));
+@define-color popover_bg_color hwb(from @blue_3 h 30% b / 70%);
+@define-color dialog_bg_color color(from @blue_3 srgb-linear r g calc(b / 2));
+@define-color thumbnail_bg_color rgb(from alpha(@blue_3, 0.4) r g b);

@@ -5,9 +5,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use nd_gpui::gpui::{self, Hsla, Rgba};
-use nd_theme::color::{from_oklab, is_dark, mix, over, parse_hex, to_oklab, with_alpha};
+use nd_gpui::gpui::{self, Hsla};
+use nd_theme::color::{is_dark, over, with_alpha};
 use nd_theme::{PaletteRefinement, Scheme, SchemePalettes};
+
+mod color;
+
+use color::{Color, Miss, evaluate, split};
 
 /// libadwaita's name and the token it sets.
 const NAMES: &[(&str, &str)] = &[
@@ -77,8 +81,8 @@ pub(crate) fn parse(css: &str) -> SchemePalettes {
 }
 
 fn palette(sheet: &Sheet, scheme: Scheme) -> PaletteRefinement {
-    let own = Names::of(sheet, scheme);
-    let mut names = Names::of(&STOCK, scheme);
+    let (own, stock) = (Names::of(sheet, scheme), Names::of(&STOCK, scheme));
+    let mut names = stock.clone();
     let stock_window = names.color("window_bg_color").expect("libadwaita names its window");
     names.named.extend(own.named.clone());
     names.variables.extend(own.variables.clone());
@@ -86,7 +90,7 @@ fn palette(sheet: &Sheet, scheme: Scheme) -> PaletteRefinement {
     let mut p = PaletteRefinement::default();
     for (name, key) in FILLS {
         if own.sets(name)
-            && let Some(color) = names.color(name)
+            && let Ok(color) = names.color(name)
         {
             p.set(key, color);
         }
@@ -94,17 +98,20 @@ fn palette(sheet: &Sheet, scheme: Scheme) -> PaletteRefinement {
     if own.sets("accent_bg_color") && p.accent.is_none() {
         p.on_accent = None;
     }
-    let applies = names.color("window_bg_color").is_some_and(|c| is_dark(over(c, stock_window)) == scheme.is_dark());
+    let applies = names.color("window_bg_color").is_ok_and(|c| is_dark(over(c, stock_window)) == scheme.is_dark());
     if !applies || !NAMES.iter().any(|(name, _)| own.sets(name)) {
         return p;
     }
     // A name the file leaves out keeps libadwaita's own value, whatever the file sets beside it.
     for (name, key) in NAMES {
-        if let Some(color) = names.color(name) {
-            p.set(key, color);
-        } else if key.starts_with("surface.") {
+        let color = match names.color(name) {
             // GTK paints nothing for a background it cannot resolve.
-            p.set(key, gpui::transparent_black());
+            Err(Miss::Invalid) => key.starts_with("surface.").then(gpui::transparent_black),
+            Err(Miss::Unread) => stock.color(name).ok(),
+            Ok(color) => Some(color),
+        };
+        if let Some(color) = color {
+            p.set(key, color);
         }
     }
     if own.sets("window_fg_color") {
@@ -227,13 +234,18 @@ fn import_target(text: &str) -> Option<&str> {
     (!target.is_empty() && !target.contains("://") && !target.contains(['"', '\''])).then_some(target)
 }
 
-/// The colours a sheet defines for one scheme, by name: `@define-color`'s, and the variables on the
-/// root, which win over the named colour they default to. A variable takes any text, so what it
-/// means is only known where it is used.
+/// The colours a sheet defines for one scheme: `@define-color`'s, and the variables a window's
+/// widgets see, which win over the named colour they default to. A variable takes any text, so what
+/// it means is only known where it is used.
+#[derive(Clone)]
 struct Names {
     named: HashMap<String, Color>,
-    variables: HashMap<String, String>,
+    variables: HashMap<String, (Rank, String)>,
 }
+
+/// What decides between two rules: whether every widget matches, which beats what it inherits from
+/// the window, then the classes and the types in the selector.
+type Rank = (bool, u32, u32);
 
 impl Names {
     /// The last definition GTK can read wins.
@@ -250,84 +262,140 @@ impl Names {
                 }
             } else if let Some((name, value)) = text.strip_prefix("--").and_then(|s| s.split_once(':'))
                 && let Some((selectors, around)) = blocks.split_last()
-                && selectors.split(',').any(|s| matches!(s.trim(), ":root" | "*"))
+                && let Some(rank) = split(selectors, |c| c == ',').into_iter().filter_map(rank).max()
                 && around.iter().all(is_media)
+                && names.variables.get(name.trim()).is_none_or(|(before, _)| rank >= *before)
             {
-                names.variables.insert(name.trim().replace('-', "_"), value.trim().into());
+                names.variables.insert(name.trim().into(), (rank, value.trim().into()));
             }
         }
         names
     }
 
     fn sets(&self, name: &str) -> bool {
-        self.named.contains_key(name) || self.variables.contains_key(name)
+        self.named.contains_key(name) || self.variables.contains_key(&name.replace('_', "-"))
     }
 
-    /// What libadwaita draws with for `name`. `None` when nothing GTK can draw comes of it.
-    fn color(&self, name: &str) -> Option<Hsla> {
-        self.resolve(&Color::Variable(name.into(), None), &mut Vec::new())
+    /// What libadwaita draws with for `name`.
+    fn color(&self, name: &str) -> Result<Hsla, Miss> {
+        let region = ["_bg_color", "_backdrop_color", "_border_color", "_shade_color"]
+            .iter()
+            .find_map(|end| name.strip_suffix(end))
+            .map(|region| format!("{region}_fg_color"));
+        let window = "window_fg_color".to_owned();
+        let text = region.filter(|text| self.named.contains_key(text)).unwrap_or(window);
+        let current = if text == name { None } else { self.variable(&text, None).ok() };
+        self.variable(name, current)
     }
 
-    /// `within` holds the names `color` is part of, which it may not lead back to.
-    fn resolve(&self, color: &Color, within: &mut Vec<String>) -> Option<Hsla> {
+    /// `current` is the text colour of the region.
+    fn variable(&self, name: &str, current: Option<Hsla>) -> Result<Hsla, Miss> {
+        self.value(&format!("var(--{})", name.replace('_', "-")), current)
+    }
+
+    fn value(&self, text: &str, current: Option<Hsla>) -> Result<Hsla, Miss> {
+        let text = self.substitute(text, &mut Vec::new()).ok_or(Miss::Invalid)?;
+        self.resolve(&Color::parse(&text).ok_or(Miss::Invalid)?, current, &mut Vec::new())
+    }
+
+    /// `text` with the value of each variable in place of its `var()`. `None` when one has no value
+    /// and no fallback. `within` holds the variables that `text` is part of, which it may not lead
+    /// back to.
+    fn substitute(&self, text: &str, within: &mut Vec<String>) -> Option<String> {
+        let (mut made, mut rest) = (String::new(), text);
+        while let Some(at) = rest.to_ascii_lowercase().find("var(") {
+            let (before, var) = rest.split_at(at);
+            let mut depth = 0;
+            let end = var.find(|c| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                c == ')' && depth == 0
+            })?;
+            let (name, fallback) = match var[4..end].split_once(',') {
+                Some((name, fallback)) => (name, Some(fallback)),
+                None => (&var[4..end], None),
+            };
+            let name = name.trim().strip_prefix("--")?.to_owned();
+            let own = self.variables.get(&name).filter(|_| !within.contains(&name)).and_then(|(_, value)| {
+                within.push(name);
+                let value = self.substitute(value, within);
+                within.pop();
+                value
+            });
+            made += before;
+            made += &own.or_else(|| self.substitute(fallback?, within))?;
+            rest = &var[end + 1..];
+        }
+        Some(made + rest)
+    }
+
+    /// `within` holds the named colours that `color` is part of.
+    fn resolve<'a>(&'a self, color: &'a Color, current: Option<Hsla>, within: &mut Vec<&'a str>) -> Result<Hsla, Miss> {
         match color {
-            Color::Is(color) => Some(*color),
-            Color::Unread => None,
+            Color::Is(color) => Ok(*color),
+            Color::Current => current.ok_or(Miss::Invalid),
+            Color::Unread => Err(Miss::Unread),
             Color::Named(name) => {
-                self.enter(format!("@{name}"), within, |within| self.resolve(self.named.get(name)?, within))
+                let named = self.named.get(name).filter(|_| !within.contains(&name.as_str())).ok_or(Miss::Invalid)?;
+                within.push(name);
+                let color = self.resolve(named, current, within);
+                within.pop();
+                color
             }
-            Color::Variable(name, fallback) => self.enter(format!("--{name}"), within, |within| {
-                let own = match self.variables.get(name) {
-                    Some(value) => self.resolve(&Color::parse(value)?, within),
-                    None => self.named.get(name).and_then(|_| self.resolve(&Color::Named(name.clone()), within)),
-                };
-                own.or_else(|| self.resolve(fallback.as_deref()?, within))
-            }),
             Color::Alpha(color, by) => {
-                let color = self.resolve(color, within)?;
-                Some(with_alpha(color, color.a * by))
+                let color = self.resolve(color, current, within)?;
+                Ok(with_alpha(color, color.a * by))
             }
             Color::Shade(color, by) => {
-                let color = self.resolve(color, within)?;
-                Some(Hsla { s: (color.s * by).clamp(0., 1.), l: (color.l * by).clamp(0., 1.), ..color })
+                let color = self.resolve(color, current, within)?;
+                Ok(Hsla { s: (color.s * by).clamp(0., 1.), l: (color.l * by).clamp(0., 1.), ..color })
             }
-            Color::Mix(a, b, share) => Some(mix(self.resolve(a, within)?, self.resolve(b, within)?, *share)),
-            Color::Blend(space, a, b, share, alpha) => {
-                let mixed = space.mix(self.resolve(a, within)?, self.resolve(b, within)?, *share);
-                Some(with_alpha(mixed, mixed.a * alpha))
+            Color::Mix(space, hue, a, b, share, alpha) => {
+                let (a, b) = (self.resolve(a, current, within)?, self.resolve(b, current, within)?);
+                let mixed = space.mix(*hue, a, b, *share);
+                Ok(with_alpha(mixed, mixed.a * alpha))
             }
-            Color::From(color, channels) => {
-                let color = self.resolve(color, within)?;
-                let lab = to_oklab(color);
-                let [Some(l), Some(a), Some(b)] = channels.each_ref().map(|text| channel(text, lab)) else {
-                    return None;
-                };
-                Some(from_oklab([l, a, b], color.a))
+            Color::From(space, color, values) => {
+                evaluate(*space, Some(self.resolve(color, current, within)?), values, false)
             }
         }
     }
+}
 
-    fn enter(
-        &self,
-        name: String,
-        within: &mut Vec<String>,
-        inside: impl FnOnce(&mut Vec<String>) -> Option<Hsla>,
-    ) -> Option<Hsla> {
-        if within.contains(&name) {
-            return None;
-        }
-        within.push(name);
-        let color = inside(within);
-        within.pop();
-        color
+/// How `selector` ranks if it matches a window or, as `*` does, every widget in it.
+fn rank(selector: &str) -> Option<Rank> {
+    if selector == "*" {
+        return Some((true, 0, 0));
     }
+    let (mut classes, mut types) = (0, 0);
+    let mut rest = selector;
+    while !rest.is_empty() {
+        let starts = |c| matches!(c, ':' | '.' | '#' | '*' | '[');
+        let end = rest.char_indices().skip(1).find(|(_, c)| starts(*c)).map_or(rest.len(), |(at, _)| at);
+        let end = if rest.starts_with(":not(") { rest.find(')')? + 1 } else { end };
+        let (part, after) = rest.split_at(end);
+        match part {
+            "*" => {}
+            "window" => types += 1,
+            ":root" | ".background" | ".csd" => classes += 1,
+            _ => {
+                let without = part.strip_prefix(":not(")?.strip_suffix(')')?.trim();
+                if rank(without).is_some() {
+                    return None;
+                }
+                let named = without.starts_with(|c: char| c.is_alphabetic());
+                (classes, types) = if named { (classes, types + 1) } else { (classes + 1, types) };
+            }
+        }
+        rest = after;
+    }
+    Some((false, classes, types))
 }
 
 /// Whether a media query holds: `not`, `and`, `or` and brackets over the user's preferences. nd
 /// reads no colours at high contrast, so contrast is always the normal one here.
 fn media(query: &str, scheme: Scheme) -> bool {
     let (mut holds, mut negate, mut either) = (None, false, false);
-    for word in split(query, |c| c.is_whitespace()) {
+    for word in split(query, char::is_whitespace) {
         match word {
             "not" => negate = true,
             "and" => either = false,
@@ -353,258 +421,10 @@ fn media(query: &str, scheme: Scheme) -> bool {
     holds.unwrap_or(false)
 }
 
-/// A colour as GTK's CSS writes it.
-#[derive(Clone, Debug)]
-enum Color {
-    Is(Hsla),
-    /// `@name`.
-    Named(String),
-    /// `var(--name, fallback)`.
-    Variable(String, Option<Box<Color>>),
-    Alpha(Box<Color>, f32),
-    Shade(Box<Color>, f32),
-    /// `mix()`: the share of the second colour.
-    Mix(Box<Color>, Box<Color>, f32),
-    /// `color-mix()`: the share of the second colour, and the alpha both together have.
-    Blend(Space, Box<Color>, Box<Color>, f32, f32),
-    /// `oklab(from colour l a b)`.
-    From(Box<Color>, [String; 3]),
-    /// Valid in GTK, but not read here.
-    Unread,
-}
-
-impl Color {
-    /// `None` for what GTK rejects.
-    fn parse(value: &str) -> Option<Self> {
-        let value = value.trim();
-        let boxed = |text: &str| Self::parse(text).map(Box::new);
-        if let Some(name) = value.strip_prefix('@') {
-            return is_name(name).then(|| Self::Named(name.into()));
-        }
-        if let Some(hex) = value.strip_prefix('#') {
-            return match hex.len() {
-                3 | 4 => parse_hex(&hex.chars().flat_map(|c| [c, c]).collect::<String>()),
-                6 | 8 => parse_hex(hex),
-                _ => None,
-            }
-            .map(Self::Is);
-        }
-        let Some((function, rest)) = value.split_once('(') else {
-            return match value.to_ascii_lowercase().as_str() {
-                "transparent" => Some(Self::Is(gpui::transparent_black())),
-                "currentcolor" => Some(Self::Unread),
-                name if name.bytes().all(|b| b.is_ascii_alphabetic()) => {
-                    let c: svgtypes::Color = name.parse().ok()?;
-                    Some(Self::Is(gpui::rgb(u32::from_be_bytes([0, c.red, c.green, c.blue])).into()))
-                }
-                _ => None,
-            };
-        };
-        let function = function.to_ascii_lowercase();
-        let inside = rest.strip_suffix(')')?.trim();
-        let args: Vec<&str> = split(inside, |c| c == ',');
-        match (function.as_str(), args.as_slice()) {
-            ("var", [name, fallback @ ..]) => {
-                let name = name.trim().strip_prefix("--").filter(|name| is_name(name))?.replace('-', "_");
-                Some(Self::Variable(name, fallback.first().and_then(|text| boxed(text))))
-            }
-            ("alpha", [color, by]) => Some(Self::Alpha(boxed(color)?, number(by)?)),
-            ("shade", [color, by]) => Some(Self::Shade(boxed(color)?, number(by)?)),
-            ("lighter", [color]) => Some(Self::Shade(boxed(color)?, 1.3)),
-            ("darker", [color]) => Some(Self::Shade(boxed(color)?, 0.7)),
-            ("mix", [a, b, share]) => Some(Self::Mix(boxed(a)?, boxed(b)?, number(share)?)),
-            ("color-mix", [space, a, b]) => {
-                let Some(space) = Space::parse(space) else { return Some(Self::Unread) };
-                let ((a, first), (b, second)) = (shared(a)?, shared(b)?);
-                let (first, second) = match (first, second) {
-                    (Some(a), Some(b)) => (a, b),
-                    (Some(a), None) => (a, 1. - a),
-                    (None, Some(b)) => (1. - b, b),
-                    (None, None) => (0.5, 0.5),
-                };
-                let sum = first + second;
-                (sum > 0.).then(|| Self::Blend(space, Box::new(a), Box::new(b), second / sum, sum.min(1.)))
-            }
-            ("oklab", [from]) if keyword(from, "from ").is_some() => {
-                let words = split(from, |c| c.is_whitespace());
-                let [_, color, l, a, b] = words.as_slice() else { return Some(Self::Unread) };
-                Some(Self::From(boxed(color)?, [l, a, b].map(|text| text.to_ascii_lowercase())))
-            }
-            ("rgb" | "rgba" | "hsl" | "hsla" | "oklab" | "oklch", _)
-                if keyword(inside, "from ").is_some() || inside.contains('(') =>
-            {
-                Some(Self::Unread)
-            }
-            ("hwb" | "color", _) => Some(Self::Unread),
-            (function, _) => channels(function, inside).map(Self::Is),
-        }
-    }
-}
-
-fn is_name(text: &str) -> bool {
-    !text.is_empty() && text.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-}
-
-/// `text` split outside brackets where `at` says, without the empty parts.
-fn split(text: &str, at: impl Fn(char) -> bool) -> Vec<&str> {
-    let mut depth = 0;
-    text.split(|c: char| {
-        depth += i32::from(c == '(') - i32::from(c == ')');
-        depth == 0 && at(c)
-    })
-    .map(str::trim)
-    .filter(|part| !part.is_empty())
-    .collect()
-}
-
-fn number(text: &str) -> Option<f32> {
-    text.trim().parse::<f32>().ok().filter(|n| n.is_finite())
-}
-
-/// A number, or a percentage of `whole`.
-fn share(text: &str, whole: f32) -> Option<f32> {
-    match text.strip_suffix('%') {
-        Some(percent) => number(percent).map(|v| v / 100. * whole),
-        None => number(text),
-    }
-}
-
-/// A colour of `color-mix()` and its percentage, which may come first.
-fn shared(text: &str) -> Option<(Color, Option<f32>)> {
-    let percent = |word: &str| share(word.strip_suffix('%').map(|_| word)?, 1.).filter(|p| (0.0..=1.).contains(p));
-    match split(text, |c| c.is_whitespace()).as_slice() {
-        [color] => Some((Color::parse(color)?, None)),
-        [first, second] => match percent(second) {
-            Some(p) => Some((Color::parse(first)?, Some(p))),
-            None => Some((Color::parse(second)?, Some(percent(first)?))),
-        },
-        _ => None,
-    }
-}
-
-/// `rgb()`, `hsl()`, `oklab()` and `oklch()`: three channels and an alpha, parted by commas or by
-/// spaces and a slash.
-fn channels(function: &str, text: &str) -> Option<Hsla> {
-    let parts: Vec<&str> =
-        text.split(|c: char| c == ',' || c == '/' || c.is_whitespace()).filter(|p| !p.is_empty()).collect();
-    let (x, y, z, alpha) = match parts.as_slice() {
-        [x, y, z] => (*x, *y, *z, 1.),
-        [x, y, z, a] => (*x, *y, *z, share(a, 1.)?.clamp(0., 1.)),
-        _ => return None,
-    };
-    let degrees = |text: &str| number(text.strip_suffix("deg").unwrap_or(text)).map(|d| (d / 360.).rem_euclid(1.));
-    match function {
-        "rgb" | "rgba" => {
-            let part = |text: &str| share(text, 255.).map(|v| (v / 255.).clamp(0., 1.));
-            Some(Rgba { r: part(x)?, g: part(y)?, b: part(z)?, a: alpha }.into())
-        }
-        "hsl" | "hsla" => {
-            let part = |text: &str| share(text, 100.).map(|v| (v / 100.).clamp(0., 1.));
-            Some(Hsla { h: degrees(x)?, s: part(y)?, l: part(z)?, a: alpha })
-        }
-        "oklab" => Some(from_oklab([share(x, 1.)?, share(y, 0.4)?, share(z, 0.4)?], alpha)),
-        "oklch" => Some(from_oklab(polar([share(x, 1.)?, share(y, 0.4)?, degrees(z)?]), alpha)),
-        _ => None,
-    }
-}
-
-/// A channel of `oklab(from ..)`: one of the colour's own, a number, or the `min()` or `max()` of
-/// two.
-fn channel(text: &str, lab: [f32; 3]) -> Option<f32> {
-    if let Some((function, rest)) = text.split_once('(') {
-        let args = split(rest.strip_suffix(')')?, |c| c == ',');
-        let [a, b] = args.as_slice() else { return None };
-        let (a, b) = (channel(a, lab)?, channel(b, lab)?);
-        return match function {
-            "min" => Some(a.min(b)),
-            "max" => Some(a.max(b)),
-            _ => None,
-        };
-    }
-    match text {
-        "l" => Some(lab[0]),
-        "a" => Some(lab[1]),
-        "b" => Some(lab[2]),
-        _ => number(text),
-    }
-}
-
-/// OKLCH, its hue in turns, as OKLab.
-fn polar([l, c, h]: [f32; 3]) -> [f32; 3] {
-    let (sin, cos) = (h * std::f32::consts::TAU).sin_cos();
-    [l, c * cos, c * sin]
-}
-
-/// The space `color-mix()` mixes in.
-#[derive(Clone, Copy, Debug)]
-enum Space {
-    Srgb,
-    Linear,
-    Hsl,
-    Oklab,
-    Oklch,
-}
-
-impl Space {
-    fn parse(text: &str) -> Option<Self> {
-        match text.to_ascii_lowercase().split_whitespace().collect::<Vec<_>>().as_slice() {
-            ["in", "srgb"] => Some(Self::Srgb),
-            ["in", "srgb-linear"] => Some(Self::Linear),
-            ["in", "hsl"] | ["in", "hsl", "shorter", "hue"] => Some(Self::Hsl),
-            ["in", "oklab"] => Some(Self::Oklab),
-            ["in", "oklch"] | ["in", "oklch", "shorter", "hue"] => Some(Self::Oklch),
-            _ => None,
-        }
-    }
-
-    /// `a` moved towards `b` by `share`, with each weighed by its alpha.
-    fn mix(self, a: Hsla, b: Hsla, share: f32) -> Hsla {
-        let alpha = a.a * (1. - share) + b.a * share;
-        if alpha <= 0. {
-            return gpui::transparent_black();
-        }
-        let toward = b.a * share / alpha;
-        let lerp = |x: f32, y: f32| x + (y - x) * toward;
-        let mixed = |x: [f32; 3], y: [f32; 3]| [lerp(x[0], y[0]), lerp(x[1], y[1]), lerp(x[2], y[2])];
-        // Hues take the short way round, and are not weighed. A grey has none of its own.
-        let hue = |x: f32, y: f32, grey: (bool, bool)| match grey {
-            (true, _) => y,
-            (_, true) => x,
-            _ => (x + ((y - x + 0.5).rem_euclid(1.) - 0.5) * share).rem_euclid(1.),
-        };
-        let rgb = |c: Hsla| {
-            let c = c.to_rgb();
-            [c.r, c.g, c.b]
-        };
-        let of = |[r, g, b]: [f32; 3]| Hsla::from(Rgba { r, g, b, a: alpha });
-        match self {
-            Self::Srgb => of(mixed(rgb(a), rgb(b))),
-            Self::Linear => {
-                let lin = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
-                let gamma = |v: f32| if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1. / 2.4) - 0.055 };
-                of(mixed(rgb(a).map(lin), rgb(b).map(lin)).map(gamma))
-            }
-            Self::Hsl => {
-                let h = hue(a.h, b.h, (a.s < 0.001, b.s < 0.001));
-                Hsla { h, s: lerp(a.s, b.s), l: lerp(a.l, b.l), a: alpha }
-            }
-            Self::Oklab => from_oklab(mixed(to_oklab(a), to_oklab(b)), alpha),
-            Self::Oklch => {
-                let lch = |c: Hsla| {
-                    let [l, a, b] = to_oklab(c);
-                    [l, a.hypot(b), (b.atan2(a) / std::f32::consts::TAU).rem_euclid(1.)]
-                };
-                let (x, y) = (lch(a), lch(b));
-                let h = hue(x[2], y[2], (x[1] < 0.001, y[1] < 0.001));
-                from_oklab(polar([lerp(x[0], y[0]), lerp(x[1], y[1]), h]), alpha)
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nd_theme::color::parse_hex;
     use nd_theme::{Palette, Preset};
 
     /// A theme generator's file that sets every colour with a value of its own.
@@ -731,7 +551,7 @@ mod tests {
             :root { --mine: @a; --broken: 12px; }",
         );
         let names = Names::of(&sheet, Scheme::Dark);
-        let color = |value: &str| names.resolve(&Color::parse(value)?, &mut Vec::new());
+        let color = |value: &str| names.value(value, hex("#445566")).ok();
         let blue = parse_hex("#112233").unwrap();
         for (value, want) in [
             ("@a", hex("#112233")),
@@ -746,7 +566,9 @@ mod tests {
             ("alpha(@a, 0.5)", Some(with_alpha(blue, 0.5))),
             ("alpha(@a, 50%)", None),
             ("mix(rgb(0, 0, 0), white, 0.5)", Some(gpui::hsla(0., 0., 0.5, 1.))),
-            ("var(--b)", hex("#112233")),
+            ("var(--b)", None),
+            ("currentColor", hex("#445566")),
+            ("rgb(from currentColor b g r)", hex("#665544")),
             ("var(--mine)", hex("#112233")),
             ("var(--missing, @a)", hex("#112233")),
             ("var(--broken)", None),
@@ -758,7 +580,7 @@ mod tests {
             ("color-mix(in oklab, white, black)", hex("#636363")),
             ("color-mix(in lab, white, black)", None),
             ("oklab(from #3584e4 min(l, 0.5) a b)", hex("#0461be")),
-            ("oklab(from @a calc(l * 2) a b)", None),
+            ("rgb(from @a calc(r * 2) g b)", hex("#222233")),
             ("é(", None),
         ] {
             let got = color(value);
@@ -768,6 +590,32 @@ mod tests {
             };
             assert!(equal, "{value}: {got:?}, not {want:?}");
         }
+    }
+
+    #[test]
+    fn a_colour_that_only_gtk_reads_leaves_libadwaitas_own() {
+        for value in ["color(display-p3 0 0 1)", "color-mix(in xyz, red, blue)", "rgb(round(1.5) 2 3)"] {
+            let css = format!("@define-color popover_bg_color {value}; @define-color card_bg_color @popover_bg_color;");
+            for scheme in [Scheme::Light, Scheme::Dark] {
+                let (p, stock) = (*parse(&css).get(scheme), Palette::baked_for(Preset::Adwaita, scheme));
+                assert_eq!(p.surface_overlay, Some(stock.surface_overlay), "{value}");
+                assert!(nd_theme::color::close(p.surface_raised.unwrap(), stock.surface_raised), "{value}");
+            }
+        }
+        let missing = parse("@define-color popover_bg_color @nope;").light;
+        assert_eq!(missing.surface_overlay, Some(gpui::transparent_black()));
+    }
+
+    #[test]
+    fn current_color_is_the_text_of_the_region() {
+        let p = parse(
+            ":root { --sidebar-fg-color: #336699; --sidebar-bg-color: color-mix(in srgb, currentColor, black);
+                --sidebar-border-color: currentColor; --card-bg-color: currentColor; --window-fg-color: #abcdef; }",
+        )
+        .dark;
+        assert!(nd_theme::color::close(p.surface_sidebar.unwrap(), parse_hex("#1a334d").unwrap()));
+        assert_eq!(p.border_sidebar, hex("#336699"));
+        assert_eq!(p.surface_raised, p.text_on_raised);
     }
 
     #[test]
@@ -788,11 +636,13 @@ mod tests {
     /// colour for a name that resolves to nothing, where a background falls back to none.
     #[test]
     fn every_file_reads_as_gtk_reads_it() {
-        const BROKEN: [(&str, &str); 4] = [
+        const BROKEN: [(&str, &str); 6] = [
             ("14_missing_ref", "sidebar_bg_color"),
             ("15_cycle", "sidebar_bg_color"),
             ("15_cycle", "card_bg_color"),
             ("24_vardef_over", "sidebar_bg_color"),
+            ("35_var_defined_bad", "sidebar_bg_color"),
+            ("46_important", "sidebar_bg_color"),
         ];
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/gtk_css");
         let truth = std::fs::read_to_string(dir.join("truth.txt")).unwrap();
@@ -804,30 +654,23 @@ mod tests {
             let path = dir.join(format!("{file}.css"));
             let mut sheet = Sheet::default();
             sheet.import(&path, &mut Vec::new());
-            let (palettes, own) = (palettes(&sheet), Names::of(&sheet, scheme));
+            let (palettes, stock) = (palettes(&sheet), Names::of(&STOCK, scheme));
             let palette = palettes.get(scheme);
             let truth: HashMap<&str, &str> = words.map(|word| word.split_once('=').unwrap()).collect();
             let regions = is_dark(parse_hex(truth["window_bg_color"]).unwrap()) == scheme.is_dark();
             for (name, want) in truth {
                 let key = NAMES.iter().chain(FILLS).find(|(n, _)| *n == name).unwrap().1;
-                let got = palette.get(key);
-                let want = if name == "accent_bg_color" {
-                    own.sets(name).then_some(want)
+                let stock = stock.color(name).unwrap();
+                let got = palette.get(key).unwrap_or(stock);
+                // The regions of a file for the other scheme are not this one's.
+                let want = if !regions && name != "accent_bg_color" {
+                    stock
+                } else if BROKEN.contains(&(file, name)) {
+                    gpui::transparent_black()
                 } else {
-                    (regions && !palette.keys().iter().all(|k| *k == "accent" || *k == "text.on_accent"))
-                        .then_some(want)
+                    parse_hex(want).unwrap()
                 };
-                let want = want.map(|want| match BROKEN.contains(&(file, name)) {
-                    true => gpui::transparent_black(),
-                    // Outside sRGB: GTK clips the red as it draws.
-                    false if want == "#-59565dff" => parse_hex("#00565d").unwrap(),
-                    false => parse_hex(want).unwrap(),
-                });
-                let equal = match (got, want) {
-                    (Some(got), Some(want)) => nd_theme::color::close(got, want),
-                    _ => got == want,
-                };
-                if !equal {
+                if !nd_theme::color::close(got, want) {
                     wrong.push(format!("{file} {scheme:?} {name}: {got:?}, not {want:?}"));
                 }
             }
@@ -890,7 +733,7 @@ mod tests {
 
     #[test]
     fn a_window_background_nd_cannot_read_drops_the_regions() {
-        for bg in ["@define-color window_bg_color @dark;", "@define-color window_bg_color hwb(0 10% 90%);"] {
+        for bg in ["@define-color window_bg_color @dark;", "@define-color window_bg_color color(xyz 0 0 0);"] {
             let p = parse(&format!(
                 "{bg}
                 @define-color window_fg_color #fff;

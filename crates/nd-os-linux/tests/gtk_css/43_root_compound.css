@@ -1,0 +1,1 @@
+:root.dark { --sidebar-bg-color: #112233; } :root:not(.x) { --card-bg-color: #223344; } window:root { --popover-bg-color: #334455; }

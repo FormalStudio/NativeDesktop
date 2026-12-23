@@ -1,0 +1,1 @@
+@define-color a1 #112233; @define-color a2 @a1; @define-color a3 @a2; @define-color a4 @a3; @define-color a5 @a4; @define-color a6 @a5; @define-color a7 @a6; @define-color a8 @a7; @define-color a9 @a8; @define-color b1 @a9; @define-color b2 @b1; @define-color b3 @b2; @define-color sidebar_bg_color @b3;

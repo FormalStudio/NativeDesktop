@@ -1,0 +1,1 @@
+:root { --sidebar-bg-color: color-mix(in hsl, red, blue); --card-bg-color: color-mix(in oklch, #336699 30%, #993366); --popover-bg-color: color-mix(in srgb-linear, white, black 30%); }

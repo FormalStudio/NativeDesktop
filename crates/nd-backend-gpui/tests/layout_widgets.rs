@@ -397,6 +397,13 @@ impl Render for Scene {
                     .content(
                         v_flex()
                             .child(form_section().child(form_row("Card")))
+                            .child(
+                                form_section().child(form_section().child(form_row("Inner card"))).child(
+                                    div()
+                                        .theme(|t| t.radius_scale(2.))
+                                        .child(form_section().child(form_row("Themed inner card"))),
+                                ),
+                            )
                             .child(opener("main", "From the content")),
                     )
                     .content_on_view_ground()
@@ -2244,6 +2251,8 @@ mod gate_m6 {
             assert_eq!((to_hex(p.color).as_str(), to_hex(p.background).as_str()), (color, ground), "{label}");
             assert!(contrast(over(p.color, p.background), p.background) >= 4.5, "{label}");
         }
+        let under = |label: &str| paints.iter().find(|p| p.label == label).expect("painted").background;
+        assert_eq!(to_hex(under("Themed inner card")), to_hex(under("Inner card")), "one card under both");
     }
 
     pub fn gpui_layout_goldens() {

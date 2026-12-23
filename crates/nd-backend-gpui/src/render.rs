@@ -353,6 +353,8 @@ struct Ink {
     /// The theme without the ground's colours, which the next ground starts from.
     plain: Rc<Theme>,
     ground: Ground,
+    /// The surface beneath the ground.
+    under: Hsla,
     /// The subtree refinements so far, composed, for the next nested scope to stack on.
     refinement: Option<ThemeRefinement>,
     scopes: Vec<Scope>,
@@ -473,6 +475,7 @@ impl<'a> Build<'a> {
         let ink = Ink {
             text: theme.text.primary,
             background: theme.surface.base,
+            under: theme.surface.base,
             plain: theme.clone(),
             theme,
             ground: Ground::Window,
@@ -562,7 +565,8 @@ impl<'a> Build<'a> {
         if ink.theme.preset != Preset::Adwaita {
             return inside();
         }
-        let theme = Rc::new(ink.plain.on_over(ground, ink.theme.surface.base));
+        ink.under = ink.theme.surface.base;
+        let theme = Rc::new(ink.plain.on_over(ground, ink.under));
         if ink.text == ink.theme.text.primary {
             ink.text = theme.text.primary;
         }
@@ -662,14 +666,17 @@ impl<'a> Build<'a> {
         let mut scopes = outer.scopes.clone();
         scopes.push(Scope::new(scope.clone()));
         let plain = Rc::new(theme);
-        let theme = Rc::new(plain.on(outer.ground));
-        let surface = (theme.scheme != outer.theme.scheme).then_some(theme.surface.base);
+        let flips = plain.scheme != outer.theme.scheme;
+        let under = if flips { plain.surface.base } else { outer.under };
+        let theme = Rc::new(plain.on_over(outer.ground, under));
+        let surface = flips.then_some(theme.surface.base);
         self.ink.borrow_mut().push(Ink {
             text: theme.text.primary,
             background: outer.background,
             plain,
             theme,
             ground: outer.ground,
+            under,
             refinement: Some(composed),
             scopes,
             surface,

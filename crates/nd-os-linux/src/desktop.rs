@@ -1,7 +1,9 @@
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::{StreamExt, channel::mpsc};
 use nd_backend_gpui::os::{TitlebarAction, TitlebarSettings};
@@ -185,7 +187,7 @@ impl Desktop {
         });
         cx.spawn(async move |cx| {
             let _keep_alive = portal;
-            let (mut watched, mut _watcher) = (BTreeSet::new(), None);
+            let mut watch = CssWatch::default();
             while let Some(next) = rx.next().await {
                 let mut current = desktop.borrow_mut();
                 let dirty = if let Some(mut next) = next {
@@ -197,10 +199,7 @@ impl Desktop {
                     true
                 } else {
                     let (colors, files) = gtk_colors();
-                    let paths = with_links(files);
-                    if paths != watched {
-                        _watcher = watch(&paths, css_tx.clone());
-                        watched = paths;
+                    if watch.follow(files, &css_tx) {
                         // What changed before the watch began is only seen by looking again.
                         let _ = css_tx.unbounded_send(None);
                     }
@@ -269,47 +268,71 @@ fn css_file() -> Option<PathBuf> {
     Some(config.join("gtk-4.0/gtk.css"))
 }
 
-/// `files` and every symbolic link on the way to them, each in the real directory that holds it.
-/// Dotfile managers link the file or its directory, and point the link elsewhere to change it.
+/// What the colours of `files` hang on: the files, the directories that lead to them, and every
+/// symbolic link on the way, each in the real directory that holds it. What is not there counts by
+/// the nearest directory that is. Dotfile managers link the file or its directory, point the link
+/// elsewhere to change it, and take it away and put it back.
 fn with_links(files: Vec<PathBuf>) -> BTreeSet<PathBuf> {
-    let (mut found, mut next) = (BTreeSet::new(), files);
-    let mut add = |path: &Path| match (path.parent().map(std::fs::canonicalize), path.file_name()) {
-        (Some(Ok(dir)), Some(name)) => found.insert(dir.join(name)),
-        _ => false,
-    };
-    while let Some(path) = next.pop() {
-        if !add(&path) {
+    /// As many as the kernel follows.
+    const LINKS: usize = 40;
+    let (mut found, mut seen) = (BTreeSet::new(), HashSet::new());
+    let mut next: Vec<_> = files.into_iter().map(|path| (path, 0)).collect();
+    while let Some((path, links)) = next.pop() {
+        if links > LINKS || !seen.insert(path.clone()) {
             continue;
         }
-        for link in path.ancestors() {
-            let Ok(target) = std::fs::read_link(link) else { continue };
-            add(link);
-            let target = link.parent().unwrap_or(link).join(target);
-            next.push(match path.strip_prefix(link) {
-                Ok(rest) if !rest.as_os_str().is_empty() => target.join(rest),
-                _ => target,
-            });
+        for step in path.ancestors() {
+            if let (Some(Ok(dir)), Some(name)) = (step.parent().map(std::fs::canonicalize), step.file_name()) {
+                found.insert(dir.join(name));
+            }
+            let Ok(target) = std::fs::read_link(step) else { continue };
+            let target = step.parent().unwrap_or(step).join(target);
+            next.push((path.strip_prefix(step).map_or(target.clone(), |rest| target.join(rest)), links + 1));
         }
     }
     found
 }
 
-fn watch(paths: &BTreeSet<PathBuf>, tx: mpsc::UnboundedSender<Option<Desktop>>) -> Option<notify::RecommendedWatcher> {
-    let files = paths.clone();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event
-            && !event.kind.is_access()
-            && event.paths.iter().any(|path| files.contains(path))
-        {
-            let _ = tx.unbounded_send(None);
+/// Says when the files behind the colours change.
+#[derive(Default)]
+struct CssWatch {
+    paths: BTreeSet<PathBuf>,
+    /// Whether a watched directory came or went. A watch stays with the directory it was made
+    /// for, not with its name.
+    stale: Arc<AtomicBool>,
+    watcher: Option<notify::RecommendedWatcher>,
+}
+
+impl CssWatch {
+    /// Watches `files`, and whether that took a new watcher.
+    fn follow(&mut self, files: Vec<PathBuf>, tx: &mpsc::UnboundedSender<Option<Desktop>>) -> bool {
+        let paths = with_links(files);
+        if paths == self.paths && !self.stale.load(Ordering::Acquire) {
+            return false;
         }
-    })
-    .ok()?;
-    let dirs: BTreeSet<&Path> = paths.iter().filter_map(|path| path.parent()).collect();
-    for dir in dirs {
-        let _ = watcher.watch(dir, notify::RecursiveMode::NonRecursive);
+        let dirs: BTreeSet<PathBuf> = paths.iter().filter_map(|path| path.parent()).map(PathBuf::from).collect();
+        let stale = Arc::new(AtomicBool::new(false));
+        let (files, inside, gone, tx) = (paths.clone(), dirs.clone(), stale.clone(), tx.clone());
+        self.watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if let Ok(event) = event
+                && !event.kind.is_access()
+                && event.paths.iter().any(|path| files.contains(path))
+            {
+                if event.paths.iter().any(|path| inside.contains(path)) {
+                    gone.store(true, Ordering::Release);
+                }
+                let _ = tx.unbounded_send(None);
+            }
+        })
+        .ok();
+        if let Some(watcher) = &mut self.watcher {
+            for dir in &dirs {
+                let _ = watcher.watch(dir, notify::RecursiveMode::NonRecursive);
+            }
+        }
+        (self.paths, self.stale) = (paths, stale);
+        true
     }
-    Some(watcher)
 }
 
 fn gtk_colors() -> (SchemePalettes, Vec<PathBuf>) {
@@ -334,6 +357,8 @@ fn named_accent(name: &str) -> Option<Hsla> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use zbus::zvariant::Str;
 
@@ -384,30 +409,128 @@ mod tests {
         std::fs::write(at("store-b/gtk.css"), "@define-color sidebar_bg_color #445566;").unwrap();
         symlink("../store-a", at("config/gtk-4.0")).unwrap();
         let file = at("config/gtk-4.0/gtk.css");
-        let sidebar = || gtk_css::read(&file).0.dark.surface_sidebar;
-        assert_eq!(sidebar(), parse_hex("#112233"));
-
-        let paths = with_links(gtk_css::read(&file).1);
-        let (tx, mut rx) = mpsc::unbounded();
-        let _watcher = watch(&paths, tx).unwrap();
-        let mut seen = || {
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            let mut any = false;
-            while !any && std::time::Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                while matches!(rx.try_recv(), Ok(None)) {
-                    any = true;
-                }
-            }
-            any
-        };
+        let mut watch = Watched::new(&file);
         std::fs::write(at("store-a/colors.css"), "@define-color sidebar_bg_color #778899;").unwrap();
-        assert!(seen(), "the imported file changed");
-        assert_eq!(sidebar(), parse_hex("#778899"));
+        watch.turns("#778899", "the imported file changed");
         symlink("../store-b", at("config/next")).unwrap();
         std::fs::rename(at("config/next"), at("config/gtk-4.0")).unwrap();
-        assert!(seen(), "the link points elsewhere");
-        assert_eq!(sidebar(), parse_hex("#445566"));
+        watch.turns("#445566", "the link points elsewhere");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Follows a file as `Desktop::listen` does.
+    struct Watched<'a> {
+        file: &'a Path,
+        watch: CssWatch,
+        tx: mpsc::UnboundedSender<Option<Desktop>>,
+        rx: mpsc::UnboundedReceiver<Option<Desktop>>,
+        sidebar: Option<Hsla>,
+    }
+
+    impl<'a> Watched<'a> {
+        fn new(file: &'a Path) -> Self {
+            let (tx, rx) = mpsc::unbounded();
+            let mut watched = Self { file, watch: CssWatch::default(), tx, rx, sidebar: None };
+            watched.look();
+            watched
+        }
+
+        fn look(&mut self) {
+            loop {
+                let (colors, files) = gtk_css::read(self.file);
+                self.sidebar = colors.dark.surface_sidebar;
+                if !self.watch.follow(files, &self.tx) {
+                    break;
+                }
+            }
+        }
+
+        /// Waits until the sidebar has the colour `want`, or stock for "", looking only when told
+        /// of a change, and then until no more changes are told of.
+        #[track_caller]
+        fn turns(&mut self, want: &str, what: &str) {
+            let want = (!want.is_empty()).then(|| parse_hex(want).unwrap());
+            let start = std::time::Instant::now();
+            let mut quiet = 0;
+            while (self.sidebar != want || quiet < 10) && start.elapsed().as_secs() < 20 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                quiet += 1;
+                while matches!(self.rx.try_recv(), Ok(None)) {
+                    quiet = 0;
+                }
+                if quiet == 0 {
+                    self.look();
+                }
+            }
+            assert_eq!(self.sidebar, want, "{what}");
+        }
+    }
+
+    const BLUE: &str = "@define-color sidebar_bg_color #112233;";
+    const GREEN: &str = "@define-color sidebar_bg_color #113322;";
+
+    #[test]
+    fn a_directory_that_goes_away_and_comes_back_is_seen() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("nd-gtk-css-stow-{}", std::process::id()));
+        let at = |name: &str| root.join(name);
+        std::fs::create_dir_all(at("dots/gtk-4.0")).unwrap();
+        std::fs::create_dir_all(at("home/.config")).unwrap();
+        std::fs::write(at("dots/gtk-4.0/gtk.css"), BLUE).unwrap();
+        let link = || symlink("../../dots/gtk-4.0", at("home/.config/gtk-4.0")).unwrap();
+        link();
+        let file = at("home/.config/gtk-4.0/gtk.css");
+        let mut watch = Watched::new(&file);
+        assert_eq!(watch.sidebar, parse_hex("#112233"));
+
+        std::fs::remove_file(at("home/.config/gtk-4.0")).unwrap();
+        watch.turns("", "the link is gone");
+        link();
+        watch.turns("#112233", "the link is back");
+        std::fs::write(at("dots/gtk-4.0/gtk.css"), GREEN).unwrap();
+        watch.turns("#113322", "the file changed after that");
+
+        std::fs::remove_dir_all(at("home/.config")).unwrap();
+        watch.turns("", "the directory above it is gone");
+        std::fs::create_dir(at("home/.config")).unwrap();
+        std::fs::create_dir(at("home/.config/gtk-4.0")).unwrap();
+        std::fs::write(&file, BLUE).unwrap();
+        watch.turns("#112233", "real directories are there instead");
+
+        std::fs::remove_dir_all(at("home/.config/gtk-4.0")).unwrap();
+        link();
+        watch.turns("#113322", "a link is there instead");
+        std::fs::remove_dir_all(at("dots")).unwrap();
+        watch.turns("", "what the link points to is gone");
+        std::fs::create_dir_all(at("dots/gtk-4.0")).unwrap();
+        std::fs::write(at("dots/gtk-4.0/gtk.css"), BLUE).unwrap();
+        watch.turns("#112233", "what the link points to is back");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_edit_in_a_directory_that_was_replaced_is_seen() {
+        let root = std::env::temp_dir().join(format!("nd-gtk-css-swap-{}", std::process::id()));
+        let at = |name: &str| root.join(name);
+        for dir in ["gtk-4.0", "next"] {
+            std::fs::create_dir_all(at(dir)).unwrap();
+            std::fs::write(at(dir).join("gtk.css"), BLUE).unwrap();
+        }
+        let file = at("gtk-4.0/gtk.css");
+        let mut watch = Watched::new(&file);
+        std::fs::rename(at("gtk-4.0"), at("old")).unwrap();
+        std::fs::rename(at("next"), at("gtk-4.0")).unwrap();
+        watch.turns("#112233", "the same colours are there");
+        std::fs::write(&file, GREEN).unwrap();
+        watch.turns("#113322", "the file in the new directory changed");
+
+        std::fs::remove_dir_all(at("gtk-4.0")).unwrap();
+        std::fs::create_dir(at("gtk-4.0")).unwrap();
+        std::fs::write(&file, GREEN).unwrap();
+        watch.turns("#113322", "the directory was made again");
+        std::fs::write(&file, BLUE).unwrap();
+        watch.turns("#112233", "the file in that one changed");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

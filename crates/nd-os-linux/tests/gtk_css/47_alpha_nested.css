@@ -1,0 +1,1 @@
+@define-color sidebar_bg_color alpha(mix(@window_bg_color, @accent_bg_color, 0.25), 0.9); @define-color card_bg_color shade(alpha(@blue_3, 0.5), 1.2);

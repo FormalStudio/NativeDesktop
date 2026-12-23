@@ -176,13 +176,13 @@ pub(crate) fn with_style<E: Styled>(mut element: E, style: &StyleRefinement) -> 
 }
 
 impl Build<'_> {
-    /// The control's state and focus, created on first build. A pending nd focus move to the
-    /// node lands here.
     /// The look of what a popover holds, whatever its control sits on.
     pub(crate) fn popover_look(&self) -> FormLook {
         self.grounded(nd_theme::Ground::Overlay, || FormLook::of(&self.theme()))
     }
 
+    /// The control's state and focus, created on first build. A pending nd focus move to the
+    /// node lands here.
     pub(crate) fn ctl<T: 'static>(
         &self,
         id: NodeId,

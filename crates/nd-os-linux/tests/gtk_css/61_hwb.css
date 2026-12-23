@@ -1,0 +1,7 @@
+@define-color view_bg_color hwb(210 20% 40%);
+@define-color sidebar_bg_color hwb(210deg 20 40 / 50%);
+@define-color sidebar_backdrop_color hwb(0.5turn 80% 60%);
+@define-color card_bg_color hwb(from #336699 h w b);
+@define-color popover_bg_color hwb(from #336699 calc(h + 60) w 10%);
+@define-color dialog_bg_color hwb(none 20% none);
+@define-color thumbnail_bg_color hwb(-150 20% 40%);
