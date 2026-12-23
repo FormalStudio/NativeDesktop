@@ -439,6 +439,8 @@ pub(crate) struct Build<'a> {
     pub(crate) placed_controls: Cell<bool>,
     /// The header bars of the scaffold being built when its toolbar splits over its panes.
     pub(crate) split: RefCell<Option<crate::drawn::SplitHeaders>>,
+    /// When this frame has its panes sliding.
+    pub(crate) pane_time: Cell<Option<nd_core::time::Instant>>,
     /// The toolbar search field being built to fill its title bar slot (WinUI's TitleBar
     /// content), whatever width the app gave it.
     pub(crate) fill_field: Cell<Option<NodeId>>,
@@ -495,6 +497,7 @@ impl<'a> Build<'a> {
             title_bottom: Cell::default(),
             placed_controls: Cell::default(),
             split: RefCell::default(),
+            pane_time: Cell::default(),
             fill_field: Cell::default(),
             ghost: false,
             picture: false,

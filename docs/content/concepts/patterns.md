@@ -50,6 +50,11 @@ your own buttons, and macOS gives them the system look and sizing.
 
 <!-- docs:snippet examples/chrome/src/lib.rs#toolbar -->
 
+On Adwaita each pane has its own header bar, and the bars slide with the panes. Items before the
+title (`.leading(..)`) sit over the sidebar and stay in the header when it shuts. A main menu
+goes in with `.sidebar_end(..)`: it ends the sidebar's header, and the whole toolbar once the
+sidebar is shut.
+
 A `search_field` added with `.item(..)` follows each platform: in the toolbar on macOS, the
 title bar's content on Windows, and on Linux a toggle in the header that opens libadwaita's
 search bar under it. The toggle uses the field's `.label(..)` as its accessible name, then

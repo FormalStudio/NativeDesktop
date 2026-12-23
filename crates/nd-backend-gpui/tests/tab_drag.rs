@@ -224,7 +224,7 @@ impl Render for Docking {
 fn dock(r: &mut Rig, view: &Entity<Docking>, docked: bool) -> Vec<(f32, f32, Option<nd_ui::Rect>)> {
     r.cx.update(|cx| r.host.update(cx, |app| view.update(app, |v, cx| (v.docked = docked, cx.notify()).1)));
     let mut seen = Vec::new();
-    for _ in 0..60 {
+    for _ in 0..80 {
         r.cx.advance_clock(Duration::from_millis(16));
         settle(&mut r.cx, &r.host);
         let page = r.bounds("page").expect("page laid out");

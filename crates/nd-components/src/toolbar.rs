@@ -52,6 +52,8 @@ pub struct ToolbarItemProps {
     /// Sits at the leading edge, before the sidebar tracking separator: over the sidebar when
     /// there is one.
     pub leading: bool,
+    /// Ends the sidebar's header, and the whole toolbar once the sidebar is shut.
+    pub sidebar_end: bool,
     /// Kept in the middle of the toolbar whatever sits beside it (`centeredItemIdentifiers`).
     pub centered: bool,
     /// Starts the content's part of the toolbar, ahead of the title (`isNavigational`).
@@ -147,6 +149,13 @@ impl Toolbar {
     /// Sits before the title: window controls embedded in the toolbar, a back button.
     pub fn leading(self, item: impl IntoElement) -> Self {
         self.push(item, ToolbarItemProps { leading: true, ..ToolbarItemProps::default() })
+    }
+
+    /// Ends the sidebar's part of the toolbar (an app's main menu). On Linux, where the header
+    /// bar splits over the panes, it moves to the toolbar's trailing end when the sidebar shuts;
+    /// Windows and macOS keep it with the leading items.
+    pub fn sidebar_end(self, item: impl IntoElement) -> Self {
+        self.push(item, ToolbarItemProps { leading: true, sidebar_end: true, ..ToolbarItemProps::default() })
     }
 
     /// Starts the content's part of the toolbar, ahead of the title: a compose or back button.

@@ -5,6 +5,13 @@ and the one it moves to.
 
 ## Unreleased
 
+- On Adwaita the header bars slide with their panes. The sidebar toggle stays where it is, the
+  buttons beside it move to their new place, and the content's header always ends at the window's
+  edge. A window with an inspector but no sidebar now has a header bar for each pane.
+
+- `toolbar().sidebar_end(item)` ends the sidebar's header and moves to the end of the toolbar when
+  the sidebar shuts. Use it for a main menu instead of moving the item yourself.
+
 - On Adwaita under Linux the whole header bar moves the window, as in GTK: a press on a button,
   a window control or a custom item that travels past the desktop's drag threshold starts a window
   move and never clicks. Text fields, sliders, tabs and `.draggable()` items keep their own drags.
