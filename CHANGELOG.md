@@ -8,6 +8,9 @@ and the one it moves to.
 - Text on Linux is drawn as GTK 4 draws it: the same weight on dark and light, the same grid
   fitting and baseline, and narrower Adwaita Sans above 14 pt. Symbolic icons lose the same
   correction, so they are lighter on dark too.
+  GNOME's font rendering, hinting, antialiasing and text scaling settings are followed live.
+- A fallback font takes the weight of the text around it, on Linux and the web. A variable one
+  such as Noto Sans CJK drew at its thinnest before.
 
 - On Linux and Windows the Menu key and Shift+F10 open the context menu of the focused element or
   list row, under it and with its first item highlighted.

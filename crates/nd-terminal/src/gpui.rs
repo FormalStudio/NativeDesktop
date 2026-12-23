@@ -70,7 +70,7 @@ struct NodeState {
     coverage: RefCell<HashMap<(SharedString, char), bool>>,
     /// Shaped and placed graphemes, for the font, size and scale in `shaped_for`.
     shapes: RefCell<HashMap<ShapeKey, Rc<[Placed]>>>,
-    shaped_for: RefCell<Option<(SharedString, f32, f32)>>,
+    shaped_for: RefCell<Option<(gpui::FontId, f32, f32)>>,
 }
 
 /// A grapheme, its bold and italic bits and the cells its box spans.
@@ -352,7 +352,9 @@ impl Element for TerminalElement {
         );
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             window.paint_quad(fill(bounds, self.theme.background));
-            let shaped_for = (prepainted.fonts.regular.family.clone(), prepainted.fonts.size.as_f32(), layout.scale);
+            // The desktop's font rendering settings give the same font a new id.
+            let font = window.text_system().resolve_font(&prepainted.fonts.regular);
+            let shaped_for = (font, prepainted.fonts.size.as_f32(), layout.scale);
             if self.state.shaped_for.borrow().as_ref() != Some(&shaped_for) {
                 self.state.shapes.borrow_mut().clear();
                 *self.state.shaped_for.borrow_mut() = Some(shaped_for);

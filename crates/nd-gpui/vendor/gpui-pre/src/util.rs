@@ -178,6 +178,26 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn linux_baselines_round_as_gtk_rounds_them() {
+        assert_eq!(round_glyph_origin(32.5), 33.0);
+        assert_eq!(round_glyph_origin(33.5), 34.0);
+        assert_eq!(round_glyph_origin(32.4999), 32.0);
+
+        let top = |line_height| {
+            crate::text_system::line_padding_top(
+                crate::px(line_height),
+                crate::px(12.),
+                crate::px(4.),
+            )
+        };
+        assert_eq!(top(19.), crate::px(1.));
+        assert_eq!(top(16.), crate::px(0.));
+        assert_eq!(top(15.6), crate::px(0.));
+        assert_eq!(top(13.), crate::px(-1.5));
+    }
+
+    #[test]
     fn test_round_half_toward_zero() {
         // Midpoint ties go toward zero
         assert_eq!(round_half_toward_zero(0.5), 0.0);

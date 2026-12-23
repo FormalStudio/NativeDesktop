@@ -6,9 +6,10 @@ use cosmic_text::{
 };
 use gpui::{
     Bounds, DevicePixels, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontId,
-    FontMetrics, FontRun, GlyphId, IsZero as _, LineLayout, MissingGlyph, MissingGlyphSink, Pixels,
-    PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ShapedGlyph,
-    ShapedRun, SharedString, Size, TextRenderingMode, point, size,
+    FontMetrics, FontRendering, FontRun, GlyphId, IsZero as _, LineLayout, MissingGlyph,
+    MissingGlyphSink, Pixels, PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X,
+    SUBPIXEL_VARIANTS_Y, ShapedGlyph, ShapedRun, SharedString, Size, TextRenderingMode, point,
+    size,
 };
 
 use itertools::Itertools;
@@ -22,6 +23,9 @@ use swash::{
 use unicode_segmentation::UnicodeSegmentation;
 
 pub struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
+
+const WGHT: swash::Tag = swash::tag_from_bytes(b"wght");
+const OPSZ: swash::Tag = swash::tag_from_bytes(b"opsz");
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct FontKey {
@@ -46,15 +50,18 @@ struct LoadedFontKey {
     font: FontKey,
 }
 
-struct CosmicTextSystemState {
-    font_system: FontSystem,
+pub(crate) struct CosmicTextSystemState {
+    pub(crate) font_system: FontSystem,
+    pub(crate) font_rendering: FontRendering,
     scratch: ShapeBuffer,
     swash_scale_context: ScaleContext,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    slight_hinting: crate::slight_hinting::SlightHinting,
+    freetype: crate::freetype::FreeType,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub(crate) shapers: crate::optical_size::Shapers,
     pending_glyph_images: HashMap<RenderGlyphParams, swash::scale::image::Image>,
     /// Contains all already loaded fonts, including all faces. Indexed by `FontId`.
-    loaded_fonts: Vec<LoadedFont>,
+    pub(crate) loaded_fonts: Vec<LoadedFont>,
     loaded_font_ids_by_key: HashMap<LoadedFontKey, FontId>,
     /// A variable face at a weight other than its default instance, keyed by that face's
     /// `FontId` and the weight.
@@ -70,15 +77,18 @@ struct CosmicTextSystemState {
     color_emoji: Option<Option<(FontId, SharedString)>>,
 }
 
-struct LoadedFont {
-    font: Arc<CosmicTextFont>,
-    features: CosmicFontFeatures,
+pub(crate) struct LoadedFont {
+    pub(crate) font: Arc<CosmicTextFont>,
+    pub(crate) features: CosmicFontFeatures,
     is_known_emoji_font: bool,
     /// resolved at load time so `layout_line` shares one chain across faces.
     /// `Arc` keeps clone cheap on the per-run hot path.
     user_fallback_chain: Arc<[(FontId, SharedString)]>,
     /// The `wght` a variable face is shaped and drawn at; `None` is its default instance.
     weight: Option<Weight>,
+    /// The desktop settings this id draws under. Others get ids of their own, so that no cache
+    /// keyed by id outlives a change.
+    rendering: FontRendering,
 }
 
 struct FontMatchProperties {
@@ -146,8 +156,11 @@ impl CosmicTextSystem {
             font_system,
             scratch: ShapeBuffer::default(),
             swash_scale_context: ScaleContext::new(),
+            font_rendering: FontRendering::default(),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-            slight_hinting: Default::default(),
+            freetype: Default::default(),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            shapers: Default::default(),
             pending_glyph_images: HashMap::default(),
             loaded_fonts: Vec::new(),
             loaded_font_ids_by_key: HashMap::default(),
@@ -169,8 +182,11 @@ impl CosmicTextSystem {
             font_system,
             scratch: ShapeBuffer::default(),
             swash_scale_context: ScaleContext::new(),
+            font_rendering: FontRendering::default(),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-            slight_hinting: Default::default(),
+            freetype: Default::default(),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            shapers: Default::default(),
             pending_glyph_images: HashMap::default(),
             loaded_fonts: Vec::new(),
             loaded_font_ids_by_key: HashMap::default(),
@@ -190,6 +206,10 @@ impl PlatformTextSystem for CosmicTextSystem {
 
     fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn MissingGlyphSink>>) {
         self.0.write().missing_glyph_sink = sink;
+    }
+
+    fn set_font_rendering(&self, rendering: FontRendering) {
+        self.0.write().set_font_rendering(rendering);
     }
 
     fn all_font_names(&self) -> Vec<String> {
@@ -273,6 +293,16 @@ impl PlatformTextSystem for CosmicTextSystem {
         self.0.read().advance(font_id, glyph_id)
     }
 
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn advance_at_size(
+        &self,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+    ) -> Result<Size<f32>> {
+        self.0.read().advance_at_size(font_id, glyph_id, font_size)
+    }
+
     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
         self.0.read().glyph_for_char(font_id, ch)
     }
@@ -308,7 +338,15 @@ impl PlatformTextSystem for CosmicTextSystem {
 }
 
 impl CosmicTextSystemState {
-    fn loaded_font(&self, font_id: FontId) -> &LoadedFont {
+    fn set_font_rendering(&mut self, rendering: FontRendering) {
+        self.font_rendering = rendering;
+        self.font_ids_by_family_cache.clear();
+        self.loaded_font_ids_by_key.clear();
+        self.weighted_font_ids.clear();
+        self.color_emoji = None;
+    }
+
+    pub(crate) fn loaded_font(&self, font_id: FontId) -> &LoadedFont {
         &self.loaded_fonts[font_id.0]
     }
 
@@ -317,12 +355,7 @@ impl CosmicTextSystemState {
     /// every weight would shape and draw as that instance.
     fn weighted(&mut self, font_id: FontId, weight: gpui::FontWeight) -> FontId {
         let loaded = &self.loaded_fonts[font_id.0];
-        let Some(axis) = loaded
-            .font
-            .as_swash()
-            .variations()
-            .find_by_tag(swash::Tag::from_be_bytes(*b"wght"))
-        else {
+        let Some(axis) = loaded.font.as_swash().variations().find_by_tag(WGHT) else {
             return font_id;
         };
         let wght = weight.0.clamp(axis.min_value(), axis.max_value()).round() as u16;
@@ -348,6 +381,7 @@ impl CosmicTextSystemState {
             is_known_emoji_font: loaded.is_known_emoji_font,
             user_fallback_chain: Arc::clone(&loaded.user_fallback_chain),
             weight: Some(Weight(wght)),
+            rendering: loaded.rendering,
         };
         let id = FontId(self.loaded_fonts.len());
         self.loaded_fonts.push(weighted);
@@ -510,6 +544,7 @@ impl CosmicTextSystemState {
                 is_known_emoji_font,
                 user_fallback_chain: Arc::clone(&user_fallback_chain),
                 weight: None,
+                rendering: self.font_rendering,
             });
             self.loaded_font_ids_by_key.insert(key, font_id);
         }
@@ -523,6 +558,26 @@ impl CosmicTextSystemState {
             width: glyph_metrics.advance_width(glyph_id.0 as u16),
             height: glyph_metrics.advance_height(glyph_id.0 as u16),
         })
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn advance_at_size(
+        &self,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+    ) -> Result<Size<f32>> {
+        let loaded_font = self.loaded_font(font_id);
+        let font = loaded_font.font.as_swash();
+        let coords = coords_at(loaded_font, Some(font_size));
+        let metrics = font.glyph_metrics(&coords);
+        let glyph_id = glyph_id.0 as u16;
+        let mut width = metrics.advance_width(glyph_id);
+        if loaded_font.rendering.hint_metrics {
+            let scale = f32::from(font_size) / f32::from(font.metrics(&[]).units_per_em);
+            width = (width * scale + 0.5).floor() / scale;
+        }
+        Ok(size(width, metrics.advance_height(glyph_id)))
     }
 
     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
@@ -596,33 +651,29 @@ impl CosmicTextSystemState {
 
         // Always set the coordinates: the scale context keeps the last glyph's otherwise, so a
         // default-instance glyph drawn after a bold one would come out bold.
-        let coords: SmallVec<[swash::NormalizedCoord; 4]> = match loaded_font.weight {
-            Some(weight) => font_ref
-                .variations()
-                .normalized_coords([(swash::Tag::from_be_bytes(*b"wght"), f32::from(weight.0))])
-                .collect(),
-            None => SmallVec::new(),
-        };
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        let coords = optical_size_coords(loaded_font, params.font_size).unwrap_or(coords);
+        let coords = coords_at(loaded_font, Some(params.font_size));
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if !params.is_emoji
             && !params.subpixel_rendering
             && font_ref.alpha_strikes().next().is_none()
             && let Some(face) = self.font_system.db().face(loaded_font.font.id())
-            && let Some(image) = self.slight_hinting.render(
+        {
+            let quarter = |variant: u8| i64::from(variant) * 16;
+            match self.freetype.render(
                 &loaded_font.font,
                 face.index,
-                &coords,
+                &design_coords_at(loaded_font, params.font_size),
                 pixel_size * params.scale_factor,
                 params.glyph_id.0.try_into()?,
-                Vector::new(
-                    params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32,
-                    params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32,
+                (
+                    quarter(params.subpixel_variant.x) as _,
+                    quarter(params.subpixel_variant.y) as _,
                 ),
-            )?
-        {
-            return Ok(image);
+                loaded_font.rendering,
+            ) {
+                std::result::Result::Ok(image) => return Ok(image),
+                Err(error) => log::debug!("{error:#} for {params:?}, drawn by swash"),
+            }
         }
 
         let mut scaler = self
@@ -668,11 +719,11 @@ impl CosmicTextSystemState {
     /// current use of this field is for the *input* of `layout_line`, and so it's fine to use
     /// `font_id_for_cosmic_id` when computing the *output* of `layout_line`.
     fn font_id_for_cosmic_id(&mut self, id: cosmic_text::fontdb::ID) -> Result<FontId> {
-        if let Some(ix) = self
-            .loaded_fonts
-            .iter()
-            .position(|loaded_font| loaded_font.font.id() == id)
-        {
+        if let Some(ix) = self.loaded_fonts.iter().position(|loaded_font| {
+            loaded_font.font.id() == id
+                && loaded_font.weight.is_none()
+                && loaded_font.rendering == self.font_rendering
+        }) {
             Ok(FontId(ix))
         } else {
             let font = self
@@ -694,10 +745,26 @@ impl CosmicTextSystemState {
                 is_known_emoji_font,
                 user_fallback_chain: Arc::from(Vec::new()),
                 weight: None,
+                rendering: self.font_rendering,
             });
 
             Ok(font_id)
         }
+    }
+
+    /// The id that draws a glyph cosmic-text set in the face `id`: the run's own, or the fallback
+    /// face's at the run's weight.
+    pub(crate) fn drawn_font_id(
+        &mut self,
+        run_font: usize,
+        id: cosmic_text::fontdb::ID,
+        weight: Weight,
+    ) -> Result<FontId> {
+        if self.loaded_fonts[run_font].font.id() == id {
+            return Ok(FontId(run_font));
+        }
+        let font_id = self.font_id_for_cosmic_id(id)?;
+        Ok(self.weighted(font_id, gpui::FontWeight(weight.0.into())))
     }
 
     /// The system's colour emoji face: a face of a family named as an emoji font that carries
@@ -900,13 +967,19 @@ impl CosmicTextSystemState {
             offs = run_end;
         }
 
-        let line = ShapeLine::new(
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "freebsd")),
+            expect(unused_mut)
+        )]
+        let mut line = ShapeLine::new(
             &mut self.font_system,
             text,
             &attrs_list,
             cosmic_text::Shaping::Advanced,
             4,
         );
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        self.fit_line_to_size(text, &mut line, font_size);
         let mut layout_lines = Vec::with_capacity(1);
         line.layout_to_buffer(
             &mut self.scratch,
@@ -944,30 +1017,19 @@ impl CosmicTextSystemState {
         });
 
         let mut runs: Vec<ShapedRun> = Vec::new();
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        let mut optical_size = OpticalSizeAdvances::default();
         for glyph in &layout.glyphs {
-            let x = glyph.x;
-            let mut font_id = FontId(glyph.metadata);
-            let mut loaded_font = self.loaded_font(font_id);
-            if loaded_font.font.id() != glyph.font_id {
-                match self.font_id_for_cosmic_id(glyph.font_id) {
-                    std::result::Result::Ok(resolved_id) => {
-                        font_id = resolved_id;
-                        loaded_font = self.loaded_font(font_id);
-                    }
-                    Err(error) => {
-                        log::warn!(
-                            "failed to resolve cosmic font id {:?}: {error:#}",
-                            glyph.font_id
-                        );
-                        continue;
-                    }
+            let font_id = match self.drawn_font_id(glyph.metadata, glyph.font_id, glyph.font_weight)
+            {
+                std::result::Result::Ok(font_id) => font_id,
+                Err(error) => {
+                    log::warn!(
+                        "failed to resolve cosmic font id {:?}: {error:#}",
+                        glyph.font_id
+                    );
+                    continue;
                 }
-            }
-            let is_emoji = loaded_font.is_known_emoji_font;
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-            let x = x + optical_size.shift(font_id, loaded_font, glyph.glyph_id, font_size);
+            };
+            let is_emoji = self.loaded_font(font_id).is_known_emoji_font;
 
             // HACK: Prevent crash caused by variation selectors.
             if glyph.glyph_id == 3 && is_emoji {
@@ -976,7 +1038,7 @@ impl CosmicTextSystemState {
 
             let shaped_glyph = ShapedGlyph {
                 id: GlyphId(glyph.glyph_id as u32),
-                position: point(x.into(), glyph.y.into()),
+                position: point(glyph.x.into(), glyph.y.into()),
                 index: glyph.start,
                 is_emoji,
             };
@@ -998,15 +1060,11 @@ impl CosmicTextSystemState {
             sink.report(missing_glyphs);
         }
 
-        let width = layout.w;
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        let width = width + optical_size.total;
-
         LineLayout {
             font_size,
-            width: width.into(),
-            ascent: layout.max_ascent.into(),
-            descent: layout.max_descent.into(),
+            width: layout.w.into(),
+            ascent: self.font_rendering.line_metric(layout.max_ascent.into()),
+            descent: self.font_rendering.line_metric(layout.max_descent.into()),
             runs,
             len: text.len(),
         }
@@ -1434,62 +1492,54 @@ fn is_emoji_presentation(grapheme: &str) -> bool {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn wght_coords(font: &LoadedFont, opsz: Option<f32>) -> SmallVec<[swash::NormalizedCoord; 4]> {
-    let wght = font
-        .weight
-        .map(|weight| (swash::Tag::from_be_bytes(*b"wght"), f32::from(weight.0)));
-    let opsz = opsz.map(|size| (swash::Tag::from_be_bytes(*b"opsz"), size));
+/// The normalized axes `font` is shaped and drawn at: its weight and, on Linux at a known size, the
+/// optical size. fontconfig sets that to the text's point size, before the desktop scales the text.
+/// Empty at the face's default instance.
+pub(crate) fn coords_at(
+    font: &LoadedFont,
+    size: Option<Pixels>,
+) -> SmallVec<[swash::NormalizedCoord; 4]> {
+    let optical_size = optical_size(font, size);
+    if font.weight.is_none() && optical_size.is_none() {
+        return SmallVec::new();
+    }
+    let weight = font.weight.map(|weight| (WGHT, f32::from(weight.0)));
     font.font
         .as_swash()
         .variations()
-        .normalized_coords(wght.into_iter().chain(opsz))
+        .normalized_coords(
+            weight
+                .into_iter()
+                .chain(optical_size.map(|size| (OPSZ, size))),
+        )
         .collect()
 }
 
-/// The coordinates of a face with an optical size axis, at the point size fontconfig sets it to.
-/// `None` where that is the face's default.
+/// [`coords_at`] in design units, every axis of the face named.
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn optical_size_coords(
-    font: &LoadedFont,
-    font_size: Pixels,
-) -> Option<SmallVec<[swash::NormalizedCoord; 4]>> {
-    let axis = font
-        .font
-        .as_swash()
-        .variations()
-        .find_by_tag(swash::Tag::from_be_bytes(*b"opsz"))?;
-    let points = f32::from(font_size) * 72. / 96.;
-    let size = points.clamp(axis.min_value(), axis.max_value());
-    (size != axis.default_value()).then(|| wght_coords(font, Some(size)))
+fn design_coords_at(font: &LoadedFont, size: Pixels) -> crate::freetype::DesignCoords {
+    let optical_size = optical_size(font, Some(size));
+    let axes = font.font.as_swash().variations();
+    axes.map(|axis| {
+        match axis.tag() {
+            WGHT => font.weight.map(|weight| f32::from(weight.0)),
+            OPSZ => optical_size,
+            _ => None,
+        }
+        .unwrap_or(axis.default_value())
+    })
+    .collect()
 }
 
-/// cosmic-text shapes at the default optical size and takes no other, so each glyph moves by
-/// what the ones before it gain or lose in advance.
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-#[derive(Default)]
-struct OpticalSizeAdvances {
-    font: Option<(FontId, Option<[SmallVec<[swash::NormalizedCoord; 4]>; 2]>)>,
-    total: f32,
-}
-
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-impl OpticalSizeAdvances {
-    /// How far the next glyph of the line moves.
-    fn shift(&mut self, id: FontId, font: &LoadedFont, glyph: u16, size: Pixels) -> f32 {
-        let shift = self.total;
-        if self.font.as_ref().is_none_or(|(last, _)| *last != id) {
-            let coords = optical_size_coords(font, size).map(|at| [wght_coords(font, None), at]);
-            self.font = Some((id, coords));
-        }
-        if let Some((_, Some([default, at_size]))) = &self.font {
-            let face = font.font.as_swash();
-            let advance = |coords| face.glyph_metrics(coords).advance_width(glyph);
-            let units_per_em = f32::from(face.metrics(&[]).units_per_em);
-            self.total += (advance(at_size) - advance(default)) * f32::from(size) / units_per_em;
-        }
-        shift
+/// `None` where it is the face's default, or the face has none.
+fn optical_size(font: &LoadedFont, size: Option<Pixels>) -> Option<f32> {
+    if cfg!(not(any(target_os = "linux", target_os = "freebsd"))) {
+        return None;
     }
+    let axis = font.font.as_swash().variations().find_by_tag(OPSZ)?;
+    let points = f32::from(size?) * 72. / 96. / font.rendering.text_scale;
+    let size = points.clamp(axis.min_value(), axis.max_value());
+    (size != axis.default_value()).then_some(size)
 }
 
 #[cfg(test)]

@@ -479,11 +479,12 @@ fn old_quantize(x: f32, y: f32) -> (f32, f32, u8) {
 
 #[test]
 fn glyph_quantization_is_unchanged_on_screen() {
+    use crate::SUBPIXEL_VARIANTS_Y as VY;
     for i in 0..20_000 {
         let x = i as f32 * 0.0137;
         let y = i as f32 * 0.0291;
         let (origin, variant) =
-            crate::fast::glyphs::quantize_origin(point(ScaledPixels(x), ScaledPixels(y)));
+            crate::fast::glyphs::quantize_origin(point(ScaledPixels(x), ScaledPixels(y)), VY);
         let (ox, oy, v) = old_quantize(x, y);
         assert_eq!(
             (origin.x.0, origin.y.0, variant.x, variant.y),
@@ -505,14 +506,16 @@ fn glyph_quantization_is_unchanged_on_screen() {
 
 #[test]
 fn glyph_quantization_moves_with_whole_pixel_shifts() {
+    use crate::SUBPIXEL_VARIANTS_Y as VY;
     for i in 0..5_000 {
         let x = -300. + i as f32 * 0.0731;
         let y = -300. + i as f32 * 0.0519;
-        let (a, va) = crate::fast::glyphs::quantize_origin(point(ScaledPixels(x), ScaledPixels(y)));
-        let (b, vb) = crate::fast::glyphs::quantize_origin(point(
-            ScaledPixels(x + 1024.),
-            ScaledPixels(y + 1024.),
-        ));
+        let (a, va) =
+            crate::fast::glyphs::quantize_origin(point(ScaledPixels(x), ScaledPixels(y)), VY);
+        let (b, vb) = crate::fast::glyphs::quantize_origin(
+            point(ScaledPixels(x + 1024.), ScaledPixels(y + 1024.)),
+            VY,
+        );
         assert_eq!(va, vb, "variant at ({x}, {y})");
         assert_eq!(
             (b.x.0 - a.x.0, b.y.0 - a.y.0),

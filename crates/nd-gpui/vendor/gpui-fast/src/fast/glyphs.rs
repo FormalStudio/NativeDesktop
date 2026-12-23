@@ -3,9 +3,8 @@
 
 use crate::{
     App, AtlasTile, Bounds, ContentMask, DecorationRun, DevicePixels, FontId, GlyphId, Hsla,
-    IsZero, MonochromeSprite, Pixels, Point, RenderGlyphParams, SUBPIXEL_VARIANTS_X,
-    SUBPIXEL_VARIANTS_Y, ScaledPixels, Size, SubpixelSprite, TransformationMatrix, Window,
-    util::round_glyph_origin,
+    IsZero, MonochromeSprite, Pixels, Point, RenderGlyphParams, SUBPIXEL_VARIANTS_X, ScaledPixels,
+    Size, SubpixelSprite, TransformationMatrix, Window, util::round_glyph_origin,
 };
 use anyhow::Result;
 use std::borrow::Cow;
@@ -18,9 +17,12 @@ use std::borrow::Cow;
 /// and `fract`, which mirror around zero; a glyph painted above or left of
 /// the window (a scroll layer's overscan) would then land on a different
 /// pixel or variant than the same glyph painted once scrolled into view.
-pub(crate) fn quantize_origin(origin: Point<ScaledPixels>) -> (Point<ScaledPixels>, Point<u8>) {
+pub(crate) fn quantize_origin(
+    origin: Point<ScaledPixels>,
+    variants_y: u8,
+) -> (Point<ScaledPixels>, Point<u8>) {
     let (x, variant_x) = quantize_axis(origin.x.0, SUBPIXEL_VARIANTS_X);
-    let (y, variant_y) = quantize_axis(origin.y.0, SUBPIXEL_VARIANTS_Y);
+    let (y, variant_y) = quantize_axis(origin.y.0, variants_y);
     (
         Point::new(ScaledPixels(x), ScaledPixels(y)),
         Point::new(variant_x, variant_y),
@@ -167,7 +169,8 @@ impl Window {
         let scale_factor = self.scale_factor();
         let glyph_origin = origin.scale(scale_factor);
 
-        let (integer_origin, subpixel_variant) = quantize_origin(glyph_origin);
+        let (integer_origin, subpixel_variant) =
+            quantize_origin(glyph_origin, self.text_system().glyph_variants_y());
         let GlyphRunRendering {
             subpixel_rendering,
             dilation,

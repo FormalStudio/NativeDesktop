@@ -144,7 +144,7 @@ fetch_published() {
 # Writes the vendored crates and the patch block for the current queue under $1 (a root holding
 # crates/nd-gpui/vendor and Cargo.toml).
 render_vendor() {
-  local out=$1 version fast_version tmp fast dirs dir pkg src block patch port
+  local out=$1 version fast_version tmp fast dirs dir pkg dep src block patch port
   version=$(get crate_version)
   fast_version=$(sed -n 's/^gpui_fast = { package = "gpui-fast", version = "=\([^"]*\)".*/\1/p' "$root/Cargo.toml")
   [ -z "$(queue)" ] || fetch_published "$version" "$fast_version"
@@ -163,7 +163,7 @@ render_vendor() {
       [ -n "$src" ] || die "crates/$dir is not published as $pkg $version"
       mkdir -p "$out/crates/nd-gpui/vendor"
       cp -R "$src" "$out/crates/nd-gpui/vendor/$pkg"
-      git -C "$tmp/zed" diff --cached "$(get zed_rev)" -- "crates/$dir" |
+      git -C "$tmp/zed" diff --cached "$(get zed_rev)" -- "crates/$dir" ":!crates/$dir/Cargo.toml" |
         patch -s -p3 --no-backup-if-mismatch -d "$out/crates/nd-gpui/vendor/$pkg" || die "the queue's change to crates/$dir does not apply to $pkg $version"
       block="$block
 $pkg = { path = \"crates/nd-gpui/vendor/$pkg\" }"
@@ -173,7 +173,7 @@ $pkg = { path = \"crates/nd-gpui/vendor/$pkg\" }"
       [ -n "$(git -C "$fast/zed" diff --cached --name-only "$(get zed_rev)" -- "crates/$dir")" ] || continue
       ! grep -qx "$dir" "$fast/unpatched" || continue
       cp -R "$src" "$out/crates/nd-gpui/vendor/$pkg"
-      git -C "$fast/zed" diff --cached "$(get zed_rev)" -- "crates/$dir" |
+      git -C "$fast/zed" diff --cached "$(get zed_rev)" -- "crates/$dir" ":!crates/$dir/Cargo.toml" |
         patch -s -p3 --no-backup-if-mismatch -d "$out/crates/nd-gpui/vendor/$pkg" || die "the queue's change to crates/$dir does not apply to $pkg $fast_version"
       block="$block
 $pkg = { path = \"crates/nd-gpui/vendor/$pkg\" }"
@@ -182,10 +182,14 @@ $pkg = { path = \"crates/nd-gpui/vendor/$pkg\" }"
       port="$fork_dir/patches/fast/${patch#*-}"
       [ ! -f "$port" ] || patch -s -p1 --no-backup-if-mismatch -d "$out" <"$port" || die "$patch: fast port failed"
     done < <(queue)
-    # Publishing drops the shader validator the fork uses in its tests.
+    # Publishing rewrites Cargo.toml, so the queue's changes to it never apply there. It also drops
+    # the shader validator the fork uses in its tests.
     for pkg in gpui-pre-wgpu gpui-fast-wgpu; do
       [ -d "$out/crates/nd-gpui/vendor/$pkg" ] || continue
       printf '\n[dev-dependencies.naga]\nversion = "30"\nfeatures = ["wgsl-in"]\n' >>"$out/crates/nd-gpui/vendor/$pkg/Cargo.toml"
+      for dep in "freetype-sys 0.20" "harfrust 0.5"; do
+        printf "\n[target.'cfg(any(target_os = \"linux\", target_os = \"freebsd\"))'.dependencies.%s]\nversion = \"%s\"\n" $dep >>"$out/crates/nd-gpui/vendor/$pkg/Cargo.toml"
+      done
     done
     rm -rf "$tmp" "$fast"
   fi
