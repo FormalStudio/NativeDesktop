@@ -281,10 +281,7 @@ fn form_field_shows_help_until_an_error_replaces_it() {
     let header = if cfg!(target_os = "windows") { TextStyle::Body } else { TextStyle::Headline };
     assert_eq!(
         texts,
-        [
-            ("Email", header, LabelTone::Primary),
-            ("Used for receipts", TextStyle::Footnote, LabelTone::Secondary)
-        ]
+        [("Email", header, LabelTone::Primary), ("Used for receipts", TextStyle::Footnote, LabelTone::Secondary)]
     );
     assert_eq!(rig.sem("email").placeholder.as_deref(), Some("name@example.com"));
 
