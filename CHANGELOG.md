@@ -13,7 +13,8 @@ and the one it moves to.
   it follows the pointer outside the window too. Before, a blank card stopped at the window's edge.
 
 - Files dropped on a Wayland window land where they are let go. When the pointer came to rest before
-  nd had read which files were dragged, they went to where the drag had entered the window.
+  nd had read which files were dragged, they went to where the drag had entered the window. A
+  drop let go before that read was over did nothing, and now waits for it.
 
 - Files dragged to another app on Wayland are also offered as text (their paths) and through the
   document portal, which Flatpak apps need. Files dragged in from a sandboxed app come through the
