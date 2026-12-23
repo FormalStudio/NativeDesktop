@@ -9,9 +9,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use nd_core::{NodeId, WindowId};
-use nd_ui::App;
+use nd_ui::{App, Placement};
 
 use crate::dialogs::{AboutPanel, Alert, AlertPresentation, AlertResponse, OpenDialog, SaveDialog};
+use crate::emoji::{EmojiAnchor, EmojiCallback};
 use crate::menu::{ContextMenu, Menu};
 
 pub type AlertCallback = Box<dyn FnOnce(AlertResponse, &mut App)>;
@@ -24,6 +25,18 @@ pub trait ChromeServices {
     /// Pops `menu` up over `node` at `(x, y)` in the node's coordinates. Its items dispatch
     /// their actions from the window's focused node, as a key binding would.
     fn show_context_menu(&self, cx: &mut App, window: WindowId, node: NodeId, x: f32, y: f32, menu: ContextMenu);
+    /// Opens the emoji picker at `anchor` and hands `done` the pick, or `None` when it closes
+    /// without one.
+    fn emoji_picker(
+        &self,
+        cx: &mut App,
+        _window: WindowId,
+        _anchor: EmojiAnchor,
+        _placement: Placement,
+        done: EmojiCallback,
+    ) {
+        done(None, cx);
+    }
     /// Shows `alert` attached to `window` (a sheet on macOS), or in front of the app when its
     /// presentation is modal. Called with at most one alert showing per window and one modal
     /// alert per app; [`alert`] queues the rest.
@@ -58,6 +71,13 @@ pub fn show_context_menu(cx: &mut App, window: WindowId, node: NodeId, x: f32, y
     }
     if let Some(s) = services(cx) {
         s.show_context_menu(cx, window, node, x, y, menu);
+    }
+}
+
+pub fn emoji_picker(cx: &mut App, window: WindowId, anchor: EmojiAnchor, placement: Placement, done: EmojiCallback) {
+    match services(cx) {
+        Some(s) => s.emoji_picker(cx, window, anchor, placement, done),
+        None => done(None, cx),
     }
 }
 

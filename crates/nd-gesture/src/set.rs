@@ -34,13 +34,18 @@ pub struct HorizontalRoom {
     pub forward: bool,
 }
 
-/// How far each edge of a row swipes open, in points: the width of its actions.
+/// How far each edge of a row swipes open, in points: the width of its actions. 0 on an edge
+/// without any.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RowSwipeConfig {
     pub leading: f32,
     pub trailing: f32,
     /// Swiping this edge past half the row's width commits its first action.
     pub full_swipe: Option<crate::RowEdge>,
+    /// Swipe to act: the row never stays open. Pulling an edge that has actions this far, in
+    /// points, arms its first one; lifting the fingers there runs it, lifting them earlier does
+    /// not, and either way the row springs back.
+    pub act_at: Option<f32>,
 }
 
 /// The gestures one node listens for. Built by the element modifiers in `nd-ui`; compared by

@@ -4,6 +4,7 @@
 //! window per app window, nd-owned key dispatch (3.12), a display clock per window (5.3) and the
 //! automation and diagnostics hooks. OS crates plug in through [`OsHooks`].
 
+mod a11y;
 mod access_keys;
 mod backend;
 mod budget;
@@ -28,9 +29,11 @@ mod overlay;
 #[cfg(target_os = "linux")]
 mod overshoot;
 mod pane_resize;
+mod picker;
 pub mod render;
 mod reveal;
 mod rich;
+mod row_swipe;
 mod scrollbar;
 mod selection;
 mod split;

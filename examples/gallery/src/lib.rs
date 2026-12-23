@@ -6,6 +6,7 @@
 pub mod forms;
 pub mod layout;
 pub mod media;
+pub mod message;
 pub mod tiles;
 
 use std::time::Duration;
@@ -143,6 +144,7 @@ pub struct Gallery {
     tabs: Entity<layout::TabsDemo>,
     split: Entity<layout::SplitDemo>,
     dialogs: Entity<layout::DialogsDemo>,
+    message: Entity<message::MessageDemo>,
     media: Entity<media::MediaPage>,
     tiles: Entity<tiles::TilesPage>,
     /// The row whose context menu is open.
@@ -160,6 +162,7 @@ impl Gallery {
             tabs: cx.new(layout::TabsDemo::new),
             split: cx.new(layout::SplitDemo::new),
             dialogs: cx.new(layout::DialogsDemo::new),
+            message: cx.new(message::MessageDemo::new),
             media: cx.new(|cx| media::MediaPage::new(start.audio, cx)),
             tiles: cx.new(tiles::TilesPage::new),
             menu_row: None,
@@ -344,6 +347,8 @@ impl Gallery {
             Page::Dialogs => column
                 .child(note("Alerts attach to their window; a confirmation styles its action destructive."))
                 .child(self.dialogs.clone())
+                .child(note("Right-click the message for quick reactions. Swipe a line below to the right to reply to it."))
+                .child(self.message.clone())
                 .into_any_element(),
             Page::Media => div().flex_1().min_h_0().w_full().child(self.media.clone()).into_any_element(),
             Page::Tiles => column

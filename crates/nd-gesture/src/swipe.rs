@@ -1,4 +1,4 @@
-use crate::events::{GesturePhase, RowEdge, RowSwipeEvent, SwipeDirection, SwipePageEvent};
+use crate::events::{GesturePhase, RowEdge, RowSwipeEvent, SwipeDirection, SwipeEnd, SwipePageEvent};
 use crate::haptic::Haptic;
 use crate::scroll::{project, rubber_band};
 use crate::set::RowSwipeConfig;
@@ -38,7 +38,9 @@ impl PageSwipe {
         SwipePageEvent {
             direction: self.direction(),
             progress: self.progress(self.travel),
+            travel: self.travel,
             phase: if first { GesturePhase::Began } else { GesturePhase::Changed },
+            end: None,
         }
     }
 
@@ -46,8 +48,25 @@ impl PageSwipe {
         self.travel.clamp(-self.width, self.width)
     }
 
+    /// Far enough for a release at rest to turn the page.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn past_half(&self) -> bool {
+        self.travel.abs() > self.width * 0.5
+    }
+
     pub(crate) fn cancel(&self) -> SwipePageEvent {
-        SwipePageEvent { direction: self.direction(), progress: 0., phase: GesturePhase::Cancelled }
+        self.finished(SwipeEnd::Cancelled)
+    }
+
+    fn finished(&self, end: SwipeEnd) -> SwipePageEvent {
+        let committed = end == SwipeEnd::Committed;
+        SwipePageEvent {
+            direction: self.direction(),
+            progress: if committed { 1. } else { 0. },
+            travel: self.travel,
+            phase: if committed { GesturePhase::Ended } else { GesturePhase::Cancelled },
+            end: Some(end),
+        }
     }
 
     pub fn end(&mut self, time: f64) -> SwipePageEvent {
@@ -62,18 +81,18 @@ impl PageSwipe {
         };
         let projected = self.travel + remaining;
         let committed = projected.signum() == self.travel.signum() && projected.abs() > self.width * 0.5;
-        SwipePageEvent {
-            direction: self.direction(),
-            progress: if committed { 1. } else { 0. },
-            phase: if committed { GesturePhase::Ended } else { GesturePhase::Cancelled },
-        }
+        self.finished(if committed { SwipeEnd::Committed } else { SwipeEnd::FellShort })
     }
 }
+
+/// How much of the pull past the arming distance still moves a swipe-to-act row.
+const ACT_RESIST: f32 = 0.2;
 
 /// A list row's swipe-to-reveal (`list(..).row_actions`) where the platform has no native row
 /// actions. The row tracks the fingers, resists past its actions' width (unless that edge allows a
 /// full swipe), and on release settles open, closed or fully swiped by projected position, on a
-/// spring that carries the release velocity.
+/// spring that carries the release velocity. With [`RowSwipeConfig::act_at`] the row never stays
+/// open: the distance alone, and no fling, decides whether the release runs the edge's action.
 #[derive(Clone, Debug)]
 pub struct RowSwipe {
     config: RowSwipeConfig,
@@ -84,8 +103,8 @@ pub struct RowSwipe {
     spring: Option<SpringMotion>,
     open: Option<RowEdge>,
     full: bool,
-    /// Past the full-swipe threshold while tracking, for the haptic on crossing it.
-    armed: bool,
+    /// The edge pulled past its threshold, for the haptic on crossing it.
+    armed: Option<RowEdge>,
 }
 
 impl RowSwipe {
@@ -99,7 +118,7 @@ impl RowSwipe {
             spring: None,
             open: None,
             full: false,
-            armed: false,
+            armed: None,
         }
     }
 
@@ -109,6 +128,21 @@ impl RowSwipe {
 
     pub fn open_edge(&self) -> Option<RowEdge> {
         self.open
+    }
+
+    /// The edge whose action a release runs, or has just run while the row springs back.
+    pub fn armed(&self) -> Option<RowEdge> {
+        self.armed
+    }
+
+    /// Whether the row moves for fingers that go right (`dx` positive) or left: a swipe-to-act
+    /// row leaves the direction it has no action for to what is around it.
+    pub fn takes(&self, dx: f32) -> bool {
+        self.config.act_at.is_none() || self.reveal(Self::edge_of(dx)) > 0.
+    }
+
+    fn act_at(&self) -> Option<f32> {
+        self.config.act_at.map(|at| at.clamp(1., self.width.max(1.)))
     }
 
     fn reveal(&self, edge: RowEdge) -> f32 {
@@ -129,6 +163,10 @@ impl RowSwipe {
     fn shown(&self, raw: f32) -> f32 {
         let edge = Self::edge_of(raw);
         let limit = self.reveal(edge);
+        if let Some(at) = self.act_at() {
+            let pull = if limit > 0. { raw.abs() } else { 0. };
+            return raw.signum() * (pull.min(at) + (pull - at).max(0.) * ACT_RESIST);
+        }
         if limit == 0. {
             return rubber_band(raw, self.width) * 0.25;
         }
@@ -140,10 +178,14 @@ impl RowSwipe {
 
     pub fn begin(&mut self, time: f64) {
         self.spring = None;
-        self.raw = self.offset;
+        self.raw = match self.act_at() {
+            // Caught past the arming distance, where the row trails the fingers.
+            Some(at) if self.offset.abs() > at => self.offset.signum() * (at + (self.offset.abs() - at) / ACT_RESIST),
+            _ => self.offset,
+        };
         self.tracker.reset();
         self.tracker.add(time, self.raw);
-        self.armed = false;
+        self.armed = None;
     }
 
     /// `finger_dx` is the fingers' movement, positive to the right. Returns the event and a
@@ -153,18 +195,27 @@ impl RowSwipe {
         self.tracker.add(time, self.raw);
         self.offset = self.shown(self.raw);
         let edge = Self::edge_of(self.offset);
-        let armed = self.config.full_swipe == Some(edge) && self.offset.abs() > self.full_threshold();
+        let armed = match self.act_at() {
+            Some(at) => self.offset.abs() >= at,
+            None => self.config.full_swipe == Some(edge) && self.offset.abs() > self.full_threshold(),
+        }
+        .then_some(edge);
         let haptic = (armed != self.armed).then_some(Haptic::LevelChange);
         self.armed = armed;
         (self.event(GesturePhase::Changed), haptic)
     }
 
     pub fn end(&mut self, time: f64) -> RowSwipeEvent {
+        if self.config.act_at.is_some() {
+            self.full = self.armed.is_some();
+            self.spring = Some(Spring::SETTLE.start(f64::from(self.offset), 0., 0., time));
+            return self.event(GesturePhase::Ended);
+        }
         let velocity = self.tracker.velocity(time);
         let projected = self.offset + project(velocity);
         let edge = Self::edge_of(projected);
         let reveal = self.reveal(edge);
-        let full = self.config.full_swipe == Some(edge) && (self.armed || projected.abs() > self.width);
+        let full = self.config.full_swipe == Some(edge) && (self.armed.is_some() || projected.abs() > self.width);
         let target = if full {
             projected.signum() * self.width
         } else if reveal > 0. && projected.abs() > reveal * 0.5 && projected.signum() == self.offset.signum() {
@@ -174,18 +225,22 @@ impl RowSwipe {
         };
         self.open = (target != 0.).then_some(edge);
         self.full = full;
+        self.armed = full.then_some(edge);
         let spring = if velocity.abs() > 300. { Spring::FLING } else { Spring::SETTLE };
         self.spring = Some(spring.start(f64::from(self.offset), f64::from(target), f64::from(velocity), time));
         self.event(GesturePhase::Ended)
     }
 
-    pub(crate) fn cancel(&mut self, time: f64) -> RowSwipeEvent {
+    /// The gesture was taken away: the row returns to where it was open, or closes, and nothing
+    /// runs.
+    pub fn cancel(&mut self, time: f64) -> RowSwipeEvent {
         let target = match self.open {
             Some(RowEdge::Leading) => self.config.leading,
             Some(RowEdge::Trailing) => -self.config.trailing,
             None => 0.,
         };
         self.full = false;
+        self.armed = None;
         self.spring = Some(Spring::SETTLE.start(f64::from(self.offset), f64::from(target), 0., time));
         self.event(GesturePhase::Cancelled)
     }
@@ -193,6 +248,14 @@ impl RowSwipe {
     pub(crate) fn finish_motion(&mut self) {
         if let Some(spring) = self.spring.take() {
             self.offset = spring.target() as f32;
+            self.at_rest();
+        }
+    }
+
+    fn at_rest(&mut self) {
+        if self.config.act_at.is_some() {
+            self.full = false;
+            self.armed = None;
         }
     }
 
@@ -200,6 +263,7 @@ impl RowSwipe {
     pub fn close(&mut self, time: f64) {
         self.open = None;
         self.full = false;
+        self.armed = self.armed.filter(|_| self.config.act_at.is_some());
         self.spring = Some(Spring::SETTLE.start(f64::from(self.offset), 0., 0., time));
     }
 
@@ -209,6 +273,7 @@ impl RowSwipe {
         if spring.settled(time) {
             self.offset = spring.target() as f32;
             self.spring = None;
+            self.at_rest();
         } else {
             self.offset = spring.sample(time).0 as f32;
         }
@@ -220,6 +285,6 @@ impl RowSwipe {
     }
 
     fn event(&self, phase: GesturePhase) -> RowSwipeEvent {
-        RowSwipeEvent { offset: self.offset, phase, open: self.open, full: self.full }
+        RowSwipeEvent { offset: self.offset, phase, open: self.open, armed: self.armed, full: self.full }
     }
 }

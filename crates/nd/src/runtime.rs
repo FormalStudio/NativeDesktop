@@ -35,13 +35,13 @@ pub mod prelude {
         source_node, source_section, source_separator, source_tree, toast, toast_overlay,
     };
     pub use crate::chrome::{
-        Alert, AlertResponse, AlertStyle, BottomAccessory, ButtonExt, ContextMenu, Glass, GlassGroup, Icon, IconView,
-        Mapping, Menu, MenuItem, MenuRole, OnPlatform, OpenDialog, Pane, PaneCollapsed, Pattern, Patterns, SaveDialog,
-        Select, SelectChanged, Separator, Slider, SliderChanged, SourceItem, SourceSelected, SubtreeOverrides,
-        SystemItem, TabSelected, Titlebar as TitlebarElement, WindowChromeExt, bottom_accessory,
-        bottom_accessory_clearance, form, form_row, form_section, glass, glass_group, icon, icon_button, inspector,
-        menu_button, open_settings, select, separator, set_menus, sidebar, slider, source_item, source_list,
-        system_item, titlebar, toolbar_sidebar_toggle,
+        Alert, AlertResponse, AlertStyle, BottomAccessory, ButtonExt, ContextMenu, EmojiPicker, Glass, GlassGroup,
+        Icon, IconView, Mapping, Menu, MenuButton, MenuItem, MenuRole, OnPlatform, OpenDialog, Pane, PaneCollapsed,
+        Pattern, Patterns, SaveDialog, Select, SelectChanged, Separator, Slider, SliderChanged, SourceItem,
+        SourceSelected, SubtreeOverrides, SystemItem, TabSelected, Titlebar as TitlebarElement, WindowChromeExt,
+        bottom_accessory, bottom_accessory_clearance, emoji_picker, emoji_picker_at_menu, form, form_row, form_section,
+        glass, glass_group, icon, icon_button, inspector, menu_button, open_settings, select, separator, set_menus,
+        sidebar, slider, source_item, source_list, system_item, titlebar, toolbar_sidebar_toggle,
     };
     pub use crate::chrome::{
         ArtworkActions, Equalizer, Presentation, PresentationExt, artwork_actions, equalizer, hover_menu_button,

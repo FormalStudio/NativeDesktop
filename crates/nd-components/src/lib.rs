@@ -11,6 +11,7 @@
 pub mod accessory;
 pub mod controls;
 pub mod dialogs;
+pub mod emoji;
 pub mod form;
 pub mod forms;
 pub mod fuzzy;
@@ -40,13 +41,17 @@ pub use controls::{ButtonExt, Mapping, Separator, SeparatorKind, SeparatorProps,
 pub use dialogs::{
     AboutPanel, Alert, AlertButton, AlertPresentation, AlertResponse, AlertStyle, ButtonRole, OpenDialog, SaveDialog,
 };
+pub use emoji::{EmojiAnchor, EmojiPicker, emoji_picker, emoji_picker_at_menu};
 pub use form::{Form, FormProps, FormRow, FormRowProps, FormSection, FormSectionProps, form, form_row, form_section};
 pub use forms::*;
 pub use glass::{Glass, GlassGroup, GlassGroupProps, GlassProps, glass, glass_group};
 pub use icon::{Icon, IconKind, IconProps, IconView, icon, register as register_icon};
 pub use markdown::{Markdown, markdown_editor};
 pub use media::*;
-pub use menu::{ContextMenu, ContextMenuRequested, Menu, MenuItem, MenuKind, MenuRole, primary_menu_items};
+pub use menu::{
+    ContextMenu, ContextMenuRequested, Menu, MenuButton, MenuButtonFace, MenuItem, MenuKind, MenuRole,
+    primary_menu_items,
+};
 pub use overrides::{HasScope, OnPlatform, Pattern, Patterns, ScopedContainer, SubtreeOverrides, SubtreeScope};
 pub use palette::{
     CaretMove, CommandPalette, CommandPaletteKind, CommandPaletteProps, FieldSelection, PALETTE, PaletteActivated,

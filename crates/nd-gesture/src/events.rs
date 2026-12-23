@@ -124,13 +124,32 @@ pub enum SwipeDirection {
     Forward,
 }
 
+/// How a page swipe finished.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwipeEnd {
+    /// Released far or fast enough to turn the page.
+    Committed,
+    /// The fingers lifted before that. An app with a shorter threshold of its own can still act
+    /// on the event's `travel`.
+    FellShort,
+    /// The gesture was taken away (another gesture, the desktop, a lost touchpad): never act on
+    /// it. macOS does not tell a short release apart, so it reports one as this too.
+    Cancelled,
+}
+
 /// A two-finger horizontal page swipe (`.on_swipe_page`). `progress` runs 0 to 1 while the
-/// fingers track; `Ended` means the swipe committed, `Cancelled` that it fell back.
+/// fingers track; `Ended` means the swipe committed, `Cancelled` that it fell back, and `end`
+/// says why.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SwipePageEvent {
     pub direction: SwipeDirection,
     pub progress: f32,
+    /// How far the fingers have moved the page, in points, positive to the right. The last event
+    /// has the distance at the release.
+    pub travel: f32,
     pub phase: GesturePhase,
+    /// Set on the last event of the swipe and only there.
+    pub end: Option<SwipeEnd>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -141,12 +160,15 @@ pub enum RowEdge {
 
 /// A row's swipe-to-reveal state. `offset` is the row content's horizontal displacement
 /// (positive reveals the leading edge). `open` is the edge left revealed once the row settles;
-/// `full` means a full swipe committed the edge's first action.
+/// `full` means the release commits the first action of the `armed` edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowSwipeEvent {
     pub offset: f32,
     pub phase: GesturePhase,
     pub open: Option<RowEdge>,
+    /// The edge whose first action runs if the fingers lift now. After the release that ran it,
+    /// the edge stays set until the row comes to rest.
+    pub armed: Option<RowEdge>,
     pub full: bool,
 }
 

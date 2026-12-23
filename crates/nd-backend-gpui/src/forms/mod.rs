@@ -13,7 +13,7 @@
 
 mod choice;
 mod display;
-mod emoji;
+pub(crate) mod emoji;
 pub(crate) mod glyph;
 pub(crate) mod look;
 mod paragraphs;

@@ -67,6 +67,8 @@ enum Route {
 }
 
 struct ScrollSession {
+    #[cfg(target_os = "linux")]
+    position: Point,
     candidates: Vec<Candidate>,
     accumulated: Point,
     lock: Option<Axis>,
@@ -75,6 +77,8 @@ struct ScrollSession {
     caught: Vec<NodeId>,
     /// Last move of a sequence without a begin, in case the driver omits the stop.
     implicit: Option<f64>,
+    #[cfg(target_os = "linux")]
+    reports_lift: Option<bool>,
 }
 
 /// Seconds without a delta after which a trackpad scroll with no Ended is over.
@@ -85,6 +89,11 @@ const PENDING_SCROLL_TIMEOUT: f64 = 0.5;
 
 #[cfg(target_os = "linux")]
 const PENDING_EXTERNAL_TIMEOUT: f64 = 1.5;
+
+/// How long a swipe rests under still fingers before it is given up, on a driver that reports the
+/// lift. A stop that went to another window never arrives here.
+#[cfg(target_os = "linux")]
+const HELD_SWIPE_TIMEOUT: f64 = 1.5;
 
 /// A window's gesture state: the pointer arena, the scroll arbiter, every scroller's physics and
 /// every row's swipe state. The backend feeds it raw input with the hit path and applies its
@@ -100,6 +109,11 @@ pub struct GestureRouter {
     pending_scroll: Option<(Vec<Candidate>, Point, f64)>,
     #[cfg(target_os = "linux")]
     pending_external: Option<(NodeId, f64)>,
+    /// Where the pointer was when a row acted on a pause because its driver reports no lift. The
+    /// fingers can still be down, and two of them do not move the pointer: until it has moved,
+    /// what follows can be the same touch.
+    #[cfg(target_os = "linux")]
+    acted_at: Option<Point>,
     momentum_target: Option<NodeId>,
     pinch_targets: Option<(Option<NodeId>, Option<NodeId>)>,
     navigation: Option<(NodeId, SpringMotion)>,
@@ -402,6 +416,10 @@ impl GestureRouter {
             self.end_idle_scroll(input.time, &mut out);
         }
         #[cfg(target_os = "linux")]
+        if input.reports_lift != Some(false) || self.acted_at != Some(input.position) {
+            self.acted_at = None;
+        }
+        #[cfg(target_os = "linux")]
         let pending = {
             if input.phase != ScrollPhase::Changed
                 || self.pending_external.is_some_and(|(_, last)| input.time - last >= PENDING_EXTERNAL_TIMEOUT)
@@ -428,6 +446,10 @@ impl GestureRouter {
                     self.begin_session(hit, input.time);
                     if let Some(session) = self.session.as_mut() {
                         session.implicit = Some(input.time);
+                        #[cfg(target_os = "linux")]
+                        {
+                            session.reports_lift = input.reports_lift;
+                        }
                         #[cfg(target_os = "linux")]
                         if let Some((candidates, delta, last)) = pending
                             && input.time - last < PENDING_SCROLL_TIMEOUT
@@ -535,18 +557,31 @@ impl GestureRouter {
         {
             self.pending_external = None;
         }
+        // Dropped here, so that a pointer moved by another device does not let them in halfway.
+        #[cfg(target_os = "linux")]
+        if self.acted_at.is_some() {
+            candidates.retain(|c| !matches!(c, Candidate::Row(..) | Candidate::Page(..)));
+        }
         self.session = Some(ScrollSession {
+            #[cfg(target_os = "linux")]
+            position: Point::default(),
             candidates,
             accumulated: Point::default(),
             lock: None,
             route: None,
             caught,
             implicit: None,
+            #[cfg(target_os = "linux")]
+            reports_lift: None,
         });
     }
 
     fn track(&mut self, input: &ScrollInput, out: &mut Vec<Output>) {
         let Some(mut session) = self.session.take() else { return };
+        #[cfg(target_os = "linux")]
+        {
+            session.position = input.position;
+        }
         let mut delta = input.delta;
         if session.route.is_none() {
             session.accumulated.x += delta.x;
@@ -635,7 +670,9 @@ impl GestureRouter {
                         fallback = Some(node);
                     }
                 }
-                Candidate::Row(node, width) if axis == Axis::Horizontal => {
+                Candidate::Row(node, width)
+                    if axis == Axis::Horizontal && self.rows.get(&node).is_none_or(|row| row.takes(-along)) =>
+                {
                     self.open_row(node, width, time, out);
                     return Some(Route::Row(node));
                 }
@@ -745,7 +782,20 @@ impl GestureRouter {
         {
             #[cfg(target_os = "linux")]
             {
-                // A pause without an XI2 stop can still have fingers on the touchpad.
+                // A pause can still have fingers on the touchpad.
+                let swipe = matches!(session.route, Some(Route::Row(_) | Route::Page(..)));
+                if swipe && session.reports_lift == Some(true) && now - last < HELD_SWIPE_TIMEOUT {
+                    return;
+                }
+                // Only a driver known to report no lift makes the pause a release, since it is the
+                // only one a swipe there gets. A page past half stays a cancel even so: turning it
+                // is left to a release that was seen.
+                let released = session.reports_lift == Some(false)
+                    && match &session.route {
+                        Some(Route::Row(_)) => true,
+                        Some(Route::Page(_, page, _)) => !page.past_half(),
+                        _ => false,
+                    };
                 if let Some(Route::External(node)) = session.route {
                     self.pending_external = Some((node, last));
                 } else if let Some(Route::Scroller(node)) = session.route
@@ -755,7 +805,12 @@ impl GestureRouter {
                 } else if session.lock.is_none() && !session.candidates.is_empty() {
                     self.pending_scroll = Some((std::mem::take(&mut session.candidates), session.accumulated, last));
                 }
-                self.end_fingers(now, true, out);
+                let at = session.position;
+                let ended = out.len();
+                self.end_fingers(now, !released, out);
+                if out[ended..].iter().any(|o| matches!(o, Output::Event(_, GestureEvent::RowSwipe(e)) if e.full)) {
+                    self.acted_at = Some(at);
+                }
             }
             #[cfg(not(target_os = "linux"))]
             {
@@ -817,5 +872,11 @@ impl GestureRouter {
 }
 
 fn close_event(row: &RowSwipe) -> RowSwipeEvent {
-    RowSwipeEvent { offset: row.offset(), phase: crate::events::GesturePhase::Changed, open: None, full: false }
+    RowSwipeEvent {
+        offset: row.offset(),
+        phase: crate::events::GesturePhase::Changed,
+        open: None,
+        armed: None,
+        full: false,
+    }
 }

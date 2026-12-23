@@ -67,6 +67,38 @@ does.
 an `NSMenu`. On other platforms, it's a drawn menu in the overlay layer. Notes attaches one to each
 row of its list in [note_list.rs](../../../examples/notes/src/note_list.rs).
 
+`buttons` adds a row of small icon or emoji buttons, such as the quick reactions at the top of a
+message's menu:
+
+<!-- docs:snippet examples/gallery/src/message.rs#menu-buttons -->
+
+Each button has a name for screen readers and tooltips. Left and Right move along the row, Up and
+Down leave it, and Enter runs the button. `selected` makes a button a toggle, filled while it is
+on, and `enabled(false)` dims it. In every drawn menu, Home and End go to the first and last item,
+and Tab and Shift+Tab step through all of them. As in GTK, a shortcut without a modifier that is
+shown beside an item, such as Delete, doesn't run the item while the menu is open.
+An `NSMenu` has no such row, so macOS shows a submenu with the row's name and a titled item per
+button.
+
+## Emoji picker
+
+`emoji_picker(id)` opens an emoji picker at the element with that `.id(..)`, and
+`emoji_picker_at_menu()` opens one in the place of the context menu whose item was chosen:
+
+<!-- docs:snippet examples/gallery/src/message.rs#picker -->
+
+The callback runs once, with the emoji in the chosen skin tone, or with `None` if the picker
+closes without a choice. Linux, Windows, and the web draw the picker: GNOME's emoji chooser
+layout on Adwaita, the Windows emoji panel's on Fluent. It has categories, the emoji used last,
+and skin tones. Typing searches, the arrow keys move through the grid, Tab changes the category,
+and Up from the top row reaches the skin tones. macOS opens the system Character Viewer at the
+same place, which positions itself and ignores `.placement(..)`. It doesn't report being closed, so
+there `None` arrives when the focus moves or the user types on.
+
+A dialog, palette, or overlay that opens while the picker is up closes it, with `None`.
+
+A text area opens the picker at its caret with `text_area(..).emoji_picker(..)`.
+
 ## Input never leaks
 
 Input inside an overlay (a press, a scroll, or a hover) never reaches what's under it. That

@@ -47,8 +47,8 @@ pub use nd_core::{FrameTime, NodeId, Point, Rect, Size, WindowId};
 pub use nd_gesture as gesture;
 pub use nd_gesture::{
     DoubleTapEvent, DragEvent, ForceClickEvent, GesturePhase, Haptic, KeyModifiers, LongPressEvent, MiddleClickEvent,
-    NavigateEvent, PinchEvent, RotateEvent, ScrollZoomEvent, SmartMagnifyEvent, SwipeDirection, SwipePageEvent,
-    TapEvent,
+    NavigateEvent, PinchEvent, RotateEvent, ScrollZoomEvent, SmartMagnifyEvent, SwipeDirection, SwipeEnd,
+    SwipePageEvent, TapEvent,
 };
 pub use nd_gpui::gpui::prelude::FluentBuilder;
 pub use nd_gpui::gpui::{
@@ -89,7 +89,7 @@ pub mod prelude {
     pub use nd_gesture::{
         DoubleTapEvent, DragEvent, ForceClickEvent, GesturePhase, Haptic, KeyModifiers, LongPressEvent,
         MiddleClickEvent, NavigateEvent, PinchEvent, RotateEvent, ScrollZoomEvent, SmartMagnifyEvent, SwipeDirection,
-        SwipePageEvent, TapEvent,
+        SwipeEnd, SwipePageEvent, TapEvent,
     };
     pub use nd_gpui::gpui::{
         AbsoluteLength, BoxShadow, DefiniteLength, FontWeight, Hsla, Length, Pixels, Rems, Rgba, SharedString, hsla,

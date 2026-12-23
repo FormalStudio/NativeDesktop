@@ -2123,6 +2123,8 @@ impl GpuiBackend {
     /// before the window builds: focus moves into an opened palette and back out of a closed
     /// one, a shown toast starts its timeout. Needs GPUI's app, which building does not have.
     pub(crate) fn prepare_drawn(&self, window_id: nd_core::WindowId, window: &mut gpui::Window, cx: &mut gpui::App) {
+        // First: a dialog or palette that opens over the picker keeps what has focus to hand back.
+        self.prepare_picker(window_id, window, cx);
         self.prepare_dialogs(window_id, window, cx);
         let nodes: Vec<(NodeId, nd_ui::backend::Props, bool)> = {
             let Ok(state) = self.state.try_borrow() else { return };

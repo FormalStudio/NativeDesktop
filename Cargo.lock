@@ -4906,6 +4906,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
+ "serde_json",
  "unicode-segmentation",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -4982,6 +4983,7 @@ name = "nd-components"
 version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
+ "emojis",
  "heic-rs",
  "image",
  "js-sys",

@@ -56,6 +56,8 @@ pub(crate) enum Op {
     Focusable(NodeId, FocusId),
     /// A node claiming to be the active descendant of the focused node.
     ActiveDescendant(NodeId),
+    /// A node claiming to be focused whatever holds the focus.
+    ReportedFocus(NodeId),
 }
 
 /// What a window's accessibility tree builder logs, and last frame's log
@@ -122,6 +124,13 @@ impl A11yLog {
     pub(crate) fn active_descendant(log: &mut Self, node: NodeId) {
         if log.recording {
             log.ops.push(Op::ActiveDescendant(node));
+        }
+    }
+
+    #[inline]
+    pub(crate) fn reported_focus(log: &mut Self, node: NodeId) {
+        if log.recording {
+            log.ops.push(Op::ReportedFocus(node));
         }
     }
 
@@ -332,6 +341,7 @@ fn replay(window: &mut Window, source: &Source, delta: Point<Pixels>) {
                 }
             }
             Op::ActiveDescendant(node) => window.a11y.set_active_descendant(node),
+            Op::ReportedFocus(node) => window.a11y.set_reported_focus(node),
         }
     }
     let log = &mut window.a11y.nodes.fast;

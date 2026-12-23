@@ -274,6 +274,22 @@ impl A11y {
         }
     }
 
+    /// Report `node_id` as focused whatever GPUI's own focus is, if it is
+    /// present in the tree.
+    pub(crate) fn set_reported_focus(&mut self, node_id: NodeId) {
+        if self.nodes.has_node(node_id) {
+            crate::fast::a11y::A11yLog::reported_focus(&mut self.nodes.fast, node_id);
+            self.nodes.active_descendant = Some(node_id);
+        }
+    }
+
+    /// Build the tree from the next frame on, as if assistive technology had
+    /// connected.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn activate(&mut self) {
+        self.active_flag.store(true, Ordering::SeqCst);
+    }
+
     /// Clear per-frame state and push the root node to start a new frame.
     pub(crate) fn begin_frame(&mut self) {
         crate::fast::a11y::begin_frame(self);

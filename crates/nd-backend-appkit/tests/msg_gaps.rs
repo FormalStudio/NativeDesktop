@@ -58,6 +58,8 @@ mod gaps {
         toolbar_icon_patch(&rig, &mut c);
         presses_through_media(&rig, &mut c);
         menu_icons(&mut c);
+        menu_button_row(&mut c);
+        row_swipes(&rig, &mut c);
         if c.0 == 0 {
             println!("ND_MSG_GAPS_OK");
             std::process::exit(0);
@@ -645,6 +647,107 @@ mod gaps {
                 ),
             );
         }
+    }
+
+    fn menu_button_row(c: &mut Checks) {
+        use nd_components::{ContextMenu, MenuButton};
+        let mtm = nd_backend_appkit::objc2_foundation::MainThreadMarker::new().expect("main thread");
+        let menu = ContextMenu::default().buttons(
+            "Add Reaction",
+            [
+                MenuButton::emoji("Heart", "\u{2764}", Photos).selected(true),
+                MenuButton::icon("More Reactions", Icon::Ellipsis, Photos).enabled(false),
+            ],
+        );
+        let menu = nd_backend_appkit::context_menu(mtm, menu, &[]);
+        let row = menu.itemAtIndex(0).expect("a row");
+        let sub = row.submenu().expect("the buttons are a submenu");
+        let (heart, more) = (sub.itemAtIndex(0).expect("heart"), sub.itemAtIndex(1).expect("more"));
+        c.check(row.title().to_string() == "Add Reaction", "menu buttons: the submenu has the row's name");
+        c.check(
+            heart.title().to_string() == "\u{2764} Heart" && heart.state() == 1,
+            "menu buttons: an emoji leads its name, the selected one is checked",
+        );
+        c.check(more.image().is_some() && !more.isEnabled(), "menu buttons: an icon button has its symbol");
+    }
+
+    #[derive(Default)]
+    struct Swiped(std::rc::Rc<std::cell::RefCell<Vec<u32>>>, Option<nd_virtual::ListState<u32>>);
+
+    impl Render for Swiped {
+        fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let state = self.1.get_or_insert_with(|| {
+                let mut state = nd_virtual::ListState::new(cx);
+                state.set_items((0..10).collect::<Vec<u32>>(), cx);
+                state
+            });
+            let log = self.0.clone();
+            nd_virtual::list("rows", state, |row: u32, _, _| {
+                div().w_full().h(px(48.)).child(text(format!("Row {row}")))
+            })
+            .row_actions(move |row: u32, _| {
+                let log = log.clone();
+                nd_virtual::RowActions::new().swipe_to_act(px(64.)).leading(
+                    nd_virtual::row_action("Reply").icon("reply").on_invoke(move |_, _| log.borrow_mut().push(row)),
+                )
+            })
+            .size_full()
+        }
+    }
+
+    fn row_swipes(rig: &Rig, c: &mut Checks) {
+        use nd_backend_appkit::objc2::msg_send;
+        use nd_backend_appkit::objc2_app_kit::{NSEvent, NSScreen, NSTableView};
+        use nd_backend_appkit::objc2_foundation::{MainThreadMarker, NSPoint};
+        use objc2_core_foundation::CGPoint;
+        use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
+        const BEGAN: i64 = 1;
+        const CHANGED: i64 = 2;
+        const ENDED: i64 = 4;
+        const CANCELLED: i64 = 8;
+
+        let log = std::rc::Rc::<std::cell::RefCell<Vec<u32>>>::default();
+        let seen = log.clone();
+        let opened = rig.open("row swipes", |_| Swiped(seen, None));
+        rig.pump();
+        let table = find::<NSTableView>(&opened.window.contentView().expect("content")).expect("a table");
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let top = NSScreen::screens(mtm).firstObject().expect("a screen").frame().size.height;
+        let send = |row: isize, dx: i32, phase: i64| {
+            let cell = table.rectOfRow(row);
+            let middle = NSPoint::new(cell.origin.x + cell.size.width / 2., cell.origin.y + cell.size.height / 2.);
+            // An event of no window reports its screen position as the one in the window.
+            let at = table.convertPoint_toView(middle, None);
+            let event = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, 0, dx, 0).expect("event");
+            CGEvent::set_location(Some(&event), CGPoint { x: at.x, y: top - at.y });
+            CGEvent::set_integer_value_field(Some(&event), CGEventField::ScrollWheelEventIsContinuous, 1);
+            CGEvent::set_integer_value_field(Some(&event), CGEventField::ScrollWheelEventScrollPhase, phase);
+            let event = NSEvent::eventWithCGEvent(&event).expect("NSEvent");
+            let right = event.scrollingDeltaX() * if event.isDirectionInvertedFromDevice() { 1. } else { -1. };
+            let _: () = unsafe { msg_send![&*table, scrollWheel: &*event] };
+            right
+        };
+        // The user's scroll direction setting decides which delta goes to the right.
+        let right = if send(0, 1, BEGAN) > 0. { 1 } else { -1 };
+        send(0, 0, CANCELLED);
+        until(rig, Duration::from_secs(1), || false);
+        let swipe = |row: isize, dx: i32, end: i64| {
+            send(row, dx * right, BEGAN);
+            (0..8).for_each(|_| {
+                send(row, dx * right, CHANGED);
+            });
+            send(row, 0, end);
+            rig.pump();
+        };
+        swipe(1, 12, CANCELLED);
+        c.check(log.borrow().is_empty(), "row swipes: a cancelled swipe runs nothing");
+        until(rig, Duration::from_secs(1), || false);
+        swipe(1, -12, ENDED);
+        c.check(log.borrow().is_empty(), "row swipes: a direction without an action runs nothing");
+        swipe(1, 12, ENDED);
+        swipe(2, 12, ENDED);
+        c.check(*log.borrow() == [1, 2], &format!("row swipes: a second row while the first springs back ({log:?})"));
+        rig.close(opened);
     }
 
     /// Posts a click at the middle of `test_id` through the window's `sendEvent:`, which is where

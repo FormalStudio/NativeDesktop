@@ -438,8 +438,16 @@ impl Inner {
                     ..InputRecord::default()
                 });
             }
-            if !event.keystroke.modifiers.modified() && inner.backend.menu_key(id, &event.keystroke.key) {
+            let m = event.keystroke.modifiers;
+            let plain = !gpui::Modifiers { shift: false, ..m }.modified();
+            if plain && inner.backend.menu_key(id, &event.keystroke.key, m.shift) {
                 cx.stop_propagation();
+                (inner.wake())(cx);
+                return;
+            }
+            if inner.backend.picker_key(id, &event.keystroke) {
+                cx.stop_propagation();
+                window.refresh();
                 (inner.wake())(cx);
                 return;
             }
@@ -1384,6 +1392,7 @@ impl Inner {
         let animating = self.budget.borrow_mut().animating(started);
         let mut frame_time = None;
         let mut laid_out = None;
+        let mut focus = None;
         let (committed, needs_more) = match self.app.try_borrow_mut() {
             Ok(mut app) => {
                 if app.window(id).is_some_and(|w| w.viewport_size() != size) {
@@ -1436,6 +1445,14 @@ impl Inner {
                 if app.window_ids().count() != self.windows.borrow().len() {
                     (self.wake())(cx);
                 }
+                focus = window.is_a11y_active().then(|| {
+                    let ours =
+                        window.focused(cx).is_none() && !self.backend.menu_open(id) && !self.backend.picker_open(id);
+                    crate::a11y::Focus {
+                        at: app.focused(id).filter(|_| ours),
+                        stops: app.focus_order(id).into_iter().collect(),
+                    }
+                });
                 (self.backend.take_dirty(), app.needs_frame())
             }
             // An automation job holds the app; draw the tree as it stands and come back.
@@ -1473,6 +1490,7 @@ impl Inner {
         let Some(root) = root else { return div().into_any_element() };
         let mut build = Build::new(&self.backend, &state.nodes, &state.theme, insets, self.wake(), &self.hooks, id);
         build.time = frame_time.unwrap_or_else(|| self.origin.elapsed().as_secs_f64());
+        build.focus = focus;
         *build.under_title.borrow_mut() = under_title;
         let header_row = self.backend.header_rows.borrow_mut().remove(&id).unwrap_or_default();
         let into_view = self.backend.wants_into_view(id);
@@ -1532,6 +1550,7 @@ impl Inner {
             div().size_full().child(element).children(ghosts).into_any_element()
         };
         let menu = state.menus.get(&id).map(|m| build.menu(m, window));
+        let picker = build.emoji_picker(window);
         let key_tips = self.backend.key_tip_layer(id, window.viewport_size().height.as_f32());
         let body_font = state.theme.window_theme(id).fonts.body.clone();
         // Text nothing sized is the look's body style (Adwaita and Fluent set it at 14 px), not
@@ -1620,6 +1639,7 @@ impl Inner {
                 }
                 fresh.clear_swallow(id);
                 fresh.invoker.borrow_mut().remove(&id);
+                fresh.forget_menu(id);
                 if fresh.hide_key_tips(id) {
                     window.refresh();
                 }
@@ -1627,6 +1647,7 @@ impl Inner {
             })
             .capture_key_down(move |_, _, _| {
                 keyed.invoker.borrow_mut().remove(&id);
+                keyed.forget_menu(id);
             })
             // Buttons, overlays and window drag areas occlude or stop their presses. One that gets
             // here, moved no focus and fell outside the focused drawn control landed on content
@@ -1805,6 +1826,7 @@ impl Inner {
             .children(overlay)
             .children(key_tips)
             .children(menu)
+            .children(picker)
             .into_any_element()
     }
 

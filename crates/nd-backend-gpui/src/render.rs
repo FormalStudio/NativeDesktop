@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use nd_components::{ContextMenuRequested, GlassProps, ScaffoldProps, SubtreeScope};
 use nd_core::{NodeId, Rect};
+use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, AnyElement, App, Bounds, ContentMask, Decorations, ElementId, FontFeatures, FontWeight, GlobalElementId,
     Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, ParentElement,
@@ -447,6 +448,8 @@ pub(crate) struct Build<'a> {
     /// Drawing a drag's picture of nodes that are still on screen: nothing is tracked, so their
     /// bounds stay where layout put them.
     pub(crate) picture: bool,
+    /// Set while assistive technology reads the window.
+    pub(crate) focus: Option<crate::a11y::Focus>,
 }
 
 impl<'a> Build<'a> {
@@ -495,6 +498,7 @@ impl<'a> Build<'a> {
             fill_field: Cell::default(),
             ghost: false,
             picture: false,
+            focus: None,
         }
     }
 
@@ -1130,6 +1134,13 @@ impl<'a> Build<'a> {
             gestures.row_config(self.window_id, id, &props.gestures, row);
         }
         let mut children = children;
+        if props.gestures.row_swipe.is_some_and(|swipe| swipe.act_at.is_some())
+            && let Some(tag) = props.scope.as_ref().and_then(|s| s.get::<nd_virtual::RowTag>())
+            && let Some(spec) = &tag.actions
+        {
+            let theme = self.theme();
+            children.splice(0..0, crate::row_swipe::affordance(gestures, self.window_id, id, spec, &theme));
+        }
         if props.reports_size {
             children.push(self.size_reporter(id));
         }
@@ -1209,6 +1220,12 @@ impl<'a> Build<'a> {
         } else {
             children
         };
+        // A closing overlay and a drag's picture draw nodes that are gone or drawn elsewhere.
+        let semantics = nd_ui::semantics::of_view(props).filter(|_| !self.ghost);
+        let describe = |d: gpui::Stateful<gpui::Div>| match semantics.clone() {
+            Some(sem) => crate::a11y::describe(d, id, sem, props.gestures.tap, self.focus.as_ref(), self.backend),
+            None => d,
+        };
         // A drawn scroll bar shows while the pointer moves over its view.
         let bar_activity = scrollbar
             .is_some_and(|look| look.adwaita() || props.gestures.scroll.vertical)
@@ -1247,8 +1264,7 @@ impl<'a> Build<'a> {
             if props.tracks_hover {
                 let emit = self.backend.state.borrow().events.emitter(id);
                 let wake = self.wake.clone();
-                return d
-                    .id(ElementId::NamedInteger("hover".into(), id.0))
+                return describe(d.id(ElementId::NamedInteger("hover".into(), id.0)))
                     .on_hover(move |hovered: &bool, _, cx| {
                         emit.emit(nd_ui::HoverChanged { hovered: *hovered });
                         wake(cx);
@@ -1256,9 +1272,12 @@ impl<'a> Build<'a> {
                     .children(children)
                     .into_any_element();
             }
+            if semantics.is_some() {
+                return describe(d.id(ElementId::Integer(id.0))).children(children).into_any_element();
+            }
             return d.children(children).into_any_element();
         }
-        let mut d = div().id(ElementId::Integer(id.0));
+        let mut d = describe(div().id(ElementId::Integer(id.0)));
         d.style().refine(&style);
         let _ = window;
         let d = d.window_control_area(WindowControlArea::Drag);
@@ -1440,6 +1459,7 @@ impl<'a> Build<'a> {
             .id(ElementId::Integer(id.0))
             .role(gpui::Role::Button)
             .aria_label(label.clone())
+            .when_some(props.checked, |d, on| d.aria_toggled(crate::a11y::toggled(on)))
             .flex()
             .items_center()
             .justify_center()
@@ -1503,7 +1523,7 @@ impl<'a> Build<'a> {
             button = crate::overlay::hover_tip(button, &theme, text);
         }
         if !props.enabled {
-            return button.into_any_element();
+            return crate::a11y::disabled(button, true).into_any_element();
         }
         // libadwaita's buttons are tab stops with a 2 px outline right outside them. A click
         // leaves the keyboard focus where it was, so pressing a toolbar button never pulls it

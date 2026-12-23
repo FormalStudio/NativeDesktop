@@ -54,6 +54,7 @@ nd-gpui = { workspace = true, features = ["platform", "test-support"] }
 nd-backend-gpui = { path = ".", features = ["capture"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 nd-virtual = { workspace = true, features = ["conformance"] }
+serde_json.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = "0.6.5"
@@ -115,6 +116,11 @@ harness = false
 # Rows dragged out of a table, and files dropped on rows, source list items and tabs.
 [[test]]
 name = "drop_targets"
+harness = false
+
+# Menu button rows, the emoji picker an app opens, and rows that act on a swipe.
+[[test]]
+name = "reactions"
 harness = false
 
 # Row swipe actions on the GPUI presenter.

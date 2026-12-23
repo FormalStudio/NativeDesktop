@@ -22,6 +22,7 @@ mod gate_m4 {
             momentum: MomentumPhase::None,
             time,
             modifiers: KeyModifiers::default(),
+            reports_lift: None,
         }
     }
 
@@ -320,7 +321,13 @@ mod gate_m4 {
             [(100., 0.25, GesturePhase::Began), (200., 0.75, GesturePhase::Changed), (0., 0., GesturePhase::Cancelled)]
         {
             let input_phase = if x == 0. { ScrollPhase::Cancelled } else { ScrollPhase::Changed };
-            let event = SwipePageEvent { direction: SwipeDirection::Back, progress, phase };
+            let event = SwipePageEvent {
+                direction: SwipeDirection::Back,
+                progress,
+                travel: if x == 0. { 300. } else { progress * 400. },
+                phase,
+                end: (x == 0.).then_some(SwipeEnd::Cancelled),
+            };
             assert_eq!(
                 router.scroll(&scroll(input_phase, p(-x, 0.), 0.), &[]),
                 [Output::Event(NodeId(1), GestureEvent::SwipePage(event))]
@@ -332,7 +339,12 @@ mod gate_m4 {
     fn cancelling_a_full_row_swipe_restores_the_row_without_an_action() {
         let mut router = GestureRouter::default();
         let row = NodeId(1);
-        let config = RowSwipeConfig { leading: 0., trailing: 80., full_swipe: Some(RowEdge::Trailing) };
+        let config = RowSwipeConfig {
+            leading: 0.,
+            trailing: 80.,
+            full_swipe: Some(RowEdge::Trailing),
+            ..RowSwipeConfig::default()
+        };
         let set = GestureSet { row_swipe: Some(config), ..GestureSet::default() };
         router.set_row_config(row, &set, 400.);
         let hit = [HitEntry { node: row, gestures: &set, bounds: BOUNDS }];
@@ -548,6 +560,7 @@ mod gate_m4 {
                 momentum: MomentumPhase::Began,
                 time: t + 0.008,
                 modifiers: KeyModifiers::default(),
+                reports_lift: None,
             },
             &hit,
         );
@@ -576,6 +589,7 @@ mod gate_m4 {
                 momentum: MomentumPhase::None,
                 time: t + 0.1,
                 modifiers: KeyModifiers::default(),
+                reports_lift: None,
             },
             &hit,
         );
@@ -612,7 +626,12 @@ mod gate_m4 {
         let (list, row) = (NodeId(1), NodeId(2));
         let list_set = vertical();
         let row_set = GestureSet {
-            row_swipe: Some(RowSwipeConfig { leading: 0., trailing: 80., full_swipe: Some(RowEdge::Trailing) }),
+            row_swipe: Some(RowSwipeConfig {
+                leading: 0.,
+                trailing: 80.,
+                full_swipe: Some(RowEdge::Trailing),
+                ..RowSwipeConfig::default()
+            }),
             ..GestureSet::default()
         };
         let mut router = bouncy();
@@ -657,6 +676,7 @@ mod gate_m4 {
                 momentum: MomentumPhase::None,
                 time: 0.,
                 modifiers: KeyModifiers::default(),
+                reports_lift: None,
             },
             &hit,
         ));
@@ -669,6 +689,7 @@ mod gate_m4 {
                     momentum: MomentumPhase::None,
                     time: f64::from(i) / 120.,
                     modifiers: KeyModifiers::default(),
+                    reports_lift: None,
                 },
                 &hit,
             ));
@@ -749,7 +770,12 @@ mod gate_m4 {
     fn a_full_row_swipe_ticks_a_haptic_and_settles_fully_open() {
         let row = NodeId(2);
         let set = GestureSet {
-            row_swipe: Some(RowSwipeConfig { leading: 0., trailing: 80., full_swipe: Some(RowEdge::Trailing) }),
+            row_swipe: Some(RowSwipeConfig {
+                leading: 0.,
+                trailing: 80.,
+                full_swipe: Some(RowEdge::Trailing),
+                ..RowSwipeConfig::default()
+            }),
             ..GestureSet::default()
         };
         let mut router = bouncy();
@@ -764,6 +790,7 @@ mod gate_m4 {
                 momentum: MomentumPhase::None,
                 time: 0.,
                 modifiers: KeyModifiers::default(),
+                reports_lift: None,
             },
             &hit,
         ));
@@ -776,6 +803,7 @@ mod gate_m4 {
                     momentum: MomentumPhase::None,
                     time: f64::from(i) / 120.,
                     modifiers: KeyModifiers::default(),
+                    reports_lift: None,
                 },
                 &hit,
             ));
@@ -799,7 +827,12 @@ mod gate_m4 {
     fn a_short_row_swipe_springs_closed() {
         let row = NodeId(2);
         let set = GestureSet {
-            row_swipe: Some(RowSwipeConfig { leading: 0., trailing: 80., full_swipe: None }),
+            row_swipe: Some(RowSwipeConfig {
+                leading: 0.,
+                trailing: 80.,
+                full_swipe: None,
+                ..RowSwipeConfig::default()
+            }),
             ..GestureSet::default()
         };
         let mut router = bouncy();
@@ -814,6 +847,258 @@ mod gate_m4 {
         }
         assert_eq!(router.row(row).unwrap().offset(), 0.);
         assert_eq!(router.row(row).unwrap().open_edge(), None);
+    }
+
+    // Swipe to act.
+
+    /// A row of messages: pulling right past 64 points acts, left has no action.
+    fn act_row(trailing: f32) -> GestureSet {
+        let config = RowSwipeConfig { leading: 1., trailing, act_at: Some(64.), ..RowSwipeConfig::default() };
+        GestureSet { row_swipe: Some(config), ..GestureSet::default() }
+    }
+
+    fn row_events(out: &[Output]) -> Vec<RowSwipeEvent> {
+        out.iter()
+            .filter_map(|o| match o {
+                Output::Event(_, GestureEvent::RowSwipe(e)) => Some(*e),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn haptics(out: &[Output]) -> usize {
+        out.iter().filter(|o| matches!(o, Output::Haptic(_))).count()
+    }
+
+    #[test]
+    fn a_swipe_to_act_row_arms_at_the_distance_and_springs_back_after_acting() {
+        let (row, set) = (NodeId(2), act_row(0.));
+        let mut router = bouncy();
+        router.set_row_config(row, &set, 400.);
+        let hit = [HitEntry { node: row, gestures: &set, bounds: Rect::new(0., 0., 400., 44.) }];
+        router.scroll(&scroll(ScrollPhase::Began, Point::default(), 0.), &hit);
+        let pull = |router: &mut GestureRouter, dx: f32, t: f64| {
+            router.scroll(&scroll(ScrollPhase::Changed, p(-dx, 0.), t), &hit)
+        };
+        let out = pull(&mut router, 40., 0.01);
+        assert_eq!((router.row(row).unwrap().offset(), haptics(&out)), (40., 0), "the row is under the fingers");
+        assert_eq!(router.row(row).unwrap().armed(), None);
+
+        let out = pull(&mut router, 24., 0.02);
+        assert_eq!(row_events(&out).last().unwrap().armed, Some(RowEdge::Leading));
+        assert_eq!(haptics(&out), 1, "crossing the distance ticks");
+        pull(&mut router, 100., 0.03);
+        assert_eq!(router.row(row).unwrap().offset(), 64. + 100. * 0.2, "past it the row resists");
+
+        let out = router.scroll(&scroll(ScrollPhase::Ended, Point::default(), 0.04), &hit);
+        let last = *row_events(&out).last().unwrap();
+        assert_eq!((last.phase, last.full, last.armed), (GesturePhase::Ended, true, Some(RowEdge::Leading)));
+        assert_eq!(last.open, None, "it never stays open");
+        router.step(3.);
+        assert_eq!((router.row(row).unwrap().offset(), router.row(row).unwrap().armed()), (0., None));
+    }
+
+    /// A move with no begin before it, from a driver that does or does not report the lift.
+    #[cfg(target_os = "linux")]
+    fn bare(dx: f32, time: f64, reports_lift: Option<bool>) -> ScrollInput {
+        ScrollInput { reports_lift, ..scroll(ScrollPhase::Changed, p(-dx, 0.), time) }
+    }
+
+    /// A touchpad that says neither when the fingers land nor when they lift
+    /// (xf86-input-synaptics): the swipe ends where the motion stops.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_swipe_to_act_ends_with_the_motion_when_the_driver_sends_no_stop() {
+        let (row, set) = (NodeId(2), act_row(0.));
+        let hit = [HitEntry { node: row, gestures: &set, bounds: Rect::new(0., 0., 400., 44.) }];
+        let mut router = GestureRouter::default();
+        router.set_row_config(row, &set, 400.);
+        for (dx, start, acts) in [(80., 0., true), (40., 5., false), (80., 10., true)] {
+            // The pointer goes elsewhere between them, which takes a finger off the touchpad.
+            let swipe = ScrollInput { position: p(10. + start as f32, 10.), ..bare(dx, start, Some(false)) };
+            router.scroll(&swipe, &hit);
+            assert!(row_events(&router.step(start + 0.05)).iter().all(|e| e.phase != GesturePhase::Ended));
+            let out = router.step(start + 0.11);
+            let end = row_events(&out).into_iter().find(|e| e.phase == GesturePhase::Ended).expect("released");
+            assert_eq!((end.full, end.armed.is_some()), (acts, acts), "{dx}");
+            router.step(start + 3.);
+            assert_eq!(router.row(row).unwrap().offset(), 0.);
+        }
+    }
+
+    /// libinput repeats the valuators as the fingers lift, so still fingers are not a release.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_swipe_to_act_waits_for_the_stop_of_a_driver_that_sends_them() {
+        let (row, set) = (NodeId(2), act_row(0.));
+        let hit = [HitEntry { node: row, gestures: &set, bounds: Rect::new(0., 0., 400., 44.) }];
+        let mut router = GestureRouter::default();
+        router.set_row_config(row, &set, 400.);
+        let pull = bare(80., 1., Some(true));
+        router.scroll(&pull, &hit);
+        assert!(row_events(&router.step(2.)).is_empty(), "held past the distance");
+        let end = *row_events(&lift(&mut router, 2.1)).last().unwrap();
+        assert_eq!((end.phase, end.full), (GesturePhase::Ended, true));
+        router.step(5.);
+
+        router.scroll(&ScrollInput { time: 6., ..pull }, &hit);
+        let end = *row_events(&router.step(7.6)).first().unwrap();
+        assert_eq!((end.phase, end.full), (GesturePhase::Cancelled, false), "the stop went elsewhere");
+    }
+
+    /// Pulled past the distance, rested, moved on in the same touch, then lifted or not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pause_with_the_fingers_down_runs_a_row_action_once_at_most() {
+        let full = RowSwipeConfig { leading: 80., full_swipe: Some(RowEdge::Leading), ..RowSwipeConfig::default() };
+        let full = GestureSet { row_swipe: Some(full), ..GestureSet::default() };
+        for (set, pull) in [(act_row(0.), 80.), (full, 260.)] {
+            let row = NodeId(2);
+            let hit = [HitEntry { node: row, gestures: &set, bounds: Rect::new(0., 0., 400., 44.) }];
+            let runs =
+                |out: &[Output]| row_events(out).iter().filter(|e| e.phase == GesturePhase::Ended && e.full).count();
+            let play = |reports_lift: Option<bool>, stop: bool| {
+                let mut router = GestureRouter::default();
+                router.set_row_config(row, &set, 400.);
+                router.scroll(&bare(pull, 0., reports_lift), &hit);
+                let at_the_pause = runs(&router.step(0.11));
+                let mut after = 0;
+                for i in 1..=4 {
+                    after += runs(&router.scroll(&bare(pull, 0.11 + f64::from(i) * 0.008, reports_lift), &hit));
+                }
+                if stop {
+                    after += runs(&lift(&mut router, 0.16));
+                }
+                after += runs(&router.step(0.4));
+                after += runs(&router.step(4.));
+                (at_the_pause, after)
+            };
+            assert_eq!(play(None, true), (0, 1), "a driver not known yet: only the lift acts");
+            assert_eq!(play(None, false), (0, 0), "never lifted as far as anyone can tell");
+            assert_eq!(play(Some(true), true), (0, 1), "libinput");
+            assert_eq!(play(Some(false), false), (1, 0), "synaptics: the pause was the release");
+        }
+    }
+
+    /// A mouse beside the touchpad moves the pointer while the touch that acted goes on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pointer_moved_by_another_device_does_not_let_a_touch_act_twice() {
+        let (row, set) = (NodeId(2), act_row(0.));
+        let hit = [HitEntry { node: row, gestures: &set, bounds: Rect::new(0., 0., 400., 44.) }];
+        let mut router = GestureRouter::default();
+        router.set_row_config(row, &set, 400.);
+        let acts = |out: &[Output]| row_events(out).iter().any(|e| e.full);
+        router.scroll(&bare(80., 0., Some(false)), &hit);
+        assert!(acts(&router.step(0.11)));
+        router.step(3.);
+        for i in 0..10 {
+            let position = p(if i < 5 { 10. } else { 11. }, 10.);
+            let time = 3. + f64::from(i) * 0.05;
+            let out = router.scroll(&ScrollInput { position, ..bare(40., time, Some(false)) }, &hit);
+            assert!(row_events(&out).is_empty(), "move {i}");
+        }
+        assert!(row_events(&router.step(4.)).is_empty(), "the pause after it");
+
+        router.scroll(&ScrollInput { position: p(12., 10.), ..bare(80., 5., Some(false)) }, &hit);
+        assert!(acts(&router.step(5.11)), "a swipe that began after the pointer moved");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_page_swipe_without_a_stop_falls_short_or_is_cancelled() {
+        let node = NodeId(1);
+        let set = GestureSet { swipe_page: true, ..GestureSet::default() };
+        let hit = [HitEntry { node, gestures: &set, bounds: BOUNDS }];
+        let end = |dx: f32, reports_lift: Option<bool>| {
+            let mut router = GestureRouter::default();
+            router.scroll(&bare(dx, 0., reports_lift), &hit);
+            let out = router.step(0.11);
+            match events(&out).last() {
+                Some((_, GestureEvent::SwipePage(e))) => (e.end, e.travel),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(end(80., Some(false)), (Some(SwipeEnd::FellShort), 80.));
+        assert_eq!(end(250., Some(false)), (Some(SwipeEnd::Cancelled), 250.));
+        assert_eq!(end(80., None), (Some(SwipeEnd::Cancelled), 80.));
+    }
+
+    #[test]
+    fn a_swipe_to_act_released_early_or_pulled_back_does_nothing() {
+        let (row, set) = (NodeId(2), act_row(0.));
+        let hit = [HitEntry { node: row, gestures: &set, bounds: Rect::new(0., 0., 400., 44.) }];
+        // Short and fast (a fling), past and back, and past but cancelled.
+        for (moves, end) in [
+            (&[30., 30.][..], ScrollPhase::Ended),
+            (&[80., -40.][..], ScrollPhase::Ended),
+            (&[80.][..], ScrollPhase::Cancelled),
+        ] {
+            let mut router = bouncy();
+            router.set_row_config(row, &set, 400.);
+            router.scroll(&scroll(ScrollPhase::Began, Point::default(), 0.), &hit);
+            let mut t = 0.;
+            for &dx in moves {
+                t += 0.008;
+                router.scroll(&scroll(ScrollPhase::Changed, p(-dx, 0.), t), &hit);
+            }
+            let out = router.scroll(&scroll(end, Point::default(), t + 0.004), &hit);
+            let last = *row_events(&out).last().unwrap();
+            assert_eq!((last.full, last.armed), (false, None), "{moves:?} {end:?}");
+            router.step(3.);
+            assert_eq!(router.row(row).unwrap().offset(), 0.);
+        }
+    }
+
+    #[test]
+    fn a_swipe_to_act_leaves_vertical_and_unused_directions_to_what_is_around() {
+        let (list, row) = (NodeId(1), NodeId(2));
+        let (list_set, row_set) = (GestureSet { swipe_page: true, ..vertical() }, act_row(0.));
+        let hit = [
+            HitEntry { node: row, gestures: &row_set, bounds: Rect::new(0., 0., 400., 44.) },
+            HitEntry { node: list, gestures: &list_set, bounds: BOUNDS },
+        ];
+        let open = || {
+            let mut router = bouncy();
+            router.set_scroll_extent(list, &list_set, size(400., 600.), size(400., 4000.));
+            router.set_row_config(row, &row_set, 400.);
+            router
+        };
+        let mut router = open();
+        fingers(&mut router, &hit, p(-4., 12.), 10, 0.);
+        assert_eq!(router.row(row).unwrap().offset(), 0., "a slanted scroll never pulls the row");
+        assert!(router.scroll_offset(list).y > 0.);
+
+        let mut router = open();
+        router.scroll(&scroll(ScrollPhase::Began, Point::default(), 0.), &hit);
+        let out = router.scroll(&scroll(ScrollPhase::Changed, p(30., 0.), 0.01), &hit);
+        assert!(row_events(&out).is_empty(), "no action to the left");
+        assert!(events(&out).iter().any(|(n, e)| *n == list && matches!(e, GestureEvent::SwipePage(_))));
+    }
+
+    #[test]
+    fn a_page_swipe_tells_a_short_release_from_a_cancel() {
+        let node = NodeId(1);
+        let set = GestureSet { swipe_page: true, ..GestureSet::default() };
+        let hit = [HitEntry { node, gestures: &set, bounds: BOUNDS }];
+        let finish = |dx: f32, phase: ScrollPhase| {
+            let mut router = GestureRouter::default();
+            router.scroll(&scroll(ScrollPhase::Began, Point::default(), 0.), &hit);
+            router.scroll(&scroll(ScrollPhase::Changed, p(-dx, 0.), 0.01), &hit);
+            // Held still, so no fling carries it.
+            router.scroll(&scroll(ScrollPhase::Changed, Point::default(), 1.), &hit);
+            let out = router.scroll(&scroll(phase, Point::default(), 1.2), &hit);
+            match events(&out).last() {
+                Some((_, GestureEvent::SwipePage(e))) => *e,
+                other => panic!("{other:?}"),
+            }
+        };
+        let turned = finish(300., ScrollPhase::Ended);
+        assert_eq!((turned.phase, turned.end, turned.travel), (GesturePhase::Ended, Some(SwipeEnd::Committed), 300.));
+        let short = finish(70., ScrollPhase::Ended);
+        assert_eq!((short.phase, short.end, short.travel), (GesturePhase::Cancelled, Some(SwipeEnd::FellShort), 70.));
+        let taken = finish(70., ScrollPhase::Cancelled);
+        assert_eq!((taken.phase, taken.end), (GesturePhase::Cancelled, Some(SwipeEnd::Cancelled)));
     }
 
     // The pointer arena.
@@ -1077,6 +1362,7 @@ mod gate_m4 {
             momentum: MomentumPhase::None,
             time,
             modifiers,
+            reports_lift: None,
         };
         let out = router.scroll(&wheel(-2. * WHEEL_LINE, held, 0.), &hit);
         let Some(Output::Event(node, GestureEvent::ScrollZoom(zoom))) = out.first() else {

@@ -21,6 +21,8 @@ a Mail-style window and names no AppKit class.
 | `titlebar()` | content under a transparent titlebar, inset for the traffic lights | inset for the caption buttons or the compositor's `button-layout` |
 | `window_controls()` | the real traffic lights | caption buttons only under client-side decorations |
 | `.context_menu()` | `NSMenu` | menu drawn in the overlay stack |
+| a menu's `.buttons()` row | a submenu of titled items | a row of icon or emoji buttons in the menu |
+| `emoji_picker()` | the system Character Viewer | a popover in the layout of GNOME's emoji chooser or the Windows emoji panel |
 | `Alert` | `NSAlert`, a sheet on the window | dialog with a scrim |
 | menu bar (`set_menus`) | global `NSMenu` | no bar: the items are folded into the command palette (the web draws a bar above its canvas) |
 | settings window | toolbar-tab window with grouped rows, `cmd-,` | separate window |
@@ -182,6 +184,15 @@ merges neighboring glass where the OS does. Like any other element, `glass()` ac
 override. The Overrides example tints one:
 
 <!-- docs:snippet examples/overrides/src/lib.rs#subtree -->
+
+## Controls you draw yourself
+
+A `div()` with a click handler is a layout box to a screen reader. Give it a role and a name with
+`.role(Role::Button, "Reply")`. When it also has a state, attach `Semantics` from
+`nd_ui::semantics` instead: `.scope(Scope::new(Semantics::new(Role::Tab, "Hearts").selected(true)))`.
+`checked`, `selected`, `enabled`, `value` and the `expanded` field are announced with it, and so is
+nd's keyboard focus on a `focusable()` element. On Linux and Windows this reaches AT-SPI and UI
+Automation.
 
 ## Changing a pattern
 

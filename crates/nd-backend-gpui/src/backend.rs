@@ -171,6 +171,8 @@ pub struct GpuiBackend {
     pub(crate) pane_resizes: crate::pane_resize::PaneResizing,
     /// The drawn alerts and about panels showing ([`crate::dialogs`]).
     pub(crate) dialogs: crate::dialogs::Dialogs,
+    /// Emoji pickers the app opened ([`crate::picker`]).
+    pub(crate) pickers: crate::picker::Shared,
     /// What the host and the seam share about tabs ([`crate::window_tabs`]).
     pub(crate) tab_seam: Rc<RefCell<crate::window_tabs::TabSeam>>,
 }
@@ -230,6 +232,7 @@ impl GpuiBackend {
             key_tips: Rc::default(),
             surface_counts: Rc::default(),
             deferred: Rc::default(),
+            pickers: Rc::default(),
             external_drag: Rc::default(),
             menu_bar: Rc::default(),
             lists: Rc::default(),
@@ -436,6 +439,7 @@ impl GpuiBackend {
     pub(crate) fn forget_window(&self, window: WindowId) {
         self.gestures.forget_window(window);
         self.forget_dialogs(window);
+        self.forget_picker(window);
         self.header_rows.borrow_mut().remove(&window);
         self.into_view.borrow_mut().retain(|(w, _)| *w != window);
         let mut state = self.state.borrow_mut();
@@ -795,7 +799,11 @@ impl Backend for GpuiBackend {
     }
 
     fn overlays(&self, window: WindowId, root: NodeId) -> Vec<nd_core::semantic::SemanticNode> {
-        self.dialog_node(window, root).into_iter().chain(self.menu_node(window)).collect()
+        self.dialog_node(window, root)
+            .into_iter()
+            .chain(self.menu_node(window))
+            .chain(self.picker_node(window, root))
+            .collect()
     }
 
     fn probe(&self, node: NodeId) -> Probe {
@@ -1076,7 +1084,7 @@ impl GpuiBackend {
         wake: &Wake,
         f: impl FnOnce(&crate::gestures::Gestures, crate::gestures::Tree<'_>) -> Vec<nd_gesture::Output>,
     ) {
-        if self.palette_covers(id) {
+        if self.palette_covers(id) || self.picker_open(id) {
             return;
         }
         let outputs = {

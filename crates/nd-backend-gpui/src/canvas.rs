@@ -156,6 +156,7 @@ impl MenuBar {
             for item in items {
                 match item {
                     nd_components::MenuItem::Action { label, action, enabled, checked, .. } => {
+                        let checked = checked == Some(true);
                         out.push(Some(Entry { label, action: Some(action), enabled, checked }));
                     }
                     nd_components::MenuItem::Separator => out.push(None),
@@ -171,6 +172,16 @@ impl MenuBar {
                         checked: false,
                     })),
                     nd_components::MenuItem::Role(_) => {}
+                    nd_components::MenuItem::Buttons { buttons, .. } => {
+                        out.extend(buttons.into_iter().map(|b| {
+                            Some(Entry {
+                                label: b.label,
+                                action: Some(b.action),
+                                enabled: b.enabled,
+                                checked: b.selected == Some(true),
+                            })
+                        }));
+                    }
                 }
             }
         }
