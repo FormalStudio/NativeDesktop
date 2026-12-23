@@ -260,7 +260,12 @@ impl WindowGestures {
             self.momentum.classify(finger)
         };
         let modifiers = key_modifiers(&event.modifiers);
-        let input = ScrollInput { position: at, delta, phase, momentum, time, modifiers };
+        let reports_lift = match event.source {
+            gpui::ScrollSource::TrackpadWithLift => Some(true),
+            gpui::ScrollSource::TrackpadWithoutLift => Some(false),
+            _ => None,
+        };
+        let input = ScrollInput { position: at, delta, phase, momentum, time, modifiers, reports_lift };
         #[cfg(target_os = "linux")]
         if self.adwaita {
             // GDK surface units use MAGIC_SCROLL_FACTOR. Direct touch drags already measure pixels.

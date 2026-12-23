@@ -549,6 +549,12 @@ pub enum ScrollSource {
     /// apart from wheel notches.
     #[default]
     Pointer,
+    /// A trackpad whose driver reports the fingers lifting, known without
+    /// waiting for one: libinput's on X11.
+    TrackpadWithLift,
+    /// A trackpad whose driver never reports the fingers lifting, so its scrolls
+    /// get no [`TouchPhase::Ended`]: xf86-input-synaptics on X11.
+    TrackpadWithoutLift,
     /// A pan of a finger on a touchscreen, recognized by GPUI, including the
     /// momentum GPUI synthesizes after the finger lifts.
     Touch,

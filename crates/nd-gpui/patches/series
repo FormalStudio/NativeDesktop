@@ -50,3 +50,4 @@
 0048-gpui-cancel-pending-tooltips-on-press.patch
 0049-gpui-dismiss-tooltips-on-exit-and-deactivation.patch
 0053-gpui-report-focus-a-view-keeps-itself-to-accessibili.patch
+0054-gpui-say-whether-a-trackpad-reports-the-lift.patch

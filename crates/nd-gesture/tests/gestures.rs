@@ -22,6 +22,7 @@ mod gate_m4 {
             momentum: MomentumPhase::None,
             time,
             modifiers: KeyModifiers::default(),
+            reports_lift: None,
         }
     }
 
@@ -559,6 +560,7 @@ mod gate_m4 {
                 momentum: MomentumPhase::Began,
                 time: t + 0.008,
                 modifiers: KeyModifiers::default(),
+                reports_lift: None,
             },
             &hit,
         );
@@ -587,6 +589,7 @@ mod gate_m4 {
                 momentum: MomentumPhase::None,
                 time: t + 0.1,
                 modifiers: KeyModifiers::default(),
+                reports_lift: None,
             },
             &hit,
         );
@@ -673,6 +676,7 @@ mod gate_m4 {
                 momentum: MomentumPhase::None,
                 time: 0.,
                 modifiers: KeyModifiers::default(),
+                reports_lift: None,
             },
             &hit,
         ));
@@ -685,6 +689,7 @@ mod gate_m4 {
                     momentum: MomentumPhase::None,
                     time: f64::from(i) / 120.,
                     modifiers: KeyModifiers::default(),
+                    reports_lift: None,
                 },
                 &hit,
             ));
@@ -785,6 +790,7 @@ mod gate_m4 {
                 momentum: MomentumPhase::None,
                 time: 0.,
                 modifiers: KeyModifiers::default(),
+                reports_lift: None,
             },
             &hit,
         ));
@@ -797,6 +803,7 @@ mod gate_m4 {
                     momentum: MomentumPhase::None,
                     time: f64::from(i) / 120.,
                     modifiers: KeyModifiers::default(),
+                    reports_lift: None,
                 },
                 &hit,
             ));
@@ -891,6 +898,12 @@ mod gate_m4 {
         assert_eq!((router.row(row).unwrap().offset(), router.row(row).unwrap().armed()), (0., None));
     }
 
+    /// A move with no begin before it, from a driver that does or does not report the lift.
+    #[cfg(target_os = "linux")]
+    fn bare(dx: f32, time: f64, reports_lift: Option<bool>) -> ScrollInput {
+        ScrollInput { reports_lift, ..scroll(ScrollPhase::Changed, p(-dx, 0.), time) }
+    }
+
     /// A touchpad that says neither when the fingers land nor when they lift
     /// (xf86-input-synaptics): the swipe ends where the motion stops.
     #[cfg(target_os = "linux")]
@@ -901,7 +914,9 @@ mod gate_m4 {
         let mut router = GestureRouter::default();
         router.set_row_config(row, &set, 400.);
         for (dx, start, acts) in [(80., 0., true), (40., 5., false), (80., 10., true)] {
-            router.scroll(&scroll(ScrollPhase::Changed, p(-dx, 0.), start), &hit);
+            // The pointer goes elsewhere between them, which takes a finger off the touchpad.
+            let swipe = ScrollInput { position: p(10. + start as f32, 10.), ..bare(dx, start, Some(false)) };
+            router.scroll(&swipe, &hit);
             assert!(row_events(&router.step(start + 0.05)).iter().all(|e| e.phase != GesturePhase::Ended));
             let out = router.step(start + 0.11);
             let end = row_events(&out).into_iter().find(|e| e.phase == GesturePhase::Ended).expect("released");
@@ -919,8 +934,7 @@ mod gate_m4 {
         let hit = [HitEntry { node: row, gestures: &set, bounds: Rect::new(0., 0., 400., 44.) }];
         let mut router = GestureRouter::default();
         router.set_row_config(row, &set, 400.);
-        lift(&mut router, 0.);
-        let pull = scroll(ScrollPhase::Changed, p(-80., 0.), 1.);
+        let pull = bare(80., 1., Some(true));
         router.scroll(&pull, &hit);
         assert!(row_events(&router.step(2.)).is_empty(), "held past the distance");
         let end = *row_events(&lift(&mut router, 2.1)).last().unwrap();
@@ -932,23 +946,58 @@ mod gate_m4 {
         assert_eq!((end.phase, end.full), (GesturePhase::Cancelled, false), "the stop went elsewhere");
     }
 
+    /// Pulled past the distance, rested, moved on in the same touch, then lifted or not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pause_with_the_fingers_down_runs_a_row_action_once_at_most() {
+        let full = RowSwipeConfig { leading: 80., full_swipe: Some(RowEdge::Leading), ..RowSwipeConfig::default() };
+        let full = GestureSet { row_swipe: Some(full), ..GestureSet::default() };
+        for (set, pull) in [(act_row(0.), 80.), (full, 260.)] {
+            let row = NodeId(2);
+            let hit = [HitEntry { node: row, gestures: &set, bounds: Rect::new(0., 0., 400., 44.) }];
+            let runs =
+                |out: &[Output]| row_events(out).iter().filter(|e| e.phase == GesturePhase::Ended && e.full).count();
+            let play = |reports_lift: Option<bool>, stop: bool| {
+                let mut router = GestureRouter::default();
+                router.set_row_config(row, &set, 400.);
+                router.scroll(&bare(pull, 0., reports_lift), &hit);
+                let at_the_pause = runs(&router.step(0.11));
+                let mut after = 0;
+                for i in 1..=4 {
+                    after += runs(&router.scroll(&bare(pull, 0.11 + f64::from(i) * 0.008, reports_lift), &hit));
+                }
+                if stop {
+                    after += runs(&lift(&mut router, 0.16));
+                }
+                after += runs(&router.step(0.4));
+                after += runs(&router.step(4.));
+                (at_the_pause, after)
+            };
+            assert_eq!(play(None, true), (0, 1), "a driver not known yet: only the lift acts");
+            assert_eq!(play(None, false), (0, 0), "never lifted as far as anyone can tell");
+            assert_eq!(play(Some(true), true), (0, 1), "libinput");
+            assert_eq!(play(Some(false), false), (1, 0), "synaptics: the pause was the release");
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_page_swipe_without_a_stop_falls_short_or_is_cancelled() {
         let node = NodeId(1);
         let set = GestureSet { swipe_page: true, ..GestureSet::default() };
         let hit = [HitEntry { node, gestures: &set, bounds: BOUNDS }];
-        let end = |dx: f32| {
+        let end = |dx: f32, reports_lift: Option<bool>| {
             let mut router = GestureRouter::default();
-            router.scroll(&scroll(ScrollPhase::Changed, p(-dx, 0.), 0.), &hit);
+            router.scroll(&bare(dx, 0., reports_lift), &hit);
             let out = router.step(0.11);
             match events(&out).last() {
                 Some((_, GestureEvent::SwipePage(e))) => (e.end, e.travel),
                 other => panic!("{other:?}"),
             }
         };
-        assert_eq!(end(80.), (Some(SwipeEnd::FellShort), 80.));
-        assert_eq!(end(250.), (Some(SwipeEnd::Cancelled), 250.));
+        assert_eq!(end(80., Some(false)), (Some(SwipeEnd::FellShort), 80.));
+        assert_eq!(end(250., Some(false)), (Some(SwipeEnd::Cancelled), 250.));
+        assert_eq!(end(80., None), (Some(SwipeEnd::Cancelled), 80.));
     }
 
     #[test]
@@ -1289,6 +1338,7 @@ mod gate_m4 {
             momentum: MomentumPhase::None,
             time,
             modifiers,
+            reports_lift: None,
         };
         let out = router.scroll(&wheel(-2. * WHEEL_LINE, held, 0.), &hit);
         let Some(Output::Event(node, GestureEvent::ScrollZoom(zoom))) = out.first() else {

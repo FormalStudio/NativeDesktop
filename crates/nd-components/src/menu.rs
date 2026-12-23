@@ -48,7 +48,8 @@ pub enum MenuItem {
         icon: Option<Icon>,
         destructive: bool,
         enabled: bool,
-        checked: bool,
+        /// `None` for an item that is no toggle.
+        checked: Option<bool>,
     },
     Submenu(Menu),
     Separator,
@@ -78,8 +79,9 @@ pub struct MenuButton {
     pub face: MenuButtonFace,
     pub action: Box<dyn Action>,
     pub enabled: bool,
-    /// Drawn filled: the reaction already given, the format in effect.
-    pub selected: bool,
+    /// Drawn filled when on: the reaction already given, the format in effect. `None` for a
+    /// button that is no toggle.
+    pub selected: Option<bool>,
 }
 
 impl MenuButton {
@@ -92,7 +94,7 @@ impl MenuButton {
     }
 
     fn new(label: SharedString, face: MenuButtonFace, action: Box<dyn Action>) -> Self {
-        Self { label, face, action, enabled: true, selected: false }
+        Self { label, face, action, enabled: true, selected: None }
     }
 
     pub fn enabled(mut self, on: bool) -> Self {
@@ -100,8 +102,9 @@ impl MenuButton {
         self
     }
 
+    /// Makes it a toggle, which screen readers hear as on or off.
     pub fn selected(mut self, on: bool) -> Self {
-        self.selected = on;
+        self.selected = Some(on);
         self
     }
 
@@ -124,7 +127,7 @@ impl MenuItem {
             icon: None,
             destructive: false,
             enabled: true,
-            checked: false,
+            checked: None,
         }
     }
 
@@ -165,9 +168,10 @@ impl MenuItem {
         self
     }
 
+    /// Makes it a toggle, with a check mark while it is on.
     pub fn checked(mut self, on: bool) -> Self {
         if let MenuItem::Action { checked, .. } = &mut self {
-            *checked = on;
+            *checked = Some(on);
         }
         self
     }

@@ -3,16 +3,16 @@
 //! GPUI focus while it is open, so what is typed searches and never reaches the field under it.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use nd_components::EmojiAnchor;
 use nd_components::emoji::EmojiCallback;
+use nd_components::{CommandPaletteProps, EmojiAnchor};
 use nd_core::semantic::{Role, SemanticNode};
 use nd_core::{NodeId, Rect, WindowId};
 use nd_gpui::gpui::{self, Anchor, AnyElement, InteractiveElement, IntoElement, ParentElement, Styled, div, point, px};
-use nd_ui::Placement;
 use nd_ui::semantics::part_id;
+use nd_ui::{Modality, OverlayProps, Placement};
 
 use crate::backend::GpuiBackend;
 use crate::forms::{FormLook, emoji};
@@ -28,6 +28,8 @@ struct Open {
     /// The anchor in window coordinates as last seen: an element can leave while the picker is up.
     at: Cell<Rect>,
     placement: Placement,
+    /// The palettes and overlays that were open under it.
+    under: HashSet<NodeId>,
     done: EmojiCallback,
 }
 
@@ -114,10 +116,41 @@ impl GpuiBackend {
     ) {
         let Some(at) = at else { return self.defer(move |cx| done(None, cx)) };
         self.close_picker(window);
-        let open = Open { picker: emoji::Picker::new(), node, at: Cell::new(at), placement, done };
+        let under = self.surfaces(window);
+        let open = Open { picker: emoji::Picker::new(), node, at: Cell::new(at), placement, under, done };
         self.pickers.borrow_mut().open.insert(window, open);
         self.state.borrow_mut().dirty.insert(window);
         self.wake();
+    }
+
+    /// The window's open palettes and the overlays that take input.
+    fn surfaces(&self, window: WindowId) -> HashSet<NodeId> {
+        let open: Vec<NodeId> = {
+            let state = self.state.borrow();
+            let takes_input = |n: &crate::backend::Node| match n.props.downcast_ref::<OverlayProps>() {
+                Some(overlay) => overlay.modality != Modality::Passive,
+                None => n.props.downcast_ref::<CommandPaletteProps>().is_some_and(|p| p.open),
+            };
+            state.nodes.iter().filter(|(_, n)| takes_input(n)).map(|(id, _)| *id).collect()
+        };
+        open.into_iter().filter(|n| self.window_of(*n) == Some(window)).collect()
+    }
+
+    /// Closes the picker once a dialog, palette or overlay opened over it: the keyboard is theirs.
+    fn yield_picker(&self, window: WindowId) {
+        if !self.picker_open(window) {
+            return;
+        }
+        let now = self.surfaces(window);
+        let covered = self.pickers.borrow_mut().open.get_mut(&window).is_some_and(|o| {
+            let covered = !now.is_subset(&o.under);
+            // A palette keeps its node, so one that closed counts as new when it opens again.
+            o.under = now;
+            covered
+        });
+        if covered || self.dialog_covers(window) {
+            self.close_picker(window);
+        }
     }
 
     /// Whether the window shows an emoji picker the app opened.
@@ -150,6 +183,7 @@ impl GpuiBackend {
     /// A key while the picker is open: all of them are its own but the app's shortcuts, as in a
     /// dialog.
     pub(crate) fn picker_key(&self, window: WindowId, keystroke: &gpui::Keystroke) -> bool {
+        self.yield_picker(window);
         let outcome = match self.pickers.borrow_mut().open.get_mut(&window) {
             Some(open) => open.picker.key(keystroke),
             None => return false,
@@ -168,10 +202,11 @@ impl GpuiBackend {
     /// Gives the open picker GPUI focus, and hands it back once it closed. Before the window
     /// builds.
     pub(crate) fn prepare_picker(&self, id: WindowId, window: &mut gpui::Window, cx: &mut gpui::App) {
+        self.yield_picker(id);
         let mut p = self.pickers.borrow_mut();
         if p.open.contains_key(&id) {
             let focus = p.focus.entry(id).or_insert_with(|| cx.focus_handle()).clone();
-            if !focus.is_focused(window) && !self.dialog_covers(id) {
+            if !focus.is_focused(window) {
                 p.previous.entry(id).or_insert_with(|| window.focused(cx));
                 drop(p);
                 focus.focus(window, cx);
@@ -214,7 +249,7 @@ impl GpuiBackend {
         search.focused = true;
         let mut children = vec![search];
         children.extend(open.picker.highlighted().map(|name| {
-            let mut n = node(2, Role::Button, "Emoji", name.to_owned(), Vec::new());
+            let mut n = node(2, Role::ListItem, "Emoji", name.to_owned(), Vec::new());
             n.selected = Some(true);
             n
         }));

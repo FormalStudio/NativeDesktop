@@ -67,6 +67,9 @@ pub struct ScrollInput {
     /// Held during the event: the secondary key turns it into a [`ScrollZoomEvent`](crate::ScrollZoomEvent)
     /// over a node that zooms on scroll.
     pub modifiers: crate::KeyModifiers,
+    /// Whether the device's driver reports the fingers lifting, where that is known. Read on Linux
+    /// for a sequence that came without a begin.
+    pub reports_lift: Option<bool>,
 }
 
 /// Turns a stream that carries only finger phases (GPUI's `ScrollEvent.touch_phase`, which

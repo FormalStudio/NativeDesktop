@@ -249,8 +249,10 @@ pub(crate) enum Outcome {
 pub(crate) struct Picker {
     query: String,
     tab: Tab,
-    /// The keyboard's or the pointer's emoji, an index into `items`.
+    /// The keyboard's emoji, an index into `items`.
     highlight: Option<usize>,
+    /// The emoji under the pointer, which the footer names.
+    pointed: Option<usize>,
     tone: SkinTone,
     tones_open: bool,
     /// The tone the keyboard is on, an index into `TONES`, while it is in the tone row.
@@ -267,6 +269,7 @@ impl Picker {
             query: String::new(),
             tab,
             highlight: None,
+            pointed: None,
             tone,
             tones_open: false,
             tone_hot: None,
@@ -288,6 +291,7 @@ impl Picker {
         };
         self.items = Rc::new(items);
         self.highlight = if self.query.is_empty() || self.items.is_empty() { None } else { Some(0) };
+        self.pointed = None;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
@@ -312,6 +316,7 @@ impl Picker {
             None => 0,
         };
         self.highlight = Some(next);
+        self.pointed = None;
         self.scroll.scroll_to_item(next / COLUMNS, ScrollStrategy::Nearest);
     }
 
@@ -325,7 +330,7 @@ impl Picker {
         &self.query
     }
 
-    /// The name of the emoji the keyboard or the pointer is on.
+    /// The name of the emoji the keyboard is on.
     pub fn highlighted(&self) -> Option<&'static str> {
         self.highlight.and_then(|h| self.items.get(h)).map(|e| e.name())
     }
@@ -650,17 +655,14 @@ pub(crate) fn popover(
                                 .cursor(look.cursor)
                                 .when(highlight == Some(i), |d| d.bg(look.selection))
                                 .hover(move |s| s.bg(look.fill_hover))
-                                .role(gpui::Role::Button)
+                                .role(gpui::Role::ListBoxOption)
                                 .aria_label(SharedString::from(e.name()))
                                 .aria_selected(highlight == Some(i))
                                 .when(focused == Some(i), |d| d.aria_focused())
                                 .child(e.as_str())
                                 .on_mouse_move(move |_, window, _| {
                                     let mut moved = false;
-                                    with(&mut |p| {
-                                        moved = p.highlight != Some(i);
-                                        p.highlight = Some(i);
-                                    });
+                                    with(&mut |p| moved = p.pointed.replace(i) != Some(i));
                                     if moved {
                                         window.refresh();
                                     }
@@ -689,9 +691,22 @@ pub(crate) fn popover(
     } else {
         grid
     };
+    let with = host.with.clone();
+    let grid = div()
+        .id("nd-emoji-options")
+        .role(gpui::Role::ListBox)
+        .aria_label(title)
+        .on_hover(move |inside, window, _| {
+            if !inside {
+                with(&mut |p| p.pointed = None);
+                window.refresh();
+            }
+        })
+        .child(grid);
 
     let name: SharedString = picker
-        .highlight
+        .pointed
+        .or(picker.highlight)
         .and_then(|h| picker.items.get(h))
         .map(|e| SharedString::from(e.name().to_owned()))
         .unwrap_or_else(|| " ".into());

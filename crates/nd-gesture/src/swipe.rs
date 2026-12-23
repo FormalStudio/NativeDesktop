@@ -137,7 +137,7 @@ impl RowSwipe {
 
     /// Whether the row moves for fingers that go right (`dx` positive) or left: a swipe-to-act
     /// row leaves the direction it has no action for to what is around it.
-    pub(crate) fn takes(&self, dx: f32) -> bool {
+    pub fn takes(&self, dx: f32) -> bool {
         self.config.act_at.is_none() || self.reveal(Self::edge_of(dx)) > 0.
     }
 
@@ -231,7 +231,9 @@ impl RowSwipe {
         self.event(GesturePhase::Ended)
     }
 
-    pub(crate) fn cancel(&mut self, time: f64) -> RowSwipeEvent {
+    /// The gesture was taken away: the row returns to where it was open, or closes, and nothing
+    /// runs.
+    pub fn cancel(&mut self, time: f64) -> RowSwipeEvent {
         let target = match self.open {
             Some(RowEdge::Leading) => self.config.leading,
             Some(RowEdge::Trailing) => -self.config.trailing,

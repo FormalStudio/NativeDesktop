@@ -75,6 +75,8 @@ pub struct TableIvars {
     gesture: Cell<Gesture>,
     began: RefCell<Option<Retained<NSEvent>>>,
     swipe: RefCell<Option<Swipe>>,
+    /// Rows still springing back while another is swiped.
+    settling: RefCell<Vec<Swipe>>,
     clock: OnceCell<FrameClock>,
 }
 
@@ -134,6 +136,7 @@ impl NdTableView {
             gesture: Cell::default(),
             began: RefCell::default(),
             swipe: RefCell::default(),
+            settling: RefCell::default(),
             clock: OnceCell::new(),
         });
         unsafe { msg_send![super(this), init] }
@@ -190,7 +193,8 @@ impl NdTableView {
             *ivars.began.borrow_mut() = Some(event.retain());
             return self.decide(event);
         }
-        let ended = phase.contains(NSEventPhase::Ended) || phase.contains(NSEventPhase::Cancelled);
+        let cancelled = phase.contains(NSEventPhase::Cancelled);
+        let ended = cancelled || phase.contains(NSEventPhase::Ended);
         match ivars.gesture.get() {
             Gesture::Pending if ended => {
                 ivars.gesture.set(Gesture::Idle);
@@ -200,6 +204,11 @@ impl NdTableView {
                 false
             }
             Gesture::Pending => self.decide(event),
+            Gesture::Swiping if cancelled => {
+                ivars.gesture.set(Gesture::Idle);
+                self.cancel(event.timestamp());
+                true
+            }
             Gesture::Swiping if ended => {
                 ivars.gesture.set(Gesture::Momentum);
                 self.release(event.timestamp());
@@ -224,8 +233,9 @@ impl NdTableView {
             return true;
         }
         let began = ivars.began.borrow_mut().take();
-        let target = (dx.abs() > dy.abs()).then(|| self.row_under(event)).flatten();
-        let open = ivars.swipe.borrow().as_ref().map(|s| s.row);
+        let finger_dx = dx * if event.isDirectionInvertedFromDevice() { 1. } else { -1. };
+        let target = (dx.abs() > dy.abs()).then(|| self.row_under(event, finger_dx)).flatten();
+        let open = ivars.swipe.borrow().as_ref().filter(|s| s.motion.open_edge().is_some()).map(|s| s.row);
         match (target, open) {
             (Some((row, _)), Some(open)) if row != open => {
                 // A swipe on another row while one is open only closes that one.
@@ -236,8 +246,7 @@ impl NdTableView {
             (Some((row, index)), _) => {
                 ivars.gesture.set(Gesture::Swiping);
                 self.start(row, index, event.timestamp());
-                let dx = dx * if event.isDirectionInvertedFromDevice() { 1. } else { -1. };
-                self.track(dx as f32, event.timestamp());
+                self.track(finger_dx as f32, event.timestamp());
                 true
             }
             (None, _) => {
@@ -253,18 +262,32 @@ impl NdTableView {
         }
     }
 
-    fn row_under(&self, event: &NSEvent) -> Option<(RowId, NSInteger)> {
+    /// The row under the pointer that moves for fingers going `finger_dx`. A swipe-to-act row
+    /// leaves the direction it has no action for to what is around the list, as on Linux.
+    fn row_under(&self, event: &NSEvent, finger_dx: f64) -> Option<(RowId, NSInteger)> {
         let point = self.convertPoint_fromView(event.locationInWindow(), None);
         let index = self.rowAtPoint(point);
         let shared = self.shared();
         let row = *shared.snap.borrow().ids.get(usize::try_from(index).ok()?)?;
-        let has = shared.actions.borrow().get(&row).is_some_and(|a| !a.leading.is_empty() || !a.trailing.is_empty());
+        let has = shared.actions.borrow().get(&row).is_some_and(|a| match (a.act_at, finger_dx > 0.) {
+            (Some(_), true) => !a.leading.is_empty(),
+            (Some(_), false) => !a.trailing.is_empty(),
+            (None, _) => !a.leading.is_empty() || !a.trailing.is_empty(),
+        });
         has.then_some((row, index))
     }
 
     fn start(&self, row: RowId, index: NSInteger, time: f64) {
-        let mut swipe = self.ivars().swipe.borrow_mut();
-        if swipe.as_ref().is_none_or(|s| s.row != row) {
+        let ivars = self.ivars();
+        let mut swipe = ivars.swipe.borrow_mut();
+        if swipe.as_ref().is_some_and(|s| s.row != row) {
+            ivars.settling.borrow_mut().extend(swipe.take());
+        }
+        if swipe.is_none() {
+            let mut settling = ivars.settling.borrow_mut();
+            *swipe = settling.iter().position(|s| s.row == row).map(|i| settling.remove(i));
+        }
+        if swipe.is_none() {
             let Some(row_view) = self.rowViewAtRow_makeIfNecessary(index, false) else { return };
             let spec = self.shared().actions.borrow().get(&row).cloned().unwrap_or_default();
             let width = |actions: &[RowActionSpec]| actions.len() as f32 * ROW_ACTION_WIDTH;
@@ -277,10 +300,10 @@ impl NdTableView {
             let motion = RowSwipe::new(config, row_view.bounds().size.width as f32);
             let actions = NSView::new(self.mtm());
             row_view.addSubview(&actions);
-            OPEN.set(Some(Weak::from(self)));
             *swipe = Some(Swipe { row, spec, motion, row_view, actions, built: None, armed: false });
         }
         if let Some(s) = swipe.as_mut() {
+            OPEN.set(Some(Weak::from(self)));
             s.motion.begin(time);
         }
     }
@@ -316,6 +339,14 @@ impl NdTableView {
         self.animate();
     }
 
+    /// The system took the gesture away, which is no release: no action runs.
+    fn cancel(&self, time: f64) {
+        if let Some(s) = self.ivars().swipe.borrow_mut().as_mut() {
+            s.motion.cancel(time);
+        }
+        self.animate();
+    }
+
     fn invoke(&self, row: RowId, edge: RowEdge, index: usize) {
         let shared = self.shared();
         shared.emit.emit(RowActionInvoked { row, edge, index });
@@ -333,15 +364,19 @@ impl NdTableView {
     /// Puts an open row back at once, for a row going away.
     pub(super) fn forget(&self, row: RowId) {
         let mut swipe = self.ivars().swipe.borrow_mut();
-        if swipe.as_ref().is_some_and(|s| s.row == row)
-            && let Some(s) = swipe.take()
-        {
+        if let Some(s) = swipe.take_if(|s| s.row == row) {
+            OPEN.set(None);
             Self::reset(&s);
         }
+        self.ivars().settling.borrow_mut().retain(|s| {
+            if s.row == row {
+                Self::reset(s);
+            }
+            s.row != row
+        });
     }
 
     fn reset(s: &Swipe) {
-        OPEN.set(None);
         s.actions.removeFromSuperview();
         s.row_view.setBoundsOrigin(NSPoint::new(0., 0.));
     }
@@ -389,24 +424,39 @@ impl NdTableView {
 
     fn step(&self, time: f64) {
         let ivars = self.ivars();
+        let mut settling = ivars.settling.borrow_mut();
+        settling.retain_mut(|s| {
+            if s.motion.step(time).is_some() {
+                self.apply(s);
+            }
+            let moving = s.motion.is_animating();
+            if !moving {
+                Self::reset(s);
+            }
+            moving
+        });
+        let mut moving = !settling.is_empty();
+        drop(settling);
         let mut swipe = ivars.swipe.borrow_mut();
-        let Some(s) = swipe.as_mut() else {
-            drop(swipe);
-            ivars.clock.get().inspect(|c| c.set_animating(false));
-            return;
-        };
-        if s.motion.step(time).is_some() {
-            self.apply(s);
-        }
-        if s.motion.is_animating() {
-            return;
-        }
-        if s.motion.open_edge().is_none()
-            && let Some(s) = swipe.take()
-        {
-            Self::reset(&s);
+        if let Some(s) = swipe.as_mut() {
+            if s.motion.step(time).is_some() {
+                self.apply(s);
+            }
+            moving |= s.motion.is_animating();
+            // Under the fingers there is no spring either, and the row can stand at zero.
+            let rests = !s.motion.is_animating() && s.motion.open_edge().is_none();
+            if rests
+                && ivars.gesture.get() != Gesture::Swiping
+                && let Some(s) = swipe.take()
+            {
+                OPEN.set(None);
+                Self::reset(&s);
+            }
         }
         drop(swipe);
+        if moving {
+            return;
+        }
         ivars.clock.get().inspect(|c| c.set_animating(false));
     }
 

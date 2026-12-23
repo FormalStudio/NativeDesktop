@@ -13,7 +13,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost};
-use nd_components::{Chrome, Icon, Menu, MenuButton, MenuItem, SubtreeOverrides, emoji_picker, emoji_picker_at_menu};
+use nd_components::{
+    Alert, Chrome, Icon, Menu, MenuButton, MenuItem, PaletteCancelled, SubtreeOverrides, command_palette, emoji_picker,
+    emoji_picker_at_menu,
+};
 use nd_gpui::gpui::{
     self, HeadlessAppContext, Modifiers, MouseButton as GpuiButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
@@ -25,6 +28,15 @@ use nd_ui::{Keystroke, Role, Scope, SemanticNode, WindowId};
 use nd_virtual::{ListState, RowActions, list, row_action};
 
 gpui::actions!(reactions, [Copy, MoreReactions, Heart, ThumbsUp, Laugh, Party, PickAtMessage, PickAtNothing]);
+gpui::actions!(over, [OverAlert, OverPalette, OverPanel]);
+
+/// What opens over the scene.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Over {
+    Alert,
+    Palette,
+    Panel,
+}
 
 const WIDTH: f32 = 480.;
 const HEIGHT: f32 = 560.;
@@ -36,6 +48,7 @@ struct Scene {
     log: Log,
     /// Adds the app's own controls, made of plain elements.
     plain: bool,
+    over: Option<Over>,
 }
 
 /// A reaction bar an app draws itself: a pressed button, one that is off, and two tabs.
@@ -58,7 +71,7 @@ fn plain_controls(log: &Log) -> Div {
 fn quick() -> Vec<MenuButton> {
     vec![
         MenuButton::emoji("Heart", "\u{2764}\u{fe0f}", Heart).selected(true),
-        MenuButton::emoji("Thumbs Up", "\u{1f44d}", ThumbsUp),
+        MenuButton::emoji("Thumbs Up", "\u{1f44d}", ThumbsUp).selected(false),
         MenuButton::emoji("Laugh", "\u{1f602}", Laugh).enabled(false),
         MenuButton::emoji("Party", "\u{1f389}", Party),
         MenuButton::icon("More Reactions", Icon::Ellipsis, MoreReactions),
@@ -66,7 +79,7 @@ fn quick() -> Vec<MenuButton> {
 }
 
 impl Render for Scene {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let reply = self.log.clone();
         let say = |line: &'static str| {
             let log = self.log.clone();
@@ -107,6 +120,31 @@ impl Render for Scene {
                     })
                     .child(text("See you at eight?")),
             )
+            .on_action(|_: &OverAlert, window, cx| {
+                nd_components::services::alert(cx, window.id(), Alert::new("Delete?"), |_, _| {})
+            })
+            .on_action(cx.listener(|this, _: &OverPalette, _, cx| {
+                this.over = Some(Over::Palette);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &OverPanel, _, cx| {
+                this.over = Some(Over::Panel);
+                cx.notify();
+            }))
+            .when(self.over == Some(Over::Palette), |d| {
+                d.child(command_palette("palette").open(true).on_cancel(cx.listener(
+                    |this, _: &PaletteCancelled, _, cx| {
+                        this.over = None;
+                        cx.notify();
+                    },
+                )))
+            })
+            .when(self.over == Some(Over::Panel), |d| {
+                d.child(panel("panel").child(text("Over it")).on_dismiss(cx.listener(|this, _, _, cx| {
+                    this.over = None;
+                    cx.notify();
+                })))
+            })
             .children(self.plain.then(|| plain_controls(&self.log)))
             .child(
                 list("rows", &self.list, |row: u32, _, _| {
@@ -152,7 +190,7 @@ fn open_with(preset: Preset, scheme: Scheme, plain: bool) -> Rig {
                 cx.new(|cx| {
                     let mut list = ListState::new(cx);
                     list.set_items((0..40).collect::<Vec<u32>>(), cx);
-                    Scene { list, log: scene_log, plain }
+                    Scene { list, log: scene_log, plain, over: None }
                 })
             });
             window = Some(handle.id());
@@ -196,6 +234,11 @@ impl Rig {
         self.settle();
     }
 
+    fn point(&mut self, x: f32, y: f32) {
+        let (position, modifiers) = (point(px(x), px(y)), Modifiers::default());
+        self.send(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }));
+    }
+
     fn click(&mut self, x: f32, y: f32, button: GpuiButton) {
         let (position, modifiers) = (point(px(x), px(y)), Modifiers::default());
         self.send(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }));
@@ -210,12 +253,16 @@ impl Rig {
     }
 
     fn swipe(&mut self, dx: f32, dy: f32, phase: TouchPhase) {
+        self.swipe_on(ScrollSource::Pointer, dx, dy, phase);
+    }
+
+    fn swipe_on(&mut self, source: ScrollSource, dx: f32, dy: f32, phase: TouchPhase) {
         self.send(PlatformInput::Scroll(ScrollEvent {
             position: point(px(200.), px(150.)),
             delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
             modifiers: Modifiers::default(),
             touch_phase: phase,
-            source: ScrollSource::Pointer,
+            source,
         }));
     }
 
@@ -289,15 +336,15 @@ fn menu_buttons_are_named_items() {
     r.open_menu();
     let menu = r.overlay("Menu").expect("the menu is in the semantic tree");
     let rows: Vec<(&str, bool, Option<bool>)> =
-        menu.children.iter().map(|n| (n.name.as_str(), n.enabled, n.selected)).collect();
+        menu.children.iter().map(|n| (n.name.as_str(), n.enabled, n.checked)).collect();
     assert_eq!(
         rows,
         [
             ("Heart", true, Some(true)),
             ("Thumbs Up", true, Some(false)),
-            ("Laugh", false, Some(false)),
-            ("Party", true, Some(false)),
-            ("More Reactions", true, Some(false)),
+            ("Laugh", false, None),
+            ("Party", true, None),
+            ("More Reactions", true, None),
             ("Copy", true, None),
             ("More", true, None),
         ]
@@ -487,8 +534,9 @@ fn an_open_menu_and_picker_are_announced() {
     r.open_menu();
     let tree = r.a11y();
     assert_eq!(named(&tree, "Add Reaction"), json!({ "role": "Group", "label": "Add Reaction" }));
-    let heart = json!({ "role": "MenuItemCheckBox", "label": "Heart", "selected": true, "toggled": "True" });
-    assert_eq!(named(&tree, "Heart"), heart);
+    let toggle = |name: &str, on: &str| json!({ "role": "MenuItemCheckBox", "label": name, "toggled": on });
+    assert_eq!(named(&tree, "Heart"), toggle("Heart", "True"));
+    assert_eq!(named(&tree, "Thumbs Up"), toggle("Thumbs Up", "False"), "a toggle in both states");
     assert_eq!(named(&tree, "Copy"), json!({ "role": "MenuItem", "label": "Copy" }));
     assert_eq!(named(&tree, "More"), json!({ "role": "MenuItem", "label": "More", "expanded": false }));
     assert!(acts(&tree, "Laugh").is_empty(), "disabled");
@@ -504,18 +552,79 @@ fn an_open_menu_and_picker_are_announced() {
     r.keys(&["t", "a", "d", "a"]);
     let tree = r.a11y();
     assert_eq!(focus(&tree), Some("party popper"));
-    let cell = json!({ "role": "Button", "label": "party popper", "selected": true });
+    let cell = json!({ "role": "ListBoxOption", "label": "party popper", "selected": true });
     assert_eq!(named(&tree, "party popper"), cell);
+    assert_eq!(named(&tree, "Search Results"), json!({ "role": "ListBox", "label": "Search Results" }));
+
+    r.key("escape");
+    r.keys(&["c", "a", "t"]);
+    let before = focus(&r.a11y()).map(str::to_owned);
+    for x in (60..320).step_by(20) {
+        r.point(x as f32, 200.);
+        assert_eq!(focus(&r.a11y()).map(str::to_owned), before, "the pointer does not move the focus");
+    }
 }
 
 fn a_swipe_acts_on_a_driver_that_reports_no_lift() {
     let mut r = adwaita();
-    for _ in 0..8 {
-        r.swipe(10., 0., TouchPhase::Moved);
-    }
-    assert!(r.take_log().is_empty(), "nothing runs while it moves");
+    // One move: the router reads the wall clock, and a slow machine puts pauses between several.
+    let pull = |r: &mut Rig, source| r.swipe_on(source, 80., 0., TouchPhase::Moved);
+    pull(&mut r, ScrollSource::Pointer);
+    r.wait(200);
+    assert!(r.take_log().is_empty(), "a pause is no release while the driver is unknown");
+    r.wait(600);
+
+    pull(&mut r, ScrollSource::TrackpadWithoutLift);
     r.wait(200);
     assert_eq!(r.take_log(), ["reply 1"]);
+    pull(&mut r, ScrollSource::TrackpadWithoutLift);
+    r.wait(200);
+    assert!(r.take_log().is_empty(), "the same touch may have moved on");
+}
+
+/// A dialog, a palette or an overlay that opens over the picker has the keyboard.
+fn a_surface_over_the_picker_closes_it() {
+    for over in [Over::Alert, Over::Palette, Over::Panel] {
+        let mut r = adwaita();
+        r.pick(&PickAtMessage);
+        assert!(r.host.backend().picker_open(r.window));
+        match over {
+            Over::Alert => r.pick(&OverAlert),
+            Over::Palette => r.pick(&OverPalette),
+            Over::Panel => r.pick(&OverPanel),
+        }
+        assert!(!r.host.backend().picker_open(r.window), "{over:?}");
+        assert_eq!(r.take_log(), ["picked None"], "{over:?}");
+        r.key("enter");
+        let log = r.take_log();
+        assert!(log.iter().all(|line| !line.starts_with("picked")), "{over:?}: {log:?}");
+        r.key("escape");
+        r.wait(400);
+        r.pick(&PickAtMessage);
+        assert!(r.host.backend().picker_open(r.window), "{over:?}: opens again afterwards");
+        r.key("t");
+        assert_eq!(r.overlay("EmojiPicker").expect("open").children[0].value.as_deref(), Some("t"), "{over:?}");
+    }
+}
+
+fn home_end_and_tab_stay_in_the_menu() {
+    let mut r = adwaita();
+    r.open_menu();
+    let on = |r: &Rig| r.overlay("Menu").expect("open").children.iter().find(|n| n.focused).map(|n| n.name.clone());
+    r.key("end");
+    assert_eq!(focus(&r.a11y()), Some("More"));
+    r.key("home");
+    assert_eq!(on(&r).as_deref(), Some("Heart"));
+    for next in ["Thumbs Up", "Party", "More Reactions"] {
+        r.key("tab");
+        assert_eq!(on(&r).as_deref(), Some(next), "Tab goes through the row, past what is disabled");
+    }
+    r.key("tab");
+    assert_eq!(focus(&r.a11y()), Some("Copy"));
+    r.key("shift-tab");
+    assert_eq!(on(&r).as_deref(), Some("More Reactions"), "back into the row at its end");
+    r.keys(&["pagedown", "delete"]);
+    assert!(r.overlay("Menu").is_some());
 }
 
 const LOOKS: [(Preset, &str); 3] = [(Preset::Adwaita, "adwaita"), (Preset::Fluent, "fluent"), (Preset::MacOs, "macos")];
@@ -578,6 +687,8 @@ fn main() {
         ),
         ("reactions::a_row_swiped_past_the_distance_acts_on_release", a_row_swiped_past_the_distance_acts_on_release),
         ("reactions::a_swipe_acts_on_a_driver_that_reports_no_lift", a_swipe_acts_on_a_driver_that_reports_no_lift),
+        ("reactions::a_surface_over_the_picker_closes_it", a_surface_over_the_picker_closes_it),
+        ("reactions::home_end_and_tab_stay_in_the_menu", home_end_and_tab_stay_in_the_menu),
         ("reactions::plain_elements_reach_the_accessibility_tree", plain_elements_reach_the_accessibility_tree),
         ("reactions::an_open_menu_and_picker_are_announced", an_open_menu_and_picker_are_announced),
     ];

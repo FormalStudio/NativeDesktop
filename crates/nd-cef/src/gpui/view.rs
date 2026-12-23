@@ -29,7 +29,7 @@ use nd_gpui::gpui::{
     UTF16Selection, Window, fill, point, px, size,
 };
 use nd_webview::WebViewProps;
-use nd_webview::menu::Entry;
+use nd_webview::menu::{Entry, MenuItemKind};
 
 use super::keys;
 use super::shape::R;
@@ -839,7 +839,7 @@ fn add_model(model: &MenuModel, rows: &mut Vec<MenuRow>, choices: &mut Vec<Optio
         rows.push(MenuRow::Item {
             label: label.into(),
             enabled: model.is_enabled_at(i) != 0,
-            checked: model.is_checked_at(i) != 0,
+            checked: (kind == MenuItemType::CHECK || kind == MenuItemType::RADIO).then(|| model.is_checked_at(i) != 0),
         });
         choices.push(Some(Choice::Chromium(model.command_id_at(i))));
     }
@@ -862,7 +862,7 @@ fn add_app(entries: &[Entry<'_>], rows: &mut Vec<MenuRow>, choices: &mut Vec<Opt
                 rows.push(MenuRow::Item {
                     label: item.label.clone().into(),
                     enabled: item.enabled,
-                    checked: item.checked,
+                    checked: matches!(item.kind, MenuItemKind::Checkbox | MenuItemKind::Radio).then_some(item.checked),
                 });
                 choices.push(Some(Choice::App((*item).clone())));
             }

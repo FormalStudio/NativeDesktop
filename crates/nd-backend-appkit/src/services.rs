@@ -249,7 +249,7 @@ impl Builder<'_> {
                         bind(&i, &*button.action, self.bindings);
                         unsafe { i.setTarget(Some(self.target)) };
                         i.setEnabled(button.enabled);
-                        if button.selected {
+                        if button.selected == Some(true) {
                             i.setState(NSControlStateValueOn);
                         }
                         if let MenuButtonFace::Icon(icon) = button.face {
@@ -267,7 +267,7 @@ impl Builder<'_> {
                     bind(&i, &*action, self.bindings);
                     unsafe { i.setTarget(Some(self.target)) };
                     i.setEnabled(enabled);
-                    if checked {
+                    if checked == Some(true) {
                         i.setState(NSControlStateValueOn);
                     }
                     if let Some(icon) = icon {

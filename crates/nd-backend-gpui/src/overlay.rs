@@ -310,6 +310,19 @@ impl MenuOverlay {
         true
     }
 
+    /// Moves along the row of buttons `at` without wrapping. False past its ends.
+    fn tab_along(&mut self, at: usize, forward: bool) -> bool {
+        let Some(buttons) = self.buttons_at(at) else { return false };
+        let on = |i: &usize| buttons[*i].enabled;
+        let next = if forward {
+            (self.column + 1..buttons.len()).find(on)
+        } else {
+            (0..self.column.min(buttons.len())).rev().find(on)
+        };
+        self.column = next.unwrap_or(self.column);
+        next.is_some()
+    }
+
     /// The rows of the innermost open level.
     fn innermost(&self) -> Vec<KeyRow> {
         match &self.content {
@@ -358,7 +371,8 @@ struct Columns {
 struct Cell<'a> {
     label: &'a SharedString,
     enabled: bool,
-    checked: bool,
+    /// `None` for an item that is no toggle.
+    checked: Option<bool>,
     icon: Option<nd_components::Icon>,
     shortcut: Option<SharedString>,
     submenu: bool,
@@ -438,7 +452,12 @@ pub(crate) enum MenuContent {
 /// One row of a menu a presenter shows with [`GpuiBackend::show_menu`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuRow {
-    Item { label: SharedString, enabled: bool, checked: bool },
+    /// `checked` is `None` for an item that is no toggle.
+    Item {
+        label: SharedString,
+        enabled: bool,
+        checked: Option<bool>,
+    },
     Separator,
 }
 
@@ -884,7 +903,8 @@ impl Build<'_> {
         line.children(buttons.iter().enumerate().map(|(i, b)| {
             let lit = lit == Some(i);
             let group = SharedString::from(format!("nd-menu-button-{row}-{i}"));
-            let ink = match (b.enabled, b.selected) {
+            let on = b.selected == Some(true);
+            let ink = match (b.enabled, on) {
                 (false, _) => theme.text.tertiary,
                 (true, true) => theme.text.on_accent,
                 (true, false) => theme.text.primary,
@@ -907,7 +927,7 @@ impl Build<'_> {
                 .rounded(inner)
                 .when(!b.enabled, |d| d.opacity(0.5))
                 .child(face);
-            let fill = if b.selected {
+            let fill = if on {
                 fill.bg(theme.accent_fill)
             } else if b.enabled {
                 let fill = if lit { fill.bg(hovered) } else { fill };
@@ -926,10 +946,9 @@ impl Build<'_> {
                 .border_2()
                 .border_color(ring)
                 .rounded(inner + px(3.))
-                .role(if b.selected { gpui::Role::MenuItemCheckBox } else { gpui::Role::MenuItem })
+                .role(if b.selected.is_some() { gpui::Role::MenuItemCheckBox } else { gpui::Role::MenuItem })
                 .aria_label(b.label.clone())
-                .aria_selected(b.selected)
-                .when(b.selected, |d| d.aria_toggled(gpui::Toggled::True))
+                .when_some(b.selected, |d, on| d.aria_toggled(crate::a11y::toggled(on)))
                 .when(lit, |d| d.aria_focused())
                 .child(fill);
             let button = hover_tip(button, theme, b.label.clone());
@@ -989,7 +1008,8 @@ impl Build<'_> {
             None => theme.hover(surface),
         };
         let row = |i: usize, columns: Columns, cell: Cell<'_>| {
-            let Cell { label, enabled, checked, icon, shortcut, submenu, lit, focused } = cell;
+            let Cell { label, enabled, checked: toggle, icon, shortcut, submenu, lit, focused } = cell;
+            let checked = toggle == Some(true);
             let ink = if enabled { theme.text.primary } else { theme.text.tertiary };
             marks.text(label, ink, &[surface], body, regular);
             let mut row = match fluent {
@@ -1006,9 +1026,9 @@ impl Build<'_> {
                 None => div().id(ElementId::Integer(i as u64)).px(px(12.)).py(px(4.)).flex().items_center(),
             };
             row = row
-                .role(if checked { gpui::Role::MenuItemCheckBox } else { gpui::Role::MenuItem })
+                .role(if toggle.is_some() { gpui::Role::MenuItemCheckBox } else { gpui::Role::MenuItem })
                 .aria_label(label.clone())
-                .when(checked, |d| d.aria_toggled(gpui::Toggled::True))
+                .when_some(toggle, |d, on| d.aria_toggled(crate::a11y::toggled(on)))
                 .when(focused, |d| d.aria_focused());
             row = crate::a11y::disabled(row, !enabled);
             if columns.check {
@@ -1081,7 +1101,7 @@ impl Build<'_> {
                 let mut child: Option<AnyElement> = None;
                 for (depth, (items, open)) in levels.iter().enumerate().rev() {
                     let columns = Columns {
-                        check: items.iter().any(|i| matches!(i, MenuItem::Action { checked: true, .. })),
+                        check: items.iter().any(|i| matches!(i, MenuItem::Action { checked: Some(true), .. })),
                         icon: fluent.is_some()
                             && items.iter().any(|i| matches!(i, MenuItem::Action { icon: Some(_), .. })),
                     };
@@ -1137,7 +1157,7 @@ impl Build<'_> {
                                 let cell = Cell {
                                     label: &sub.title,
                                     enabled: true,
-                                    checked: false,
+                                    checked: None,
                                     icon: None,
                                     shortcut: None,
                                     submenu: true,
@@ -1183,7 +1203,7 @@ impl Build<'_> {
             }
             MenuContent::Rows(rows, _) => {
                 let columns = Columns {
-                    check: rows.iter().any(|r| matches!(r, MenuRow::Item { checked: true, .. })),
+                    check: rows.iter().any(|r| matches!(r, MenuRow::Item { checked: Some(true), .. })),
                     icon: false,
                 };
                 let mut level = list("nd-context-menu");
@@ -1324,7 +1344,7 @@ impl GpuiBackend {
                     // Past the rows' own parts, one block of ids per row of buttons.
                     let id = part_id(menu.node, (i + 1) * 1000 + j);
                     let mut item = node(id, Role::MenuItem, "MenuItem", b.label.clone(), b.enabled, None, Vec::new());
-                    item.selected = Some(b.selected);
+                    item.checked = b.selected;
                     item.focused = menu.hot == Some(i) && menu.column == j;
                     item
                 }));
@@ -1531,10 +1551,11 @@ impl GpuiBackend {
     /// A key while the window's menu is open, as WinUI's menus take it: Up and Down move along
     /// the innermost level, Right, Enter and Space open the submenu under the keyboard, Left and
     /// Esc close it (Esc closes the menu from its top level), Enter and Space choose an item.
-    /// In a row of buttons Left and Right move along it first.
+    /// In a row of buttons Left and Right move along it first. Home and End go to the level's
+    /// first and last row; Tab and Shift+Tab step through everything in it.
     /// A character key type-selects a row, as macOS's menus do.
     /// False when the key is not the menu's.
-    pub(crate) fn menu_key(&self, window: WindowId, key: &str) -> bool {
+    pub(crate) fn menu_key(&self, window: WindowId, key: &str, shift: bool) -> bool {
         enum Then {
             Stay,
             Close,
@@ -1592,6 +1613,22 @@ impl GpuiBackend {
                     }
                     None => Then::Close,
                 },
+                "home" | "end" => {
+                    menu.hot = step(&rows, None, key == "home");
+                    Then::Stay
+                }
+                // GTK's menus move with Tab as with the arrows, through the buttons of a row too.
+                "tab" => {
+                    if !hot.is_some_and(|h| menu.tab_along(h, !shift)) {
+                        menu.hot = step(&rows, hot, !shift);
+                        if menu.hot.is_some_and(|h| menu.buttons_at(h).is_some()) {
+                            menu.column = if shift { usize::MAX } else { 0 };
+                        }
+                    }
+                    Then::Stay
+                }
+                // They act on what is under the menu.
+                "pageup" | "pagedown" | "backspace" | "delete" => Then::Stay,
                 "enter" | "space" => match hot {
                     Some(_) if open_hot(menu) => Then::Stay,
                     Some(h) => match &menu.content {

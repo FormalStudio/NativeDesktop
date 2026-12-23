@@ -9,6 +9,12 @@ and the one it moves to.
   [MenuButton::emoji("Heart", "❤️", React)])`. Left and Right move along it, Enter runs a button,
   and `.selected(true)` fills one. On macOS the row is a submenu.
 
+- Drawn context menus take Home, End, Tab and Shift+Tab. Those keys, Page Up, Page Down, Delete
+  and Backspace no longer reach the app under an open menu.
+
+- `checked` in `MenuItem::Action` is an `Option<bool>`, `None` for an item that is no toggle.
+  `.checked(false)` now announces a toggle that is off. `MenuRow::Item` changed the same way.
+
 - `emoji_picker("id").open(window, cx, |emoji, cx| ..)` opens the emoji picker at any element, and
   `emoji_picker_at_menu()` in place of a context menu whose item was chosen. The skin tones can
   now be reached with the keyboard, with Up from the top row of the grid. On macOS it is the
@@ -26,9 +32,12 @@ and the one it moves to.
   reach the platform's accessibility API on the GPUI backend, with nd's keyboard focus. Menus and
   the emoji picker announce their items and the one the keyboard is on.
 
-- On X11 with a touchpad driver that never reports the fingers lifting (xf86-input-synaptics), a
-  swipe on a list row ends when the motion does, so its actions open or run. A driver that does
-  report it can rest mid-swipe without losing the swipe.
+- On X11 with xf86-input-synaptics, which never reports the fingers lifting, a swipe on a list row
+  ends when the motion does, so its actions open or run. The row then takes no other swipe until
+  the pointer has moved. With libinput, a swipe can rest without being lost.
+
+- On macOS, a row swipe that the system cancels no longer runs the row's full swipe action.
+  A row can be swiped while another springs back.
 
 - Adwaita lists, tables, grids and scroll views show an overlay scrollbar during scrolling
   and pointer movement. Hover over the indicator to widen it and drag the thumb. Wheel and

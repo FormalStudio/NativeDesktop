@@ -162,6 +162,7 @@ pub struct Xdnd {
 #[derive(Debug)]
 struct PointerDeviceState {
     touchpad: bool,
+    source: gpui::ScrollSource,
     horizontal: ScrollAxisState,
     vertical: ScrollAxisState,
 }
@@ -1388,12 +1389,15 @@ impl X11Client {
 
                 state = self.0.borrow_mut();
                 if let Some(pointer) = state.pointer_device_states.get_mut(&event.sourceid) {
-                    let touchpad = pointer.touchpad;
+                    let (touchpad, source) = (pointer.touchpad, pointer.source);
                     let scroll_delta = get_scroll_delta_and_update_state(pointer, &event);
                     drop(state);
                     if let Some(scroll_delta) = scroll_delta {
                         let scroll = if touchpad {
-                            make_touchpad_scroll_event(position, scroll_delta, modifiers)
+                            gpui::ScrollEvent {
+                                source,
+                                ..make_touchpad_scroll_event(position, scroll_delta, modifiers)
+                            }
                         } else {
                             make_scroll_wheel_event(position, scroll_delta, modifiers)
                         };
@@ -2640,18 +2644,25 @@ fn current_pointer_device_states(
                 if horizontal.is_none() && vertical.is_none() {
                     None
                 } else {
+                    let touchpad = info.classes.iter().any(|class| {
+                        class.data.as_gesture().is_some()
+                            || class
+                                .data
+                                .as_touch()
+                                .is_some_and(|t| t.mode == xinput::TouchMode::DEPENDENT)
+                    }) || String::from_utf8_lossy(&info.name)
+                        .to_ascii_lowercase()
+                        .contains("touchpad");
+                    let source = if touchpad {
+                        touchpad_source(&device_property_names(xcb_connection, info.deviceid))
+                    } else {
+                        gpui::ScrollSource::Pointer
+                    };
                     Some((
                         info.deviceid,
                         PointerDeviceState {
-                            touchpad: info.classes.iter().any(|class| {
-                                class.data.as_gesture().is_some()
-                                    || class
-                                        .data
-                                        .as_touch()
-                                        .is_some_and(|t| t.mode == xinput::TouchMode::DEPENDENT)
-                            }) || String::from_utf8_lossy(&info.name)
-                                .to_ascii_lowercase()
-                                .contains("touchpad"),
+                            touchpad,
+                            source,
                             horizontal: horizontal.unwrap_or_else(Default::default),
                             vertical: vertical.unwrap_or_else(Default::default),
                         },
@@ -2663,6 +2674,43 @@ fn current_pointer_device_states(
         log::error!("Found no xinput mouse pointers.");
     }
     Some(pointer_device_states)
+}
+
+/// The names of a device's XInput properties, which its driver registers.
+fn device_property_names(
+    xcb_connection: &XCBConnection,
+    device: xinput::DeviceId,
+) -> Vec<Vec<u8>> {
+    let Some(list) = get_reply(
+        || "Failed to list XInput device properties",
+        xcb_connection.xinput_xi_list_properties(device),
+    )
+    .log_err() else {
+        return Vec::new();
+    };
+    let names: Vec<_> = list
+        .properties
+        .iter()
+        .map(|&atom| xcb_connection.get_atom_name(atom))
+        .collect();
+    names
+        .into_iter()
+        .filter_map(|name| get_reply(|| "Failed to name an XInput property", name).log_err())
+        .map(|name| name.name)
+        .collect()
+}
+
+/// Whether a touchpad reports the fingers lifting, by the driver its properties name. libinput
+/// repeats the scroll valuators at the lift; xf86-input-synaptics sends nothing.
+fn touchpad_source(properties: &[Vec<u8>]) -> gpui::ScrollSource {
+    let driver = |prefix: &[u8]| properties.iter().any(|name| name.starts_with(prefix));
+    if driver(b"libinput ") {
+        gpui::ScrollSource::TrackpadWithLift
+    } else if driver(b"Synaptics ") {
+        gpui::ScrollSource::TrackpadWithoutLift
+    } else {
+        gpui::ScrollSource::Pointer
+    }
 }
 
 /// Returns true if the device is a pointer device. Does not include pointer device groups.
@@ -3136,9 +3184,27 @@ mod tests {
     }
 
     #[test]
+    fn a_touchpads_driver_says_whether_it_reports_the_lift() {
+        let source = |names: &[&str]| {
+            let names: Vec<_> = names.iter().map(|name| name.as_bytes().to_vec()).collect();
+            touchpad_source(&names)
+        };
+        assert_eq!(
+            source(&["Device Enabled", "libinput Tapping Enabled"]),
+            gpui::ScrollSource::TrackpadWithLift
+        );
+        assert_eq!(
+            source(&["Device Enabled", "Synaptics Off"]),
+            gpui::ScrollSource::TrackpadWithoutLift
+        );
+        assert_eq!(source(&["Device Enabled"]), gpui::ScrollSource::Pointer);
+    }
+
+    #[test]
     fn trackpad_stop_requires_a_scroll_valuator_and_zero_motion() {
         let mut pointer = PointerDeviceState {
             touchpad: true,
+            source: gpui::ScrollSource::Pointer,
             horizontal: ScrollAxisState::default(),
             vertical: ScrollAxisState {
                 valuator_number: Some(3),

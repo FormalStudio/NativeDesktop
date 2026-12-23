@@ -67,6 +67,8 @@ enum Route {
 }
 
 struct ScrollSession {
+    #[cfg(target_os = "linux")]
+    position: Point,
     candidates: Vec<Candidate>,
     accumulated: Point,
     lock: Option<Axis>,
@@ -75,6 +77,8 @@ struct ScrollSession {
     caught: Vec<NodeId>,
     /// Last move of a sequence without a begin, in case the driver omits the stop.
     implicit: Option<f64>,
+    #[cfg(target_os = "linux")]
+    reports_lift: Option<bool>,
 }
 
 /// Seconds without a delta after which a trackpad scroll with no Ended is over.
@@ -86,8 +90,8 @@ const PENDING_SCROLL_TIMEOUT: f64 = 0.5;
 #[cfg(target_os = "linux")]
 const PENDING_EXTERNAL_TIMEOUT: f64 = 1.5;
 
-/// How long a swipe rests under still fingers before it is given up, on a driver whose stops
-/// have been seen. A stop that went to another window never arrives here.
+/// How long a swipe rests under still fingers before it is given up, on a driver that reports the
+/// lift. A stop that went to another window never arrives here.
 #[cfg(target_os = "linux")]
 const HELD_SWIPE_TIMEOUT: f64 = 1.5;
 
@@ -105,10 +109,11 @@ pub struct GestureRouter {
     pending_scroll: Option<(Vec<Candidate>, Point, f64)>,
     #[cfg(target_os = "linux")]
     pending_external: Option<(NodeId, f64)>,
-    /// The touchpad driver reports the fingers lifting. libinput does; xf86-input-synaptics does
-    /// not, and there the end of the motion is the only release a swipe gets.
+    /// Where the pointer was when a row acted on a pause because its driver reports no lift. The
+    /// fingers can still be down, and two of them do not move the pointer: until it has moved,
+    /// what follows can be the same touch.
     #[cfg(target_os = "linux")]
-    sends_stops: bool,
+    acted_at: Option<Point>,
     momentum_target: Option<NodeId>,
     pinch_targets: Option<(Option<NodeId>, Option<NodeId>)>,
     navigation: Option<(NodeId, SpringMotion)>,
@@ -401,8 +406,8 @@ impl GestureRouter {
             self.end_idle_scroll(input.time, &mut out);
         }
         #[cfg(target_os = "linux")]
-        if input.phase == ScrollPhase::Ended {
-            self.sends_stops = true;
+        if input.reports_lift != Some(false) || self.acted_at != Some(input.position) {
+            self.acted_at = None;
         }
         #[cfg(target_os = "linux")]
         let pending = {
@@ -431,6 +436,10 @@ impl GestureRouter {
                     self.begin_session(hit, input.time);
                     if let Some(session) = self.session.as_mut() {
                         session.implicit = Some(input.time);
+                        #[cfg(target_os = "linux")]
+                        {
+                            session.reports_lift = input.reports_lift;
+                        }
                         #[cfg(target_os = "linux")]
                         if let Some((candidates, delta, last)) = pending
                             && input.time - last < PENDING_SCROLL_TIMEOUT
@@ -539,17 +548,25 @@ impl GestureRouter {
             self.pending_external = None;
         }
         self.session = Some(ScrollSession {
+            #[cfg(target_os = "linux")]
+            position: Point::default(),
             candidates,
             accumulated: Point::default(),
             lock: None,
             route: None,
             caught,
             implicit: None,
+            #[cfg(target_os = "linux")]
+            reports_lift: None,
         });
     }
 
     fn track(&mut self, input: &ScrollInput, out: &mut Vec<Output>) {
         let Some(mut session) = self.session.take() else { return };
+        #[cfg(target_os = "linux")]
+        {
+            session.position = input.position;
+        }
         let mut delta = input.delta;
         if session.route.is_none() {
             session.accumulated.x += delta.x;
@@ -620,6 +637,10 @@ impl GestureRouter {
         };
         let mut fallback = None;
         for candidate in candidates {
+            #[cfg(target_os = "linux")]
+            if self.acted_at.is_some() && matches!(candidate, Candidate::Row(..) | Candidate::Page(..)) {
+                continue;
+            }
             match *candidate {
                 #[cfg(target_os = "linux")]
                 Candidate::External(node, room) => {
@@ -750,14 +771,15 @@ impl GestureRouter {
         {
             #[cfg(target_os = "linux")]
             {
-                // A pause without an XI2 stop can still have fingers on the touchpad.
+                // A pause can still have fingers on the touchpad.
                 let swipe = matches!(session.route, Some(Route::Row(_) | Route::Page(..)));
-                if swipe && self.sends_stops && now - last < HELD_SWIPE_TIMEOUT {
+                if swipe && session.reports_lift == Some(true) && now - last < HELD_SWIPE_TIMEOUT {
                     return;
                 }
-                // GTK ends an overshoot the same way when its driver sent no begin or stop. A page
-                // past half stays a cancel: turning it is left to a release that was seen.
-                let released = !self.sends_stops
+                // Only a driver known to report no lift makes the pause a release, since it is the
+                // only one a swipe there gets. A page past half stays a cancel even so: turning it
+                // is left to a release that was seen.
+                let released = session.reports_lift == Some(false)
                     && match &session.route {
                         Some(Route::Row(_)) => true,
                         Some(Route::Page(_, page, _)) => !page.past_half(),
@@ -772,7 +794,12 @@ impl GestureRouter {
                 } else if session.lock.is_none() && !session.candidates.is_empty() {
                     self.pending_scroll = Some((std::mem::take(&mut session.candidates), session.accumulated, last));
                 }
+                let at = session.position;
+                let ended = out.len();
                 self.end_fingers(now, !released, out);
+                if out[ended..].iter().any(|o| matches!(o, Output::Event(_, GestureEvent::RowSwipe(e)) if e.full)) {
+                    self.acted_at = Some(at);
+                }
             }
             #[cfg(not(target_os = "linux"))]
             {

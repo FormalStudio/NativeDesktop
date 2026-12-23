@@ -73,7 +73,9 @@ message's menu:
 <!-- docs:snippet examples/gallery/src/message.rs#menu-buttons -->
 
 Each button has a name for screen readers and tooltips. Left and Right move along the row, Up and
-Down leave it, and Enter runs the button. `selected` fills a button, and `enabled(false)` dims it.
+Down leave it, and Enter runs the button. `selected` makes a button a toggle, filled while it is
+on, and `enabled(false)` dims it. In every drawn menu, Home and End go to the first and last item,
+and Tab and Shift+Tab step through all of them.
 An `NSMenu` has no such row, so macOS shows a submenu with the row's name and a titled item per
 button.
 
@@ -91,6 +93,8 @@ and skin tones. Typing searches, the arrow keys move through the grid, Tab chang
 and Up from the top row reaches the skin tones. macOS opens the system Character Viewer at the
 same place, which positions itself and ignores `.placement(..)`. It doesn't report being closed, so
 there `None` arrives when the focus moves or the user types on.
+
+A dialog, palette, or overlay that opens while the picker is up closes it, with `None`.
 
 A text area opens the picker at its caret with `text_area(..).emoji_picker(..)`.
 

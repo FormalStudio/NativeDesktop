@@ -4983,6 +4983,7 @@ name = "nd-components"
 version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
+ "emojis",
  "heic-rs",
  "image",
  "js-sys",
