@@ -9,13 +9,14 @@ use std::path::PathBuf;
 use std::ptr::NonNull;
 
 use block2::RcBlock;
+use nd_components::emoji::EmojiCallback;
 use nd_components::services::{AlertCallback, ChromeServices, OpenCallback, SaveCallback};
 use nd_components::{
-    AboutPanel, Alert, AlertPresentation, AlertResponse, AlertStyle, ButtonRole, ContextMenu, Menu, MenuItem, MenuKind,
-    MenuRole, OpenDialog, SaveDialog,
+    AboutPanel, Alert, AlertPresentation, AlertResponse, AlertStyle, ButtonRole, ContextMenu, EmojiAnchor, Menu,
+    MenuButtonFace, MenuItem, MenuKind, MenuRole, OpenDialog, SaveDialog,
 };
 use nd_core::{NodeId, WindowId};
-use nd_ui::{Action, App, KeyBinding};
+use nd_ui::{Action, App, KeyBinding, Placement};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send, sel};
@@ -27,7 +28,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedStringKey, NSDictionary, NSMutableAttributedString, NSObject,
-    NSObjectProtocol, NSPoint, NSString, NSURL,
+    NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
 };
 
 use crate::AppKitBackend;
@@ -235,6 +236,32 @@ impl Builder<'_> {
                     parent.setSubmenu(Some(&self.menu(sub)));
                     menu.addItem(&parent);
                 }
+                // A native menu holds titled items only, so the row is a submenu of its buttons.
+                MenuItem::Buttons { label, buttons } => {
+                    let sub = NSMenu::new(self.mtm);
+                    sub.setAutoenablesItems(false);
+                    for button in buttons {
+                        let title = match &button.face {
+                            MenuButtonFace::Emoji(emoji) => format!("{emoji} {}", button.label),
+                            MenuButtonFace::Icon(_) => button.label.to_string(),
+                        };
+                        let i = item(self.mtm, &title, Some(sel!(fire:)), "");
+                        bind(&i, &*button.action, self.bindings);
+                        unsafe { i.setTarget(Some(self.target)) };
+                        i.setEnabled(button.enabled);
+                        if button.selected {
+                            i.setState(NSControlStateValueOn);
+                        }
+                        if let MenuButtonFace::Icon(icon) = button.face {
+                            i.setImage(crate::icons::symbol(icon.lucide()).as_deref());
+                        }
+                        i.setTag(self.target.add(button.action, button.enabled));
+                        sub.addItem(&i);
+                    }
+                    let parent = item(self.mtm, &label, None, "");
+                    parent.setSubmenu(Some(&sub));
+                    menu.addItem(&parent);
+                }
                 MenuItem::Action { label, action, icon, destructive: _, enabled, checked } => {
                     let i = item(self.mtm, &label, Some(sel!(fire:)), "");
                     bind(&i, &*action, self.bindings);
@@ -417,11 +444,13 @@ fn ns_window(backend: &AppKitBackend, window: WindowId) -> Option<Retained<objc2
 /// The AppKit chrome services, installed as the `Chrome` global by `nd`.
 pub struct AppKitChrome {
     backend: AppKitBackend,
+    /// Where the last context menu opened, in its node's view, for a picker in its place.
+    last_menu: Cell<Option<(WindowId, NodeId, NSPoint)>>,
 }
 
 impl AppKitChrome {
     pub fn new(backend: AppKitBackend) -> Self {
-        Self { backend }
+        Self { backend, last_menu: Cell::new(None) }
     }
 }
 
@@ -435,6 +464,7 @@ impl ChromeServices for AppKitChrome {
     fn show_context_menu(&self, cx: &mut App, window: WindowId, node: NodeId, x: f32, y: f32, menu: ContextMenu) {
         let Some(mtm) = MainThreadMarker::new() else { return };
         let Some(view) = self.backend.view(node) else { return };
+        self.last_menu.set(Some((window, node, NSPoint::new(x.into(), y.into()))));
         let target = NdMenuTarget::new(mtm, Some(window));
         let above = menu.above;
         let ns = context_items(mtm, &target, cx.key_bindings(), menu);
@@ -444,6 +474,37 @@ impl ChromeServices for AppKitChrome {
         crate::events::defer(move || {
             let _target = target;
             ns.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(x.into(), y), Some(&view));
+        });
+    }
+
+    /// The Character Viewer places itself, so the placement does not apply.
+    fn emoji_picker(
+        &self,
+        _cx: &mut App,
+        window: WindowId,
+        anchor: EmojiAnchor,
+        _placement: Placement,
+        done: EmojiCallback,
+    ) {
+        let backend = self.backend.clone();
+        let menu = self.last_menu.get().filter(|(w, ..)| *w == window);
+        defer_with_app(move |cx| {
+            let place = match anchor {
+                EmojiAnchor::Element(id) => {
+                    cx.node_with_id(window, &id).and_then(|(node, _)| backend.view(node)).map(|v| (v.bounds(), v))
+                }
+                EmojiAnchor::Menu => {
+                    menu.and_then(|(_, node, at)| Some((NSRect::new(at, NSSize::new(1., 1.)), backend.view(node)?)))
+                }
+            };
+            let (Some(mtm), Some((rect, view)), Some(window)) =
+                (MainThreadMarker::new(), place, ns_window(&backend, window))
+            else {
+                return done(None, cx);
+            };
+            let rect = view.convertRect_toView(rect, window.contentView().as_deref());
+            // Taking first responder calls back into the app, which this turn still holds.
+            crate::events::defer(move || crate::emoji::open(mtm, &window, rect, done));
         });
     }
 

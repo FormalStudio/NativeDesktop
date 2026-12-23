@@ -15,7 +15,7 @@ use nd_core::{NodeId, Point, Rect};
 use nd_gesture::{
     ForceClickEvent, GestureEvent, GesturePhase, GestureRouter, GestureSet, Haptic, HitEntry, KeyModifiers,
     MiddleClickEvent, NavigateEvent, Output, PinchEvent, PointerInput, PointerPhase, RotateEvent, ScrollZoomEvent,
-    SmartMagnifyEvent, SwipeDirection, SwipePageEvent, TapEvent, WHEEL_LINE,
+    SmartMagnifyEvent, SwipeDirection, SwipeEnd, SwipePageEvent, TapEvent, WHEEL_LINE,
 };
 use nd_ui::events::{Emit, emit_gesture};
 use objc2::Message;
@@ -194,7 +194,7 @@ pub(crate) fn pressure(view: &NSView, host: Option<&GestureHost>, event: &NSEven
 /// `scrollWheel:` on a view with `.on_swipe_page`: a horizontal two-finger swipe starts AppKit's
 /// swipe tracking, which reports the gesture amount (and keeps animating after the fingers lift)
 /// until the swipe completes or springs back. Anything else goes up the chain.
-pub(crate) fn scroll_wheel(host: Option<&GestureHost>, event: &NSEvent) -> bool {
+pub(crate) fn scroll_wheel(host: Option<&GestureHost>, event: &NSEvent, width: f32) -> bool {
     let Some(host) = host.filter(|h| h.set.swipe_page) else { return false };
     if event.phase() != NSEventPhase::Began
         || !NSEvent::isSwipeTrackingFromScrollEventsEnabled()
@@ -203,28 +203,36 @@ pub(crate) fn scroll_wheel(host: Option<&GestureHost>, event: &NSEvent) -> bool 
         return false;
     }
     let host = host.clone();
-    let state = RefCell::new((false, SwipeDirection::Back));
+    let state = RefCell::new((false, SwipeDirection::Back, 0.));
     let handler =
         RcBlock::new(move |amount: f64, ns_phase: NSEventPhase, complete: Bool, _stop: std::ptr::NonNull<Bool>| {
-            let (began, direction) = {
+            let (began, direction, travel) = {
                 let mut s = state.borrow_mut();
+                // After the release AppKit animates the amount; the travel keeps where it was.
+                if !ns_phase.is_empty() {
+                    s.2 = amount as f32 * width;
+                }
                 if amount != 0. {
                     s.1 = if amount > 0. { SwipeDirection::Back } else { SwipeDirection::Forward };
                 }
                 let began = !std::mem::replace(&mut s.0, true);
-                (began, s.1)
+                (began, s.1, s.2)
             };
             let progress = amount.abs().min(1.) as f32;
-            let phase = if began {
-                GesturePhase::Began
-            } else if complete.as_bool() {
-                if progress >= 1. { GesturePhase::Ended } else { GesturePhase::Cancelled }
-            } else if ns_phase.contains(NSEventPhase::Cancelled) {
-                GesturePhase::Cancelled
+            // `NSEventPhaseCancelled` stands for a short release as well as a gesture taken away.
+            // The animation back still follows it, so the swipe ends once that completes.
+            let (phase, end) = if complete.as_bool() {
+                if progress >= 1. {
+                    (GesturePhase::Ended, Some(SwipeEnd::Committed))
+                } else {
+                    (GesturePhase::Cancelled, Some(SwipeEnd::Cancelled))
+                }
+            } else if began {
+                (GesturePhase::Began, None)
             } else {
-                GesturePhase::Changed
+                (GesturePhase::Changed, None)
             };
-            host.deliver(GestureEvent::SwipePage(SwipePageEvent { direction, progress, phase }));
+            host.deliver(GestureEvent::SwipePage(SwipePageEvent { direction, progress, travel, phase, end }));
         });
     event.trackSwipeEventWithOptions_dampenAmountThresholdMin_max_usingHandler(
         NSEventSwipeTrackingOptions::LockDirection | NSEventSwipeTrackingOptions::ClampGestureAmount,

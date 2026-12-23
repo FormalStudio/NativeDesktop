@@ -6,11 +6,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use nd_backend_gpui::GpuiBackend;
+use nd_components::emoji::EmojiCallback;
 use nd_components::services::{AlertCallback, OpenCallback, SaveCallback};
-use nd_components::{Alert, AlertResponse, ButtonRole, ChromeServices, ContextMenu, Menu, OpenDialog, SaveDialog};
+use nd_components::{
+    Alert, AlertResponse, ButtonRole, ChromeServices, ContextMenu, EmojiAnchor, Menu, OpenDialog, SaveDialog,
+};
 use nd_core::{NodeId, WindowId};
-use nd_ui::WindowKind;
 use nd_ui::prelude::*;
+use nd_ui::{Placement, WindowKind};
 
 pub struct WebChrome {
     backend: GpuiBackend,
@@ -32,6 +35,20 @@ impl ChromeServices for WebChrome {
     fn show_context_menu(&self, cx: &mut App, window: WindowId, node: NodeId, x: f32, y: f32, menu: ContextMenu) {
         if let Some(inner) = &self.inner {
             inner.show_context_menu(cx, window, node, x, y, menu);
+        }
+    }
+
+    fn emoji_picker(
+        &self,
+        cx: &mut App,
+        window: WindowId,
+        anchor: EmojiAnchor,
+        placement: Placement,
+        done: EmojiCallback,
+    ) {
+        match &self.inner {
+            Some(inner) => inner.emoji_picker(cx, window, anchor, placement, done),
+            None => done(None, cx),
         }
     }
 

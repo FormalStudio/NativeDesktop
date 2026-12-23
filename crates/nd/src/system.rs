@@ -371,6 +371,17 @@ impl nd_components::services::ChromeServices for PlatformFileDialogs {
         self.0.show_context_menu(cx, window, node, x, y, menu);
     }
 
+    fn emoji_picker(
+        &self,
+        cx: &mut App,
+        window: nd_core::WindowId,
+        anchor: nd_components::EmojiAnchor,
+        placement: nd_ui::Placement,
+        done: nd_components::emoji::EmojiCallback,
+    ) {
+        self.0.emoji_picker(cx, window, anchor, placement, done);
+    }
+
     fn alert(
         &self,
         cx: &mut App,

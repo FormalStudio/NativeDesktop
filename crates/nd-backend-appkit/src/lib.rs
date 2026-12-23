@@ -15,6 +15,7 @@ mod diag;
 mod dispatch;
 mod drag_preview;
 mod edge;
+mod emoji;
 mod events;
 mod form;
 mod forms;

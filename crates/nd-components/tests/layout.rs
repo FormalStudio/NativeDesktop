@@ -246,6 +246,9 @@ fn labels(items: &[MenuItem]) -> Vec<String> {
             MenuItem::Submenu(sub) => format!("{} [{}]", sub.title, labels(&sub.items).join(", ")),
             MenuItem::Separator => "-".into(),
             MenuItem::Role(role) => format!("{role:?}"),
+            MenuItem::Buttons { label, buttons } => {
+                format!("{label} ({})", buttons.iter().map(|b| b.label.as_ref()).collect::<Vec<_>>().join(", "))
+            }
         })
         .collect()
 }
@@ -330,10 +333,18 @@ fn a_context_menu_leaves_out_submenus_with_nothing_in_them() {
     services::show_context_menu(&mut cx, window, NodeId(1), 0., 0., note(&["Journal"]));
     services::show_context_menu(&mut cx, window, NodeId(1), 0., 0., note(&[]));
     services::show_context_menu(&mut cx, window, NodeId(1), 0., 0., ContextMenu::default().separator());
+    let react = |buttons: Vec<MenuButton>| ContextMenu::default().buttons("React", buttons).separator();
+    let heart = MenuButton::emoji("Heart", "\u{2764}", ToggleSidebar);
+    services::show_context_menu(&mut cx, window, NodeId(1), 0., 0., react(Vec::new()));
+    services::show_context_menu(&mut cx, window, NodeId(1), 0., 0., react(vec![heart]).item("Copy", ToggleSidebar));
     assert_eq!(
         *chrome.menus.borrow(),
-        [vec!["Open", "Move To [Journal]", "-", "Move to Trash"], vec!["Open", "-", "Move to Trash"],],
-        "an empty submenu is left out, its separators with it, and a menu left with nothing never opens"
+        [
+            vec!["Open", "Move To [Journal]", "-", "Move to Trash"],
+            vec!["Open", "-", "Move to Trash"],
+            vec!["React (Heart)", "-", "Copy"],
+        ],
+        "an empty submenu or button row is left out, its separators with it, and a menu left with nothing never opens"
     );
 }
 

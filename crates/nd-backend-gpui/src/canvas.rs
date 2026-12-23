@@ -171,6 +171,16 @@ impl MenuBar {
                         checked: false,
                     })),
                     nd_components::MenuItem::Role(_) => {}
+                    nd_components::MenuItem::Buttons { buttons, .. } => {
+                        out.extend(buttons.into_iter().map(|b| {
+                            Some(Entry {
+                                label: b.label,
+                                action: Some(b.action),
+                                enabled: b.enabled,
+                                checked: b.selected,
+                            })
+                        }));
+                    }
                 }
             }
         }

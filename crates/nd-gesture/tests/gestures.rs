@@ -320,7 +320,13 @@ mod gate_m4 {
             [(100., 0.25, GesturePhase::Began), (200., 0.75, GesturePhase::Changed), (0., 0., GesturePhase::Cancelled)]
         {
             let input_phase = if x == 0. { ScrollPhase::Cancelled } else { ScrollPhase::Changed };
-            let event = SwipePageEvent { direction: SwipeDirection::Back, progress, phase };
+            let event = SwipePageEvent {
+                direction: SwipeDirection::Back,
+                progress,
+                travel: if x == 0. { 300. } else { progress * 400. },
+                phase,
+                end: (x == 0.).then_some(SwipeEnd::Cancelled),
+            };
             assert_eq!(
                 router.scroll(&scroll(input_phase, p(-x, 0.), 0.), &[]),
                 [Output::Event(NodeId(1), GestureEvent::SwipePage(event))]
@@ -332,7 +338,12 @@ mod gate_m4 {
     fn cancelling_a_full_row_swipe_restores_the_row_without_an_action() {
         let mut router = GestureRouter::default();
         let row = NodeId(1);
-        let config = RowSwipeConfig { leading: 0., trailing: 80., full_swipe: Some(RowEdge::Trailing) };
+        let config = RowSwipeConfig {
+            leading: 0.,
+            trailing: 80.,
+            full_swipe: Some(RowEdge::Trailing),
+            ..RowSwipeConfig::default()
+        };
         let set = GestureSet { row_swipe: Some(config), ..GestureSet::default() };
         router.set_row_config(row, &set, 400.);
         let hit = [HitEntry { node: row, gestures: &set, bounds: BOUNDS }];
@@ -612,7 +623,12 @@ mod gate_m4 {
         let (list, row) = (NodeId(1), NodeId(2));
         let list_set = vertical();
         let row_set = GestureSet {
-            row_swipe: Some(RowSwipeConfig { leading: 0., trailing: 80., full_swipe: Some(RowEdge::Trailing) }),
+            row_swipe: Some(RowSwipeConfig {
+                leading: 0.,
+                trailing: 80.,
+                full_swipe: Some(RowEdge::Trailing),
+                ..RowSwipeConfig::default()
+            }),
             ..GestureSet::default()
         };
         let mut router = bouncy();
@@ -749,7 +765,12 @@ mod gate_m4 {
     fn a_full_row_swipe_ticks_a_haptic_and_settles_fully_open() {
         let row = NodeId(2);
         let set = GestureSet {
-            row_swipe: Some(RowSwipeConfig { leading: 0., trailing: 80., full_swipe: Some(RowEdge::Trailing) }),
+            row_swipe: Some(RowSwipeConfig {
+                leading: 0.,
+                trailing: 80.,
+                full_swipe: Some(RowEdge::Trailing),
+                ..RowSwipeConfig::default()
+            }),
             ..GestureSet::default()
         };
         let mut router = bouncy();
@@ -799,7 +820,12 @@ mod gate_m4 {
     fn a_short_row_swipe_springs_closed() {
         let row = NodeId(2);
         let set = GestureSet {
-            row_swipe: Some(RowSwipeConfig { leading: 0., trailing: 80., full_swipe: None }),
+            row_swipe: Some(RowSwipeConfig {
+                leading: 0.,
+                trailing: 80.,
+                full_swipe: None,
+                ..RowSwipeConfig::default()
+            }),
             ..GestureSet::default()
         };
         let mut router = bouncy();
@@ -814,6 +840,132 @@ mod gate_m4 {
         }
         assert_eq!(router.row(row).unwrap().offset(), 0.);
         assert_eq!(router.row(row).unwrap().open_edge(), None);
+    }
+
+    // Swipe to act.
+
+    /// A row of messages: pulling right past 64 points acts, left has no action.
+    fn act_row(trailing: f32) -> GestureSet {
+        let config = RowSwipeConfig { leading: 1., trailing, act_at: Some(64.), ..RowSwipeConfig::default() };
+        GestureSet { row_swipe: Some(config), ..GestureSet::default() }
+    }
+
+    fn row_events(out: &[Output]) -> Vec<RowSwipeEvent> {
+        out.iter()
+            .filter_map(|o| match o {
+                Output::Event(_, GestureEvent::RowSwipe(e)) => Some(*e),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn haptics(out: &[Output]) -> usize {
+        out.iter().filter(|o| matches!(o, Output::Haptic(_))).count()
+    }
+
+    #[test]
+    fn a_swipe_to_act_row_arms_at_the_distance_and_springs_back_after_acting() {
+        let (row, set) = (NodeId(2), act_row(0.));
+        let mut router = bouncy();
+        router.set_row_config(row, &set, 400.);
+        let hit = [HitEntry { node: row, gestures: &set, bounds: Rect::new(0., 0., 400., 44.) }];
+        router.scroll(&scroll(ScrollPhase::Began, Point::default(), 0.), &hit);
+        let pull = |router: &mut GestureRouter, dx: f32, t: f64| {
+            router.scroll(&scroll(ScrollPhase::Changed, p(-dx, 0.), t), &hit)
+        };
+        let out = pull(&mut router, 40., 0.01);
+        assert_eq!((router.row(row).unwrap().offset(), haptics(&out)), (40., 0), "the row is under the fingers");
+        assert_eq!(router.row(row).unwrap().armed(), None);
+
+        let out = pull(&mut router, 24., 0.02);
+        assert_eq!(row_events(&out).last().unwrap().armed, Some(RowEdge::Leading));
+        assert_eq!(haptics(&out), 1, "crossing the distance ticks");
+        pull(&mut router, 100., 0.03);
+        assert_eq!(router.row(row).unwrap().offset(), 64. + 100. * 0.2, "past it the row resists");
+
+        let out = router.scroll(&scroll(ScrollPhase::Ended, Point::default(), 0.04), &hit);
+        let last = *row_events(&out).last().unwrap();
+        assert_eq!((last.phase, last.full, last.armed), (GesturePhase::Ended, true, Some(RowEdge::Leading)));
+        assert_eq!(last.open, None, "it never stays open");
+        router.step(3.);
+        assert_eq!((router.row(row).unwrap().offset(), router.row(row).unwrap().armed()), (0., None));
+    }
+
+    #[test]
+    fn a_swipe_to_act_released_early_or_pulled_back_does_nothing() {
+        let (row, set) = (NodeId(2), act_row(0.));
+        let hit = [HitEntry { node: row, gestures: &set, bounds: Rect::new(0., 0., 400., 44.) }];
+        // Short and fast (a fling), past and back, and past but cancelled.
+        for (moves, end) in [
+            (&[30., 30.][..], ScrollPhase::Ended),
+            (&[80., -40.][..], ScrollPhase::Ended),
+            (&[80.][..], ScrollPhase::Cancelled),
+        ] {
+            let mut router = bouncy();
+            router.set_row_config(row, &set, 400.);
+            router.scroll(&scroll(ScrollPhase::Began, Point::default(), 0.), &hit);
+            let mut t = 0.;
+            for &dx in moves {
+                t += 0.008;
+                router.scroll(&scroll(ScrollPhase::Changed, p(-dx, 0.), t), &hit);
+            }
+            let out = router.scroll(&scroll(end, Point::default(), t + 0.004), &hit);
+            let last = *row_events(&out).last().unwrap();
+            assert_eq!((last.full, last.armed), (false, None), "{moves:?} {end:?}");
+            router.step(3.);
+            assert_eq!(router.row(row).unwrap().offset(), 0.);
+        }
+    }
+
+    #[test]
+    fn a_swipe_to_act_leaves_vertical_and_unused_directions_to_what_is_around() {
+        let (list, row) = (NodeId(1), NodeId(2));
+        let (list_set, row_set) = (GestureSet { swipe_page: true, ..vertical() }, act_row(0.));
+        let hit = [
+            HitEntry { node: row, gestures: &row_set, bounds: Rect::new(0., 0., 400., 44.) },
+            HitEntry { node: list, gestures: &list_set, bounds: BOUNDS },
+        ];
+        let open = || {
+            let mut router = bouncy();
+            router.set_scroll_extent(list, &list_set, size(400., 600.), size(400., 4000.));
+            router.set_row_config(row, &row_set, 400.);
+            router
+        };
+        let mut router = open();
+        fingers(&mut router, &hit, p(-4., 12.), 10, 0.);
+        assert_eq!(router.row(row).unwrap().offset(), 0., "a slanted scroll never pulls the row");
+        assert!(router.scroll_offset(list).y > 0.);
+
+        let mut router = open();
+        router.scroll(&scroll(ScrollPhase::Began, Point::default(), 0.), &hit);
+        let out = router.scroll(&scroll(ScrollPhase::Changed, p(30., 0.), 0.01), &hit);
+        assert!(row_events(&out).is_empty(), "no action to the left");
+        assert!(events(&out).iter().any(|(n, e)| *n == list && matches!(e, GestureEvent::SwipePage(_))));
+    }
+
+    #[test]
+    fn a_page_swipe_tells_a_short_release_from_a_cancel() {
+        let node = NodeId(1);
+        let set = GestureSet { swipe_page: true, ..GestureSet::default() };
+        let hit = [HitEntry { node, gestures: &set, bounds: BOUNDS }];
+        let finish = |dx: f32, phase: ScrollPhase| {
+            let mut router = GestureRouter::default();
+            router.scroll(&scroll(ScrollPhase::Began, Point::default(), 0.), &hit);
+            router.scroll(&scroll(ScrollPhase::Changed, p(-dx, 0.), 0.01), &hit);
+            // Held still, so no fling carries it.
+            router.scroll(&scroll(ScrollPhase::Changed, Point::default(), 1.), &hit);
+            let out = router.scroll(&scroll(phase, Point::default(), 1.2), &hit);
+            match events(&out).last() {
+                Some((_, GestureEvent::SwipePage(e))) => *e,
+                other => panic!("{other:?}"),
+            }
+        };
+        let turned = finish(300., ScrollPhase::Ended);
+        assert_eq!((turned.phase, turned.end, turned.travel), (GesturePhase::Ended, Some(SwipeEnd::Committed), 300.));
+        let short = finish(70., ScrollPhase::Ended);
+        assert_eq!((short.phase, short.end, short.travel), (GesturePhase::Cancelled, Some(SwipeEnd::FellShort), 70.));
+        let taken = finish(70., ScrollPhase::Cancelled);
+        assert_eq!((taken.phase, taken.end), (GesturePhase::Cancelled, Some(SwipeEnd::Cancelled)));
     }
 
     // The pointer arena.

@@ -430,6 +430,12 @@ impl Inner {
                 (inner.wake())(cx);
                 return;
             }
+            if inner.backend.picker_key(id, &event.keystroke) {
+                cx.stop_propagation();
+                window.refresh();
+                (inner.wake())(cx);
+                return;
+            }
             if inner.backend.access_key_input(id, &event.keystroke) {
                 cx.stop_propagation();
                 window.refresh();
@@ -1398,6 +1404,7 @@ impl Inner {
             div().size_full().child(element).children(ghosts).into_any_element()
         };
         let menu = state.menus.get(&id).map(|m| build.menu(m, window));
+        let picker = build.emoji_picker(window);
         let key_tips = self.backend.key_tip_layer(id, window.viewport_size().height.as_f32());
         let body_font = state.theme.window_theme(id).fonts.body.clone();
         // Text nothing sized is the look's body style (Adwaita and Fluent set it at 14 px), not
@@ -1486,6 +1493,7 @@ impl Inner {
                 }
                 fresh.clear_swallow(id);
                 fresh.invoker.borrow_mut().remove(&id);
+                fresh.forget_menu(id);
                 if fresh.hide_key_tips(id) {
                     window.refresh();
                 }
@@ -1493,6 +1501,7 @@ impl Inner {
             })
             .capture_key_down(move |_, _, _| {
                 keyed.invoker.borrow_mut().remove(&id);
+                keyed.forget_menu(id);
             })
             // Buttons, overlays and window drag areas occlude or stop their presses. One that gets
             // here, moved no focus and fell outside the focused drawn control landed on content
@@ -1671,6 +1680,7 @@ impl Inner {
             .children(overlay)
             .children(key_tips)
             .children(menu)
+            .children(picker)
             .into_any_element()
     }
 

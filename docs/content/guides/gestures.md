@@ -104,10 +104,15 @@ the zoom crosses 100%:
 
 - `.on_rotate` gives `RotateEvent { degrees }`, the change since the last event. Counterclockwise
   is positive.
-- `.on_swipe_page` gives `SwipePageEvent { direction, progress, phase }` for a two-finger
-  horizontal swipe between pages, `Back` or `Forward`. `progress` runs from 0 to 1 while the
-  fingers track. `Ended` means that the swipe committed, and `Cancelled` means that it fell back.
+- `.on_swipe_page` gives `SwipePageEvent { direction, progress, travel, phase, end }` for a
+  two-finger horizontal swipe between pages, `Back` or `Forward`. `progress` runs from 0 to 1
+  while the fingers track, and `travel` is the same movement in points, positive to the right.
+  `Ended` means that the swipe committed, and `Cancelled` means that it fell back.
   On macOS, it follows the user's **Swipe between pages** setting.
+- The last `SwipePageEvent` says in `end` how the swipe finished: `SwipeEnd::Committed`,
+  `FellShort` when the fingers lifted too early, or `Cancelled` when the gesture was taken away.
+  An app with a shorter distance of its own can act on `FellShort` by its `travel`, and never on
+  `Cancelled`. AppKit doesn't tell the last two apart, so macOS reports both as `Cancelled`.
 - `.on_force_click` is a deep press on a Force Touch trackpad. `.on_smart_magnify` is the
   two-finger double tap.
 
@@ -197,7 +202,8 @@ it's `scrollRectToVisible:` on the element's view.
 
 Swipe actions on list rows come from the list (`list(..).row_actions(|key, cx| ..)`) instead of
 a gesture handler. macOS builds them from the table's delegate, and the API is shaped so that a
-misuse doesn't compile. For the example, see
+misuse doesn't compile. `RowActions::swipe_to_act` makes the swipe itself the action, such as a
+swipe on a message that replies to it. For the examples, see
 [virtualization](virtualization.md#selection-activation-and-row-actions).
 
 ## Haptics

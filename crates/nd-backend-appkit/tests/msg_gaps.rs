@@ -58,6 +58,7 @@ mod gaps {
         toolbar_icon_patch(&rig, &mut c);
         presses_through_media(&rig, &mut c);
         menu_icons(&mut c);
+        menu_button_row(&mut c);
         if c.0 == 0 {
             println!("ND_MSG_GAPS_OK");
             std::process::exit(0);
@@ -645,6 +646,28 @@ mod gaps {
                 ),
             );
         }
+    }
+
+    fn menu_button_row(c: &mut Checks) {
+        use nd_components::{ContextMenu, MenuButton};
+        let mtm = nd_backend_appkit::objc2_foundation::MainThreadMarker::new().expect("main thread");
+        let menu = ContextMenu::default().buttons(
+            "Add Reaction",
+            [
+                MenuButton::emoji("Heart", "\u{2764}", Photos).selected(true),
+                MenuButton::icon("More Reactions", Icon::Ellipsis, Photos).enabled(false),
+            ],
+        );
+        let menu = nd_backend_appkit::context_menu(mtm, menu, &[]);
+        let row = menu.itemAtIndex(0).expect("a row");
+        let sub = row.submenu().expect("the buttons are a submenu");
+        let (heart, more) = (sub.itemAtIndex(0).expect("heart"), sub.itemAtIndex(1).expect("more"));
+        c.check(row.title().to_string() == "Add Reaction", "menu buttons: the submenu has the row's name");
+        c.check(
+            heart.title().to_string() == "\u{2764} Heart" && heart.state() == 1,
+            "menu buttons: an emoji leads its name, the selected one is checked",
+        );
+        c.check(more.image().is_some() && !more.isEnabled(), "menu buttons: an icon button has its symbol");
     }
 
     /// Posts a click at the middle of `test_id` through the window's `sendEvent:`, which is where

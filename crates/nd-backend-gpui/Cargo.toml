@@ -117,6 +117,11 @@ harness = false
 name = "drop_targets"
 harness = false
 
+# Menu button rows, the emoji picker an app opens, and rows that act on a swipe.
+[[test]]
+name = "reactions"
+harness = false
+
 # Row swipe actions on the GPUI presenter.
 [[test]]
 name = "row_actions"

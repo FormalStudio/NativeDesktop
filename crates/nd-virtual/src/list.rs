@@ -198,6 +198,8 @@ pub struct RowActionsSpec {
     pub trailing: Vec<RowActionSpec>,
     /// Swiping this edge all the way runs its first action.
     pub full_swipe: Option<RowEdge>,
+    /// The row acts on release past this many points instead of staying open.
+    pub act_at: Option<f32>,
 }
 
 /// Hung on each rendered row's root by [`RowView`], so presenters know which row a child is.
@@ -316,6 +318,7 @@ pub struct RowActions {
     leading: Vec<RowAction>,
     trailing: Vec<RowAction>,
     full_swipe: Option<RowEdge>,
+    act_at: Option<f32>,
 }
 
 impl RowActions {
@@ -341,11 +344,22 @@ impl RowActions {
         self
     }
 
+    /// Swipe to act, as a chat replies to a message: the row follows the fingers and shows its
+    /// edge's first action beside it, by icon. Pulled `distance` the action is armed and drawn
+    /// filled. Lifting the fingers then runs it, lifting them earlier does not, and the row
+    /// springs back either way. Only the first action of each edge counts, and `full_swipe` does
+    /// nothing.
+    pub fn swipe_to_act(mut self, distance: Pixels) -> Self {
+        self.act_at = Some(distance.as_f32());
+        self
+    }
+
     fn spec(&self) -> RowActionsSpec {
         RowActionsSpec {
             leading: self.leading.iter().map(|a| a.spec.clone()).collect(),
             trailing: self.trailing.iter().map(|a| a.spec.clone()).collect(),
             full_swipe: self.full_swipe,
+            act_at: self.act_at,
         }
     }
 
@@ -1015,6 +1029,7 @@ impl<K: RowKey> Render for RowView<K> {
             leading: width(spec.leading.len()),
             trailing: width(spec.trailing.len()),
             full_swipe: spec.full_swipe,
+            act_at: spec.act_at,
         };
         let row = self.row;
         let list_weak = self.list.clone();
@@ -1027,7 +1042,7 @@ impl<K: RowKey> Render for RowView<K> {
                 });
                 if e.full
                     && e.phase == nd_gesture::GesturePhase::Ended
-                    && let Some(edge) = e.open
+                    && let Some(edge) = e.armed
                     && let Some(list) = list_weak.upgrade()
                 {
                     let state = ListState { inner: list };
@@ -1035,7 +1050,8 @@ impl<K: RowKey> Render for RowView<K> {
                 }
             },
         );
-        let wrapper = if swipe == 0. {
+        // The backend draws a swipe-to-act row's one affordance, in its look.
+        let wrapper = if swipe == 0. || spec.act_at.is_some() {
             wrapper
         } else {
             let button = |a: &RowAction, edge: RowEdge, index: usize| {

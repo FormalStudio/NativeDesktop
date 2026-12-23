@@ -205,12 +205,12 @@ impl Recents {
     }
 }
 
-/// `$XDG_STATE_HOME/nd/emoji-recents`, shared by every nd app as GTK shares its own.
+/// `$XDG_STATE_HOME/nd/emoji-recents` (in `%LOCALAPPDATA%` on Windows), shared by every nd app as GTK shares its own.
 fn recents_path() -> Option<PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
+    let state = std::env::var_os("XDG_STATE_HOME").filter(|s| !s.is_empty()).map(PathBuf::from).or_else(|| {
+        let (var, under) = if cfg!(target_os = "windows") { ("LOCALAPPDATA", "") } else { ("HOME", ".local/state") };
+        std::env::var_os(var).map(|h| PathBuf::from(h).join(under))
+    })?;
     Some(state.join("nd").join("emoji-recents"))
 }
 
@@ -253,6 +253,8 @@ pub(crate) struct Picker {
     highlight: Option<usize>,
     tone: SkinTone,
     tones_open: bool,
+    /// The tone the keyboard is on, an index into `TONES`, while it is in the tone row.
+    tone_hot: Option<usize>,
     items: Rc<Vec<&'static Emoji>>,
     scroll: UniformListScrollHandle,
 }
@@ -267,6 +269,7 @@ impl Picker {
             highlight: None,
             tone,
             tones_open: false,
+            tone_hot: None,
             items: Rc::default(),
             scroll: UniformListScrollHandle::new(),
         };
@@ -318,10 +321,55 @@ impl Picker {
         Some(self.shown(e).as_str())
     }
 
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// The name of the emoji the keyboard or the pointer is on.
+    pub fn highlighted(&self) -> Option<&'static str> {
+        self.highlight.and_then(|h| self.items.get(h)).map(|e| e.name())
+    }
+
+    fn toggle_tones(&mut self) {
+        self.tones_open = !self.tones_open;
+        self.tone_hot = None;
+    }
+
+    fn set_tone(&mut self, tone: SkinTone) {
+        self.tone = tone;
+        self.tones_open = false;
+        self.tone_hot = None;
+        with_recents(|r| {
+            r.tone = tone;
+            save(r);
+        });
+    }
+
+    /// A key while the keyboard is in the tone row. `None` leaves the row and the key to the grid.
+    fn tone_key(&mut self, key: &str, at: usize) -> Option<()> {
+        match key {
+            "left" => self.tone_hot = Some(at.saturating_sub(1)),
+            "right" => self.tone_hot = Some((at + 1).min(TONES.len() - 1)),
+            "enter" | "down" | "space" => self.set_tone(TONES[at]),
+            "up" => {}
+            "escape" => self.toggle_tones(),
+            _ => {
+                self.toggle_tones();
+                return None;
+            }
+        }
+        Some(())
+    }
+
     pub fn key(&mut self, ks: &Keystroke) -> Outcome {
         let m = ks.modifiers;
         if m.control || m.alt || m.platform || m.function {
             return Outcome::Pass;
+        }
+        if let Some(at) = self.tone_hot
+            && self.tone_key(&ks.key, at).is_some()
+        {
+            return Outcome::Handled;
         }
         let page = (COLUMNS * ROWS) as isize;
         match ks.key.as_str() {
@@ -333,6 +381,11 @@ impl Picker {
             "enter" => return self.chosen().map_or(Outcome::Handled, Outcome::Pick),
             "left" => self.step(-1),
             "right" => self.step(1),
+            // Past the top row, up reaches the skin tones.
+            "up" if self.highlight.is_some_and(|h| h < COLUMNS) => {
+                self.tones_open = true;
+                self.tone_hot = TONES.iter().position(|t| *t == self.tone).or(Some(0));
+            }
             "up" => self.step(-(COLUMNS as isize)),
             "down" => self.step(COLUMNS as isize),
             "pageup" => self.step(-page),
@@ -383,6 +436,18 @@ pub(crate) struct Host {
     #[cfg(target_os = "linux")]
     pub dark: bool,
     pub time: Option<f64>,
+}
+
+/// How tall the popover is with its tone row closed.
+pub(crate) fn height(look: FormLook) -> f32 {
+    let lines = look.line_height.as_f32() * 2.;
+    look.entry_height().as_f32()
+        + CELL * ROWS as f32
+        + TAB
+        + lines
+        + look.gap.as_f32() * 4.
+        + look.popover_inset.as_f32() * 4.
+        + 2.
 }
 
 /// The open picker as a light-dismiss popover over the window, its `corner` at `at` (window
@@ -474,7 +539,7 @@ pub(crate) fn popover(
             .aria_expanded(picker.tones_open)
             .child(hand(picker.tone))
             .on_click(move |_, window, _| {
-                with(&mut |p| p.tones_open = !p.tones_open);
+                with(&mut |p| p.toggle_tones());
                 refresh(window);
             })
     };
@@ -494,19 +559,13 @@ pub(crate) fn popover(
                     .cursor(look.cursor)
                     .hover(move |s| s.bg(look.fill_hover))
                     .when(tone == picker.tone, |d| d.bg(look.fill_active))
+                    .when(picker.tone_hot == Some(i), |d| d.border_2().border_color(look.focus_ring))
                     .role(gpui::Role::RadioButton)
                     .aria_label(tone_name(tone))
                     .aria_selected(tone == picker.tone)
                     .child(hand(tone))
                     .on_click(move |_, window, _| {
-                        with(&mut |p| {
-                            p.tone = tone;
-                            p.tones_open = false;
-                        });
-                        with_recents(|r| {
-                            r.tone = tone;
-                            save(r);
-                        });
+                        with(&mut |p| p.set_tone(tone));
                         refresh(window);
                     }),
             )
@@ -826,6 +885,25 @@ mod tests {
     }
 
     #[test]
+    fn up_from_the_top_row_reaches_the_skin_tones() {
+        let mut p = picker();
+        p.key(&key("down"));
+        p.key(&key("up"));
+        assert!(p.tones_open);
+        p.key(&key("right"));
+        p.key(&key("right"));
+        assert!(matches!(p.key(&key("enter")), Outcome::Handled), "Return takes the tone, not an emoji");
+        assert_eq!((p.tone, p.tones_open), (SkinTone::MediumLight, false));
+        p.key(&key("up"));
+        p.key(&key("right"));
+        assert!(matches!(p.key(&key("escape")), Outcome::Handled), "Escape leaves the tones first");
+        assert_eq!((p.tone, p.tones_open), (SkinTone::MediumLight, false));
+        p.key(&key("up"));
+        p.key(&typed("c"));
+        assert_eq!((p.query.as_str(), p.tones_open), ("c", false), "typing searches from there too");
+    }
+
+    #[test]
     fn arrows_move_by_cell_and_row_and_tab_cycles_groups() {
         let mut p = picker();
         p.key(&key("right"));
@@ -834,8 +912,10 @@ mod tests {
         p.key(&key("down"));
         assert_eq!(p.highlight, Some(1 + COLUMNS));
         p.key(&key("up"));
-        p.key(&key("up"));
-        assert_eq!(p.highlight, Some(0), "clamped at the top");
+        assert_eq!(p.highlight, Some(1));
+        p.key(&key("left"));
+        p.key(&key("left"));
+        assert_eq!(p.highlight, Some(0), "clamped at the start");
         let first = p.items[1];
         p.key(&key("right"));
         assert!(matches!(p.key(&key("enter")), Outcome::Pick(e) if e == first.as_str()));

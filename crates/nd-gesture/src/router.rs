@@ -625,7 +625,9 @@ impl GestureRouter {
                         fallback = Some(node);
                     }
                 }
-                Candidate::Row(node, width) if axis == Axis::Horizontal => {
+                Candidate::Row(node, width)
+                    if axis == Axis::Horizontal && self.rows.get(&node).is_none_or(|row| row.takes(-along)) =>
+                {
                     self.open_row(node, width, time, out);
                     return Some(Route::Row(node));
                 }
@@ -807,5 +809,11 @@ impl GestureRouter {
 }
 
 fn close_event(row: &RowSwipe) -> RowSwipeEvent {
-    RowSwipeEvent { offset: row.offset(), phase: crate::events::GesturePhase::Changed, open: None, full: false }
+    RowSwipeEvent {
+        offset: row.offset(),
+        phase: crate::events::GesturePhase::Changed,
+        open: None,
+        armed: None,
+        full: false,
+    }
 }

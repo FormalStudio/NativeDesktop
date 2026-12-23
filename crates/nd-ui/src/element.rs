@@ -790,7 +790,8 @@ impl Div {
     }
 
     /// A two-finger horizontal swipe between pages (back and forward). On macOS it follows the
-    /// user's "Swipe between pages" setting.
+    /// user's "Swipe between pages" setting. Act on `event.end`: a gesture that was cancelled is
+    /// not a short release.
     pub fn on_swipe_page(mut self, handler: impl Fn(&SwipePageEvent, &mut Window, &mut App) + 'static) -> Self {
         self.gestures.swipe_page = true;
         self.on(handler)

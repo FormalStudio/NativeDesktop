@@ -48,6 +48,8 @@ struct Swipe {
     /// The revealed edge's actions, one slot each.
     actions: Retained<NSView>,
     built: Option<RowEdge>,
+    /// The swipe-to-act affordance was built in its armed look.
+    armed: bool,
 }
 
 thread_local! {
@@ -270,12 +272,13 @@ impl NdTableView {
                 leading: width(&spec.leading),
                 trailing: width(&spec.trailing),
                 full_swipe: spec.full_swipe,
+                act_at: spec.act_at,
             };
             let motion = RowSwipe::new(config, row_view.bounds().size.width as f32);
             let actions = NSView::new(self.mtm());
             row_view.addSubview(&actions);
             OPEN.set(Some(Weak::from(self)));
-            *swipe = Some(Swipe { row, spec, motion, row_view, actions, built: None });
+            *swipe = Some(Swipe { row, spec, motion, row_view, actions, built: None, armed: false });
         }
         if let Some(s) = swipe.as_mut() {
             s.motion.begin(time);
@@ -301,7 +304,7 @@ impl NdTableView {
             let mut swipe = self.ivars().swipe.borrow_mut();
             let Some(s) = swipe.as_mut() else { return };
             let event = s.motion.end(time);
-            let invoked = event.full.then_some(event.open).flatten().map(|edge| (s.row, edge));
+            let invoked = event.full.then_some(event.armed).flatten().map(|edge| (s.row, edge));
             if invoked.is_some() {
                 s.motion.close(time);
             }
@@ -407,6 +410,35 @@ impl NdTableView {
         ivars.clock.get().inspect(|c| c.set_animating(false));
     }
 
+    /// The affordance of a swipe-to-act row in the gap the content leaves, sliding in with it and
+    /// fading in up to the distance that arms it.
+    fn apply_act(&self, s: &mut Swipe, edge: Option<RowEdge>) {
+        let (offset, armed) = (f64::from(s.motion.offset()), s.motion.armed().is_some());
+        if edge != s.built || armed != s.armed {
+            for v in s.actions.subviews().iter() {
+                v.removeFromSuperview();
+            }
+            let spec = match edge {
+                Some(RowEdge::Leading) => s.spec.leading.first(),
+                Some(RowEdge::Trailing) => s.spec.trailing.first(),
+                None => None,
+            };
+            if let Some(spec) = spec {
+                s.actions.addSubview(&badge(self.mtm(), spec, armed));
+            }
+            (s.built, s.armed) = (edge, armed);
+        }
+        let Some(edge) = edge else { return };
+        let bounds = s.row_view.bounds().size;
+        let at = f64::from(s.spec.act_at.unwrap_or(1.)).max(1.);
+        let x = if edge == RowEdge::Leading { -at } else { bounds.width };
+        s.actions.setFrame(NSRect::new(NSPoint::new(x, 0.), NSSize::new(at, bounds.height)));
+        s.actions.setAlphaValue((offset.abs() / at).min(1.));
+        for v in s.actions.subviews().iter() {
+            v.setFrameOrigin(NSPoint::new((at - BADGE) / 2., (bounds.height - BADGE) / 2.));
+        }
+    }
+
     /// Moves the row's cells by the swipe's offset and lays the revealed actions out beside them,
     /// each at its full width, so they slide rather than shrink.
     fn apply(&self, s: &mut Swipe) {
@@ -419,6 +451,9 @@ impl NdTableView {
         } else {
             None
         };
+        if s.spec.act_at.is_some() {
+            return self.apply_act(s, edge);
+        }
         if edge != s.built {
             for v in s.actions.subviews().iter() {
                 v.removeFromSuperview();
@@ -465,6 +500,58 @@ impl NdTableView {
             }
         }
     }
+}
+
+/// The diameter of a swipe-to-act row's affordance.
+const BADGE: f64 = 28.;
+
+/// A swipe-to-act row's affordance, filled once it is armed.
+fn badge(mtm: MainThreadMarker, spec: &RowActionSpec, armed: bool) -> Retained<NSView> {
+    let view = NSView::new(mtm);
+    view.setWantsLayer(true);
+    let accent = match spec.tint.filter(|t| t.a > 0.01) {
+        Some(t) => {
+            let c = t.to_rgb();
+            NSColor::colorWithSRGBRed_green_blue_alpha(c.r.into(), c.g.into(), c.b.into(), c.a.into())
+        }
+        None if spec.destructive => NSColor::systemRedColor(),
+        None => NSColor::controlAccentColor(),
+    };
+    let (fill, ink) = if armed {
+        (accent, NSColor::whiteColor())
+    } else {
+        (NSColor::quaternaryLabelColor(), NSColor::secondaryLabelColor())
+    };
+    if let Some(layer) = view.layer() {
+        layer.setCornerRadius(BADGE / 2.);
+        layer.setBackgroundColor(Some(&fill.CGColor()));
+    }
+    view.setFrameSize(NSSize::new(BADGE, BADGE));
+    let art: Retained<NSView> = match spec.icon.as_deref().and_then(crate::icons::symbol) {
+        Some(image) => {
+            let config =
+                NSImageSymbolConfiguration::configurationWithPointSize_weight(NSFont::systemFontSize(), unsafe {
+                    NSFontWeightRegular
+                });
+            let image = image.imageWithSymbolConfiguration(&config).unwrap_or(image);
+            let icon = NSImageView::imageViewWithImage(&image, mtm);
+            icon.setImageScaling(NSImageScaling::ScaleNone);
+            icon.setContentTintColor(Some(&ink));
+            icon.sizeToFit();
+            icon.into_super().into_super()
+        }
+        None => {
+            let label = NSTextField::labelWithString(&NSString::from_str(&spec.title), mtm);
+            label.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
+            label.setTextColor(Some(&ink));
+            label.sizeToFit();
+            label.into_super().into_super()
+        }
+    };
+    let size = art.frame().size;
+    art.setFrameOrigin(NSPoint::new((BADGE - size.width) / 2., (BADGE - size.height) / 2.));
+    view.addSubview(&art);
+    view
 }
 
 /// One action's slot: its fill, its icon over its title.

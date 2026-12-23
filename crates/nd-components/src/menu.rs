@@ -53,6 +53,67 @@ pub enum MenuItem {
     Submenu(Menu),
     Separator,
     Role(MenuRole),
+    /// A row of small buttons: the quick reactions at the top of a message's menu, or cut, copy
+    /// and paste as icons. The arrows move along it and Enter chooses, as on any other row. Where
+    /// the platform draws the menu itself (macOS) it is a submenu titled `label`.
+    Buttons {
+        /// What the row is, for screen readers and the macOS submenu.
+        label: SharedString,
+        buttons: Vec<MenuButton>,
+    },
+}
+
+/// What a [`MenuButton`] shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuButtonFace {
+    Icon(Icon),
+    /// Text drawn at the size of an icon, meant for one emoji.
+    Emoji(SharedString),
+}
+
+/// One button of a [`MenuItem::Buttons`] row.
+pub struct MenuButton {
+    /// Its name for screen readers, and its title in the macOS submenu.
+    pub label: SharedString,
+    pub face: MenuButtonFace,
+    pub action: Box<dyn Action>,
+    pub enabled: bool,
+    /// Drawn filled: the reaction already given, the format in effect.
+    pub selected: bool,
+}
+
+impl MenuButton {
+    pub fn icon(label: impl Into<SharedString>, icon: Icon, action: impl Action) -> Self {
+        Self::new(label.into(), MenuButtonFace::Icon(icon), Box::new(action))
+    }
+
+    pub fn emoji(label: impl Into<SharedString>, emoji: impl Into<SharedString>, action: impl Action) -> Self {
+        Self::new(label.into(), MenuButtonFace::Emoji(emoji.into()), Box::new(action))
+    }
+
+    fn new(label: SharedString, face: MenuButtonFace, action: Box<dyn Action>) -> Self {
+        Self { label, face, action, enabled: true, selected: false }
+    }
+
+    pub fn enabled(mut self, on: bool) -> Self {
+        self.enabled = on;
+        self
+    }
+
+    pub fn selected(mut self, on: bool) -> Self {
+        self.selected = on;
+        self
+    }
+
+    fn duplicate(&self) -> Self {
+        Self {
+            label: self.label.clone(),
+            face: self.face.clone(),
+            action: self.action.boxed_clone(),
+            enabled: self.enabled,
+            selected: self.selected,
+        }
+    }
 }
 
 impl MenuItem {
@@ -77,6 +138,10 @@ impl MenuItem {
 
     pub fn role(role: MenuRole) -> Self {
         MenuItem::Role(role)
+    }
+
+    pub fn buttons(label: impl Into<SharedString>, buttons: impl IntoIterator<Item = MenuButton>) -> Self {
+        MenuItem::Buttons { label: label.into(), buttons: buttons.into_iter().collect() }
     }
 
     pub fn icon(mut self, with: Icon) -> Self {
@@ -206,13 +271,19 @@ impl ContextMenu {
         self
     }
 
+    /// A row of small buttons; see [`MenuItem::Buttons`].
+    pub fn buttons(mut self, label: impl Into<SharedString>, buttons: impl IntoIterator<Item = MenuButton>) -> Self {
+        self.items.push(MenuItem::buttons(label, buttons));
+        self
+    }
+
     pub fn entry(mut self, item: MenuItem) -> Self {
         self.items.push(item);
         self
     }
 }
 
-/// `items` without the submenus that hold nothing, and without the separators that leaves
+/// `items` without the submenus and button rows that hold nothing, and without the separators that leaves
 /// leading, trailing or doubled. AppKit shows an empty submenu's row with its chevron and opens
 /// nothing on hover, as a note's Move To does with no folder to move to.
 pub(crate) fn prune(items: Vec<MenuItem>) -> Vec<MenuItem> {
@@ -226,6 +297,7 @@ pub(crate) fn prune(items: Vec<MenuItem>) -> Vec<MenuItem> {
                 }
                 MenuItem::Submenu(sub)
             }
+            MenuItem::Buttons { buttons, .. } if buttons.is_empty() => continue,
             other => other,
         };
         if matches!(item, MenuItem::Separator) && out.last().is_none_or(|last| matches!(last, MenuItem::Separator)) {
@@ -263,6 +335,9 @@ impl MenuItem {
             MenuItem::Submenu(menu) => MenuItem::Submenu(menu.duplicate()),
             MenuItem::Separator => MenuItem::Separator,
             MenuItem::Role(role) => MenuItem::Role(*role),
+            MenuItem::Buttons { label, buttons } => {
+                MenuItem::Buttons { label: label.clone(), buttons: buttons.iter().map(MenuButton::duplicate).collect() }
+            }
         }
     }
 }

@@ -1121,6 +1121,13 @@ impl<'a> Build<'a> {
             gestures.row_config(self.window_id, id, &props.gestures, row);
         }
         let mut children = children;
+        if props.gestures.row_swipe.is_some_and(|swipe| swipe.act_at.is_some())
+            && let Some(tag) = props.scope.as_ref().and_then(|s| s.get::<nd_virtual::RowTag>())
+            && let Some(spec) = &tag.actions
+        {
+            let theme = self.theme();
+            children.splice(0..0, crate::row_swipe::affordance(gestures, self.window_id, id, spec, &theme));
+        }
         if props.reports_size {
             children.push(self.size_reporter(id));
         }

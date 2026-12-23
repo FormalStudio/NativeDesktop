@@ -667,6 +667,13 @@ impl Gestures {
             .set_row_config(node, set, width);
     }
 
+    /// How far a swiped row's content is pulled, and whether a release runs its action.
+    pub fn row_pull(&self, window: WindowId, node: NodeId) -> Option<(f32, bool)> {
+        let windows = self.windows.borrow();
+        let row = windows.get(&window)?.router.row(node)?;
+        Some((row.offset(), row.armed().is_some()))
+    }
+
     pub fn forget_window(&self, window: WindowId) {
         self.windows.borrow_mut().remove(&window);
     }

@@ -25,7 +25,8 @@ use std::time::Duration;
 
 use nd_components::services::{AlertCallback, ChromeServices, OpenCallback, SaveCallback};
 use nd_components::{
-    AboutPanel, Alert, ContextMenu, ImageFit, ImagePipeline, ImageProps, Menu, MenuItem, OpenDialog, SaveDialog,
+    AboutPanel, Alert, ContextMenu, ImageFit, ImagePipeline, ImageProps, Menu, MenuButton, MenuButtonFace, MenuItem,
+    OpenDialog, SaveDialog,
 };
 use nd_core::semantic::{Role, SemanticNode};
 use nd_core::time::Instant;
@@ -169,7 +170,7 @@ pub(crate) fn hover_tip<E: StatefulInteractiveElement + ParentElement>(
 pub(crate) const HERO_PRIORITY: usize = 0;
 pub(crate) const TOAST_PRIORITY: usize = 1;
 pub(crate) const PANEL_PRIORITY: usize = 10;
-const MENU_PRIORITY: usize = usize::MAX;
+pub(crate) const MENU_PRIORITY: usize = usize::MAX;
 /// A drag's picture, over everything but the context menu.
 pub(crate) const DRAG_PRIORITY: usize = MENU_PRIORITY - 1;
 
@@ -197,6 +198,9 @@ pub(crate) struct MenuOverlay {
     pub open: Vec<usize>,
     /// The row the keyboard is on, in the innermost open level.
     pub hot: Option<usize>,
+    /// The button the keyboard is on while `hot` is a row of them. Kept as it passes other rows,
+    /// so up and down keep their column.
+    column: usize,
     /// Bumped by every hover and key, so a delayed submenu switch from an older hover lapses.
     pub hover_generation: u64,
     /// The levels the pointer is over, by depth.
@@ -229,6 +233,7 @@ impl MenuOverlay {
             content,
             open: Vec::new(),
             hot: None,
+            column: 0,
             hover_generation: 0,
             pointer_in: Default::default(),
             pointer: None,
@@ -263,24 +268,63 @@ impl MenuOverlay {
         self.shortcuts.iter().find(|(a, _)| a.partial_eq(action)).map(|(_, keys)| keys.clone())
     }
 
+    /// The items of the innermost open level; none in a presenter's menu.
+    fn level(&self) -> &[MenuItem] {
+        let MenuContent::Actions(items) = &self.content else { return &[] };
+        let mut level: &[MenuItem] = items;
+        for &at in &self.open {
+            let Some(MenuItem::Submenu(sub)) = level.get(at) else { break };
+            level = &sub.items;
+        }
+        level
+    }
+
+    /// The buttons of row `at` in the innermost open level, when it is a row of them.
+    fn buttons_at(&self, at: usize) -> Option<&[MenuButton]> {
+        match self.level().get(at) {
+            Some(MenuItem::Buttons { buttons, .. }) => Some(buttons),
+            _ => None,
+        }
+    }
+
+    /// The keyboard came to the row it is on: in a row of buttons, the enabled one nearest its
+    /// column takes it.
+    fn land(&mut self) {
+        let Some(buttons) = self.hot.and_then(|h| self.buttons_at(h)) else { return };
+        let near = (0..buttons.len()).filter(|&i| buttons[i].enabled).min_by_key(|&i| i.abs_diff(self.column));
+        self.column = near.unwrap_or(0);
+    }
+
+    /// Moves along the row of buttons `at`, wrapping. False when `at` is no such row, or when
+    /// `forward` is false and the keyboard is on its first button in a submenu, where Left closes
+    /// the submenu.
+    fn along(&mut self, at: usize, forward: bool) -> bool {
+        let Some(buttons) = self.buttons_at(at) else { return false };
+        let enabled: Vec<usize> = (0..buttons.len()).filter(|&i| buttons[i].enabled).collect();
+        let Some(now) = enabled.iter().position(|&i| i == self.column) else { return false };
+        if !forward && now == 0 && !self.open.is_empty() {
+            return false;
+        }
+        let n = enabled.len();
+        self.column = enabled[if forward { (now + 1) % n } else { (now + n - 1) % n }];
+        true
+    }
+
     /// The rows of the innermost open level.
     fn innermost(&self) -> Vec<KeyRow> {
         match &self.content {
-            MenuContent::Actions(items) => {
-                let mut level: &[MenuItem] = items;
-                for &at in &self.open {
-                    let Some(MenuItem::Submenu(sub)) = level.get(at) else { break };
-                    level = &sub.items;
-                }
-                level
-                    .iter()
-                    .map(|item| match item {
-                        MenuItem::Action { enabled, label, .. } => (*enabled, false, label.clone()),
-                        MenuItem::Submenu(sub) => (true, true, sub.title.clone()),
-                        MenuItem::Separator | MenuItem::Role(_) => (false, false, SharedString::default()),
-                    })
-                    .collect()
-            }
+            MenuContent::Actions(_) => self
+                .level()
+                .iter()
+                .map(|item| match item {
+                    MenuItem::Action { enabled, label, .. } => (*enabled, false, label.clone()),
+                    MenuItem::Submenu(sub) => (true, true, sub.title.clone()),
+                    MenuItem::Buttons { buttons, .. } => {
+                        (buttons.iter().any(|b| b.enabled), false, SharedString::default())
+                    }
+                    MenuItem::Separator | MenuItem::Role(_) => (false, false, SharedString::default()),
+                })
+                .collect(),
             MenuContent::Rows(rows, _) => rows
                 .iter()
                 .map(|row| match row {
@@ -293,13 +337,10 @@ impl MenuOverlay {
 
     /// The action of row `at` in the innermost open level.
     fn action_at(&self, at: usize) -> Option<Box<dyn gpui::Action>> {
-        let MenuContent::Actions(items) = &self.content else { return None };
-        let mut level: &[MenuItem] = items;
-        for &open in &self.open {
-            let Some(MenuItem::Submenu(sub)) = level.get(open) else { return None };
-            level = &sub.items;
-        }
-        match level.get(at) {
+        match self.level().get(at) {
+            Some(MenuItem::Buttons { buttons, .. }) => {
+                buttons.get(self.column).filter(|b| b.enabled).map(|b| b.action.boxed_clone())
+            }
             Some(MenuItem::Action { action, enabled: true, .. }) => Some(action.boxed_clone()),
             _ => None,
         }
@@ -333,6 +374,9 @@ fn chevron_right(color: gpui::Hsla) -> AnyElement {
         glyph(Glyph::ChevronRight, px(12.), color, px(1.))
     }
 }
+
+/// A menu row's button, its focus ring included.
+const BUTTON: f32 = 38.;
 
 /// How long the pointer stays off the menu before its open submenus close: Windows' default
 /// MenuShowDelay, which WinUI's CascadingMenuHelper reads.
@@ -808,6 +852,87 @@ impl Build<'_> {
         element.into_any_element()
     }
 
+    /// A row of buttons in a menu, `lit` the one the keyboard is on. GNOME's are round and spread
+    /// over the menu's width, as its emoji and zoom rows are; WinUI's are CommandBarFlyout's
+    /// primary commands, on the control radius from the leading edge.
+    fn menu_buttons(
+        &self,
+        row: usize,
+        buttons: &[MenuButton],
+        lit: Option<usize>,
+        surface: gpui::Hsla,
+        theme: &nd_theme::Theme,
+    ) -> gpui::Stateful<gpui::Div> {
+        let look = crate::forms::FormLook::of(theme);
+        let fluent = theme.preset == nd_theme::Preset::Fluent;
+        let (hovered, pressed) =
+            if fluent { (look.subtle_hover, look.subtle_active) } else { (theme.hover(surface), theme.hover(surface)) };
+        // The ring needs a gap to show on the accent fill, so the fill sits 3 px inside it.
+        let inner = if fluent { look.radius } else { px(BUTTON / 2. - 3.) };
+        let line = div().id(ElementId::Integer(row as u64)).flex().flex_row().items_center().px(px(4.));
+        let line = if fluent { line.gap(px(2.)) } else { line.justify_between() };
+        line.children(buttons.iter().enumerate().map(|(i, b)| {
+            let lit = lit == Some(i);
+            let group = SharedString::from(format!("nd-menu-button-{row}-{i}"));
+            let ink = match (b.enabled, b.selected) {
+                (false, _) => theme.text.tertiary,
+                (true, true) => theme.text.on_accent,
+                (true, false) => theme.text.primary,
+            };
+            let face = match &b.face {
+                MenuButtonFace::Icon(icon) => {
+                    let art = crate::nav::icon_glyph(Some(*icon)).map(|g| glyph(g, px(16.), ink, px(1.5)));
+                    div().children(art).into_any_element()
+                }
+                MenuButtonFace::Emoji(emoji) => {
+                    div().text_size(px(18.)).line_height(px(24.)).child(emoji.clone()).into_any_element()
+                }
+            };
+            let fill = div()
+                .id("fill")
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(inner)
+                .when(!b.enabled, |d| d.opacity(0.5))
+                .child(face);
+            let fill = if b.selected {
+                fill.bg(theme.accent_fill)
+            } else if b.enabled {
+                let fill = if lit { fill.bg(hovered) } else { fill };
+                fill.group_hover(group.clone(), move |s| s.bg(hovered))
+                    .group_active(group.clone(), move |s| s.bg(pressed))
+            } else {
+                fill
+            };
+            let ring = if lit { look.focus_ring } else { gpui::transparent_black() };
+            let button = div()
+                .id(ElementId::Integer(i as u64))
+                .group(group)
+                .flex_none()
+                .size(px(BUTTON))
+                .p(px(1.))
+                .border_2()
+                .border_color(ring)
+                .rounded(inner + px(3.))
+                .role(gpui::Role::MenuItem)
+                .aria_label(b.label.clone())
+                .aria_selected(b.selected)
+                .child(fill);
+            let button = hover_tip(button, theme, b.label.clone());
+            if !b.enabled {
+                return button;
+            }
+            let (backend, wake, window, action) =
+                (self.backend.clone(), self.wake.clone(), self.window_id, b.action.boxed_clone());
+            button.on_click(move |_, _, cx| {
+                backend.choose(window, action.boxed_clone());
+                wake(cx);
+            })
+        }))
+    }
+
     /// The window's open context menu, drawn above everything, with a light-dismiss backdrop.
     pub(crate) fn menu(&self, menu: &MenuOverlay, window: &gpui::Window) -> AnyElement {
         let theme = self.theme();
@@ -1023,6 +1148,10 @@ impl Build<'_> {
                                 row.into_any_element()
                             }
                             MenuItem::Role(_) => div().into_any_element(),
+                            MenuItem::Buttons { buttons, .. } => self
+                                .menu_buttons(i, buttons, lit.then_some(menu.column), surface, &theme)
+                                .on_mouse_move(hover(None))
+                                .into_any_element(),
                         });
                     }
                     child = Some(level.into_any_element());
@@ -1164,24 +1293,35 @@ impl GpuiBackend {
             visible: true,
             children,
         };
-        let items = menu
-            .innermost()
-            .into_iter()
-            .enumerate()
-            .filter(|(_, (_, _, label))| !label.is_empty())
-            .map(|(i, (enabled, _, label))| {
-                node(part_id(menu.node, i + 1), Role::MenuItem, "MenuItem", label, enabled, None, Vec::new())
-            })
-            .collect();
+        let mut items = Vec::new();
+        for (i, (enabled, _, label)) in menu.innermost().into_iter().enumerate() {
+            if let Some(buttons) = menu.buttons_at(i) {
+                items.extend(buttons.iter().enumerate().map(|(j, b)| {
+                    // Past the rows' own parts, one block of ids per row of buttons.
+                    let id = part_id(menu.node, (i + 1) * 1000 + j);
+                    let mut item = node(id, Role::MenuItem, "MenuItem", b.label.clone(), b.enabled, None, Vec::new());
+                    item.selected = Some(b.selected);
+                    item.focused = menu.hot == Some(i) && menu.column == j;
+                    item
+                }));
+            } else if !label.is_empty() {
+                let id = part_id(menu.node, i + 1);
+                items.push(node(id, Role::MenuItem, "MenuItem", label, enabled, None, Vec::new()));
+            }
+        }
         Some(node(part_id(menu.node, 0), Role::Menu, "Menu", SharedString::default(), true, Some(bounds), items))
     }
 
     /// Closes the window's context menu and queues `action` for its focused node.
     pub(crate) fn choose(&self, window: WindowId, action: Box<dyn gpui::Action>) {
         let mut state = self.state.borrow_mut();
-        state.menus.remove(&window);
+        let menu = state.menus.remove(&window);
         state.dirty.insert(window);
         state.actions.push((window, action));
+        drop(state);
+        if let Some((shown, above)) = menu.and_then(|m| Some((m.shown.get()?, m.above))) {
+            self.note_menu(window, shown, above);
+        }
     }
 
     pub(crate) fn close_menu(&self, window: WindowId) -> bool {
@@ -1367,6 +1507,7 @@ impl GpuiBackend {
     /// A key while the window's menu is open, as WinUI's menus take it: Up and Down move along
     /// the innermost level, Right, Enter and Space open the submenu under the keyboard, Left and
     /// Esc close it (Esc closes the menu from its top level), Enter and Space choose an item.
+    /// In a row of buttons Left and Right move along it first.
     /// A character key type-selects a row, as macOS's menus do.
     /// False when the key is not the menu's.
     pub(crate) fn menu_key(&self, window: WindowId, key: &str) -> bool {
@@ -1401,11 +1542,21 @@ impl GpuiBackend {
                     Then::Stay
                 }
                 "right" => {
-                    open_hot(menu);
+                    match hot {
+                        Some(h) if menu.along(h, true) => {}
+                        None => {
+                            let first = step(&rows, None, true).filter(|&i| menu.buttons_at(i).is_some());
+                            menu.hot = first;
+                        }
+                        _ => {
+                            open_hot(menu);
+                        }
+                    }
                     Then::Stay
                 }
                 "left" => {
-                    if let Some(at) = menu.open.pop() {
+                    if hot.is_some_and(|h| menu.along(h, false)) {
+                    } else if let Some(at) = menu.open.pop() {
                         menu.hot = Some(at);
                     }
                     Then::Stay
@@ -1427,6 +1578,7 @@ impl GpuiBackend {
                 },
                 _ => return false,
             };
+            menu.land();
             menu.hover_generation += 1;
             state.dirty.insert(window);
             then
@@ -1540,6 +1692,17 @@ impl ChromeServices for GpuiChrome {
         if let Some(old) = replaced {
             old.dismissed();
         }
+    }
+
+    fn emoji_picker(
+        &self,
+        _cx: &mut nd_ui::App,
+        window: WindowId,
+        anchor: nd_components::EmojiAnchor,
+        placement: Placement,
+        done: nd_components::emoji::EmojiCallback,
+    ) {
+        self.0.open_picker(window, anchor, placement, done);
     }
 
     fn alert(&self, _cx: &mut nd_ui::App, window: WindowId, alert: Alert, done: AlertCallback) {

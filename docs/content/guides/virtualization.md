@@ -181,6 +181,17 @@ leaves the rest to its scroll view; `NSTableViewRowAction` is not used because i
 button as the row closes. Elsewhere the swipe is arbitrated against the list's own scrolling. For
 details, see [gestures](gestures.md).
 
+`swipe_to_act(distance)` runs an action from the swipe alone, with no button to press:
+
+<!-- docs:snippet examples/gallery/src/message.rs#swipe-to-act -->
+
+The row follows the fingers and shows the edge's first action by its icon. At `distance` the
+action is armed: its icon fills with the accent (or the action's tint, or red for a destructive
+one), the trackpad ticks, and the row resists further pulling. Lifting the fingers there runs the
+action. Lifting them earlier, or a cancelled gesture, does nothing, and the row always springs
+back. Moving back under `distance` disarms it. An edge without actions doesn't move, and a swipe
+that starts mostly vertical scrolls the list.
+
 ## Tables, grids, and trees
 
 The other three elements take the same state. On Adwaita, use `.inset()` on a list or table

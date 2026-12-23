@@ -361,7 +361,7 @@ define_class!(
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
             let host = self.ivars().gestures.borrow().clone();
-            if !crate::gestures::scroll_wheel(host.as_ref(), event) {
+            if !crate::gestures::scroll_wheel(host.as_ref(), event, self.bounds().size.width as f32) {
                 let _: () = unsafe { msg_send![super(self), scrollWheel: event] };
             }
         }

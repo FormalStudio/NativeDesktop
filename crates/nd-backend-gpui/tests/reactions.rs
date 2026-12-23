@@ -1,0 +1,495 @@
+//! What a chat needs around a message on GPUI: a row of reaction buttons in its context menu, the
+//! emoji picker opened by the app at an element or in place of that menu, and a list row that acts
+//! when it is swiped far enough. Input goes through the GPUI window's own input path.
+
+#[path = "common/mod.rs"]
+mod common;
+#[path = "common/golden.rs"]
+mod golden;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost};
+use nd_components::{Chrome, Icon, Menu, MenuButton, MenuItem, SubtreeOverrides, emoji_picker, emoji_picker_at_menu};
+use nd_gpui::gpui::{
+    self, HeadlessAppContext, Modifiers, MouseButton as GpuiButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
+};
+use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
+use nd_ui::prelude::*;
+use nd_ui::semantics::SyntheticInput;
+use nd_ui::{Keystroke, SemanticNode, WindowId};
+use nd_virtual::{ListState, RowActions, list, row_action};
+
+gpui::actions!(reactions, [Copy, MoreReactions, Heart, ThumbsUp, Laugh, Party, PickAtMessage, PickAtNothing]);
+
+const WIDTH: f32 = 480.;
+const HEIGHT: f32 = 560.;
+
+type Log = Rc<RefCell<Vec<String>>>;
+
+struct Scene {
+    list: ListState<u32>,
+    log: Log,
+}
+
+fn quick() -> Vec<MenuButton> {
+    vec![
+        MenuButton::emoji("Heart", "\u{2764}\u{fe0f}", Heart).selected(true),
+        MenuButton::emoji("Thumbs Up", "\u{1f44d}", ThumbsUp),
+        MenuButton::emoji("Laugh", "\u{1f602}", Laugh).enabled(false),
+        MenuButton::emoji("Party", "\u{1f389}", Party),
+        MenuButton::icon("More Reactions", Icon::Ellipsis, MoreReactions),
+    ]
+}
+
+impl Render for Scene {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let reply = self.log.clone();
+        let say = |line: &'static str| {
+            let log = self.log.clone();
+            move || log.borrow_mut().push(line.into())
+        };
+        let picked = || {
+            let log = self.log.clone();
+            move |e: Option<SharedString>, _: &mut App| log.borrow_mut().push(format!("picked {e:?}"))
+        };
+        let (heart, up, laugh, party, copy) = (say("heart"), say("up"), say("laugh"), say("party"), say("copy"));
+        let (more, at_message, at_nothing) = (picked(), picked(), picked());
+        v_flex()
+            .id("scene")
+            .size_full()
+            .on_action(move |_: &Heart, _, _| heart())
+            .on_action(move |_: &ThumbsUp, _, _| up())
+            .on_action(move |_: &Laugh, _, _| laugh())
+            .on_action(move |_: &Party, _, _| party())
+            .on_action(move |_: &Copy, _, _| copy())
+            .on_action(move |_: &MoreReactions, window, cx| emoji_picker_at_menu().open(window, cx, more.clone()))
+            .on_action(move |_: &PickAtMessage, window, cx| {
+                emoji_picker("message").open(window, cx, at_message.clone());
+            })
+            .on_action(move |_: &PickAtNothing, window, cx| {
+                emoji_picker("nothing").open(window, cx, at_nothing.clone());
+            })
+            .child(
+                div()
+                    .id("message")
+                    .m(px(16.))
+                    .w(px(200.))
+                    .h(px(40.))
+                    .context_menu(|menu, _, _| {
+                        menu.buttons("Add Reaction", quick())
+                            .separator()
+                            .item("Copy", Copy)
+                            .submenu(Menu::new("More").item(MenuItem::buttons("Add Reaction", quick())))
+                    })
+                    .child(text("See you at eight?")),
+            )
+            .child(
+                list("rows", &self.list, |row: u32, _, _| {
+                    div().w_full().h(px(48.)).px(px(16.)).child(text(format!("Message {row}")))
+                })
+                .row_actions(move |row: u32, _| {
+                    let log = reply.clone();
+                    RowActions::new().swipe_to_act(px(64.)).leading(
+                        row_action("Reply")
+                            .icon("reply")
+                            .on_invoke(move |_, _| log.borrow_mut().push(format!("reply {row}"))),
+                    )
+                })
+                .w_full()
+                .flex_1(),
+            )
+    }
+}
+
+struct Rig {
+    cx: HeadlessAppContext,
+    host: GpuiHost,
+    window: WindowId,
+    log: Log,
+}
+
+fn open(preset: Preset, scheme: Scheme) -> Rig {
+    let text = nd_gpui::gpui_platform::current_platform(true).text_system();
+    let mut cx =
+        HeadlessAppContext::with_platform(text, Arc::new(()), nd_gpui::gpui_platform::current_headless_renderer);
+    let log = Log::default();
+    let (scene_log, mut window) = (log.clone(), None);
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+            let backend = app.backend_as::<GpuiBackend>().expect("GPUI backend").clone();
+            app.set_global(Chrome(GpuiChrome::new(backend)));
+            let options = WindowOptions::main("main").size(size(px(WIDTH), px(HEIGHT)));
+            let handle = app.open_window(options, |_, cx| {
+                cx.new(|cx| {
+                    let mut list = ListState::new(cx);
+                    list.set_items((0..40).collect::<Vec<u32>>(), cx);
+                    Scene { list, log: scene_log }
+                })
+            });
+            window = Some(handle.id());
+        })
+    });
+    let mut registry = ThemeRegistry::new(preset);
+    registry.set_os(OsTheme { scheme: Some(scheme), ..registry.os().clone() });
+    host.backend().set_theme(registry);
+    let mut rig = Rig { cx, host, window: window.expect("window"), log };
+    rig.settle();
+    rig
+}
+
+impl Rig {
+    fn settle(&mut self) {
+        for _ in 0..5 {
+            self.cx.run_until_parked();
+            self.cx.update(|cx| {
+                self.host.pump(cx);
+                self.host.draw(cx);
+            });
+        }
+        self.cx.run_until_parked();
+    }
+
+    /// Real time passes: springs run on the wall clock.
+    fn wait(&mut self, ms: u64) {
+        for _ in 0..ms / 16 {
+            std::thread::sleep(Duration::from_millis(16));
+            self.settle();
+        }
+    }
+
+    fn send(&mut self, input: PlatformInput) {
+        let handle = self.host.window_handle(self.window).expect("handle");
+        self.cx.update(|cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.dispatch_event(input, cx);
+            });
+        });
+        self.settle();
+    }
+
+    fn click(&mut self, x: f32, y: f32, button: GpuiButton) {
+        let (position, modifiers) = (point(px(x), px(y)), Modifiers::default());
+        self.send(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }));
+        self.send(PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }));
+        self.send(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }));
+    }
+
+    fn swipe(&mut self, dx: f32, dy: f32, phase: TouchPhase) {
+        self.send(PlatformInput::Scroll(ScrollEvent {
+            position: point(px(200.), px(150.)),
+            delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+            modifiers: Modifiers::default(),
+            touch_phase: phase,
+            source: ScrollSource::Pointer,
+        }));
+    }
+
+    fn key(&mut self, name: &'static str) {
+        let mut key = Keystroke::parse(name).expect("keystroke");
+        if name.chars().count() == 1 {
+            key.key_char = Some(name.to_owned());
+        }
+        let window = self.window;
+        self.cx
+            .update(|cx| self.host.update(cx, |app| app.synthesize(window, &SyntheticInput::Key(key))))
+            .expect("posted");
+        self.settle();
+    }
+
+    fn keys(&mut self, names: &[&'static str]) {
+        for name in names {
+            self.key(name);
+        }
+    }
+
+    fn open_menu(&mut self) {
+        self.click(60., 30., GpuiButton::Right);
+        assert!(self.host.backend().menu_open(self.window));
+    }
+
+    fn overlay(&self, kind: &str) -> Option<SemanticNode> {
+        self.host.read(|app| {
+            let tree = app.semantic_window(self.window).expect("window");
+            tree.root.children.iter().find(|n| n.kind == kind).cloned()
+        })
+    }
+
+    /// The menu item the keyboard is on, when it is a button.
+    fn on(&self) -> Option<String> {
+        self.overlay("Menu")?.children.iter().find(|n| n.focused).map(|n| n.name.clone())
+    }
+
+    fn pick(&mut self, at: &dyn nd_ui::Action) {
+        let window = self.window;
+        self.cx.update(|cx| self.host.update(cx, |app| app.dispatch_action(window, at)));
+        self.settle();
+    }
+
+    fn take_log(&self) -> Vec<String> {
+        std::mem::take(&mut *self.log.borrow_mut())
+    }
+
+    fn image(&mut self) -> image::RgbaImage {
+        let window = self.window;
+        let capture = self.host.job(move |app| app.capture(window)).expect("capture");
+        image::load_from_memory(&capture.png).expect("png").to_rgba8()
+    }
+}
+
+fn adwaita() -> Rig {
+    open(Preset::Adwaita, Scheme::Light)
+}
+
+fn menu_buttons_are_named_items() {
+    let mut r = adwaita();
+    r.open_menu();
+    let menu = r.overlay("Menu").expect("the menu is in the semantic tree");
+    let rows: Vec<(&str, bool, Option<bool>)> =
+        menu.children.iter().map(|n| (n.name.as_str(), n.enabled, n.selected)).collect();
+    assert_eq!(
+        rows,
+        [
+            ("Heart", true, Some(true)),
+            ("Thumbs Up", true, Some(false)),
+            ("Laugh", false, Some(false)),
+            ("Party", true, Some(false)),
+            ("More Reactions", true, Some(false)),
+            ("Copy", true, None),
+            ("More", true, None),
+        ]
+    );
+    let mut ids: Vec<_> = menu.children.iter().map(|n| n.id).collect();
+    ids.dedup();
+    assert_eq!(ids.len(), rows.len(), "each has an id of its own");
+}
+
+fn the_keyboard_moves_along_the_buttons() {
+    let mut r = adwaita();
+    r.open_menu();
+    r.key("right");
+    assert_eq!(r.on().as_deref(), Some("Heart"), "right enters the row a menu starts with");
+    r.key("right");
+    r.key("right");
+    assert_eq!(r.on().as_deref(), Some("Party"), "a disabled button is passed over");
+    r.key("down");
+    assert_eq!(r.on(), None, "down goes on to Copy");
+    r.key("up");
+    assert_eq!(r.on().as_deref(), Some("Party"), "and back up to the same button");
+    r.keys(&["right", "right"]);
+    assert_eq!(r.on().as_deref(), Some("Heart"), "it wraps");
+    r.key("left");
+    assert_eq!(r.on().as_deref(), Some("More Reactions"));
+    r.key("left");
+    r.key("enter");
+    assert_eq!(r.take_log(), ["party"], "Enter runs the button's action");
+    assert!(!r.host.backend().menu_open(r.window));
+}
+
+fn buttons_work_in_a_submenu() {
+    let mut r = adwaita();
+    r.open_menu();
+    r.keys(&["up", "right"]);
+    assert_eq!(r.on().as_deref(), Some("Heart"), "the submenu opens on its first button");
+    r.key("right");
+    r.key("left");
+    assert_eq!(r.on().as_deref(), Some("Heart"), "left moves along the row first");
+    r.key("left");
+    let names: Vec<String> = r.overlay("Menu").unwrap().children.iter().map(|n| n.name.clone()).collect();
+    assert_eq!(names.last().map(String::as_str), Some("More"), "from the first button it closes the submenu");
+    assert_eq!(names.len(), 7);
+}
+
+/// Where the centre of button `at` of the open menu's first row is.
+fn button_at(r: &Rig, at: usize) -> (f32, f32) {
+    let menu = r.overlay("Menu").and_then(|n| n.bounds).expect("laid out");
+    // The menu's border and row padding, then five buttons spread over the row.
+    let (first, last) = (menu.origin.x + 5. + 19., menu.origin.x + menu.size.width - 5. - 19.);
+    (first + (last - first) * at as f32 / 4., menu.origin.y + 5. + 19.)
+}
+
+fn a_click_runs_a_button_and_a_disabled_one_keeps_the_menu() {
+    let mut r = adwaita();
+    r.open_menu();
+    let (x, y) = button_at(&r, 2);
+    r.click(x, y, GpuiButton::Left);
+    assert!(r.host.backend().menu_open(r.window), "a disabled button does nothing");
+    assert!(r.take_log().is_empty());
+    let (x, y) = button_at(&r, 1);
+    r.click(x, y, GpuiButton::Left);
+    assert_eq!(r.take_log(), ["up"]);
+    assert!(!r.host.backend().menu_open(r.window));
+}
+
+fn the_picker_opens_where_the_menu_was() {
+    let mut r = adwaita();
+    r.open_menu();
+    let (x, y) = button_at(&r, 4);
+    r.click(x, y, GpuiButton::Left);
+    assert!(r.host.backend().picker_open(r.window), "the menu's button opened the picker");
+    let node = r.overlay("EmojiPicker").expect("in the semantic tree");
+    assert_eq!((node.name.as_str(), node.children[0].name.as_str()), ("Emoji", "Search Emoji"));
+    r.keys(&["t", "a", "d", "a"]);
+    let node = r.overlay("EmojiPicker").unwrap();
+    assert_eq!(node.children[0].value.as_deref(), Some("tada"), "typing searches");
+    assert_eq!(node.children[1].name, "party popper");
+    r.key("enter");
+    assert_eq!(r.take_log(), ["picked Some(\"\u{1f389}\")"]);
+    assert!(!r.host.backend().picker_open(r.window));
+
+    // The same by keyboard alone.
+    r.open_menu();
+    r.keys(&["right", "left", "enter"]);
+    assert!(r.host.backend().picker_open(r.window));
+    r.key("escape");
+    assert_eq!(r.take_log(), ["picked None"]);
+}
+
+fn the_picker_opens_at_an_element_and_always_answers_once() {
+    let mut r = adwaita();
+    r.pick(&PickAtMessage);
+    assert!(r.host.backend().picker_open(r.window));
+    r.pick(&PickAtMessage);
+    assert_eq!(r.take_log(), ["picked None"], "a second picker answers the first");
+    r.click(WIDTH - 4., HEIGHT - 4., GpuiButton::Left);
+    assert_eq!(r.take_log(), ["picked None"], "a press outside closes it");
+    assert!(!r.host.backend().picker_open(r.window));
+
+    r.pick(&PickAtNothing);
+    assert_eq!(r.take_log(), ["picked None"], "nothing to anchor to");
+    assert!(!r.host.backend().picker_open(r.window));
+}
+
+fn the_picker_applies_a_skin_tone_chosen_by_keyboard() {
+    let mut r = adwaita();
+    r.pick(&PickAtMessage);
+    // Down lands on the grid, up from its top row is the tones, right is the lightest.
+    r.keys(&["down", "up", "home", "up", "right", "enter", "t", "h", "u", "m", "b", "s", "enter"]);
+    assert_eq!(r.take_log(), ["picked Some(\"\u{1f44d}\u{1f3fb}\")"]);
+    // The tone is remembered; the next test starts from the default again.
+    r.pick(&PickAtMessage);
+    r.keys(&["down", "up", "left", "enter", "escape"]);
+}
+
+fn a_row_swiped_past_the_distance_acts_on_release() {
+    let mut r = adwaita();
+    r.swipe(0., 0., TouchPhase::Started);
+    for _ in 0..8 {
+        r.swipe(10., 0., TouchPhase::Moved);
+    }
+    assert!(r.take_log().is_empty(), "nothing runs while the fingers are down");
+    r.swipe(0., 0., TouchPhase::Ended);
+    assert_eq!(r.take_log(), ["reply 1"]);
+    r.wait(600);
+
+    r.swipe(0., 0., TouchPhase::Started);
+    for _ in 0..5 {
+        r.swipe(10., 0., TouchPhase::Moved);
+    }
+    r.swipe(0., 0., TouchPhase::Ended);
+    r.wait(600);
+    assert!(r.take_log().is_empty(), "short of the distance it springs back");
+
+    r.swipe(0., 0., TouchPhase::Started);
+    for _ in 0..8 {
+        r.swipe(12., -20., TouchPhase::Moved);
+    }
+    r.swipe(0., 0., TouchPhase::Ended);
+    assert!(r.take_log().is_empty(), "a scroll that leans to the side never acts");
+}
+
+const LOOKS: [(Preset, &str); 3] = [(Preset::Adwaita, "adwaita"), (Preset::Fluent, "fluent"), (Preset::MacOs, "macos")];
+const SCHEMES: [(Scheme, &str); 2] = [(Scheme::Light, "light"), (Scheme::Dark, "dark")];
+
+fn goldens() {
+    if common::no_captures() {
+        return;
+    }
+    let mut failed = Vec::new();
+    for (preset, look) in LOOKS {
+        for (scheme, tone) in SCHEMES {
+            let mut r = open(preset, scheme);
+            r.open_menu();
+            r.keys(&["right", "right"]);
+            failed.extend(golden::golden(&r.image(), &format!("menu-buttons-{look}-{tone}")).err());
+            r.key("escape");
+
+            r.swipe(0., 0., TouchPhase::Started);
+            for _ in 0..8 {
+                r.swipe(10., 0., TouchPhase::Moved);
+            }
+            failed.extend(golden::golden(&r.image(), &format!("swipe-to-act-{look}-{tone}")).err());
+            r.swipe(0., 0., TouchPhase::Ended);
+            r.wait(600);
+
+            r.pick(&PickAtMessage);
+            r.key("tab");
+            r.keys(&["down", "right"]);
+            r.wait(400);
+            failed.extend(golden::golden(&r.image(), &format!("emoji-picker-{look}-{tone}")).err());
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+fn main() {
+    // The picker keeps what was used last in the user's state directory; every run starts bare.
+    let state = std::env::temp_dir().join(format!("nd-reactions-{}", std::process::id()));
+    unsafe { std::env::set_var("XDG_STATE_HOME", &state) };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let tests: &[(&str, fn())] = &[
+        // First: it needs a picker with nothing used yet.
+        ("reactions::goldens", goldens),
+        ("reactions::menu_buttons_are_named_items", menu_buttons_are_named_items),
+        ("reactions::the_keyboard_moves_along_the_buttons", the_keyboard_moves_along_the_buttons),
+        ("reactions::buttons_work_in_a_submenu", buttons_work_in_a_submenu),
+        (
+            "reactions::a_click_runs_a_button_and_a_disabled_one_keeps_the_menu",
+            a_click_runs_a_button_and_a_disabled_one_keeps_the_menu,
+        ),
+        ("reactions::the_picker_opens_where_the_menu_was", the_picker_opens_where_the_menu_was),
+        (
+            "reactions::the_picker_opens_at_an_element_and_always_answers_once",
+            the_picker_opens_at_an_element_and_always_answers_once,
+        ),
+        (
+            "reactions::the_picker_applies_a_skin_tone_chosen_by_keyboard",
+            the_picker_applies_a_skin_tone_chosen_by_keyboard,
+        ),
+        ("reactions::a_row_swiped_past_the_distance_acts_on_release", a_row_swiped_past_the_distance_acts_on_release),
+    ];
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    if has("--list") {
+        if !has("--ignored") {
+            tests.iter().for_each(|(name, _)| println!("{name}: test"));
+        }
+        return;
+    }
+    if has("--ignored") {
+        return;
+    }
+    let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    let mut failed = false;
+    for (name, test) in tests {
+        if !filters.is_empty() && !filters.iter().any(|f| if has("--exact") { *f == name } else { name.contains(*f) }) {
+            continue;
+        }
+        let ok = std::panic::catch_unwind(*test).is_ok();
+        println!("test {name} ... {}", if ok { "ok" } else { "FAILED" });
+        failed |= !ok;
+    }
+    let _ = std::fs::remove_dir_all(&state);
+    if failed {
+        std::process::exit(101);
+    }
+}

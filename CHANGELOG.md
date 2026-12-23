@@ -5,6 +5,23 @@ and the one it moves to.
 
 ## Unreleased
 
+- Context menus can hold a row of small icon or emoji buttons: `menu.buttons("Add Reaction",
+  [MenuButton::emoji("Heart", "❤️", React)])`. Left and Right move along it, Enter runs a button,
+  and `.selected(true)` fills one. On macOS the row is a submenu.
+
+- `emoji_picker("id").open(window, cx, |emoji, cx| ..)` opens the emoji picker at any element, and
+  `emoji_picker_at_menu()` in place of a context menu whose item was chosen. The skin tones can
+  now be reached with the keyboard, with Up from the top row of the grid. On macOS it is the
+  Character Viewer.
+
+- `RowActions::swipe_to_act(distance)` runs a list row's action from the swipe itself: the action
+  arms at the distance, runs when the fingers lift there, and the row springs back.
+
+- `SwipePageEvent` has `travel`, in points, and `end`, which tells a swipe released too early
+  (`SwipeEnd::FellShort`) from a cancelled one (`SwipeEnd::Cancelled`). On macOS both are
+  `Cancelled`. Code that builds a `SwipePageEvent`, `RowSwipeEvent` or `RowSwipeConfig` itself
+  needs the new fields.
+
 - Adwaita lists, tables, grids and scroll views show an overlay scrollbar during scrolling
   and pointer movement. Hover over the indicator to widen it and drag the thumb. Wheel and
   touchpad scrolling work over the bar. Click the track to move the thumb to the pointer or

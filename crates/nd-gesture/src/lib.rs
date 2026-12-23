@@ -35,7 +35,7 @@ pub use arena::{Arena, ArenaMember};
 pub use events::{
     DoubleTapEvent, DragEvent, ForceClickEvent, GestureEvent, GesturePhase, KeyModifiers, LongPressEvent,
     MiddleClickEvent, NavigateEvent, PinchEvent, PointerButton, RotateEvent, RowEdge, RowSwipeEvent, ScrollZoomEvent,
-    SmartMagnifyEvent, SwipeDirection, SwipePageEvent, TapEvent,
+    SmartMagnifyEvent, SwipeDirection, SwipeEnd, SwipePageEvent, TapEvent,
 };
 pub use haptic::Haptic;
 pub use input::{
