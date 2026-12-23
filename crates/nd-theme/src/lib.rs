@@ -32,7 +32,8 @@ pub use preset::{
 pub use refinement::{Appearance, ThemeOverride, ThemeRefinement};
 pub use registry::{NativeTheme, OsTheme, ThemeRegistry};
 pub use tokens::{
-    AccentContainer, BorderTokens, FillRole, FontTokens, RoleFills, SurfaceTokens, TerminalTokens, TextTokens, Theme,
+    AccentContainer, BorderTokens, FillRole, FontTokens, Ground, RoleFills, SurfaceTokens, TerminalTokens, TextTokens,
+    Theme,
 };
 pub use watcher::ThemeFileWatcher;
 

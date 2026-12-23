@@ -44,6 +44,7 @@ Sans 11). Stylesheet sources: [libadwaita 1.9.4 `src/stylesheet`](https://gitlab
 - [x] Header bar: 47 px and flat, no line under it, as Nautilus' content header draws (layout-chrome golden next to a Nautilus capture)
 - [x] Split header bars: with an open sidebar the toolbar splits as in AdwNavigationSplitView (Files, Settings). The sidebar runs the full height with its own header bar in the sidebar colour, holding the sidebar toggle and the leading items with the start window controls; the content header holds the title, the other items and the end window controls (the inspector's header takes them when it shows). A hidden or collapsed sidebar brings the single bar back (layout-chrome goldens next to Nautilus captures, light and dark, focused and backdrop)
 - [x] Matugen surfaces: the sidebar and cards take `surface_container`, the colour FormalShell's GTK theme gives Nautilus' sidebar, instead of `surface_container_low` (unit test `formalshell_shape`)
+- [x] Region colours: every named colour of libadwaita's stylesheet has a token, active and backdrop, and a user's `gtk.css` sets it (`gtk_css.rs` tests; pixels compared with a libadwaita window and Nautilus in a headless GNOME Shell). `scaffold().content_on_view_ground()` puts the content pane and its header bar on the view colour, as Files does
 - [ ] Window controls: neutral 10/15/30% circles (close not red) with symbolic minimize, maximize and close icons instead of text glyphs (built and unit-tested; not captured yet: headless goldens draw no window chrome, needs an `ndshell shot` of hello)
 
 ## Not matched
@@ -53,8 +54,6 @@ Sans 11). Stylesheet sources: [libadwaita 1.9.4 `src/stylesheet`](https://gitlab
 - Dialog spring (scale 0.8 to 1, damping 0.62) and toast exit (fade with scale 0.95): nd's dialogs and toasts leave at once.
 - Body text is 14 px; Adwaita Sans 11 pt is 14.67 px at 96 dpi. Changing the scale moves every golden of every lane, so it waits for a coordinated pass.
 - Contrast: libadwaita's suggested buttons put white on `#3584e4` (3.8:1) and dim text on a selected sidebar row (4.3:1). nd's appearance audit requires 4.5:1, so the suggested fill is `accent_fill` (darkened just enough), dim text on selected rows darkens slightly, and coloured text stays legible on its own 15% tint (dark destructive `#ff9b94` rather than `#ff938c`).
-- Backdrop sidebar under a matugen palette: nd mixes sidebar and window 50/50, as libadwaita's own palette does; FormalShell's GTK theme sets `sidebar_backdrop_color` to the window colour, so Nautilus goes all the way.
-- Content colour: Nautilus' content pane and its header bar sit on the view colour (`#ffffff`, FormalShell `#1c1b1a`); nd's content pane draws on the window colour (`#fafafb`, `#100f0f`) unless the app fills it. Header and body match either way, with no step between them.
 - Sidebar header title: libadwaita's sidebar header bar carries the app's title (Files); nd puts the window title in the content header and leaves the sidebar header to the toggle and leading items.
 - Dropdown arrow: libadwaita uses the filled `pan-down` triangle; Lucide has no filled triangle, nd keeps its chevron.
 - About dialog contents: AdwAboutDialog shows a 128 px app icon, the developer name and the website as an AdwLinkRow in a boxed list; nd's about panel has no icon or developer field and keeps the website as a filled button.

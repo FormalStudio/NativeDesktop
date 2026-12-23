@@ -18,6 +18,7 @@ use nd_gpui::gpui::{
     self, AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Refineable,
     StatefulInteractiveElement, StyleRefinement, Styled, WindowControlArea, div, px,
 };
+use nd_theme::Ground;
 use nd_theme::preset::{GlassVariant, Material};
 use nd_ui::backend::WidgetKind;
 use nd_ui::with_titlebar_insets;
@@ -297,16 +298,36 @@ impl Build<'_> {
             self.fold_narrow_sidebar(id, &panes, window, cx);
             let split = self.split_headers(id, node, &bars);
             let outer = self.split.replace(split);
-            let bars: Vec<AnyElement> = bars.iter().map(|c| self.node(*c, window, cx)).collect();
             let grabs = self.pane_grabs(id, &panes);
-            let panes: Vec<AnyElement> = panes.iter().map(|c| self.node(*c, window, cx)).collect();
+            let view = theme.preset == nd_theme::Preset::Adwaita
+                && panes
+                    .iter()
+                    .filter_map(|c| self.nodes.get(c)?.props.downcast_ref::<PaneProps>())
+                    .any(|p| p.view_ground);
+            let mut build = || {
+                let bars: Vec<AnyElement> = bars.iter().map(|c| self.node(*c, window, cx)).collect();
+                let panes: Vec<AnyElement> = panes.iter().map(|c| self.node(*c, window, cx)).collect();
+                (bars, panes)
+            };
+            let fill = view.then_some(theme.surface.view);
+            let (bars, panes) = match fill {
+                Some(_) => self.grounded(Ground::View, || self.painted(id, fill, None, "view", build)),
+                None => build(),
+            };
             self.split.replace(outer);
             // The grab areas come last, over the panes' content on both sides of each edge.
             let row = div().flex().flex_row().flex_1().min_h_0().children(panes);
             // Content held wide while a sidebar slides runs past the row's far edge.
             let row = if self.overhangs(&node.children) { row.overflow_hidden() } else { row };
             let row = if grabs.is_empty() { row } else { row.relative().children(grabs) };
-            div().size_full().flex().flex_col().children(bars).child(row).into_any_element()
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .when_some(fill, |d, fill| d.bg(fill))
+                .children(bars)
+                .child(row)
+                .into_any_element()
         } else if is::<Pane>(kind) {
             let p = props::<PaneProps>(node)?;
             let fluent = theme.preset == nd_theme::Preset::Fluent;
@@ -344,10 +365,19 @@ impl Build<'_> {
             };
             let pane = if rail { pane.w(px(48.)).min_w(px(48.)).flex_none() } else { pane };
             let adwaita = theme.preset == nd_theme::Preset::Adwaita;
+            let second = p.role == PaneRole::Inspector && self.second_pane(node);
+            let (ground, resting, backdrop, line) = if second {
+                let s = &theme.surface;
+                let line = theme.border.secondary_sidebar;
+                (Ground::SecondarySidebar, s.secondary_sidebar, s.secondary_sidebar_backdrop, line)
+            } else {
+                (Ground::Sidebar, theme.surface.sidebar, theme.surface.sidebar_backdrop, theme.border.sidebar)
+            };
+            let own_ground = p.role != PaneRole::Content || p.sidebar_ground;
             let sidebar = match self.inactive(id, window) {
-                share if !adwaita || p.role == PaneRole::Content || share <= 0. => theme.surface.sidebar,
-                share if share >= 1. => theme.sidebar_backdrop(),
-                share => nd_theme::color::mix(theme.surface.sidebar, theme.sidebar_backdrop(), share),
+                share if !adwaita || !own_ground || share <= 0. => resting,
+                share if share >= 1. => backdrop,
+                share => nd_theme::color::mix(resting, backdrop, share),
             };
             // Over an OS backdrop (Mica) a see-through sidebar is the bare material, one surface
             // with the title row, and the content beside it sits on an opaque layer whose leading
@@ -355,7 +385,7 @@ impl Build<'_> {
             let clear_sidebar = self.backdrop_shows(theme.materials.sidebar);
             // The divider is drawn over the pane's edge rather than as a border, so the pane's
             // content is as wide as its width, as beside NSSplitView's divider.
-            let divider = || div().absolute().top_0().bottom_0().w(px(1.)).bg(look.border);
+            let divider = || div().absolute().top_0().bottom_0().w(px(1.)).bg(line);
             let (pane, fill, edge) = match p.role {
                 PaneRole::Sidebar | PaneRole::Inspector if clear_sidebar => (pane, None, None),
                 PaneRole::Sidebar => {
@@ -386,18 +416,38 @@ impl Build<'_> {
                 None => pane,
             };
             let header = self.take_pane_header(node, p.role);
-            let pane = self.painted(id, fill, None, "pane", || match header {
-                // The pane's own header bar over its body, as in libadwaita's split views; the
-                // body keeps the pane's column so a full-height child fills what is left.
-                Some(header) => pane
-                    .child(header)
-                    .child(
-                        div().flex_1().min_h_0().w_full().flex().flex_col().relative().children(children(window, cx)),
-                    )
-                    .children(edge)
-                    .into_any_element(),
-                None => pane.children(children(window, cx)).children(edge).into_any_element(),
-            });
+            let ground = match p.role {
+                PaneRole::Sidebar | PaneRole::Inspector => Some(ground),
+                PaneRole::Content if p.sidebar_ground => Some(ground),
+                PaneRole::Content | PaneRole::Overlay => None,
+            };
+            let build = || {
+                let text = self.ink_text();
+                let pane = pane.when(ground.is_some() && text != ink, |pane| pane.text_color(text));
+                self.painted(id, fill, None, "pane", || match header {
+                    // The pane's own header bar over its body, as in libadwaita's split views; the
+                    // body keeps the pane's column so a full-height child fills what is left.
+                    Some(header) => pane
+                        .child(header)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .relative()
+                                .children(children(window, cx)),
+                        )
+                        .children(edge)
+                        .into_any_element(),
+                    None => pane.children(children(window, cx)).children(edge).into_any_element(),
+                })
+            };
+            let pane = match ground {
+                Some(ground) => self.grounded(ground, build),
+                None => build(),
+            };
             let floated = self.backend.pane_slides.borrow().get(&id).is_some_and(|s| s.floated);
             match slide {
                 // Whole, over the content, while the slot under it opens.
@@ -458,7 +508,20 @@ impl Build<'_> {
             // and the search bar under the header (`search_bar`).
             let fill = search.filter(|_| preset == nd_theme::Preset::Fluent);
             self.fill_field.set(fill.map(|(_, field, _)| field));
-            let mut items = node.children.iter().map(|c| self.node(*c, window, cx)).collect();
+            let over_sidebar = self.over_sidebar(node);
+            let split = self.split.borrow().as_ref().is_some_and(|s| node.parent == Some(s.scaffold));
+            let mut items = node
+                .children
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    if split && i < over_sidebar {
+                        self.grounded(Ground::Sidebar, || self.node(*c, window, cx))
+                    } else {
+                        self.node(*c, window, cx)
+                    }
+                })
+                .collect();
             self.fill_field.set(None);
             // A centred item (Messages' conversation) sits at the middle of its row.
             let mut centered = node
@@ -476,7 +539,6 @@ impl Build<'_> {
             {
                 centered = Some((at, Center::Search { min }));
             }
-            let over_sidebar = self.over_sidebar(node);
             let tabbed = self.group_tabs(node, &mut items, &mut centered);
             // libadwaita's view switcher takes the title's place in the header bar, and a macOS
             // preferences toolbar shows its tabs where the title would be. A WinUI title bar
@@ -514,7 +576,7 @@ impl Build<'_> {
                 Some(bar) => div().w_full().flex_none().flex().flex_col().child(header).child(bar).into_any_element(),
                 None => header,
             };
-            if self.split.borrow().as_ref().is_some_and(|s| node.parent == Some(s.scaffold)) {
+            if split {
                 // Split over the panes: what sits over the sidebar heads the sidebar, the title
                 // and the rest head the content. The bar itself takes no room.
                 let rest = items.split_off(over_sidebar);
@@ -723,15 +785,17 @@ impl Build<'_> {
             } else {
                 look.border
             };
-            let rows = self.painted(id, Some(look.control), None, "form section", || {
-                div()
-                    .flex()
-                    .flex_col()
-                    .rounded(theme.radius.lg)
-                    .border_1()
-                    .border_color(edge)
-                    .bg(look.control)
-                    .children(children(window, cx))
+            let rows = self.grounded(Ground::Raised, || {
+                self.painted(id, Some(look.control), None, "form section", || {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .rounded(theme.radius.lg)
+                        .border_1()
+                        .border_color(edge)
+                        .bg(look.control)
+                        .children(children(window, cx))
+                })
             });
             let footer = p.footer.clone().map(|t| {
                 self.text_run(id, &t, Run::sized(14.), Some(secondary), None);
@@ -890,7 +954,12 @@ impl Build<'_> {
         }
         let width = self.dragged_width(id, p).or(p.width).or(p.min_width).unwrap_or(220.);
         let look = self.look();
-        let content = self.panel_children(node, window, cx);
+        // `.overlay-pane`: libadwaita's sidebar takes the window's colour once it lies over the content.
+        let adwaita = theme.preset == nd_theme::Preset::Adwaita;
+        let ground = if adwaita { theme.palette.surface } else { theme.surface.sidebar };
+        let content = self.grounded(Ground::Window, || {
+            self.painted(id, Some(ground), None, "pane", || self.panel_children(node, window, cx))
+        });
         let panel = styled(&p.style)
             .id(ElementId::NamedInteger("nd-overlaid-sidebar".into(), id.0))
             .absolute()
@@ -900,7 +969,7 @@ impl Build<'_> {
             .w(px(width))
             .flex()
             .flex_col()
-            .bg(theme.surface.sidebar)
+            .bg(ground)
             .border_r_1()
             .border_color(look.border)
             .shadow(vec![gpui::BoxShadow {
@@ -1049,6 +1118,19 @@ impl Build<'_> {
     /// Whether a surface of `material` shows the window's OS backdrop (Mica) through.
     fn backdrop_shows(&self, material: Material) -> bool {
         material != Material::Opaque && self.hooks.backdrop(self.window_id)
+    }
+
+    /// Whether an inspector is the window's second side pane. libadwaita gives a pane inside the
+    /// content of another split view the secondary sidebar's colours, until the outer one
+    /// collapses into an overlay.
+    fn second_pane(&self, node: &Node) -> bool {
+        let Some((id, parent)) = node.parent.and_then(|p| Some((p, self.nodes.get(&p)?))) else { return false };
+        !self.backend.narrow_sidebars.borrow().contains_key(&id)
+            && parent
+                .children
+                .iter()
+                .filter_map(|c| self.nodes.get(c))
+                .any(|n| props::<PaneProps>(n).is_some_and(|p| p.role == PaneRole::Sidebar))
     }
 
     /// Whether a pane has an open sidebar beside it in its scaffold.

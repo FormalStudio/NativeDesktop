@@ -10,7 +10,7 @@ redesign without a code change. For the short list of rules, see [donts.md](dont
 
 | Group | Tokens |
 | --- | --- |
-| Surfaces | `surface.base`, `surface.sidebar`, `surface.raised`, `surface.raised_hover`, `surface.overlay` |
+| Surfaces | `surface.base`, `surface.view` (lists, documents), `surface.sidebar`, `surface.raised`, `surface.raised_hover`, `surface.overlay` |
 | Text | `text.primary`, `text.secondary`, `text.tertiary`, `text.on_accent`, `text.danger` |
 | Lines | `border.subtle`, `border.strong`, `separator` |
 | Color roles | `accent`, `accent_container.{bg, fg}`, `selection`, `danger`, `success`, `warning`, `focus_ring`, `scrim` |

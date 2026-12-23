@@ -1674,11 +1674,13 @@ fn adw_toast(
         .into_any_element()
 }
 
-/// The drawn banner: the title and an optional button on the accent container.
+/// The drawn banner: the title and an optional button on the accent container. `inactive` is how
+/// far its window is into the inactive look, 0 to 1.
 pub fn banner_view(
     id: NodeId,
     props: &BannerProps,
     theme: &Theme,
+    inactive: f32,
     on_action: Option<OnAction>,
     marks: &Marks,
 ) -> AnyElement {
@@ -1689,7 +1691,7 @@ pub fn banner_view(
         return info_bar(id, props, theme, on_action, marks);
     }
     if theme.preset == Preset::Adwaita {
-        return adw_banner(id, props, theme, on_action, marks);
+        return adw_banner(id, props, theme, inactive, on_action, marks);
     }
     let (bg, fg) = (theme.accent_container.bg, theme.accent_container.fg);
     let button = theme.pressed(bg);
@@ -1828,11 +1830,13 @@ fn adw_banner(
     id: NodeId,
     props: &BannerProps,
     theme: &Theme,
+    inactive: f32,
     on_action: Option<OnAction>,
     marks: &Marks,
 ) -> AnyElement {
     let ink = theme.text.primary;
-    let bg = with_alpha(ink, ink.a * if theme.is_dark() { 0.12 } else { 0.15 });
+    let bg = nd_theme::color::mix(theme.surface.banner, theme.surface.banner_backdrop, inactive);
+    let content = 1. - 0.5 * inactive;
     let button = with_alpha(ink, ink.a * 0.1);
     marks.fill("banner", bg, &[]);
     marks.text(&props.title, ink, &[bg], theme.type_scale.body, FontWeight::BOLD);
@@ -1851,7 +1855,9 @@ fn adw_banner(
         .text_color(ink)
         .text_size(theme.type_scale.body)
         .font_weight(FontWeight::BOLD)
-        .child(div().flex_1().min_w_0().px(px(6.)).text_center().truncate().child(props.title.clone()));
+        .child(
+            div().flex_1().min_w_0().px(px(6.)).text_center().truncate().opacity(content).child(props.title.clone()),
+        );
     if let Some(label) = &props.action {
         marks.fill("banner button", button, &[bg]);
         marks.text(label, ink, &[bg, button], theme.type_scale.body, FontWeight::BOLD);
@@ -1867,6 +1873,7 @@ fn adw_banner(
             .px(px(17.))
             .rounded(theme.radius.md)
             .bg(button)
+            .opacity(content)
             .hover(move |s| s.bg(hover))
             .active(move |s| s.bg(active))
             .child(label.clone());
@@ -2530,7 +2537,8 @@ impl Build<'_> {
                 emit.emit(BannerActionClicked);
                 wake(cx);
             });
-            return Some(banner_view(id, props, theme, Some(on_action), marks));
+            let inactive = self.inactive(id, window);
+            return Some(banner_view(id, props, theme, inactive, Some(on_action), marks));
         }
         None
     }

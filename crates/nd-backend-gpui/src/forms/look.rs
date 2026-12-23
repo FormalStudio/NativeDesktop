@@ -242,7 +242,7 @@ impl FormLook {
         let tint = |share: f32| with_alpha(ink, ink.a * share);
         // libadwaita's slider: 80% white over the view, white when hovered.
         let white = nd_gpui::gpui::white();
-        let view = if theme.is_dark() { nd_gpui::gpui::rgb(0x1d1d20).into() } else { white };
+        let view = theme.surface.view;
         let body = theme.text_styles[nd_theme::TextStyle::Body];
         Self {
             preset: theme.preset,

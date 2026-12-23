@@ -6,12 +6,13 @@ use std::rc::Rc;
 use futures::{StreamExt, channel::mpsc};
 use nd_backend_gpui::os::{TitlebarAction, TitlebarSettings};
 use nd_gpui::gpui::{self, Hsla, Rgba};
-use nd_theme::color::{is_dark, over, parse_hex, with_alpha};
+use nd_theme::color::{over, parse_hex, with_alpha};
 use nd_theme::{OsTheme, PaletteRefinement, Preset, Scheme, SchemePalettes, SystemMetrics};
 use notify::Watcher;
 use zbus::zvariant::OwnedValue;
 
 use crate::chrome::ButtonLayout;
+use crate::gtk_css;
 
 const INTERFACE: &str = "org.gnome.desktop.interface";
 const APPEARANCE: &str = "org.freedesktop.appearance";
@@ -34,7 +35,7 @@ pub(crate) struct Desktop {
     high_contrast: bool,
     reduced: Option<bool>,
     primary_paste: Option<bool>,
-    css: PaletteRefinement,
+    css: SchemePalettes,
 }
 
 impl Desktop {
@@ -151,10 +152,7 @@ impl Desktop {
 
     fn palette(&self, scheme: Scheme) -> PaletteRefinement {
         let dark = scheme.is_dark();
-        let mut p = self.css;
-        if p.surface.is_some_and(|c| is_dark(c) != dark) || self.high_contrast {
-            p = PaletteRefinement::default();
-        }
+        let mut p = if self.high_contrast { PaletteRefinement::default() } else { *self.css.get(scheme) };
         if let Some(accent) = p.accent.or(self.accent) {
             let tint = with_alpha(accent, if dark { 0.4 } else { 0.25 });
             p.accent = Some(accent);
@@ -170,6 +168,8 @@ impl Desktop {
             p.text_secondary = Some(ink);
             p.text_tertiary = Some(ink);
             p.separator = Some(with_alpha(ink, 0.75));
+            p.border_sidebar = p.separator;
+            p.border_secondary_sidebar = p.separator;
         }
         p
     }
@@ -275,62 +275,8 @@ fn watch_css(tx: mpsc::UnboundedSender<Option<Desktop>>) -> Option<notify::Recom
     Some(watcher)
 }
 
-fn gtk_colors() -> PaletteRefinement {
-    css_file().and_then(|path| std::fs::read_to_string(path).ok()).map(|s| colors(&s)).unwrap_or_default()
-}
-
-fn css_hex(value: &str) -> Option<Hsla> {
-    let hex = value.trim().strip_prefix('#')?;
-    if hex.len() == 3 {
-        return parse_hex(&hex.chars().flat_map(|c| [c, c]).collect::<String>());
-    }
-    parse_hex(hex)
-}
-
-fn colors(mut css: &str) -> PaletteRefinement {
-    let mut source = String::new();
-    while let Some((before, comment)) = css.split_once("/*") {
-        source.push_str(before);
-        source.push(' ');
-        css = comment.split_once("*/").map_or("", |(_, after)| after);
-    }
-    source.push_str(css);
-
-    let mut p = PaletteRefinement::default();
-    let mut unknown_accent = false;
-    for statement in source.split([';', '}']) {
-        let mut words = statement.split_whitespace();
-        let (Some("@define-color"), Some(key)) = (words.next(), words.next()) else { continue };
-        let color = words.next().and_then(css_hex);
-        match key {
-            "window_bg_color" => p.surface = color,
-            "sidebar_bg_color" => p.surface_sidebar = color,
-            "card_bg_color" => p.surface_raised = color,
-            "popover_bg_color" => p.surface_overlay = color,
-            "window_fg_color" => p.text_primary = color,
-            "accent_bg_color" => {
-                unknown_accent = color.is_none();
-                p.accent = color;
-            }
-            "accent_fg_color" => p.on_accent = color,
-            "destructive_bg_color" => p.danger = color,
-            "success_bg_color" => p.success = color,
-            "warning_bg_color" => p.warning = color,
-            _ => {}
-        }
-    }
-    if p.surface.is_none() {
-        p.surface_sidebar = None;
-        p.surface_raised = None;
-        p.surface_overlay = None;
-        p.text_primary = None;
-    }
-    if unknown_accent {
-        p.on_accent = None;
-    }
-    p.text_secondary = p.text_primary.map(|c| with_alpha(c, 0.7));
-    p.text_tertiary = p.text_primary.map(|c| with_alpha(c, 0.5));
-    p
+fn gtk_colors() -> SchemePalettes {
+    css_file().and_then(|path| std::fs::read_to_string(path).ok()).map(|s| gtk_css::palettes(&s)).unwrap_or_default()
 }
 
 fn named_accent(name: &str) -> Option<Hsla> {
@@ -361,60 +307,13 @@ mod tests {
     }
 
     #[test]
-    fn gtk_definitions_ignore_comments_and_share_lines() {
-        let p = colors(
-            "/* old theme
-            @define-color accent_bg_color #123456;
-            */ @define-color window_bg_color #abc; @define-color window_fg_color /* ink */ #123;",
-        );
-        assert_eq!(p.accent, None);
-        assert_eq!(p.surface, parse_hex("#aabbcc"));
-        assert_eq!(p.text_primary, parse_hex("#112233"));
-    }
-
-    #[test]
-    fn unknown_background_never_exports_its_foreground_to_both_schemes() {
-        for bg in ["rgba(0, 0, 0, 1)", "black", "@dark"] {
-            let p = colors(&format!(
-                "@define-color window_fg_color #ffffff;
-                @define-color window_bg_color {bg}; @define-color accent_bg_color {bg};
-                @define-color accent_fg_color #fff;"
-            ));
-            assert_eq!(p.text_primary, None);
-            assert_eq!(p.text_secondary, None);
-            assert_eq!(p.text_tertiary, None);
-            assert_eq!(p.on_accent, None);
-        }
-    }
-
-    #[test]
-    fn missing_or_unreadable_window_background_drops_scheme_specific_colours() {
-        for bg in ["", "@define-color window_bg_color rgba(0, 0, 0, 1);"] {
-            let p = colors(&format!(
-                "{bg}
-                @define-color window_fg_color #fff;
-                @define-color sidebar_bg_color #111;
-                @define-color card_bg_color #222;
-                @define-color popover_bg_color #333;
-                @define-color accent_bg_color #4385be;"
-            ));
-            assert_eq!(p.surface_sidebar, None);
-            assert_eq!(p.surface_raised, None);
-            assert_eq!(p.surface_overlay, None);
-            assert_eq!(p.text_primary, None);
-            assert_eq!(p.text_secondary, None);
-            assert_eq!(p.text_tertiary, None);
-            assert_eq!(p.accent, parse_hex("#4385be"));
-        }
-    }
-
-    #[test]
     fn gtk_colors_win_in_the_matching_scheme() {
         let desktop = Desktop {
-            css: colors(
+            css: gtk_css::palettes(
                 "@define-color window_bg_color #100f0f;
                 @define-color window_fg_color #cecdc3;
                 @define-color sidebar_bg_color #282726;
+                @define-color view_bg_color #1c1b1a;
                 @define-color accent_bg_color #4385be;
                 @define-color accent_fg_color #100f0f;",
             ),
@@ -424,13 +323,14 @@ mod tests {
         let dark = desktop.palette(Scheme::Dark);
         assert_eq!(dark.surface, parse_hex("#100f0f"));
         assert_eq!(dark.surface_sidebar, parse_hex("#282726"));
+        assert_eq!(dark.surface_view, parse_hex("#1c1b1a"));
         assert_eq!(dark.text_primary, parse_hex("#cecdc3"));
         assert_eq!(dark.accent, parse_hex("#4385be"));
         assert_eq!(dark.on_accent, dark.surface);
         assert!(dark.accent_container.is_some_and(|c| c.a > 0.99));
         let light = desktop.palette(Scheme::Light);
         assert_eq!(light.surface_sidebar, None);
-        assert_eq!(light.accent, named_accent("blue"));
+        assert_eq!(light.accent, parse_hex("#4385be"));
     }
 
     #[test]

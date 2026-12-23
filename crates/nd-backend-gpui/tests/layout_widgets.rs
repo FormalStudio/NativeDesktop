@@ -74,6 +74,8 @@ enum Kind {
     Views,
     /// A window's chrome: a titled toolbar over a sidebar with a source list and the content.
     Chrome,
+    /// A sidebar, a content pane on the view's ground and an inspector.
+    Regions,
     SidebarHeading(bool),
     Sidebar {
         collapsed: bool,
@@ -366,6 +368,15 @@ impl Render for Scene {
                             })),
                     )
                     .content(text("Body"))
+                    .into_any_element();
+            }
+            Kind::Regions => {
+                return scaffold()
+                    .toolbar(toolbar().title("Files"))
+                    .sidebar(sidebar().min_w(px(200.)).child(text("Places")))
+                    .content(text("Body"))
+                    .content_on_view_ground()
+                    .inspector(inspector().min_w(px(200.)).child(text("Details")))
                     .into_any_element();
             }
             Kind::Chrome => {
@@ -2142,9 +2153,34 @@ mod gate_m6 {
         assert_eq!(o.pane_fill(), theme.surface.sidebar, "active: the sidebar colour");
         o.deactivate();
         assert!(!o.is_active());
-        assert_eq!(o.pane_fill(), theme.sidebar_backdrop(), "inactive: the backdrop sidebar");
+        assert_eq!(o.pane_fill(), theme.surface.sidebar_backdrop, "inactive: the backdrop sidebar");
         o.activate();
         assert_eq!(o.pane_fill(), theme.surface.sidebar, "active again");
+    }
+
+    /// The content pane takes the view's colour and the pane past it the second sidebar's, as in
+    /// libadwaita's nested split views. The other looks keep one colour for each kind of pane.
+    pub fn gpui_each_region_takes_its_own_colour() {
+        let fills = |o: &Opened, label: &str| -> Vec<Hsla> {
+            let paints = o.host.backend().paints(o.window).expect("paints");
+            paints.iter().filter(|p| p.label == label && p.kind == PaintKind::Fill).map(|p| p.color).collect()
+        };
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let mut o = open_in(Kind::Regions, Preset::Adwaita, scheme);
+            o.activate();
+            let s = registry(scheme).app_theme().surface.clone();
+            assert_eq!(fills(&o, "view"), [s.view]);
+            assert_eq!(fills(&o, "pane"), [s.sidebar, s.secondary_sidebar]);
+            o.deactivate();
+            assert_eq!(fills(&o, "view"), [s.view], "a view has no backdrop colour");
+            assert_eq!(fills(&o, "pane"), [s.sidebar_backdrop, s.secondary_sidebar_backdrop]);
+            for preset in [Preset::Fluent, Preset::MacOs] {
+                let o = open_in(Kind::Regions, preset, scheme);
+                assert!(fills(&o, "view").is_empty(), "{preset:?}");
+                let panes = fills(&o, "pane");
+                assert!(panes.len() == 2 && panes[0] == panes[1], "{preset:?} {panes:?}");
+            }
+        }
     }
 
     pub fn gpui_layout_goldens() {
@@ -2435,6 +2471,7 @@ fn main() {
             "gate_m6::gpui_an_inactive_window_takes_the_backdrop_look",
             gate_m6::gpui_an_inactive_window_takes_the_backdrop_look,
         ),
+        ("gate_m6::gpui_each_region_takes_its_own_colour", gate_m6::gpui_each_region_takes_its_own_colour),
         ("gate_m6::gpui_layout_goldens", gate_m6::gpui_layout_goldens),
     ];
     let has = |flag: &str| args.iter().any(|a| a == flag);

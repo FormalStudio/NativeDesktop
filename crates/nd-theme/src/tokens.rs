@@ -10,14 +10,33 @@ use crate::preset::{ControlHeights, Materials, Metrics, Motion, Preset, Radii, S
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SurfaceTokens {
-    /// The window background.
+    /// The window background; in a theme from [`Theme::on`], the ground's own colour.
     pub base: Hsla,
+    /// Lists, grids, tables and document content. libadwaita paints these apart from the window
+    /// around them; the window's colour on the other looks.
+    pub view: Hsla,
+    /// A raised bar over the content, and the same bar in an inactive window. libadwaita's header
+    /// bars lie flat on their pane unless content is meant to pass under them.
+    pub header: Hsla,
+    pub header_backdrop: Hsla,
     pub sidebar: Hsla,
+    /// The sidebar of an inactive window.
+    pub sidebar_backdrop: Hsla,
+    /// A side pane next to another one (the inspector of a window with a sidebar).
+    pub secondary_sidebar: Hsla,
+    pub secondary_sidebar_backdrop: Hsla,
     /// Cards, wells and anything one step above the base.
     pub raised: Hsla,
     pub raised_hover: Hsla,
     /// Popovers, menus and sheets drawn by nd.
     pub overlay: Hsla,
+    /// Alerts and other dialogs drawn in the window.
+    pub dialog: Hsla,
+    /// The cards of a tab overview.
+    pub thumbnail: Hsla,
+    /// A banner across the content, and the same banner in an inactive window.
+    pub banner: Hsla,
+    pub banner_backdrop: Hsla,
     /// The opaque content layer a window with a backdrop material (Mica) lays beside a
     /// see-through sidebar and title row, as Windows' own apps do: LayerFillColorDefault over
     /// the Mica base (measured on the WinUI 3 Gallery: `#272727` dark, `#f9f9f9` light).
@@ -31,6 +50,40 @@ pub struct SurfaceTokens {
 pub struct BorderTokens {
     pub subtle: Hsla,
     pub strong: Hsla,
+    /// The line between a sidebar and what is beside it.
+    pub sidebar: Hsla,
+    pub secondary_sidebar: Hsla,
+}
+
+/// The surface a part of the window sits on, for [`Theme::on`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Ground {
+    #[default]
+    Window,
+    View,
+    Header,
+    Sidebar,
+    SecondarySidebar,
+    /// Cards and boxed lists.
+    Raised,
+    /// Popovers and menus.
+    Overlay,
+    Dialog,
+    Thumbnail,
+}
+
+impl Ground {
+    pub const ALL: [Ground; 9] = [
+        Ground::Window,
+        Ground::View,
+        Ground::Header,
+        Ground::Sidebar,
+        Ground::SecondarySidebar,
+        Ground::Raised,
+        Ground::Overlay,
+        Ground::Dialog,
+        Ground::Thumbnail,
+    ];
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -113,6 +166,12 @@ pub struct Theme {
     pub warning: Hsla,
     pub focus_ring: Hsla,
     pub scrim: Hsla,
+    /// The shadow at a scroll view's edge while more content waits past it.
+    pub shade: Hsla,
+    /// The shadow a raised bar throws on the content under it.
+    pub shade_header: Hsla,
+    /// The line around an overlay scrollbar's thumb.
+    pub scrollbar_outline: Hsla,
     pub spacing: Spacing,
     pub radius: Radii,
     /// Multiplies every radius nd draws, including the radii apps set with `.rounded_*()`.
@@ -132,64 +191,53 @@ impl Theme {
     /// Derives every token from `palette` for `scheme`, with `metrics` from the preset.
     pub fn derive(preset: Preset, scheme: Scheme, palette: Palette, metrics: Metrics, radius_scale: f32) -> Theme {
         let p = palette;
+        let adwaita = preset == Preset::Adwaita;
+        let dark = scheme.is_dark();
         // The ink derived states lean towards: the text colour, which is dark on light schemes.
         let ink = with_alpha(p.text_primary, 1.);
-        let raised_hover = mix(p.surface_raised, ink, if scheme.is_dark() { 0.08 } else { 0.05 });
-        let strong = with_alpha(p.text_tertiary, (p.text_tertiary.a * 1.2).min(1.));
-        // Body text keeps WCAG AA (4.5:1) on every surface it sits on, whatever the source says:
-        // a source's secondary label can fall short (Adwaita's 50% black, macOS's
-        // secondaryLabelColor on white).
-        let surfaces = [p.surface, p.surface_sidebar, p.surface_raised];
-        let text_primary = legible(p.text_primary, &surfaces, 4.5);
-        let text_secondary = legible(p.text_secondary, &surfaces, 4.5);
-        // Coloured text: libadwaita's standalone colours on its own look (lightened or darkened
-        // only as far as 4.5:1 on a 15% tint of themselves, the destructive button), elsewhere
-        // the colour made legible on every surface.
-        let role_text = |c: Hsla| {
-            if preset == Preset::Adwaita {
-                let ink = crate::color::standalone(c, scheme.is_dark());
-                let tint = with_alpha(ink, 0.15);
-                let tinted = [p.surface, p.surface_sidebar, p.surface_raised, p.surface_overlay].map(|s| over(tint, s));
-                legible(ink, &tinted, 4.5)
-            } else {
-                legible(c, &surfaces, 4.5)
-            }
+        let raised_hover = mix(p.surface_raised, ink, if dark { 0.08 } else { 0.05 });
+        let (text, border, separator) = inks(preset, scheme, &p);
+        let terminal = terminal_tokens(scheme, &p, text.primary);
+        let stock = |dark_alpha: f32, light_alpha: f32| {
+            with_alpha(nd_gpui::gpui::rgb(0x000006).into(), if dark { dark_alpha } else { light_alpha })
         };
-        // libadwaita draws borders and separators as 15% of the text colour over what is under
-        // them (`--border-color`). A source that gives an opaque line (matugen's outline_variant)
-        // would read as a hard grey rule on the Linux look, so it takes libadwaita's instead.
-        let separator =
-            if preset == Preset::Adwaita && p.separator.a >= 0.99 { with_alpha(ink, 0.15) } else { p.separator };
+        // Where a source leaves a region out: libadwaita's own palette puts the backdrop of a
+        // sidebar halfway to the window, the second sidebar there too and its backdrop halfway
+        // again.
+        let sidebar_backdrop = p.surface_sidebar_backdrop.unwrap_or_else(|| mix(p.surface_sidebar, p.surface, 0.5));
+        let secondary_sidebar = p
+            .surface_secondary_sidebar
+            .unwrap_or_else(|| if adwaita { mix(p.surface_sidebar, p.surface, 0.5) } else { p.surface_sidebar });
+        let shade = p.shade.unwrap_or_else(|| stock(0.25, 0.07));
+        // `banner`: --banner-color over the window.
+        let banner = |share: f32| mix(p.surface, nd_gpui::gpui::rgb(0x7d7d83).into(), share);
         Theme {
             preset,
             scheme,
             surface: SurfaceTokens {
                 base: p.surface,
+                view: p.surface_view.unwrap_or(p.surface),
+                header: p.surface_header.unwrap_or(p.surface),
+                header_backdrop: p.surface_header_backdrop.unwrap_or(p.surface),
                 sidebar: p.surface_sidebar,
+                sidebar_backdrop,
+                secondary_sidebar,
+                secondary_sidebar_backdrop: p
+                    .surface_secondary_sidebar_backdrop
+                    .unwrap_or_else(|| mix(secondary_sidebar, p.surface, 0.5)),
                 raised: p.surface_raised,
                 raised_hover,
                 overlay: p.surface_overlay,
+                dialog: p.surface_dialog.unwrap_or(if adwaita && !dark { p.surface } else { p.surface_overlay }),
+                thumbnail: p.surface_thumbnail.unwrap_or(p.surface_raised),
+                banner: banner(0.3),
+                banner_backdrop: banner(0.15),
                 layer: nd_gpui::gpui::rgb(if scheme.is_dark() { 0x272727 } else { 0xf9f9f9 }).into(),
                 osd: if preset == Preset::Adwaita { nd_gpui::gpui::rgb(0x505053).into() } else { p.surface_overlay },
             },
-            border: BorderTokens { subtle: separator, strong },
+            border,
             separator,
-            text: TextTokens {
-                primary: text_primary,
-                secondary: text_secondary,
-                tertiary: p.text_tertiary,
-                on_accent: p.on_accent,
-                on_osd: if preset == Preset::Adwaita { nd_gpui::gpui::white() } else { text_primary },
-                danger: role_text(p.danger),
-                // Links, mentions and search matches sit inside body text, so a derived link keeps a
-                // step of lightness from it: a pastel accent lifted for legibility otherwise
-                // reads as the text itself.
-                accent: p
-                    .accent_text
-                    .unwrap_or_else(|| crate::color::apart_from(role_text(p.accent), text_primary, &surfaces, 1.6)),
-                success: role_text(p.success),
-                warning: role_text(p.warning),
-            },
+            text,
             accent: p.accent,
             accent_fill: fill_under(p.accent, p.on_accent, 4.5),
             accent_container: AccentContainer { bg: p.accent_container, fg: p.on_accent_container },
@@ -203,15 +251,17 @@ impl Theme {
             success: p.success,
             warning: p.warning,
             focus_ring: with_alpha(p.accent, 0.5),
-            // libadwaita doubles a dialog's dimming on a dark window.
-            scrim: with_alpha(
-                nd_gpui::gpui::black(),
-                match (preset, scheme.is_dark()) {
-                    (Preset::Adwaita, true) => 0.5,
-                    (_, true) => 0.4,
-                    (_, false) => 0.15,
-                },
-            ),
+            // libadwaita dims behind a dialog with twice its shade.
+            scrim: if adwaita {
+                with_alpha(shade, (shade.a * 2.).min(1.))
+            } else {
+                with_alpha(nd_gpui::gpui::black(), if dark { 0.4 } else { 0.15 })
+            },
+            shade,
+            shade_header: p.shade_header.unwrap_or_else(|| stock(0.36, 0.12)),
+            scrollbar_outline: p.scrollbar_outline.unwrap_or_else(|| {
+                if dark { with_alpha(nd_gpui::gpui::rgb(0x00000c).into(), 0.95) } else { nd_gpui::gpui::white() }
+            }),
             spacing: metrics.spacing,
             radius: metrics.radius.scaled(radius_scale),
             radius_scale,
@@ -221,7 +271,7 @@ impl Theme {
             fonts: metrics.fonts,
             motion: metrics.motion,
             materials: metrics.materials,
-            terminal: terminal_tokens(scheme, &p, text_primary),
+            terminal,
             palette,
         }
     }
@@ -241,11 +291,40 @@ impl Theme {
         }
     }
 
-    /// The sidebar of a window that is not the active one: halfway to the window's colour, as
-    /// libadwaita's backdrop sidebar is (`#f2f2f4` between `#ebebed` and `#fafafb`, `#28282c`
-    /// between `#2e2e32` and `#222226`).
-    pub fn sidebar_backdrop(&self) -> Hsla {
-        crate::color::mix(self.surface.sidebar, self.surface.base, 0.5)
+    /// The theme of what sits on `ground`: its colour as `surface.base`, and the text, borders and
+    /// shade a source sets for it. libadwaita names a foreground and a shade for each region.
+    pub fn on(&self, ground: Ground) -> Theme {
+        let (p, s) = (&self.palette, &self.surface);
+        let (base, ink, shade) = match ground {
+            Ground::Window => return self.clone(),
+            Ground::View => (s.view, p.text_on_view, None),
+            Ground::Header => (s.header, p.text_on_header, p.shade_header),
+            Ground::Sidebar => (s.sidebar, p.text_on_sidebar, p.shade_sidebar),
+            Ground::SecondarySidebar => (s.secondary_sidebar, p.text_on_secondary_sidebar, p.shade_secondary_sidebar),
+            Ground::Raised => (s.raised, p.text_on_raised, p.shade_raised),
+            Ground::Overlay => (s.overlay, p.text_on_overlay, p.shade_overlay),
+            Ground::Dialog => (s.dialog, p.text_on_dialog, None),
+            Ground::Thumbnail => (s.thumbnail, p.text_on_thumbnail, None),
+        };
+        let mut theme = self.clone();
+        theme.surface.base = base;
+        theme.shade = shade.unwrap_or(self.shade);
+        if let Some(ink) = ink.filter(|ink| *ink != p.text_primary) {
+            // Dimmer text keeps its share of the colour it dims.
+            let dim = |c: Hsla| with_alpha(ink, ink.a * (c.a / p.text_primary.a).min(1.));
+            let own = Palette {
+                text_primary: ink,
+                text_secondary: dim(p.text_secondary),
+                text_tertiary: dim(p.text_tertiary),
+                ..*p
+            };
+            (theme.text, theme.border, theme.separator) = inks(self.preset, self.scheme, &own);
+        }
+        if let (Ground::Header, Some(line)) = (ground, p.border_header) {
+            theme.separator = with_alpha(line, line.a * 0.15);
+            theme.border.subtle = theme.separator;
+        }
+        theme
     }
 
     /// `color` under the pointer.
@@ -291,6 +370,65 @@ impl Theme {
             if is_dark(over(color, self.surface.base)) { nd_gpui::gpui::white() } else { nd_gpui::gpui::black() };
         mix(color, with_alpha(towards, color.a), amount)
     }
+}
+
+/// The text colours, borders and separator that follow from `p`'s text colour.
+fn inks(preset: Preset, scheme: Scheme, p: &Palette) -> (TextTokens, BorderTokens, Hsla) {
+    let adwaita = preset == Preset::Adwaita;
+    let strong = with_alpha(p.text_tertiary, (p.text_tertiary.a * 1.2).min(1.));
+    // Body text keeps WCAG AA (4.5:1) on every surface it sits on, whatever the source says:
+    // a source's secondary label can fall short (Adwaita's 50% black, macOS's
+    // secondaryLabelColor on white).
+    let surfaces = [p.surface, p.surface_view.unwrap_or(p.surface), p.surface_sidebar, p.surface_raised];
+    let primary = legible(p.text_primary, &surfaces, 4.5);
+    let secondary = legible(p.text_secondary, &surfaces, 4.5);
+    // Coloured text: libadwaita's standalone colours on its own look (lightened or darkened
+    // only as far as 4.5:1 on a 15% tint of themselves, the destructive button), elsewhere
+    // the colour made legible on every surface.
+    let role_text = |c: Hsla| {
+        if adwaita {
+            let ink = crate::color::standalone(c, scheme.is_dark());
+            let tint = with_alpha(ink, 0.15);
+            let tinted = [p.surface, p.surface_sidebar, p.surface_raised, p.surface_overlay].map(|s| over(tint, s));
+            legible(ink, &tinted, 4.5)
+        } else {
+            legible(c, &surfaces, 4.5)
+        }
+    };
+    // libadwaita draws borders and separators as 15% of the text colour over what is under
+    // them (`--border-color`). A source that gives an opaque line (matugen's outline_variant)
+    // would read as a hard grey rule on the Linux look, so it takes libadwaita's instead.
+    let separator = if adwaita && p.separator.a >= 0.99 { with_alpha(p.text_primary, 0.15) } else { p.separator };
+    let side = |line: Option<Hsla>| {
+        line.unwrap_or_else(|| {
+            if adwaita {
+                with_alpha(nd_gpui::gpui::rgb(0x000006).into(), if scheme.is_dark() { 0.36 } else { 0.07 })
+            } else {
+                separator
+            }
+        })
+    };
+    let text = TextTokens {
+        primary,
+        secondary,
+        tertiary: p.text_tertiary,
+        on_accent: p.on_accent,
+        on_osd: if adwaita { nd_gpui::gpui::white() } else { primary },
+        danger: role_text(p.danger),
+        // Links, mentions and search matches sit inside body text, so a derived link keeps a
+        // step of lightness from it: a pastel accent lifted for legibility otherwise
+        // reads as the text itself.
+        accent: p.accent_text.unwrap_or_else(|| crate::color::apart_from(role_text(p.accent), primary, &surfaces, 1.6)),
+        success: role_text(p.success),
+        warning: role_text(p.warning),
+    };
+    let border = BorderTokens {
+        subtle: separator,
+        strong,
+        sidebar: side(p.border_sidebar),
+        secondary_sidebar: side(p.border_secondary_sidebar),
+    };
+    (text, border, separator)
 }
 
 /// See [`TerminalTokens`]. Black and white swap ends with the scheme, as every light terminal

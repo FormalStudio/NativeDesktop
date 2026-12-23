@@ -152,7 +152,7 @@ impl TabLook {
             // it is lighter than the track, the raised hover surface on dark ones.
             raised: if theme.is_dark() { theme.surface.raised_hover } else { theme.surface.raised },
             focus: theme.focus_ring,
-            card: theme.surface.raised,
+            card: theme.surface.thumbnail,
             shadow: theme.scrim,
             grid_gap: theme.spacing.lg,
             margin: theme.spacing.xl,
