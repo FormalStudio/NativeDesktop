@@ -1,9 +1,13 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Tue, 22 Dec 2026 18:21:51 +0000
-Subject: [PATCH] gpui: fit symbolic masks within both dimensions
+Subject: [PATCH 47/52] gpui: fit symbolic masks within both dimensions
 
 ---
+ crates/gpui/src/svg_renderer.rs | 32 ++++++++++++++++++++++++--------
+ crates/gpui/src/window.rs       | 15 +++++++++++++++
+ 2 files changed, 39 insertions(+), 8 deletions(-)
+
 diff --git a/crates/gpui/src/svg_renderer.rs b/crates/gpui/src/svg_renderer.rs
 index 49f77a17..18411040 100644
 --- a/crates/gpui/src/svg_renderer.rs
@@ -14,7 +18,7 @@ index 49f77a17..18411040 100644
      pub size: Size<DevicePixels>,
 +    pub fit: bool,
  }
-
+ 
  #[derive(Clone)]
 @@ -107,6 +108,8 @@ pub struct ParsedSvg(usvg::Tree);
  pub enum SvgSize {
@@ -37,7 +41,7 @@ index 49f77a17..18411040 100644
                  SMOOTH_SVG_SCALE_FACTOR,
 @@ -236,7 +238,12 @@ impl SvgRenderer {
          anyhow::ensure!(!params.size.is_zero(), "can't render at a zero size");
-
+ 
          let render_pixmap = |bytes| {
 -            let pixmap = self.render_pixmap(bytes, SvgSize::Size(params.size))?;
 +            let size = if params.fit {
@@ -46,7 +50,7 @@ index 49f77a17..18411040 100644
 +                SvgSize::Size(params.size)
 +            };
 +            let pixmap = self.render_pixmap(bytes, size)?;
-
+ 
              // Convert the pixmap's pixels into an alpha mask.
              let size = Size::new(
 @@ -278,7 +285,9 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
@@ -59,11 +63,11 @@ index 49f77a17..18411040 100644
 +        }
          SvgSize::ScaleFactor(scale) => (svg_size.width() * scale, svg_size.height() * scale),
      };
-
+ 
 @@ -296,10 +305,17 @@ fn rasterize_tree(tree: &usvg::Tree, size: SvgSize) -> Result<Pixmap, usvg::Erro
      let mut pixmap = resvg::tiny_skia::Pixmap::new(width as u32, height as u32)
          .ok_or(usvg::Error::InvalidSize)?;
-
+ 
 -    let transform = resvg::tiny_skia::Transform::from_scale(
 -        width / svg_size.width(),
 -        height / svg_size.height(),
@@ -79,9 +83,9 @@ index 49f77a17..18411040 100644
 +    } else {
 +        resvg::tiny_skia::Transform::from_scale(sx, sy)
 +    };
-
+ 
      resvg::render(tree, transform, &mut pixmap.as_mut());
-
+ 
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
 index 1b11d65a..012413b6 100644
 --- a/crates/gpui/src/window.rs
@@ -106,9 +110,9 @@ index 1b11d65a..012413b6 100644
 +        cx: &App,
      ) -> Result<()> {
          self.invalidator.debug_assert_paint();
-
+ 
 @@ -5549,6 +5563,7 @@ impl Window {
-
+ 
          let params = RenderSvgParams {
              path,
 +            fit,

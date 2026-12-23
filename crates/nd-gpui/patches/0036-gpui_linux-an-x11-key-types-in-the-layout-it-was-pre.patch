@@ -1,7 +1,7 @@
-From 58139e6e4deb13fa155929a5ad5f45cea21df66c Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Thu, 26 Nov 2026 17:07:38 +0000
-Subject: [PATCH 36/41] gpui_linux: an x11 key types in the layout it was
+Subject: [PATCH 36/52] gpui_linux: an x11 key types in the layout it was
  pressed in, even when it arrives after the switch
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 36/41] gpui_linux: an x11 key types in the layout it was
  1 file changed, 38 insertions(+), 6 deletions(-)
 
 diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
-index f2ae756f12..9dcb81c59f 100644
+index f2ae756f..9dcb81c5 100644
 --- a/crates/gpui_linux/src/linux/x11/client.rs
 +++ b/crates/gpui_linux/src/linux/x11/client.rs
 @@ -2967,13 +2967,27 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
@@ -95,6 +95,3 @@ index f2ae756f12..9dcb81c59f 100644
  
          // Assert pressing space while on the Czech layout still types a space.
          assert_eq!(key_event_state.key_get_utf8(space), " ");
--- 
-2.56.0
-

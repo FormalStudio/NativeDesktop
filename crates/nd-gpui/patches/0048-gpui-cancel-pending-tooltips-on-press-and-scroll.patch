@@ -1,9 +1,12 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Tue, 22 Dec 2026 19:44:20 +0000
-Subject: [PATCH] gpui: cancel pending tooltips on press and scroll
+Subject: [PATCH 48/52] gpui: cancel pending tooltips on press and scroll
 
 ---
+ crates/gpui/src/elements/div.rs | 25 ++++++++++++++++++++++---
+ 1 file changed, 22 insertions(+), 3 deletions(-)
+
 diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
 index 72773c5f..d35ebf21 100644
 --- a/crates/gpui/src/elements/div.rs
@@ -23,11 +26,11 @@ index 72773c5f..d35ebf21 100644
 +        clear_active_tooltip(active_tooltip, window);
      }
  }
-
+ 
 @@ -5192,6 +5191,26 @@ mod tests {
          (test_app, any_window, captured_active_tooltip)
      }
-
+ 
 +    #[test]
 +    fn pressing_cancels_a_pending_tooltip() {
 +        let (mut app, handle, captured) = setup_tooltip_owner_test(None);

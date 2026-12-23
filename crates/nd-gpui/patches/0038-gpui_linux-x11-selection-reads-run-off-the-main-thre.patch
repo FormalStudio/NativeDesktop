@@ -1,7 +1,7 @@
-From 3a107006e1e40c7e8dc18b44491062cc161bb210 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Thu, 26 Nov 2026 17:10:32 +0000
-Subject: [PATCH 38/41] gpui_linux: x11 selection reads run off the main
+Subject: [PATCH 38/52] gpui_linux: x11 selection reads run off the main
  thread, so an in-process page can answer them
 
 ---
@@ -12,7 +12,7 @@ Subject: [PATCH 38/41] gpui_linux: x11 selection reads run off the main
  4 files changed, 64 insertions(+)
 
 diff --git a/crates/gpui_linux/src/linux/display_connection.rs b/crates/gpui_linux/src/linux/display_connection.rs
-index d7849d0c4a..15cb320cda 100644
+index d7849d0c..15cb320c 100644
 --- a/crates/gpui_linux/src/linux/display_connection.rs
 +++ b/crates/gpui_linux/src/linux/display_connection.rs
 @@ -190,6 +190,20 @@ impl DisplayConnection {
@@ -37,7 +37,7 @@ index d7849d0c4a..15cb320cda 100644
      pub(crate) fn window_identifier(
          &self,
 diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
-index b24300bbc2..2742175bf1 100644
+index b24300bb..2742175b 100644
 --- a/crates/gpui_linux/src/linux/platform.rs
 +++ b/crates/gpui_linux/src/linux/platform.rs
 @@ -1173,6 +1173,22 @@ impl Platform for LinuxPlatform {
@@ -64,7 +64,7 @@ index b24300bbc2..2742175bf1 100644
  }
  
 diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
-index 9dcb81c59f..9ce8964ea2 100644
+index 9dcb81c5..9ce8964e 100644
 --- a/crates/gpui_linux/src/linux/x11/client.rs
 +++ b/crates/gpui_linux/src/linux/x11/client.rs
 @@ -1885,6 +1885,33 @@ impl X11Client {
@@ -102,7 +102,7 @@ index 9dcb81c59f..9ce8964ea2 100644
          let state = self.0.borrow();
          state.keyboard_focused_window.and_then(|focused_window| {
 diff --git a/crates/gpui_linux/src/linux/x11/clipboard.rs b/crates/gpui_linux/src/linux/x11/clipboard.rs
-index 9835786efe..7e95de036c 100644
+index 9835786e..7e95de03 100644
 --- a/crates/gpui_linux/src/linux/x11/clipboard.rs
 +++ b/crates/gpui_linux/src/linux/x11/clipboard.rs
 @@ -1075,6 +1075,13 @@ impl Clipboard {
@@ -119,6 +119,3 @@ index 9835786efe..7e95de036c 100644
  }
  
  impl Drop for Clipboard {
--- 
-2.56.0
-

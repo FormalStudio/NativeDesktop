@@ -1,15 +1,15 @@
-From 6037cd70fe9b7e7abca8de8159bae824558925d6 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Wed, 25 Nov 2026 21:14:37 +0000
-Subject: [PATCH] gpui_wgpu: keep the adopted device off the web, where its
- handles are not Send
+Subject: [PATCH 35/52] gpui_wgpu: keep the adopted device off the web, where
+ its handles are not Send
 
 ---
  crates/gpui_wgpu/src/wgpu_context.rs | 7 ++++++-
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/crates/gpui_wgpu/src/wgpu_context.rs b/crates/gpui_wgpu/src/wgpu_context.rs
-index 8f79f6e964..45ec5c2d90 100644
+index 8f79f6e9..45ec5c2d 100644
 --- a/crates/gpui_wgpu/src/wgpu_context.rs
 +++ b/crates/gpui_wgpu/src/wgpu_context.rs
 @@ -135,7 +135,9 @@ const BACKEND_ATTEMPTS: [(wgpu::Backends, bool); 2] = [
@@ -45,6 +45,3 @@ index 8f79f6e964..45ec5c2d90 100644
  pub(crate) fn forget_adopted_device() {
      ADOPTED.lock().take();
  }
--- 
-2.56.0
-

@@ -1,7 +1,7 @@
-From 55688caf9d079f4a382f9814508fa910376cee12 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Thu, 26 Nov 2026 19:07:59 +0000
-Subject: [PATCH 42/42] gpui_wgpu: keep the two-argument create_surface that
+Subject: [PATCH 42/52] gpui_wgpu: keep the two-argument create_surface that
  gpui-fast's composition calls
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 42/42] gpui_wgpu: keep the two-argument create_surface that
  1 file changed, 13 insertions(+), 5 deletions(-)
 
 diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
-index be4d288c49..363e5369fb 100644
+index be4d288c..363e5369 100644
 --- a/crates/gpui_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
 @@ -592,7 +592,7 @@ impl WgpuRenderer {
@@ -72,6 +72,3 @@ index be4d288c49..363e5369fb 100644
      instance: &wgpu::Instance,
      raw_display_handle: Option<raw_window_handle::RawDisplayHandle>,
      raw_window_handle: raw_window_handle::RawWindowHandle,
--- 
-2.56.0
-

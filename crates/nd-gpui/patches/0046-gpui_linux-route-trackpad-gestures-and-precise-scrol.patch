@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Tue, 22 Dec 2026 10:57:43 +0000
-Subject: [PATCH 46/46] gpui_linux: route trackpad gestures and precise scroll
+Subject: [PATCH 46/52] gpui_linux: route trackpad gestures and precise scroll
 
 ---
  crates/gpui/src/interactive.rs                |  48 ++
@@ -13,7 +13,7 @@ Subject: [PATCH 46/46] gpui_linux: route trackpad gestures and precise scroll
  6 files changed, 714 insertions(+), 295 deletions(-)
 
 diff --git a/crates/gpui/src/interactive.rs b/crates/gpui/src/interactive.rs
-index cfb1410..0564838 100644
+index cfb1410c..05648388 100644
 --- a/crates/gpui/src/interactive.rs
 +++ b/crates/gpui/src/interactive.rs
 @@ -585,6 +585,49 @@ impl Default for ScrollDelta {
@@ -100,7 +100,7 @@ index cfb1410..0564838 100644
              PlatformInput::TouchDrag(_) => "touch_drag",
              PlatformInput::BackGesture(_) => "back_gesture",
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 0b54a9c..1b11d65 100644
+index 0b54a9c4..1b11d65a 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -6278,6 +6278,11 @@ impl Window {
@@ -137,7 +137,7 @@ index 0b54a9c..1b11d65 100644
          // Must run after the move is dispatched: the platform owns the gesture afterwards, so this
          // is the last chance for drag listeners to see the pointer leave and reset their state.
 diff --git a/crates/gpui_linux/src/linux.rs b/crates/gpui_linux/src/linux.rs
-index 8e4036f..df59255 100644
+index 8e4036fd..df592557 100644
 --- a/crates/gpui_linux/src/linux.rs
 +++ b/crates/gpui_linux/src/linux.rs
 @@ -54,3 +54,14 @@ pub fn current_platform(headless: bool) -> Rc<dyn gpui::Platform> {
@@ -156,7 +156,7 @@ index 8e4036f..df59255 100644
 +    gpui::TrackpadGesture::Pinch { scale, rotation }
 +}
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index 7205109..155ceb9 100644
+index 72051090..155ceb9e 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
 @@ -45,7 +45,8 @@ use wayland_protocols::ext::background_effect::v1::client::{
@@ -969,7 +969,7 @@ index 7205109..155ceb9 100644
      fn seat_devices_survive_capability_changes() {
          // Pointer and keyboard, then a virtual keyboard leaving, coming back, the pointer
 diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
-index 9ce8964..bdfdb05 100644
+index 9ce8964e..bdfdb056 100644
 --- a/crates/gpui_linux/src/linux/x11/client.rs
 +++ b/crates/gpui_linux/src/linux/x11/client.rs
 @@ -161,6 +161,7 @@ pub struct Xdnd {
@@ -1343,7 +1343,7 @@ index 9ce8964..bdfdb05 100644
      fn a_window_is_paced_by_the_crtc_it_is_on() {
          let hz = |hz: u64| Duration::from_micros(1_000_000 / hz);
 diff --git a/crates/gpui_linux/src/linux/x11/window.rs b/crates/gpui_linux/src/linux/x11/window.rs
-index 577c4a3..102acb2 100644
+index 577c4a3e..102acb25 100644
 --- a/crates/gpui_linux/src/linux/x11/window.rs
 +++ b/crates/gpui_linux/src/linux/x11/window.rs
 @@ -752,19 +752,26 @@ impl X11WindowState {

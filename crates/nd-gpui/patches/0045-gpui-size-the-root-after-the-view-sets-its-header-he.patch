@@ -1,20 +1,21 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Tue, 22 Dec 2026 13:58:46 +0000
-Subject: [PATCH] gpui: size the root after the view sets its header height
+Subject: [PATCH 45/52] gpui: size the root after the view sets its header
+ height
 
 ---
  crates/gpui/src/window.rs | 16 ++++++++--------
  1 file changed, 8 insertions(+), 8 deletions(-)
 
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 6266776..0b54a9c 100644
+index 6266776c..0b54a9c4 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -4065,6 +4065,14 @@ impl Window {
              self.a11y.begin_frame();
          }
-
+ 
 +        // Layout all root elements. Like the root element on the web, which
 +        // stretches to fill the viewport unless explicitly sized, window roots
 +        // fill the window when their size is `auto`.
@@ -29,7 +30,7 @@ index 6266776..0b54a9c 100644
 @@ -4083,14 +4091,6 @@ impl Window {
              }
          };
-
+ 
 -        // Layout all root elements. Like the root element on the web, which
 -        // stretches to fill the viewport unless explicitly sized, window roots
 -        // fill the window when their size is `auto`.

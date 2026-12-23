@@ -1,7 +1,7 @@
-From 7af0750318dea4b74ed43181a2afe36ad151a23b Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Thu, 26 Nov 2026 17:07:38 +0000
-Subject: [PATCH 39/41] gpui_windows: a window without a title bar opens where
+Subject: [PATCH 39/52] gpui_windows: a window without a title bar opens where
  it was saved
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 39/41] gpui_windows: a window without a title bar opens where
  1 file changed, 12 insertions(+), 4 deletions(-)
 
 diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
-index ca6bed5ee1..d556156a1a 100644
+index ca6bed5e..d556156a 100644
 --- a/crates/gpui_windows/src/window.rs
 +++ b/crates/gpui_windows/src/window.rs
 @@ -1423,6 +1423,10 @@ type Color = (u8, u8, u8, u8);
@@ -56,6 +56,3 @@ index ca6bed5ee1..d556156a1a 100644
      let right_offset = border_offset.width_offset.get() - left_offset;
      let bottom_offset = border_offset.height_offset.get() - top_offset;
      let left = rect.left + left_offset;
--- 
-2.56.0
-

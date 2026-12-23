@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Thu, 12 Nov 2026 22:42:17 +0000
-Subject: [PATCH 30/30] gpui: report each configure, in order, as it arrives
+Subject: [PATCH 30/52] gpui: report each configure, in order, as it arrives
 
 ---
  crates/gpui/src/platform.rs                   |  22 ++
@@ -11,7 +11,7 @@ Subject: [PATCH 30/30] gpui: report each configure, in order, as it arrives
  4 files changed, 304 insertions(+), 112 deletions(-)
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index f1809356eb..db4f07e8e4 100644
+index f1809356..db4f07e8 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -845,6 +845,27 @@ pub enum Decorations {
@@ -51,7 +51,7 @@ index f1809356eb..db4f07e8e4 100644
      fn gpu_specs(&self) -> Option<GpuSpecs>;
  
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index b350398eb6..5a8b3bf691 100644
+index b350398e..5a8b3bf6 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -3329,6 +3329,12 @@ impl Window {
@@ -68,7 +68,7 @@ index b350398eb6..5a8b3bf691 100644
      pub fn set_client_corner_radii(&mut self, radii: Corners<Pixels>) {
          self.platform_window.set_client_corner_radii(radii);
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 4ec4a6c780..3683cae499 100644
+index 4ec4a6c7..3683cae4 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -71,6 +71,7 @@ pub(crate) struct Callbacks {
@@ -452,7 +452,7 @@ index 4ec4a6c780..3683cae499 100644
          self.0.callbacks.borrow_mut().moved = Some(callback);
      }
 diff --git a/crates/gpui_linux/src/linux/x11/window.rs b/crates/gpui_linux/src/linux/x11/window.rs
-index 3eede948dc..577c4a3e7c 100644
+index 3eede948..577c4a3e 100644
 --- a/crates/gpui_linux/src/linux/x11/window.rs
 +++ b/crates/gpui_linux/src/linux/x11/window.rs
 @@ -254,6 +254,7 @@ pub struct Callbacks {

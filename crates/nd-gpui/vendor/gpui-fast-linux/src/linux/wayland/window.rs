@@ -110,6 +110,8 @@ impl rwh::HasDisplayHandle for RawWindow {
 struct Activity {
     activated: bool,
     keyboard: bool,
+    /// The window reported itself active and no other window of the app did since.
+    current: bool,
 }
 
 impl Activity {
@@ -121,15 +123,25 @@ impl Activity {
     fn configured(&mut self, activated: bool) -> Option<bool> {
         let was = self.active();
         self.activated = activated;
-        (self.active() != was).then(|| self.active())
+        self.report(was)
     }
 
-    /// The keyboard entered or left. Entering always reports: back in a window that stayed active
-    /// (its dialog closed), it makes that window the app's active one again.
+    /// The keyboard entered or left. Back in a window that stayed active while another window of
+    /// the app had the keyboard (its dialog), entering reports again: that makes the window the
+    /// app's active one.
     fn keyboard(&mut self, focus: bool) -> Option<bool> {
-        let was = self.active();
+        let was = self.active() && (self.current || !focus);
         self.keyboard = focus;
-        (focus || self.active() != was).then(|| self.active())
+        self.report(was)
+    }
+
+    fn report(&mut self, was: bool) -> Option<bool> {
+        let active = self.active();
+        if active == was {
+            return None;
+        }
+        self.current = active;
+        Some(active)
     }
 }
 
@@ -145,13 +157,47 @@ mod activity_tests {
         // The compositor starts the move, then ends it.
         assert_eq!(window.keyboard(false), None);
         assert!(window.active() && !window.keyboard);
-        assert_eq!(window.keyboard(true), Some(true));
+        assert_eq!(window.keyboard(true), None);
+    }
+
+    #[test]
+    fn a_window_reports_active_once_whichever_event_comes_first() {
+        let mut window = Activity::default();
+        assert_eq!(
+            [window.configured(true), window.keyboard(true)],
+            [Some(true), None]
+        );
+        let mut window = Activity::default();
+        assert_eq!(
+            [window.keyboard(true), window.configured(true)],
+            [Some(true), None]
+        );
+    }
+
+    #[test]
+    fn a_window_reports_active_again_after_its_dialog() {
+        let mut window = Activity::default();
+        assert_eq!(
+            [window.configured(true), window.keyboard(true)],
+            [Some(true), None]
+        );
+        // The dialog takes the keyboard and Mutter leaves its parent activated.
+        assert_eq!(window.keyboard(false), None);
+        window.current = false;
+        assert_eq!(
+            [window.keyboard(true), window.configured(true)],
+            [Some(true), None]
+        );
     }
 
     #[test]
     fn a_window_goes_inactive_once_another_is_activated() {
         for keyboard_first in [true, false] {
-            let mut window = Activity { activated: true, keyboard: true };
+            let mut window = Activity {
+                activated: true,
+                keyboard: true,
+                current: true,
+            };
             let reports = if keyboard_first {
                 [window.keyboard(false), window.configured(false)]
             } else {
@@ -1954,6 +2000,11 @@ impl WaylandWindowStatePtr {
         self.report_active(|activity| activity.keyboard(focus));
     }
 
+    /// Another window of the app got the keyboard.
+    pub fn superseded(&self) {
+        self.state.borrow_mut().activity.current = false;
+    }
+
     fn report_active(&self, change: impl FnOnce(&mut Activity) -> Option<bool>) {
         let change = change(&mut self.state.borrow_mut().activity);
         let Some(active) = change else { return };
@@ -2518,6 +2569,19 @@ impl PlatformWindow for WaylandWindow {
                 f32::from(position.y) as i32,
             );
         }
+    }
+
+    fn titlebar_gesture(&self, gesture: gpui::TitlebarGesture) -> bool {
+        let state = self.borrow();
+        let serial = state.client.get_serial(SerialKind::MousePress);
+        state.globals.gtk_shell.as_ref().is_some_and(|shell| {
+            shell.titlebar_gesture(
+                &state.surface,
+                &state.globals.seat,
+                serial.as_raw(),
+                gesture,
+            )
+        })
     }
 
     fn start_window_move(&self) {

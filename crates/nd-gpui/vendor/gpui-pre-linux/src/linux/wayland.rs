@@ -3,6 +3,7 @@ mod clipboard;
 mod cursor;
 mod display;
 mod frame;
+mod gtk_shell;
 mod popup;
 mod serial;
 mod window;

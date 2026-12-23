@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Tue, 22 Dec 2026 12:27:44 +0000
-Subject: [PATCH 44/45] gpui: define a client frame and draw its shadow and
+Subject: [PATCH 43/52] gpui: define a client frame and draw its shadow and
  corners
 
 ---
@@ -14,7 +14,7 @@ Subject: [PATCH 44/45] gpui: define a client frame and draw its shadow and
  create mode 100644 crates/gpui_wgpu/src/window_corners.rs
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index d4048f1..7ee8be7 100644
+index d4048f11..7ee8be70 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -37,7 +37,7 @@ pub(crate) type PlatformScreenCaptureFrame =
@@ -61,7 +61,7 @@ index d4048f1..7ee8be7 100644
  
      /// When the compositor presented this window's latest frame, where the platform measures
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 276c906..6266776 100644
+index 276c9066..6266776c 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -1374,6 +1374,7 @@ pub struct Window {
@@ -111,7 +111,7 @@ index 276c906..6266776 100644
          self.client_inset
 diff --git a/crates/gpui_linux/src/linux/wayland/frame.rs b/crates/gpui_linux/src/linux/wayland/frame.rs
 new file mode 100644
-index 0000000..02128ee
+index 00000000..02128ee7
 --- /dev/null
 +++ b/crates/gpui_linux/src/linux/wayland/frame.rs
 @@ -0,0 +1,588 @@
@@ -705,7 +705,7 @@ index 0000000..02128ee
 +}
 diff --git a/crates/gpui_wgpu/src/window_corners.rs b/crates/gpui_wgpu/src/window_corners.rs
 new file mode 100644
-index 0000000..d0ddbd6
+index 00000000..d0ddbd6b
 --- /dev/null
 +++ b/crates/gpui_wgpu/src/window_corners.rs
 @@ -0,0 +1,144 @@

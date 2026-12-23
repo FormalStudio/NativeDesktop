@@ -1,0 +1,387 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Wed, 23 Dec 2026 12:32:13 +0000
+Subject: [PATCH 52/52] gpui: let the compositor act on titlebar clicks
+
+---
+ crates/gpui/src/platform.rs                   |  15 ++
+ crates/gpui/src/window.rs                     |  12 +
+ crates/gpui_linux/src/linux/wayland.rs        |   1 +
+ crates/gpui_linux/src/linux/wayland/client.rs |   2 +
+ .../gpui_linux/src/linux/wayland/gtk_shell.rs | 232 ++++++++++++++++++
+ crates/gpui_linux/src/linux/wayland/window.rs |  13 +
+ crates/gpui_linux/src/linux/x11/window.rs     |  10 +
+ 7 files changed, 285 insertions(+)
+ create mode 100644 crates/gpui_linux/src/linux/wayland/gtk_shell.rs
+
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 7ee8be70..6b3b0610 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -806,6 +806,17 @@ impl Debug for DisplayId {
+     }
+ }
+ 
++/// A click on a client-drawn titlebar that the desktop has a configurable action for
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum TitlebarGesture {
++    /// A double click with the primary button
++    DoubleClick,
++    /// A press of the secondary button
++    RightClick,
++    /// A press of the middle button
++    MiddleClick,
++}
++
+ /// Which part of the window to resize
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum ResizeEdge {
+@@ -1435,6 +1446,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     }
+     fn request_decorations(&self, _decorations: WindowDecorations) {}
+     fn show_window_menu(&self, _position: Point<Pixels>) {}
++    fn titlebar_gesture(&self, _gesture: TitlebarGesture) -> bool {
++        false
++    }
++    fn lower(&self) {}
+     fn start_window_move(&self) {}
+     fn can_start_external_drag(&self) -> bool {
+         false
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 012413b6..6bc39af4 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -3317,6 +3317,18 @@ impl Window {
+         self.platform_window.show_window_menu(position)
+     }
+ 
++    /// Has the compositor perform the action the user configured for `gesture` on a titlebar.
++    /// Call it from the handler of the press. Returns false where the compositor takes no such
++    /// request, which leaves the action to the app (Wayland, on GNOME)
++    pub fn titlebar_gesture(&self, gesture: crate::TitlebarGesture) -> bool {
++        self.platform_window.titlebar_gesture(gesture)
++    }
++
++    /// Puts the window below the others (X11)
++    pub fn lower_window(&self) {
++        self.platform_window.lower()
++    }
++
+     /// Handle window movement for Linux and macOS.
+     /// Tells the compositor to take control of window movement (Wayland and X11)
+     ///
+diff --git a/crates/gpui_linux/src/linux/wayland.rs b/crates/gpui_linux/src/linux/wayland.rs
+index 2eef7c65..4d66596f 100644
+--- a/crates/gpui_linux/src/linux/wayland.rs
++++ b/crates/gpui_linux/src/linux/wayland.rs
+@@ -3,6 +3,7 @@ mod clipboard;
+ mod cursor;
+ mod display;
+ mod frame;
++mod gtk_shell;
+ mod popup;
+ mod serial;
+ mod window;
+diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
+index aa1f2072..700855fb 100644
+--- a/crates/gpui_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_linux/src/linux/wayland/client.rs
+@@ -271,6 +271,7 @@ pub struct Globals {
+     pub system_bell: Option<xdg_system_bell_v1::XdgSystemBellV1>,
+     pub toplevel_tag: Option<xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1>,
+     pub presentation: Option<wp_presentation::WpPresentation>,
++    pub gtk_shell: Option<super::gtk_shell::GtkShell>,
+     pub executor: ForegroundExecutor,
+     pub frame_ping: Ping,
+ }
+@@ -326,6 +327,7 @@ impl Globals {
+             system_bell: globals.bind(&qh, 1..=1, ()).ok(),
+             toplevel_tag: globals.bind(&qh, 1..=1, ()).ok(),
+             presentation: globals.bind(&qh, 1..=1, ()).ok(),
++            gtk_shell: super::gtk_shell::GtkShell::bind(&globals),
+             executor,
+             qh,
+             frame_ping,
+diff --git a/crates/gpui_linux/src/linux/wayland/gtk_shell.rs b/crates/gpui_linux/src/linux/wayland/gtk_shell.rs
+new file mode 100644
+index 00000000..01fd4f33
+--- /dev/null
++++ b/crates/gpui_linux/src/linux/wayland/gtk_shell.rs
+@@ -0,0 +1,232 @@
++//! The one request gpui sends on `gtk_shell1`, GTK's own protocol, which Mutter offers and
++//! wayland-protocols does not publish: `titlebar_gesture`, which has the compositor do what the
++//! user chose for a click on a titlebar. It is the only way to lower a window on Wayland.
++//! Descriptions follow gtk/gdk/wayland/protocol/gtk-shell.xml up to version 5.
++
++use std::ffi::{CStr, CString, c_int};
++use std::os::fd::OwnedFd;
++use std::ptr::null;
++use std::sync::Arc;
++
++use gpui::TitlebarGesture;
++use wayland_backend::client::{Backend, ObjectData, ObjectId};
++use wayland_backend::message;
++use wayland_backend::protocol::{
++    AllowNull, Argument, ArgumentType, Interface, Message, MessageDesc, wl_interface, wl_message,
++};
++use wayland_client::Proxy;
++use wayland_client::globals::GlobalList;
++use wayland_client::protocol::{
++    __interfaces::{WL_SEAT_INTERFACE, WL_SURFACE_INTERFACE},
++    wl_seat::WlSeat,
++    wl_surface::WlSurface,
++};
++
++const VERSION: u32 = 5;
++const GET_GTK_SURFACE: u16 = 0;
++const RELEASE: u16 = 5;
++const TITLEBAR_GESTURE: u16 = 6;
++
++struct Shared<T>(T);
++// Safety: every pointer in these tables is to a static.
++unsafe impl<T> Sync for Shared<T> {}
++
++/// No argument's interface is looked up on the client, except for a `new_id` in an event.
++static NO_TYPES: Shared<[*const wl_interface; 6]> = Shared([null(); 6]);
++
++const fn c_message(name: &'static CStr, signature: &'static CStr) -> wl_message {
++    wl_message {
++        name: name.as_ptr(),
++        signature: signature.as_ptr(),
++        types: NO_TYPES.0.as_ptr(),
++    }
++}
++
++const fn c_interface(
++    name: &'static CStr,
++    requests: &'static [wl_message],
++    events: &'static [wl_message],
++) -> wl_interface {
++    wl_interface {
++        name: name.as_ptr(),
++        version: VERSION as c_int,
++        request_count: requests.len() as c_int,
++        requests: requests.as_ptr(),
++        event_count: events.len() as c_int,
++        events: events.as_ptr(),
++    }
++}
++
++const fn describe(
++    name: &'static str,
++    since: u32,
++    signature: &'static [ArgumentType],
++    arg_interfaces: &'static [&'static Interface],
++) -> MessageDesc {
++    MessageDesc {
++        name,
++        signature,
++        since,
++        is_destructor: false,
++        child_interface: None,
++        arg_interfaces,
++    }
++}
++
++const NULL_STR: ArgumentType = ArgumentType::Str(AllowNull::Yes);
++const OBJECT: ArgumentType = ArgumentType::Object(AllowNull::No);
++
++static C_SHELL_REQUESTS: Shared<[wl_message; 1]> = Shared([c_message(c"get_gtk_surface", c"no")]);
++static C_SHELL_EVENTS: Shared<[wl_message; 1]> = Shared([c_message(c"capabilities", c"u")]);
++static C_SHELL: wl_interface = c_interface(c"gtk_shell1", &C_SHELL_REQUESTS.0, &C_SHELL_EVENTS.0);
++
++static C_SURFACE_REQUESTS: Shared<[wl_message; 7]> = Shared([
++    c_message(c"set_dbus_properties", c"?s?s?s?s?s?s"),
++    c_message(c"set_modal", c""),
++    c_message(c"unset_modal", c""),
++    c_message(c"present", c"u"),
++    c_message(c"request_focus", c"3?s"),
++    c_message(c"release", c"4"),
++    c_message(c"titlebar_gesture", c"5uou"),
++]);
++static C_SURFACE_EVENTS: Shared<[wl_message; 2]> = Shared([
++    c_message(c"configure", c"a"),
++    c_message(c"configure_edges", c"2a"),
++]);
++static C_SURFACE: wl_interface =
++    c_interface(c"gtk_surface1", &C_SURFACE_REQUESTS.0, &C_SURFACE_EVENTS.0);
++
++static SHELL: Interface = Interface {
++    name: "gtk_shell1",
++    version: VERSION,
++    requests: &[MessageDesc {
++        child_interface: Some(&SURFACE),
++        ..describe(
++            "get_gtk_surface",
++            1,
++            &[ArgumentType::NewId, OBJECT],
++            &[&WL_SURFACE_INTERFACE],
++        )
++    }],
++    events: &[describe("capabilities", 1, &[ArgumentType::Uint], &[])],
++    c_ptr: Some(&C_SHELL),
++};
++
++static SURFACE: Interface = Interface {
++    name: "gtk_surface1",
++    version: VERSION,
++    requests: &[
++        describe("set_dbus_properties", 1, &[NULL_STR; 6], &[]),
++        describe("set_modal", 1, &[], &[]),
++        describe("unset_modal", 1, &[], &[]),
++        describe("present", 1, &[ArgumentType::Uint], &[]),
++        describe("request_focus", 3, &[NULL_STR], &[]),
++        MessageDesc {
++            is_destructor: true,
++            ..describe("release", 4, &[], &[])
++        },
++        describe(
++            "titlebar_gesture",
++            5,
++            &[ArgumentType::Uint, OBJECT, ArgumentType::Uint],
++            &[&WL_SEAT_INTERFACE],
++        ),
++    ],
++    events: &[
++        describe("configure", 1, &[ArgumentType::Array], &[]),
++        describe("configure_edges", 2, &[ArgumentType::Array], &[]),
++    ],
++    c_ptr: Some(&C_SURFACE),
++};
++
++/// Neither object's events matter to gpui.
++struct Ignored;
++
++impl ObjectData for Ignored {
++    fn event(
++        self: Arc<Self>,
++        _: &Backend,
++        _: Message<ObjectId, OwnedFd>,
++    ) -> Option<Arc<dyn ObjectData>> {
++        None
++    }
++
++    fn destroyed(&self, _: ObjectId) {}
++}
++
++#[derive(Clone)]
++pub(crate) struct GtkShell {
++    id: ObjectId,
++    backend: Backend,
++}
++
++impl GtkShell {
++    pub(crate) fn bind(globals: &GlobalList) -> Option<Self> {
++        let name = globals.contents().with_list(|list| {
++            list.iter()
++                .find(|global| global.interface == SHELL.name && global.version >= VERSION)
++                .map(|global| global.name)
++        })?;
++        let registry = globals.registry();
++        let backend = registry.backend().upgrade()?;
++        let id = backend
++            .send_request(
++                message!(
++                    registry.id(),
++                    0,
++                    [
++                        Argument::Uint(name),
++                        Argument::Str(Some(Box::new(CString::new(SHELL.name).ok()?))),
++                        Argument::Uint(VERSION),
++                        Argument::NewId(ObjectId::null()),
++                    ]
++                ),
++                Some(Arc::new(Ignored)),
++                Some((&SHELL, VERSION)),
++            )
++            .ok()?;
++        Some(Self { id, backend })
++    }
++
++    /// Has the compositor act on `gesture`, made with the press `serial` on `surface`'s titlebar.
++    pub(crate) fn titlebar_gesture(
++        &self,
++        surface: &WlSurface,
++        seat: &WlSeat,
++        serial: u32,
++        gesture: TitlebarGesture,
++    ) -> bool {
++        let gesture = match gesture {
++            TitlebarGesture::DoubleClick => 1,
++            TitlebarGesture::RightClick => 2,
++            TitlebarGesture::MiddleClick => 3,
++        };
++        let new_surface = message!(
++            self.id.clone(),
++            GET_GTK_SURFACE,
++            [
++                Argument::NewId(ObjectId::null()),
++                Argument::Object(surface.id()),
++            ]
++        );
++        let Ok(gtk_surface) = self.backend.send_request(
++            new_surface,
++            Some(Arc::new(Ignored)),
++            Some((&SURFACE, VERSION)),
++        ) else {
++            return false;
++        };
++        let request = message!(
++            gtk_surface.clone(),
++            TITLEBAR_GESTURE,
++            [
++                Argument::Uint(serial),
++                Argument::Object(seat.id()),
++                Argument::Uint(gesture),
++            ]
++        );
++        let sent = self.backend.send_request(request, None, None).is_ok();
++        let release = message!(gtk_surface, RELEASE, []);
++        sent && self.backend.send_request(release, None, None).is_ok()
++    }
++}
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+index bc5cd17a..0b34f3db 100644
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -2548,6 +2548,19 @@ impl PlatformWindow for WaylandWindow {
+         }
+     }
+ 
++    fn titlebar_gesture(&self, gesture: gpui::TitlebarGesture) -> bool {
++        let state = self.borrow();
++        let serial = state.client.get_serial(SerialKind::MousePress);
++        state.globals.gtk_shell.as_ref().is_some_and(|shell| {
++            shell.titlebar_gesture(
++                &state.surface,
++                &state.globals.seat,
++                serial.as_raw(),
++                gesture,
++            )
++        })
++    }
++
+     fn start_window_move(&self) {
+         let state = self.borrow();
+         let serial = state.client.get_serial(SerialKind::MousePress);
+diff --git a/crates/gpui_linux/src/linux/x11/window.rs b/crates/gpui_linux/src/linux/x11/window.rs
+index 102acb25..a7fbd7f8 100644
+--- a/crates/gpui_linux/src/linux/x11/window.rs
++++ b/crates/gpui_linux/src/linux/x11/window.rs
+@@ -1910,6 +1910,16 @@ impl PlatformWindow for X11Window {
+         .log_err();
+     }
+ 
++    fn lower(&self) {
++        let below = xproto::ConfigureWindowAux::new().stack_mode(xproto::StackMode::BELOW);
++        check_reply(
++            || "X11 ConfigureWindow to lower a window failed.",
++            self.0.xcb.configure_window(self.0.x_window, &below),
++        )
++        .log_err();
++        xcb_flush(&self.0.xcb);
++    }
++
+     fn start_window_move(&self) {
+         const MOVERESIZE_MOVE: u32 = 8;
+         self.send_moveresize(MOVERESIZE_MOVE).log_err();

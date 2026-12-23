@@ -1,18 +1,18 @@
-From d02b790286138bac4d9b16be1082f05a35f653d0 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Fri, 13 Nov 2026 05:59:43 +0000
-Subject: [PATCH 34/34] gpui: default a window's tiling to what its
- client-side decorations report
+Subject: [PATCH 34/52] gpui: default a window's tiling to what its client-side
+ decorations report
 
 ---
  crates/gpui/src/platform.rs | 7 ++++++-
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index b037e354..1a2518e8 100644
+index 0a3e3ee0..2397ebb2 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -1405,8 +1405,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -1430,8 +1430,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      fn window_decorations(&self) -> Decorations {
          Decorations::Server
      }
@@ -27,6 +27,3 @@ index b037e354..1a2518e8 100644
      }
      fn set_app_id(&mut self, _app_id: &str) {}
      fn map_window(&mut self) -> anyhow::Result<()> {
--- 
-2.56.0
-

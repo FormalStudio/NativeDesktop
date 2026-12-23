@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Thu, 12 Nov 2026 13:04:45 +0000
-Subject: [PATCH 32/32] gpui: mirror a backdrop's sample region at its edge and
+Subject: [PATCH 32/52] gpui: mirror a backdrop's sample region at its edge and
  clamp its tinted result
 
 ---
@@ -14,7 +14,7 @@ Subject: [PATCH 32/32] gpui: mirror a backdrop's sample region at its edge and
  6 files changed, 230 insertions(+), 3 deletions(-)
 
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index c592407b8f..ff69c9dadd 100644
+index c592407b..ff69c9da 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
 @@ -698,6 +698,10 @@ pub struct Backdrop {
@@ -38,7 +38,7 @@ index c592407b8f..ff69c9dadd 100644
      }
  
 diff --git a/crates/gpui/src/style.rs b/crates/gpui/src/style.rs
-index bf1f08c6a1..2e5d0f219c 100644
+index bf1f08c6..2e5d0f21 100644
 --- a/crates/gpui/src/style.rs
 +++ b/crates/gpui/src/style.rs
 @@ -372,6 +372,11 @@ pub struct BackdropFilter {
@@ -82,7 +82,7 @@ index bf1f08c6a1..2e5d0f219c 100644
  
  /// The possible values of the box-shadow property
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 7dc4a52b6d..81c78739b4 100644
+index 7dc4a52b..81c78739 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -5084,6 +5084,8 @@ impl Window {
@@ -95,7 +95,7 @@ index 7dc4a52b6d..81c78739b4 100644
      }
  
 diff --git a/crates/gpui_apple/src/metal_renderer.rs b/crates/gpui_apple/src/metal_renderer.rs
-index 90872f5ba2..ff38fe469e 100644
+index 90872f5b..ff38fe46 100644
 --- a/crates/gpui_apple/src/metal_renderer.rs
 +++ b/crates/gpui_apple/src/metal_renderer.rs
 @@ -1990,6 +1990,8 @@ mod tests {
@@ -108,7 +108,7 @@ index 90872f5ba2..ff38fe469e 100644
      }
  
 diff --git a/crates/gpui_wgpu/src/backdrop.rs b/crates/gpui_wgpu/src/backdrop.rs
-index cf5b602082..8eec7fe374 100644
+index cf5b6020..8eec7fe3 100644
 --- a/crates/gpui_wgpu/src/backdrop.rs
 +++ b/crates/gpui_wgpu/src/backdrop.rs
 @@ -42,6 +42,12 @@ struct Params {
@@ -366,7 +366,7 @@ index cf5b602082..8eec7fe374 100644
 +    }
 +}
 diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
-index e5629f6c80..be4d288c49 100644
+index e5629f6c..be4d288c 100644
 --- a/crates/gpui_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
 @@ -3400,6 +3400,8 @@ mod tests {
@@ -378,6 +378,3 @@ index e5629f6c80..be4d288c49 100644
          }
      }
  
--- 
-2.56.0
-

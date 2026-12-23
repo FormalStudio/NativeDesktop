@@ -32,8 +32,8 @@
 0030-gpui-report-each-configure-in-order-as-it-arrives.patch
 0031-gpui-multiply-a-backdrop-by-a-coverage-mask-for-clip.patch
 0032-gpui-mirror-a-backdrop-s-sample-region-at-its-edge-a.patch
-0033-gpui-report-the-tiled-sides-under-server-side-decorat.patch
-0034-gpui-default-a-window-s-tiling-to-what-its-client-sid.patch
+0033-gpui-report-the-tiled-sides-under-server-side-decora.patch
+0034-gpui-default-a-window-s-tiling-to-what-its-client-si.patch
 0035-gpui_wgpu-keep-the-adopted-device-off-the-web-where-.patch
 0036-gpui_linux-an-x11-key-types-in-the-layout-it-was-pre.patch
 0037-gpui-a-read-of-the-primary-selection-that-resolves-o.patch
@@ -47,6 +47,8 @@
 0045-gpui-size-the-root-after-the-view-sets-its-header-he.patch
 0046-gpui_linux-route-trackpad-gestures-and-precise-scrol.patch
 0047-gpui-fit-symbolic-masks-within-both-dimensions.patch
-0048-gpui-cancel-pending-tooltips-on-press.patch
-0049-gpui-dismiss-tooltips-on-exit-and-deactivation.patch
+0048-gpui-cancel-pending-tooltips-on-press-and-scroll.patch
+0049-gpui-dismiss-tooltips-on-pointer-exit-and-window-dea.patch
 0050-gpui_linux-follow-the-toplevel-s-activated-state.patch
+0051-gpui_linux-report-a-change-of-activation-once-whiche.patch
+0052-gpui-let-the-compositor-act-on-titlebar-clicks.patch

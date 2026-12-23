@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Tue, 22 Dec 2026 12:27:44 +0000
-Subject: [PATCH 45/45] gpui: frame client-decorated Wayland windows
+Subject: [PATCH 44/52] gpui: frame client-decorated Wayland windows
 
 ---
  crates/gpui_linux/src/linux/wayland.rs        |   1 +
@@ -12,7 +12,7 @@ Subject: [PATCH 45/45] gpui: frame client-decorated Wayland windows
  5 files changed, 252 insertions(+), 35 deletions(-)
 
 diff --git a/crates/gpui_linux/src/linux/wayland.rs b/crates/gpui_linux/src/linux/wayland.rs
-index 6d929e0..2eef7c6 100644
+index 6d929e0f..2eef7c65 100644
 --- a/crates/gpui_linux/src/linux/wayland.rs
 +++ b/crates/gpui_linux/src/linux/wayland.rs
 @@ -2,6 +2,7 @@ mod client;
@@ -24,7 +24,7 @@ index 6d929e0..2eef7c6 100644
  mod serial;
  mod window;
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index ba95034..7205109 100644
+index ba950348..72051090 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
 @@ -38,7 +38,7 @@ use wayland_client::{
@@ -267,7 +267,7 @@ index ba95034..7205109 100644
                          state.click.last_location = state.mouse_location.unwrap();
  
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 71f1502..4fe4a2e 100644
+index 71f1502c..4fe4a2e5 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -33,10 +33,10 @@ use wayland_protocols::{
@@ -481,7 +481,7 @@ index 71f1502..4fe4a2e 100644
  
  /// Asks the compositor to blur behind the whole window when its background is `Blurred`, and
 diff --git a/crates/gpui_wgpu/src/gpui_wgpu.rs b/crates/gpui_wgpu/src/gpui_wgpu.rs
-index 6af180c..4e5384e 100644
+index 6af180c9..4e5384ef 100644
 --- a/crates/gpui_wgpu/src/gpui_wgpu.rs
 +++ b/crates/gpui_wgpu/src/gpui_wgpu.rs
 @@ -3,6 +3,7 @@ mod cosmic_text_system;
@@ -493,7 +493,7 @@ index 6af180c..4e5384e 100644
  pub use cosmic_text_system::*;
  pub use wgpu;
 diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
-index 363e536..859243b 100644
+index 363e5369..859243b8 100644
 --- a/crates/gpui_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
 @@ -200,6 +200,8 @@ struct WgpuResources {

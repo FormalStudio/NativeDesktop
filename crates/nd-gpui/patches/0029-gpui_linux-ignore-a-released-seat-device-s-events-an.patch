@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Thu, 12 Nov 2026 14:50:55 +0000
-Subject: [PATCH 29/30] gpui_linux: ignore a released seat device's events and
+Subject: [PATCH 29/52] gpui_linux: ignore a released seat device's events and
  cancel its press
 
 ---
@@ -14,7 +14,7 @@ Subject: [PATCH 29/30] gpui_linux: ignore a released seat device's events and
  6 files changed, 502 insertions(+), 22 deletions(-)
 
 diff --git a/crates/gpui/src/app/test_context.rs b/crates/gpui/src/app/test_context.rs
-index d1797d5ff1..0b6530bd25 100644
+index d1797d5f..0b6530bd 100644
 --- a/crates/gpui/src/app/test_context.rs
 +++ b/crates/gpui/src/app/test_context.rs
 @@ -1014,6 +1014,12 @@ impl VisualTestContext {
@@ -31,7 +31,7 @@ index d1797d5ff1..0b6530bd25 100644
      pub fn simulate_visibility_change(&self, visibility: WindowVisibility) {
          self.simulate_window_visibility_change(self.window, visibility);
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 43d904d84b..f1809356eb 100644
+index 43d904d8..f1809356 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
 @@ -1330,6 +1330,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -46,7 +46,7 @@ index 43d904d84b..f1809356eb 100644
      fn on_moved(&self, callback: Box<dyn FnMut()>);
      /// Registers the callback invoked when the window moves to another
 diff --git a/crates/gpui/src/platform/test/window.rs b/crates/gpui/src/platform/test/window.rs
-index 4a8ccc67ee..cd5f5b36e6 100644
+index 4a8ccc67..cd5f5b36 100644
 --- a/crates/gpui/src/platform/test/window.rs
 +++ b/crates/gpui/src/platform/test/window.rs
 @@ -37,6 +37,7 @@ pub(crate) struct TestWindowState {
@@ -93,7 +93,7 @@ index 4a8ccc67ee..cd5f5b36e6 100644
          self.0.lock().resize_callback = Some(callback)
      }
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 726ed78edf..b350398eb6 100644
+index 726ed78e..b350398e 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -2315,6 +2315,20 @@ impl Window {
@@ -118,7 +118,7 @@ index 726ed78edf..b350398eb6 100644
              let mut cx = cx.to_async();
              Box::new(move |event| {
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index a2306c3660..ba950348cf 100644
+index a2306c36..ba950348 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
 @@ -2029,6 +2029,48 @@ fn seat_device(bound: bool, advertised: bool) -> SeatDevice {
@@ -678,7 +678,7 @@ index a2306c3660..ba950348cf 100644
 +    }
  }
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 7b5609f5cd..4ec4a6c780 100644
+index 7b5609f5..4ec4a6c7 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -63,6 +63,7 @@ pub(crate) struct Callbacks {

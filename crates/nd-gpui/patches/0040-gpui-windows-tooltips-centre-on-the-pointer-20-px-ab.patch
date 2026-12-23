@@ -1,7 +1,7 @@
-From e4bcb5520270d2eac52f13cc23925a858200c6d0 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Thu, 26 Nov 2026 17:07:39 +0000
-Subject: [PATCH 40/41] gpui: windows tooltips centre on the pointer 20 px
+Subject: [PATCH 40/52] gpui: windows tooltips centre on the pointer 20 px
  above or below it, as winui
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH 40/41] gpui: windows tooltips centre on the pointer 20 px
  1 file changed, 11 insertions(+)
 
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 730ed1e4a6..276c906643 100644
+index 730ed1e4..276c9066 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -4181,6 +4181,17 @@ impl Window {
@@ -30,6 +30,3 @@ index 730ed1e4a6..276c906643 100644
              let window_bounds = Bounds {
                  origin: Point::default(),
                  size: self.viewport_size(),
--- 
-2.56.0
-

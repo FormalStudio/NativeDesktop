@@ -807,6 +807,17 @@ impl Debug for DisplayId {
     }
 }
 
+/// A click on a client-drawn titlebar that the desktop has a configurable action for
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitlebarGesture {
+    /// A double click with the primary button
+    DoubleClick,
+    /// A press of the secondary button
+    RightClick,
+    /// A press of the middle button
+    MiddleClick,
+}
+
 /// Which part of the window to resize
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResizeEdge {
@@ -1448,6 +1459,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     fn request_decorations(&self, _decorations: WindowDecorations) {}
     fn show_window_menu(&self, _position: Point<Pixels>) {}
+    fn titlebar_gesture(&self, _gesture: TitlebarGesture) -> bool {
+        false
+    }
+    fn lower(&self) {}
     fn start_window_move(&self) {}
     fn can_start_external_drag(&self) -> bool {
         false

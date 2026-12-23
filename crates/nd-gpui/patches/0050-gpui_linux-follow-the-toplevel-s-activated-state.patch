@@ -1,11 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Wed, 23 Dec 2026 10:49:34 +0000
-Subject: [PATCH] gpui_linux: follow the toplevel's activated state
+Subject: [PATCH 50/52] gpui_linux: follow the toplevel's activated state
 
 ---
+ crates/gpui_linux/src/linux/wayland/window.rs | 97 +++++++++++++++++--
+ 1 file changed, 89 insertions(+), 8 deletions(-)
+
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 4fe4a2e..42ccffe 100644
+index 4fe4a2e5..42ccffe1 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -101,6 +101,73 @@ impl rwh::HasDisplayHandle for RawWindow {
@@ -199,4 +202,3 @@ index 4fe4a2e..42ccffe 100644
              return;
          }
          state.client.update_ime_position(bounds);
-

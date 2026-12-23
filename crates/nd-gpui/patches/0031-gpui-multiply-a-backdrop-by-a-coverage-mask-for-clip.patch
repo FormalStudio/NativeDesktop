@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Thu, 12 Nov 2026 11:27:24 +0000
-Subject: [PATCH 31/32] gpui: multiply a backdrop by a coverage mask for clips
+Subject: [PATCH 31/52] gpui: multiply a backdrop by a coverage mask for clips
  that are not rectangles
 
 ---
@@ -13,7 +13,7 @@ Subject: [PATCH 31/32] gpui: multiply a backdrop by a coverage mask for clips
  5 files changed, 195 insertions(+), 9 deletions(-)
 
 diff --git a/crates/gpui/src/scene.rs b/crates/gpui/src/scene.rs
-index 86eb0467b8..c592407b8f 100644
+index 86eb0467..c592407b 100644
 --- a/crates/gpui/src/scene.rs
 +++ b/crates/gpui/src/scene.rs
 @@ -51,6 +51,8 @@ pub struct Scene {
@@ -118,7 +118,7 @@ index 86eb0467b8..c592407b8f 100644
      fn without_the_window_a_backdrop_lays_its_tint_over_its_fallback() {
          let mut backdrop = backdrop(0., 10., 4.);
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 5a8b3bf691..7dc4a52b6d 100644
+index 5a8b3bf6..7dc4a52b 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -8,7 +8,7 @@ use crate::subscription::SingleSubscriberSet;
@@ -176,7 +176,7 @@ index 5a8b3bf691..7dc4a52b6d 100644
      }
  
 diff --git a/crates/gpui_apple/src/metal_renderer.rs b/crates/gpui_apple/src/metal_renderer.rs
-index eb19f1b900..90872f5ba2 100644
+index eb19f1b9..90872f5b 100644
 --- a/crates/gpui_apple/src/metal_renderer.rs
 +++ b/crates/gpui_apple/src/metal_renderer.rs
 @@ -1989,6 +1989,7 @@ mod tests {
@@ -188,7 +188,7 @@ index eb19f1b900..90872f5ba2 100644
      }
  
 diff --git a/crates/gpui_wgpu/src/backdrop.rs b/crates/gpui_wgpu/src/backdrop.rs
-index c848cc4869..cf5b602082 100644
+index c848cc48..cf5b6020 100644
 --- a/crates/gpui_wgpu/src/backdrop.rs
 +++ b/crates/gpui_wgpu/src/backdrop.rs
 @@ -10,7 +10,7 @@
@@ -409,7 +409,7 @@ index c848cc4869..cf5b602082 100644
 +    })
  }
 diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
-index d418495452..e5629f6c80 100644
+index d4184954..e5629f6c 100644
 --- a/crates/gpui_wgpu/src/wgpu_renderer.rs
 +++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
 @@ -2061,6 +2061,7 @@ impl WgpuRendererCore {
@@ -428,6 +428,3 @@ index d418495452..e5629f6c80 100644
          }
      }
  
--- 
-2.56.0
-

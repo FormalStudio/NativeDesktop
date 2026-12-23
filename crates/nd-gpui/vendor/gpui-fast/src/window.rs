@@ -3353,6 +3353,18 @@ impl Window {
         self.platform_window.show_window_menu(position)
     }
 
+    /// Has the compositor perform the action the user configured for `gesture` on a titlebar.
+    /// Call it from the handler of the press. Returns false where the compositor takes no such
+    /// request, which leaves the action to the app (Wayland, on GNOME)
+    pub fn titlebar_gesture(&self, gesture: crate::TitlebarGesture) -> bool {
+        self.platform_window.titlebar_gesture(gesture)
+    }
+
+    /// Puts the window below the others (X11)
+    pub fn lower_window(&self) {
+        self.platform_window.lower()
+    }
+
     /// Handle window movement for Linux and macOS.
     /// Tells the compositor to take control of window movement (Wayland and X11)
     ///

@@ -271,6 +271,7 @@ pub struct Globals {
     pub system_bell: Option<xdg_system_bell_v1::XdgSystemBellV1>,
     pub toplevel_tag: Option<xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1>,
     pub presentation: Option<wp_presentation::WpPresentation>,
+    pub gtk_shell: Option<super::gtk_shell::GtkShell>,
     pub executor: ForegroundExecutor,
     pub frame_ping: Ping,
 }
@@ -326,6 +327,7 @@ impl Globals {
             system_bell: globals.bind(&qh, 1..=1, ()).ok(),
             toplevel_tag: globals.bind(&qh, 1..=1, ()).ok(),
             presentation: globals.bind(&qh, 1..=1, ()).ok(),
+            gtk_shell: super::gtk_shell::GtkShell::bind(&globals),
             executor,
             qh,
             frame_ping,
@@ -419,6 +421,8 @@ pub(crate) struct WaylandClientState {
     /// The window whose frame the pointer is on, with the frame's surface under it.
     frame_under_pointer: Option<(WaylandWindowStatePtr, ObjectId)>,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
+    /// The last surface the keyboard entered, kept once it left.
+    last_keyboard_surface: Option<ObjectId>,
     loop_handle: LoopHandle<'static, ()>,
     cursor_style: Option<CursorStyle>,
     cursor_hidden_window: Option<WaylandWindowStatePtr>,
@@ -1191,6 +1195,7 @@ impl WaylandConnection {
             mouse_focused_window: None,
             frame_under_pointer: None,
             keyboard_focused_window: None,
+            last_keyboard_surface: None,
             loop_handle: handle.clone(),
             enter_token: None,
             cursor_style: None,
@@ -2322,9 +2327,17 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
             wl_keyboard::Event::Enter { surface, .. } => {
                 state.keyboard_focused_window = get_window(&mut state, &surface.id());
                 state.enter_token = Some(());
+                let last = state
+                    .last_keyboard_surface
+                    .replace(surface.id())
+                    .filter(|last| *last != surface.id());
+                let last = last.and_then(|last| get_window(&mut state, &last));
 
                 if let Some(window) = state.keyboard_focused_window.clone() {
                     drop(state);
+                    if let Some(last) = last {
+                        last.superseded();
+                    }
                     window.set_focused(true);
                 }
             }

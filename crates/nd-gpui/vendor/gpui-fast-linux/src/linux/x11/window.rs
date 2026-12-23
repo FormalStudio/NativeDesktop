@@ -1938,6 +1938,16 @@ impl PlatformWindow for X11Window {
         .log_err();
     }
 
+    fn lower(&self) {
+        let below = xproto::ConfigureWindowAux::new().stack_mode(xproto::StackMode::BELOW);
+        check_reply(
+            || "X11 ConfigureWindow to lower a window failed.",
+            self.0.xcb.configure_window(self.0.x_window, &below),
+        )
+        .log_err();
+        xcb_flush(&self.0.xcb);
+    }
+
     fn start_window_move(&self) {
         const MOVERESIZE_MOVE: u32 = 8;
         self.send_moveresize(MOVERESIZE_MOVE).log_err();

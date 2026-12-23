@@ -1,15 +1,19 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Tue, 22 Dec 2026 19:44:50 +0000
-Subject: [PATCH] gpui: dismiss tooltips on pointer exit and window deactivation
+Subject: [PATCH 49/52] gpui: dismiss tooltips on pointer exit and window
+ deactivation
 
 ---
+ crates/gpui/src/elements/div.rs | 62 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 61 insertions(+), 1 deletion(-)
+
 diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
 index d35ebf21..96426a06 100644
 --- a/crates/gpui/src/elements/div.rs
 +++ b/crates/gpui/src/elements/div.rs
 @@ -3724,7 +3724,10 @@ pub struct ElementHoverState {
-
+ 
  pub(crate) enum ActiveTooltip {
      /// Currently delaying before showing the tooltip.
 -    WaitingForShow { _task: Task<()> },
@@ -23,7 +27,7 @@ index d35ebf21..96426a06 100644
 @@ -3778,6 +3781,23 @@ pub(crate) fn set_tooltip_on_window(
      Some(window.set_tooltip(tooltip))
  }
-
+ 
 +fn dismiss_on_deactivation(
 +    active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>,
 +    window: &mut Window,
@@ -47,7 +51,7 @@ index d35ebf21..96426a06 100644
 @@ -3791,6 +3811,17 @@ pub(crate) fn register_tooltip_mouse_handlers(
      let current_view = window.current_view();
      let show_delay = show_delay.unwrap_or(DEFAULT_TOOLTIP_SHOW_DELAY);
-
+ 
 +    window.on_mouse_event({
 +        let active_tooltip = active_tooltip.clone();
 +        let long_press_tooltip_active = long_press_tooltip_active.clone();
@@ -87,7 +91,7 @@ index d35ebf21..96426a06 100644
 @@ -5211,6 +5245,32 @@ mod tests {
          assert!(active.borrow().is_none());
      }
-
+ 
 +    #[test]
 +    fn leaving_the_window_clears_pending_and_visible_tooltips() {
 +        for visible in [false, true] {
