@@ -494,7 +494,8 @@ impl ChromeServices for AppKitChrome {
                     cx.node_with_id(window, &id).and_then(|(node, _)| backend.view(node)).map(|v| (v.bounds(), v))
                 }
                 EmojiAnchor::Menu => {
-                    menu.and_then(|(_, node, at)| Some((NSRect::new(at, NSSize::new(1., 1.)), backend.view(node)?)))
+                    let point = NSSize::new(1., 1.); // nd-lint: allow, a popover takes an empty rect as the whole view
+                    menu.and_then(|(_, node, at)| Some((NSRect::new(at, point), backend.view(node)?)))
                 }
             };
             let (Some(mtm), Some((rect, view)), Some(window)) =
