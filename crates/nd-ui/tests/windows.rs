@@ -452,6 +452,31 @@ mod quick_look {
         assert_eq!(cx.backend().window_commands(), [(window, asked)], "once open, the platform resizes it");
     }
 
+    /// The window is not among the open ones until its content is built.
+    #[test]
+    fn a_size_and_title_set_while_the_content_is_built_reach_the_window() {
+        for later in [false, true] {
+            let backend = TestBackend::new();
+            let mut cx = TestApp::with_backend(if later { backend.opening_later() } else { backend });
+            let options =
+                WindowOptions::main("preview").size(size(px(400.), px(300.))).min_size(size(px(200.), px(150.)));
+            let window = App::open_window(&mut cx, options, |window, cx| {
+                cx.set_window_title(window.id(), "one.png");
+                cx.set_window_size(window.id(), size(px(640.), px(100.)));
+                cx.new(|_| Detail)
+            });
+            let id = window.id();
+            let open = cx.window(id).expect("open");
+            assert_eq!(open.title().as_ref(), "one.png");
+            let asked = Size { width: 640., height: 150. };
+            if later {
+                assert_eq!(open.viewport_size(), asked, "it opens at the size");
+            } else {
+                assert_eq!(cx.backend().window_commands(), [(id, backend::WindowCommand::Resize(asked))]);
+            }
+        }
+    }
+
     /// The element is not mounted when the scroll is asked for: the same update adds it.
     #[test]
     fn scrolling_to_an_element_the_same_update_adds_waits_for_its_frame() {

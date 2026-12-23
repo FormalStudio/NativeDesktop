@@ -207,8 +207,27 @@ enum Deferred {
 }
 
 /// How deep actions dispatched by actions go before it is a loop. One action may dispatch any
-/// number of others, which are all one deeper.
-const MAX_ACTION_DEPTH: usize = 100;
+/// number of others, which are all one deeper, so only a chain where each step dispatches the next
+/// gets deep, such as working through a queue. They run one after the other, not on the stack.
+const MAX_ACTION_DEPTH: usize = 100_000;
+
+/// What [`App::open_window`]'s `build` asked of the window it is building.
+#[derive(Default)]
+struct Opening {
+    title: Option<SharedString>,
+    size: Option<nd_gpui::gpui::Size<nd_gpui::gpui::Pixels>>,
+}
+
+/// The app while its effects flush. A panic in one ends the flush too, so an app that catches it
+/// flushes again.
+struct Flush<'a>(&'a mut App);
+
+impl Drop for Flush<'_> {
+    fn drop(&mut self) {
+        self.0.action_depth = 0;
+        self.0.flushing = false;
+    }
+}
 
 pub struct App {
     entities: HashMap<EntityId, Slot>,
@@ -250,6 +269,8 @@ pub struct App {
     pub(crate) frames: u64,
     /// Titles set while a handler or a frame held the window, applied once it is back.
     retitled: HashMap<WindowId, SharedString>,
+    /// Windows whose content is being built, not among the open ones yet.
+    opening: HashMap<WindowId, Opening>,
     active_window: Option<WindowId>,
     quitting: Vec<QuitHandler>,
     reopen: Option<ReopenHandler>,
@@ -297,6 +318,7 @@ impl App {
             moved: HashSet::new(),
             frames: 0,
             retitled: HashMap::new(),
+            opening: HashMap::new(),
             active_window: None,
             quitting: Vec::new(),
             reopen: None,
@@ -446,7 +468,9 @@ impl App {
             return;
         }
         self.flushing = true;
-        self.retitled.retain(|id, title| match self.windows.get_mut(id) {
+        let flush = Flush(self);
+        let app = &mut *flush.0;
+        app.retitled.retain(|id, title| match app.windows.get_mut(id) {
             Some(slot) => match slot.window.as_mut() {
                 Some(window) => {
                     window.set_title(title.clone());
@@ -457,15 +481,13 @@ impl App {
             None => false,
         });
         loop {
-            while let Some(id) = self.notified.pop_front() {
-                self.run_observers(id);
+            while let Some(id) = app.notified.pop_front() {
+                app.run_observers(id);
             }
-            if !self.run_deferred() && !self.release_dropped() {
+            if !app.run_deferred() && !app.release_dropped() {
                 break;
             }
         }
-        self.action_depth = 0;
-        self.flushing = false;
     }
 
     /// Runs the oldest deferred entry, unless a handler still holds what it needs. Returns
@@ -542,7 +564,9 @@ impl App {
         self.next_window += 1;
         let mut window = Window::new(id, &options);
         let root = self.alloc_node();
+        self.opening.insert(id, Opening::default());
         let entity = build(&mut window, self);
+        let opening = self.opening.remove(&id).unwrap_or_default();
         let tree = Tree::new(id, root, window.viewport_size(), entity.clone().into(), self.bindings.clone());
         self.dirty.insert(entity.entity_id());
         let over = match options.kind {
@@ -551,6 +575,12 @@ impl App {
         };
         let slot = WindowSlot { window: Some(window), tree: Some(tree), over, min_size: options.min_size };
         self.windows.insert(id, slot);
+        if let Some(title) = opening.title {
+            self.set_window_title(id, title);
+        }
+        if let Some(size) = opening.size {
+            self.set_window_size(id, size);
+        }
         // Its parent closed first, which would have closed it too.
         if over.is_some_and(|parent| !self.windows.contains_key(&parent)) {
             self.close_window(id);
@@ -632,8 +662,9 @@ impl App {
     /// being updated or a handler holds the window, another action's listener included, it waits
     /// for them to finish, since its own listeners may need either, and returns true for any open
     /// window. Actions that wait run in the order they were dispatched, and before a
-    /// [`Self::close_window`] called after them. A listener that keeps dispatching its own action
-    /// panics; one that only passes it on calls [`Self::propagate`].
+    /// [`Self::close_window`] called after them. A listener may dispatch its own action again to
+    /// take the next step of its work, but a chain of more than 100,000 such steps in one go is
+    /// taken for a loop and panics. One that only passes its action on calls [`Self::propagate`].
     pub fn dispatch_action(&mut self, window: WindowId, action: &dyn Action) -> bool {
         let Some(slot) = self.windows.get(&window) else { return false };
         if self.leases > 0 || !self.deferred.is_empty() || slot.window.is_none() || slot.tree.is_none() {
@@ -847,6 +878,10 @@ impl App {
     /// Sets the window's title (a native tab's title on macOS).
     pub fn set_window_title(&mut self, id: WindowId, title: impl Into<SharedString>) {
         let title = title.into();
+        if let Some(opening) = self.opening.get_mut(&id) {
+            opening.title = Some(title);
+            return;
+        }
         let Some(slot) = self.windows.get_mut(&id) else { return };
         match slot.window.as_mut() {
             Some(window) => window.set_title(title.clone()),
@@ -862,6 +897,10 @@ impl App {
     /// (maximized, tiled or fullscreen) keeps its size. [`Window::viewport_size`] follows once
     /// the platform has resized it. One the platform has yet to open opens at that size.
     pub fn set_window_size(&mut self, id: WindowId, size: nd_gpui::gpui::Size<nd_gpui::gpui::Pixels>) {
+        if let Some(opening) = self.opening.get_mut(&id) {
+            opening.size = Some(size);
+            return;
+        }
         let min = match self.windows.get(&id) {
             Some(slot) => slot.min_size.unwrap_or_default(),
             None => return,

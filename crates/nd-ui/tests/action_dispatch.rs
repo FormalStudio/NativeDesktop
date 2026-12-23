@@ -148,12 +148,58 @@ impl Render for Forwards {
 }
 
 #[test]
-#[should_panic(expected = "dispatch_test::Pick is dispatched from inside 100 nested actions")]
+#[should_panic(expected = "dispatch_test::Pick is dispatched from inside 100000 nested actions")]
 fn a_listener_that_keeps_dispatching_its_own_action_panics() {
     let mut cx = TestApp::new();
     let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Forwards)).id();
     cx.run_until_idle();
     cx.dispatch_action(window, &Pick);
+}
+
+actions!(dispatch_test, [Next, Twice]);
+
+/// Works through a queue one action at a time, each step dispatching the next.
+struct Queue {
+    left: u32,
+}
+
+impl Render for Queue {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .on_action(cx.listener(|this, _: &Next, window, cx| {
+                this.left -= 1;
+                if this.left > 0 {
+                    cx.dispatch_action(window.id(), &Next);
+                }
+            }))
+            .on_action(|_: &Pick, window, cx| {
+                cx.dispatch_action(window.id(), &Pick);
+            })
+            .on_action(cx.listener(|this, _: &Twice, window, cx| {
+                this.left = 2;
+                cx.dispatch_action(window.id(), &Next);
+            }))
+    }
+}
+
+#[test]
+fn a_chain_of_thousands_of_actions_is_no_loop() {
+    let mut cx = TestApp::new();
+    let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Queue { left: 5000 }));
+    cx.dispatch_action(window.id(), &Next);
+    cx.run_until_idle();
+    assert_eq!(window.root().read(&cx).left, 0);
+}
+
+#[test]
+fn an_app_that_catches_the_loop_panic_still_runs_nested_actions() {
+    let mut cx = TestApp::new();
+    let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Queue { left: 0 }));
+    let id = window.id();
+    let looped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cx.dispatch_action(id, &Pick)));
+    assert!(looped.is_err());
+    cx.dispatch_action(id, &Twice);
+    assert_eq!(window.root().read(&cx).left, 0, "both steps ran, with the depth counted from the start");
 }
 
 actions!(dispatch_test, [All, One]);
@@ -227,7 +273,7 @@ impl Render for Echo {
 }
 
 #[test]
-#[should_panic(expected = "dispatch_test::One is dispatched from inside 100 nested actions")]
+#[should_panic(expected = "dispatch_test::One is dispatched from inside 100000 nested actions")]
 fn an_action_that_loops_through_an_observer_panics() {
     let mut cx = TestApp::new();
     let model = cx.new(|_| ());
