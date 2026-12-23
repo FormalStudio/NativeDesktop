@@ -199,15 +199,16 @@ pub(crate) struct WindowSlot {
 
 /// What waits in [`App::deferred`].
 enum Deferred {
-    Action(Box<dyn Action>),
+    /// With how many actions deep it was dispatched: 1 from outside any action.
+    Action(Box<dyn Action>, usize),
     /// The element id to focus.
     Focus(String),
     Close,
 }
 
-/// How many actions a flush runs beyond those waiting when it began, before it calls the
-/// listeners that dispatch them a loop.
-const MAX_NESTED_ACTIONS: usize = 100;
+/// How deep actions dispatched by actions go before it is a loop. One action may dispatch any
+/// number of others, which are all one deeper.
+const MAX_ACTION_DEPTH: usize = 100;
 
 pub struct App {
     entities: HashMap<EntityId, Slot>,
@@ -232,6 +233,9 @@ pub struct App {
     /// while an entity is updated or a handler holds the window or its dispatch tree (a button's
     /// click, another action's listener). While any waits, later ones queue behind it.
     deferred: VecDeque<(WindowId, Deferred)>,
+    /// The depth of the deferred action that ran last in this flush, whose listeners or the
+    /// observers they notified are running; 0 outside a flush.
+    action_depth: usize,
     /// Entities and globals being updated or built now. Effects wait until there are none.
     leases: usize,
     /// Elements to scroll into view, by id, once the next frame has mounted and laid them out.
@@ -285,6 +289,7 @@ impl App {
             bindings: Vec::new(),
             propagate_action: false,
             deferred: VecDeque::new(),
+            action_depth: 0,
             leases: 0,
             scrolls: Vec::new(),
             rendering: Vec::new(),
@@ -451,21 +456,21 @@ impl App {
             },
             None => false,
         });
-        let mut actions = self.deferred.len() + MAX_NESTED_ACTIONS;
         loop {
             while let Some(id) = self.notified.pop_front() {
                 self.run_observers(id);
             }
-            if !self.run_deferred(&mut actions) && !self.release_dropped() {
+            if !self.run_deferred() && !self.release_dropped() {
                 break;
             }
         }
+        self.action_depth = 0;
         self.flushing = false;
     }
 
     /// Runs the oldest deferred entry, unless a handler still holds what it needs. Returns
-    /// whether it did. Panics on an action once `actions` have run.
-    fn run_deferred(&mut self, actions: &mut usize) -> bool {
+    /// whether it did. Panics on an action more than [`MAX_ACTION_DEPTH`] deep.
+    fn run_deferred(&mut self) -> bool {
         let Some((window, what)) = self.deferred.front() else { return false };
         let window = *window;
         let held = self.windows.get(&window).is_some_and(|slot| slot.window.is_none() || slot.tree.is_none());
@@ -473,11 +478,13 @@ impl App {
             return false;
         }
         match self.deferred.pop_front() {
-            Some((_, Deferred::Action(action))) => {
-                let Some(left) = actions.checked_sub(1) else {
-                    panic!("{} is still being dispatched after {MAX_NESTED_ACTIONS} actions: a loop", action.name());
-                };
-                *actions = left;
+            Some((_, Deferred::Action(action, depth))) => {
+                assert!(
+                    depth <= MAX_ACTION_DEPTH,
+                    "{} is dispatched from inside {MAX_ACTION_DEPTH} nested actions: a loop",
+                    action.name()
+                );
+                self.action_depth = depth;
                 self.with_dispatch(window, false, |tree, app| tree.dispatch_action(&*action, app));
             }
             Some((_, Deferred::Focus(id))) => {
@@ -630,7 +637,7 @@ impl App {
     pub fn dispatch_action(&mut self, window: WindowId, action: &dyn Action) -> bool {
         let Some(slot) = self.windows.get(&window) else { return false };
         if self.leases > 0 || !self.deferred.is_empty() || slot.window.is_none() || slot.tree.is_none() {
-            self.deferred.push_back((window, Deferred::Action(action.boxed_clone())));
+            self.deferred.push_back((window, Deferred::Action(action.boxed_clone(), self.action_depth + 1)));
             return true;
         }
         self.with_dispatch(window, false, |tree, app| tree.dispatch_action(action, app))
@@ -853,14 +860,18 @@ impl App {
     /// Asks for a content size for an open window, no smaller than its
     /// [`WindowOptions::min_size`]. The top-left corner stays put. A window the OS sizes
     /// (maximized, tiled or fullscreen) keeps its size. [`Window::viewport_size`] follows once
-    /// the platform has resized it.
+    /// the platform has resized it. One the platform has yet to open opens at that size.
     pub fn set_window_size(&mut self, id: WindowId, size: nd_gpui::gpui::Size<nd_gpui::gpui::Pixels>) {
         let min = match self.windows.get(&id) {
             Some(slot) => slot.min_size.unwrap_or_default(),
             None => return,
         };
         let size = Size { width: size.width.max(min.width).as_f32(), height: size.height.max(min.height).as_f32() };
-        self.window_command(id, crate::backend::WindowCommand::Resize(size));
+        if self.backend.hosts(id) {
+            self.window_command(id, crate::backend::WindowCommand::Resize(size));
+        } else {
+            self.resize_window(id, size);
+        }
     }
 
     /// Whether the app quits once its last window closes (the default). An app with a tray

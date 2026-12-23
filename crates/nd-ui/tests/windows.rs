@@ -435,6 +435,23 @@ mod quick_look {
         assert_eq!(cx.backend().window_commands(), [(window, asked)], "no smaller than the minimum");
     }
 
+    /// The backend has no native window to resize yet, so it opens one at the new size.
+    #[test]
+    fn a_window_resized_before_it_opens_opens_at_that_size() {
+        let mut cx = TestApp::with_backend(TestBackend::new().opening_later());
+        let options = WindowOptions::main("preview").size(size(px(400.), px(300.))).min_size(size(px(200.), px(150.)));
+        let window = App::open_window(&mut cx, options, |_, cx| cx.new(|_| Detail)).id();
+        cx.set_window_size(window, size(px(640.), px(100.)));
+        let viewport = cx.window(window).expect("open").viewport_size();
+        assert_eq!((viewport.width, viewport.height), (640., 150.));
+        assert!(cx.backend().window_commands().is_empty());
+        cx.backend_mut().host(window);
+        cx.run_until_idle();
+        cx.set_window_size(window, size(px(500.), px(400.)));
+        let asked = backend::WindowCommand::Resize(Size { width: 500., height: 400. });
+        assert_eq!(cx.backend().window_commands(), [(window, asked)], "once open, the platform resizes it");
+    }
+
     /// The element is not mounted when the scroll is asked for: the same update adds it.
     #[test]
     fn scrolling_to_an_element_the_same_update_adds_waits_for_its_frame() {

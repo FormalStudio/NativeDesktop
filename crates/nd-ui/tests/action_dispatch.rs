@@ -148,7 +148,7 @@ impl Render for Forwards {
 }
 
 #[test]
-#[should_panic(expected = "dispatch_test::Pick is still being dispatched after 100 actions")]
+#[should_panic(expected = "dispatch_test::Pick is dispatched from inside 100 nested actions")]
 fn a_listener_that_keeps_dispatching_its_own_action_panics() {
     let mut cx = TestApp::new();
     let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Forwards)).id();
@@ -156,16 +156,90 @@ fn a_listener_that_keeps_dispatching_its_own_action_panics() {
     cx.dispatch_action(window, &Pick);
 }
 
+actions!(dispatch_test, [All, One]);
+
+/// Rows an action on the selection reaches one by one.
+struct Rows {
+    ran: u32,
+}
+
+impl Render for Rows {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .on_action(cx.listener(|_, _: &All, window, cx| {
+                for _ in 0..500 {
+                    cx.dispatch_action(window.id(), &One);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &One, _, _| this.ran += 1))
+            .child(button("all", "All").on_click(|_: &ClickEvent, window, cx| {
+                cx.dispatch_action(window.id(), &All);
+            }))
+    }
+}
+
+fn open_rows() -> (TestApp, WindowHandle<Rows>) {
+    let mut cx = TestApp::new();
+    let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Rows { ran: 0 }));
+    (cx, window)
+}
+
+/// Far more actions than may nest, none of them a loop.
 #[test]
-fn an_update_can_dispatch_any_number_of_actions() {
-    let (mut cx, window, ran) = open_menu();
+fn an_action_can_dispatch_any_number_of_actions() {
+    let (mut cx, window) = open_rows();
+    let all = node(&cx, "all");
+    cx.perform(all, &SemanticAction::Click).expect("click");
+    cx.run_until_idle();
+    assert_eq!(window.root().read(&cx).ran, 500, "from a click");
+
+    let (mut cx, window) = open_rows();
     window.root().update(&mut cx, |_, cx| {
-        for _ in 0..500 {
-            cx.dispatch_action(window.id(), &Second);
-        }
+        cx.dispatch_action(window.id(), &All);
+        cx.dispatch_action(window.id(), &All);
     });
     cx.run_until_idle();
-    assert_eq!(ran.borrow().len(), 500);
+    assert_eq!(window.root().read(&cx).ran, 1000, "from an entity's update");
+
+    let (mut cx, window) = open_rows();
+    let (model, id) = (cx.new(|_| ()), window.id());
+    let watch = window.root().update(&mut cx, |_, cx| {
+        cx.observe(&model, move |_, _, cx| {
+            cx.dispatch_action(id, &All);
+        })
+    });
+    model.update(&mut cx, |_, cx| cx.notify());
+    cx.run_until_idle();
+    assert_eq!(window.root().read(&cx).ran, 500, "from an observer");
+    drop(watch);
+}
+
+/// Dispatches `One` whenever its model changes, which `One` changes.
+struct Echo {
+    model: Entity<()>,
+}
+
+impl Render for Echo {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.clone();
+        div().on_action(move |_: &One, _, cx| model.update(cx, |_, cx| cx.notify()))
+    }
+}
+
+#[test]
+#[should_panic(expected = "dispatch_test::One is dispatched from inside 100 nested actions")]
+fn an_action_that_loops_through_an_observer_panics() {
+    let mut cx = TestApp::new();
+    let model = cx.new(|_| ());
+    let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Echo { model: model.clone() }));
+    let id = window.id();
+    let _watch = window.root().update(&mut cx, |_, cx| {
+        cx.observe(&model, move |_, _, cx| {
+            cx.dispatch_action(id, &One);
+        })
+    });
+    cx.dispatch_action(id, &One);
+    cx.run_until_idle();
 }
 
 /// Two fields, and a listener that moves focus between the actions it dispatches.

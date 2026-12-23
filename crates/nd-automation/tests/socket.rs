@@ -65,7 +65,8 @@ fn serve_view<V: Render>(name: &str, view: fn(&mut Window, &mut App) -> Entity<V
         }
     });
     let tx = std::sync::Mutex::new(tx);
-    let path = std::env::temp_dir().join(format!("nd-automation-{name}-{}.sock", std::process::id()));
+    // Short: the whole path has to fit a socket address, about 100 bytes.
+    let path = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
     nd_automation::start(&path, move |job: Job| tx.lock().unwrap().send(job).unwrap()).unwrap();
     UnixStream::connect(&path).unwrap()
 }

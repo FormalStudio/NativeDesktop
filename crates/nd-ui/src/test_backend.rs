@@ -2,7 +2,7 @@
 //! [`crate::backend`]) by panicking on the first violation, so tier 1 tests fail at the op that
 //! broke it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use nd_core::{NodeId, Rect, Size, WindowId};
 
@@ -50,6 +50,8 @@ pub struct TestBackend {
     commands: Vec<(WindowId, crate::backend::WindowCommand)>,
     windows: HashMap<WindowId, Rect>,
     previews: Vec<(NodeId, crate::DragPreview)>,
+    /// The windows opened so far, when the test opens them itself.
+    hosted: Option<HashSet<WindowId>>,
 }
 
 impl Default for TestBackend {
@@ -76,6 +78,7 @@ impl TestBackend {
             commands: Vec::new(),
             windows: HashMap::new(),
             previews: Vec::new(),
+            hosted: None,
         }
     }
 
@@ -129,6 +132,17 @@ impl TestBackend {
     /// Window commands received, oldest first.
     pub fn window_commands(&self) -> &[(WindowId, crate::backend::WindowCommand)] {
         &self.commands
+    }
+
+    /// Behaves like AppKit, which has no native window until a later turn: here
+    /// [`Self::host`].
+    pub fn opening_later(mut self) -> Self {
+        self.hosted = Some(HashSet::new());
+        self
+    }
+
+    pub fn host(&mut self, window: WindowId) {
+        self.hosted.get_or_insert_default().insert(window);
     }
 
     /// Behaves like the GPUI backend, which lays out itself and never receives frames.
@@ -291,6 +305,10 @@ impl TestBackend {
 }
 
 impl Backend for TestBackend {
+    fn hosts(&self, window: WindowId) -> bool {
+        self.hosted.as_ref().is_none_or(|w| w.contains(&window))
+    }
+
     fn set_event_queue(&mut self, events: EventQueue) {
         self.events = events;
     }
