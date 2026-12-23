@@ -162,6 +162,7 @@ pub struct GpuiBackend {
     pub(crate) search_bars: Rc<RefCell<HashMap<NodeId, bool>>>,
     /// Sidebars and inspectors sliding open or shut, by pane.
     pub(crate) pane_slides: crate::drawn::PaneSlides,
+    pub(crate) pages: Rc<RefCell<HashMap<NodeId, crate::drawn::PageEntrance>>>,
     /// Collapsed `edge_reveal()` sidebars sliding in and out over the content, by pane.
     pub(crate) reveals: Rc<RefCell<HashMap<NodeId, crate::reveal::Reveal>>>,
     /// Split divider drags in progress, by split node.
@@ -169,6 +170,7 @@ pub struct GpuiBackend {
     pub(crate) pane_resizes: crate::pane_resize::PaneResizing,
     /// The drawn alerts and about panels showing ([`crate::dialogs`]).
     pub(crate) dialogs: crate::dialogs::Dialogs,
+    pub(crate) closing_menus: Rc<RefCell<HashMap<WindowId, crate::overlay::MenuOverlay>>>,
     /// What the host and the seam share about tabs ([`crate::window_tabs`]).
     pub(crate) tab_seam: Rc<RefCell<crate::window_tabs::TabSeam>>,
 }
@@ -242,10 +244,12 @@ impl GpuiBackend {
             overlaid_sidebars: Rc::default(),
             search_bars: Rc::default(),
             pane_slides: Rc::default(),
+            pages: Rc::default(),
             reveals: Rc::default(),
             splits: Rc::default(),
             pane_resizes: Rc::default(),
             dialogs: Rc::default(),
+            closing_menus: Rc::default(),
             tab_seam: Rc::default(),
         }
     }
@@ -444,6 +448,7 @@ impl GpuiBackend {
     pub(crate) fn forget_window(&self, window: WindowId) {
         self.gestures.forget_window(window);
         self.forget_dialogs(window);
+        self.closing_menus.borrow_mut().remove(&window);
         self.header_rows.borrow_mut().remove(&window);
         let mut state = self.state.borrow_mut();
         state.windows.remove(&window);
@@ -693,6 +698,7 @@ impl Backend for GpuiBackend {
         self.reveals.borrow_mut().remove(&node);
         self.splits.borrow_mut().remove(&node);
         self.pane_slides.borrow_mut().remove(&node);
+        self.pages.borrow_mut().remove(&node);
         self.pane_resizes.borrow_mut().forget(node);
         self.gestures.forget(node);
         self.scrollbars.forget(node);

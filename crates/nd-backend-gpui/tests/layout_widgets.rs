@@ -863,6 +863,38 @@ mod gate_m6 {
         assert!(titles(Kind::Bar { title: Some(""), leading_item: false }).is_empty(), "an empty title hides it");
     }
 
+    pub fn fluent_dialog_releases_input_before_the_fade_finishes() {
+        if crate::common::no_captures() {
+            return;
+        }
+        struct Display(Rc<std::cell::Cell<f64>>);
+        impl OsHooks for Display {
+            fn frame_time(&self, _: &nd_backend_gpui::FrameRequest, _: &gpui::Window) -> Option<nd_ui::FrameTime> {
+                Some(nd_ui::FrameTime { target: self.0.get(), ..Default::default() })
+            }
+        }
+        let time = Rc::new(std::cell::Cell::new(1000.));
+        let mut o = open_under(Display(time.clone()), Kind::Plain, Preset::Fluent, Scheme::Light, 800.);
+        let shade = |o: &mut Opened, t: f64| {
+            time.set(1000. + t);
+            settle(&mut o.cx, &o.host);
+            let image = o.cx.capture_screenshot(o.host.window_handle(o.window).unwrap()).unwrap();
+            image.get_pixel(20, image.height() / 2).0[0]
+        };
+        let clear = shade(&mut o, 0.);
+        o.alert(Alert::confirm("Delete the note?", "Delete"));
+        let entering = shade(&mut o, 0.041);
+        let covered = shade(&mut o, 0.300);
+        assert!(covered < entering && entering < clear, "{covered}, {entering}, {clear}");
+        o.keys(&["tab", "enter"]);
+        assert_eq!(o.showing(), None);
+        let leaving = shade(&mut o, 0.341);
+        assert!(covered < leaving && leaving < clear, "{leaving}");
+        o.keys(&["enter"]);
+        assert_eq!(shade(&mut o, 0.400), clear);
+        assert_eq!(o.log.borrow().answers, [1]);
+    }
+
     pub fn gpui_alert_keys_answer_once() {
         let mut o = open(Kind::Plain);
         o.alert(Alert::confirm("Delete the note?", "Delete").message("You cannot undo this."));
@@ -1879,6 +1911,13 @@ fn golden(view: &str, scheme: Scheme) -> Result<(), String> {
         None => (view, Preset::Adwaita),
     };
     let mut o = open_in(kind, preset, scheme);
+    if preset == Preset::Fluent && matches!(shown, "alert" | "about") {
+        let mut theme = registry_in(preset, scheme);
+        let mut os = theme.os().clone();
+        os.metrics.reduce_motion = Some(true);
+        theme.set_os(os);
+        o.host.backend().set_theme(theme);
+    }
     match shown {
         "chrome" | "search" | "search-open" | "settings" => o.activate(),
         "chrome-backdrop" => o.deactivate(),
@@ -1992,6 +2031,7 @@ fn main() {
             "gate_m6::gpui_toolbar_shows_a_title_in_an_empty_leading_run",
             gate_m6::gpui_toolbar_shows_a_title_in_an_empty_leading_run,
         ),
+        ("gate_m6::fluent_dialog_releases_input", gate_m6::fluent_dialog_releases_input_before_the_fade_finishes),
         ("gate_m6::gpui_alert_keys_answer_once", gate_m6::gpui_alert_keys_answer_once),
         ("gate_m6::gpui_alert_in_the_semantic_tree", gate_m6::gpui_alert_in_the_semantic_tree),
         ("gate_m6::gpui_alert_destructive_paints_danger", gate_m6::gpui_alert_destructive_paints_danger),

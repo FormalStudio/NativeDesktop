@@ -123,39 +123,86 @@ fn layer(
     content: Option<AnyElement>,
     marks: &Marks,
 ) -> AnyElement {
-    let fill = scrim(theme);
-    marks.fill("dialog scrim", fill, &[]);
-    let mut scrim = div()
-        .id("nd-dialog-scrim")
-        .w(viewport.width)
-        .h(viewport.height)
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(theme.spacing.md)
-        .bg(fill)
-        .occlude()
-        .children(content);
-    if let Some(focus) = focus {
-        scrim = scrim.track_focus(focus);
+    DialogFrame::REST.layer(theme, viewport, focus, on_input, content, marks)
+}
+
+#[derive(Clone, Copy)]
+struct DialogFrame {
+    scale: f32,
+    opacity: f32,
+    leaving: bool,
+}
+
+impl DialogFrame {
+    const REST: Self = Self { scale: 1., opacity: 1., leaving: false };
+
+    fn opening(elapsed: f64) -> Self {
+        let t = (elapsed / 0.250).clamp(0., 1.) as f32;
+        let progress = crate::forms::look::cubic_bezier([0., 0., 0., 1.], t);
+        Self { scale: 1. + 0.05 * (1. - progress), opacity: (elapsed / 0.083).clamp(0., 1.) as f32, leaving: false }
     }
-    if let Some(on_input) = on_input {
-        let keys = on_input.clone();
-        scrim = scrim
-            .on_any_mouse_down(move |_, window, cx| {
-                cx.stop_propagation();
-                on_input(DialogInput::Backdrop, window, cx);
-            })
-            .on_key_down(move |event, window, cx| {
-                if let Some(key) = dialog_key(&event.keystroke) {
+
+    fn closing(self, elapsed: f64) -> Self {
+        let t = (elapsed / 0.167).clamp(0., 1.) as f32;
+        let progress = crate::forms::look::cubic_bezier([0., 0., 0., 1.], t);
+        Self {
+            scale: self.scale + (1.05 - self.scale) * progress,
+            opacity: self.opacity * (1. - (elapsed / 0.083).clamp(0., 1.) as f32),
+            leaving: true,
+        }
+    }
+
+    fn layer(
+        self,
+        theme: &Theme,
+        viewport: gpui::Size<gpui::Pixels>,
+        focus: Option<&FocusHandle>,
+        on_input: Option<OnInput<DialogInput>>,
+        content: Option<AnyElement>,
+        marks: &Marks,
+    ) -> AnyElement {
+        let scale = self.scale;
+        let content = content.map(|card| if scale == 1. { card } else { crate::gestures::scale(card, scale) });
+        let fill = scrim(theme);
+        marks.fill("dialog scrim", fill, &[]);
+        let mut scrim = div()
+            .id("nd-dialog-scrim")
+            .w(viewport.width)
+            .h(viewport.height)
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(theme.spacing.md)
+            .bg(fill)
+            .when(self.opacity < 1., |d| d.opacity(self.opacity))
+            .when(!self.leaving, |d| d.occlude())
+            .children(content);
+        if let Some(focus) = focus {
+            scrim = scrim.track_focus(focus);
+        }
+        if let Some(on_input) = on_input {
+            let keys = on_input.clone();
+            scrim = scrim
+                .on_any_mouse_down(move |_, window, cx| {
                     cx.stop_propagation();
-                    keys(DialogInput::Key(key), window, cx);
-                }
-            });
+                    on_input(DialogInput::Backdrop, window, cx);
+                })
+                .on_key_down(move |event, window, cx| {
+                    if let Some(key) = dialog_key(&event.keystroke) {
+                        cx.stop_propagation();
+                        keys(DialogInput::Key(key), window, cx);
+                    }
+                });
+        }
+        let surface = if self.leaving {
+            crate::occlusion::Occluding::passive(scrim)
+        } else {
+            crate::occlusion::Occluding::surface(scrim)
+        };
+        deferred(anchored().position(point(px(0.), px(0.))).child(surface))
+            .with_priority(DIALOG_PRIORITY)
+            .into_any_element()
     }
-    deferred(anchored().position(point(px(0.), px(0.))).child(crate::occlusion::Occluding::surface(scrim)))
-        .with_priority(DIALOG_PRIORITY)
-        .into_any_element()
 }
 
 /// A dialog's card: the overlay surface, rounded, over the scrim.
@@ -232,7 +279,8 @@ pub fn alert_view(
     marks: &Marks,
 ) -> AnyElement {
     if fluent(theme) {
-        return content_dialog_alert(alert, focused, theme, viewport, focus, on_input, marks);
+        let card = content_dialog_alert(alert, focused, theme, viewport, on_input.clone(), marks);
+        return layer(theme, viewport, focus, on_input, Some(card), marks);
     }
     if theme.preset == nd_theme::Preset::Adwaita {
         return adw_alert(alert, focused, theme, viewport, focus, on_input, marks);
@@ -424,7 +472,8 @@ pub fn about_view(
     marks: &Marks,
 ) -> AnyElement {
     if fluent(theme) {
-        return content_dialog_about(about, theme, viewport, focus, on_input, marks);
+        let card = content_dialog_about(about, theme, viewport, on_input.clone(), marks);
+        return layer(theme, viewport, focus, on_input, Some(card), marks);
     }
     let look = FormLook::of(theme);
     let s = &theme.spacing;
@@ -578,6 +627,14 @@ impl ContentDialog {
     ) -> gpui::Stateful<gpui::Div> {
         let s = &theme.spacing;
         let room = (viewport.width.as_f32() - 2. * s.md.as_f32()).max(0.);
+        // ContentDialog's translation Z is 128, giving ThemeShadow an elevation of 64.
+        let shadow = |alpha, y, blur| BoxShadow {
+            inset: false,
+            color: with_alpha(gpui::black(), if theme.is_dark() { 0.37 } else { alpha }),
+            offset: point(px(0.), px(y)),
+            blur_radius: px(blur),
+            spread_radius: px(0.),
+        };
         div()
             .id("nd-dialog")
             .role(gpui::Role::AlertDialog)
@@ -591,10 +648,8 @@ impl ContentDialog {
             .border_1()
             .border_color(gpui::rgba(0x75757566))
             .rounded(theme.radius.lg)
-            .shadow(shadow())
+            .shadow(vec![shadow(0.15, 2., 64. / 3.), shadow(0.19, 32., 64.)])
             .text_color(theme.text.primary)
-            .occlude()
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
@@ -652,7 +707,7 @@ impl ContentDialog {
             .line_height(look.line_height)
             .hover(move |st| st.bg(hover))
             .active(move |st| st.bg(pressed))
-            .when(focused, |b| b.border_2().border_color(theme.focus_ring))
+            .when(focused, |b| b.relative().child(crate::forms::toggle::focus_visual(*look, look.radius)))
             .child(label.clone());
         if stacked { button.w_full() } else { button.flex_1().min_w_0() }
     }
@@ -671,7 +726,6 @@ fn content_dialog_alert(
     focused: Option<usize>,
     theme: &Theme,
     viewport: gpui::Size<gpui::Pixels>,
-    focus: Option<&FocusHandle>,
     on_input: Option<OnInput<DialogInput>>,
     marks: &Marks,
 ) -> AnyElement {
@@ -707,7 +761,8 @@ fn content_dialog_alert(
     }
     let row = marks.button_row(row, (0..labels.len()).collect());
     let card = dialog.card(theme, viewport, alert.title.clone(), content, row);
-    layer(theme, viewport, focus, on_input, Some(card.into_any_element()), marks)
+    card.when(on_input.is_some(), |c| c.occlude().on_any_mouse_down(|_, _, cx| cx.stop_propagation()))
+        .into_any_element()
 }
 
 /// The about panel as a ContentDialog: "About" and the name as its title, the version, credits,
@@ -716,7 +771,6 @@ fn content_dialog_about(
     about: &AboutPanel,
     theme: &Theme,
     viewport: gpui::Size<gpui::Pixels>,
-    focus: Option<&FocusHandle>,
     on_input: Option<OnInput<DialogInput>>,
     marks: &Marks,
 ) -> AnyElement {
@@ -782,7 +836,8 @@ fn content_dialog_about(
         close = close.on_click(move |_, window, cx| on_input(DialogInput::Close, window, cx));
     }
     let card = dialog.card(theme, viewport, label, content, div().flex_row().child(close)).role(gpui::Role::Dialog);
-    layer(theme, viewport, focus, on_input, Some(card.into_any_element()), marks)
+    card.when(on_input.is_some(), |c| c.occlude().on_any_mouse_down(|_, _, cx| cx.stop_propagation()))
+        .into_any_element()
 }
 
 /// The scrim a modal alert lays over the app's other windows.
@@ -808,6 +863,8 @@ enum Content {
 }
 
 struct Shown {
+    opened: Option<f64>,
+    closing: Option<f64>,
     owner: WindowId,
     content: Content,
 }
@@ -817,6 +874,7 @@ pub(crate) struct DialogState {
     /// Each window's dialogs, topmost last.
     sheets: HashMap<WindowId, Vec<Shown>>,
     modal: Option<Shown>,
+    leaving: HashMap<WindowId, Shown>,
     /// The handle each covered window's layer tracks, and what had focus before it.
     focus: HashMap<WindowId, FocusHandle>,
     previous: HashMap<WindowId, Option<FocusHandle>>,
@@ -878,6 +936,8 @@ impl GpuiBackend {
         }
         let modal = alert.presentation == AlertPresentation::Modal;
         let shown = Shown {
+            opened: None,
+            closing: None,
             owner: window,
             content: Content::Alert { focused: default_button(&alert), alert, done: Some(done), keyboard: false },
         };
@@ -910,7 +970,7 @@ impl GpuiBackend {
             if sheets.last().is_some_and(|s| matches!(s.content, Content::About(_))) {
                 return;
             }
-            sheets.push(Shown { owner: window, content: Content::About(about) });
+            sheets.push(Shown { opened: None, closing: None, owner: window, content: Content::About(about) });
         }
         self.mark_dirty([window]);
     }
@@ -926,6 +986,7 @@ impl GpuiBackend {
             if d.modal.as_ref().is_some_and(|m| m.owner == window) {
                 answers.extend(d.modal.take());
             }
+            d.leaving.remove(&window);
             d.focus.remove(&window);
             d.previous.remove(&window);
         }
@@ -1065,9 +1126,12 @@ impl GpuiBackend {
         let covered = match then {
             Then::Nothing => vec![window_id],
             Then::Answer(_) | Then::Close => {
-                let Some((shown, modal)) = self.dialogs.borrow_mut().take_top(window_id) else { return };
-                if let (Then::Answer(i), Content::Alert { done, .. }) = (then, shown.content) {
-                    self.answer(done, i);
+                let Some((mut shown, modal)) = self.dialogs.borrow_mut().take_top(window_id) else { return };
+                if let (Then::Answer(i), Content::Alert { done, .. }) = (then, &mut shown.content) {
+                    self.answer(done.take(), i);
+                }
+                if shown.opened.is_some() {
+                    self.dialogs.borrow_mut().leaving.insert(shown.owner, shown);
                 }
                 if modal { self.all_windows() } else { vec![window_id] }
             }
@@ -1087,23 +1151,64 @@ impl Build<'_> {
         let backend = self.backend.clone();
         let on_input: OnInput<DialogInput> =
             Rc::new(move |input, window, cx| backend.dialog_input(window_id, input, window, cx));
-        let d = self.backend.dialogs.borrow();
-        if !d.covers(window_id) {
+        let mut d = self.backend.dialogs.borrow_mut();
+        let covered = d.covers(window_id);
+        if !covered && !d.leaving.contains_key(&window_id) {
             return None;
         }
-        let focus = d.focus.get(&window_id);
         let theme = self.theme();
         let viewport = window.viewport_size();
         let marks = Marks::default();
-        let element = match d.top(window_id).map(|s| &s.content) {
-            Some(Content::Alert { alert, focused, keyboard, .. }) => {
-                let ring = keyboard.then_some(*focused);
-                alert_view(alert, ring, &theme, viewport, focus, Some(on_input), &marks)
+        let animate = fluent(&theme) && self.backend.platform_reduce_motion() != Some(true);
+        if covered || !animate {
+            d.leaving.remove(&window_id);
+        }
+        let frame = if !covered {
+            let shown = d.leaving.get_mut(&window_id)?;
+            let closed = *shown.closing.get_or_insert(self.time);
+            let age = self.time - closed;
+            if age >= 0.083 {
+                d.leaving.remove(&window_id);
+                return None;
             }
-            Some(Content::About(about)) => about_view(about, &theme, viewport, focus, Some(on_input), &marks),
-            None => modal_scrim_view(&theme, viewport, focus, Some(on_input), &marks),
+            window.request_animation_frame();
+            DialogFrame::opening(closed - shown.opened?).closing(age)
+        } else if animate && let Some(shown) = d.top_mut(window_id).filter(|s| s.owner == window_id) {
+            let age = self.time - *shown.opened.get_or_insert(self.time);
+            if age < 0.250 {
+                window.request_animation_frame();
+                DialogFrame::opening(age)
+            } else {
+                DialogFrame::REST
+            }
+        } else {
+            DialogFrame::REST
+        };
+        let focus = d.focus.get(&window_id).filter(|_| covered);
+        let element = if fluent(&theme) {
+            let input = covered.then_some(on_input);
+            let shown = d.top(window_id).or_else(|| d.leaving.get(&window_id));
+            let card = shown.map(|s| match &s.content {
+                Content::Alert { alert, focused, keyboard, .. } => {
+                    content_dialog_alert(alert, keyboard.then_some(*focused), &theme, viewport, input.clone(), &marks)
+                }
+                Content::About(about) => content_dialog_about(about, &theme, viewport, input.clone(), &marks),
+            });
+            frame.layer(&theme, viewport, focus, input, card, &marks)
+        } else {
+            match d.top(window_id).map(|s| &s.content) {
+                Some(Content::Alert { alert, focused, keyboard, .. }) => {
+                    let ring = keyboard.then_some(*focused);
+                    alert_view(alert, ring, &theme, viewport, focus, Some(on_input), &marks)
+                }
+                Some(Content::About(about)) => about_view(about, &theme, viewport, focus, Some(on_input), &marks),
+                None => modal_scrim_view(&theme, viewport, focus, Some(on_input), &marks),
+            }
         };
         drop(d);
+        if !covered {
+            return Some(element);
+        }
         self.backend.dialogs.borrow_mut().buttons.insert(window_id, marks.button_bounds());
         self.record_marks(root, marks.take());
         Some(element)
@@ -1113,6 +1218,23 @@ impl Build<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fluent_content_dialog_fades_before_the_scale_settles() {
+        let start = DialogFrame::opening(0.);
+        assert_eq!((start.scale, start.opacity), (1.05, 0.));
+        let mid = DialogFrame::opening(0.083);
+        assert_eq!(mid.opacity, 1.);
+        assert!((1.0..1.02).contains(&mid.scale));
+        assert_eq!(DialogFrame::opening(0.250).scale, 1.);
+        let closing = DialogFrame::REST.closing(0.0415);
+        assert!(closing.scale > 1.);
+        assert_eq!(closing.opacity, 0.5);
+        assert_eq!(DialogFrame::REST.closing(0.083).opacity, 0.);
+        let interrupted = DialogFrame::opening(0.020);
+        assert_eq!(interrupted.closing(0.).opacity, interrupted.opacity);
+        assert!((interrupted.closing(0.).scale - interrupted.scale).abs() < 0.001);
+    }
 
     #[test]
     fn adwaita_about_close_stays_square_at_large_text_sizes() {

@@ -69,8 +69,11 @@ From `Common_themeresources_any.xaml`. nd: `FormLook::fluent` in
 | Accent fill | SystemAccentColorDark1 | SystemAccentColorLight2 | theme `accent` (`nd-os-windows/src/colors.rs` reads UISettings) |
 
 Accent hover is the accent at 0.9 opacity, pressed at 0.8 (`accent_hover`, `accent_active`).
-Disabled controls take 0.4 opacity. Layers: Mica window, opaque content layer `#f9f9f9` light
-(Notepad) and `#191919` dark (Task Manager) with the window's corner radius (`surface.layer`).
+Disabled buttons use the disabled text and fill brushes. The title row and sidebar share
+Mica. NavigationView paints LayerFillColorDefault over it (`#80FFFFFF` light, `#4C3A3A3A`
+dark, in ARGB). Without a backdrop the content is `#f9f9f9` light and `#272727` dark.
+Menus, pickers and tooltips blur the content behind them. GPUI combines the luminosity
+and tint of AcrylicInAppFillColorDefault into one tint pass and keeps the solid fallback.
 
 ## States and elevation
 
@@ -130,16 +133,20 @@ expands after 0.4 s over 167 ms on cubic-bezier(0,0,0,1) to a 6 px thumb on an
 AcrylicInAppFillColorDefault track with 8 px caret buttons (EDDB, EDDC), and contracts 0.5 s after
 the pointer leaves. Thumb ControlStrongFillColorDefault, min length 30, radius half its width.
 Thumb drags, track pages, carets step 16. nd: `crates/nd-backend-gpui/src/scrollbar.rs`, on nd's
-gesture scroll views (`render.rs`) and on GPUI-scrolled ones (`Build::scrolled`: forms, the
-sidebar tree). Other presets draw none (`ScrollbarLook::of`).
+gesture scroll views (`render.rs`), virtual lists and GPUI-scrolled forms and sidebar trees.
 
 ## Motion
 
 ControlFasterAnimationDuration 83 ms, ControlFastAnimationDuration 167 ms,
 ControlNormalAnimationDuration 250 ms; enter curve cubic-bezier(0,0,0,1), exit (1,0,1,1).
-Toggles move over 167 ms; flyouts and tooltips rise 8 px over 167 ms. Reduced motion follows the
-system's client area animation setting. nd: `preset.rs` (`motion`), `FormLook::toggle_*`,
-`overlay.rs`.
+Toggles move over 167 ms. A MenuFlyout opens from half height over 250 ms, keeping
+the row targets still. A ContentDialog fades over 83 ms and settles from 105% over
+250 ms. Navigation from a sidebar source tree raises the new page 140 px over 300 ms
+on cubic-bezier(0.1,0.9,0.2,1). Reduced motion follows the system's client area animation setting.
+
+See WinUI's [menu transitions](https://github.com/microsoft/microsoft-ui-xaml/blob/main/dxaml/xcp/dxaml/lib/LayoutTransition_partial.cpp),
+[ContentDialog states](https://github.com/microsoft/microsoft-ui-xaml/blob/main/controls/dev/CommonStyles/ContentDialog_themeresources.xaml)
+and [page transitions](https://github.com/microsoft/microsoft-ui-xaml/blob/main/dxaml/phone/lib/ThemeTransitions.cpp).
 
 ## Access keys
 

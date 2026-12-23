@@ -572,6 +572,22 @@ impl FormLook {
         }
     }
 
+    pub(crate) fn flyout_surface<E: gpui::Styled>(&self, surface: E) -> E {
+        if self.preset != nd_theme::Preset::Fluent {
+            return surface.bg(self.popover);
+        }
+        // GPUI has one tint pass. Fold AcrylicInAppFillColorDefault's luminosity and
+        // tint opacities into it, and keep an explicit overlay override solid.
+        let tint = if self.popover == gpui::rgb(0x2c2c2c).into() {
+            with_alpha(self.popover, 1. - (1. - 0.96) * (1. - 0.15))
+        } else if self.popover == gpui::rgb(0xf9f9f9).into() {
+            with_alpha(gpui::rgb(0xfcfcfc).into(), 0.85)
+        } else {
+            return surface.bg(self.popover);
+        };
+        surface.backdrop(gpui::BackdropFilter::blur(px(30.)).tint(tint).fallback(self.popover))
+    }
+
     /// A popover's shadow: libadwaita's near 9% and far 5% layers, elsewhere `popover_shadow`.
     pub fn popover_shadows(&self) -> Vec<nd_gpui::gpui::BoxShadow> {
         use nd_gpui::gpui::{BoxShadow, hsla, point};

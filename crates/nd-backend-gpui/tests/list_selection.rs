@@ -472,6 +472,14 @@ impl Render for Chats {
 }
 
 fn adwaita_selection_moves_between_measured_rows() {
+    selection_moves_between_measured_rows(nd_theme::Preset::Adwaita);
+}
+
+fn fluent_selection_moves_between_measured_rows() {
+    selection_moves_between_measured_rows(nd_theme::Preset::Fluent);
+}
+
+fn selection_moves_between_measured_rows(preset: nd_theme::Preset) {
     if crate::common::no_captures() {
         return;
     }
@@ -491,7 +499,7 @@ fn adwaita_selection_moves_between_measured_rows() {
         })
     });
     let (window, view) = opened.unwrap();
-    let theme = nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita);
+    let theme = nd_theme::ThemeRegistry::new(preset);
     host.backend().set_theme(theme.clone());
     frames(&mut cx, &host, 6);
     let list = host.read(|app| view.read(app).list.clone());
@@ -502,6 +510,9 @@ fn adwaita_selection_moves_between_measured_rows() {
         time.set(1000. + t);
         frames(cx, &host, 2);
         let image = cx.capture_screenshot(host.window_handle(window).unwrap()).unwrap();
+        if preset == nd_theme::Preset::Fluent {
+            return image;
+        }
         let dir =
             std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).parent().unwrap().join("gnome-shots/selection-motion");
         std::fs::create_dir_all(&dir).unwrap();
@@ -516,6 +527,44 @@ fn adwaita_selection_moves_between_measured_rows() {
     let mid = shot(&mut cx, 0.034, "mid");
     let end = shot(&mut cx, 1., "end");
     let scale = start.width() / 300;
+    if preset == nd_theme::Preset::Fluent {
+        let pill = |image: &image::RgbaImage| {
+            let ys: Vec<_> = (0..120)
+                .filter(|dy| {
+                    let [r, _, b, _] = image.get_pixel(6 * scale, (y + dy) * scale + scale / 2).0;
+                    b.saturating_sub(r) > 80
+                })
+                .collect();
+            // The ring around the destination row crosses the moving pill.
+            assert_eq!(ys.last().unwrap() - ys[0], 15, "{ys:?}");
+            ys[0]
+        };
+        assert_eq!(pill(&start), 12);
+        assert!((13..68).contains(&pill(&mid)));
+        assert_eq!(pill(&end), 68);
+        let thumb = |image: &image::RgbaImage| {
+            (288..300).filter(|x| image.get_pixel(x * scale, (y + 22) * scale).0[0] < 180).count()
+        };
+        let hover = |x| {
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(x), px(y as f32 + 22.)),
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            })
+        };
+        dispatch(&mut cx, &host, window, vec![hover(200.)]);
+        assert_eq!(thumb(&shot(&mut cx, 1.1, "thin")), 2);
+        dispatch(&mut cx, &host, window, vec![hover(295.)]);
+        assert_eq!(thumb(&shot(&mut cx, 1.8, "expanded")), 6);
+        let mut os = theme.os().clone();
+        os.metrics.reduce_motion = Some(true);
+        let mut theme = theme;
+        theme.set_os(os);
+        host.backend().set_theme(theme);
+        dispatch(&mut cx, &host, window, key("home"));
+        assert_eq!(pill(&shot(&mut cx, 2., "reduced")), 12);
+        return;
+    }
     let pixel = |image: &image::RgbaImage, dy: u32| *image.get_pixel(80 * scale, (y + dy) * scale + scale / 2);
     let span = |image: &image::RgbaImage| {
         let ys: Vec<_> = (0..180)
@@ -603,7 +652,7 @@ fn pinned_tile_audit_uses_the_covered_ink_only_inside_the_target() {
 mod motion;
 
 fn main() {
-    let tests: [(&str, fn()); 20] = [
+    let tests: [(&str, fn()); 21] = [
         ("gpui_selection::a_table_marquee_has_to_reach_the_inset_rows", a_table_marquee_has_to_reach_the_inset_rows),
         ("gpui_selection::pinned_tile_audit", pinned_tile_audit_uses_the_covered_ink_only_inside_the_target),
         ("motion::pinned_tile_follows_divider", motion::pinned_tile_follows_divider),
@@ -619,6 +668,7 @@ fn main() {
             "gpui_selection::adwaita_selection_moves_between_measured_rows",
             adwaita_selection_moves_between_measured_rows,
         ),
+        ("gpui_selection::fluent_selection_moves_between_measured_rows", fluent_selection_moves_between_measured_rows),
         ("gpui_selection::keys_reach_a_list_whose_rows_drag_files_out", keys_reach_a_list_whose_rows_drag_files_out),
         ("gpui_selection::a_cell_field_renames_inline", a_cell_field_renames_inline),
         (

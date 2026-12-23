@@ -1397,7 +1397,7 @@ impl Inner {
         } else {
             div().size_full().child(element).children(ghosts).into_any_element()
         };
-        let menu = state.menus.get(&id).map(|m| build.menu(m, window));
+        let menu = build.menu(state.menus.get(&id), window);
         let key_tips = self.backend.key_tip_layer(id, window.viewport_size().height.as_f32());
         let body_font = state.theme.window_theme(id).fonts.body.clone();
         // Text nothing sized is the look's body style (Adwaita and Fluent set it at 14 px), not

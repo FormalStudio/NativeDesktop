@@ -34,6 +34,28 @@ pub(crate) fn card_stroke(theme: &nd_theme::Theme) -> gpui::Hsla {
     nd_theme::color::with_alpha(gpui::black(), if theme.is_dark() { 0.1 } else { 0.059 })
 }
 
+#[derive(Default)]
+pub(crate) struct PageEntrance {
+    page: Option<SharedString>,
+    started: Option<f64>,
+}
+
+impl PageEntrance {
+    fn offset(&mut self, page: &SharedString, now: f64, reduce: bool) -> f32 {
+        if self.page.as_ref() != Some(page) {
+            self.started = self.page.replace(page.clone()).map(|_| now);
+        }
+        let Some(started) = self.started else { return 0. };
+        let t = ((now - started) / 0.300).max(0.) as f32;
+        if reduce || t >= 1. {
+            self.started = None;
+            return 0.;
+        }
+        // EntranceNavigationTransitionInfo, starting when the new page replaces the old one.
+        140. * (1. - crate::forms::look::cubic_bezier([0.1, 0.9, 0.2, 1.], t))
+    }
+}
+
 fn is<W: 'static>(kind: WidgetKind) -> bool {
     kind.type_id == TypeId::of::<W>()
 }
@@ -299,10 +321,21 @@ impl Build<'_> {
             let outer = self.split.replace(split);
             let bars: Vec<AnyElement> = bars.iter().map(|c| self.node(*c, window, cx)).collect();
             let grabs = self.pane_grabs(id, &panes);
+            let mica_fallback = theme.preset == nd_theme::Preset::Fluent
+                && !self.backdrop_shows(theme.materials.sidebar)
+                && panes.iter().filter_map(|c| self.nodes.get(c)).any(|n| {
+                    props::<PaneProps>(n).is_some_and(|p| p.role == PaneRole::Content) && self.beside_sidebar(n)
+                });
             let panes: Vec<AnyElement> = panes.iter().map(|c| self.node(*c, window, cx)).collect();
             self.split.replace(outer);
             // The grab areas come last, over the panes' content on both sides of each edge.
-            let row = div().flex().flex_row().flex_1().min_h_0().children(panes);
+            let row = div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h_0()
+                .when(mica_fallback, |row| row.bg(theme.surface.sidebar))
+                .children(panes);
             // Content held wide while a sidebar slides runs past the row's far edge.
             let row = if self.overhangs(&node.children) { row.overflow_hidden() } else { row };
             let row = if grabs.is_empty() { row } else { row.relative().children(grabs) };
@@ -349,9 +382,6 @@ impl Build<'_> {
                 share if share >= 1. => theme.sidebar_backdrop(),
                 share => nd_theme::color::mix(theme.surface.sidebar, theme.sidebar_backdrop(), share),
             };
-            // Over an OS backdrop (Mica) a see-through sidebar is the bare material, one surface
-            // with the title row, and the content beside it sits on an opaque layer whose leading
-            // corner takes the window's radius, as Windows' own apps lay it out.
             let clear_sidebar = self.backdrop_shows(theme.materials.sidebar);
             // The divider is drawn over the pane's edge rather than as a border, so the pane's
             // content is as wide as its width, as beside NSSplitView's divider.
@@ -361,18 +391,27 @@ impl Build<'_> {
                 PaneRole::Sidebar => {
                     // None while it slides: drawn frames behind a native page that moves with
                     // it, the line would trail the page across the sidebar's ground.
-                    let edge = (!p.sidebar_ground && slide.is_none()).then(|| divider().right_0());
+                    let edge = (!fluent && !p.sidebar_ground && slide.is_none()).then(|| divider().right_0());
                     (pane.relative().bg(sidebar), Some(sidebar), edge)
                 }
                 PaneRole::Inspector => (pane.relative().bg(sidebar), Some(sidebar), Some(divider().left_0())),
-                PaneRole::Content if clear_sidebar && self.beside_sidebar(node) => {
+                PaneRole::Content if (clear_sidebar || fluent) && self.beside_sidebar(node) => {
                     // NavigationView's content grid: CardStrokeColorDefault on its top and
                     // leading edges (NavigationViewContentGridBorderThickness 1,1,0,0).
+                    // LayerFillColorDefault lets the wallpaper tint through. Without a compositor
+                    // the preset already has the result of laying it over SolidBackgroundFillColorBase.
+                    let fill = if fluent && clear_sidebar && theme.surface.base == theme.surface.layer {
+                        gpui::rgba(if theme.is_dark() { 0x3a3a3a4c } else { 0xffffff80 }).into()
+                    } else if fluent {
+                        theme.surface.base
+                    } else {
+                        theme.surface.layer
+                    };
                     let layer = pane
-                        .bg(theme.surface.layer)
+                        .bg(fill)
                         .rounded_tl(theme.radius.lg)
                         .when(fluent, |p| p.border_t_1().border_l_1().border_color(card_stroke(&theme)));
-                    (layer, Some(theme.surface.layer), None)
+                    (layer, Some(if fluent { theme.surface.base } else { theme.surface.layer }), None)
                 }
                 PaneRole::Content if p.sidebar_ground => (pane.bg(sidebar), Some(sidebar), None),
                 PaneRole::Content | PaneRole::Overlay => (pane, None, None),
@@ -386,6 +425,21 @@ impl Build<'_> {
                 None => pane,
             };
             let header = self.take_pane_header(node, p.role);
+            let body = children;
+            let offset = if fluent && p.role == PaneRole::Content && !self.ghost && !self.picture {
+                self.page_offset(id, node)
+            } else {
+                0.
+            };
+            let children = |window: &mut gpui::Window, cx: &mut gpui::App| {
+                let children = body(window, cx);
+                if offset <= 0. {
+                    return children;
+                }
+                window.request_animation_frame();
+                let by = gpui::point(px(0.), px(offset));
+                children.into_iter().map(|child| crate::gestures::offset(child, by)).collect()
+            };
             let pane = self.painted(id, fill, None, "pane", || match header {
                 // The pane's own header bar over its body, as in libadwaita's split views; the
                 // body keeps the pane's column so a full-height child fills what is left.
@@ -1051,6 +1105,25 @@ impl Build<'_> {
         material != Material::Opaque && self.hooks.backdrop(self.window_id)
     }
 
+    fn page_offset(&self, id: NodeId, node: &Node) -> f32 {
+        let page = node.parent.and_then(|p| self.nodes.get(&p)).and_then(|scaffold| {
+            scaffold
+                .children
+                .iter()
+                .filter_map(|c| self.nodes.get(c))
+                .filter(|n| props::<PaneProps>(n).is_some_and(|p| p.role == PaneRole::Sidebar))
+                .flat_map(|pane| &pane.children)
+                .filter_map(|c| self.nodes.get(c))
+                .find_map(|n| props::<nd_components::SourceTreeProps>(n)?.selected.as_ref())
+        });
+        let mut pages = self.backend.pages.borrow_mut();
+        let Some(page) = page else {
+            pages.remove(&id);
+            return 0.;
+        };
+        pages.entry(id).or_default().offset(page, self.time, self.backend.platform_reduce_motion() == Some(true))
+    }
+
     /// Whether a pane has an open sidebar beside it in its scaffold.
     fn beside_sidebar(&self, node: &Node) -> bool {
         let Some(parent) = node.parent.and_then(|p| self.nodes.get(&p)) else { return false };
@@ -1202,6 +1275,7 @@ impl Build<'_> {
         let scaffold = backend.toggle_scaffold(id);
         let expanded = scaffold.is_some_and(|s| backend.sidebar_expanded(s));
         // WinUI's TitleBar pane toggle: 40 wide, 2 px clear of the 48 px bar's edges.
+        let secondary = theme.text.secondary;
         let (width, height) = match theme.preset {
             nd_theme::Preset::Fluent => (px(40.), px(44.)),
             nd_theme::Preset::Adwaita => (px(34.), px(34.)),
@@ -1216,7 +1290,15 @@ impl Build<'_> {
             .items_center()
             .justify_center()
             .rounded(theme.radius.md)
-            .hover(move |s| s.bg(look.control_hover))
+            .map(|button| {
+                if theme.preset == nd_theme::Preset::Fluent {
+                    button
+                        .hover(move |s| s.bg(look.subtle_hover))
+                        .active(move |s| s.bg(look.subtle_active).text_color(secondary))
+                } else {
+                    button.hover(move |s| s.bg(look.control_hover))
+                }
+            })
             .occlude()
             // The title row's own press starts a window move.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1448,7 +1530,9 @@ impl Build<'_> {
             _ => items,
         };
         // libadwaita's title row is a toolbar view's flat top bar, with no shade under it.
-        let edge = theme.preset != nd_theme::Preset::Adwaita && !self.backdrop_shows(theme.materials.toolbar);
+        let backdrop = self.backdrop_shows(theme.materials.toolbar);
+        let fluent = theme.preset == nd_theme::Preset::Fluent;
+        let edge = !fluent && theme.preset != nd_theme::Preset::Adwaita && !backdrop;
         // In an inactive window libadwaita draws a title row's content at half opacity, as
         // WinUI draws its deactivated title bar's.
         let content = 1. - 0.5 * self.inactive(id, window);
@@ -1462,7 +1546,12 @@ impl Build<'_> {
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, crate::render::press_title_bar)
             .children(items);
-        let row = div().w_full().flex_none().when(edge, |d| d.border_b_1().border_color(look.border)).child(row);
+        let row = div()
+            .w_full()
+            .flex_none()
+            .when(fluent && !backdrop, |d| d.bg(theme.surface.sidebar))
+            .when(edge, |d| d.border_b_1().border_color(look.border))
+            .child(row);
         if self.ghost || self.picture || self.in_panel.get() {
             return row.into_any_element();
         }
@@ -1775,6 +1864,19 @@ fn glass_backdrop(
 mod tests {
     use super::*;
     use gpui::Element;
+
+    #[test]
+    fn page_entrance_only_rises_on_navigation() {
+        let mut motion = PageEntrance::default();
+        let a = SharedString::from("a");
+        let b = SharedString::from("b");
+        assert_eq!(motion.offset(&a, 0., false), 0.);
+        assert!((motion.offset(&b, 1., false) - 140.).abs() < 0.001);
+        assert!((0.1..40.).contains(&motion.offset(&b, 1.075, false)));
+        assert_eq!(motion.offset(&b, 1.301, false), 0.);
+        assert_eq!(motion.offset(&a, 2., true), 0.);
+        assert_eq!(motion.offset(&a, 2.01, false), 0.);
+    }
 
     #[test]
     fn search_toggle_reports_its_name_and_state_to_accesskit() {
