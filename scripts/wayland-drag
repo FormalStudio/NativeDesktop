@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Rows dragged out of a client-decorated window, past its resize edge, under a compositor that
+# moves the pointer's focus between the window's surfaces during a press as Mutter does. Requires
+# wlroots 0.20, wayland-server, dbus-run-session and a Vulkan ICD. `--fast` checks the other GPUI.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+packages=(-p nd-os-linux)
+[[ ${1:-} == --fast ]] && packages+=(-p nd-gpui --features nd-gpui/fast)
+cargo build --locked "${packages[@]}" --example drag_out
+target=${CARGO_TARGET_DIR:-"$PWD/target"}
+mkdir -p "$target/drag-runs"
+run=$(mktemp -d "$target/drag-runs/wayland.XXXXXX")
+cc crates/nd-backend-gpui/tests/wayland/compositor.c -o "$run/compositor" \
+    $(pkg-config --cflags --libs wlroots-0.20 wayland-server)
+
+unset DISPLAY WAYLAND_SOCKET
+XDG_RUNTIME_DIR=$(mktemp -d)
+export XDG_RUNTIME_DIR
+export WLR_RENDERER=pixman WAYLAND_DISPLAY=nd-test
+ND_TEST_DRAG=1 "$run/compositor" >"$run/compositor.log" 2>&1 &
+server=$!
+cleanup() {
+    kill "$server" 2>/dev/null || true
+    wait "$server" 2>/dev/null || true
+    rm -rf "$XDG_RUNTIME_DIR"
+}
+trap cleanup EXIT
+echo "Wayland trace in $run"
+for _ in {1..100}; do
+    test -S "$XDG_RUNTIME_DIR/nd-test" && break
+    sleep .05
+done
+test -S "$XDG_RUNTIME_DIR/nd-test"
+WAYLAND_DEBUG=client timeout 60 dbus-run-session -- "$target/debug/examples/drag_out" 2>"$run/protocol.log"
+cat "$run/compositor.log"
+# A press the compositor took over drags nothing once the pointer is back.
+test "$(grep -c '^drag ' "$run/compositor.log")" = 1
+grep -q '^drag after press 2: .*text/uri-list.*text/plain' "$run/compositor.log"
+echo ND_DRAG_OUT_OK

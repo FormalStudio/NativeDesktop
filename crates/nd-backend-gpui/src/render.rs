@@ -1090,6 +1090,7 @@ impl<'a> Build<'a> {
             scrollbar: crate::scrollbar::ScrollbarLook::of(&theme).filter(|look| look.adwaita()),
             window_id: self.window_id,
             selection_color: selection,
+            background: self.top().background,
             selection_radius,
             target,
             time: self.time,

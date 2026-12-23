@@ -1,9 +1,10 @@
 use crate::{
-    BackGestureEvent, Bounds, Capslock, Context, Empty, IntoElement, Keystroke, LongPressEvent,
-    Modifiers, Pixels, Point, Render, TouchDragEvent, Window, point, seal::Sealed,
+    BackGestureEvent, Bounds, Capslock, Context, DevicePixels, Empty, IntoElement, Keystroke,
+    LongPressEvent, Modifiers, Pixels, Point, Render, Size, TouchDragEvent, Window, point,
+    seal::Sealed,
 };
 use smallvec::SmallVec;
-use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf};
+use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf, sync::Arc};
 
 /// An event from a platform input source.
 pub trait InputEvent: Sealed + 'static {
@@ -781,17 +782,48 @@ pub enum ExternalDragPayload {
 /// Paths handed to the platform for a native file drag. Directory metadata is
 /// provided by the caller to avoid querying it when the platform drag starts.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
-pub struct FileDragPaths(SmallVec<[(PathBuf, bool); 2]>);
+pub struct FileDragPaths {
+    entries: SmallVec<[(PathBuf, bool); 2]>,
+    picture: Option<DragPicture>,
+}
+
+/// What follows the pointer during a native drag, on platforms that leave drawing it to the
+/// source of the drag.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct DragPicture {
+    /// Rows of RGBA pixels, the alpha not multiplied in.
+    pub rgba: Arc<[u8]>,
+    /// The size of `rgba`.
+    pub pixels: Size<DevicePixels>,
+    /// The size it is shown at.
+    pub size: Size<Pixels>,
+    /// Where the pointer holds it, from its top left.
+    pub grab: Point<Pixels>,
+}
 
 impl FileDragPaths {
     /// Creates a native file-drag payload from paths paired with whether each path is a directory.
     pub fn new(entries: impl IntoIterator<Item = (PathBuf, bool)>) -> Self {
-        Self(entries.into_iter().collect())
+        Self {
+            entries: entries.into_iter().collect(),
+            picture: None,
+        }
+    }
+
+    /// Sets what follows the pointer once the platform has the drag.
+    pub fn with_picture(mut self, picture: Option<DragPicture>) -> Self {
+        self.picture = picture;
+        self
+    }
+
+    /// What follows the pointer.
+    pub fn picture(&self) -> Option<&DragPicture> {
+        self.picture.as_ref()
     }
 
     /// The dragged paths, each paired with whether it is a directory.
     pub fn entries(&self) -> &[(PathBuf, bool)] {
-        &self.0
+        &self.entries
     }
 }
 

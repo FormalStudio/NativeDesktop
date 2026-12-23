@@ -3229,6 +3229,36 @@ impl Window {
         &self.rendered_frame.scene
     }
 
+    /// The part of the last rendered frame inside `bounds`, as its size and its RGBA rows. What
+    /// lies outside the window stays transparent.
+    pub fn read_pixels(
+        &self,
+        bounds: Bounds<Pixels>,
+    ) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
+        let (frame, pixels) = self
+            .platform_window
+            .read_pixels(&self.rendered_frame.scene)?;
+        let scale = self.scale_factor();
+        let device = |v: Pixels| (v.0 * scale).round() as i32;
+        let (left, top) = (device(bounds.origin.x), device(bounds.origin.y));
+        let (width, height) = (
+            device(bounds.size.width).max(0),
+            device(bounds.size.height).max(0),
+        );
+        let mut out = vec![0; width as usize * height as usize * 4];
+        let from = left.clamp(0, frame.width.0);
+        let to = (left + width).clamp(from, frame.width.0);
+        let len = (to - from) as usize * 4;
+        for y in top.max(0)..(top + height).min(frame.height.0) {
+            let source = (y as usize * frame.width.0 as usize + from as usize) * 4;
+            let target = ((y - top) as usize * width as usize + (from - left).max(0) as usize) * 4;
+            if len > 0 {
+                out[target..target + len].copy_from_slice(&pixels[source..source + len]);
+            }
+        }
+        Ok((size(DevicePixels(width), DevicePixels(height)), out))
+    }
+
     /// Returns the quads in the most recently rendered frame's scene, so tests can assert on
     /// painted output without rasterizing the frame. Quad bounds are in scaled pixels and are
     /// not clipped; each quad carries the content mask it will be clipped to when drawn. Quads

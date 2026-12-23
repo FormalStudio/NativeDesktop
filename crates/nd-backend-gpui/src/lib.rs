@@ -33,6 +33,7 @@ mod picker;
 pub mod render;
 mod reveal;
 mod rich;
+mod row_picture;
 mod row_swipe;
 mod scrollbar;
 mod selection;

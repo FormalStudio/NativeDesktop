@@ -2,6 +2,7 @@
 use std::{
     cell::{RefCell, RefMut},
     hash::Hash,
+    io::Write as _,
     os::{
         fd::{AsRawFd, BorrowedFd, FromRawFd as _, RawFd},
         unix::net::UnixStream,
@@ -20,7 +21,7 @@ use calloop::{
 };
 use calloop_wayland_source::WaylandSource;
 use collections::HashMap;
-use filedescriptor::Pipe;
+use filedescriptor::{FileDescriptor, Pipe};
 use gpui_util::ResultExt as _;
 use http_client::Url;
 use smallvec::SmallVec;
@@ -100,6 +101,8 @@ use crate::linux::{
     wayland::{
         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
         cursor::Cursor,
+        drag_icon::DragIcon,
+        file_transfer,
         serial::{ActivationContext, Serial, SerialKind, SerialTracker},
         to_shape,
         window::WaylandWindow,
@@ -422,6 +425,13 @@ pub(crate) struct WaylandClientState {
     mouse_focused_window: Option<WaylandWindowStatePtr>,
     /// The window whose frame the pointer is on, with the frame's surface under it.
     frame_under_pointer: Option<(WaylandWindowStatePtr, ObjectId)>,
+    /// The frame's surface a press that began in the window has moved onto, with the surface's
+    /// origin in the window: until the release its events are the window's.
+    pressed_onto_frame: Option<(ObjectId, Point<Pixels>)>,
+    /// The button down as the pointer left a window. Mutter moves the pointer's focus between a
+    /// window's own surfaces during a press, with the enter right behind the leave; a button the
+    /// compositor took over is gone by the time the pointer is back.
+    held_button: Option<(WaylandWindowStatePtr, MouseButton)>,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
     /// The last surface the keyboard entered, kept once it left.
     last_keyboard_surface: Option<ObjectId>,
@@ -540,8 +550,10 @@ pub(crate) enum DataSourceKind {
 
 pub(crate) struct ExternalDrag {
     source: wl_data_source::WlDataSource,
-    bytes: Vec<u8>,
+    paths: FileDragPaths,
     window: WaylandWindowStatePtr,
+    /// Destroyed with the drag; the compositor drops the picture then.
+    _icon: Option<DragIcon>,
 }
 
 fn file_uri_list(paths: &FileDragPaths) -> String {
@@ -554,6 +566,39 @@ fn file_uri_list(paths: &FileDragPaths) -> String {
             list.push_str("\r\n");
             list
         })
+}
+
+/// The paths as text, one a line, for what takes text but no files.
+fn file_names(paths: &FileDragPaths) -> String {
+    let names: Vec<_> = paths
+        .entries()
+        .iter()
+        .map(|(path, _)| path.to_string_lossy())
+        .collect();
+    names.join("\n")
+}
+
+/// The files a `text/uri-list` names.
+fn files_of_uri_list(list: &str) -> SmallVec<[PathBuf; 2]> {
+    list.lines()
+        .filter_map(|path| Url::parse(path).log_err())
+        .filter_map(|url| match url.to_file_path() {
+            Ok(url) => Some(url),
+            Err(()) => {
+                log::error!("Failed turn {url:?} into a file path");
+                None
+            }
+        })
+        .collect()
+}
+
+/// Asks for `offer`'s data as `mime_type` and returns the end of the pipe it comes in at.
+fn receive_offer(offer: &wl_data_offer::WlDataOffer, mime_type: &str) -> FileDescriptor {
+    let pipe = Pipe::new().unwrap();
+    offer.receive(mime_type.to_string(), unsafe {
+        BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
+    });
+    pipe.read
 }
 
 pub struct ClickState {
@@ -732,13 +777,29 @@ impl WaylandClientStatePtr {
         let source =
             data_device_manager.create_data_source(&state.globals.qh, DataSourceKind::Drag);
         source.offer(FILE_LIST_MIME_TYPE.to_string());
+        if file_transfer::available() {
+            for mime_type in file_transfer::MIME_TYPES {
+                source.offer(mime_type.to_string());
+            }
+        }
+        for mime_type in TEXT_MIME_TYPES {
+            source.offer(mime_type.to_string());
+        }
         source.set_actions(DndAction::Copy | DndAction::Move);
-        data_device.start_drag(Some(&source), surface, None, serial.as_raw());
+        let icon = paths
+            .picture()
+            .and_then(|picture| DragIcon::new(picture, &state.globals).log_err());
+        let icon_surface = icon.as_ref().map(|icon| &icon.surface);
+        data_device.start_drag(Some(&source), surface, icon_surface, serial.as_raw());
+        if let (Some(icon), Some(picture)) = (&icon, paths.picture()) {
+            icon.show(picture);
+        }
 
         state.external_drag = Some(ExternalDrag {
             source,
-            bytes: uri_list.into_bytes(),
+            paths: paths.clone(),
             window,
+            _icon: icon,
         });
         true
     }
@@ -1112,6 +1173,7 @@ impl WaylandConnection {
         let seat = seat.context("Wayland compositor does not provide wl_seat")?;
         let foreground_executor = common.borrow().foreground_executor.clone();
         let background_executor = common.borrow().background_executor.clone();
+        background_executor.spawn(file_transfer::probe()).detach();
         let globals = Globals::new(
             globals,
             foreground_executor,
@@ -1199,6 +1261,8 @@ impl WaylandConnection {
             button_pressed: None,
             mouse_focused_window: None,
             frame_under_pointer: None,
+            pressed_onto_frame: None,
+            held_button: None,
             keyboard_focused_window: None,
             last_keyboard_surface: None,
             loop_handle: handle.clone(),
@@ -2236,6 +2300,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                     // Nor does a leave follow a removed pointer: a window left focused
                     // by it would set its cursor through a pointer that is gone.
                     state.frame_under_pointer = None;
+                    state.pressed_onto_frame = None;
                     cancelled_gesture = state.end_trackpad(true);
                     state.pointer_surface = None;
                     let window = state.mouse_focused_window.take();
@@ -2758,18 +2823,31 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
             } => {
                 state.frame_under_pointer = None;
                 let position = point(px(surface_x as f32), px(surface_y as f32));
-                let position = crate::fast::composition::wayland::pointer_position(
+                let mut position = crate::fast::composition::wayland::pointer_position(
                     &mut state,
                     Some(&surface.id()),
                     position,
                 );
                 state.serial_tracker.update(SerialKind::MouseEnter, serial);
+                let held = state.held_button.take();
+                let onto_frame = held.as_ref().and_then(|(window, _)| {
+                    Some((window.clone(), window.frame_origin(&surface.id())?))
+                });
+                state.pressed_onto_frame = None;
+                if let Some((_, origin)) = &onto_frame {
+                    position += *origin;
+                    state.pressed_onto_frame = Some((surface.id(), *origin));
+                }
                 state.mouse_location = Some(position);
                 state.button_pressed = None;
 
                 if let Some(window) =
                     crate::fast::composition::wayland::get_pointer_window(&mut state, &surface.id())
+                        .or(onto_frame.map(|(window, _)| window))
                 {
+                    state.button_pressed = held
+                        .filter(|(from, _)| from.ptr_eq(&window))
+                        .map(|(_, button)| button);
                     state.mouse_focused_window = Some(window.clone());
 
                     if state.enter_token.is_some() {
@@ -2791,13 +2869,14 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         }
                     }
                     let modifiers = state.modifiers;
+                    let pressed_button = state.button_pressed;
                     drop(state);
                     window.set_hovered(true);
                     // No Motion follows Enter unless the pointer keeps moving, so synthesize
                     // a MouseMove to establish hover at the entry position.
                     window.handle_input(PlatformInput::MouseMove(MouseMoveEvent {
                         position,
-                        pressed_button: None,
+                        pressed_button,
                         modifiers,
                     }));
                 } else if let Some(window) = state
@@ -2822,7 +2901,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     state.pointer_surface = None;
                     state.mouse_focused_window = None;
                     state.mouse_location = None;
-                    state.button_pressed = None;
+                    if let Some(button) = state.button_pressed.take() {
+                        state.held_button = Some((focused_window.clone(), button));
+                        let client = Rc::downgrade(&client);
+                        state.loop_handle.insert_idle(move |_| {
+                            if let Some(client) = client.upgrade() {
+                                client.borrow_mut().held_button = None;
+                            }
+                        });
+                    }
+                    state.pressed_onto_frame = None;
                     state.cursor_hidden_window = None;
 
                     drop(state);
@@ -2847,11 +2935,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 if state.mouse_focused_window.is_none() {
                     return;
                 }
-                state.mouse_location = Some(crate::fast::composition::wayland::pointer_position(
+                let origin = state.pressed_onto_frame.as_ref().map(|(_, origin)| *origin);
+                let position = crate::fast::composition::wayland::pointer_position(
                     &mut state,
                     None,
                     point(px(surface_x as f32), px(surface_y as f32)),
-                ));
+                );
+                state.mouse_location = Some(position + origin.unwrap_or_default());
                 state.restore_cursor_after_hide();
 
                 if let Some(window) = state.mouse_focused_window.clone() {
@@ -2996,8 +3086,25 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                                 modifiers: state.modifiers,
                                 click_count: state.click.current_count,
                             });
+                            let exit = state.pressed_onto_frame.take().map(|(surface, origin)| {
+                                let position = state.mouse_location.unwrap();
+                                state.pointer_surface = None;
+                                state.mouse_focused_window = None;
+                                state.mouse_location = Some(position - origin);
+                                state.frame_under_pointer = Some((window.clone(), surface));
+                                state.show_frame_cursor(wl_pointer, position - origin);
+                                PlatformInput::MouseExited(MouseExitEvent {
+                                    position,
+                                    pressed_button: None,
+                                    modifiers: state.modifiers,
+                                })
+                            });
                             drop(state);
                             window.handle_input(input);
+                            if let Some(exit) = exit {
+                                window.handle_input(exit);
+                                window.set_hovered(false);
+                            }
                         }
                     }
                     _ => {}
@@ -3386,7 +3493,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
         _: &wl_data_device::WlDataDevice,
         event: wl_data_device::Event,
         _: &(),
-        _: &Connection,
+        connection: &Connection,
         _: &QueueHandle<Self>,
     ) {
         let client = this.get_client();
@@ -3435,17 +3542,38 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     const ACTIONS: DndAction = DndAction::Copy;
                     data_offer.set_actions(ACTIONS, ACTIONS);
 
-                    let pipe = Pipe::new().unwrap();
-                    data_offer.receive(FILE_LIST_MIME_TYPE.to_string(), unsafe {
-                        BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
+                    let fd = receive_offer(&data_offer, FILE_LIST_MIME_TYPE);
+                    let transfer = file_transfer::MIME_TYPES.into_iter().find(|mime_type| {
+                        state.data_offers.iter().any(|offer| {
+                            offer.inner.id() == data_offer.id() && offer.has_mime_type(mime_type)
+                        })
                     });
-                    let fd = pipe.read;
-                    drop(pipe.write);
 
-                    let read_task = state.common.borrow().background_executor.spawn(async {
-                        let buffer = read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)?;
-                        let text = String::from_utf8(buffer)?;
-                        anyhow::Ok(text)
+                    let read_task = state.common.borrow().background_executor.spawn({
+                        let (data_offer, connection) = (data_offer.clone(), connection.clone());
+                        async move {
+                            let list =
+                                String::from_utf8(read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)?)?;
+                            let paths = files_of_uri_list(&list);
+                            // A sandboxed app names its files by paths only it has.
+                            if let Some(mime_type) = transfer
+                                && !paths.iter().any(|path| path.exists())
+                            {
+                                let fd = receive_offer(&data_offer, mime_type);
+                                connection.flush()?;
+                                let key = String::from_utf8(read_fd_with_timeout(
+                                    fd,
+                                    PIPE_READ_TIMEOUT,
+                                )?)?;
+                                match file_transfer::retrieve(key.trim_end_matches('\0')).await {
+                                    Ok(paths) => return Ok(SmallVec::from_vec(paths)),
+                                    Err(error) => {
+                                        log::error!("no files from the portal: {error:#}")
+                                    }
+                                }
+                            }
+                            anyhow::Ok(paths)
+                        }
                     });
 
                     let this = this.clone();
@@ -3455,25 +3583,14 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                         .foreground_executor
                         .clone()
                         .spawn(async move {
-                            let file_list = match read_task.await {
-                                Ok(list) => list,
+                            let paths = match read_task.await {
+                                Ok(paths) => paths,
                                 Err(err) => {
                                     log::error!("error reading drag and drop pipe: {err:?}");
                                     return;
                                 }
                             };
 
-                            let paths: SmallVec<[_; 2]> = file_list
-                                .lines()
-                                .filter_map(|path| Url::parse(path).log_err())
-                                .filter_map(|url| match url.to_file_path() {
-                                    Ok(url) => Some(url),
-                                    Err(()) => {
-                                        log::error!("Failed turn {url:?} into a file path");
-                                        None
-                                    }
-                                })
-                                .collect();
                             let position = Point::new(x.into(), y.into());
 
                             // Prevent dropping text from other programs.
@@ -3587,12 +3704,34 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
             (DataSourceKind::Clipboard, wl_data_source::Event::Cancelled) => {
                 data_source.destroy();
             }
-            (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {
+            (DataSourceKind::Drag, wl_data_source::Event::Send { mime_type, fd }) => {
                 let Some(external_drag) = state.external_drag.as_ref() else {
                     return;
                 };
-                let bytes = external_drag.bytes.clone();
-                state.clipboard.send_bytes(fd, bytes);
+                let paths = &external_drag.paths;
+                if file_transfer::MIME_TYPES.contains(&mime_type.as_str()) {
+                    let paths = paths
+                        .entries()
+                        .iter()
+                        .map(|(path, _)| path.clone())
+                        .collect();
+                    let executor = state.common.borrow().background_executor.clone();
+                    executor
+                        .spawn(async move {
+                            let sent = file_transfer::register(paths).await.and_then(|key| {
+                                Ok(std::fs::File::from(fd).write_all(key.as_bytes())?)
+                            });
+                            sent.log_err();
+                        })
+                        .detach();
+                    return;
+                }
+                let text = if mime_type == FILE_LIST_MIME_TYPE {
+                    file_uri_list(paths)
+                } else {
+                    file_names(paths)
+                };
+                state.clipboard.send_bytes(fd, text.into_bytes());
             }
             (
                 DataSourceKind::Drag,
@@ -4046,6 +4185,16 @@ mod tests {
             file_uri_list(&paths),
             "file:///tmp/first\r\nfile:///tmp/nested%20directory\r\n"
         );
+    }
+
+    #[test]
+    fn dragged_paths_read_as_text() {
+        let paths = FileDragPaths::new([
+            (PathBuf::from("/tmp/first"), false),
+            (PathBuf::from("/tmp/nested directory"), true),
+        ]);
+
+        assert_eq!(file_names(&paths), "/tmp/first\n/tmp/nested directory");
     }
 
     #[test]

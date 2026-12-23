@@ -8,6 +8,7 @@
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_pointer_gestures_v1.h>
+#include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_viewporter.h>
 #include <wlr/types/wlr_xdg_shell.h>
@@ -17,6 +18,7 @@ static struct wlr_seat *seat;
 static struct wlr_output *output;
 static struct wlr_xdg_toplevel *view;
 static struct wl_event_source *timer;
+static int presses;
 
 static void axis(uint32_t time, enum wl_pointer_axis axis, double value) {
     wlr_seat_pointer_notify_axis(seat, time, axis, value, 0,
@@ -36,12 +38,86 @@ static void enter(void) {
     wlr_seat_pointer_notify_frame(seat);
 }
 
+static void button(uint32_t time, enum wl_pointer_button_state state) {
+    const uint32_t left = 0x110;
+    presses += state == WL_POINTER_BUTTON_STATE_PRESSED;
+    wlr_seat_pointer_notify_button(seat, time, left, state);
+    wlr_seat_pointer_notify_frame(seat);
+}
+
+/* wlr_seat_pointer_enter, unlike the notify call, changes the focus during a press. */
+static void focus(struct wlr_surface *surface, double x, double y) {
+    wlr_seat_pointer_enter(seat, surface, x, y);
+    wlr_seat_pointer_send_frame(seat);
+}
+
+static void motion(uint32_t time, double x, double y) {
+    wlr_seat_pointer_notify_motion(seat, time, x, y);
+    wlr_seat_pointer_notify_frame(seat);
+}
+
+/* The window's frame right of it. */
+static struct wlr_surface *right_edge(void) {
+    struct wlr_surface *surface = view->base->surface;
+    struct wlr_subsurface *piece;
+    wl_list_for_each(piece, &surface->current.subsurfaces_below, current.link) {
+        if (piece->current.x > surface->current.width / 2 && piece->current.y > 0 &&
+                piece->current.y < surface->current.height / 2)
+            return piece->surface;
+    }
+    assert(!"the window has no frame");
+}
+
+static void drag_requested(struct wl_listener *listener, void *data) {
+    struct wlr_seat_request_start_drag_event *event = data;
+    assert(wlr_seat_validate_pointer_grab_serial(seat, NULL, event->serial));
+    printf("drag after press %d:", presses);
+    char **type;
+    wl_array_for_each(type, &event->drag->source->mime_types) printf(" %s", *type);
+    printf("\n");
+    fflush(stdout);
+    wlr_data_source_destroy(event->drag->source);
+}
+
+static void drag_out(int frame, uint32_t t) {
+    struct wlr_surface *window = view->base->surface;
+    switch (frame) {
+    /* The compositor takes the first press over: a leave, and the pointer back later. */
+    case 0: focus(window, 100, 90); break;
+    case 2: button(t, WL_POINTER_BUTTON_STATE_PRESSED); break;
+    case 4: motion(t, 140, 100); break;
+    case 6: motion(t, 180, 110); break;
+    case 8: focus(NULL, 0, 0); break;
+    case 10: button(t, WL_POINTER_BUTTON_STATE_RELEASED); break;
+    case 16: focus(right_edge(), 6, 20); break;
+    case 18: motion(t, 8, 20); break;
+    /* The second goes out across the frame. */
+    case 24: focus(window, 100, 90); break;
+    case 26: button(t, WL_POINTER_BUTTON_STATE_PRESSED); break;
+    case 28: motion(t, 140, 100); break;
+    case 30: motion(t, 460, 110); break;
+    case 32: focus(right_edge(), 3.5, 20); break;
+    case 34: motion(t, 6, 20); break;
+    case 36: focus(window, 510, 60); break;
+    case 38: motion(t, 530, 60); break;
+    }
+}
+
 static int tick(void *unused) {
     static int frame;
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     uint32_t t = now.tv_sec * 1000 + now.tv_nsec / 1000000;
     wlr_surface_send_frame_done(view->base->surface, &now);
+    if (getenv("ND_TEST_DRAG")) {
+        if (frame == 60) {
+            wlr_xdg_toplevel_send_close(view);
+            return 0;
+        }
+        drag_out(frame++, t);
+        wl_event_source_timer_update(timer, 30);
+        return 0;
+    }
     switch (frame++) {
     case 0: enter(); break;
     case 3: wlr_pointer_gestures_v1_send_pinch_begin(gestures, seat, t, 2); break;
@@ -117,6 +193,8 @@ int main(void) {
     wl_signal_add(&shell->events.new_toplevel, &created);
     seat = wlr_seat_create(display, "test");
     wlr_seat_set_capabilities(seat, WL_SEAT_CAPABILITY_POINTER);
+    struct wl_listener drag = { .notify = drag_requested };
+    wl_signal_add(&seat->events.request_start_drag, &drag);
     gestures = wlr_pointer_gestures_v1_create(display);
     output = wlr_headless_add_output(backend, 1000, 700);
     assert(wlr_backend_start(backend));

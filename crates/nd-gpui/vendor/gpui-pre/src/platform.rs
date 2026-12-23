@@ -1554,6 +1554,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn render_to_image(&self, _scene: &Scene) -> Result<RgbaImage> {
         anyhow::bail!("render_to_image not implemented for this platform")
     }
+
+    /// Draws `scene` offscreen and returns the drawing's size and its RGBA rows.
+    fn read_pixels(&self, _scene: &Scene) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        anyhow::bail!("reading a window's pixels is not implemented for this platform")
+    }
 }
 
 /// A renderer for headless windows that can produce real rendered output.

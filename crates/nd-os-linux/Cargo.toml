@@ -27,3 +27,4 @@ zbus = "5.19"
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 ndshell.workspace = true
 nd-test.workspace = true
+nd-virtual.workspace = true

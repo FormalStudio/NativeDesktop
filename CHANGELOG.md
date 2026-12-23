@@ -5,6 +5,17 @@ and the one it moves to.
 
 ## Unreleased
 
+- A drag keeps its button when the pointer crosses the resize edge nd draws around a window on
+  GNOME. Mutter moves the pointer between the window's surfaces there, and nd took the button for
+  released, so files dragged out of the window at a normal speed never reached the other app.
+
+- A row dragged out of a list looks like the row, on sheets when there are several, and on Wayland
+  it follows the pointer outside the window too. Before, a blank card stopped at the window's edge.
+
+- Files dragged to another app on Wayland are also offered as text (their paths) and through the
+  document portal, which Flatpak apps need. Files dragged in from a sandboxed app come through the
+  portal when their own paths do not exist outside it.
+
 - On Adwaita the header bars slide with their panes. The sidebar toggle stays where it is, the
   buttons beside it move to their new place, and the content's header always ends at the window's
   edge. A window with an inspector but no sidebar now has a header bar for each pane.

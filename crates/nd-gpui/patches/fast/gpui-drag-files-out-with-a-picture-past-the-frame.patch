@@ -1,0 +1,890 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland.rs
+index 42cf644f..204597c7 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland.rs
+@@ -3,6 +3,8 @@ mod client;
+ mod clipboard;
+ mod cursor;
+ mod display;
++mod drag_icon;
++mod file_transfer;
+ mod frame;
+ mod gtk_shell;
+ mod popup;
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
+index ebb13142..0cb2c18b 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
+@@ -2,6 +2,7 @@
+ use std::{
+     cell::{RefCell, RefMut},
+     hash::Hash,
++    io::Write as _,
+     os::{
+         fd::{AsRawFd, BorrowedFd, FromRawFd as _, RawFd},
+         unix::net::UnixStream,
+@@ -20,7 +21,7 @@ use calloop::{
+ };
+ use calloop_wayland_source::WaylandSource;
+ use collections::HashMap;
+-use filedescriptor::Pipe;
++use filedescriptor::{FileDescriptor, Pipe};
+ use gpui_util::ResultExt as _;
+ use http_client::Url;
+ use smallvec::SmallVec;
+@@ -100,6 +101,8 @@ use crate::linux::{
+     wayland::{
+         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
+         cursor::Cursor,
++        drag_icon::DragIcon,
++        file_transfer,
+         serial::{ActivationContext, Serial, SerialKind, SerialTracker},
+         to_shape,
+         window::WaylandWindow,
+@@ -422,6 +425,13 @@ pub(crate) struct WaylandClientState {
+     mouse_focused_window: Option<WaylandWindowStatePtr>,
+     /// The window whose frame the pointer is on, with the frame's surface under it.
+     frame_under_pointer: Option<(WaylandWindowStatePtr, ObjectId)>,
++    /// The frame's surface a press that began in the window has moved onto, with the surface's
++    /// origin in the window: until the release its events are the window's.
++    pressed_onto_frame: Option<(ObjectId, Point<Pixels>)>,
++    /// The button down as the pointer left a window. Mutter moves the pointer's focus between a
++    /// window's own surfaces during a press, with the enter right behind the leave; a button the
++    /// compositor took over is gone by the time the pointer is back.
++    held_button: Option<(WaylandWindowStatePtr, MouseButton)>,
+     keyboard_focused_window: Option<WaylandWindowStatePtr>,
+     /// The last surface the keyboard entered, kept once it left.
+     last_keyboard_surface: Option<ObjectId>,
+@@ -540,8 +550,10 @@ pub(crate) enum DataSourceKind {
+ 
+ pub(crate) struct ExternalDrag {
+     source: wl_data_source::WlDataSource,
+-    bytes: Vec<u8>,
++    paths: FileDragPaths,
+     window: WaylandWindowStatePtr,
++    /// Destroyed with the drag; the compositor drops the picture then.
++    _icon: Option<DragIcon>,
+ }
+ 
+ fn file_uri_list(paths: &FileDragPaths) -> String {
+@@ -556,6 +568,39 @@ fn file_uri_list(paths: &FileDragPaths) -> String {
+         })
+ }
+ 
++/// The paths as text, one a line, for what takes text but no files.
++fn file_names(paths: &FileDragPaths) -> String {
++    let names: Vec<_> = paths
++        .entries()
++        .iter()
++        .map(|(path, _)| path.to_string_lossy())
++        .collect();
++    names.join("\n")
++}
++
++/// The files a `text/uri-list` names.
++fn files_of_uri_list(list: &str) -> SmallVec<[PathBuf; 2]> {
++    list.lines()
++        .filter_map(|path| Url::parse(path).log_err())
++        .filter_map(|url| match url.to_file_path() {
++            Ok(url) => Some(url),
++            Err(()) => {
++                log::error!("Failed turn {url:?} into a file path");
++                None
++            }
++        })
++        .collect()
++}
++
++/// Asks for `offer`'s data as `mime_type` and returns the end of the pipe it comes in at.
++fn receive_offer(offer: &wl_data_offer::WlDataOffer, mime_type: &str) -> FileDescriptor {
++    let pipe = Pipe::new().unwrap();
++    offer.receive(mime_type.to_string(), unsafe {
++        BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
++    });
++    pipe.read
++}
++
+ pub struct ClickState {
+     last_mouse_button: Option<MouseButton>,
+     last_click_ms: u32,
+@@ -732,13 +777,29 @@ impl WaylandClientStatePtr {
+         let source =
+             data_device_manager.create_data_source(&state.globals.qh, DataSourceKind::Drag);
+         source.offer(FILE_LIST_MIME_TYPE.to_string());
++        if file_transfer::available() {
++            for mime_type in file_transfer::MIME_TYPES {
++                source.offer(mime_type.to_string());
++            }
++        }
++        for mime_type in TEXT_MIME_TYPES {
++            source.offer(mime_type.to_string());
++        }
+         source.set_actions(DndAction::Copy | DndAction::Move);
+-        data_device.start_drag(Some(&source), surface, None, serial.as_raw());
++        let icon = paths
++            .picture()
++            .and_then(|picture| DragIcon::new(picture, &state.globals).log_err());
++        let icon_surface = icon.as_ref().map(|icon| &icon.surface);
++        data_device.start_drag(Some(&source), surface, icon_surface, serial.as_raw());
++        if let (Some(icon), Some(picture)) = (&icon, paths.picture()) {
++            icon.show(picture);
++        }
+ 
+         state.external_drag = Some(ExternalDrag {
+             source,
+-            bytes: uri_list.into_bytes(),
++            paths: paths.clone(),
+             window,
++            _icon: icon,
+         });
+         true
+     }
+@@ -1112,6 +1173,7 @@ impl WaylandConnection {
+         let seat = seat.context("Wayland compositor does not provide wl_seat")?;
+         let foreground_executor = common.borrow().foreground_executor.clone();
+         let background_executor = common.borrow().background_executor.clone();
++        background_executor.spawn(file_transfer::probe()).detach();
+         let globals = Globals::new(
+             globals,
+             foreground_executor,
+@@ -1199,6 +1261,8 @@ impl WaylandConnection {
+             button_pressed: None,
+             mouse_focused_window: None,
+             frame_under_pointer: None,
++            pressed_onto_frame: None,
++            held_button: None,
+             keyboard_focused_window: None,
+             last_keyboard_surface: None,
+             loop_handle: handle.clone(),
+@@ -2236,6 +2300,7 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
+                     // Nor does a leave follow a removed pointer: a window left focused
+                     // by it would set its cursor through a pointer that is gone.
+                     state.frame_under_pointer = None;
++                    state.pressed_onto_frame = None;
+                     cancelled_gesture = state.end_trackpad(true);
+                     state.pointer_surface = None;
+                     let window = state.mouse_focused_window.take();
+@@ -2758,18 +2823,31 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+             } => {
+                 state.frame_under_pointer = None;
+                 let position = point(px(surface_x as f32), px(surface_y as f32));
+-                let position = crate::fast::composition::wayland::pointer_position(
++                let mut position = crate::fast::composition::wayland::pointer_position(
+                     &mut state,
+                     Some(&surface.id()),
+                     position,
+                 );
+                 state.serial_tracker.update(SerialKind::MouseEnter, serial);
++                let held = state.held_button.take();
++                let onto_frame = held.as_ref().and_then(|(window, _)| {
++                    Some((window.clone(), window.frame_origin(&surface.id())?))
++                });
++                state.pressed_onto_frame = None;
++                if let Some((_, origin)) = &onto_frame {
++                    position += *origin;
++                    state.pressed_onto_frame = Some((surface.id(), *origin));
++                }
+                 state.mouse_location = Some(position);
+                 state.button_pressed = None;
+ 
+                 if let Some(window) =
+                     crate::fast::composition::wayland::get_pointer_window(&mut state, &surface.id())
++                        .or(onto_frame.map(|(window, _)| window))
+                 {
++                    state.button_pressed = held
++                        .filter(|(from, _)| from.ptr_eq(&window))
++                        .map(|(_, button)| button);
+                     state.mouse_focused_window = Some(window.clone());
+ 
+                     if state.enter_token.is_some() {
+@@ -2791,13 +2869,14 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                         }
+                     }
+                     let modifiers = state.modifiers;
++                    let pressed_button = state.button_pressed;
+                     drop(state);
+                     window.set_hovered(true);
+                     // No Motion follows Enter unless the pointer keeps moving, so synthesize
+                     // a MouseMove to establish hover at the entry position.
+                     window.handle_input(PlatformInput::MouseMove(MouseMoveEvent {
+                         position,
+-                        pressed_button: None,
++                        pressed_button,
+                         modifiers,
+                     }));
+                 } else if let Some(window) = state
+@@ -2822,7 +2901,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                     state.pointer_surface = None;
+                     state.mouse_focused_window = None;
+                     state.mouse_location = None;
+-                    state.button_pressed = None;
++                    if let Some(button) = state.button_pressed.take() {
++                        state.held_button = Some((focused_window.clone(), button));
++                        let client = Rc::downgrade(&client);
++                        state.loop_handle.insert_idle(move |_| {
++                            if let Some(client) = client.upgrade() {
++                                client.borrow_mut().held_button = None;
++                            }
++                        });
++                    }
++                    state.pressed_onto_frame = None;
+                     state.cursor_hidden_window = None;
+ 
+                     drop(state);
+@@ -2847,11 +2935,13 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                 if state.mouse_focused_window.is_none() {
+                     return;
+                 }
+-                state.mouse_location = Some(crate::fast::composition::wayland::pointer_position(
++                let origin = state.pressed_onto_frame.as_ref().map(|(_, origin)| *origin);
++                let position = crate::fast::composition::wayland::pointer_position(
+                     &mut state,
+                     None,
+                     point(px(surface_x as f32), px(surface_y as f32)),
+-                ));
++                );
++                state.mouse_location = Some(position + origin.unwrap_or_default());
+                 state.restore_cursor_after_hide();
+ 
+                 if let Some(window) = state.mouse_focused_window.clone() {
+@@ -2996,8 +3086,25 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                                 modifiers: state.modifiers,
+                                 click_count: state.click.current_count,
+                             });
++                            let exit = state.pressed_onto_frame.take().map(|(surface, origin)| {
++                                let position = state.mouse_location.unwrap();
++                                state.pointer_surface = None;
++                                state.mouse_focused_window = None;
++                                state.mouse_location = Some(position - origin);
++                                state.frame_under_pointer = Some((window.clone(), surface));
++                                state.show_frame_cursor(wl_pointer, position - origin);
++                                PlatformInput::MouseExited(MouseExitEvent {
++                                    position,
++                                    pressed_button: None,
++                                    modifiers: state.modifiers,
++                                })
++                            });
+                             drop(state);
+                             window.handle_input(input);
++                            if let Some(exit) = exit {
++                                window.handle_input(exit);
++                                window.set_hovered(false);
++                            }
+                         }
+                     }
+                     _ => {}
+@@ -3386,7 +3493,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+         _: &wl_data_device::WlDataDevice,
+         event: wl_data_device::Event,
+         _: &(),
+-        _: &Connection,
++        connection: &Connection,
+         _: &QueueHandle<Self>,
+     ) {
+         let client = this.get_client();
+@@ -3435,17 +3542,38 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                     const ACTIONS: DndAction = DndAction::Copy;
+                     data_offer.set_actions(ACTIONS, ACTIONS);
+ 
+-                    let pipe = Pipe::new().unwrap();
+-                    data_offer.receive(FILE_LIST_MIME_TYPE.to_string(), unsafe {
+-                        BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
++                    let fd = receive_offer(&data_offer, FILE_LIST_MIME_TYPE);
++                    let transfer = file_transfer::MIME_TYPES.into_iter().find(|mime_type| {
++                        state.data_offers.iter().any(|offer| {
++                            offer.inner.id() == data_offer.id() && offer.has_mime_type(mime_type)
++                        })
+                     });
+-                    let fd = pipe.read;
+-                    drop(pipe.write);
+ 
+-                    let read_task = state.common.borrow().background_executor.spawn(async {
+-                        let buffer = read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)?;
+-                        let text = String::from_utf8(buffer)?;
+-                        anyhow::Ok(text)
++                    let read_task = state.common.borrow().background_executor.spawn({
++                        let (data_offer, connection) = (data_offer.clone(), connection.clone());
++                        async move {
++                            let list =
++                                String::from_utf8(read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)?)?;
++                            let paths = files_of_uri_list(&list);
++                            // A sandboxed app names its files by paths only it has.
++                            if let Some(mime_type) = transfer
++                                && !paths.iter().any(|path| path.exists())
++                            {
++                                let fd = receive_offer(&data_offer, mime_type);
++                                connection.flush()?;
++                                let key = String::from_utf8(read_fd_with_timeout(
++                                    fd,
++                                    PIPE_READ_TIMEOUT,
++                                )?)?;
++                                match file_transfer::retrieve(key.trim_end_matches('\0')).await {
++                                    Ok(paths) => return Ok(SmallVec::from_vec(paths)),
++                                    Err(error) => {
++                                        log::error!("no files from the portal: {error:#}")
++                                    }
++                                }
++                            }
++                            anyhow::Ok(paths)
++                        }
+                     });
+ 
+                     let this = this.clone();
+@@ -3455,25 +3583,14 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                         .foreground_executor
+                         .clone()
+                         .spawn(async move {
+-                            let file_list = match read_task.await {
+-                                Ok(list) => list,
++                            let paths = match read_task.await {
++                                Ok(paths) => paths,
+                                 Err(err) => {
+                                     log::error!("error reading drag and drop pipe: {err:?}");
+                                     return;
+                                 }
+                             };
+ 
+-                            let paths: SmallVec<[_; 2]> = file_list
+-                                .lines()
+-                                .filter_map(|path| Url::parse(path).log_err())
+-                                .filter_map(|url| match url.to_file_path() {
+-                                    Ok(url) => Some(url),
+-                                    Err(()) => {
+-                                        log::error!("Failed turn {url:?} into a file path");
+-                                        None
+-                                    }
+-                                })
+-                                .collect();
+                             let position = Point::new(x.into(), y.into());
+ 
+                             // Prevent dropping text from other programs.
+@@ -3587,12 +3704,34 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
+             (DataSourceKind::Clipboard, wl_data_source::Event::Cancelled) => {
+                 data_source.destroy();
+             }
+-            (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {
++            (DataSourceKind::Drag, wl_data_source::Event::Send { mime_type, fd }) => {
+                 let Some(external_drag) = state.external_drag.as_ref() else {
+                     return;
+                 };
+-                let bytes = external_drag.bytes.clone();
+-                state.clipboard.send_bytes(fd, bytes);
++                let paths = &external_drag.paths;
++                if file_transfer::MIME_TYPES.contains(&mime_type.as_str()) {
++                    let paths = paths
++                        .entries()
++                        .iter()
++                        .map(|(path, _)| path.clone())
++                        .collect();
++                    let executor = state.common.borrow().background_executor.clone();
++                    executor
++                        .spawn(async move {
++                            let sent = file_transfer::register(paths).await.and_then(|key| {
++                                Ok(std::fs::File::from(fd).write_all(key.as_bytes())?)
++                            });
++                            sent.log_err();
++                        })
++                        .detach();
++                    return;
++                }
++                let text = if mime_type == FILE_LIST_MIME_TYPE {
++                    file_uri_list(paths)
++                } else {
++                    file_names(paths)
++                };
++                state.clipboard.send_bytes(fd, text.into_bytes());
+             }
+             (
+                 DataSourceKind::Drag,
+@@ -4048,6 +4187,16 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn dragged_paths_read_as_text() {
++        let paths = FileDragPaths::new([
++            (PathBuf::from("/tmp/first"), false),
++            (PathBuf::from("/tmp/nested directory"), true),
++        ]);
++
++        assert_eq!(file_names(&paths), "/tmp/first\n/tmp/nested directory");
++    }
++
+     #[test]
+     fn skips_paths_that_have_no_file_url() {
+         let paths = FileDragPaths::new([
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
+index 86dc7da9..b4ecfcfc 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
+@@ -72,7 +72,7 @@ impl<T: ReceiveData> DataOffer<T> {
+         self.mime_types.push(mime_type)
+     }
+ 
+-    fn has_mime_type(&self, mime_type: &str) -> bool {
++    pub(crate) fn has_mime_type(&self, mime_type: &str) -> bool {
+         self.mime_types.iter().any(|t| t == mime_type)
+     }
+ 
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/drag_icon.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/drag_icon.rs
+new file mode 100644
+index 00000000..cf490df6
+--- /dev/null
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/drag_icon.rs
+@@ -0,0 +1,115 @@
++//! What follows the pointer during a drag that left the app: Wayland compositors draw only what
++//! the source of the drag gives them.
++
++use std::os::fd::{AsFd, FromRawFd, OwnedFd};
++use std::os::unix::fs::FileExt;
++
++use gpui::DragPicture;
++use wayland_client::Proxy;
++use wayland_client::protocol::{wl_buffer, wl_shm, wl_surface};
++use wayland_protocols::wp::viewporter::client::wp_viewport;
++
++use crate::linux::Globals;
++
++pub(crate) struct DragIcon {
++    pub(crate) surface: wl_surface::WlSurface,
++    viewport: Option<wp_viewport::WpViewport>,
++    buffer: wl_buffer::WlBuffer,
++}
++
++impl DragIcon {
++    pub(crate) fn new(picture: &DragPicture, globals: &Globals) -> anyhow::Result<Self> {
++        let (width, height) = (picture.pixels.width.0, picture.pixels.height.0);
++        let bytes = premultiplied_bgra(&picture.rgba);
++        anyhow::ensure!(
++            width > 0 && height > 0 && bytes.len() == width as usize * height as usize * 4,
++            "{} bytes for a drag picture of {width}x{height}",
++            bytes.len()
++        );
++        let fd = unsafe { libc::memfd_create(c"gpui-drag-icon".as_ptr(), libc::MFD_CLOEXEC) };
++        if fd < 0 {
++            return Err(std::io::Error::last_os_error().into());
++        }
++        let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
++        file.write_all_at(&bytes, 0)?;
++        let pool = globals
++            .shm
++            .create_pool(file.as_fd(), bytes.len() as i32, &globals.qh, ());
++        let buffer = pool.create_buffer(
++            0,
++            width,
++            height,
++            width * 4,
++            wl_shm::Format::Argb8888,
++            &globals.qh,
++            (),
++        );
++        pool.destroy();
++        let surface = globals.compositor.create_surface(&globals.qh, ());
++        let viewport = globals
++            .viewporter
++            .as_ref()
++            .map(|viewporter| viewporter.get_viewport(&surface, &globals.qh, ()));
++        Ok(Self {
++            surface,
++            viewport,
++            buffer,
++        })
++    }
++
++    /// Shows the picture. The surface must have its role by now, from `start_drag`.
++    pub(crate) fn show(&self, picture: &DragPicture) {
++        let whole = |v: gpui::Pixels| f32::from(v).round() as i32;
++        let (x, y) = (-whole(picture.grab.x), -whole(picture.grab.y));
++        // From version 5 on, an attach that also moves the surface is a protocol error.
++        if self.surface.version() >= wl_surface::REQ_OFFSET_SINCE {
++            self.surface.attach(Some(&self.buffer), 0, 0);
++            self.surface.offset(x, y);
++        } else {
++            self.surface.attach(Some(&self.buffer), x, y);
++        }
++        if let Some(viewport) = &self.viewport {
++            viewport.set_destination(
++                whole(picture.size.width).max(1),
++                whole(picture.size.height).max(1),
++            );
++        }
++        self.surface.damage(0, 0, i32::MAX, i32::MAX);
++        self.surface.commit();
++    }
++}
++
++impl Drop for DragIcon {
++    fn drop(&mut self) {
++        if let Some(viewport) = &self.viewport {
++            viewport.destroy();
++        }
++        self.surface.destroy();
++        self.buffer.destroy();
++    }
++}
++
++/// `rgba` as `wl_shm`'s little endian ARGB8888.
++fn premultiplied_bgra(rgba: &[u8]) -> Vec<u8> {
++    rgba.as_chunks()
++        .0
++        .iter()
++        .flat_map(|&[r, g, b, a]| {
++            let times_alpha = |v: u8| ((u16::from(v) * u16::from(a) + 127) / 255) as u8;
++            [times_alpha(b), times_alpha(g), times_alpha(r), a]
++        })
++        .collect()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn pixels_go_out_premultiplied_and_blue_first() {
++        assert_eq!(
++            premultiplied_bgra(&[255, 128, 0, 255, 255, 128, 0, 128, 9, 9, 9, 0]),
++            [0, 128, 255, 255, 0, 64, 128, 128, 0, 0, 0, 0]
++        );
++    }
++}
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/file_transfer.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/file_transfer.rs
+new file mode 100644
+index 00000000..d7218b4f
+--- /dev/null
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/file_transfer.rs
+@@ -0,0 +1,89 @@
++//! The document portal's file transfer. A sandboxed app cannot open the paths of a `text/uri-list`,
++//! so the source of a drag also offers a key, which the portal trades for paths the receiver can
++//! open. GTK offers and takes the same two types.
++
++use std::fs::File;
++use std::os::fd::OwnedFd;
++use std::os::unix::fs::OpenOptionsExt;
++use std::path::PathBuf;
++use std::sync::OnceLock;
++use std::sync::atomic::{AtomicBool, Ordering};
++
++use ashpd::zbus::zvariant::{Fd, Value};
++use ashpd::zbus::{Connection, Proxy};
++use collections::HashMap;
++
++/// The second is the name GTK 3 and 4 gave the type at first.
++pub(crate) const MIME_TYPES: [&str; 2] = [
++    "application/vnd.portal.filetransfer",
++    "application/vnd.portal.files",
++];
++
++/// D-Bus messages carry a limited number of file descriptors.
++const FILES_PER_CALL: usize = 16;
++
++static AVAILABLE: AtomicBool = AtomicBool::new(false);
++
++/// Whether [`probe`] found the portal. A drag offers its types at once, so it cannot ask then.
++pub(crate) fn available() -> bool {
++    AVAILABLE.load(Ordering::Relaxed)
++}
++
++pub(crate) async fn probe() {
++    let found = async { portal().await?.get_property::<u32>("version").await }.await;
++    AVAILABLE.store(found.is_ok(), Ordering::Relaxed);
++}
++
++/// The portal drops a transfer as soon as the connection that started it closes.
++async fn connection() -> ashpd::zbus::Result<&'static Connection> {
++    static CONNECTION: OnceLock<Connection> = OnceLock::new();
++    if let Some(connection) = CONNECTION.get() {
++        return Ok(connection);
++    }
++    let connection = Connection::session().await?;
++    Ok(CONNECTION.get_or_init(|| connection))
++}
++
++async fn portal() -> ashpd::zbus::Result<Proxy<'static>> {
++    Proxy::new(
++        connection().await?,
++        "org.freedesktop.portal.Documents",
++        "/org/freedesktop/portal/documents",
++        "org.freedesktop.portal.FileTransfer",
++    )
++    .await
++}
++
++/// Registers `paths` with the portal and returns the key for them.
++pub(crate) async fn register(paths: Vec<PathBuf>) -> anyhow::Result<String> {
++    let portal = portal().await?;
++    let options = HashMap::from_iter([
++        ("writable", Value::from(true)),
++        ("autostop", Value::from(true)),
++    ]);
++    let key: String = portal.call("StartTransfer", &(options,)).await?;
++    let none = HashMap::<&str, Value>::default();
++    for paths in paths.chunks(FILES_PER_CALL) {
++        let files = paths
++            .iter()
++            .map(|path| {
++                let file = File::options()
++                    .read(true)
++                    .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
++                    .open(path)?;
++                Ok(Fd::from(OwnedFd::from(file)))
++            })
++            .collect::<std::io::Result<Vec<_>>>()?;
++        portal
++            .call::<_, _, ()>("AddFiles", &(&key, files, &none))
++            .await?;
++    }
++    Ok(key)
++}
++
++/// The paths another app registered under `key`.
++pub(crate) async fn retrieve(key: &str) -> anyhow::Result<Vec<PathBuf>> {
++    let none = HashMap::<&str, Value>::default();
++    let paths: Vec<String> = portal().await?.call("RetrieveFiles", &(key, none)).await?;
++    Ok(paths.into_iter().map(PathBuf::from).collect())
++}
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/frame.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/frame.rs
+index 02128ee7..c0b600bd 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/frame.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/frame.rs
+@@ -6,7 +6,7 @@
+ use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+ use std::os::unix::fs::FileExt;
+ 
+-use gpui::{BoxShadow, ClientFrame, Bounds, Pixels, Point, ResizeEdge, Rgba, Size, Tiling, point, size};
++use gpui::{BoxShadow, ClientFrame, Bounds, Pixels, Point, ResizeEdge, Rgba, Size, Tiling, point, px, size};
+ use wayland_backend::client::ObjectId;
+ use wayland_client::Proxy;
+ use wayland_client::protocol::{wl_buffer, wl_shm, wl_subsurface, wl_surface};
+@@ -443,6 +443,12 @@ impl ClientFrameSurfaces {
+         }
+     }
+ 
++    /// Where the piece shown by `surface` starts, in the window's coordinates.
++    pub(crate) fn origin(&self, surface: &ObjectId) -> Option<Point<Pixels>> {
++        let piece = self.pieces.iter().find(|p| p.surface.id() == *surface)?;
++        Some(piece.area?.origin.map(|v| px(v as f32)))
++    }
++
+     /// The window edge under `at` on the piece shown by `surface`; `None` when that surface is
+     /// not one of the frame's.
+     pub(crate) fn edge(&self, surface: &ObjectId, at: Point<Pixels>) -> Option<Option<ResizeEdge>> {
+@@ -456,7 +462,7 @@ impl ClientFrameSurfaces {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use gpui::{hsla, px};
++    use gpui::hsla;
+ 
+     fn frame() -> ClientFrame {
+         let shadow = |y: f32, blur: f32, spread: f32, alpha: f32| BoxShadow {
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
+index 3df22984..14093dd9 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
+@@ -1303,6 +1303,12 @@ impl WaylandWindowStatePtr {
+         Some(edge.filter(|_| !self.is_blocked()))
+     }
+ 
++    /// Where the frame's `surface` starts, in the window's coordinates; `None` when it is not one
++    /// of the frame's.
++    pub fn frame_origin(&self, surface: &ObjectId) -> Option<Point<Pixels>> {
++        self.state.borrow().client_frame_surfaces.origin(surface)
++    }
++
+     pub fn is_blocked(&self) -> bool {
+         let state = self.state.borrow();
+         state.children.values().any(|&blocking| blocking)
+@@ -2574,14 +2580,19 @@ impl PlatformWindow for WaylandWindow {
+ 
+     #[cfg(feature = "test-support")]
+     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<gpui::RgbaImage> {
++        let (size, pixels) = self.read_pixels(scene)?;
++        gpui::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels)
++            .ok_or_else(|| anyhow::anyhow!("the read back pixels do not fill {size:?}"))
++    }
++
++    fn read_pixels(&self, scene: &Scene) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
+         let (width, height, pixels) = self
+             .borrow_mut()
+             .renderer
+             .as_mut()
+             .ok_or_else(|| anyhow::anyhow!("the window has no renderer"))?
+             .render_to_pixels(scene)?;
+-        gpui::RgbaImage::from_raw(width, height, pixels)
+-            .ok_or_else(|| anyhow::anyhow!("the read back pixels do not fill {width}x{height}"))
++        Ok((size(width.into(), height.into()), pixels))
+     }
+ 
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
+index af90e80b..584f63f7 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
+@@ -1879,6 +1879,12 @@ impl PlatformWindow for X11Window {
+ 
+     #[cfg(feature = "test-support")]
+     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<gpui::RgbaImage> {
++        let (size, pixels) = self.read_pixels(scene)?;
++        gpui::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels)
++            .ok_or_else(|| anyhow::anyhow!("the read back pixels do not fill {size:?}"))
++    }
++
++    fn read_pixels(&self, scene: &Scene) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
+         let (width, height, pixels) = self
+             .0
+             .state
+@@ -1887,8 +1893,7 @@ impl PlatformWindow for X11Window {
+             .as_mut()
+             .ok_or_else(|| anyhow::anyhow!("the window has no renderer"))?
+             .render_to_pixels(scene)?;
+-        gpui::RgbaImage::from_raw(width, height, pixels)
+-            .ok_or_else(|| anyhow::anyhow!("the read back pixels do not fill {width}x{height}"))
++        Ok((gpui::size(width.into(), height.into()), pixels))
+     }
+ 
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/interactive.rs b/crates/nd-gpui/vendor/gpui-fast/src/interactive.rs
+index 6ff52958..19d7f2c4 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/interactive.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/interactive.rs
+@@ -1,9 +1,10 @@
+ use crate::{
+-    BackGestureEvent, Bounds, Capslock, Context, Empty, IntoElement, Keystroke, LongPressEvent,
+-    Modifiers, Pixels, Point, Render, TouchDragEvent, Window, point, seal::Sealed,
++    BackGestureEvent, Bounds, Capslock, Context, DevicePixels, Empty, IntoElement, Keystroke,
++    LongPressEvent, Modifiers, Pixels, Point, Render, Size, TouchDragEvent, Window, point,
++    seal::Sealed,
+ };
+ use smallvec::SmallVec;
+-use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf};
++use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf, sync::Arc};
+ 
+ /// An event from a platform input source.
+ pub trait InputEvent: Sealed + 'static {
+@@ -781,17 +782,48 @@ pub enum ExternalDragPayload {
+ /// Paths handed to the platform for a native file drag. Directory metadata is
+ /// provided by the caller to avoid querying it when the platform drag starts.
+ #[derive(Debug, Clone, Default, Eq, PartialEq)]
+-pub struct FileDragPaths(SmallVec<[(PathBuf, bool); 2]>);
++pub struct FileDragPaths {
++    entries: SmallVec<[(PathBuf, bool); 2]>,
++    picture: Option<DragPicture>,
++}
++
++/// What follows the pointer during a native drag, on platforms that leave drawing it to the
++/// source of the drag.
++#[derive(Debug, Clone, Eq, PartialEq)]
++pub struct DragPicture {
++    /// Rows of RGBA pixels, the alpha not multiplied in.
++    pub rgba: Arc<[u8]>,
++    /// The size of `rgba`.
++    pub pixels: Size<DevicePixels>,
++    /// The size it is shown at.
++    pub size: Size<Pixels>,
++    /// Where the pointer holds it, from its top left.
++    pub grab: Point<Pixels>,
++}
+ 
+ impl FileDragPaths {
+     /// Creates a native file-drag payload from paths paired with whether each path is a directory.
+     pub fn new(entries: impl IntoIterator<Item = (PathBuf, bool)>) -> Self {
+-        Self(entries.into_iter().collect())
++        Self {
++            entries: entries.into_iter().collect(),
++            picture: None,
++        }
++    }
++
++    /// Sets what follows the pointer once the platform has the drag.
++    pub fn with_picture(mut self, picture: Option<DragPicture>) -> Self {
++        self.picture = picture;
++        self
++    }
++
++    /// What follows the pointer.
++    pub fn picture(&self) -> Option<&DragPicture> {
++        self.picture.as_ref()
+     }
+ 
+     /// The dragged paths, each paired with whether it is a directory.
+     pub fn entries(&self) -> &[(PathBuf, bool)] {
+-        &self.0
++        &self.entries
+     }
+ }
+ 
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
+index a8254069..c39de463 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
+@@ -1559,6 +1559,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn render_to_image(&self, _scene: &Scene) -> Result<RgbaImage> {
+         anyhow::bail!("render_to_image not implemented for this platform")
+     }
++
++    /// Draws `scene` offscreen and returns the drawing's size and its RGBA rows.
++    fn read_pixels(&self, _scene: &Scene) -> Result<(Size<DevicePixels>, Vec<u8>)> {
++        anyhow::bail!("reading a window's pixels is not implemented for this platform")
++    }
+ }
+ 
+ /// A renderer for headless windows that can produce real rendered output.
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/platform/test/window.rs b/crates/nd-gpui/vendor/gpui-fast/src/platform/test/window.rs
+index e08550bc..429a8551 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/platform/test/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/platform/test/window.rs
+@@ -602,6 +602,13 @@ impl PlatformWindow for TestWindow {
+         }
+     }
+ 
++    #[cfg(any(test, feature = "test-support"))]
++    fn read_pixels(&self, scene: &Scene) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
++        let image = self.render_to_image(scene)?;
++        let size = crate::size(image.width().into(), image.height().into());
++        Ok((size, image.into_raw()))
++    }
++
+     fn as_test(&mut self) -> Option<&mut TestWindow> {
+         Some(self)
+     }
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/window.rs b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+index 23e737e4..c6148354 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+@@ -3229,6 +3229,36 @@ impl Window {
+         &self.rendered_frame.scene
+     }
+ 
++    /// The part of the last rendered frame inside `bounds`, as its size and its RGBA rows. What
++    /// lies outside the window stays transparent.
++    pub fn read_pixels(
++        &self,
++        bounds: Bounds<Pixels>,
++    ) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
++        let (frame, pixels) = self
++            .platform_window
++            .read_pixels(&self.rendered_frame.scene)?;
++        let scale = self.scale_factor();
++        let device = |v: Pixels| (v.0 * scale).round() as i32;
++        let (left, top) = (device(bounds.origin.x), device(bounds.origin.y));
++        let (width, height) = (
++            device(bounds.size.width).max(0),
++            device(bounds.size.height).max(0),
++        );
++        let mut out = vec![0; width as usize * height as usize * 4];
++        let from = left.clamp(0, frame.width.0);
++        let to = (left + width).clamp(from, frame.width.0);
++        let len = (to - from) as usize * 4;
++        for y in top.max(0)..(top + height).min(frame.height.0) {
++            let source = (y as usize * frame.width.0 as usize + from as usize) * 4;
++            let target = ((y - top) as usize * width as usize + (from - left).max(0) as usize) * 4;
++            if len > 0 {
++                out[target..target + len].copy_from_slice(&pixels[source..source + len]);
++            }
++        }
++        Ok((size(DevicePixels(width), DevicePixels(height)), out))
++    }
++
+     /// Returns the quads in the most recently rendered frame's scene, so tests can assert on
+     /// painted output without rasterizing the frame. Quad bounds are in scaled pixels and are
+     /// not clipped; each quad carries the content mask it will be clipped to when drawn. Quads

@@ -178,6 +178,60 @@ mod gate_m2 {
         assert!(!probe.has(".get_subsurface("), "a server-decorated window created a client frame");
     }
 
+    /// A row dragged past the window's edge under a compositor that draws the window's frame.
+    /// `scripts/wayland-drag` crosses a frame nd draws.
+    #[test]
+    fn real_rows_drag_out_under_labwc() {
+        use nd_ui::prelude::*;
+        use nd_virtual::{ListState, Selection, list};
+
+        struct Files {
+            list: ListState<u32>,
+        }
+        impl Render for Files {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list("files", &self.list, |row: u32, _, _| div().h(px(24.)).child(format!("file-{row}")))
+                    .selection(Selection::Multiple)
+                    .drag_rows("file", |k| Some(format!("file-{k}").into()))
+                    .drag_out_files(|k| Some(format!("/tmp/file-{k}").into()))
+                    .size_full()
+            }
+        }
+
+        if std::env::var_os("ND_DRAG_OUT_PROBE").is_some() {
+            nd_backend_gpui::run(nd_os_linux::LinuxHooks::new("nd.drag-out"), |app| {
+                let options = WindowOptions::main("drag-out").size(size(px(480.), px(320.)));
+                app.open_window(options, |_, cx| {
+                    cx.new(|cx| {
+                        let mut list = ListState::new(cx);
+                        list.set_items(0..8, cx);
+                        Files { list }
+                    })
+                });
+            });
+            return;
+        }
+        let labwc = ndshell::labwc::Labwc::start().expect("headless labwc");
+        let mut command = labwc.command(std::env::current_exe().unwrap());
+        command.args(["--exact", "gate_m2::real_rows_drag_out_under_labwc", "--nocapture"]);
+        let app = Probe::launch(command, &[("ND_DRAG_OUT_PROBE", "1"), ("WAYLAND_DEBUG", "client")]);
+        assert!(app.wait_for(".attach(wl_buffer", Duration::from_secs(20)), "{}", app.log());
+        std::thread::sleep(Duration::from_millis(500));
+        let socket = labwc.wayland_socket();
+        let screen = ndshell::wayland::screenshot_socket(&socket).unwrap();
+        let background = screen.rgb(3, 3);
+        let window = |x: &u32, y: u32| screen.rgb(*x, y) != background;
+        let middle = screen.width / 2;
+        let top = (0..screen.height).find(|y| window(&middle, *y)).expect("a window on the output");
+        let row = top + 100;
+        let left = (0..screen.width).find(|x| window(x, row)).unwrap();
+        let mut input = VirtualInput::connect_socket(&socket, (screen.width, screen.height)).unwrap();
+        let out = f64::from(screen.width - left);
+        input.drag((f64::from(left + 60), f64::from(row)), out - 65., 0., 90, Duration::from_millis(12)).unwrap();
+        assert!(app.wait_for(".start_drag(", Duration::from_secs(5)), "{}", app.log());
+        assert!(!app.has(".get_subsurface("), "labwc draws the frame");
+    }
+
     #[test]
     fn real_wayland_app_id_is_the_manifest_id() {
         let hyprland = start();
