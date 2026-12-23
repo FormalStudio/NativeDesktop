@@ -1,7 +1,7 @@
 //! An action dispatched from inside an event handler (a button's click) reaches listeners that
 //! need the window, which that handler holds, and they can move focus.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use nd_gpui::gpui::{self, actions};
@@ -44,6 +44,236 @@ fn a_click_can_dispatch_an_action_that_needs_the_window_and_focus() {
     cx.run_until_idle();
     assert_eq!(ran.get(), 1, "the listener ran once the click handler returned");
     assert_eq!(cx.focused(window.id()), Some(node(&cx, "field")), "and its focus request landed");
+}
+
+actions!(dispatch_test, [Pick, First, Second, Nested, Save]);
+
+/// A menu's focused row, whose Return dispatches the row's own actions to listeners around it.
+struct Menu {
+    ran: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl Render for Menu {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let log = |name: &'static str| {
+            let ran = self.ran.clone();
+            move || ran.borrow_mut().push(name)
+        };
+        let (picked, first, second, nested) = (log("pick"), log("first"), log("second"), log("nested"));
+        let save = log("save");
+        v_flex()
+            .on_action(cx.listener(move |_, _: &First, window, cx| {
+                cx.dispatch_action(window.id(), &Nested);
+                first();
+            }))
+            .on_action(cx.listener(move |_, _: &Second, _, _| second()))
+            .on_action(cx.listener(move |_, _: &Nested, _, _| nested()))
+            .on_action(cx.listener(move |_, _: &Save, _, _| save()))
+            .child(button("both", "Both").on_click(|_: &ClickEvent, window, cx| {
+                cx.dispatch_action(window.id(), &First);
+                cx.dispatch_action(window.id(), &Second);
+            }))
+            .child(button("save", "Save").on_click(|_: &ClickEvent, window, cx| {
+                cx.dispatch_action(window.id(), &Save);
+                cx.close_window(window.id());
+            }))
+            .child(div().id("row").focusable().key_context("Row").on_action(move |_: &Pick, window, cx| {
+                assert!(cx.dispatch_action(window.id(), &First));
+                assert!(cx.dispatch_action(window.id(), &Second));
+                picked();
+            }))
+    }
+}
+
+/// Dispatched from a key press, with no native event behind it to drain the queue.
+#[test]
+fn actions_dispatched_by_an_actions_handler_run_after_it_in_order() {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let mut cx = TestApp::new();
+    cx.bind_keys([KeyBinding::new("enter", Pick, Some("Row"))]);
+    let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Menu { ran: ran.clone() })).id();
+    assert!(cx.focus_id(window, "row"));
+    cx.dispatch_keystroke(window, &Keystroke::parse("enter").expect("key"));
+    assert_eq!(*ran.borrow(), ["pick", "first", "second", "nested"]);
+}
+
+fn open_menu() -> (TestApp, WindowHandle<Menu>, Rc<RefCell<Vec<&'static str>>>) {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let mut cx = TestApp::new();
+    let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Menu { ran: ran.clone() }));
+    cx.run_until_idle();
+    (cx, window, ran)
+}
+
+#[test]
+fn actions_dispatched_by_a_click_run_in_the_order_a_key_press_runs_them() {
+    let (mut cx, _, ran) = open_menu();
+    let both = node(&cx, "both");
+    cx.perform(both, &SemanticAction::Click).expect("click");
+    cx.run_until_idle();
+    assert_eq!(*ran.borrow(), ["first", "second", "nested"]);
+}
+
+#[test]
+fn an_action_runs_before_the_close_asked_for_after_it() {
+    let (mut cx, window, ran) = open_menu();
+    let id = window.id();
+    let (saved, late) = window.root().update(&mut cx, |_, cx| {
+        let saved = cx.dispatch_action(id, &Save);
+        cx.close_window(id);
+        (saved, cx.dispatch_action(id, &Second))
+    });
+    cx.run_until_idle();
+    assert_eq!((saved, late), (true, true));
+    assert_eq!(*ran.borrow(), ["save"], "the action after the close finds no window");
+    assert_eq!(cx.window_ids().count(), 0);
+
+    let (mut cx, _, ran) = open_menu();
+    let save = node(&cx, "save");
+    cx.perform(save, &SemanticAction::Click).expect("click");
+    cx.run_until_idle();
+    assert_eq!(*ran.borrow(), ["save"], "from a click, whose handler holds the window");
+    assert_eq!(cx.window_ids().count(), 0);
+}
+
+/// Hands its own action on with `dispatch_action`, which comes straight back to it.
+struct Forwards;
+
+impl Render for Forwards {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().on_action(|_: &Pick, window, cx| {
+            cx.dispatch_action(window.id(), &Pick);
+        })
+    }
+}
+
+#[test]
+#[should_panic(expected = "dispatch_test::Pick is dispatched from inside 100 nested actions")]
+fn a_listener_that_keeps_dispatching_its_own_action_panics() {
+    let mut cx = TestApp::new();
+    let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Forwards)).id();
+    cx.run_until_idle();
+    cx.dispatch_action(window, &Pick);
+}
+
+actions!(dispatch_test, [All, One]);
+
+/// Rows an action on the selection reaches one by one.
+struct Rows {
+    ran: u32,
+}
+
+impl Render for Rows {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .on_action(cx.listener(|_, _: &All, window, cx| {
+                for _ in 0..500 {
+                    cx.dispatch_action(window.id(), &One);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &One, _, _| this.ran += 1))
+            .child(button("all", "All").on_click(|_: &ClickEvent, window, cx| {
+                cx.dispatch_action(window.id(), &All);
+            }))
+    }
+}
+
+fn open_rows() -> (TestApp, WindowHandle<Rows>) {
+    let mut cx = TestApp::new();
+    let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Rows { ran: 0 }));
+    (cx, window)
+}
+
+/// Far more actions than may nest, none of them a loop.
+#[test]
+fn an_action_can_dispatch_any_number_of_actions() {
+    let (mut cx, window) = open_rows();
+    let all = node(&cx, "all");
+    cx.perform(all, &SemanticAction::Click).expect("click");
+    cx.run_until_idle();
+    assert_eq!(window.root().read(&cx).ran, 500, "from a click");
+
+    let (mut cx, window) = open_rows();
+    window.root().update(&mut cx, |_, cx| {
+        cx.dispatch_action(window.id(), &All);
+        cx.dispatch_action(window.id(), &All);
+    });
+    cx.run_until_idle();
+    assert_eq!(window.root().read(&cx).ran, 1000, "from an entity's update");
+
+    let (mut cx, window) = open_rows();
+    let (model, id) = (cx.new(|_| ()), window.id());
+    let watch = window.root().update(&mut cx, |_, cx| {
+        cx.observe(&model, move |_, _, cx| {
+            cx.dispatch_action(id, &All);
+        })
+    });
+    model.update(&mut cx, |_, cx| cx.notify());
+    cx.run_until_idle();
+    assert_eq!(window.root().read(&cx).ran, 500, "from an observer");
+    drop(watch);
+}
+
+/// Dispatches `One` whenever its model changes, which `One` changes.
+struct Echo {
+    model: Entity<()>,
+}
+
+impl Render for Echo {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.clone();
+        div().on_action(move |_: &One, _, cx| model.update(cx, |_, cx| cx.notify()))
+    }
+}
+
+#[test]
+#[should_panic(expected = "dispatch_test::One is dispatched from inside 100 nested actions")]
+fn an_action_that_loops_through_an_observer_panics() {
+    let mut cx = TestApp::new();
+    let model = cx.new(|_| ());
+    let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Echo { model: model.clone() }));
+    let id = window.id();
+    let _watch = window.root().update(&mut cx, |_, cx| {
+        cx.observe(&model, move |_, _, cx| {
+            cx.dispatch_action(id, &One);
+        })
+    });
+    cx.dispatch_action(id, &One);
+    cx.run_until_idle();
+}
+
+/// Two fields, and a listener that moves focus between the actions it dispatches.
+struct Fields {
+    ran: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl Render for Fields {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let field = |id: &'static str| {
+            let ran = self.ran.clone();
+            div().id(id).focusable().on_action(move |_: &First, _, _| ran.borrow_mut().push(id))
+        };
+        v_flex()
+            .on_action(|_: &Pick, window, cx| {
+                cx.dispatch_action(window.id(), &First);
+                window.focus_id(cx, "b");
+                cx.dispatch_action(window.id(), &First);
+            })
+            .child(field("a"))
+            .child(field("b"))
+    }
+}
+
+#[test]
+fn focus_moves_between_the_actions_a_handler_dispatches() {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let mut cx = TestApp::new();
+    let window =
+        cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Fields { ran: ran.clone() })).id();
+    assert!(cx.focus_id(window, "a"));
+    assert!(cx.dispatch_action(window, &Pick));
+    assert_eq!(*ran.borrow(), ["a", "b"]);
+    assert_eq!(cx.focused(window), Some(node(&cx, "b")));
 }
 
 struct Plain;

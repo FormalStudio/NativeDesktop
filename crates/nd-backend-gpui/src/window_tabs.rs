@@ -67,7 +67,7 @@ pub(crate) struct Surface {
     touched: u64,
     /// The GPUI window's bounds on screen as of its last draw.
     bounds: Option<Rect>,
-    header_height: f32,
+    pub header_height: f32,
     layout: LayoutSink,
     /// The tab order `layout` was painted in.
     painted: Vec<WindowId>,
@@ -411,10 +411,7 @@ impl Inner {
         let size = if shown && !self.single_canvas {
             let header =
                 if !under_title && self.hooks.title_bar(selected, window).is_some() { look.bar_height() } else { 0. };
-            window.set_client_titlebar_height(px(header));
-            if let Some(s) = self.groups.borrow_mut().surfaces.get_mut(&surface) {
-                s.header_height = header;
-            }
+            self.set_header(selected, header, window);
             Size { height: window.viewport_size().height.as_f32(), ..size }
         } else {
             size
@@ -691,10 +688,17 @@ impl Inner {
         true
     }
 
-    /// Window commands and tab requests, on the host's pump with the app free.
-    pub(crate) fn tab_requests(self: &Rc<Self>, cx: &mut gpui::App) {
+    /// Carries out the window commands sent, on the host's pump with the app free. One for a
+    /// window the pump has yet to open waits until it has.
+    pub(crate) fn window_commands(self: &Rc<Self>, cx: &mut gpui::App) {
         let commands = std::mem::take(&mut self.backend.tab_seam.borrow_mut().commands);
         for (id, command) in commands {
+            if !self.windows.borrow().contains_key(&id) {
+                if self.app.try_borrow().is_ok_and(|app| app.window_ids().any(|w| w == id)) {
+                    self.backend.tab_seam.borrow_mut().commands.push((id, command));
+                }
+                continue;
+            }
             let surface = self.groups.borrow().surface_of(id);
             match command {
                 WindowCommand::Activate => {
@@ -721,6 +725,7 @@ impl Inner {
                         });
                     }
                 }
+                WindowCommand::Resize(size) => self.resize_content(id, size, cx),
                 WindowCommand::ToggleTabOverview => {
                     let Some(s) = surface else { continue };
                     if let Some(s) = self.groups.borrow_mut().surfaces.get_mut(&s) {
@@ -731,6 +736,11 @@ impl Inner {
                 _ => {}
             }
         }
+    }
+
+    /// Window commands and tab requests, on the host's pump with the app free.
+    pub(crate) fn tab_requests(self: &Rc<Self>, cx: &mut gpui::App) {
+        self.window_commands(cx);
         let requests = std::mem::take(&mut self.groups.borrow_mut().requests);
         for request in requests {
             match request {

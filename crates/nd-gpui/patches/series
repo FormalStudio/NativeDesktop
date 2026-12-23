@@ -52,3 +52,4 @@
 0050-gpui_linux-follow-the-toplevel-s-activated-state.patch
 0051-gpui_linux-report-a-change-of-activation-once-whiche.patch
 0052-gpui-let-the-compositor-act-on-titlebar-clicks.patch
+0054-gpui-open-a-window-as-the-child-of-one-of-the-app-s.patch

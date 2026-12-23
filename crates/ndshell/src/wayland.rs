@@ -25,6 +25,9 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1, zwp_virtual_keyboard_v1,
 };
+use wayland_protocols_wlr::foreign_toplevel::v1::client::{
+    zwlr_foreign_toplevel_handle_v1, zwlr_foreign_toplevel_manager_v1,
+};
 use wayland_protocols_wlr::virtual_pointer::v1::client::{zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1};
 
 use crate::hyprland::Hyprland;
@@ -92,6 +95,65 @@ macro_rules! ignore_registry {
             }
         }
     };
+}
+
+type ToplevelHandle = zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
+
+/// The windows a wlroots compositor has mapped, as (handle, title, parent).
+#[derive(Default)]
+struct Toplevels(Vec<(ToplevelHandle, String, Option<ToplevelHandle>)>);
+ignore_registry!(Toplevels);
+
+impl Dispatch<zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1, ()> for Toplevels {
+    fn event(
+        this: &mut Self,
+        _: &zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1,
+        event: zwlr_foreign_toplevel_manager_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } = event {
+            this.0.push((toplevel, String::new(), None));
+        }
+    }
+
+    wayland_client::event_created_child!(Toplevels, zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1, [
+        zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ToplevelHandle, ()),
+    ]);
+}
+
+impl Dispatch<ToplevelHandle, ()> for Toplevels {
+    fn event(
+        this: &mut Self,
+        handle: &ToplevelHandle,
+        event: zwlr_foreign_toplevel_handle_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(window) = this.0.iter_mut().find(|w| w.0 == *handle) else { return };
+        match event {
+            zwlr_foreign_toplevel_handle_v1::Event::Title { title } => window.1 = title,
+            zwlr_foreign_toplevel_handle_v1::Event::Parent { parent } => window.2 = parent,
+            _ => {}
+        }
+    }
+}
+
+/// The title of every window mapped on the wlroots compositor behind `socket`, and its parent's.
+pub fn window_parents(socket: &std::path::Path) -> Result<Vec<(String, Option<String>)>, String> {
+    let conn = connect_socket(socket)?;
+    let (globals, mut queue) = registry_queue_init::<Toplevels>(&conn).map_err(|e| e.to_string())?;
+    let _manager: zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1 =
+        bind(&globals, &queue.handle(), 3..=3)?;
+    let mut windows = Toplevels::default();
+    // The first round trip announces the windows, the second has what each one is.
+    for _ in 0..2 {
+        queue.roundtrip(&mut windows).map_err(|e| e.to_string())?;
+    }
+    let title = |handle: &ToplevelHandle| windows.0.iter().find(|w| w.0 == *handle).map(|w| w.1.clone());
+    Ok(windows.0.iter().map(|(_, name, parent)| (name.clone(), parent.as_ref().and_then(title))).collect())
 }
 
 struct InputState;

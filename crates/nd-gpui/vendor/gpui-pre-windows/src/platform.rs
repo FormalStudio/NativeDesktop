@@ -813,7 +813,20 @@ impl Platform for WindowsPlatform {
         if !self.is_windowed() {
             return Err(anyhow!("cannot open windows while headless"));
         }
-        let window = WindowsWindow::new(handle, options, self.generate_creation_info())?;
+        let owner = options
+            .parent
+            .filter(|_| options.kind == WindowKind::Floating)
+            .and_then(|parent| {
+                self.raw_window_handles
+                    .read()
+                    .iter()
+                    .map(|window| window.as_raw())
+                    .find(|hwnd| {
+                        window_from_hwnd(*hwnd).is_some_and(|window| window.handle == parent)
+                    })
+            });
+        let window =
+            WindowsWindow::new(handle, options, self.generate_creation_info(), owner)?;
         let handle = window.get_raw_handle();
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),

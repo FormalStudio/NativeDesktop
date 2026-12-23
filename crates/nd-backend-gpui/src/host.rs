@@ -19,7 +19,7 @@
 
 use nd_core::time::{Duration, Instant};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::{Rc, Weak};
 
 use futures::StreamExt;
@@ -39,6 +39,7 @@ use nd_ui::{App, TitlebarInsets};
 use crate::backend::{GpuiBackend, Wake, is_button};
 use crate::budget::Budget;
 use crate::clock::{DisplayClock, Pacing};
+use crate::into_view::IntoView;
 use crate::os::{FrameRequest, NoOsHooks, OsHooks};
 use crate::render::{Build, CONTROL_HEIGHT, CONTROL_WIDTH};
 use crate::window_tabs::{CloseHook, Groups, Request, SurfaceId, TabGroup};
@@ -110,6 +111,10 @@ pub(crate) struct HostWindow {
     resized: Option<Instant>,
     /// The size the app asked for, which an in-canvas window keeps while the canvas has room.
     requested: Size,
+    /// The title the OS window last took.
+    title: SharedString,
+    /// The drawn header above the content, part of the OS window's size.
+    pub(crate) header: f32,
     pub(crate) needs_title_bar: bool,
 }
 
@@ -617,6 +622,8 @@ impl Inner {
             (app.needs_frame(), feedback)
         };
         self.sync_windows(cx);
+        // Those sent to the windows it just opened.
+        self.window_commands(cx);
         if needs_frame {
             self.frame_now(cx);
         } else {
@@ -685,7 +692,8 @@ impl Inner {
             .filter(|(id, _)| !wanted.iter().any(|(w, ..)| w == *id))
             .map(|(id, w)| (*id, w.handle))
             .collect();
-        for (id, handle) in gone {
+        // The newest first: Windows destroys a floating window with the one that owns it.
+        for (id, handle) in gone.into_iter().rev() {
             // Notifying a group window below can pump again and close it there first.
             if self.windows.borrow_mut().remove(&id).is_none() {
                 continue;
@@ -709,11 +717,25 @@ impl Inner {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
         }
+        let sizes: HashMap<WindowId, Size> = self
+            .backend
+            .tab_seam
+            .borrow()
+            .commands
+            .iter()
+            .filter_map(|(id, command)| match command {
+                nd_ui::backend::WindowCommand::Resize(size) => Some((*id, *size)),
+                _ => None,
+            })
+            .collect();
         for (id, title, size, group) in wanted {
             self.backend.state.borrow_mut().windows.entry(id).or_default().title = title.clone();
             if self.windows.borrow().contains_key(&id) {
+                self.retitle(cx, id, title);
                 continue;
             }
+            // Resized before it opened: it opens at that size, centred for it.
+            let size = sizes.get(&id).copied().unwrap_or(size);
             self.open_window(cx, id, title, size, group);
         }
         let (outlive, quit) = {
@@ -723,6 +745,67 @@ impl Inner {
         if quit || (self.quit_when_empty && !outlive && self.had_windows.get() && self.windows.borrow().is_empty()) {
             cx.quit();
         }
+    }
+
+    /// Gives an open OS window its app window's new title. A group window shows its selected
+    /// tab's and a single canvas its first window's.
+    fn retitle(&self, cx: &mut gpui::App, id: WindowId, title: SharedString) {
+        if self.groups.borrow().surface_of(id).is_some() {
+            return;
+        }
+        let handle = {
+            let windows = self.windows.borrow();
+            if self.single_canvas && windows.keys().next() != Some(&id) {
+                return;
+            }
+            windows.get(&id).filter(|w| w.title != title).and_then(|w| w.handle)
+        };
+        let Some(handle) = handle else { return };
+        // A window that is drawing now is not lent out and takes the title on the next pump.
+        if handle.update(cx, |_, window, _| window.set_window_title(&title)).is_ok()
+            && let Some(w) = self.windows.borrow_mut().get_mut(&id)
+        {
+            w.title = title;
+        }
+    }
+
+    /// Sizes the window's content to `size`; the header nd draws above it comes on top. The OS
+    /// keeps the size of a window it maximized or made fullscreen, and Wayland that of a tiled one.
+    pub(crate) fn resize_content(&self, id: WindowId, size: Size, cx: &mut gpui::App) {
+        let Some((handle, header)) = self.windows.borrow_mut().get_mut(&id).and_then(|w| {
+            w.requested = size;
+            Some((w.handle?, w.header))
+        }) else {
+            return;
+        };
+        // Tabs share their window's header, drawn for the selected one.
+        let header = {
+            let groups = self.groups.borrow();
+            groups.surface_of(id).and_then(|s| groups.surfaces.get(&s)).map_or(header, |s| s.header_height)
+        };
+        let _ = handle.update(cx, |_, window, _| {
+            if self.single_canvas {
+                window.refresh();
+            } else if !window.is_fullscreen() && !window.is_maximized() {
+                window.resize(gpui::size(px(size.width), px(size.height + header)));
+            }
+        });
+    }
+
+    /// The GPUI window a floating window opens over.
+    fn floats_over(&self, id: WindowId) -> Option<(WindowId, AnyWindowHandle)> {
+        let kind = self.app.try_borrow().ok()?.window(id)?.options().kind;
+        let nd_ui::WindowKind::Floating { parent } = kind else { return None };
+        Some((parent, self.windows.borrow().get(&parent)?.handle?))
+    }
+
+    /// Where a floating window opens: centred over its parent. A parent that is drawing now, which
+    /// GPUI does not lend out, is where it last drew.
+    fn origin_over(&self, id: WindowId, size: Size, displays: &[Rect], cx: &mut gpui::App) -> Option<Point> {
+        let (parent, handle) = self.floats_over(id)?;
+        let state = handle.update(cx, |_, window, _| window_state(window)).ok();
+        let state = state.or_else(|| Some(self.backend.state.borrow().windows.get(&parent)?.state.clone()))?;
+        Some(nd_ui::centred_over(state.frame?, size, displays))
     }
 
     fn open_window(
@@ -759,6 +842,9 @@ impl Inner {
             .flatten();
         let (handle, view) = canvas.map_or((None, None), |(h, v)| (Some(h), Some(v)));
         self.windows.borrow_mut().insert(id, self.host_window(handle, view.clone(), size));
+        if let Some(w) = self.windows.borrow_mut().get_mut(&id) {
+            w.title = title.clone();
+        }
         if let Some(handle) = handle {
             if let Some(s) = surface
                 && let Some(s) = self.groups.borrow_mut().surfaces.get_mut(&s)
@@ -787,6 +873,7 @@ impl Inner {
                 )
             })
             .collect();
+        let origin = origin.or_else(|| self.origin_over(id, size, &displays, cx));
         // A window kept on a display that is gone, or dragged almost off every one, is centred.
         let bounds = match origin.filter(|at| {
             nd_ui::title_bar_on_a_display(nd_ui::Rect::new(at.x, at.y, size.width, size.height), &displays)
@@ -817,6 +904,8 @@ impl Inner {
             reported: None,
             resized: None,
             requested: size,
+            title: SharedString::default(),
+            header: 0.,
             needs_title_bar: false,
         }
     }
@@ -855,6 +944,13 @@ impl Inner {
             options.is_minimizable = false;
             if cfg!(any(target_os = "linux", target_os = "freebsd")) {
                 options.kind = gpui::WindowKind::Floating;
+            }
+        }
+        if let Some(nd_ui::WindowKind::Floating { .. }) = opened.as_ref().map(|o| o.kind) {
+            options.is_minimizable = false;
+            if let Some((_, parent)) = self.floats_over(id) {
+                options.kind = gpui::WindowKind::Floating;
+                options.parent = Some(parent);
             }
         }
         // Only GPUI's Linux platform reads a foreign parent; elsewhere the window opens on its own.
@@ -1064,7 +1160,7 @@ impl Inner {
             return self.render_window_at(id, size, insets, None, window, cx);
         }
         let Some(height) = self.hooks.title_bar(id, window) else {
-            window.set_client_titlebar_height(px(0.));
+            self.set_header(id, 0., window);
             let size = Size { height: window.viewport_size().height.as_f32(), ..size };
             return self.render_window_at(id, size, insets, None, window, cx);
         };
@@ -1077,7 +1173,7 @@ impl Inner {
         }
         let drawn = self.needs_title_bar(id);
         let height = if drawn { height } else { 0. };
-        window.set_client_titlebar_height(px(height));
+        self.set_header(id, height, window);
         let size = Size { height: (window.viewport_size().height.as_f32() - height).max(1.), ..size };
         let content_insets = if drawn { TitlebarInsets::default() } else { insets };
         let content = self.render_window_at(id, size, content_insets, None, window, cx);
@@ -1094,6 +1190,20 @@ impl Inner {
             .child(self.title_bar(id, height, insets, window))
             .child(div().flex_1().min_h_0().w_full().child(content))
             .into_any_element()
+    }
+
+    /// Sets the height GPUI adds to the window for the header nd draws in it.
+    pub(crate) fn set_header(&self, id: WindowId, height: f32, window: &mut gpui::Window) {
+        window.set_client_titlebar_height(px(height));
+        if let Some(w) = self.windows.borrow_mut().get_mut(&id) {
+            w.header = height;
+        }
+        let mut groups = self.groups.borrow_mut();
+        if let Some(surface) = groups.surface_of(id)
+            && let Some(s) = groups.surfaces.get_mut(&surface)
+        {
+            s.header_height = height;
+        }
     }
 
     /// A header bar with the window's title in the middle, which moves the window.
@@ -1358,12 +1468,21 @@ impl Inner {
         }
 
         let state = self.backend.state.borrow();
-        let Some(root) = state.windows.get(&id).and_then(|w| w.root) else { return div().into_any_element() };
+        // The frame above can close this window, whose OS window stays until the next pump.
+        let root = state.windows.get(&id).and_then(|w| w.root).filter(|root| state.nodes.contains_key(root));
+        let Some(root) = root else { return div().into_any_element() };
         let mut build = Build::new(&self.backend, &state.nodes, &state.theme, insets, self.wake(), &self.hooks, id);
         build.time = frame_time.unwrap_or_else(|| self.origin.elapsed().as_secs_f64());
         *build.under_title.borrow_mut() = under_title;
         let header_row = self.backend.header_rows.borrow_mut().remove(&id).unwrap_or_default();
-        let element = build.node(root, window, cx);
+        let into_view = self.backend.wants_into_view(id);
+        if into_view {
+            self.backend.laid.borrow_mut().ids = Some(HashMap::new());
+        }
+        let mut element = build.node(root, window, cx);
+        if into_view {
+            element = IntoView { window: id, backend: self.backend.clone(), inner: element }.into_any_element();
+        }
         let (element, header_row) = match build.under_title.take() {
             Some(place) => {
                 let element = div()

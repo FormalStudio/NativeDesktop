@@ -264,3 +264,220 @@ fn a_hidden_container_keeps_its_box_and_hides_its_subtree() {
     assert!(small.visible);
     let _ = NodeKind::View;
 }
+
+mod quick_look {
+    use nd_gpui::gpui::{self, actions};
+    use nd_ui::semantics::SemanticAction;
+
+    use super::*;
+
+    actions!(windows_test, [Open]);
+
+    /// A window's view that owns a second window, as a preview's opener does.
+    struct Opener {
+        preview: Option<WindowId>,
+        opened: u32,
+        columns: u32,
+    }
+
+    impl Render for Opener {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .on_action(cx.listener(|this, _: &Open, _, cx| {
+                    this.opened += 1;
+                    cx.notify();
+                }))
+                .children((0..self.columns).map(|c| div().id(format!("column-{c}"))))
+        }
+    }
+
+    fn floating(cx: &mut App, parent: WindowId) -> WindowId {
+        let options = WindowOptions::main("preview").kind(WindowKind::Floating { parent });
+        cx.open_window(options, |_, cx| cx.new(|_| Detail)).id()
+    }
+
+    fn open(cx: &mut TestApp) -> (WindowHandle<Opener>, WindowId) {
+        let main = cx.open_window(WINDOW, |_, cx| cx.new(|_| Opener { preview: None, opened: 0, columns: 1 }));
+        let preview = floating(cx, main.id());
+        cx.run_until_idle();
+        main.root().update(cx, |this, _| this.preview = Some(preview));
+        (main, preview)
+    }
+
+    /// The observer updates the view that closes the window, which panicked when the close ran
+    /// its effects at once.
+    #[test]
+    fn closing_a_window_during_an_update_waits_for_its_end() {
+        let mut cx = TestApp::new();
+        let (main, preview) = open(&mut cx);
+        let model = cx.new(|_| 0u32);
+        let watch = main.root().update(&mut cx, |_, cx| cx.observe(&model, |this, _, _| this.columns += 1));
+        main.root().update(&mut cx, |this, cx| {
+            model.update(cx, |n, cx| {
+                *n += 1;
+                cx.notify();
+            });
+            cx.close_window(this.preview.take().expect("open"));
+            assert_eq!(this.columns, 1, "the observer waits for the update");
+        });
+        cx.run_until_idle();
+        assert!(!cx.window_ids().any(|w| w == preview), "the window closed");
+        assert_eq!(main.root().read(&cx).columns, 2, "and the observer ran once the update was over");
+        drop(watch);
+    }
+
+    #[test]
+    fn an_action_dispatched_during_an_update_runs_after_it() {
+        let mut cx = TestApp::new();
+        let (main, _) = open(&mut cx);
+        let taken = main.root().update(&mut cx, |this, cx| {
+            let taken = cx.dispatch_action(main.id(), &Open);
+            assert_eq!(this.opened, 0);
+            taken
+        });
+        assert!(taken);
+        cx.run_until_idle();
+        assert_eq!(main.root().read(&cx).opened, 1);
+    }
+
+    #[test]
+    fn an_observer_can_close_a_window_and_dispatch_an_action() {
+        let mut cx = TestApp::new();
+        let (main, preview) = open(&mut cx);
+        let model = cx.new(|_| 0u32);
+        let window = main.id();
+        let watch = main.root().update(&mut cx, |_, cx| {
+            cx.observe(&model, move |_, _, cx| {
+                cx.close_window(preview);
+                cx.dispatch_action(window, &Open);
+            })
+        });
+        model.update(&mut cx, |_, cx| cx.notify());
+        cx.run_until_idle();
+        assert!(!cx.window_ids().any(|w| w == preview));
+        assert_eq!(main.root().read(&cx).opened, 1);
+        drop(watch);
+    }
+
+    /// A view that closes its own window from its render.
+    struct Closes;
+
+    impl Render for Closes {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            cx.close_window(window.id());
+            div()
+        }
+    }
+
+    #[test]
+    fn a_render_can_close_its_window() {
+        let mut cx = TestApp::new();
+        let window = cx.open_window(WINDOW, |_, cx| cx.new(|_| Closes)).id();
+        cx.run_until_idle();
+        assert!(!cx.window_ids().any(|w| w == window));
+    }
+
+    #[test]
+    fn a_floating_window_closes_with_its_parent() {
+        let mut cx = TestApp::new();
+        let (main, preview) = open(&mut cx);
+        let over = floating(&mut cx, preview);
+        let other = cx.open_window(WINDOW, |_, cx| cx.new(|_| Detail)).id();
+        cx.run_until_idle();
+        cx.close_window(main.id());
+        assert_eq!(cx.window_ids().collect::<Vec<_>>(), [other], "{over:?} was over {preview:?}");
+    }
+
+    #[test]
+    fn a_floating_window_over_a_closed_parent_closes_at_once() {
+        let mut cx = TestApp::new();
+        let (main, _) = open(&mut cx);
+        let other = cx.open_window(WINDOW, |_, cx| cx.new(|_| Detail));
+        cx.close_window(main.id());
+        let late = floating(&mut cx, main.id());
+        assert_eq!(cx.window_ids().collect::<Vec<_>>(), [other.id()], "{late:?} did not open");
+        cx.set_window_title(late, "late");
+        // In one update, the close still waiting.
+        let third = cx.open_window(WINDOW, |_, cx| cx.new(|_| Detail)).id();
+        other.root().update(&mut cx, |_, cx| {
+            cx.close_window(third);
+            floating(cx, third);
+        });
+        cx.run_until_idle();
+        assert_eq!(cx.window_ids().collect::<Vec<_>>(), [other.id()]);
+    }
+
+    /// A render holds the window, so the title waits for the frame to give it back.
+    #[test]
+    fn a_title_set_by_a_render_shows_once_the_frame_ends() {
+        struct Named;
+        impl Render for Named {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                cx.set_window_title(window.id(), "one.png");
+                div()
+            }
+        }
+        let mut cx = TestApp::new();
+        let window = cx.open_window(WINDOW, |_, cx| cx.new(|_| Named)).id();
+        cx.frame();
+        assert_eq!(cx.window(window).expect("open").title().as_ref(), "one.png");
+    }
+
+    #[test]
+    fn a_window_takes_a_new_size_and_title_while_it_is_open() {
+        let mut cx = TestApp::new();
+        let options = WindowOptions::main("preview").size(size(px(400.), px(300.))).min_size(size(px(200.), px(150.)));
+        let window = cx.open_window_with(options, |_, cx| cx.new(|_| Detail)).id();
+        cx.set_window_title(window, "one.png");
+        cx.set_window_size(window, size(px(640.), px(100.)));
+        assert_eq!(cx.window(window).expect("open").title().as_ref(), "one.png");
+        let asked = backend::WindowCommand::Resize(Size { width: 640., height: 150. });
+        assert_eq!(cx.backend().window_commands(), [(window, asked)], "no smaller than the minimum");
+    }
+
+    /// The backend has no native window to resize yet, so it opens one at the new size.
+    #[test]
+    fn a_window_resized_before_it_opens_opens_at_that_size() {
+        let mut cx = TestApp::with_backend(TestBackend::new().opening_later());
+        let options = WindowOptions::main("preview").size(size(px(400.), px(300.))).min_size(size(px(200.), px(150.)));
+        let window = App::open_window(&mut cx, options, |_, cx| cx.new(|_| Detail)).id();
+        cx.set_window_size(window, size(px(640.), px(100.)));
+        let viewport = cx.window(window).expect("open").viewport_size();
+        assert_eq!((viewport.width, viewport.height), (640., 150.));
+        assert!(cx.backend().window_commands().is_empty());
+        cx.backend_mut().host(window);
+        cx.run_until_idle();
+        cx.set_window_size(window, size(px(500.), px(400.)));
+        let asked = backend::WindowCommand::Resize(Size { width: 500., height: 400. });
+        assert_eq!(cx.backend().window_commands(), [(window, asked)], "once open, the platform resizes it");
+    }
+
+    /// The element is not mounted when the scroll is asked for: the same update adds it.
+    #[test]
+    fn scrolling_to_an_element_the_same_update_adds_waits_for_its_frame() {
+        let mut cx = TestApp::new();
+        let (main, _) = open(&mut cx);
+        main.root().update(&mut cx, |this, cx| {
+            this.columns = 2;
+            cx.notify();
+            cx.scroll_into_view(main.id(), "column-1");
+        });
+        assert!(cx.backend().performed().is_empty());
+        cx.run_until_idle();
+        let (node, _) = cx.node_with_id(main.id(), "column-1").expect("mounted");
+        assert_eq!(cx.backend().performed(), [(node, SemanticAction::ScrollIntoView)]);
+    }
+
+    #[test]
+    fn a_window_opens_centred_over_its_parent_and_on_its_display() {
+        let displays = [Rect::new(0., 0., 1920., 1080.), Rect::new(1920., 0., 1280., 800.)];
+        let at = |parent, w, h| {
+            let p = centred_over(parent, Size { width: w, height: h }, &displays);
+            (p.x, p.y)
+        };
+        assert_eq!(at(Rect::new(100., 100., 800., 600.), 400., 300.), (300., 250.));
+        assert_eq!(at(Rect::new(2000., 100., 800., 600.), 400., 300.), (2200., 250.), "on the second display");
+        assert_eq!(at(Rect::new(1500., 700., 400., 380.), 900., 700.), (1020., 380.), "kept on the display");
+        assert_eq!(at(Rect::new(1920., 0., 1280., 800.), 1400., 900.), (1920., 0.), "larger than it: its corner shows");
+    }
+}

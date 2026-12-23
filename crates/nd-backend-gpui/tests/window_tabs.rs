@@ -546,6 +546,30 @@ mod gate_m6 {
         check(&mut r, first, 47.);
     }
 
+    /// The header is recorded for the window, not only for the tab it was drawn for.
+    pub fn a_tab_never_selected_takes_a_new_content_size() {
+        let mut cx = headless();
+        let log = Shared::default();
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).hooks(Frame::default()).start(cx, |app| {
+                for n in 1..=3 {
+                    open_tab(app, "t", n, (700., 403.), &log);
+                }
+            })
+        });
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        let mut r = Rig { cx, host, log, t: vec![], u: vec![] };
+        r.settle();
+        let opened = r.log.borrow().opened.clone();
+        let (never, shown) = (opened[1], opened[2]);
+        assert_eq!(r.group(shown).selected, shown);
+        let bar = r.group(shown).layout.bar.expect("tab bar").size.height;
+        r.cx.update(|cx| r.host.update(cx, |app| app.set_window_size(never, gpui::size(px(800.), px(500.)))));
+        r.settle();
+        let frame = r.bounds(shown).size;
+        assert_eq!((frame.width, frame.height), (800., 500. + bar));
+    }
+
     /// Nautilus' order: the tab bar under the content's own header bar, so the window controls
     /// stay in the header row on whichever side `button-layout` puts them.
     pub fn tabs_go_under_the_split_headers() {
@@ -2361,6 +2385,10 @@ fn main() {
         (
             "gate_m6::the_title_bar_and_the_tab_strip_move_the_window",
             gate_m6::the_title_bar_and_the_tab_strip_move_the_window,
+        ),
+        (
+            "gate_m6::a_tab_never_selected_takes_a_new_content_size",
+            gate_m6::a_tab_never_selected_takes_a_new_content_size,
         ),
         ("gate_m6::tabs_go_under_the_split_headers", gate_m6::tabs_go_under_the_split_headers),
         (

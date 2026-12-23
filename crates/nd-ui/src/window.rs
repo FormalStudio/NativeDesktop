@@ -29,6 +29,10 @@ pub enum WindowKind {
     /// A sheet attached to `parent`: a window-modal sheet on macOS, a dialog with a scrim
     /// elsewhere.
     Sheet { parent: WindowId },
+    /// A secondary window over `parent`, as a preview or an inspector is: it opens centred over
+    /// it, stays above it and closes with it, and the parent still takes input. It has no
+    /// minimize button. Over a parent that has already closed it closes at once, never shown.
+    Floating { parent: WindowId },
     /// The app's settings window (`cmd-,` on macOS), at a fixed size.
     Settings,
     /// A flyout from a tray or menu-bar icon: above other windows, without a title row, window
@@ -148,6 +152,21 @@ pub struct TitlebarInsets {
     pub trailing: f32,
     /// The height of the controls' row; a padded element is at least this tall.
     pub height: f32,
+}
+
+/// Where a window of `size` opens centred over `parent`, moved to fit the display (each its
+/// usable area, as for [`title_bar_on_a_display`]) that holds the parent's centre.
+pub fn centred_over(parent: Rect, size: Size, displays: &[Rect]) -> nd_core::Point {
+    let (cx, cy) = (parent.origin.x + parent.size.width / 2., parent.origin.y + parent.size.height / 2.);
+    let mut at = nd_core::Point { x: cx - size.width / 2., y: cy - size.height / 2. };
+    let holds = |d: &&Rect| {
+        (d.origin.x..d.origin.x + d.size.width).contains(&cx) && (d.origin.y..d.origin.y + d.size.height).contains(&cy)
+    };
+    if let Some(d) = displays.iter().find(holds) {
+        at.x = at.x.min(d.origin.x + d.size.width - size.width).max(d.origin.x);
+        at.y = at.y.min(d.origin.y + d.size.height - size.height).max(d.origin.y);
+    }
+    at
 }
 
 /// How much of a window's title bar must show on a display for the user to grab it.
@@ -275,8 +294,8 @@ impl Window {
 
     /// Scrolls the element given `.id(id)` in this window into view; see
     /// [`App::scroll_into_view`].
-    pub fn scroll_into_view(&self, cx: &mut App, id: &str) -> bool {
-        cx.scroll_into_view(self.id, id)
+    pub fn scroll_into_view(&self, cx: &mut App, id: &str) {
+        cx.scroll_into_view(self.id, id);
     }
 
     pub fn title(&self) -> &SharedString {

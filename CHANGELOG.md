@@ -14,6 +14,24 @@ and the one it moves to.
 - On Wayland a window stays drawn as active while the compositor moves it or shows the
   overview: it follows the toplevel's `activated` state, no longer the keyboard focus.
 
+- `WindowKind::Floating { parent }` opens a window that stays above its parent, such as a file
+  preview. It opens centered over the parent and closes with it.
+
+- `cx.set_window_size(id, size)` changes the content size of an open window.
+
+- `cx.set_window_title` reaches the OS window on GPUI backends. Before, only grouped windows
+  changed their title in the taskbar and the window switcher.
+
+- `cx.close_window` and `cx.dispatch_action` can be called inside an entity's update. They run
+  in call order when the update ends. Before, an observer or listener that used the same entity
+  panicked.
+
+- An action dispatched by another action's listener runs after that listener, in order. Before,
+  one dispatched from a key press did nothing. `focus_id` in a listener keeps its place among them.
+
+- `cx.scroll_into_view` takes effect in the window's next frame and finds elements that the same
+  update adds. It no longer returns a `bool`. Remove any check of its result.
+
 - Adwaita lists, tables, grids and scroll views show an overlay scrollbar during scrolling
   and pointer movement. Hover over the indicator to widen it and drag the thumb. Wheel and
   touchpad scrolling work over the bar. Click the track to move the thumb to the pointer or
