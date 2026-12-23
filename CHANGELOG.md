@@ -12,6 +12,9 @@ and the one it moves to.
 - A row dragged out of a list looks like the row, on sheets when there are several, and on Wayland
   it follows the pointer outside the window too. Before, a blank card stopped at the window's edge.
 
+- Files dropped on a Wayland window land where they are let go. When the pointer came to rest before
+  nd had read which files were dragged, they went to where the drag had entered the window.
+
 - Files dragged to another app on Wayland are also offered as text (their paths) and through the
   document portal, which Flatpak apps need. Files dragged in from a sandboxed app come through the
   portal when their own paths do not exist outside it.
