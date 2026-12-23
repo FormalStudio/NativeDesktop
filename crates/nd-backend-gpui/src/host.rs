@@ -614,6 +614,8 @@ impl Inner {
             (app.needs_frame(), feedback)
         };
         self.sync_windows(cx);
+        // Those sent to the windows it just opened.
+        self.window_commands(cx);
         if needs_frame {
             self.frame_now(cx);
         } else {
@@ -707,12 +709,25 @@ impl Inner {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
             }
         }
+        let sizes: HashMap<WindowId, Size> = self
+            .backend
+            .tab_seam
+            .borrow()
+            .commands
+            .iter()
+            .filter_map(|(id, command)| match command {
+                nd_ui::backend::WindowCommand::Resize(size) => Some((*id, *size)),
+                _ => None,
+            })
+            .collect();
         for (id, title, size, group) in wanted {
             self.backend.state.borrow_mut().windows.entry(id).or_default().title = title.clone();
             if self.windows.borrow().contains_key(&id) {
                 self.retitle(cx, id, title);
                 continue;
             }
+            // Resized before it opened: it opens at that size, centred for it.
+            let size = sizes.get(&id).copied().unwrap_or(size);
             self.open_window(cx, id, title, size, group);
         }
         let (outlive, quit) = {
@@ -731,16 +746,18 @@ impl Inner {
             return;
         }
         let handle = {
-            let mut windows = self.windows.borrow_mut();
+            let windows = self.windows.borrow();
             if self.single_canvas && windows.keys().next() != Some(&id) {
                 return;
             }
-            let Some(w) = windows.get_mut(&id).filter(|w| w.title != title) else { return };
-            w.title = title.clone();
-            w.handle
+            windows.get(&id).filter(|w| w.title != title).and_then(|w| w.handle)
         };
-        if let Some(handle) = handle {
-            let _ = handle.update(cx, |_, window, _| window.set_window_title(&title));
+        let Some(handle) = handle else { return };
+        // A window that is drawing now is not lent out and takes the title on the next pump.
+        if handle.update(cx, |_, window, _| window.set_window_title(&title)).is_ok()
+            && let Some(w) = self.windows.borrow_mut().get_mut(&id)
+        {
+            w.title = title;
         }
     }
 
@@ -752,6 +769,11 @@ impl Inner {
             Some((w.handle?, w.header))
         }) else {
             return;
+        };
+        // Tabs share their window's header, drawn for the selected one.
+        let header = {
+            let groups = self.groups.borrow();
+            groups.surface_of(id).and_then(|s| groups.surfaces.get(&s)).map_or(header, |s| s.header_height)
         };
         let _ = handle.update(cx, |_, window, _| {
             if self.single_canvas {
@@ -1167,6 +1189,12 @@ impl Inner {
         window.set_client_titlebar_height(px(height));
         if let Some(w) = self.windows.borrow_mut().get_mut(&id) {
             w.header = height;
+        }
+        let mut groups = self.groups.borrow_mut();
+        if let Some(surface) = groups.surface_of(id)
+            && let Some(s) = groups.surfaces.get_mut(&surface)
+        {
+            s.header_height = height;
         }
     }
 

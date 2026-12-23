@@ -275,13 +275,7 @@ impl GpuiBackend {
     /// For services answering from a browser or OS callback (a picked file, a clipboard read).
     pub fn defer(&self, f: impl FnOnce(&mut App) + 'static) {
         self.deferred.borrow_mut().push(Box::new(f));
-        let (app, wake) = {
-            let state = self.state.borrow();
-            (state.app.clone(), state.wake.clone())
-        };
-        if let (Some(app), Some(wake)) = (app, wake) {
-            app.spawn(async move |cx| cx.update(|cx| wake(cx))).detach();
-        }
+        self.wake();
     }
 
     /// Hides or shows the sidebar of the window's outermost scaffold that has one, as its
@@ -299,13 +293,8 @@ impl GpuiBackend {
             queue.extend(node.children.iter().copied());
         }
         drop(state);
-        let mut state = self.state.borrow_mut();
-        state.dirty.insert(window);
-        let (app, wake) = (state.app.clone(), state.wake.clone());
-        drop(state);
-        if let (Some(app), Some(wake)) = (app, wake) {
-            app.spawn(async move |cx| cx.update(|cx| wake(cx))).detach();
-        }
+        self.state.borrow_mut().dirty.insert(window);
+        self.wake();
     }
 
     /// The app's menu bar, for a single canvas to draw (the web). Other GPUI desktops fold
@@ -841,10 +830,18 @@ impl Backend for GpuiBackend {
         Some(self.tab_state(window, state))
     }
 
+    /// The host gives it to the OS window on its next pump.
     fn set_window_title(&mut self, window: WindowId, title: &str) {
-        let mut state = self.state.borrow_mut();
-        state.windows.entry(window).or_default().title = title.to_owned().into();
-        state.dirty.insert(window);
+        {
+            let mut state = self.state.borrow_mut();
+            let shown = &mut state.windows.entry(window).or_default().title;
+            if shown.as_ref() == title {
+                return;
+            }
+            *shown = title.to_owned().into();
+            state.dirty.insert(window);
+        }
+        self.wake();
     }
 
     fn set_quit_when_windows_close(&mut self, quit: bool) {
@@ -853,14 +850,8 @@ impl Backend for GpuiBackend {
 
     /// Recorded for the host, which quits on its next pump.
     fn quit(&mut self) {
-        let (app, wake) = {
-            let mut state = self.state.borrow_mut();
-            state.quit = true;
-            (state.app.clone(), state.wake.clone())
-        };
-        if let (Some(app), Some(wake)) = (app, wake) {
-            app.spawn(async move |cx| cx.update(|cx| wake(cx))).detach();
-        }
+        self.state.borrow_mut().quit = true;
+        self.wake();
     }
 
     /// Recorded for the host, which carries it out on its next pump with the app free.
@@ -870,13 +861,7 @@ impl Backend for GpuiBackend {
             return;
         }
         self.tab_seam.borrow_mut().commands.push((window, command));
-        let (app, wake) = {
-            let state = self.state.borrow();
-            (state.app.clone(), state.wake.clone())
-        };
-        if let (Some(app), Some(wake)) = (app, wake) {
-            app.spawn(async move |cx| cx.update(|cx| wake(cx))).detach();
-        }
+        self.wake();
     }
 
     /// A button's click is the same `ClickEvent` its pointer handler emits, without moving a

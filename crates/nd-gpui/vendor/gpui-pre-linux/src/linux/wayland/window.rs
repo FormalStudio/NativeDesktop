@@ -230,6 +230,9 @@ pub struct WaylandWindowState {
     /// Child surfaces mapped to whether they block this window's input (dialogs
     /// block, popups don't). Children are closed before this window closes.
     children: FxHashMap<ObjectId, bool>,
+    /// Toplevels that named this one as their parent before it was mapped; `None` once it is.
+    /// wlroots gives such a child no parent, so each names it again at the first presentation.
+    waiting_children: Option<Vec<xdg_toplevel::XdgToplevel>>,
     pub surface: wl_surface::WlSurface,
     app_id: Option<String>,
     appearance: WindowAppearance,
@@ -414,6 +417,11 @@ impl WaylandSurfaceState {
         let child = params.kind == WindowKind::Floating || params.kind == WindowKind::Dialog;
         if child {
             toplevel.set_parent(xdg_parent.as_ref());
+            if let Some(parent) = parent.as_ref()
+                && let Some(waiting) = &mut parent.state.borrow_mut().waiting_children
+            {
+                waiting.push(toplevel.clone());
+            }
         }
 
         // Before the first commit, so the compositor maps the window as the child it is (Hyprland
@@ -827,6 +835,7 @@ impl WaylandWindowState {
             configures: Configures::default(),
             live_resize: false,
             viewport_source: None,
+            waiting_children: Some(Vec::new()),
             last_presentation: None,
             client,
             appearance,
@@ -2381,6 +2390,11 @@ impl PlatformWindow for WaylandWindow {
         if renderer.draw(scene) {
             state.presentation = PresentationState::Presented;
             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+            for child in state.waiting_children.take().into_iter().flatten() {
+                if child.is_alive() {
+                    child.set_parent(state.surface_state.toplevel());
+                }
+            }
         } else {
             // No buffer went with the crop; restate the one that matches the attached buffer, so a
             // later commit without a new buffer cannot crop outside it.

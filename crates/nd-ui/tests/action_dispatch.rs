@@ -46,7 +46,7 @@ fn a_click_can_dispatch_an_action_that_needs_the_window_and_focus() {
     assert_eq!(cx.focused(window.id()), Some(node(&cx, "field")), "and its focus request landed");
 }
 
-actions!(dispatch_test, [Pick, First, Second, Nested]);
+actions!(dispatch_test, [Pick, First, Second, Nested, Save]);
 
 /// A menu's focused row, whose Return dispatches the row's own actions to listeners around it.
 struct Menu {
@@ -60,6 +60,7 @@ impl Render for Menu {
             move || ran.borrow_mut().push(name)
         };
         let (picked, first, second, nested) = (log("pick"), log("first"), log("second"), log("nested"));
+        let save = log("save");
         v_flex()
             .on_action(cx.listener(move |_, _: &First, window, cx| {
                 cx.dispatch_action(window.id(), &Nested);
@@ -67,6 +68,15 @@ impl Render for Menu {
             }))
             .on_action(cx.listener(move |_, _: &Second, _, _| second()))
             .on_action(cx.listener(move |_, _: &Nested, _, _| nested()))
+            .on_action(cx.listener(move |_, _: &Save, _, _| save()))
+            .child(button("both", "Both").on_click(|_: &ClickEvent, window, cx| {
+                cx.dispatch_action(window.id(), &First);
+                cx.dispatch_action(window.id(), &Second);
+            }))
+            .child(button("save", "Save").on_click(|_: &ClickEvent, window, cx| {
+                cx.dispatch_action(window.id(), &Save);
+                cx.close_window(window.id());
+            }))
             .child(div().id("row").focusable().key_context("Row").on_action(move |_: &Pick, window, cx| {
                 assert!(cx.dispatch_action(window.id(), &First));
                 assert!(cx.dispatch_action(window.id(), &Second));
@@ -85,6 +95,77 @@ fn actions_dispatched_by_an_actions_handler_run_after_it_in_order() {
     assert!(cx.focus_id(window, "row"));
     cx.dispatch_keystroke(window, &Keystroke::parse("enter").expect("key"));
     assert_eq!(*ran.borrow(), ["pick", "first", "second", "nested"]);
+}
+
+fn open_menu() -> (TestApp, WindowHandle<Menu>, Rc<RefCell<Vec<&'static str>>>) {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let mut cx = TestApp::new();
+    let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Menu { ran: ran.clone() }));
+    cx.run_until_idle();
+    (cx, window, ran)
+}
+
+#[test]
+fn actions_dispatched_by_a_click_run_in_the_order_a_key_press_runs_them() {
+    let (mut cx, _, ran) = open_menu();
+    let both = node(&cx, "both");
+    cx.perform(both, &SemanticAction::Click).expect("click");
+    cx.run_until_idle();
+    assert_eq!(*ran.borrow(), ["first", "second", "nested"]);
+}
+
+#[test]
+fn an_action_runs_before_the_close_asked_for_after_it() {
+    let (mut cx, window, ran) = open_menu();
+    let id = window.id();
+    let (saved, late) = window.root().update(&mut cx, |_, cx| {
+        let saved = cx.dispatch_action(id, &Save);
+        cx.close_window(id);
+        (saved, cx.dispatch_action(id, &Second))
+    });
+    cx.run_until_idle();
+    assert_eq!((saved, late), (true, true));
+    assert_eq!(*ran.borrow(), ["save"], "the action after the close finds no window");
+    assert_eq!(cx.window_ids().count(), 0);
+
+    let (mut cx, _, ran) = open_menu();
+    let save = node(&cx, "save");
+    cx.perform(save, &SemanticAction::Click).expect("click");
+    cx.run_until_idle();
+    assert_eq!(*ran.borrow(), ["save"], "from a click, whose handler holds the window");
+    assert_eq!(cx.window_ids().count(), 0);
+}
+
+/// Hands its own action on with `dispatch_action`, which comes straight back to it.
+struct Forwards;
+
+impl Render for Forwards {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().on_action(|_: &Pick, window, cx| {
+            cx.dispatch_action(window.id(), &Pick);
+        })
+    }
+}
+
+#[test]
+#[should_panic(expected = "dispatch_test::Pick is still being dispatched after 100 actions")]
+fn a_listener_that_keeps_dispatching_its_own_action_panics() {
+    let mut cx = TestApp::new();
+    let window = cx.open_window(Size { width: 300., height: 200. }, |_, cx| cx.new(|_| Forwards)).id();
+    cx.run_until_idle();
+    cx.dispatch_action(window, &Pick);
+}
+
+#[test]
+fn an_update_can_dispatch_any_number_of_actions() {
+    let (mut cx, window, ran) = open_menu();
+    window.root().update(&mut cx, |_, cx| {
+        for _ in 0..500 {
+            cx.dispatch_action(window.id(), &Second);
+        }
+    });
+    cx.run_until_idle();
+    assert_eq!(ran.borrow().len(), 500);
 }
 
 /// Two fields, and a listener that moves focus between the actions it dispatches.

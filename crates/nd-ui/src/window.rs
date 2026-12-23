@@ -31,7 +31,7 @@ pub enum WindowKind {
     Sheet { parent: WindowId },
     /// A secondary window over `parent`, as a preview or an inspector is: it opens centred over
     /// it, stays above it and closes with it, and the parent still takes input. It has no
-    /// minimize button.
+    /// minimize button. Over a parent that has already closed it closes at once, never shown.
     Floating { parent: WindowId },
     /// The app's settings window (`cmd-,` on macOS), at a fixed size.
     Settings,

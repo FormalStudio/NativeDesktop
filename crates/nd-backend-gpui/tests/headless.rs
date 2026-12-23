@@ -848,6 +848,74 @@ mod gate_m2 {
         assert_eq!((viewport.width, viewport.height), (640., 150.));
     }
 
+    /// Nothing else wakes the host: the title alone brings it to the OS window.
+    pub fn a_title_set_in_a_render_reaches_the_os_window() {
+        struct Titled(Rc<Cell<u32>>);
+        impl Render for Titled {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                cx.set_window_title(window.id(), format!("doc {}", self.0.get()));
+                div().size_full()
+            }
+        }
+        let mut cx = headless();
+        let n = Rc::new(Cell::new(1));
+        let mut opened = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let view = Titled(n.clone());
+                opened = Some(app.open_window(WindowOptions::main("main").title("start"), |_, cx| cx.new(|_| view)));
+            })
+        });
+        settle(&mut cx, &host);
+        let window = opened.expect("window");
+        let handle = host.window_handle(window.id()).expect("handle");
+        let title = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| handle.update(cx, |_, window, _| window.window_title()).expect("window"))
+        };
+        assert_eq!(title(&mut cx), "doc 1");
+        // Rendered by the host's own frame, then by the frame a draw of the window runs.
+        n.set(2);
+        cx.update(|cx| host.update(cx, |app| window.root().update(app, |_, cx| cx.notify())));
+        cx.run_until_parked();
+        assert_eq!(title(&mut cx), "doc 2");
+        n.set(3);
+        cx.update(|cx| {
+            handle
+                .update(cx, |_, window, cx| {
+                    window.resize(size(px(500.), px(400.)));
+                    window.bounds_changed(cx);
+                    window.draw(cx).clear(cx);
+                })
+                .expect("window")
+        });
+        cx.run_until_parked();
+        assert_eq!(title(&mut cx), "doc 3");
+    }
+
+    /// The resize goes to a window the host has not opened yet.
+    pub fn a_window_resized_in_the_update_that_opens_it_opens_at_that_size() {
+        let open = |app: &mut nd_ui::App, id: &'static str| {
+            let options = WindowOptions::main(id).size(size(px(400.), px(300.)));
+            let window = app.open_window(options, |_, cx| cx.new(|_| TitleRow)).id();
+            app.set_window_size(window, size(px(640.), px(480.)));
+            window
+        };
+        let mut cx = headless();
+        let mut first = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).hooks(ClientDecorated).start(cx, |app| {
+                first = Some(open(app, "first"));
+            })
+        });
+        settle(&mut cx, &host);
+        let second = cx.update(|cx| host.update(cx, |app| open(app, "second")));
+        settle(&mut cx, &host);
+        for id in [first.expect("window"), second] {
+            let viewport = host.read(|app| app.window(id).expect("window").viewport_size());
+            assert_eq!((viewport.width, viewport.height), (640., 480.), "{id:?}");
+        }
+    }
+
     pub fn the_settings_window_asks_for_a_fixed_floating_window() {
         let mut cx = headless();
         let asked = Asked::default();
@@ -2412,6 +2480,14 @@ fn main() {
         ("gate_m2::a_floating_window_opens_over_its_parent", gate_m2::a_floating_window_opens_over_its_parent),
         ("gate_m2::a_render_can_close_the_window_being_drawn", gate_m2::a_render_can_close_the_window_being_drawn),
         ("gate_m2::an_open_window_takes_a_new_content_size", gate_m2::an_open_window_takes_a_new_content_size),
+        (
+            "gate_m2::a_title_set_in_a_render_reaches_the_os_window",
+            gate_m2::a_title_set_in_a_render_reaches_the_os_window,
+        ),
+        (
+            "gate_m2::a_window_resized_in_the_update_that_opens_it_opens_at_that_size",
+            gate_m2::a_window_resized_in_the_update_that_opens_it_opens_at_that_size,
+        ),
         (
             "gate_m2::the_settings_window_asks_for_a_fixed_floating_window",
             gate_m2::the_settings_window_asks_for_a_fixed_floating_window,

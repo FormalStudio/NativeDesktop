@@ -67,7 +67,7 @@ pub(crate) struct Surface {
     touched: u64,
     /// The GPUI window's bounds on screen as of its last draw.
     bounds: Option<Rect>,
-    header_height: f32,
+    pub header_height: f32,
     layout: LayoutSink,
     /// The tab order `layout` was painted in.
     painted: Vec<WindowId>,
@@ -408,9 +408,6 @@ impl Inner {
             let header =
                 if !under_title && self.hooks.title_bar(selected, window).is_some() { look.bar_height() } else { 0. };
             self.set_header(selected, header, window);
-            if let Some(s) = self.groups.borrow_mut().surfaces.get_mut(&surface) {
-                s.header_height = header;
-            }
             Size { height: window.viewport_size().height.as_f32(), ..size }
         } else {
             size
@@ -686,10 +683,17 @@ impl Inner {
         true
     }
 
-    /// Window commands and tab requests, on the host's pump with the app free.
-    pub(crate) fn tab_requests(self: &Rc<Self>, cx: &mut gpui::App) {
+    /// Carries out the window commands sent, on the host's pump with the app free. One for a
+    /// window the pump has yet to open waits until it has.
+    pub(crate) fn window_commands(self: &Rc<Self>, cx: &mut gpui::App) {
         let commands = std::mem::take(&mut self.backend.tab_seam.borrow_mut().commands);
         for (id, command) in commands {
+            if !self.windows.borrow().contains_key(&id) {
+                if self.app.try_borrow().is_ok_and(|app| app.window_ids().any(|w| w == id)) {
+                    self.backend.tab_seam.borrow_mut().commands.push((id, command));
+                }
+                continue;
+            }
             let surface = self.groups.borrow().surface_of(id);
             match command {
                 WindowCommand::Activate => {
@@ -727,6 +731,11 @@ impl Inner {
                 _ => {}
             }
         }
+    }
+
+    /// Window commands and tab requests, on the host's pump with the app free.
+    pub(crate) fn tab_requests(self: &Rc<Self>, cx: &mut gpui::App) {
+        self.window_commands(cx);
         let requests = std::mem::take(&mut self.groups.borrow_mut().requests);
         for request in requests {
             match request {

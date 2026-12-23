@@ -202,7 +202,12 @@ enum Deferred {
     Action(Box<dyn Action>),
     /// The element id to focus.
     Focus(String),
+    Close,
 }
+
+/// How many actions a flush runs beyond those waiting when it began, before it calls the
+/// listeners that dispatch them a loop.
+const MAX_NESTED_ACTIONS: usize = 100;
 
 pub struct App {
     entities: HashMap<EntityId, Slot>,
@@ -223,13 +228,10 @@ pub struct App {
     bindings: Vec<KeyBinding>,
     /// Set by [`App::propagate`] inside an `on_action` listener.
     pub(crate) propagate_action: bool,
-    /// Actions dispatched and focus requested while their window or its dispatch tree was lent to
-    /// a handler (a button's click, another action's listener), oldest first: they need both, so
-    /// they run once the handler hands them back.
-    deferred: Vec<(WindowId, Deferred)>,
-    /// Windows closed while an entity was being updated: their views and the observers a close
-    /// runs may need it, so they close once effects flush.
-    deferred_closes: Vec<WindowId>,
+    /// Actions, focus requests and window closes in the order they were asked for, waiting
+    /// while an entity is updated or a handler holds the window or its dispatch tree (a button's
+    /// click, another action's listener). While any waits, later ones queue behind it.
+    deferred: VecDeque<(WindowId, Deferred)>,
     /// Entities and globals being updated or built now. Effects wait until there are none.
     leases: usize,
     /// Elements to scroll into view, by id, once the next frame has mounted and laid them out.
@@ -282,8 +284,7 @@ impl App {
             events,
             bindings: Vec::new(),
             propagate_action: false,
-            deferred: Vec::new(),
-            deferred_closes: Vec::new(),
+            deferred: VecDeque::new(),
             leases: 0,
             scrolls: Vec::new(),
             rendering: Vec::new(),
@@ -450,42 +451,42 @@ impl App {
             },
             None => false,
         });
+        let mut actions = self.deferred.len() + MAX_NESTED_ACTIONS;
         loop {
             while let Some(id) = self.notified.pop_front() {
                 self.run_observers(id);
             }
-            for id in std::mem::take(&mut self.deferred_closes) {
-                self.close_now(id);
-            }
-            let acted = self.run_deferred();
-            if !self.release_dropped() && !acted && self.notified.is_empty() && self.deferred_closes.is_empty() {
+            if !self.run_deferred(&mut actions) && !self.release_dropped() {
                 break;
             }
         }
         self.flushing = false;
     }
 
-    /// Runs what was deferred for the windows that are back in their slots, in the order it was
-    /// asked for. Returns whether any ran.
-    fn run_deferred(&mut self) -> bool {
-        let mut ran = false;
-        for (window, what) in std::mem::take(&mut self.deferred) {
-            let Some(slot) = self.windows.get(&window) else { continue };
-            if slot.window.is_none() || slot.tree.is_none() {
-                self.deferred.push((window, what));
-                continue;
-            }
-            match what {
-                Deferred::Action(action) => {
-                    self.with_dispatch(window, false, |tree, app| tree.dispatch_action(&*action, app));
-                }
-                Deferred::Focus(id) => {
-                    self.focus_now(window, &id);
-                }
-            }
-            ran = true;
+    /// Runs the oldest deferred entry, unless a handler still holds what it needs. Returns
+    /// whether it did. Panics on an action once `actions` have run.
+    fn run_deferred(&mut self, actions: &mut usize) -> bool {
+        let Some((window, what)) = self.deferred.front() else { return false };
+        let window = *window;
+        let held = self.windows.get(&window).is_some_and(|slot| slot.window.is_none() || slot.tree.is_none());
+        if held && !matches!(what, Deferred::Close) {
+            return false;
         }
-        ran
+        match self.deferred.pop_front() {
+            Some((_, Deferred::Action(action))) => {
+                let Some(left) = actions.checked_sub(1) else {
+                    panic!("{} is still being dispatched after {MAX_NESTED_ACTIONS} actions: a loop", action.name());
+                };
+                *actions = left;
+                self.with_dispatch(window, false, |tree, app| tree.dispatch_action(&*action, app));
+            }
+            Some((_, Deferred::Focus(id))) => {
+                self.focus_now(window, &id);
+            }
+            Some((_, Deferred::Close)) => self.close_now(window),
+            None => {}
+        }
+        true
     }
 
     fn run_observers(&mut self, id: EntityId) {
@@ -543,6 +544,10 @@ impl App {
         };
         let slot = WindowSlot { window: Some(window), tree: Some(tree), over, min_size: options.min_size };
         self.windows.insert(id, slot);
+        // Its parent closed first, which would have closed it too.
+        if over.is_some_and(|parent| !self.windows.contains_key(&parent)) {
+            self.close_window(id);
+        }
         WindowHandle::new(id, entity)
     }
 
@@ -619,11 +624,13 @@ impl App {
     /// dispatch through here. Returns whether a listener handled it. Called while an entity is
     /// being updated or a handler holds the window, another action's listener included, it waits
     /// for them to finish, since its own listeners may need either, and returns true for any open
-    /// window. Actions that wait run in the order they were dispatched.
+    /// window. Actions that wait run in the order they were dispatched, and before a
+    /// [`Self::close_window`] called after them. A listener that keeps dispatching its own action
+    /// panics; one that only passes it on calls [`Self::propagate`].
     pub fn dispatch_action(&mut self, window: WindowId, action: &dyn Action) -> bool {
         let Some(slot) = self.windows.get(&window) else { return false };
-        if self.leases > 0 || slot.window.is_none() || slot.tree.is_none() {
-            self.deferred.push((window, Deferred::Action(action.boxed_clone())));
+        if self.leases > 0 || !self.deferred.is_empty() || slot.window.is_none() || slot.tree.is_none() {
+            self.deferred.push_back((window, Deferred::Action(action.boxed_clone())));
             return true;
         }
         self.with_dispatch(window, false, |tree, app| tree.dispatch_action(action, app))
@@ -690,8 +697,8 @@ impl App {
     /// after [`Self::dispatch_action`] for an action that waits, and returns true.
     pub fn focus_id(&mut self, window: WindowId, id: &str) -> bool {
         let Some(slot) = self.windows.get(&window) else { return false };
-        if slot.tree.is_none() || self.deferred.iter().any(|(w, _)| *w == window) {
-            self.deferred.push((window, Deferred::Focus(id.to_owned())));
+        if slot.tree.is_none() || !self.deferred.is_empty() {
+            self.deferred.push_back((window, Deferred::Focus(id.to_owned())));
             return true;
         }
         self.focus_now(window, id)
@@ -946,10 +953,12 @@ impl App {
     }
 
     /// Closes the window, and the [`Floating`](crate::WindowKind::Floating) ones over it.
-    /// Called while an entity is being updated, it closes them when that update's effects run.
+    /// Called while an entity is being updated, or after an action that waits, it closes them
+    /// when the effects run, behind that action.
     pub fn close_window(&mut self, id: WindowId) {
-        if self.leases > 0 {
-            self.deferred_closes.push(id);
+        if self.leases > 0 || !self.deferred.is_empty() {
+            self.deferred.push_back((id, Deferred::Close));
+            self.flush_effects();
             return;
         }
         self.close_now(id);
@@ -1089,8 +1098,8 @@ impl App {
         // render; models need no frame and renders notifying themselves would loop.
         self.dirty.retain(|e| self.view_windows.contains_key(e));
         self.drag_frame();
-        // A render closed a window or dispatched an action.
-        if !self.deferred_closes.is_empty() || !self.deferred.is_empty() {
+        // A render closed or renamed a window, or dispatched an action.
+        if !self.deferred.is_empty() || !self.retitled.is_empty() {
             self.flush_effects();
         }
         self.drain_events();
@@ -1164,7 +1173,6 @@ impl App {
                     tree.reaffirm.insert(event.node);
                 }
             }
-            self.run_deferred();
             self.flush_effects();
         }
     }

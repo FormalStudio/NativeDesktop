@@ -52,13 +52,14 @@ let preview = cx.open_window(options, |_, cx| cx.new(Preview::new)).id();
 ```
 
 It opens centered over its parent, unless you pass `.origin(..)`, and closes with it. It has no
-minimize button.
+minimize button. If the parent has already closed, the new window closes at once and never shows.
 
 - macOS: a child window, which moves with its parent.
 - Wayland and X11: the parent is set with `xdg_toplevel.set_parent` or `WM_TRANSIENT_FOR`. The
   compositor or window manager places the window.
 - Windows: an owned window. It has no taskbar button and minimizes with its parent.
-- Web: Not available, because the page is one canvas.
+- Web: drawn in the page's canvas, centered on the page and above its parent, with a title bar and
+  a close button.
 
 ## Changing an open window
 
@@ -81,9 +82,12 @@ clone an `Entity` into each root. The pacing example opens two:
 
 To close a window, call `cx.close_window(id)`. You can call it and `cx.dispatch_action` inside an
 entity's update, an observer, a render, or another action's listener. They then run once it ends,
-actions in the order you dispatched them, so the window's views and the action's listeners can
-use the same entity. When a window has a `Window::on_should_close`
-handler, a close by the user goes to it first. For details, see [held closes](#held-closes).
+in the order you called them, so an action dispatched before a close still runs, and the window's
+views and the action's listeners can use the same entity. A listener that keeps dispatching its
+own action panics. To pass an action on to the elements around it, call `cx.propagate()`.
+
+When a window has a `Window::on_should_close` handler, a close by the user goes to it first. For
+details, see [held closes](#held-closes).
 
 ## Monitors and frame pacing
 

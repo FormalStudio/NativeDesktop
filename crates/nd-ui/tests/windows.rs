@@ -389,6 +389,41 @@ mod quick_look {
     }
 
     #[test]
+    fn a_floating_window_over_a_closed_parent_closes_at_once() {
+        let mut cx = TestApp::new();
+        let (main, _) = open(&mut cx);
+        let other = cx.open_window(WINDOW, |_, cx| cx.new(|_| Detail));
+        cx.close_window(main.id());
+        let late = floating(&mut cx, main.id());
+        assert_eq!(cx.window_ids().collect::<Vec<_>>(), [other.id()], "{late:?} did not open");
+        cx.set_window_title(late, "late");
+        // In one update, the close still waiting.
+        let third = cx.open_window(WINDOW, |_, cx| cx.new(|_| Detail)).id();
+        other.root().update(&mut cx, |_, cx| {
+            cx.close_window(third);
+            floating(cx, third);
+        });
+        cx.run_until_idle();
+        assert_eq!(cx.window_ids().collect::<Vec<_>>(), [other.id()]);
+    }
+
+    /// A render holds the window, so the title waits for the frame to give it back.
+    #[test]
+    fn a_title_set_by_a_render_shows_once_the_frame_ends() {
+        struct Named;
+        impl Render for Named {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                cx.set_window_title(window.id(), "one.png");
+                div()
+            }
+        }
+        let mut cx = TestApp::new();
+        let window = cx.open_window(WINDOW, |_, cx| cx.new(|_| Named)).id();
+        cx.frame();
+        assert_eq!(cx.window(window).expect("open").title().as_ref(), "one.png");
+    }
+
+    #[test]
     fn a_window_takes_a_new_size_and_title_while_it_is_open() {
         let mut cx = TestApp::new();
         let options = WindowOptions::main("preview").size(size(px(400.), px(300.))).min_size(size(px(200.), px(150.)));

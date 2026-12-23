@@ -14,7 +14,8 @@ and the one it moves to.
   changed their title in the taskbar and the window switcher.
 
 - `cx.close_window` and `cx.dispatch_action` can be called inside an entity's update. They run
-  when the update ends. Before, an observer or listener that used the same entity panicked.
+  in call order when the update ends. Before, an observer or listener that used the same entity
+  panicked.
 
 - An action dispatched by another action's listener runs after that listener, in order. Before,
   one dispatched from a key press did nothing. `focus_id` in a listener keeps its place among them.
