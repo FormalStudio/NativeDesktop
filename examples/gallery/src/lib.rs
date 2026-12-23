@@ -367,7 +367,7 @@ impl Render for Gallery {
         let title_size = theme.type_scale.title;
         let secondary = theme.text.secondary;
         let body = self.page_body(cx);
-        scaffold()
+        message::MessageDemo::menu_actions(scaffold(), &self.message)
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &OpenPalette, _, cx| {
                 this.palette_open = !this.palette_open;

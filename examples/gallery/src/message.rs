@@ -7,7 +7,7 @@ actions!(gallery_message, [Copy, MoreReactions]);
 
 #[derive(Clone, PartialEq, Debug, Action)]
 #[action(namespace = gallery_message, no_json)]
-struct React(SharedString);
+pub struct React(pub SharedString);
 
 const LINES: [&str; 3] = ["Dinner on Friday?", "Yes, eight o'clock works", "I'll book the terrace"];
 
@@ -28,6 +28,24 @@ impl MessageDemo {
     fn react(&mut self, emoji: SharedString, cx: &mut Context<Self>) {
         self.reaction = (self.reaction.as_ref() != Some(&emoji)).then_some(emoji);
         cx.notify();
+    }
+
+    /// Handles the menu's actions on `root`, the window's root element: a right-click leaves the
+    /// focus where it was, which is outside this view.
+    pub fn menu_actions<E: InteractiveElement>(root: E, message: &Entity<Self>) -> E {
+        let (react, more) = (message.clone(), message.clone());
+        root.on_action(move |e: &React, _, cx| react.update(cx, |this, cx| this.react(e.0.clone(), cx)))
+            .on_action(|_: &Copy, _, cx| nd::clipboard::write_text(cx, LINES[0]))
+            // docs:begin picker
+            .on_action(move |_: &MoreReactions, window, cx| {
+                let message = more.clone();
+                emoji_picker_at_menu().open(window, cx, move |emoji, cx| {
+                    if let Some(emoji) = emoji {
+                        message.update(cx, |this, cx| this.react(emoji, cx));
+                    }
+                });
+            })
+        // docs:end picker
     }
 }
 
@@ -50,18 +68,6 @@ impl Render for MessageDemo {
         let picked = this.clone();
         v_flex()
             .gap_2()
-            .on_action(cx.listener(|this, e: &React, _, cx| this.react(e.0.clone(), cx)))
-            .on_action(cx.listener(|_, _: &Copy, _, cx| nd::clipboard::write_text(cx, LINES[0])))
-            // docs:begin picker
-            .on_action(cx.listener(|_, _: &MoreReactions, window, cx| {
-                let this = cx.weak_entity();
-                emoji_picker_at_menu().open(window, cx, move |emoji, cx| {
-                    if let Some(emoji) = emoji {
-                        this.update(cx, |this, cx| this.react(emoji, cx));
-                    }
-                });
-            }))
-            // docs:end picker
             .child(
                 h_flex()
                     .gap_2()
