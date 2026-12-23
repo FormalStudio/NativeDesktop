@@ -57,11 +57,15 @@ above the button when there is too little space below and more room above. Retur
 `menu.above()` from the builder to open it from the top edge of a button in a footer.
 
 `.context_menu(build)` on any element adds a native menu that opens on right-click or Control-click.
-On Linux and Windows, the Menu key and Shift+F10 open the menu of the focused element, or of the
-nearest element around it that has one. In a list, they open the current row's menu. A key binding
-or focused control that uses the key takes precedence. The closure runs when the menu opens, so the
-items can depend on the current state. Each item dispatches an action, which reaches the focused
-view the same way a key binding does.
+On Linux, Windows, and the web, the Menu key and Shift+F10 open the menu of the focused element, or
+of the nearest element around it that has one. In a list, they open the current row's menu. A row
+out of view scrolls in first, and then only its own menu opens. A key binding or focused control
+that uses the key takes precedence. The closure runs when the menu opens, so the items can depend on
+the current state.
+
+Each item dispatches an action, which starts at the focused element and goes outwards, as from a key
+binding. A right-click doesn't move the focus, so the element with the menu is often not on that
+path. Put the `on_action` handlers on the window's root element.
 
 <!-- docs:snippet examples/overlays/src/main.rs#menu -->
 
@@ -88,6 +92,8 @@ button.
 `emoji_picker_at_menu()` opens one in the place of the context menu whose item was chosen:
 
 <!-- docs:snippet examples/gallery/src/message.rs#picker -->
+
+This handler answers a menu item, so it belongs on the window's root element too.
 
 The callback runs once, with the emoji in the chosen skin tone, or with `None` if the picker
 closes without a choice. Linux, Windows, and the web draw the picker: GNOME's emoji chooser

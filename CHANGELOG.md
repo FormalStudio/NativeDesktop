@@ -5,8 +5,8 @@ and the one it moves to.
 
 ## Unreleased
 
-- On Linux and Windows the Menu key and Shift+F10 open the context menu of the focused element or
-  list row, under it and with its first item highlighted.
+- On Linux, Windows and the web the Menu key and Shift+F10 open the context menu of the focused
+  element or list row, under it and with its first item highlighted.
 
 - On Adwaita under Linux the whole header bar moves the window, as in GTK: a press on a button,
   a window control or a custom item that travels past the desktop's drag threshold starts a window
@@ -20,7 +20,8 @@ and the one it moves to.
 - `WindowKind::Floating { parent }` opens a window that stays above its parent, such as a file
   preview. It opens centered over the parent and closes with it.
 
-- `cx.set_window_size(id, size)` changes the content size of an open window.
+- `cx.set_window_size(id, size)` changes the content size of an open window. `WindowCommand` has a
+  `Resize(Size)` for it and no longer implements `Eq` or `Hash`.
 
 - `cx.set_window_title` reaches the OS window on GPUI backends. Before, only grouped windows
   changed their title in the taskbar and the window switcher.
@@ -31,19 +32,23 @@ and the one it moves to.
 
 - An action dispatched by another action's listener runs after that listener, in order. Before,
   one dispatched from a key press did nothing. `focus_id` in a listener keeps its place among them.
+  More than 100,000 actions that each dispatch the next, in one go, are a loop and panic.
 
 - `cx.scroll_into_view` takes effect in the window's next frame and finds elements that the same
-  update adds. It no longer returns a `bool`. Remove any check of its result.
+  update adds. It returns nothing now, where it returned a `bool`. Remove any check of its result.
 
 - Context menus can hold a row of small icon or emoji buttons: `menu.buttons("Add Reaction",
   [MenuButton::emoji("Heart", "❤️", React)])`. Left and Right move along it, Enter runs a button,
-  and `.selected(true)` fills one. On macOS the row is a submenu.
+  and `.selected(true)` fills one. On macOS the row is a submenu. This adds a `Buttons` variant to
+  `MenuItem`: an exhaustive `match` needs an arm for it, and code that rewrites the actions of menu
+  items must also rewrite the ones in its `buttons`.
 
 - Drawn context menus take Home, End, Tab and Shift+Tab. Those keys, Page Up, Page Down, Insert,
   Delete and Backspace, alone or with Shift, no longer reach the app under an open menu.
 
 - `checked` in `MenuItem::Action` is an `Option<bool>`, `None` for an item that is no toggle.
-  `.checked(false)` now announces a toggle that is off. `MenuRow::Item` changed the same way.
+  `.checked(false)` now announces a toggle that is off. `MenuRow::Item` changed the same way, and
+  `MenuButton::selected` is an `Option<bool>` too.
 
 - `emoji_picker("id").open(window, cx, |emoji, cx| ..)` opens the emoji picker at any element, and
   `emoji_picker_at_menu()` in place of a context menu whose item was chosen. The skin tones can
