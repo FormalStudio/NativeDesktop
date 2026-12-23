@@ -409,8 +409,17 @@ impl Build<'_> {
                     };
                     let layer = pane.relative().bg(fill).rounded_tl(theme.radius.lg);
                     let edge = fluent.then(|| {
-                        let stroke = div().absolute().inset_0().rounded_tl(theme.radius.lg);
-                        stroke.border_t_1().border_l_1().border_color(card_stroke(&theme))
+                        let radius = theme.radius.lg;
+                        let line = div().size_full().rounded_tl(radius).border_t_1().border_l_1();
+                        let record = gpui::canvas(
+                            move |bounds, window, _| crate::occlusion::hairline(window, bounds, radius),
+                            |_, _, _, _| (),
+                        );
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(record.absolute().size_full())
+                            .child(line.border_color(card_stroke(&theme)))
                     });
                     (layer, Some(if fluent { theme.surface.base } else { theme.surface.layer }), edge)
                 }
