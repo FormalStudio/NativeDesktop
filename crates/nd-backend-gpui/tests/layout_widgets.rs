@@ -5,6 +5,9 @@
 //!
 //! `ND_UPDATE_GOLDENS=1` rewrites the goldens: `tests/goldens/<os>/layout-<view>-<scheme>.png`.
 
+// The header bar's window drags and titlebar actions are tested on Linux only.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
 mod common;
 
 use std::cell::RefCell;
