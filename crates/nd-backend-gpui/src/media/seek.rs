@@ -159,6 +159,7 @@ pub(super) fn seek_bar(
         let down = {
             let (sink, state, props, bounds) = (ctl.sink.clone(), state.clone(), props.clone(), ctl.bounds.clone());
             move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                crate::window_handle::keep(cx);
                 sink.take_focus(window, cx);
                 let Some(f) = fraction_at(&bounds, id, inset, event.position) else { return };
                 let seeked = state.borrow_mut().model.press(&props, f);

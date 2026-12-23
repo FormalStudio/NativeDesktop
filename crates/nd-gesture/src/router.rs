@@ -267,6 +267,11 @@ impl GestureRouter {
         self.arena.winner()
     }
 
+    /// The node whose drag won the current press.
+    pub fn pointer_drag(&self) -> Option<NodeId> {
+        self.arena.dragging()
+    }
+
     // Discrete gestures the OS recognizes (pinch, rotate, force click, smart zoom).
 
     /// Routes an OS-recognized gesture to the innermost node listening for it.

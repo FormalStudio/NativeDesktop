@@ -66,6 +66,9 @@ enum Kind {
     },
     /// A toolbar with a centred item that takes taps, a short leading run and a long trailing one.
     Centered,
+    /// A header bar of controls: a button, a path that takes taps, a card the user drags and a
+    /// search field, with a slider in the middle.
+    Handle,
     /// A window's chrome: a titled toolbar over a sidebar with a source list and the content.
     Chrome,
     SidebarHeading(bool),
@@ -221,6 +224,26 @@ impl Render for Scene {
                     .flexible_space()
                     .item(button("catch-up", "Catch Me Up"))
                     .item(button("call", "Call"));
+                return scaffold().toolbar(bar).content(text("Body")).into_any_element();
+            }
+            Kind::Handle => {
+                let push = |what: &'static str| {
+                    let log = self.log.clone();
+                    move || log.borrow_mut().clicks.push(what)
+                };
+                let (new, path, card, slid) = (push("new"), push("path"), push("card"), push("slider"));
+                let search = self
+                    .search
+                    .get_or_insert_with(|| cx.new(|_| TextFieldState::default().with_text("find me")))
+                    .clone();
+                let bar = toolbar()
+                    .title("Files")
+                    .item(button("new", "New").on_click(move |_: &ClickEvent, _, _| new()))
+                    .item(div().id("path").w(px(100.)).h(px(28.)).on_tap(move |_, _, _| path()))
+                    .item(div().id("card").w(px(40.)).h(px(28.)).on_drag(move |_, _, _| card()))
+                    .item(slider("volume", 0.5).on_change(move |_: &SliderChanged, _, _| slid()))
+                    .flexible_space()
+                    .persistent_search(search_field("find", &search).w(px(200.)));
                 return scaffold().toolbar(bar).content(text("Body")).into_any_element();
             }
             Kind::Search | Kind::PersistentSearch => {
@@ -459,6 +482,23 @@ impl OsHooks for EndControls {
     }
 }
 
+/// Counts what the window manager is asked for.
+#[derive(Clone, Default)]
+struct Asked {
+    moves: Rc<std::cell::Cell<usize>>,
+    menus: Rc<RefCell<Vec<(f32, f32)>>>,
+}
+
+impl OsHooks for Asked {
+    fn start_window_move(&self, _: &mut gpui::Window) {
+        self.moves.set(self.moves.get() + 1);
+    }
+
+    fn show_window_menu(&self, at: gpui::Point<gpui::Pixels>, _: &mut gpui::Window) {
+        self.menus.borrow_mut().push((at.x.as_f32(), at.y.as_f32()));
+    }
+}
+
 /// The row the host gives the window controls, as `nd-os-linux` fills it.
 #[derive(Clone, Default)]
 struct ControlRow(Rc<std::cell::Cell<nd_ui::Rect>>);
@@ -560,6 +600,39 @@ impl Opened {
             .map(|phase| SyntheticInput::Pointer { phase, at, button: MouseButton::Left, click_count: 1 })
             .collect();
         self.input(inputs);
+    }
+
+    fn centre(&self, id: &str) -> Point {
+        let b = self.node(id).bounds.unwrap_or_else(|| panic!("{id} laid out"));
+        Point { x: b.origin.x + b.size.width / 2., y: b.origin.y + b.size.height / 2. }
+    }
+
+    fn pointer(&mut self, phase: PointerPhase, at: Point, button: MouseButton, click_count: u32) {
+        self.input(vec![SyntheticInput::Pointer { phase, at, button, click_count }]);
+    }
+
+    /// The pointer moves with the primary button down, which a synthetic move does not say.
+    fn held_move(&mut self, to: Point) {
+        use nd_gpui::gpui::{Modifiers, MouseMoveEvent, PlatformInput, point, px};
+        let handle = self.host.window_handle(self.window).expect("gpui window");
+        let event = MouseMoveEvent {
+            position: point(px(to.x), px(to.y)),
+            pressed_button: Some(gpui::MouseButton::Left),
+            modifiers: Modifiers::default(),
+        };
+        self.cx.update(|cx| {
+            let _ = handle.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::MouseMove(event), cx));
+        });
+        settle(&mut self.cx, &self.host);
+    }
+
+    fn drag(&mut self, from: Point, (dx, dy): (f32, f32)) {
+        let to = Point { x: from.x + dx, y: from.y + dy };
+        self.input(vec![SyntheticInput::Drag { from, to, steps: 8 }]);
+    }
+
+    fn clicks(&self) -> Vec<&'static str> {
+        std::mem::take(&mut self.log.borrow_mut().clicks)
     }
 
     /// The divider's centre: the first pane's trailing edge plus half the hairline.
@@ -791,6 +864,118 @@ mod gate_m6 {
         assert!((centre - 400.).abs() < 1., "centred on the 800 pt window, not between its neighbours: {centre}");
         o.click(Point { x: centre, y: who.origin.y + who.size.height / 2. });
         assert_eq!(o.log.borrow().clicks, ["who"], "a tap on the centred item reaches it");
+    }
+
+    fn open_handle() -> (Opened, Asked) {
+        let asked = Asked::default();
+        (open_under(asked.clone(), Kind::Handle, Preset::Adwaita, Scheme::Light, 800.), asked)
+    }
+
+    /// The empty part of the handle's bar, between the slider and the search field.
+    fn empty(o: &Opened) -> Point {
+        let find = o.node("find").bounds.expect("find");
+        Point { x: find.origin.x - 24., y: find.origin.y + find.size.height / 2. }
+    }
+
+    /// `GtkWindowHandle`: up to `gtk-dnd-drag-threshold` a press on a header bar's control is a
+    /// click, past it the window moves and the control never hears of the release.
+    #[cfg(target_os = "linux")]
+    pub fn gpui_a_header_control_clicks_or_drags_the_window() {
+        let (mut o, asked) = open_handle();
+        for (id, says) in [("new", "new"), ("path", "path")] {
+            let at = o.centre(id);
+            o.click(at);
+            assert_eq!((o.clicks(), asked.moves.take()), (vec![says], 0), "{id} clicked");
+            o.drag(at, (3., 2.));
+            assert_eq!((o.clicks(), asked.moves.take()), (vec![says], 0), "{id} released within the threshold");
+            for by in [(40., 0.), (0., 9.), (-30., 20.)] {
+                o.drag(at, by);
+                assert_eq!((o.clicks(), asked.moves.take()), (vec![], 1), "{id} dragged by {by:?}");
+            }
+            o.click(at);
+            assert_eq!((o.clicks(), asked.moves.take()), (vec![says], 0), "{id} clicks again after a drag");
+        }
+        let at = empty(&o);
+        o.click(at);
+        o.drag(at, (6., 0.));
+        assert_eq!(asked.moves.take(), 0, "a press on the bar itself moves nothing before the threshold");
+        o.drag(at, (30., 0.));
+        assert_eq!(asked.moves.take(), 1);
+        // Back over the button in the same press, which the compositor swallowed the release of.
+        let new = o.centre("new");
+        o.pointer(PointerPhase::Down, new, MouseButton::Left, 1);
+        o.held_move(Point { x: new.x + 20., ..new });
+        assert_eq!(asked.moves.take(), 1);
+        o.held_move(new);
+        o.pointer(PointerPhase::Up, new, MouseButton::Left, 1);
+        assert_eq!((o.clicks(), asked.moves.take()), (vec![], 0), "one move for one press, and no click");
+        let body = Point { x: 300., y: 300. };
+        o.drag(body, (40., 0.));
+        assert_eq!(asked.moves.take(), 0, "the content is no handle");
+    }
+
+    /// The button a window move took the press from is drawn at rest again.
+    #[cfg(target_os = "linux")]
+    pub fn gpui_a_window_drag_lets_go_of_the_button() {
+        if crate::common::no_captures() {
+            return;
+        }
+        let (mut o, asked) = open_handle();
+        let at = o.centre("new");
+        let handle = o.host.window_handle(o.window).expect("window");
+        let shown = |o: &mut Opened| {
+            o.past_backdrop_fade();
+            let image = o.cx.capture_screenshot(handle).expect("capture");
+            let scale = image.width() as f32 / 800.;
+            // Inside the button's edge, clear of its label.
+            let b = o.node("new").bounds.expect("new");
+            image.get_pixel(((b.origin.x + 5.) * scale) as u32, (at.y * scale) as u32).0
+        };
+        let rest = shown(&mut o);
+        o.pointer(PointerPhase::Down, at, MouseButton::Left, 1);
+        assert_ne!(shown(&mut o), rest, "the button is drawn pressed");
+        o.held_move(Point { x: at.x + 20., ..at });
+        assert_eq!(asked.moves.take(), 1);
+        assert_eq!(shown(&mut o), rest, "the move took the press");
+    }
+
+    /// GTK's text entries and scales claim their press, and so does what the app drags.
+    #[cfg(target_os = "linux")]
+    pub fn gpui_header_controls_with_a_drag_keep_it() {
+        let (mut o, asked) = open_handle();
+        let slider = o.centre("volume");
+        o.drag(slider, (20., 0.));
+        assert_eq!(o.clicks().first(), Some(&"slider"));
+        let card = o.centre("card");
+        o.drag(card, (30., 0.));
+        assert_eq!(o.clicks().first(), Some(&"card"));
+        let find = o.node("find").bounds.expect("find");
+        let text = Point { x: find.origin.x + find.size.width / 2., y: find.origin.y + find.size.height / 2. };
+        o.drag(text, (-90., 0.));
+        assert_eq!(asked.moves.take(), 0, "no window moved");
+        o.keys(&["x"]);
+        let typed = o.node("find").value.map(|v| v.to_string()).unwrap_or_default();
+        assert!(typed.len() < "find me".len(), "the drag selected text, which the key replaced: {typed:?}");
+    }
+
+    /// A secondary press opens the window manager's menu, over a button too, except where
+    /// something keeps the press.
+    #[cfg(target_os = "linux")]
+    pub fn gpui_header_bar_opens_the_window_menu() {
+        let (mut o, asked) = open_handle();
+        let at = empty(&o);
+        let new = o.centre("new");
+        for at in [at, new] {
+            o.pointer(PointerPhase::Down, at, MouseButton::Right, 1);
+            o.pointer(PointerPhase::Up, at, MouseButton::Right, 1);
+        }
+        assert_eq!(asked.menus.take(), [(at.x, at.y), (new.x, new.y)]);
+        let find = o.centre("find");
+        for at in [find, Point { x: 300., y: 300. }] {
+            o.pointer(PointerPhase::Down, at, MouseButton::Right, 1);
+            o.pointer(PointerPhase::Up, at, MouseButton::Right, 1);
+        }
+        assert_eq!(asked.menus.take(), [], "neither over a text field nor over the content");
     }
 
     pub fn gpui_status_page_lays_out_centred() {
@@ -1992,6 +2177,17 @@ fn main() {
             "gate_m6::gpui_toolbar_shows_a_title_in_an_empty_leading_run",
             gate_m6::gpui_toolbar_shows_a_title_in_an_empty_leading_run,
         ),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m6::gpui_a_header_control_clicks_or_drags_the_window",
+            gate_m6::gpui_a_header_control_clicks_or_drags_the_window,
+        ),
+        #[cfg(target_os = "linux")]
+        ("gate_m6::gpui_a_window_drag_lets_go_of_the_button", gate_m6::gpui_a_window_drag_lets_go_of_the_button),
+        #[cfg(target_os = "linux")]
+        ("gate_m6::gpui_header_controls_with_a_drag_keep_it", gate_m6::gpui_header_controls_with_a_drag_keep_it),
+        #[cfg(target_os = "linux")]
+        ("gate_m6::gpui_header_bar_opens_the_window_menu", gate_m6::gpui_header_bar_opens_the_window_menu),
         ("gate_m6::gpui_alert_keys_answer_once", gate_m6::gpui_alert_keys_answer_once),
         ("gate_m6::gpui_alert_in_the_semantic_tree", gate_m6::gpui_alert_in_the_semantic_tree),
         ("gate_m6::gpui_alert_destructive_paints_danger", gate_m6::gpui_alert_destructive_paints_danger),

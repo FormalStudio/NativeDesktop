@@ -506,6 +506,7 @@ impl Inner {
             let mut groups = inner.groups.borrow_mut();
             match input {
                 BarInput::Press(i, at) => {
+                    crate::window_handle::keep(cx);
                     groups.select(surface, tab);
                     let rect = groups.surfaces[&surface].layout.borrow().tabs.get(i).copied().unwrap_or_default();
                     let at = point_of(at);

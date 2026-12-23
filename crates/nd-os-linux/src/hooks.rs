@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use nd_backend_gpui::occlusion::Occluding;
-use nd_backend_gpui::{ChromeContext, FrameRequest, Look, OsHooks, icon_glyph};
+use nd_backend_gpui::{ChromeContext, FrameRequest, Look, OsHooks, icon_glyph, window_handle};
 use nd_core::{FrameTime, WindowId};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
@@ -132,6 +132,7 @@ impl LinuxHooks {
             .gap(px(m.spacing - 2. * m.margin))
             .opacity(control_opacity(gpui_window.is_window_active(), cx.in_title_row))
             .children(controls.iter().map(|c| button(*c)))
+            .child(window_handle())
     }
 }
 

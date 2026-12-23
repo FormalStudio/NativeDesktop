@@ -163,6 +163,7 @@ pub(crate) fn slider(b: &Build, id: NodeId, p: &SliderProps, window: &mut Window
     let down = {
         let (sink, drag, track, bounds) = (ctl.sink.clone(), drag.clone(), track.clone(), ctl.bounds.clone());
         move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+            crate::window_handle::keep(cx);
             sink.take_focus(window, cx);
             *drag.borrow_mut() = Drag { dragging: true, reported: None };
             if let Some(v) = track.value_at(&bounds, event.position) {

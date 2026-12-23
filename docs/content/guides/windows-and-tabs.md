@@ -101,6 +101,10 @@ screen also hides the controls.
 double click zooms the window on macOS and maximizes it on other platforms. Buttons and other
 interactive children keep their clicks.
 
+On GNOME a header bar drags as GTK's does, `drag_region()` and `toolbar()` alike. The move starts
+once a press travels 8 px, wherever it began, and a button under it never clicks. Text fields,
+sliders, tabs and draggable items keep their own drags. A right click opens the window menu.
+
 ### Titlebar insets
 
 With `Titlebar::Custom`, you draw the title row, and `titlebar()` reserves the space that the OS

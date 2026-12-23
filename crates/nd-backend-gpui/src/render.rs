@@ -1225,6 +1225,7 @@ impl<'a> Build<'a> {
                 d = d.on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, _, cx| {
                     let origin = bounds.borrow().get(&id).map_or(nd_core::Point::default(), |b| b.origin);
                     let (x, y) = (event.position.x.as_f32() - origin.x, event.position.y.as_f32() - origin.y);
+                    crate::window_handle::keep(cx);
                     emit.emit(ContextMenuRequested { node: id, x, y });
                     wake(cx);
                     cx.stop_propagation();
@@ -1250,18 +1251,25 @@ impl<'a> Build<'a> {
         let mut d = div().id(ElementId::Integer(id.0));
         d.style().refine(&style);
         let _ = window;
-        d.window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                if event.click_count >= 2 {
-                    // macOS follows AppleActionOnDoubleClick; elsewhere a double click maximizes.
-                    if cfg!(target_os = "macos") { window.titlebar_double_click() } else { window.zoom_window() }
-                } else {
-                    start_window_move(window);
-                }
-            })
-            .children(children)
-            .into_any_element()
+        let d = d.window_control_area(WindowControlArea::Drag);
+        if crate::window_handle::applies(self.theme().preset) {
+            return d
+                .on_mouse_down(MouseButton::Left, crate::window_handle::press_bar)
+                .children(children)
+                .child(crate::window_handle::handle_of(Some(id)))
+                .into_any_element();
+        }
+        d.on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            if event.click_count >= 2 {
+                // macOS follows AppleActionOnDoubleClick; elsewhere a double click maximizes.
+                if cfg!(target_os = "macos") { window.titlebar_double_click() } else { window.zoom_window() }
+            } else {
+                start_window_move(window);
+            }
+        })
+        .children(children)
+        .into_any_element()
     }
 
     /// Reports the div's laid-out size (`nd_ui::Resized`) when it changes, from a canvas filling
@@ -1649,6 +1657,10 @@ pub(crate) fn press_title_bar(event: &gpui::MouseDownEvent, window: &mut gpui::W
 /// is out, so a tier 3 test moves the pointer only after the compositor can follow it.
 pub(crate) fn start_window_move(window: &mut gpui::Window) {
     window.start_window_move();
+    report_window_move();
+}
+
+pub(crate) fn report_window_move() {
     if std::env::var_os("ND_DIAG_WINDOW").is_some_and(|v| v == "1") {
         eprintln!("nd: window move");
     }

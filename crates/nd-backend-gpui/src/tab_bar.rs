@@ -328,6 +328,7 @@ fn menu_press(
     let on_input = on_input.clone();
     move |event, window, cx| {
         cx.stop_propagation();
+        crate::window_handle::keep(cx);
         on_input(BarInput::Menu(i, event.position), window, cx);
     }
 }
@@ -938,7 +939,12 @@ pub(crate) fn tab_bar_at(
         }
         None => bar_row.child(row).children(ends),
     };
-    if bar.drag_region {
+    if bar.drag_region && crate::window_handle::applies(theme.preset) {
+        bar_row = bar_row
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, crate::window_handle::press_bar)
+            .child(crate::window_handle::window_handle());
+    } else if bar.drag_region {
         bar_row = bar_row.window_control_area(WindowControlArea::Drag).on_mouse_down(
             MouseButton::Left,
             |event: &MouseDownEvent, window, cx| {

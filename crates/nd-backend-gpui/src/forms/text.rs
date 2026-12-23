@@ -1183,6 +1183,7 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
         let (editor, sink) = (editor.clone(), ctl.sink.clone());
         move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
             let mut e = editor.borrow_mut();
+            crate::window_handle::keep(cx);
             // Ticking a box leaves focus where it was, so an unfocused area stays concealed.
             if event.click_count == 1
                 && !event.modifiers.shift
@@ -1283,6 +1284,7 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
         .track_focus(ctl.focus())
         .cursor(CursorStyle::IBeam)
         .on_mouse_down(MouseButton::Left, down)
+        .on_mouse_down(MouseButton::Right, |_, _, cx| crate::window_handle::keep(cx))
         .on_mouse_move(moved)
         .on_mouse_up(MouseButton::Left, up.clone())
         .on_mouse_up_out(MouseButton::Left, up);
@@ -1372,7 +1374,8 @@ fn peek_button(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>) -> impl IntoE
     let look = ctl.look;
     let held = |editor: &Rc<std::cell::RefCell<Editor>>, on: bool| {
         let editor = editor.clone();
-        move |_: &gpui::MouseDownEvent, window: &mut Window, _: &mut App| {
+        move |_: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+            crate::window_handle::keep(cx);
             editor.borrow_mut().peek = on;
             window.refresh();
         }

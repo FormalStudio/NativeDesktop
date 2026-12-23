@@ -100,6 +100,16 @@ pub trait OsHooks: 'static {
         None
     }
 
+    /// Hands the held press to the OS, which moves the window until the release.
+    fn start_window_move(&self, gpui_window: &mut gpui::Window) {
+        gpui_window.start_window_move();
+    }
+
+    /// Opens the window manager's menu for the window at `at`, in window coordinates.
+    fn show_window_menu(&self, at: gpui::Point<gpui::Pixels>, gpui_window: &mut gpui::Window) {
+        gpui_window.show_window_menu(at);
+    }
+
     /// The OS draws a material behind the window (Mica), so the window's root paints no surface
     /// of its own and the material shows wherever the app's content is not filled.
     fn backdrop(&self, _window: WindowId) -> bool {

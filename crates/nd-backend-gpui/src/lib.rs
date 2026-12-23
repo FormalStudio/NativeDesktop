@@ -38,6 +38,7 @@ mod strip_keys;
 pub mod tab_bar;
 mod tree_motion;
 mod virtual_list;
+mod window_handle;
 mod window_tabs;
 
 pub use backend::{ActivationListener, FileDropListener, GpuiBackend};
@@ -49,4 +50,5 @@ pub use host::{AppJob, AppSender, GpuiHost, HostBuilder, NdView, prefer_x11, run
 pub use os::{ChromeContext, FrameRequest, NoOsHooks, OsHooks};
 pub use overlay::{GpuiChrome, MenuResponse, MenuRow};
 pub use render::Look;
+pub use window_handle::window_handle;
 pub use window_tabs::{TabGroup, user_close};

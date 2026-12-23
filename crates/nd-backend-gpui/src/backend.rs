@@ -1109,6 +1109,13 @@ impl GpuiBackend {
         }
     }
 
+    /// Whether a draggable node inside `header` won the window's current press.
+    pub(crate) fn drag_in(&self, id: WindowId, header: NodeId) -> bool {
+        let nodes = &self.state.borrow().nodes;
+        let dragged = self.gestures.pointer_drag(id);
+        std::iter::successors(dragged, |at| nodes.get(at)?.parent).any(|at| at == header)
+    }
+
     /// Brings `node` into view: its list scrolls to its row, and every scroll view around it
     /// scrolls along the axes it scrolls until the node's last laid-out frame shows whole (its
     /// leading edge where it is larger than the view).

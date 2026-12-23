@@ -5,6 +5,11 @@ and the one it moves to.
 
 ## Unreleased
 
+- On Adwaita under Linux the whole header bar moves the window, as in GTK: a press on a button,
+  a window control or a custom item that travels more than 8 px starts a window move and never
+  clicks. Text fields, sliders, tabs and `.draggable()` items keep their own drags. A right click
+  on the bar opens the window menu.
+
 - On Wayland a window stays drawn as active while the compositor moves it or shows the
   overview: it follows the toplevel's `activated` state, no longer the keyboard focus.
 

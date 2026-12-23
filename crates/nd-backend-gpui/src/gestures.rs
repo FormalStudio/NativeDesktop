@@ -490,6 +490,11 @@ impl Gestures {
         }
     }
 
+    /// The node whose drag won the window's current press.
+    pub fn pointer_drag(&self, window: WindowId) -> Option<NodeId> {
+        self.windows.borrow().get(&window)?.router.pointer_drag()
+    }
+
     /// A middle or navigation button, pressed or released.
     pub fn button(
         &self,

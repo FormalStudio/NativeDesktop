@@ -119,6 +119,11 @@ impl Arena {
         self.winner.map(|i| self.members[i].node)
     }
 
+    /// The node whose drag won the current press.
+    pub fn dragging(&self) -> Option<NodeId> {
+        self.winner.map(|i| &self.members[i]).filter(|m| m.kind() == GestureKind::Drag).map(|m| m.node)
+    }
+
     pub fn is_active(&self) -> bool {
         !self.members.is_empty()
     }

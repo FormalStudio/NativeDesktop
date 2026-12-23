@@ -254,6 +254,8 @@ mod gate_m2 {
         input.sync().unwrap();
         std::thread::sleep(Duration::from_millis(50));
         input.button(true);
+        // GTK's header bar moves the window once the press is a drag.
+        input.move_to(target.0 + 10., target.1);
         input.sync().unwrap();
         assert!(
             probe.wait_for("nd: window move", Duration::from_secs(3)),
