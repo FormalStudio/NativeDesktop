@@ -17,6 +17,7 @@ use nd_gpui::gpui::{
 use nd_ui::backend::Backend;
 use nd_ui::prelude::*;
 use nd_ui::{InputCounts, KeyBinding, Keystroke, SemanticNode, SurfaceSource, WindowId};
+use nd_virtual::{ListState, Selection, column, table};
 
 gpui::actions!(test, [Chosen]);
 
@@ -31,6 +32,7 @@ struct Scene {
     under: u32,
     chosen: u32,
     taps: u32,
+    files: Option<ListState<u32>>,
     log: Rc<RefCell<Vec<String>>>,
 }
 
@@ -123,6 +125,34 @@ impl Render for Scene {
                                     },
                                 )))
                                 .when(field, |v| v.child(nd_components::forms::text_field("cover-field").w(px(100.)))),
+                        ),
+                )
+            })
+            .when_some(self.files.clone(), |d, files| {
+                d.child(
+                    v_flex()
+                        .id("files-zone")
+                        .absolute()
+                        .top(px(10.))
+                        .left(px(320.))
+                        .w(px(240.))
+                        .h(px(200.))
+                        .context_menu(|menu, _, _| menu.item("All Files", Chosen))
+                        .child(div().id("path").focusable().h(px(20.)).child(text("path")))
+                        .child(
+                            table("files", &files, vec![column("name", "Name").width(240.)], |row: u32, _, _, _| {
+                                div().id(format!("file-{row}")).h(px(24.)).child(format!("file-{row}")).when(
+                                    row == 2,
+                                    |d| {
+                                        d.context_menu(|menu, _, _| {
+                                            menu.entry(MenuItem::action("Open", Chosen).enabled(false))
+                                                .item("Rename", Chosen)
+                                        })
+                                    },
+                                )
+                            })
+                            .selection(Selection::Multiple)
+                            .h(px(150.)),
                         ),
                 )
             })
@@ -506,6 +536,85 @@ mod gate_m4_overlays {
         assert_eq!(texts.iter().filter(|t| *t == "Ctrl+K").count(), 2, "a shortcut beside each bound row in {texts:?}");
     }
 
+    /// The Menu key and Shift-F10 open the menu of the focused element, or of what holds it, under
+    /// that element, with the keyboard on the first item it can choose.
+    #[cfg(not(target_os = "macos"))]
+    pub fn gpui_the_menu_keys_open_the_focused_elements_menu() {
+        for preset in [nd_theme::Preset::Adwaita, nd_theme::Preset::Fluent, nd_theme::Preset::MacOs] {
+            let mut o = open();
+            o.host.backend().set_theme(nd_theme::ThemeRegistry::new(preset));
+            key(&mut o, "menu");
+            assert_eq!(menu_rows(&o), None, "{preset:?}: nothing has the focus");
+
+            let scene = o.scene.clone();
+            o.cx.update(|cx| {
+                o.host.update(cx, |app| {
+                    scene.update(app, |s, cx| {
+                        let mut files = ListState::new(cx);
+                        files.set_items(0..40, cx);
+                        s.files = Some(files);
+                        cx.notify();
+                    })
+                })
+            });
+            settle(&mut o.cx, &o.host);
+            focus(&mut o, "path");
+            for name in ["menu", "shift-f10"] {
+                key(&mut o, name);
+                assert_eq!(menu_rows(&o), Some(vec!["All Files".into()]), "{preset:?}: {name}");
+                opens_under(&o, "path");
+                key(&mut o, name);
+                assert_eq!(menu_rows(&o), Some(vec!["All Files".into()]), "{preset:?}: {name} on the open menu");
+                key(&mut o, "escape");
+                assert_eq!(menu_rows(&o), None);
+            }
+            key(&mut o, "f10");
+            key(&mut o, "ctrl-shift-f10");
+            assert_eq!(menu_rows(&o), None, "{preset:?}: other chords open nothing");
+
+            focus(&mut o, "files");
+            key(&mut o, "down");
+            key(&mut o, "menu");
+            assert_eq!(
+                menu_rows(&o),
+                Some(vec!["All Files".into()]),
+                "{preset:?}: a row without a menu has its list's"
+            );
+            opens_under(&o, "file-0");
+            key(&mut o, "escape");
+            key(&mut o, "down");
+            key(&mut o, "down");
+            key(&mut o, "shift-f10");
+            assert_eq!(menu_rows(&o), Some(vec!["Open".into(), "Rename".into()]), "{preset:?}: the row's own menu");
+            opens_under(&o, "file-2");
+            key(&mut o, "enter");
+            assert_eq!(o.host.read(|app| o.scene.read(app).chosen), 1, "{preset:?}: the first enabled item ran");
+
+            // A right click leaves the keyboard on no item.
+            let row = center(&o.host, o.window, "file-2");
+            post(&mut o, click(row, GpuiButton::Right));
+            key(&mut o, "enter");
+            assert_eq!(o.host.read(|app| o.scene.read(app).chosen), 1, "{preset:?}: a right click highlights nothing");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn focus(o: &mut Opened, id: &str) {
+        assert!(o.cx.update(|cx| o.host.update(cx, |app| app.focus_id(o.window, id))), "{id} takes the focus");
+        settle(&mut o.cx, &o.host);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn opens_under(o: &Opened, id: &str) {
+        let of = by_test_id(&o.host, o.window, id).and_then(|n| n.bounds).expect("bounds");
+        let menu = o.host.read(|app| {
+            let tree = app.semantic_window(o.window).expect("window");
+            tree.root.children.iter().find(|n| n.kind == "Menu").and_then(|n| n.bounds).expect("menu")
+        });
+        let (dx, dy) = (menu.origin.x - of.origin.x, menu.origin.y - (of.origin.y + of.size.height));
+        assert!(dx.abs() <= 16. && dy.abs() <= 4., "the menu at {menu:?} opens under {id} at {of:?}");
+    }
+
     /// A submenu opens beside its row on hover, and its items dispatch like the menu's own.
     pub fn gpui_context_submenu_opens_on_hover() {
         let mut o = open();
@@ -738,6 +847,11 @@ fn main() {
         (
             "gate_m4_overlays::gpui_context_menu_rows_show_their_shortcut",
             gate_m4_overlays::gpui_context_menu_rows_show_their_shortcut,
+        ),
+        #[cfg(not(target_os = "macos"))]
+        (
+            "gate_m4_overlays::gpui_the_menu_keys_open_the_focused_elements_menu",
+            gate_m4_overlays::gpui_the_menu_keys_open_the_focused_elements_menu,
         ),
         (
             "gate_m4_overlays::gpui_context_submenu_opens_on_hover",

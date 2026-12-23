@@ -56,10 +56,12 @@ innermost overlay.
 above the button when there is too little space below and more room above. Return
 `menu.above()` from the builder to open it from the top edge of a button in a footer.
 
-`.context_menu(build)` on any element adds a native menu that opens on right-click, Control-click,
-or the menu key. The closure runs when the menu opens, so the items can depend on the current
-state. Each item dispatches an action, which reaches the focused view the same way a key binding
-does.
+`.context_menu(build)` on any element adds a native menu that opens on right-click or Control-click.
+On Linux and Windows, the Menu key and Shift+F10 open the menu of the focused element, or of the
+nearest element around it that has one. In a list, they open the current row's menu. A key binding
+or focused control that uses the key takes precedence. The closure runs when the menu opens, so the
+items can depend on the current state. Each item dispatches an action, which reaches the focused
+view the same way a key binding does.
 
 <!-- docs:snippet examples/overlays/src/main.rs#menu -->
 

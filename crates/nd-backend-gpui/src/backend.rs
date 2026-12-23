@@ -64,6 +64,8 @@ pub(crate) struct State {
     pending: Vec<(WindowId, gpui::PlatformInput)>,
     /// Each window's open drawn context menu.
     pub menus: HashMap<WindowId, crate::overlay::MenuOverlay>,
+    /// Windows whose keyboard asked for the menu about to open: it opens on its first item.
+    pub keyed_menus: std::collections::HashSet<WindowId>,
     /// Menu items chosen since the last pump, dispatched from the window's focused node.
     pub actions: Vec<(WindowId, Box<dyn gpui::Action>)>,
     /// Windows whose next mouse release ends a press an overlay backdrop consumed.
@@ -210,6 +212,7 @@ impl GpuiBackend {
                 menus: HashMap::new(),
                 actions: Vec::new(),
                 swallow_up: Default::default(),
+                keyed_menus: Default::default(),
                 theme: ThemeRegistry::new(Preset::current()),
                 platform_scheme: None,
                 theme_listener: None,

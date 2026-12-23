@@ -493,7 +493,10 @@ impl Inner {
                 return;
             }
             let focused = inner.app.try_borrow().ok().and_then(|app| app.focused(id));
-            if focused.is_some_and(|node| inner.backend.strip_key(id, node, &event.keystroke)) {
+            if focused.is_some_and(|node| {
+                inner.backend.strip_key(id, node, &event.keystroke)
+                    || inner.backend.context_menu_key(id, node, &event.keystroke)
+            }) {
                 cx.stop_propagation();
                 window.refresh();
                 (inner.wake())(cx);

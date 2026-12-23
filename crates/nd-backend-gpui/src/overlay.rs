@@ -1722,7 +1722,9 @@ impl GpuiBackend {
     }
 
     pub(crate) fn clear_swallow(&self, window: WindowId) {
-        self.state.borrow_mut().swallow_up.remove(&window);
+        let mut state = self.state.borrow_mut();
+        state.swallow_up.remove(&window);
+        state.keyed_menus.remove(&window);
     }
 
     pub(crate) fn take_swallow(&self, window: WindowId) -> bool {
@@ -1772,6 +1774,10 @@ impl ChromeServices for GpuiChrome {
         let replaced = {
             let mut state = self.0.state.borrow_mut();
             state.dirty.insert(window);
+            if state.keyed_menus.remove(&window) {
+                overlay.hot = step(&overlay.innermost(), None, true);
+                overlay.land();
+            }
             state.menus.insert(window, overlay)
         };
         if let Some(old) = replaced {

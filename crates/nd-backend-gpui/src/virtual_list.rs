@@ -81,6 +81,13 @@ pub struct Presenter {
     pub(crate) drop_line: Option<f32>,
 }
 
+impl Presenter {
+    /// The row a context menu asked for by the keyboard belongs to.
+    pub(crate) fn menu_row(&self, selected: &[RowId]) -> Option<RowId> {
+        self.cursor.filter(|row| selected.contains(row)).or(selected.last().copied())
+    }
+}
+
 type HighlightKey = (RowId, usize, Option<(NodeId, usize)>);
 
 struct Scroll {

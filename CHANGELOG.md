@@ -5,6 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
+- On Linux and Windows the Menu key and Shift+F10 open the context menu of the focused element or
+  list row, under it and with its first item highlighted.
+
 - On Adwaita under Linux the whole header bar moves the window, as in GTK: a press on a button,
   a window control or a custom item that travels past the desktop's drag threshold starts a window
   move and never clicks. Text fields, sliders, tabs and `.draggable()` items keep their own drags.
