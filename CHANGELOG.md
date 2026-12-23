@@ -5,6 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
+- On Wayland a window stays drawn as active while the compositor moves it or shows the
+  overview: it follows the toplevel's `activated` state, no longer the keyboard focus.
+
 - Adwaita lists, tables, grids and scroll views show an overlay scrollbar during scrolling
   and pointer movement. Hover over the indicator to widen it and drag the thumb. Wheel and
   touchpad scrolling work over the bar. Click the track to move the thumb to the pointer or

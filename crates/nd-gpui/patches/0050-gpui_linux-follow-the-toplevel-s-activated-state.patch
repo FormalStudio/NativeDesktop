@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Wed, 23 Dec 2026 10:49:34 +0000
+Subject: [PATCH] gpui_linux: follow the toplevel's activated state
+
+---
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+index 4fe4a2e..42ccffe 100644
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -101,6 +101,73 @@ impl rwh::HasDisplayHandle for RawWindow {
+     }
+ }
+ 
++/// Whether a window is the active one, and whether it has the keyboard, which input methods
++/// follow. Mutter takes the keyboard away while it moves a window or shows the overview and leaves
++/// the toplevel `activated`. Popups and layer surfaces have no such state and are active while
++/// they have the keyboard.
++#[derive(Default)]
++struct Activity {
++    activated: bool,
++    keyboard: bool,
++}
++
++impl Activity {
++    fn active(&self) -> bool {
++        self.activated || self.keyboard
++    }
++
++    /// A configure's `activated` state. Returns the active state to report, if it changed.
++    fn configured(&mut self, activated: bool) -> Option<bool> {
++        let was = self.active();
++        self.activated = activated;
++        (self.active() != was).then(|| self.active())
++    }
++
++    /// The keyboard entered or left. Entering always reports: back in a window that stayed active
++    /// (its dialog closed), it makes that window the app's active one again.
++    fn keyboard(&mut self, focus: bool) -> Option<bool> {
++        let was = self.active();
++        self.keyboard = focus;
++        (focus || self.active() != was).then(|| self.active())
++    }
++}
++
++#[cfg(test)]
++mod activity_tests {
++    use super::Activity;
++
++    #[test]
++    fn a_window_stays_active_while_a_move_holds_the_keyboard() {
++        let mut window = Activity::default();
++        assert_eq!(window.keyboard(true), Some(true));
++        assert_eq!(window.configured(true), None);
++        // The compositor starts the move, then ends it.
++        assert_eq!(window.keyboard(false), None);
++        assert!(window.active() && !window.keyboard);
++        assert_eq!(window.keyboard(true), Some(true));
++    }
++
++    #[test]
++    fn a_window_goes_inactive_once_another_is_activated() {
++        for keyboard_first in [true, false] {
++            let mut window = Activity { activated: true, keyboard: true };
++            let reports = if keyboard_first {
++                [window.keyboard(false), window.configured(false)]
++            } else {
++                [window.configured(false), window.keyboard(false)]
++            };
++            assert_eq!(reports, [None, Some(false)]);
++        }
++    }
++
++    #[test]
++    fn a_popup_is_active_with_the_keyboard() {
++        let mut popup = Activity::default();
++        assert_eq!(popup.keyboard(true), Some(true));
++        assert_eq!(popup.keyboard(false), Some(false));
++    }
++}
++
+ /// Configures in arrival order. Each one's `gpui::Configure` is made when it arrives, against
+ /// what the window had committed then, so its place among the window's own resizes is fixed
+ /// there. Throttling interactive resizes to one per frame holds back only applying it; a newer
+@@ -257,12 +324,13 @@ pub struct WaylandWindowState {
+     window_bounds: Bounds<Pixels>,
+     client: WaylandClientStatePtr,
+     handle: AnyWindowHandle,
+-    active: bool,
++    activity: Activity,
+     hovered: bool,
+     redraw_requested: bool,
+     presentation: PresentationState,
+     pending_frame_callback: Option<wl_callback::WlCallback>,
+     in_progress_configure: Option<InProgressConfigure>,
++    in_progress_activated: Option<bool>,
+     /// Configures as they arrive. An interactive-resize configure that arrives before the frame
+     /// for the previous one is held and acked when the next frame applies it, so the ack always
+     /// goes out with a buffer of the acked size: acking it right away let the compositor draw the
+@@ -824,6 +892,7 @@ impl WaylandWindowState {
+             tiling: Tiling::default(),
+             window_bounds: options.bounds,
+             in_progress_configure: None,
++            in_progress_activated: None,
+             configures: Configures::default(),
+             live_resize: false,
+             viewport_source: None,
+@@ -831,7 +900,7 @@ impl WaylandWindowState {
+             client,
+             appearance,
+             handle,
+-            active: false,
++            activity: Activity::default(),
+             hovered: false,
+             redraw_requested: false,
+             presentation: PresentationState::Unpresented,
+@@ -1308,7 +1377,7 @@ impl WaylandWindowStatePtr {
+ 
+     fn update_ime_enabled(&self) {
+         let mut state = self.state.borrow_mut();
+-        if !state.active {
++        if !state.activity.keyboard {
+             return;
+         }
+         let client = state.client.clone();
+@@ -1370,6 +1439,10 @@ impl WaylandWindowStatePtr {
+             if let Some((serial, configure)) = now {
+                 self.apply_configure(serial, configure);
+             }
++            let activated = self.state.borrow_mut().in_progress_activated.take();
++            if let Some(activated) = activated {
++                self.report_active(|activity| activity.configured(activated));
++            }
+         }
+     }
+ 
+@@ -1491,6 +1564,7 @@ impl WaylandWindowStatePtr {
+                 let mut fullscreen = false;
+                 let mut maximized = false;
+                 let mut resizing = false;
++                let mut activated = false;
+                 let mut visibility = WindowVisibility::Visible;
+ 
+                 for state in states {
+@@ -1502,6 +1576,7 @@ impl WaylandWindowStatePtr {
+                             fullscreen = true;
+                         }
+                         xdg_toplevel::State::Resizing => resizing = true,
++                        xdg_toplevel::State::Activated => activated = true,
+                         xdg_toplevel::State::Suspended => visibility = WindowVisibility::Hidden,
+                         xdg_toplevel::State::TiledTop => {
+                             tiling.top = true;
+@@ -1526,6 +1601,7 @@ impl WaylandWindowStatePtr {
+                 }
+ 
+                 let mut state = self.state.borrow_mut();
++                state.in_progress_activated = Some(activated);
+                 state.in_progress_configure = Some(InProgressConfigure {
+                     size,
+                     fullscreen,
+@@ -1864,14 +1940,19 @@ impl WaylandWindowStatePtr {
+     }
+ 
+     pub fn set_focused(&self, focus: bool) {
+-        self.state.borrow_mut().active = focus;
++        self.report_active(|activity| activity.keyboard(focus));
++    }
++
++    fn report_active(&self, change: impl FnOnce(&mut Activity) -> Option<bool>) {
++        let change = change(&mut self.state.borrow_mut().activity);
++        let Some(active) = change else { return };
+         let callback = self.callbacks.borrow_mut().active_status_change.take();
+         if let Some(mut fun) = callback {
+-            fun(focus);
++            fun(active);
+             self.callbacks.borrow_mut().active_status_change = Some(fun);
+         }
+         if let Some(adapter) = self.state.borrow_mut().accesskit_adapter.as_mut() {
+-            adapter.update_window_focus_state(focus);
++            adapter.update_window_focus_state(active);
+         }
+     }
+ 
+@@ -2158,7 +2239,7 @@ impl PlatformWindow for WaylandWindow {
+     fn request_attention(&self) {}
+ 
+     fn is_active(&self) -> bool {
+-        self.borrow().active
++        self.borrow().activity.active()
+     }
+ 
+     fn visibility(&self) -> WindowVisibility {
+@@ -2582,7 +2663,7 @@ impl PlatformWindow for WaylandWindow {
+ 
+     fn update_ime_position(&self, bounds: Bounds<Pixels>) {
+         let state = self.borrow();
+-        if !state.active {
++        if !state.activity.keyboard {
+             return;
+         }
+         state.client.update_ime_position(bounds);
+

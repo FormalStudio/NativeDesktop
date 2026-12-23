@@ -49,3 +49,4 @@
 0047-gpui-fit-symbolic-masks-within-both-dimensions.patch
 0048-gpui-cancel-pending-tooltips-on-press.patch
 0049-gpui-dismiss-tooltips-on-exit-and-deactivation.patch
+0050-gpui_linux-follow-the-toplevel-s-activated-state.patch
