@@ -28,7 +28,7 @@ use nd_ui::{Keystroke, Role, Scope, SemanticNode, WindowId};
 use nd_virtual::{ListState, RowActions, list, row_action};
 
 gpui::actions!(reactions, [Copy, MoreReactions, Heart, ThumbsUp, Laugh, Party, PickAtMessage, PickAtNothing]);
-gpui::actions!(over, [OverAlert, OverPalette, OverPanel]);
+gpui::actions!(over, [OverAlert, OverPalette, OverPanel, DeleteForGood]);
 
 /// What opens over the scene.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,6 +90,7 @@ impl Render for Scene {
             move |e: Option<SharedString>, _: &mut App| log.borrow_mut().push(format!("picked {e:?}"))
         };
         let (heart, up, laugh, party, copy) = (say("heart"), say("up"), say("laugh"), say("party"), say("copy"));
+        let (delete, plain) = (say("delete for good"), self.plain);
         let (more, at_message, at_nothing) = (picked(), picked(), picked());
         v_flex()
             .id("scene")
@@ -99,6 +100,7 @@ impl Render for Scene {
             .on_action(move |_: &Laugh, _, _| laugh())
             .on_action(move |_: &Party, _, _| party())
             .on_action(move |_: &Copy, _, _| copy())
+            .on_action(move |_: &DeleteForGood, _, _| delete())
             .on_action(move |_: &MoreReactions, window, cx| emoji_picker_at_menu().open(window, cx, more.clone()))
             .on_action(move |_: &PickAtMessage, window, cx| {
                 emoji_picker("message").open(window, cx, at_message.clone());
@@ -112,7 +114,13 @@ impl Render for Scene {
                     .m(px(16.))
                     .w(px(200.))
                     .h(px(40.))
-                    .context_menu(|menu, _, _| {
+                    .context_menu(move |menu, _, _| {
+                        let menu = if plain {
+                            menu.entry(MenuItem::action("Pinned", Copy).checked(true))
+                                .entry(MenuItem::action("Muted", Copy).checked(false))
+                        } else {
+                            menu
+                        };
                         menu.buttons("Add Reaction", quick())
                             .separator()
                             .item("Copy", Copy)
@@ -185,6 +193,7 @@ fn open_with(preset: Preset, scheme: Scheme, plain: bool) -> Rig {
         GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
             let backend = app.backend_as::<GpuiBackend>().expect("GPUI backend").clone();
             app.set_global(Chrome(GpuiChrome::new(backend)));
+            app.bind_keys([nd_ui::KeyBinding::new("shift-delete", DeleteForGood, None)]);
             let options = WindowOptions::main("main").size(size(px(WIDTH), px(HEIGHT)));
             let handle = app.open_window(options, |_, cx| {
                 cx.new(|cx| {
@@ -623,8 +632,33 @@ fn home_end_and_tab_stay_in_the_menu() {
     assert_eq!(focus(&r.a11y()), Some("Copy"));
     r.key("shift-tab");
     assert_eq!(on(&r).as_deref(), Some("More Reactions"), "back into the row at its end");
-    r.keys(&["pagedown", "delete"]);
-    assert!(r.overlay("Menu").is_some());
+
+    r.take_log();
+    for under in ["pagedown", "delete", "shift-delete", "shift-insert", "shift-backspace", "shift-enter"] {
+        r.key(under);
+        assert!(r.overlay("Menu").is_some(), "{under}");
+    }
+    assert!(r.take_log().is_empty(), "nothing under the menu hears them");
+
+    r.key("home");
+    r.keys(&["right", "home"]);
+    assert_eq!(on(&r).as_deref(), Some("Heart"), "home on the row itself goes to its first button");
+    r.keys(&["end", "right", "end"]);
+    assert_eq!(on(&r).as_deref(), Some("More Reactions"), "end in a submenu that ends in a row");
+    r.keys(&["escape", "escape"]);
+    r.key("shift-delete");
+    assert_eq!(r.take_log(), ["delete for good"], "with the menu closed the shortcut runs");
+}
+
+fn a_plain_toggle_tells_its_state() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, true);
+    r.open_menu();
+    let checked = |r: &Rig, name: &str| {
+        let menu = r.overlay("Menu").expect("open");
+        menu.children.iter().find(|n| n.name == name).expect("an item").checked
+    };
+    assert_eq!((checked(&r, "Pinned"), checked(&r, "Muted")), (Some(true), Some(false)));
+    assert_eq!(checked(&r, "Copy"), None);
 }
 
 const LOOKS: [(Preset, &str); 3] = [(Preset::Adwaita, "adwaita"), (Preset::Fluent, "fluent"), (Preset::MacOs, "macos")];
@@ -689,6 +723,7 @@ fn main() {
         ("reactions::a_swipe_acts_on_a_driver_that_reports_no_lift", a_swipe_acts_on_a_driver_that_reports_no_lift),
         ("reactions::a_surface_over_the_picker_closes_it", a_surface_over_the_picker_closes_it),
         ("reactions::home_end_and_tab_stay_in_the_menu", home_end_and_tab_stay_in_the_menu),
+        ("reactions::a_plain_toggle_tells_its_state", a_plain_toggle_tells_its_state),
         ("reactions::plain_elements_reach_the_accessibility_tree", plain_elements_reach_the_accessibility_tree),
         ("reactions::an_open_menu_and_picker_are_announced", an_open_menu_and_picker_are_announced),
     ];

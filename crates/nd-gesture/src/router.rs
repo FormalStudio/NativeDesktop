@@ -547,6 +547,11 @@ impl GestureRouter {
         {
             self.pending_external = None;
         }
+        // Dropped here, so that a pointer moved by another device does not let them in halfway.
+        #[cfg(target_os = "linux")]
+        if self.acted_at.is_some() {
+            candidates.retain(|c| !matches!(c, Candidate::Row(..) | Candidate::Page(..)));
+        }
         self.session = Some(ScrollSession {
             #[cfg(target_os = "linux")]
             position: Point::default(),
@@ -637,10 +642,6 @@ impl GestureRouter {
         };
         let mut fallback = None;
         for candidate in candidates {
-            #[cfg(target_os = "linux")]
-            if self.acted_at.is_some() && matches!(candidate, Candidate::Row(..) | Candidate::Page(..)) {
-                continue;
-            }
             match *candidate {
                 #[cfg(target_os = "linux")]
                 Candidate::External(node, room) => {

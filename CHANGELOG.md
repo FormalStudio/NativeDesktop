@@ -9,8 +9,8 @@ and the one it moves to.
   [MenuButton::emoji("Heart", "❤️", React)])`. Left and Right move along it, Enter runs a button,
   and `.selected(true)` fills one. On macOS the row is a submenu.
 
-- Drawn context menus take Home, End, Tab and Shift+Tab. Those keys, Page Up, Page Down, Delete
-  and Backspace no longer reach the app under an open menu.
+- Drawn context menus take Home, End, Tab and Shift+Tab. Those keys, Page Up, Page Down, Insert,
+  Delete and Backspace, alone or with Shift, no longer reach the app under an open menu.
 
 - `checked` in `MenuItem::Action` is an `Option<bool>`, `None` for an item that is no toggle.
   `.checked(false)` now announces a toggle that is off. `MenuRow::Item` changed the same way.
@@ -33,8 +33,8 @@ and the one it moves to.
   the emoji picker announce their items and the one the keyboard is on.
 
 - On X11 with xf86-input-synaptics, which never reports the fingers lifting, a swipe on a list row
-  ends when the motion does, so its actions open or run. The row then takes no other swipe until
-  the pointer has moved. With libinput, a swipe can rest without being lost.
+  ends when the motion does, so its actions open or run. After a pause has run an action, no row or
+  page in the window takes a swipe until the pointer has moved. With libinput, a swipe can rest without being lost.
 
 - On macOS, a row swipe that the system cancels no longer runs the row's full swipe action.
   A row can be swiped while another springs back.

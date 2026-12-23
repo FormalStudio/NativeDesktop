@@ -310,6 +310,28 @@ impl MenuOverlay {
         true
     }
 
+    /// The keyboard came to a row of buttons from before or after it: `land` takes the first or
+    /// last enabled one.
+    fn enter_row(&mut self, first: bool) {
+        if self.hot.is_some_and(|h| self.buttons_at(h).is_some()) {
+            self.column = if first { 0 } else { usize::MAX };
+        }
+    }
+
+    /// Whether row `at` of the innermost open level is on; `None` when it is no toggle.
+    fn checked_at(&self, at: usize) -> Option<bool> {
+        match &self.content {
+            MenuContent::Actions(_) => match self.level().get(at)? {
+                MenuItem::Action { checked, .. } => *checked,
+                _ => None,
+            },
+            MenuContent::Rows(rows, _) => match rows.get(at)? {
+                MenuRow::Item { checked, .. } => *checked,
+                MenuRow::Separator => None,
+            },
+        }
+    }
+
     /// Moves along the row of buttons `at` without wrapping. False past its ends.
     fn tab_along(&mut self, at: usize, forward: bool) -> bool {
         let Some(buttons) = self.buttons_at(at) else { return false };
@@ -1350,7 +1372,9 @@ impl GpuiBackend {
                 }));
             } else if !label.is_empty() {
                 let id = part_id(menu.node, i + 1);
-                items.push(node(id, Role::MenuItem, "MenuItem", label, enabled, None, Vec::new()));
+                let mut item = node(id, Role::MenuItem, "MenuItem", label, enabled, None, Vec::new());
+                item.checked = menu.checked_at(i);
+                items.push(item);
             }
         }
         Some(node(part_id(menu.node, 0), Role::Menu, "Menu", SharedString::default(), true, Some(bounds), items))
@@ -1615,20 +1639,20 @@ impl GpuiBackend {
                 },
                 "home" | "end" => {
                     menu.hot = step(&rows, None, key == "home");
+                    menu.enter_row(key == "home");
                     Then::Stay
                 }
                 // GTK's menus move with Tab as with the arrows, through the buttons of a row too.
                 "tab" => {
                     if !hot.is_some_and(|h| menu.tab_along(h, !shift)) {
                         menu.hot = step(&rows, hot, !shift);
-                        if menu.hot.is_some_and(|h| menu.buttons_at(h).is_some()) {
-                            menu.column = if shift { usize::MAX } else { 0 };
-                        }
+                        menu.enter_row(!shift);
                     }
                     Then::Stay
                 }
                 // They act on what is under the menu.
-                "pageup" | "pagedown" | "backspace" | "delete" => Then::Stay,
+                "pageup" | "pagedown" | "backspace" | "delete" | "insert" => Then::Stay,
+                "enter" | "space" if shift => Then::Stay,
                 "enter" | "space" => match hot {
                     Some(_) if open_hot(menu) => Then::Stay,
                     Some(h) => match &menu.content {

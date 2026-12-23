@@ -75,7 +75,8 @@ message's menu:
 Each button has a name for screen readers and tooltips. Left and Right move along the row, Up and
 Down leave it, and Enter runs the button. `selected` makes a button a toggle, filled while it is
 on, and `enabled(false)` dims it. In every drawn menu, Home and End go to the first and last item,
-and Tab and Shift+Tab step through all of them.
+and Tab and Shift+Tab step through all of them. As in GTK, a shortcut without a modifier that is
+shown beside an item, such as Delete, doesn't run the item while the menu is open.
 An `NSMenu` has no such row, so macOS shows a submenu with the row's name and a titled item per
 button.
 

@@ -980,6 +980,30 @@ mod gate_m4 {
         }
     }
 
+    /// A mouse beside the touchpad moves the pointer while the touch that acted goes on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pointer_moved_by_another_device_does_not_let_a_touch_act_twice() {
+        let (row, set) = (NodeId(2), act_row(0.));
+        let hit = [HitEntry { node: row, gestures: &set, bounds: Rect::new(0., 0., 400., 44.) }];
+        let mut router = GestureRouter::default();
+        router.set_row_config(row, &set, 400.);
+        let acts = |out: &[Output]| row_events(out).iter().any(|e| e.full);
+        router.scroll(&bare(80., 0., Some(false)), &hit);
+        assert!(acts(&router.step(0.11)));
+        router.step(3.);
+        for i in 0..10 {
+            let position = p(if i < 5 { 10. } else { 11. }, 10.);
+            let time = 3. + f64::from(i) * 0.05;
+            let out = router.scroll(&ScrollInput { position, ..bare(40., time, Some(false)) }, &hit);
+            assert!(row_events(&out).is_empty(), "move {i}");
+        }
+        assert!(row_events(&router.step(4.)).is_empty(), "the pause after it");
+
+        router.scroll(&ScrollInput { position: p(12., 10.), ..bare(80., 5., Some(false)) }, &hit);
+        assert!(acts(&router.step(5.11)), "a swipe that began after the pointer moved");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_page_swipe_without_a_stop_falls_short_or_is_cancelled() {

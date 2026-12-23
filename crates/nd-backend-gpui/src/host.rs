@@ -426,8 +426,8 @@ impl Inner {
                 });
             }
             let m = event.keystroke.modifiers;
-            let shift_tab = m.shift && event.keystroke.key == "tab" && !(m.control || m.alt || m.platform);
-            if (!m.modified() || shift_tab) && inner.backend.menu_key(id, &event.keystroke.key, m.shift) {
+            let plain = !gpui::Modifiers { shift: false, ..m }.modified();
+            if plain && inner.backend.menu_key(id, &event.keystroke.key, m.shift) {
                 cx.stop_propagation();
                 (inner.wake())(cx);
                 return;
