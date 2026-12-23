@@ -49,6 +49,7 @@ impl PageSwipe {
     }
 
     /// Far enough for a release at rest to turn the page.
+    #[cfg(target_os = "linux")]
     pub(crate) fn past_half(&self) -> bool {
         self.travel.abs() > self.width * 0.5
     }
