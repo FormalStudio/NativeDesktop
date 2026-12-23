@@ -490,6 +490,11 @@ impl Gestures {
         }
     }
 
+    /// The nodes listening for the window's current press.
+    pub fn pressed_nodes(&self, window: WindowId) -> Vec<NodeId> {
+        self.windows.borrow().get(&window).map(|w| w.router.pressed_nodes()).unwrap_or_default()
+    }
+
     /// The node whose drag won the window's current press.
     pub fn pointer_drag(&self, window: WindowId) -> Option<NodeId> {
         self.windows.borrow().get(&window)?.router.pointer_drag()

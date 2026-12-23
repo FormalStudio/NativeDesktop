@@ -267,6 +267,11 @@ impl GestureRouter {
         self.arena.winner()
     }
 
+    /// The nodes listening for the current press, of whichever button.
+    pub fn pressed_nodes(&self) -> Vec<NodeId> {
+        self.arena.nodes().chain(self.pressed.map(|(_, _, node)| node)).collect()
+    }
+
     /// The node whose drag won the current press.
     pub fn pointer_drag(&self) -> Option<NodeId> {
         self.arena.dragging()

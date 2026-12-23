@@ -102,8 +102,11 @@ double click zooms the window on macOS and maximizes it on other platforms. Butt
 interactive children keep their clicks.
 
 On GNOME a header bar drags as GTK's does, `drag_region()` and `toolbar()` alike. The move starts
-once a press travels 8 px, wherever it began, and a button under it never clicks. Text fields,
-sliders, tabs and draggable items keep their own drags. A right click opens the window menu.
+once a press travels past the desktop's drag threshold, wherever it began, and a button under it
+never clicks. Text fields, sliders, tabs and draggable items keep their own drags. Double, middle
+and right clicks follow the `action-*-click-titlebar` keys of `org.gnome.desktop.wm.preferences`:
+by default a double click maximizes, a right click opens the window menu and a middle click does
+nothing.
 
 ### Titlebar insets
 

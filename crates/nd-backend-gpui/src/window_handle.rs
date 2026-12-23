@@ -1,22 +1,20 @@
 //! The GNOME preset's header bar as a `GtkWindowHandle`: a press anywhere on it, its buttons
 //! included, moves the window once the pointer passes GTK's drag threshold, and the control under
 //! the press never sees a click. A release before that is an ordinary click. A control with a
-//! drag of its own (text selection, a slider, a tab) keeps its press with [`keep`]. A secondary
-//! press no control takes opens the compositor's window menu.
+//! drag of its own (text selection, a slider, a tab) keeps its press with [`keep`]. A double click
+//! on the bar itself, and a secondary or middle press no control takes, do what the user's
+//! desktop settings say.
 
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use nd_core::{NodeId, WindowId};
 use nd_gesture::{KeyModifiers, PointerPhase};
 use nd_gpui::gpui::{
     self, App, DispatchPhase, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, PlatformInput, Styled, canvas, point, px,
+    Pixels, PlatformInput, Styled, TitlebarGesture, canvas, point, px,
 };
 
 use crate::host::{Inner, point_of};
-
-/// `gtk-dnd-drag-threshold`, past which on either axis a press is a drag.
-const DRAG_THRESHOLD: f32 = 8.;
 
 #[derive(Clone, Copy)]
 struct Press {
@@ -27,9 +25,16 @@ struct Press {
     at: gpui::Point<Pixels>,
 }
 
-/// The press held on a header bar, until something takes it.
 #[derive(Default)]
-struct Held(Option<Press>);
+struct Held {
+    /// The press held on a header bar, until something takes it.
+    press: Option<Press>,
+    /// Quick primary presses in a row on the bar itself, this one included. One on a control or
+    /// one that moved the window ends the row, so the press after it can drag.
+    row: usize,
+    /// `row` as the press now being dispatched found it.
+    before: usize,
+}
 
 impl gpui::Global for Held {}
 
@@ -50,16 +55,11 @@ pub(crate) fn handle_of(node: Option<NodeId>) -> impl IntoElement {
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, window, _| {
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                let takes = match event.button {
-                    // The second press of a double click is the title bar action's.
-                    MouseButton::Left => event.click_count == 1,
-                    MouseButton::Right => true,
-                    _ => false,
-                };
+                let takes = matches!(event.button, MouseButton::Left | MouseButton::Right | MouseButton::Middle);
                 if phase == DispatchPhase::Capture && takes && hitbox.is_hovered(window) {
                     let window = window.window_handle().window_id();
                     let press = Press { window, node, button: event.button, at: event.position };
-                    cx.default_global::<Held>().0 = Some(press);
+                    cx.default_global::<Held>().press = Some(press);
                 }
             });
         },
@@ -68,46 +68,46 @@ pub(crate) fn handle_of(node: Option<NodeId>) -> impl IntoElement {
     .inset_0()
 }
 
-/// The control under the press takes it whole: neither a window move nor the window menu follows.
+/// The control under the press takes it whole: neither a window move nor a title bar action follows.
 pub(crate) fn keep(cx: &mut App) {
-    cx.default_global::<Held>().0 = None;
+    cx.default_global::<Held>().press = None;
 }
 
 /// The primary press on an empty part of the bar.
-pub(crate) fn press_bar(event: &MouseDownEvent, window: &mut gpui::Window, cx: &mut App) {
+pub(crate) fn press_bar(_: &MouseDownEvent, _: &mut gpui::Window, cx: &mut App) {
     cx.stop_propagation();
-    if event.click_count == 2 {
-        window.zoom_window();
-    }
+    let held = cx.default_global::<Held>();
+    held.row = held.before + 1;
 }
 
 fn held(window: &gpui::Window, button: MouseButton, cx: &mut App) -> Option<Press> {
     let id = window.window_handle().window_id();
-    cx.default_global::<Held>().0.filter(|p| p.window == id && p.button == button)
+    cx.default_global::<Held>().press.filter(|p| p.window == id && p.button == button)
 }
 
-/// The window-wide half. It has to paint before every handle, so a new press forgets the last one
-/// before a handle holds it.
+/// The window-wide half. It has to paint before every handle, the title bar and the tab strip
+/// above the window's tree included, so a new press forgets the last one before a handle holds it.
 pub(crate) fn listen(inner: &Rc<Inner>, id: WindowId) -> impl IntoElement {
     let inner = Rc::downgrade(inner);
     canvas(
         |_, _, _| (),
         move |_, (), window, _| {
-            let menu: Weak<Inner> = inner.clone();
+            let pressed = inner.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture {
                     return;
                 }
                 keep(cx);
-                if event.button == MouseButton::Right {
-                    let menu = menu.clone();
-                    window.defer(cx, move |window, cx| {
-                        if let (Some(press), Some(inner)) = (held(window, MouseButton::Right, cx), menu.upgrade()) {
-                            keep(cx);
-                            inner.hooks.show_window_menu(press.at, window);
-                        }
-                    });
-                }
+                let held = cx.default_global::<Held>();
+                let row = std::mem::take(&mut held.row);
+                held.before = if event.button == MouseButton::Left && event.click_count > 1 { row } else { 0 };
+                let (inner, button) = (pressed.clone(), event.button);
+                // After the controls have seen the press: one may keep it.
+                window.defer(cx, move |window, cx| {
+                    if let Some(inner) = inner.upgrade() {
+                        click(&inner, id, button, window, cx);
+                    }
+                });
             });
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture {
@@ -118,8 +118,11 @@ pub(crate) fn listen(inner: &Rc<Inner>, id: WindowId) -> impl IntoElement {
                     keep(cx);
                     return;
                 }
+                let Some(threshold) = inner.upgrade().map(|i| px(i.hooks.titlebar_settings().drag_threshold)) else {
+                    return;
+                };
                 let by = event.position - press.at;
-                if by.x.abs() > px(DRAG_THRESHOLD) || by.y.abs() > px(DRAG_THRESHOLD) {
+                if by.x.abs() > threshold || by.y.abs() > threshold {
                     // After the controls have seen the move: one may start a drag of its own on it.
                     let inner = inner.clone();
                     window.defer(cx, move |window, cx| {
@@ -129,8 +132,8 @@ pub(crate) fn listen(inner: &Rc<Inner>, id: WindowId) -> impl IntoElement {
                     });
                 }
             });
-            window.on_mouse_event(|_: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture {
+            window.on_mouse_event(|event: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                     keep(cx);
                 }
             });
@@ -140,22 +143,54 @@ pub(crate) fn listen(inner: &Rc<Inner>, id: WindowId) -> impl IntoElement {
     .size_0()
 }
 
+/// Performs the desktop's action for a press that has one.
+fn click(inner: &Rc<Inner>, id: WindowId, button: MouseButton, window: &mut gpui::Window, cx: &mut App) {
+    let Some(press) = held(window, button, cx) else { return };
+    let taken = press.node.is_some_and(|node| inner.backend.press_in(id, node));
+    let gesture = match button {
+        MouseButton::Left if taken => {
+            cx.default_global::<Held>().row = 0;
+            return;
+        }
+        MouseButton::Left => match cx.default_global::<Held>().row {
+            0 | 1 => return,
+            2 => TitlebarGesture::DoubleClick,
+            _ => return keep(cx),
+        },
+        MouseButton::Right => TitlebarGesture::RightClick,
+        MouseButton::Middle if taken => return keep(cx),
+        MouseButton::Middle => TitlebarGesture::MiddleClick,
+        MouseButton::Navigate(_) => return,
+    };
+    keep(cx);
+    let action = inner.hooks.titlebar_settings().action(gesture);
+    inner.hooks.titlebar_action(action, gesture, press.at, window);
+    end_press(inner, id, press, window, cx);
+}
+
 fn drag(inner: &Rc<Inner>, id: WindowId, window: &mut gpui::Window, cx: &mut App) {
     let Some(press) = held(window, MouseButton::Left, cx) else { return };
     keep(cx);
     if cx.has_active_drag() || press.node.is_some_and(|node| inner.backend.drag_in(id, node)) {
         return;
     }
+    cx.default_global::<Held>().row = 0;
     inner.hooks.start_window_move(window);
     crate::render::report_window_move();
-    // The compositor keeps the release. One outside the window ends the control's press without a
-    // click, and a captured pointer would still count as over the control.
-    let at = point(px(-1.), px(-1.));
-    let modifiers = window.modifiers();
-    inner.backend.gesture_input(id, window, cx, &inner.wake(), |g, tree| {
-        g.pointer(id, PointerPhase::Cancel, point_of(press.at), KeyModifiers::default(), tree)
-    });
+    end_press(inner, id, press, window, cx);
+}
+
+/// Lets go of the control under a press whose release the compositor may keep. A release outside
+/// the window ends the press without a click, and a captured pointer would still count as over
+/// the control.
+fn end_press(inner: &Rc<Inner>, id: WindowId, press: Press, window: &mut gpui::Window, cx: &mut App) {
+    if press.button == MouseButton::Left {
+        inner.backend.gesture_input(id, window, cx, &inner.wake(), |g, tree| {
+            g.pointer(id, PointerPhase::Cancel, point_of(press.at), KeyModifiers::default(), tree)
+        });
+    }
     window.release_pointer();
-    let up = MouseUpEvent { button: MouseButton::Left, position: at, modifiers, click_count: 1 };
+    let (position, modifiers) = (point(px(-1.), px(-1.)), window.modifiers());
+    let up = MouseUpEvent { button: press.button, position, modifiers, click_count: 1 };
     window.dispatch_event(PlatformInput::MouseUp(up), cx);
 }

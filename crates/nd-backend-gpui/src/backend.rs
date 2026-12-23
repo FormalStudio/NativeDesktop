@@ -1109,11 +1109,19 @@ impl GpuiBackend {
         }
     }
 
+    /// Whether a node inside `header` listens for the window's current press.
+    pub(crate) fn press_in(&self, id: WindowId, header: NodeId) -> bool {
+        self.gestures.pressed_nodes(id).into_iter().any(|node| node != header && self.contains(header, node))
+    }
+
+    fn contains(&self, ancestor: NodeId, node: NodeId) -> bool {
+        let nodes = &self.state.borrow().nodes;
+        std::iter::successors(Some(node), |at| nodes.get(at)?.parent).any(|at| at == ancestor)
+    }
+
     /// Whether a draggable node inside `header` won the window's current press.
     pub(crate) fn drag_in(&self, id: WindowId, header: NodeId) -> bool {
-        let nodes = &self.state.borrow().nodes;
-        let dragged = self.gestures.pointer_drag(id);
-        std::iter::successors(dragged, |at| nodes.get(at)?.parent).any(|at| at == header)
+        self.gestures.pointer_drag(id).is_some_and(|dragged| self.contains(header, dragged))
     }
 
     /// Brings `node` into view: its list scrolls to its row, and every scroll view around it

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use futures::{StreamExt, channel::mpsc};
+use nd_backend_gpui::os::{TitlebarAction, TitlebarSettings};
 use nd_gpui::gpui::{self, Hsla, Rgba};
 use nd_theme::color::{is_dark, over, parse_hex, with_alpha};
 use nd_theme::{OsTheme, PaletteRefinement, Preset, Scheme, SchemePalettes, SystemMetrics};
@@ -16,12 +17,14 @@ const INTERFACE: &str = "org.gnome.desktop.interface";
 const APPEARANCE: &str = "org.freedesktop.appearance";
 const WM: &str = "org.gnome.desktop.wm.preferences";
 const A11Y: &str = "org.gnome.desktop.a11y.interface";
-const GROUPS: [&str; 4] = [INTERFACE, APPEARANCE, WM, A11Y];
+const MOUSE: &str = "org.gnome.desktop.peripherals.mouse";
+const GROUPS: [&str; 5] = [INTERFACE, APPEARANCE, WM, A11Y, MOUSE];
 type Settings = HashMap<String, HashMap<String, OwnedValue>>;
 
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Desktop {
     pub layout: ButtonLayout,
+    pub titlebar: TitlebarSettings,
     icons: String,
     body: Option<String>,
     mono: Option<String>,
@@ -37,7 +40,7 @@ pub(crate) struct Desktop {
 impl Desktop {
     pub fn read() -> Self {
         let mut desktop = Self { icons: nd_icons::configured_theme(), ..Self::default() };
-        for group in [INTERFACE, WM, A11Y] {
+        for group in [INTERFACE, WM, A11Y, MOUSE] {
             if let Ok(out) = std::process::Command::new("gsettings").args(["list-recursively", group]).output() {
                 for line in String::from_utf8_lossy(&out.stdout).lines() {
                     let Some((key, value)) = line.strip_prefix(group).and_then(|s| s.trim().split_once(' ')) else {
@@ -70,6 +73,14 @@ impl Desktop {
             (INTERFACE, "gtk-enable-primary-paste") => self.primary_paste = Some(value == "true"),
             (INTERFACE, "enable-animations") => self.reduced = Some(value == "false"),
             (WM, "button-layout") => self.layout = ButtonLayout::parse(value),
+            (WM, "action-double-click-titlebar") => titlebar_action(value, &mut self.titlebar.double_click),
+            (WM, "action-middle-click-titlebar") => titlebar_action(value, &mut self.titlebar.middle_click),
+            (WM, "action-right-click-titlebar") => titlebar_action(value, &mut self.titlebar.right_click),
+            (MOUSE, "drag-threshold") => {
+                if let Ok(threshold) = value.parse() {
+                    self.titlebar.drag_threshold = threshold;
+                }
+            }
             (A11Y, "high-contrast") => self.high_contrast = value == "true",
             (A11Y, "reduced-motion") if value == "reduce" => self.reduced = Some(true),
             _ => {}
@@ -77,13 +88,15 @@ impl Desktop {
     }
 
     fn portal(&mut self, mut settings: Settings) {
-        for group in [INTERFACE, WM, A11Y, APPEARANCE] {
+        for group in [INTERFACE, WM, A11Y, MOUSE, APPEARANCE] {
             let Some(values) = settings.remove(group) else { continue };
             for (key, value) in values {
                 if let Ok(text) = <&str>::try_from(&value) {
                     self.setting(group, &key, text);
                 } else if let Ok(flag) = bool::try_from(&value) {
                     self.setting(group, &key, if flag { "true" } else { "false" });
+                } else if let Ok(number) = i32::try_from(&value) {
+                    self.setting(group, &key, &number.to_string());
                 } else if group == INTERFACE && key == "text-scaling-factor" {
                     self.scale = f64::try_from(value).ok().map(|s| s as f32);
                 } else if group == APPEARANCE {
@@ -195,6 +208,18 @@ impl Desktop {
             }
         })
     }
+}
+
+/// GDesktopTitlebarAction. GTK takes every way to maximize as the whole one.
+fn titlebar_action(value: &str, action: &mut TitlebarAction) {
+    *action = match value {
+        "none" => TitlebarAction::None,
+        "lower" => TitlebarAction::Lower,
+        "minimize" => TitlebarAction::Minimize,
+        "menu" => TitlebarAction::Menu,
+        _ if value.starts_with("toggle-maximize") => TitlebarAction::ToggleMaximize,
+        _ => return,
+    };
 }
 
 async fn listen_portal(tx: mpsc::UnboundedSender<Option<Desktop>>, fallback: Desktop) -> zbus::Result<()> {
@@ -422,7 +447,16 @@ mod tests {
                     ("enable-animations".into(), true.into()),
                 ]),
             ),
-            (WM.into(), HashMap::from([("button-layout".into(), string("close:maximize"))])),
+            (
+                WM.into(),
+                HashMap::from([
+                    ("button-layout".into(), string("close:maximize")),
+                    ("action-double-click-titlebar".into(), string("toggle-maximize-vertically")),
+                    ("action-middle-click-titlebar".into(), string("lower")),
+                    ("action-right-click-titlebar".into(), string("none")),
+                ]),
+            ),
+            (MOUSE.into(), HashMap::from([("drag-threshold".into(), 12i32.into())])),
             (
                 APPEARANCE.into(),
                 HashMap::from([
@@ -436,6 +470,15 @@ mod tests {
         assert_eq!(desktop.body.as_deref(), Some("Geist 11"));
         assert_eq!(desktop.scale, Some(1.25));
         assert_eq!(desktop.layout, ButtonLayout::parse("close:maximize"));
+        assert_eq!(
+            desktop.titlebar,
+            TitlebarSettings {
+                double_click: TitlebarAction::ToggleMaximize,
+                middle_click: TitlebarAction::Lower,
+                right_click: TitlebarAction::None,
+                drag_threshold: 12.,
+            }
+        );
         assert_eq!(desktop.reduced, Some(true));
         assert_eq!(desktop.scheme, Some(Scheme::Dark));
         assert_eq!(desktop.palette(Scheme::Dark).text_secondary, Some(gpui::white()));

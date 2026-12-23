@@ -51,6 +51,49 @@ pub struct PrimaryPaste(pub bool);
 #[cfg(target_os = "linux")]
 impl gpui::Global for PrimaryPaste {}
 
+/// What a click on a title bar does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitlebarAction {
+    ToggleMaximize,
+    Minimize,
+    /// Puts the window below the others.
+    Lower,
+    /// Opens the window manager's menu for the window.
+    Menu,
+    None,
+}
+
+/// The desktop's settings for the GNOME preset's header bars. The default is GNOME's own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitlebarSettings {
+    pub double_click: TitlebarAction,
+    pub middle_click: TitlebarAction,
+    pub right_click: TitlebarAction,
+    /// How far a press travels on either axis before it is a drag, in logical pixels.
+    pub drag_threshold: f32,
+}
+
+impl Default for TitlebarSettings {
+    fn default() -> Self {
+        Self {
+            double_click: TitlebarAction::ToggleMaximize,
+            middle_click: TitlebarAction::None,
+            right_click: TitlebarAction::Menu,
+            drag_threshold: 8.,
+        }
+    }
+}
+
+impl TitlebarSettings {
+    pub fn action(&self, gesture: gpui::TitlebarGesture) -> TitlebarAction {
+        match gesture {
+            gpui::TitlebarGesture::DoubleClick => self.double_click,
+            gpui::TitlebarGesture::MiddleClick => self.middle_click,
+            gpui::TitlebarGesture::RightClick => self.right_click,
+        }
+    }
+}
+
 pub trait OsHooks: 'static {
     /// GPUI's app is up and the nd app is about to be built: fonts and app-wide platform state
     /// that windows read are set up here (the web registers its bundled fonts).
@@ -105,9 +148,30 @@ pub trait OsHooks: 'static {
         gpui_window.start_window_move();
     }
 
-    /// Opens the window manager's menu for the window at `at`, in window coordinates.
-    fn show_window_menu(&self, at: gpui::Point<gpui::Pixels>, gpui_window: &mut gpui::Window) {
-        gpui_window.show_window_menu(at);
+    fn titlebar_settings(&self) -> TitlebarSettings {
+        TitlebarSettings::default()
+    }
+
+    /// Performs `action`, which the settings give for `gesture`, made at `at` in window
+    /// coordinates. A compositor that takes the gesture reads the settings itself, so it is asked
+    /// for `None` too, and only it can lower a Wayland window.
+    fn titlebar_action(
+        &self,
+        action: TitlebarAction,
+        gesture: gpui::TitlebarGesture,
+        at: gpui::Point<gpui::Pixels>,
+        gpui_window: &mut gpui::Window,
+    ) {
+        if gpui_window.titlebar_gesture(gesture) {
+            return;
+        }
+        match action {
+            TitlebarAction::ToggleMaximize => gpui_window.zoom_window(),
+            TitlebarAction::Minimize => gpui_window.minimize_window(),
+            TitlebarAction::Lower => gpui_window.lower_window(),
+            TitlebarAction::Menu => gpui_window.show_window_menu(at),
+            TitlebarAction::None => {}
+        }
     }
 
     /// The OS draws a material behind the window (Mica), so the window's root paints no surface

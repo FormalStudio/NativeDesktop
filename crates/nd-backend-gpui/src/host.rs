@@ -81,11 +81,19 @@ impl Render for NdView {
     fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::occlusion::begin_frame(window, cx);
         match self.host.upgrade() {
-            Some(host) if host.single_canvas => host.render_canvas(window, cx),
-            Some(host) => match self.surface {
-                Some(surface) => host.render_group(surface, window, cx),
-                None => host.render_window(self.window, window, cx),
-            },
+            Some(host) => {
+                let content = match self.surface {
+                    _ if host.single_canvas => host.render_canvas(window, cx),
+                    Some(surface) => host.render_group(surface, window, cx),
+                    None => host.render_window(self.window, window, cx),
+                };
+                let id = self.surface.and_then(|s| host.selected_tab(s)).unwrap_or(self.window);
+                if !crate::window_handle::applies(host.backend.state.borrow().theme.window_theme(id).preset) {
+                    return content;
+                }
+                let listener = crate::window_handle::listen(&host, id);
+                div().size_full().child(listener).child(content).into_any_element()
+            }
             None => div().into_any_element(),
         }
     }
@@ -1414,7 +1422,6 @@ impl Inner {
             (theme.preset != nd_theme::Preset::MacOs).then(|| theme.text_styles[nd_theme::TextStyle::Body])
         };
         let look = crate::render::Look::of(state.theme.window_theme(id));
-        let handles = crate::window_handle::applies(state.theme.window_theme(id).preset);
         let overlay = self.hooks.window_overlay(id, look, build.title_bottom.get(), window);
         let overlay = if self.hooks.title_bar(id, window).is_some() && !self.single_canvas {
             // The client frame spans the whole window even when a title or tab bar precedes the tree.
@@ -1534,7 +1541,6 @@ impl Inner {
             })
             .when(expose, |d| d.bg(gpui::rgb(0xff00ff)))
             .child(external_drop_listener(id, drops))
-            .when(handles, |d| d.child(crate::window_handle::listen(self, id)))
             .on_drag_move::<gpui::ExternalPaths>(move |event, _, cx| {
                 if !event.bounds.contains(&event.event.position) {
                     return;

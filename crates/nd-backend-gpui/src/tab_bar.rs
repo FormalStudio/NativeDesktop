@@ -827,7 +827,8 @@ pub(crate) fn tab_bar_at(
                 })
                 .when(bar.menus, |e| e.on_mouse_down(MouseButton::Right, menu_press(&on_input, i)))
                 .when_some(tab.closable.then_some(()), |e, ()| {
-                    e.on_mouse_up(MouseButton::Middle, move |_, window, cx| on_input(BarInput::Close(i), window, cx))
+                    e.on_mouse_down(MouseButton::Middle, |_, _, cx| crate::window_handle::keep(cx))
+                        .on_mouse_up(MouseButton::Middle, move |_, window, cx| on_input(BarInput::Close(i), window, cx))
                 });
         }
         row = row.child(measured(element, sink.as_ref(), move |l, r| {
@@ -1047,9 +1048,19 @@ pub(crate) fn switcher_at(
         };
         if let Some(on_input) = on_input.clone() {
             toggle = toggle.when(bar.menus, |e| e.on_mouse_down(MouseButton::Right, menu_press(&on_input, i)));
-            toggle = toggle.on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
-                on_input(BarInput::Press(i, event.position), window, cx)
-            });
+            // `AdwViewSwitcher` switches on the release, so a drag of the header bar from a view
+            // leaves the view alone.
+            toggle = if theme.preset == nd_theme::Preset::Adwaita {
+                toggle.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(
+                    move |event: &gpui::ClickEvent, window, cx| {
+                        on_input(BarInput::Press(i, event.position()), window, cx)
+                    },
+                )
+            } else {
+                toggle.on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
+                    on_input(BarInput::Press(i, event.position), window, cx)
+                })
+            };
         }
         track = track.child(measured(toggle, sink.as_ref(), move |l, r| {
             if let Some(slot) = l.tabs.get_mut(i) {
@@ -1248,7 +1259,11 @@ impl Build<'_> {
         let selected = props.selected_index();
         let ids: Vec<SharedString> = props.tabs.iter().map(|t| t.id.clone()).collect();
         let bounds = self.backend.bounds.clone();
+        let strip = props.presentation == TabStyle::Strip;
         let on_input: OnInput<BarInput> = Rc::new(move |input, _window, cx| {
+            if strip && matches!(input, BarInput::Press(..)) {
+                crate::window_handle::keep(cx);
+            }
             match input {
                 BarInput::Press(i, _) if Some(i) != selected => {
                     let Some(id) = ids.get(i) else { return };
@@ -1269,7 +1284,6 @@ impl Build<'_> {
             }
             wake(cx);
         });
-        let strip = props.presentation == TabStyle::Strip;
         let bar = Bar {
             tabs: props.tabs.iter().map(|t| BarTab { title: t.title.clone(), closable: strip && t.closable }).collect(),
             selected,

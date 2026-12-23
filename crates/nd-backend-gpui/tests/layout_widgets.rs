@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use nd_backend_gpui::os::{TitlebarAction, TitlebarSettings};
 use nd_backend_gpui::{ChromeContext, GpuiBackend, GpuiChrome, GpuiHost, NoOsHooks, OsHooks};
 use nd_components::services::{self, Chrome};
 use nd_components::split::Axis;
@@ -69,6 +70,8 @@ enum Kind {
     /// A header bar of controls: a button, a path that takes taps, a card the user drags and a
     /// search field, with a slider in the middle.
     Handle,
+    /// A header bar with a view switcher of two views, the first one shown.
+    Views,
     /// A window's chrome: a titled toolbar over a sidebar with a source list and the content.
     Chrome,
     SidebarHeading(bool),
@@ -244,6 +247,16 @@ impl Render for Scene {
                     .item(slider("volume", 0.5).on_change(move |_: &SliderChanged, _, _| slid()))
                     .flexible_space()
                     .persistent_search(search_field("find", &search).w(px(200.)));
+                return scaffold().toolbar(bar).content(text("Body")).into_any_element();
+            }
+            Kind::Views => {
+                let log = self.log.clone();
+                let views = tab_strip("views").tab("one", "One").tab("two", "Two").selected("one").on_select(
+                    move |event: &TabChanged, _, _| {
+                        log.borrow_mut().clicks.push(if event.id == "two" { "two" } else { "one" });
+                    },
+                );
+                let bar = toolbar().hide_title().item(views).flexible_space();
                 return scaffold().toolbar(bar).content(text("Body")).into_any_element();
             }
             Kind::Search | Kind::PersistentSearch => {
@@ -482,20 +495,37 @@ impl OsHooks for EndControls {
     }
 }
 
-/// Counts what the window manager is asked for.
+/// Records what the window manager is asked for, under the desktop settings it holds.
 #[derive(Clone, Default)]
 struct Asked {
     moves: Rc<std::cell::Cell<usize>>,
-    menus: Rc<RefCell<Vec<(f32, f32)>>>,
+    actions: Rc<RefCell<Vec<(TitlebarAction, f32, f32)>>>,
+    settings: Rc<std::cell::Cell<TitlebarSettings>>,
+    /// The compositor leaves the title bar to nd.
+    titled: bool,
 }
 
 impl OsHooks for Asked {
+    fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+        self.titled.then_some(47.)
+    }
+
     fn start_window_move(&self, _: &mut gpui::Window) {
         self.moves.set(self.moves.get() + 1);
     }
 
-    fn show_window_menu(&self, at: gpui::Point<gpui::Pixels>, _: &mut gpui::Window) {
-        self.menus.borrow_mut().push((at.x.as_f32(), at.y.as_f32()));
+    fn titlebar_settings(&self) -> TitlebarSettings {
+        self.settings.get()
+    }
+
+    fn titlebar_action(
+        &self,
+        action: TitlebarAction,
+        _: gpui::TitlebarGesture,
+        at: gpui::Point<gpui::Pixels>,
+        _: &mut gpui::Window,
+    ) {
+        self.actions.borrow_mut().push((action, at.x.as_f32(), at.y.as_f32()));
     }
 }
 
@@ -629,6 +659,19 @@ impl Opened {
     fn drag(&mut self, from: Point, (dx, dy): (f32, f32)) {
         let to = Point { x: from.x + dx, y: from.y + dy };
         self.input(vec![SyntheticInput::Drag { from, to, steps: 8 }]);
+    }
+
+    fn press_and_release(&mut self, at: Point, button: MouseButton, click_count: u32) {
+        self.pointer(PointerPhase::Down, at, button, click_count);
+        self.pointer(PointerPhase::Up, at, button, click_count);
+    }
+
+    /// A sideways drag whose press is the `click_count`th of a quick row.
+    fn drag_as(&mut self, from: Point, dx: f32, click_count: u32) {
+        let to = Point { x: from.x + dx, ..from };
+        self.pointer(PointerPhase::Down, from, MouseButton::Left, click_count);
+        self.held_move(to);
+        self.pointer(PointerPhase::Up, to, MouseButton::Left, click_count);
     }
 
     fn clicks(&self) -> Vec<&'static str> {
@@ -966,16 +1009,125 @@ mod gate_m6 {
         let at = empty(&o);
         let new = o.centre("new");
         for at in [at, new] {
-            o.pointer(PointerPhase::Down, at, MouseButton::Right, 1);
-            o.pointer(PointerPhase::Up, at, MouseButton::Right, 1);
+            o.press_and_release(at, MouseButton::Right, 1);
         }
-        assert_eq!(asked.menus.take(), [(at.x, at.y), (new.x, new.y)]);
+        let menu = |at: Point| (TitlebarAction::Menu, at.x, at.y);
+        assert_eq!(asked.actions.take(), [menu(at), menu(new)]);
         let find = o.centre("find");
         for at in [find, Point { x: 300., y: 300. }] {
-            o.pointer(PointerPhase::Down, at, MouseButton::Right, 1);
-            o.pointer(PointerPhase::Up, at, MouseButton::Right, 1);
+            o.press_and_release(at, MouseButton::Right, 1);
         }
-        assert_eq!(asked.menus.take(), [], "neither over a text field nor over the content");
+        assert_eq!(asked.actions.take(), [], "neither over a text field nor over the content");
+    }
+
+    /// The compositor's menu grabs the pointer, so the window never gets the release of the press
+    /// that opened it. Nothing in the bar may stay drawn pressed.
+    #[cfg(target_os = "linux")]
+    pub fn gpui_the_window_menu_lets_go_of_the_control() {
+        if crate::common::no_captures() {
+            return;
+        }
+        let asked = Asked::default();
+        let mut o = open_under(asked.clone(), Kind::Search, Preset::Adwaita, Scheme::Light, 800.);
+        let handle = o.host.window_handle(o.window).expect("window");
+        let away = Point { x: 300., y: 400. };
+        let shot = |o: &mut Opened| {
+            o.pointer(PointerPhase::Move, away, MouseButton::Left, 0);
+            o.past_backdrop_fade();
+            o.cx.capture_screenshot(handle).expect("capture")
+        };
+        let rest = shot(&mut o);
+        let mut stuck = Vec::new();
+        let mut menus = 0;
+        for x in (6..794).step_by(16) {
+            o.pointer(PointerPhase::Down, Point { x: x as f32, y: 23. }, MouseButton::Right, 1);
+            menus += asked.actions.take().len();
+            if shot(&mut o) != rest {
+                stuck.push(x);
+            }
+            o.pointer(PointerPhase::Up, away, MouseButton::Right, 1);
+        }
+        assert!(menus > 20, "the bar opened the menu: {menus}");
+        assert!(stuck.is_empty(), "drawn pressed after the window menu took the release: {stuck:?}");
+    }
+
+    /// The title bar nd draws for a window without a header of its own lies outside the window's
+    /// tree and is a handle too.
+    #[cfg(target_os = "linux")]
+    pub fn gpui_the_drawn_title_bar_moves_the_window() {
+        let asked = Asked { titled: true, ..Asked::default() };
+        let mut o = open_under(asked.clone(), Kind::Status, Preset::Adwaita, Scheme::Light, 800.);
+        let at = Point { x: 200., y: 20. };
+        o.drag(at, (60., 0.));
+        assert_eq!(asked.moves.take(), 1);
+        o.press_and_release(at, MouseButton::Right, 1);
+        assert_eq!(asked.actions.take(), [(TitlebarAction::Menu, at.x, at.y)]);
+    }
+
+    /// `org.gnome.desktop.wm.preferences` decides what each click on the bar does, and
+    /// `org.gnome.desktop.peripherals.mouse` how far a drag starts.
+    #[cfg(target_os = "linux")]
+    pub fn gpui_header_bar_follows_the_desktop_settings() {
+        let (mut o, asked) = open_handle();
+        let at = empty(&o);
+        let clicks = |o: &mut Opened| {
+            o.press_and_release(at, MouseButton::Left, 1);
+            o.press_and_release(at, MouseButton::Left, 2);
+            o.press_and_release(at, MouseButton::Middle, 1);
+            o.press_and_release(at, MouseButton::Right, 1);
+            asked.actions.take().into_iter().map(|(action, ..)| action).collect::<Vec<_>>()
+        };
+        use TitlebarAction::{Lower, Menu, Minimize, None, ToggleMaximize};
+        assert_eq!(clicks(&mut o), [ToggleMaximize, None, Menu], "GNOME's defaults");
+        let settings =
+            TitlebarSettings { double_click: Minimize, middle_click: Lower, right_click: None, drag_threshold: 20. };
+        asked.settings.set(settings);
+        assert_eq!(clicks(&mut o), [Minimize, Lower, None]);
+        asked.settings.set(TitlebarSettings { double_click: None, middle_click: None, ..settings });
+        assert_eq!(clicks(&mut o), [None, None, None]);
+        o.drag(at, (-19., 0.));
+        assert_eq!(asked.moves.take(), 0, "within the user's threshold");
+        o.drag(at, (-21., 0.));
+        assert_eq!(asked.moves.take(), 1);
+    }
+
+    /// Only the second of two clicks on the bar itself is a double click. After a click on a
+    /// control or a drag, a quick second press drags like any other.
+    #[cfg(target_os = "linux")]
+    pub fn gpui_a_quick_second_press_still_drags() {
+        let (mut o, asked) = open_handle();
+        let at = empty(&o);
+        for id in ["new", "path"] {
+            let control = o.centre(id);
+            o.press_and_release(control, MouseButton::Left, 1);
+            o.drag_as(control, 30., 2);
+            assert_eq!((asked.moves.take(), asked.actions.take()), (1, vec![]), "dragged from {id}");
+            o.press_and_release(control, MouseButton::Left, 1);
+            o.press_and_release(control, MouseButton::Left, 2);
+            assert_eq!((asked.moves.take(), asked.actions.take()), (0, vec![]), "a double click on {id}");
+        }
+        o.drag_as(at, -30., 1);
+        o.drag_as(at, -30., 2);
+        assert_eq!((asked.moves.take(), asked.actions.take()), (2, vec![]), "a drag right after a drag");
+        o.press_and_release(at, MouseButton::Left, 1);
+        o.drag_as(at, -30., 2);
+        let double = vec![(TitlebarAction::ToggleMaximize, at.x, at.y)];
+        assert_eq!((asked.moves.take(), asked.actions.take()), (0, double), "a double click on the bar");
+    }
+
+    /// `AdwViewSwitcher` switches on the release, so dragging the window by a view leaves it.
+    #[cfg(target_os = "linux")]
+    pub fn gpui_a_window_drag_from_a_view_keeps_the_view() {
+        let asked = Asked::default();
+        let mut o = open_under(asked.clone(), Kind::Views, Preset::Adwaita, Scheme::Light, 800.);
+        let views = o.node("views").bounds.expect("views");
+        let two = Point { x: views.origin.x + views.size.width * 0.75, y: views.origin.y + views.size.height / 2. };
+        o.drag(two, (40., 0.));
+        assert_eq!((o.clicks(), asked.moves.take()), (vec![], 1));
+        o.pointer(PointerPhase::Down, two, MouseButton::Left, 1);
+        assert_eq!(o.clicks(), Vec::<&str>::new(), "nothing on the press");
+        o.pointer(PointerPhase::Up, two, MouseButton::Left, 1);
+        assert_eq!((o.clicks(), asked.moves.take()), (vec!["two"], 0));
     }
 
     pub fn gpui_status_page_lays_out_centred() {
@@ -2188,6 +2340,22 @@ fn main() {
         ("gate_m6::gpui_header_controls_with_a_drag_keep_it", gate_m6::gpui_header_controls_with_a_drag_keep_it),
         #[cfg(target_os = "linux")]
         ("gate_m6::gpui_header_bar_opens_the_window_menu", gate_m6::gpui_header_bar_opens_the_window_menu),
+        #[cfg(target_os = "linux")]
+        ("gate_m6::gpui_the_window_menu_lets_go_of_the_control", gate_m6::gpui_the_window_menu_lets_go_of_the_control),
+        #[cfg(target_os = "linux")]
+        ("gate_m6::gpui_the_drawn_title_bar_moves_the_window", gate_m6::gpui_the_drawn_title_bar_moves_the_window),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m6::gpui_header_bar_follows_the_desktop_settings",
+            gate_m6::gpui_header_bar_follows_the_desktop_settings,
+        ),
+        #[cfg(target_os = "linux")]
+        ("gate_m6::gpui_a_quick_second_press_still_drags", gate_m6::gpui_a_quick_second_press_still_drags),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m6::gpui_a_window_drag_from_a_view_keeps_the_view",
+            gate_m6::gpui_a_window_drag_from_a_view_keeps_the_view,
+        ),
         ("gate_m6::gpui_alert_keys_answer_once", gate_m6::gpui_alert_keys_answer_once),
         ("gate_m6::gpui_alert_in_the_semantic_tree", gate_m6::gpui_alert_in_the_semantic_tree),
         ("gate_m6::gpui_alert_destructive_paints_danger", gate_m6::gpui_alert_destructive_paints_danger),

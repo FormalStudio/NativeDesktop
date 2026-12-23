@@ -298,6 +298,10 @@ impl Inner {
         host.needs_title_bar
     }
 
+    pub(crate) fn selected_tab(&self, surface: SurfaceId) -> Option<WindowId> {
+        self.groups.borrow().surfaces.get(&surface).map(|s| s.selected)
+    }
+
     /// A group window's GPUI root.
     pub(crate) fn render_group(
         self: &Rc<Self>,
@@ -307,7 +311,7 @@ impl Inner {
     ) -> AnyElement {
         let viewport = window.viewport_size();
         let size = Size { width: viewport.width.as_f32(), height: viewport.height.as_f32() };
-        let Some(selected) = self.groups.borrow().surfaces.get(&surface).map(|s| s.selected) else {
+        let Some(selected) = self.selected_tab(surface) else {
             return div().into_any_element();
         };
         let insets =

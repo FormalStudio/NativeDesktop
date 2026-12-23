@@ -119,6 +119,10 @@ impl Arena {
         self.winner.map(|i| self.members[i].node)
     }
 
+    pub fn nodes(&self) -> impl Iterator<Item = NodeId> {
+        self.members.iter().map(|m| m.node)
+    }
+
     /// The node whose drag won the current press.
     pub fn dragging(&self) -> Option<NodeId> {
         self.winner.map(|i| &self.members[i]).filter(|m| m.kind() == GestureKind::Drag).map(|m| m.node)

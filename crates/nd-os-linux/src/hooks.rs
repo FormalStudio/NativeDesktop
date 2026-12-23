@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use nd_backend_gpui::occlusion::Occluding;
+use nd_backend_gpui::os::TitlebarSettings;
 use nd_backend_gpui::{ChromeContext, FrameRequest, Look, OsHooks, icon_glyph, window_handle};
 use nd_core::{FrameTime, WindowId};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
@@ -198,6 +199,10 @@ impl OsHooks for LinuxHooks {
 
     fn on_os_settings_changed(&self, cx: &mut gpui::App, changed: Rc<dyn Fn(&mut gpui::App)>) {
         *self.listener.borrow_mut() = Some(Desktop::listen(self.desktop.clone(), cx, changed));
+    }
+
+    fn titlebar_settings(&self) -> TitlebarSettings {
+        self.desktop.borrow().titlebar
     }
 
     fn titlebar_insets(&self, window: WindowId, gpui_window: &gpui::Window) -> Option<TitlebarInsets> {

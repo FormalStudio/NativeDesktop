@@ -460,6 +460,47 @@ fn over(a: Option<(f32, f32)>, b: Option<(f32, f32)>) -> bool {
 mod gate_m6 {
     use super::*;
 
+    /// Both the title bar of a lone tab and the free part of the strip above the content are
+    /// handles, though neither is in the window's tree.
+    #[cfg(target_os = "linux")]
+    pub fn the_title_bar_and_the_tab_strip_move_the_window() {
+        #[derive(Clone, Default)]
+        struct Moves(Rc<std::cell::Cell<usize>>);
+        impl nd_backend_gpui::OsHooks for Moves {
+            fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+                Some(47.)
+            }
+            fn start_window_move(&self, _: &mut gpui::Window) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let moves = Moves::default();
+        let mut cx = headless();
+        let log = Shared::default();
+        let hooks = moves.clone();
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).hooks(hooks).start(cx, |app| {
+                open_tab(app, "t", 1, (700., 403.), &log);
+            })
+        });
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        let mut r = Rig { cx, host, log, t: vec![], u: vec![] };
+        r.settle();
+        let first = r.log.borrow().opened[0];
+        r.drag(first, Point { x: 100., y: 20. }, Point { x: 160., y: 20. });
+        assert_eq!(moves.0.take(), 1, "the title bar");
+        r.cx.update(|cx| r.host.update(cx, |app| assert!(app.request_new_tab(first))));
+        r.settle();
+        let group = r.group(first);
+        // Above the tabs, in the bar's own padding.
+        let tab = group.layout.tabs[0];
+        let at = Point { x: tab.origin.x + tab.size.width / 2., y: 2. };
+        r.drag(group.selected, at, Point { x: at.x + 30., ..at });
+        assert_eq!(moves.0.take(), 1, "the tab strip");
+        r.drag(group.selected, center(&tab), Point { x: center(&tab).x + 30., ..center(&tab) });
+        assert_eq!(moves.0.take(), 0, "a tab keeps its drag");
+    }
+
     pub fn the_tab_bar_replaces_the_automatic_header() {
         struct ClientDecorated;
         impl nd_backend_gpui::OsHooks for ClientDecorated {
@@ -2316,6 +2357,11 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: Vec<(&str, fn())> = vec![
         ("gate_m6::the_tab_bar_replaces_the_automatic_header", gate_m6::the_tab_bar_replaces_the_automatic_header),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m6::the_title_bar_and_the_tab_strip_move_the_window",
+            gate_m6::the_title_bar_and_the_tab_strip_move_the_window,
+        ),
         ("gate_m6::tabs_go_under_the_split_headers", gate_m6::tabs_go_under_the_split_headers),
         (
             "gate_m6::tabs_keep_clear_of_the_controls_when_the_title_row_folds",
