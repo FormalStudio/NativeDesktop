@@ -85,8 +85,10 @@ and tint of AcrylicInAppFillColorDefault into one tint pass and keeps the solid 
   10 pressed; ToggleSwitch 40x20, knob 12, 14 hovered, 17x14 pressed; Slider thumb 18 plus 1 px
   border with a 12 px accent dot (14 hovered, 10 pressed), track 4 radius 2, ticks 4.
 - ProgressBar: 1 px rail, 3 px bar. ProgressRing: accent, no track, 32 px, 4 px stroke.
-- Selection: a 3x16 accent pill radius 1.5 on the leading edge of the selected list, menu or
-  nav item over a subtle fill, never a check mark (`forms/text.rs` `selection_pill`).
+- Navigation and picker selections carry a 3x16 accent pill with radius 1.5 over a subtle
+  fill. Ordinary [ListView rows](https://github.com/microsoft/microsoft-ui-xaml/blob/main/dxaml/xcp/core/core/elements/ListViewBaseItemChrome.cpp)
+  inset the fill by 4 px horizontally and 2 px vertically. The pill grows with the row above
+  56 px and shortens by 6 px on press. The keyboard outline sits 1 px inside the row.
 - HyperlinkButton: accent text, button padding, subtle fill under the pointer, no underline
   (`FormLook::link_button`).
 - The pointer stays an arrow over controls; only links take the hand (`FormLook::cursor`).

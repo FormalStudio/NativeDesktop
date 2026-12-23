@@ -1008,7 +1008,16 @@ impl gpui::Element for VirtualList {
                         let at = point(b.center().x - px(8.), b.bottom() - px(5.));
                         Bounds::new(at, size(px(16.), px(3.)))
                     } else {
-                        let h = px(16.).min(b.size.height - px(8.));
+                        // NavigationView keeps a fixed pill. ListViewItem grows it past
+                        // 56 px and takes 6 px off its height while pressed.
+                        let h = if self.props.inset {
+                            px(16.)
+                        } else {
+                            let available = b.size.height + px(4.);
+                            let height = (available - px(40.)).max(px(16.));
+                            if pressed.is_some_and(|id| selected_rows.contains(&id)) { height - px(6.) } else { height }
+                        }
+                        .min(b.size.height - px(4.));
                         let at = point(b.origin.x, b.origin.y + (b.size.height - h) / 2.);
                         Bounds::new(at, size(px(3.), h))
                     };
@@ -1044,7 +1053,7 @@ impl gpui::Element for VirtualList {
                 };
                 let (bounds, radius) = if fluent.is_some() && matches!(kind, Ring::Focus) {
                     (b.inset(px(1.)), self.selection_radius)
-                } else if (self.props.inset && self.sidebar.adwaita) || fluent.is_some() {
+                } else if self.props.inset && self.sidebar.adwaita {
                     (self.sidebar.inner(b), self.selection_radius)
                 } else if self.props.inset && matches!(kind, Ring::Focus) {
                     let inset = px(self.sidebar.inset);
