@@ -22,6 +22,14 @@ and the one it moves to.
   `Cancelled`. Code that builds a `SwipePageEvent`, `RowSwipeEvent` or `RowSwipeConfig` itself
   needs the new fields.
 
+- A plain element's `.role(..)` and its `Semantics` (checked, selected, expanded, enabled, value)
+  reach the platform's accessibility API on the GPUI backend, with nd's keyboard focus. Menus and
+  the emoji picker announce their items and the one the keyboard is on.
+
+- On X11 with a touchpad driver that never reports the fingers lifting (xf86-input-synaptics), a
+  swipe on a list row ends when the motion does, so its actions open or run. A driver that does
+  report it can rest mid-swipe without losing the swipe.
+
 - Adwaita lists, tables, grids and scroll views show an overlay scrollbar during scrolling
   and pointer movement. Hover over the indicator to widen it and drag the thumb. Wheel and
   touchpad scrolling work over the bar. Click the track to move the thumb to the pointer or

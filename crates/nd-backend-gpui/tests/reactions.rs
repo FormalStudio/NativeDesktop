@@ -20,8 +20,8 @@ use nd_gpui::gpui::{
 };
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
 use nd_ui::prelude::*;
-use nd_ui::semantics::SyntheticInput;
-use nd_ui::{Keystroke, SemanticNode, WindowId};
+use nd_ui::semantics::{Semantics, SyntheticInput};
+use nd_ui::{Keystroke, Role, Scope, SemanticNode, WindowId};
 use nd_virtual::{ListState, RowActions, list, row_action};
 
 gpui::actions!(reactions, [Copy, MoreReactions, Heart, ThumbsUp, Laugh, Party, PickAtMessage, PickAtNothing]);
@@ -34,6 +34,25 @@ type Log = Rc<RefCell<Vec<String>>>;
 struct Scene {
     list: ListState<u32>,
     log: Log,
+    /// Adds the app's own controls, made of plain elements.
+    plain: bool,
+}
+
+/// A reaction bar an app draws itself: a pressed button, one that is off, and two tabs.
+fn plain_controls(log: &Log) -> Div {
+    let log = log.clone();
+    let says = |sem: Semantics| div().size(px(24.)).scope(Scope::new(sem));
+    h_flex()
+        .role(Role::Toolbar, "Reactions")
+        .child(
+            says(Semantics::new(Role::Button, "Mine").checked(true))
+                .id("mine")
+                .focusable()
+                .on_tap(move |_, _, _| log.borrow_mut().push("mine".into())),
+        )
+        .child(says(Semantics::new(Role::Button, "Off").checked(false).enabled(false)).on_tap(|_, _, _| {}))
+        .child(says(Semantics::new(Role::Tab, "All").selected(true)))
+        .child(says(Semantics::new(Role::Tab, "Hearts").selected(false)))
 }
 
 fn quick() -> Vec<MenuButton> {
@@ -88,6 +107,7 @@ impl Render for Scene {
                     })
                     .child(text("See you at eight?")),
             )
+            .children(self.plain.then(|| plain_controls(&self.log)))
             .child(
                 list("rows", &self.list, |row: u32, _, _| {
                     div().w_full().h(px(48.)).px(px(16.)).child(text(format!("Message {row}")))
@@ -114,6 +134,10 @@ struct Rig {
 }
 
 fn open(preset: Preset, scheme: Scheme) -> Rig {
+    open_with(preset, scheme, false)
+}
+
+fn open_with(preset: Preset, scheme: Scheme, plain: bool) -> Rig {
     let text = nd_gpui::gpui_platform::current_platform(true).text_system();
     let mut cx =
         HeadlessAppContext::with_platform(text, Arc::new(()), nd_gpui::gpui_platform::current_headless_renderer);
@@ -128,7 +152,7 @@ fn open(preset: Preset, scheme: Scheme) -> Rig {
                 cx.new(|cx| {
                     let mut list = ListState::new(cx);
                     list.set_items((0..40).collect::<Vec<u32>>(), cx);
-                    Scene { list, log: scene_log }
+                    Scene { list, log: scene_log, plain }
                 })
             });
             window = Some(handle.id());
@@ -234,6 +258,15 @@ impl Rig {
         let window = self.window;
         self.cx.update(|cx| self.host.update(cx, |app| app.dispatch_action(window, at)));
         self.settle();
+    }
+
+    /// What the window hands AccessKit, as if a screen reader were attached.
+    fn a11y(&mut self) -> serde_json::Value {
+        let handle = self.host.window_handle(self.window).expect("handle");
+        self.cx.update(|cx| handle.update(cx, |_, window, _| window.activate_a11y())).expect("window");
+        self.settle();
+        let json = self.cx.update(|cx| handle.update(cx, |_, window, _| window.debug_a11y_tree_json()));
+        serde_json::from_str(&json.expect("window").expect("a tree")).expect("JSON")
     }
 
     fn take_log(&self) -> Vec<String> {
@@ -408,6 +441,83 @@ fn a_row_swiped_past_the_distance_acts_on_release() {
     assert!(r.take_log().is_empty(), "a scroll that leans to the side never acts");
 }
 
+/// The element called `name` in an accessibility tree, without its actions.
+fn named(tree: &serde_json::Value, name: &str) -> serde_json::Value {
+    let nodes = tree["nodes"].as_object().expect("nodes");
+    let mut found = nodes.values().map(|n| &n["aria"]).filter(|aria| aria["label"] == name);
+    let mut aria = found.next().unwrap_or_else(|| panic!("no {name:?} in {tree:#}")).clone();
+    assert!(found.next().is_none(), "two called {name:?}");
+    aria.as_object_mut().expect("aria").remove("on_action");
+    aria
+}
+
+fn acts(tree: &serde_json::Value, name: &str) -> Vec<String> {
+    let nodes = tree["nodes"].as_object().expect("nodes");
+    let node = nodes.values().find(|n| n["aria"]["label"] == name).expect("named");
+    let actions = node["aria"]["on_action"].as_array().cloned().unwrap_or_default();
+    actions.iter().map(|a| a.as_str().expect("action").to_owned()).collect()
+}
+
+/// The name of the element a screen reader hears as focused.
+fn focus(tree: &serde_json::Value) -> Option<&str> {
+    let id = tree["active_descendant_focus"].as_str().or(tree["gpui_focus"].as_str())?;
+    tree["nodes"][id]["aria"]["label"].as_str()
+}
+
+fn plain_elements_reach_the_accessibility_tree() {
+    use serde_json::json;
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, true);
+    let tree = r.a11y();
+    assert_eq!(named(&tree, "Reactions"), json!({ "role": "Toolbar", "label": "Reactions" }));
+    assert_eq!(named(&tree, "Mine"), json!({ "role": "Button", "label": "Mine", "toggled": "True" }));
+    assert_eq!(named(&tree, "Off"), json!({ "role": "Button", "label": "Off", "toggled": "False" }));
+    assert_eq!(named(&tree, "All"), json!({ "role": "Tab", "label": "All", "selected": true }));
+    assert_eq!(named(&tree, "Hearts"), json!({ "role": "Tab", "label": "Hearts", "selected": false }));
+    assert_eq!(acts(&tree, "Mine"), ["Click", "Focus"]);
+    assert!(acts(&tree, "Off").is_empty(), "disabled");
+    assert_eq!(focus(&tree), None);
+
+    r.key("tab");
+    assert_eq!(focus(&r.a11y()), Some("Mine"), "nd's own focus is the one announced");
+}
+
+fn an_open_menu_and_picker_are_announced() {
+    use serde_json::json;
+    let mut r = adwaita();
+    r.open_menu();
+    let tree = r.a11y();
+    assert_eq!(named(&tree, "Add Reaction"), json!({ "role": "Group", "label": "Add Reaction" }));
+    let heart = json!({ "role": "MenuItemCheckBox", "label": "Heart", "selected": true, "toggled": "True" });
+    assert_eq!(named(&tree, "Heart"), heart);
+    assert_eq!(named(&tree, "Copy"), json!({ "role": "MenuItem", "label": "Copy" }));
+    assert_eq!(named(&tree, "More"), json!({ "role": "MenuItem", "label": "More", "expanded": false }));
+    assert!(acts(&tree, "Laugh").is_empty(), "disabled");
+    assert_eq!(acts(&tree, "Copy"), ["Click"]);
+    r.key("right");
+    assert_eq!(focus(&r.a11y()), Some("Heart"));
+    r.key("down");
+    assert_eq!(focus(&r.a11y()), Some("Copy"));
+    r.key("escape");
+
+    r.pick(&PickAtMessage);
+    assert_eq!(focus(&r.a11y()), Some("Search Emoji"));
+    r.keys(&["t", "a", "d", "a"]);
+    let tree = r.a11y();
+    assert_eq!(focus(&tree), Some("party popper"));
+    let cell = json!({ "role": "Button", "label": "party popper", "selected": true });
+    assert_eq!(named(&tree, "party popper"), cell);
+}
+
+fn a_swipe_acts_on_a_driver_that_reports_no_lift() {
+    let mut r = adwaita();
+    for _ in 0..8 {
+        r.swipe(10., 0., TouchPhase::Moved);
+    }
+    assert!(r.take_log().is_empty(), "nothing runs while it moves");
+    r.wait(200);
+    assert_eq!(r.take_log(), ["reply 1"]);
+}
+
 const LOOKS: [(Preset, &str); 3] = [(Preset::Adwaita, "adwaita"), (Preset::Fluent, "fluent"), (Preset::MacOs, "macos")];
 const SCHEMES: [(Scheme, &str); 2] = [(Scheme::Light, "light"), (Scheme::Dark, "dark")];
 
@@ -467,6 +577,9 @@ fn main() {
             the_picker_applies_a_skin_tone_chosen_by_keyboard,
         ),
         ("reactions::a_row_swiped_past_the_distance_acts_on_release", a_row_swiped_past_the_distance_acts_on_release),
+        ("reactions::a_swipe_acts_on_a_driver_that_reports_no_lift", a_swipe_acts_on_a_driver_that_reports_no_lift),
+        ("reactions::plain_elements_reach_the_accessibility_tree", plain_elements_reach_the_accessibility_tree),
+        ("reactions::an_open_menu_and_picker_are_announced", an_open_menu_and_picker_are_announced),
     ];
     let has = |flag: &str| args.iter().any(|a| a == flag);
     if has("--list") {

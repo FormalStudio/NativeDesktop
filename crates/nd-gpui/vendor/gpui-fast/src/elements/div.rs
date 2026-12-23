@@ -1421,6 +1421,17 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// Report this element as the focused node in the accessibility tree,
+    /// whatever holds GPUI's own focus. For views that route the keyboard
+    /// themselves and give their focused element no [`FocusHandle`].
+    ///
+    /// The element must also have a [`role`][Self::role] (and an id). The last
+    /// element of a frame to claim it wins.
+    fn aria_focused(mut self) -> Self {
+        self.interactivity().report_focus = true;
+        self
+    }
+
     /// Contribute synthetic accessibility nodes — nodes that don't correspond
     /// to any element — as children of this element's a11y node. For example,
     /// text runs describing an editor's text content.
@@ -2272,6 +2283,7 @@ pub struct Interactivity {
     pub(crate) a11y_synthetic_children:
         crate::fast::interactivity::Rare<Box<dyn FnOnce(&mut crate::A11ySubtreeBuilder)>>,
     pub(crate) report_active_descendant_focus: bool,
+    pub(crate) report_focus: bool,
     pub(crate) override_role: Option<accesskit::Role>,
     pub(crate) aria: crate::fast::interactivity::Aria,
 
@@ -2420,6 +2432,14 @@ impl Interactivity {
                         .a11y
                         .note_focus_without_node(focus_handle.id, "it has no element id");
                 }
+            }
+        }
+
+        if self.report_focus && window.a11y.is_active() {
+            if let Some(global_id) = global_id {
+                window
+                    .a11y
+                    .set_reported_focus(global_id.accesskit_node_id());
             }
         }
 

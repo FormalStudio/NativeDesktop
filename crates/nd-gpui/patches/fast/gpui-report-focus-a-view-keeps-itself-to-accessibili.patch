@@ -1,0 +1,126 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs b/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs
+index f2cb83ac..fc49ac5c 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs
+@@ -1421,6 +1421,17 @@ pub trait StatefulInteractiveElement: InteractiveElement {
+         self
+     }
+ 
++    /// Report this element as the focused node in the accessibility tree,
++    /// whatever holds GPUI's own focus. For views that route the keyboard
++    /// themselves and give their focused element no [`FocusHandle`].
++    ///
++    /// The element must also have a [`role`][Self::role] (and an id). The last
++    /// element of a frame to claim it wins.
++    fn aria_focused(mut self) -> Self {
++        self.interactivity().report_focus = true;
++        self
++    }
++
+     /// Contribute synthetic accessibility nodes — nodes that don't correspond
+     /// to any element — as children of this element's a11y node. For example,
+     /// text runs describing an editor's text content.
+@@ -2272,6 +2283,7 @@ pub struct Interactivity {
+     pub(crate) a11y_synthetic_children:
+         crate::fast::interactivity::Rare<Box<dyn FnOnce(&mut crate::A11ySubtreeBuilder)>>,
+     pub(crate) report_active_descendant_focus: bool,
++    pub(crate) report_focus: bool,
+     pub(crate) override_role: Option<accesskit::Role>,
+     pub(crate) aria: crate::fast::interactivity::Aria,
+ 
+@@ -2423,6 +2435,14 @@ impl Interactivity {
+             }
+         }
+ 
++        if self.report_focus && window.a11y.is_active() {
++            if let Some(global_id) = global_id {
++                window
++                    .a11y
++                    .set_reported_focus(global_id.accesskit_node_id());
++            }
++        }
++
+         if self.report_active_descendant_focus && window.a11y.is_active() {
+             if let Some(global_id) = global_id {
+                 window
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/fast/a11y.rs b/crates/nd-gpui/vendor/gpui-fast/src/fast/a11y.rs
+index e1e8e930..e749d21f 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/fast/a11y.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/fast/a11y.rs
+@@ -56,6 +56,8 @@ pub(crate) enum Op {
+     Focusable(NodeId, FocusId),
+     /// A node claiming to be the active descendant of the focused node.
+     ActiveDescendant(NodeId),
++    /// A node claiming to be focused whatever holds the focus.
++    ReportedFocus(NodeId),
+ }
+ 
+ /// What a window's accessibility tree builder logs, and last frame's log
+@@ -125,6 +127,13 @@ impl A11yLog {
+         }
+     }
+ 
++    #[inline]
++    pub(crate) fn reported_focus(log: &mut Self, node: NodeId) {
++        if log.recording {
++            log.ops.push(Op::ReportedFocus(node));
++        }
++    }
++
+     #[inline]
+     pub(crate) fn action(log: &mut Self, node: NodeId, action: Action) {
+         if log.recording {
+@@ -332,6 +341,7 @@ fn replay(window: &mut Window, source: &Source, delta: Point<Pixels>) {
+                 }
+             }
+             Op::ActiveDescendant(node) => window.a11y.set_active_descendant(node),
++            Op::ReportedFocus(node) => window.a11y.set_reported_focus(node),
+         }
+     }
+     let log = &mut window.a11y.nodes.fast;
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/window.rs b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+index 0e4de8fc..9a99b803 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+@@ -7674,6 +7674,14 @@ impl Window {
+         self.a11y.is_active()
+     }
+ 
++    /// Builds the accessibility tree from the next frame on, as if assistive
++    /// technology had connected; read it with [`Self::debug_a11y_tree_json`].
++    #[cfg(any(test, feature = "test-support"))]
++    pub fn activate_a11y(&mut self) {
++        self.a11y.activate();
++        self.refresh();
++    }
++
+     /// Debug representation of the last frame's accessibility information.
+     pub fn debug_a11y_tree_json(&self) -> Option<String> {
+         self.a11y.debug_tree_json()
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/window/a11y.rs b/crates/nd-gpui/vendor/gpui-fast/src/window/a11y.rs
+index e8b6fb00..5f6030ed 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/window/a11y.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/window/a11y.rs
+@@ -274,6 +274,22 @@ impl A11y {
+         }
+     }
+ 
++    /// Report `node_id` as focused whatever GPUI's own focus is, if it is
++    /// present in the tree.
++    pub(crate) fn set_reported_focus(&mut self, node_id: NodeId) {
++        if self.nodes.has_node(node_id) {
++            crate::fast::a11y::A11yLog::reported_focus(&mut self.nodes.fast, node_id);
++            self.nodes.active_descendant = Some(node_id);
++        }
++    }
++
++    /// Build the tree from the next frame on, as if assistive technology had
++    /// connected.
++    #[cfg(any(test, feature = "test-support"))]
++    pub(crate) fn activate(&mut self) {
++        self.active_flag.store(true, Ordering::SeqCst);
++    }
++
+     /// Clear per-frame state and push the root node to start a new frame.
+     pub(crate) fn begin_frame(&mut self) {
+         crate::fast::a11y::begin_frame(self);

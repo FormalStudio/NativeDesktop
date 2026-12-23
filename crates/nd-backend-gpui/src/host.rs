@@ -1265,6 +1265,7 @@ impl Inner {
         let animating = self.budget.borrow_mut().animating(started);
         let mut frame_time = None;
         let mut laid_out = None;
+        let mut focus = None;
         let (committed, needs_more) = match self.app.try_borrow_mut() {
             Ok(mut app) => {
                 if app.window(id).is_some_and(|w| w.viewport_size() != size) {
@@ -1317,6 +1318,14 @@ impl Inner {
                 if app.window_ids().count() != self.windows.borrow().len() {
                     (self.wake())(cx);
                 }
+                focus = window.is_a11y_active().then(|| {
+                    let ours =
+                        window.focused(cx).is_none() && !self.backend.menu_open(id) && !self.backend.picker_open(id);
+                    crate::a11y::Focus {
+                        at: app.focused(id).filter(|_| ours),
+                        stops: app.focus_order(id).into_iter().collect(),
+                    }
+                });
                 (self.backend.take_dirty(), app.needs_frame())
             }
             // An automation job holds the app; draw the tree as it stands and come back.
@@ -1352,6 +1361,7 @@ impl Inner {
         let Some(root) = state.windows.get(&id).and_then(|w| w.root) else { return div().into_any_element() };
         let mut build = Build::new(&self.backend, &state.nodes, &state.theme, insets, self.wake(), &self.hooks, id);
         build.time = frame_time.unwrap_or_else(|| self.origin.elapsed().as_secs_f64());
+        build.focus = focus;
         *build.under_title.borrow_mut() = under_title;
         let header_row = self.backend.header_rows.borrow_mut().remove(&id).unwrap_or_default();
         let element = build.node(root, window, cx);

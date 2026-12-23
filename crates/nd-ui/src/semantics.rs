@@ -319,6 +319,13 @@ pub enum PaintKind {
     Fill,
 }
 
+/// What a plain element says about itself: its [`Semantics`] scope, or the role and name of
+/// [`Div::role`](crate::Div::role). `None` for one that is only layout.
+pub fn of_view(props: &crate::DivProps) -> Option<Semantics> {
+    let scoped = props.scope.as_ref().and_then(|scope| scope.get::<Semantics>());
+    scoped.cloned().or_else(|| props.role.clone().map(|(role, name)| Semantics::new(role, name.to_string())))
+}
+
 /// What the retained tree says about a node from its kind and props alone.
 pub(crate) struct Described {
     pub role: Role,
@@ -345,21 +352,18 @@ pub(crate) fn describe(kind: NodeKind, props: &Props) -> Described {
         };
     }
     if let NodeKind::View = kind
-        && let Some(extra) = props.downcast_ref::<crate::DivProps>().and_then(|p| p.scope.as_ref()?.get::<Semantics>())
+        && let Some(extra) = props.downcast_ref::<crate::DivProps>().and_then(of_view)
     {
         return Described {
             role: extra.role.unwrap_or(Role::Group),
             kind: "view".to_owned(),
             name: extra.name.clone(),
-            extra: extra.clone(),
+            extra,
         };
     }
     let (role, kind_name, name) = match kind {
         NodeKind::Root => (Role::Window, "root".to_owned(), String::new()),
-        NodeKind::View => match props.downcast_ref::<crate::DivProps>().and_then(|p| p.role.clone()) {
-            Some((role, name)) => (role, "view".to_owned(), name.to_string()),
-            None => (Role::Group, "view".to_owned(), String::new()),
-        },
+        NodeKind::View => (Role::Group, "view".to_owned(), String::new()),
         NodeKind::Text => {
             let text = props.downcast_ref::<TextProps>().map(|p| p.text.to_string()).unwrap_or_default();
             (Role::Text, "text".to_owned(), text)

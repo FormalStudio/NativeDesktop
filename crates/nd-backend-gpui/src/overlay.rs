@@ -364,6 +364,8 @@ struct Cell<'a> {
     submenu: bool,
     /// Drawn hovered: the keyboard is on it, or its submenu is open.
     lit: bool,
+    /// The keyboard is on it.
+    focused: bool,
 }
 
 /// MenuFlyoutSubItem's chevron: ChevronRightMed from Segoe Fluent Icons where Windows ships it.
@@ -858,6 +860,7 @@ impl Build<'_> {
     fn menu_buttons(
         &self,
         row: usize,
+        label: &SharedString,
         buttons: &[MenuButton],
         lit: Option<usize>,
         surface: gpui::Hsla,
@@ -869,7 +872,14 @@ impl Build<'_> {
             if fluent { (look.subtle_hover, look.subtle_active) } else { (theme.hover(surface), theme.hover(surface)) };
         // The ring needs a gap to show on the accent fill, so the fill sits 3 px inside it.
         let inner = if fluent { look.radius } else { px(BUTTON / 2. - 3.) };
-        let line = div().id(ElementId::Integer(row as u64)).flex().flex_row().items_center().px(px(4.));
+        let line = div()
+            .id(ElementId::Integer(row as u64))
+            .role(gpui::Role::Group)
+            .aria_label(label.clone())
+            .flex()
+            .flex_row()
+            .items_center()
+            .px(px(4.));
         let line = if fluent { line.gap(px(2.)) } else { line.justify_between() };
         line.children(buttons.iter().enumerate().map(|(i, b)| {
             let lit = lit == Some(i);
@@ -916,13 +926,15 @@ impl Build<'_> {
                 .border_2()
                 .border_color(ring)
                 .rounded(inner + px(3.))
-                .role(gpui::Role::MenuItem)
+                .role(if b.selected { gpui::Role::MenuItemCheckBox } else { gpui::Role::MenuItem })
                 .aria_label(b.label.clone())
                 .aria_selected(b.selected)
+                .when(b.selected, |d| d.aria_toggled(gpui::Toggled::True))
+                .when(lit, |d| d.aria_focused())
                 .child(fill);
             let button = hover_tip(button, theme, b.label.clone());
             if !b.enabled {
-                return button;
+                return crate::a11y::disabled(button, true);
             }
             let (backend, wake, window, action) =
                 (self.backend.clone(), self.wake.clone(), self.window_id, b.action.boxed_clone());
@@ -952,6 +964,7 @@ impl Build<'_> {
         let list = |id: &'static str| {
             let list =
                 div().id(id).flex().flex_col().min_w(px(180.)).bg(surface).border_1().text_color(theme.text.primary);
+            let list = list.role(gpui::Role::Menu);
             let list = match fluent {
                 Some(look) => list
                     .py(px(2.))
@@ -976,7 +989,7 @@ impl Build<'_> {
             None => theme.hover(surface),
         };
         let row = |i: usize, columns: Columns, cell: Cell<'_>| {
-            let Cell { label, enabled, checked, icon, shortcut, submenu, lit } = cell;
+            let Cell { label, enabled, checked, icon, shortcut, submenu, lit, focused } = cell;
             let ink = if enabled { theme.text.primary } else { theme.text.tertiary };
             marks.text(label, ink, &[surface], body, regular);
             let mut row = match fluent {
@@ -992,6 +1005,12 @@ impl Build<'_> {
                     .rounded(look.radius),
                 None => div().id(ElementId::Integer(i as u64)).px(px(12.)).py(px(4.)).flex().items_center(),
             };
+            row = row
+                .role(if checked { gpui::Role::MenuItemCheckBox } else { gpui::Role::MenuItem })
+                .aria_label(label.clone())
+                .when(checked, |d| d.aria_toggled(gpui::Toggled::True))
+                .when(focused, |d| d.aria_focused());
+            row = crate::a11y::disabled(row, !enabled);
             if columns.check {
                 let mark = match fluent {
                     Some(_) => div()
@@ -1098,6 +1117,7 @@ impl Build<'_> {
                                     shortcut,
                                     submenu: false,
                                     lit,
+                                    focused: lit,
                                 };
                                 let row = row(i, columns, cell).on_mouse_move(hover(None));
                                 if *enabled {
@@ -1122,19 +1142,22 @@ impl Build<'_> {
                                     shortcut: None,
                                     submenu: true,
                                     lit: lit || shown,
+                                    focused: lit,
                                 };
                                 // A click opens it at once, as WinUI's MenuFlyoutSubItem does for
                                 // every pointer; hovering opens it too.
                                 let (backend, wake) = (self.backend.clone(), self.wake.clone());
                                 let mut target = path.clone();
                                 target.push(i);
-                                let mut row = row(i, columns, cell).relative().on_mouse_move(hover(Some(i))).on_click(
-                                    move |_, _, cx| {
+                                let mut row = row(i, columns, cell)
+                                    .aria_expanded(shown)
+                                    .relative()
+                                    .on_mouse_move(hover(Some(i)))
+                                    .on_click(move |_, _, cx| {
                                         if backend.open_submenu(window_id, target.clone()) {
                                             wake(cx);
                                         }
-                                    },
-                                );
+                                    });
                                 if shown && let Some(sub) = child.take() {
                                     // From the row to the menu's outer edge: the row's inset and
                                     // the border.
@@ -1148,8 +1171,8 @@ impl Build<'_> {
                                 row.into_any_element()
                             }
                             MenuItem::Role(_) => div().into_any_element(),
-                            MenuItem::Buttons { buttons, .. } => self
-                                .menu_buttons(i, buttons, lit.then_some(menu.column), surface, &theme)
+                            MenuItem::Buttons { label, buttons } => self
+                                .menu_buttons(i, label, buttons, lit.then_some(menu.column), surface, &theme)
                                 .on_mouse_move(hover(None))
                                 .into_any_element(),
                         });
@@ -1176,6 +1199,7 @@ impl Build<'_> {
                                 shortcut: None,
                                 submenu: false,
                                 lit: menu.hot == Some(i),
+                                focused: menu.hot == Some(i),
                             };
                             let row = row(i, columns, cell);
                             if *enabled {

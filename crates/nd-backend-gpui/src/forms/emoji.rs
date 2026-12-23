@@ -503,6 +503,7 @@ pub(crate) fn popover(
             .border_color(look.focus_ring)
             .role(gpui::Role::SearchInput)
             .aria_label("Search Emoji")
+            .when(picker.highlight.is_none() && picker.tone_hot.is_none(), |d| d.aria_focused())
             .aria_value(picker.query.clone())
             .child(glyph(Glyph::Search, look.icon_size, look.secondary_text, look.glyph_stroke))
             .child(
@@ -562,7 +563,8 @@ pub(crate) fn popover(
                     .when(picker.tone_hot == Some(i), |d| d.border_2().border_color(look.focus_ring))
                     .role(gpui::Role::RadioButton)
                     .aria_label(tone_name(tone))
-                    .aria_selected(tone == picker.tone)
+                    .when(picker.tone_hot == Some(i), |d| d.aria_focused())
+                    .aria_toggled(crate::a11y::toggled(tone == picker.tone))
                     .child(hand(tone))
                     .on_click(move |_, window, _| {
                         with(&mut |p| p.set_tone(tone));
@@ -575,6 +577,7 @@ pub(crate) fn popover(
     let active = TABS.iter().position(|tab| picker.query.is_empty() && picker.tab == *tab);
     let tabs = crate::selection::track(active, div().rounded(look.radius).bg(look.fill_active), host.time)
         .id("nd-emoji-tabs")
+        .role(gpui::Role::TabList)
         .flex()
         .flex_row()
         .justify_between();
@@ -625,7 +628,7 @@ pub(crate) fn popover(
     } else {
         let rows = items.len().div_ceil(COLUMNS);
         let (highlight, show_tone) = (picker.highlight, picker.query.is_empty() && picker.tab == Tab::Recent);
-        let tone = picker.tone;
+        let (tone, focused) = (picker.tone, picker.highlight.filter(|_| picker.tone_hot.is_none()));
         let (with, pick) = (host.with.clone(), host.pick.clone());
         uniform_list("nd-emoji-grid", rows, move |range, _, _| {
             range
@@ -649,6 +652,8 @@ pub(crate) fn popover(
                                 .hover(move |s| s.bg(look.fill_hover))
                                 .role(gpui::Role::Button)
                                 .aria_label(SharedString::from(e.name()))
+                                .aria_selected(highlight == Some(i))
+                                .when(focused == Some(i), |d| d.aria_focused())
                                 .child(e.as_str())
                                 .on_mouse_move(move |_, window, _| {
                                     let mut moved = false;

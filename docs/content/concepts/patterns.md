@@ -185,6 +185,15 @@ override. The Overrides example tints one:
 
 <!-- docs:snippet examples/overrides/src/lib.rs#subtree -->
 
+## Controls you draw yourself
+
+A `div()` with a click handler is a layout box to a screen reader. Give it a role and a name with
+`.role(Role::Button, "Reply")`. When it also has a state, attach `Semantics` from
+`nd_ui::semantics` instead: `.scope(Scope::new(Semantics::new(Role::Tab, "Hearts").selected(true)))`.
+`checked`, `selected`, `enabled`, `value` and the `expanded` field are announced with it, and so is
+nd's keyboard focus on a `focusable()` element. On Linux and Windows this reaches AT-SPI and UI
+Automation.
+
 ## Changing a pattern
 
 If a pattern is wrong for your app, [Overrides](overrides.md#patterns) shows how to swap it for a
