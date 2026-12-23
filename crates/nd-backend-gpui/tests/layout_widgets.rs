@@ -76,6 +76,9 @@ enum Kind {
     Chrome,
     /// A sidebar, a content pane on the view's ground and an inspector.
     Regions,
+    /// What each region holds that has a colour of its own: a banner, a themed subtree, a popover,
+    /// a card and a list.
+    RegionContents,
     SidebarHeading(bool),
     Sidebar {
         collapsed: bool,
@@ -377,6 +380,26 @@ impl Render for Scene {
                     .content(text("Body"))
                     .content_on_view_ground()
                     .inspector(inspector().min_w(px(200.)).child(text("Details")))
+                    .into_any_element();
+            }
+            Kind::RegionContents => {
+                let opener = |id: &'static str, says: &'static str| div().child(popover(id).child(text(says)));
+                return scaffold()
+                    .toolbar(toolbar().title("Files"))
+                    .sidebar(
+                        sidebar()
+                            .min_w(px(240.))
+                            .child(text("Places"))
+                            .child(banner("note", "Side banner").revealed(true))
+                            .child(div().theme(|t| t.radius_scale(2.)).child(text("Themed")))
+                            .child(opener("side", "From the sidebar")),
+                    )
+                    .content(
+                        v_flex()
+                            .child(form_section().child(form_row("Card")))
+                            .child(opener("main", "From the content")),
+                    )
+                    .content_on_view_ground()
                     .into_any_element();
             }
             Kind::Chrome => {
@@ -2183,6 +2206,46 @@ mod gate_m6 {
         }
     }
 
+    /// Text takes the colour the source gives its region, whatever opened it.
+    pub fn gpui_region_contents_take_the_regions_colours() {
+        use nd_theme::color::{contrast, over, parse_hex, to_hex};
+        let mut o = open_in(Kind::RegionContents, Preset::Adwaita, Scheme::Dark);
+        let mut registry = registry(Scheme::Dark);
+        let mut os = registry.os().clone();
+        for (key, color) in [
+            ("surface.base", "#101010"),
+            ("surface.view", "#181818"),
+            ("surface.sidebar", "#303030"),
+            ("surface.raised", "#ffffff14"),
+            ("surface.overlay", "#404040"),
+            ("text.primary", "#eeeeee"),
+            ("text.on_view", "#eeeeee"),
+            ("text.on_sidebar", "#ffcc00"),
+            ("text.on_raised", "#ccffcc"),
+            ("text.on_overlay", "#00ffcc"),
+        ] {
+            assert!(os.palettes.dark.set(key, parse_hex(color).unwrap()), "{key}");
+        }
+        registry.set_os(os);
+        o.host.backend().set_theme(registry);
+        o.activate();
+        settle(&mut o.cx, &o.host);
+        let paints = o.host.backend().paints(o.window).expect("paints");
+        for (label, color, ground) in [
+            ("Places", "#ffcc00", "#303030"),
+            ("Side banner", "#ffcc00", "#474749"),
+            ("Themed", "#ffcc00", "#303030"),
+            ("From the sidebar", "#00ffcc", "#404040"),
+            ("Card", "#ccffcc", "#2a2a2a"),
+            ("From the content", "#00ffcc", "#404040"),
+        ] {
+            let p = paints.iter().find(|p| p.label == label && matches!(p.kind, PaintKind::Text { .. }));
+            let p = p.unwrap_or_else(|| panic!("{label} is painted"));
+            assert_eq!((to_hex(p.color).as_str(), to_hex(p.background).as_str()), (color, ground), "{label}");
+            assert!(contrast(over(p.color, p.background), p.background) >= 4.5, "{label}");
+        }
+    }
+
     pub fn gpui_layout_goldens() {
         // GPUI renders headless only on macOS (Metal) and Linux (wgpu); Windows captures arrive
         // with the Fluent goldens (M3).
@@ -2472,6 +2535,10 @@ fn main() {
             gate_m6::gpui_an_inactive_window_takes_the_backdrop_look,
         ),
         ("gate_m6::gpui_each_region_takes_its_own_colour", gate_m6::gpui_each_region_takes_its_own_colour),
+        (
+            "gate_m6::gpui_region_contents_take_the_regions_colours",
+            gate_m6::gpui_region_contents_take_the_regions_colours,
+        ),
         ("gate_m6::gpui_layout_goldens", gate_m6::gpui_layout_goldens),
     ];
     let has = |flag: &str| args.iter().any(|a| a == flag);

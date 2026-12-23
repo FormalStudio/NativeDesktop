@@ -6,13 +6,13 @@ and the one it moves to.
 ## Unreleased
 
 - On GNOME an nd app has the surface colors of a libadwaita app under the same theme. nd reads
-  every named color that libadwaita honors from the user's `gtk.css`, references and `rgba()`
-  included, and each region has a token: `surface.view`, `surface.header`,
-  `surface.sidebar_backdrop`, `surface.secondary_sidebar`, `surface.dialog` and more. Lists sit on
-  `surface.view`. `theme.on(Ground::Sidebar)` gives the text and line colors for one region.
+  every named color that libadwaita honors from the user's `gtk.css` and the files it imports, in
+  GTK's color syntax, and each region has a token: `surface.view`, `surface.sidebar_backdrop`,
+  `surface.secondary_sidebar`, `surface.dialog` and more. Popovers and menus take the popover text
+  color. `theme.on(Ground::Sidebar)` gives the text and line colors for one region.
 
 - `scaffold().content_on_view_ground()` puts the content pane and its header bar on
-  `surface.view`, as GNOME Files does.
+  `surface.view`, as GNOME Files does. A list has the color of its pane.
 
 - On Linux and Windows the Menu key and Shift+F10 open the context menu of the focused element or
   list row, under it and with its first item highlighted.

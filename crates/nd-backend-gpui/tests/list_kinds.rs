@@ -133,35 +133,37 @@ pub fn table_columns_and_sort() {
     assert_eq!(sorted.borrow().last().map(|e| e.direction), Some(SortDirection::Descending));
 }
 
-struct Grounds(ListState<u32>, Option<Hsla>);
+struct Grounds(ListState<u32>, bool);
 
 impl Render for Grounds {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let rows = list("rows", &self.0, |row: u32, _, _| div().h(px(24.)).child(format!("row {row}"))).size_full();
-        div().size_full().when_some(self.1, |d, fill| d.bg(fill)).child(rows)
+        let window = nd_components::scaffold().content(rows);
+        if self.1 { window.content_on_view_ground() } else { window }
     }
 }
 
-/// libadwaita paints a list on the window's ground as a view. One over a fill of the app's own
-/// shows that fill, and so does every list on the other looks.
-fn a_list_on_the_window_is_a_view() {
+/// A list has its pane's colour: the window's, or libadwaita's view colour where the app puts the
+/// pane on that ground.
+fn a_list_shows_the_ground_of_its_pane() {
     use nd_theme::{Preset, ThemeRegistry};
     use nd_ui::backend::Backend;
 
-    for fill in [None, Some(hsla(0.6, 0.5, 0.5, 1.))] {
+    for view_ground in [false, true] {
         let (mut cx, host, window, _) = open(400., move |cx| {
             let mut list = ListState::new(cx);
             list.set_items(vec![1], cx);
-            Grounds(list, fill)
+            Grounds(list, view_ground)
         });
         for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
             let registry = ThemeRegistry::new(preset);
-            let view = registry.app_theme().surface.view;
+            let surface = registry.app_theme().surface.clone();
             host.backend().set_theme(registry);
             frames(&mut cx, &host, 4);
             let paints = host.backend().paints(window).unwrap();
-            let ground = paints.iter().find(|p| p.label == "list").map(|p| p.color);
-            assert_eq!(ground, (preset == Preset::Adwaita && fill.is_none()).then_some(view), "{preset:?} {fill:?}");
+            let row = paints.iter().find(|p| p.label == "row 1").unwrap();
+            let want = if view_ground && preset == Preset::Adwaita { surface.view } else { surface.base };
+            assert_eq!(row.background, want, "{preset:?} {view_ground}");
         }
     }
 }
@@ -1109,7 +1111,7 @@ fn main() {
             scroll_into_view_reaches_a_row_below_the_fold,
         ),
         ("gate_m5::gpui_kinds::table_columns_and_sort", table_columns_and_sort),
-        ("gate_m5::gpui_kinds::a_list_on_the_window_is_a_view", a_list_on_the_window_is_a_view),
+        ("gate_m5::gpui_kinds::a_list_shows_the_ground_of_its_pane", a_list_shows_the_ground_of_its_pane),
         ("gate_m5::gpui_kinds::tree_disclosure_expands_children", tree_disclosure_expands_children),
         ("gate_m5::gpui_kinds::grid_fills_lanes_and_reaches_the_end", grid_fills_lanes_and_reaches_the_end),
     ];

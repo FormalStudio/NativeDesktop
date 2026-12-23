@@ -1823,8 +1823,7 @@ fn info_bar(id: NodeId, props: &BannerProps, theme: &Theme, on_action: Option<On
     div().w_full().p(theme.spacing.md).child(bar).into_any_element()
 }
 
-/// AdwBanner: a neutral strip (libadwaita's banner grey at 30% over the window, here the text
-/// colour at the same weight), the title bold and centred, the button a regular button, 6 px
+/// AdwBanner: a neutral strip, the title bold and centred, the button a regular button, 6 px
 /// around.
 fn adw_banner(
     id: NodeId,
@@ -2347,6 +2346,7 @@ impl Build<'_> {
                 window.refresh();
             });
             let measure = field_measure(window);
+            let theme = &self.grounded(nd_theme::Ground::Overlay, || self.theme());
             let overlay = palette_at(
                 &p.model,
                 props.placeholder.as_deref(),

@@ -458,7 +458,6 @@ fn theme_for(registry: &ThemeRegistry, window: WindowId, paint: &Paint) -> Theme
 fn tokens(theme: &Theme) -> Vec<nd_ui::prelude::Hsla> {
     let t = theme;
     let mut base = vec![
-        t.surface.base,
         t.surface.view,
         t.surface.header,
         t.surface.header_backdrop,
@@ -466,13 +465,9 @@ fn tokens(theme: &Theme) -> Vec<nd_ui::prelude::Hsla> {
         t.surface.sidebar_backdrop,
         t.surface.secondary_sidebar,
         t.surface.secondary_sidebar_backdrop,
-        t.surface.raised,
-        t.surface.raised_hover,
         t.surface.overlay,
         t.surface.dialog,
         t.surface.thumbnail,
-        t.surface.banner,
-        t.surface.banner_backdrop,
         t.surface.osd,
         t.text.on_accent,
         t.text.on_osd,
@@ -492,9 +487,17 @@ fn tokens(theme: &Theme) -> Vec<nd_ui::prelude::Hsla> {
         // What a presentation dims its background with on every look.
         nd_ui::prelude::hsla(0., 0., 0., 1.),
     ];
-    for ground in Ground::ALL {
-        let t = t.on(ground);
+    // A translucent card, popover or dialog has another colour on each ground.
+    let grounds: Vec<Theme> = Ground::ALL.map(|ground| t.on(ground)).into();
+    let over = |t: &Theme| [Ground::Raised, Ground::Overlay, Ground::Dialog].map(|g| t.on_over(g, t.surface.base));
+    let stacked: Vec<Theme> = grounds.iter().flat_map(over).collect();
+    for t in grounds.iter().chain(&stacked) {
         base.extend([
+            t.surface.base,
+            t.surface.raised,
+            t.surface.raised_hover,
+            t.surface.banner,
+            t.surface.banner_backdrop,
             t.border.subtle,
             t.border.strong,
             t.border.sidebar,

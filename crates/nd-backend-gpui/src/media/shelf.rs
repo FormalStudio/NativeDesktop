@@ -67,7 +67,6 @@ pub(super) fn shelf(
     cx: &mut App,
 ) -> AnyElement {
     let (ctl, state) = b.ctl(id, false, window, cx, ShelfState::default);
-    let theme = b.theme();
     let now = Instant::now();
     let mut s = state.borrow_mut();
     let viewport = s.scroll.bounds();
@@ -139,7 +138,7 @@ pub(super) fn shelf(
         scroller.style().overflow.x = Some(gpui::Overflow::Hidden);
         let state = state.clone();
         let line_height = window.line_height();
-        let routed = theme.preset == nd_theme::Preset::Adwaita;
+        let routed = b.theme().preset == nd_theme::Preset::Adwaita;
         move |event: &ScrollEvent, window: &mut Window, _: &mut App| {
             if !routed
                 && let gpui::ScrollDelta::Lines(lines) = event.delta
@@ -165,6 +164,7 @@ pub(super) fn shelf(
     };
     let scroller = scroller.on_scroll(wheel).children(children);
 
+    let theme = b.grounded(nd_theme::Ground::Overlay, || b.theme());
     let fill = theme.surface.overlay;
     let ink = theme.text.primary;
     let arrow = |key: &'static str, g: Glyph, direction: i32, name: &'static str| {

@@ -257,8 +257,6 @@ pub(crate) struct SelectionTarget {
 pub(crate) struct VirtualList {
     pub node: NodeId,
     pub props: ListProps,
-    /// Painted under the rows and the header.
-    pub ground: Option<gpui::Hsla>,
     pub rows: Vec<Row>,
     pub header: Option<AnyElement>,
     pub emit: Emit,
@@ -693,12 +691,6 @@ impl gpui::Element for VirtualList {
         window: &mut gpui::Window,
         cx: &mut App,
     ) {
-        if let Some(ground) = self.ground {
-            let radii = self.props.style.corner_radii.clone();
-            let mut style = Style::default();
-            style.corner_radii.refine(&radii);
-            window.paint_quad(fill(bounds, ground).corner_radii(style.corner_radii.to_pixels(window.rem_size())));
-        }
         let emit = self.emit.clone();
         let wake = self.wake.clone();
         // An unselectable row leaves the pointer and presses to its own content.

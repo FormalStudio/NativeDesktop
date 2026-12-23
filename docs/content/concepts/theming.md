@@ -116,8 +116,10 @@ The 16 color keys are `surface.base`, `surface.sidebar`, `surface.raised`,
 The keys for single regions are optional, and each one left unset derives from the 16:
 `surface.view`, `surface.header`, `surface.header_backdrop`, `surface.sidebar_backdrop`,
 `surface.secondary_sidebar`, `surface.secondary_sidebar_backdrop`, `surface.dialog`,
-`surface.thumbnail`, `border.header`, `border.sidebar`, `border.secondary_sidebar`,
-`scrollbar.outline`, and `text.on_<region>` and `shade.<region>` for text and shadows on one.
+`surface.thumbnail`, `border.sidebar`, `border.secondary_sidebar`, `scrollbar.outline`, and for text
+and shadows on one, `text.on_view`, `text.on_sidebar`, `text.on_secondary_sidebar`, `text.on_raised`,
+`text.on_overlay`, `text.on_dialog` and `shade.base`, `shade.header`, `shade.sidebar`,
+`shade.secondary_sidebar`, `shade.raised`, `shade.overlay`.
 `accent.text` is optional too: it sets link text outright, and left unset, links take the
 accent moved far enough from body text to read as a link. On Windows it comes from the system
 accent (WinUI's AccentTextFillColorPrimary). An unknown key, a value that isn't hex, or an unknown `appearance` rejects the whole
@@ -144,20 +146,28 @@ disables motion. The compositor controls which window buttons are available. On 
 GPUI follows the portal's cursor theme and size. Text fields respect GTK's middle-click paste
 preference.
 
-The OS palette also picks up libadwaita's named colors from
-`$XDG_CONFIG_HOME/gtk-4.0/gtk.css` (normally `~/.config/gtk-4.0/gtk.css`), so an nd app gets the
-same surfaces as a libadwaita app: window, view, header bar, sidebar, second sidebar, card, popover,
-dialog, and thumbnail with their text, border, shade, and inactive-window colors, plus the accent
-and status fills. nd reads `@define-color name value` and `--name: value` on `:root`, also inside
-`@media (prefers-color-scheme: dark)`. A value is a hex color, `rgb()`, `rgba()`, `alpha()`,
-`mix()`, `shade()`, `@other_name`, or `var(--other-name)`. A file with a dark window background
-applies to the dark scheme, and likewise for light. The app's `theme.toml` and matugen colors still
-take precedence. nd draws its own widgets and doesn't load GTK widget styles.
+The OS palette also picks up libadwaita's named colors from `$XDG_CONFIG_HOME/gtk-4.0/gtk.css`
+(normally `~/.config/gtk-4.0/gtk.css`), so an nd app gets the same surfaces as a libadwaita app:
+window, view, sidebar, second sidebar, card, popover, dialog, and thumbnail with their text, border,
+shade, and inactive-window colors, plus the accent and status fills. nd reads `@define-color name
+value` and `--name: value` on `:root` or `*`, in the file and in what it imports with `@import`, and
+inside media queries for the color scheme. A value can be anything GTK takes for a color except
+`hwb()`, `color()`, `calc()` and a color made `from` another, and it can name libadwaita's own
+colors, such as `@purple_3`. As in GTK, the last valid definition of a name wins. A file with a dark
+window background applies to the dark scheme, and likewise for light. The app's `theme.toml` and
+matugen colors still take precedence. nd draws its own widgets and doesn't load GTK widget styles.
+Open windows follow a change to the file, to a file it imports, or to a symbolic link on the way to
+either.
 
-A content pane sits on the window color. An app whose content is a list or a document, such as a
-file manager, calls `scaffold().content_on_view_ground()` to put the pane and its header bar on
-`surface.view`, as GNOME Files does. For text in your own fill of a region, take the colors from
-`theme.on(Ground::View)`, or the ground that you filled.
+nd's header bars lie flat on their pane and take its color, as libadwaita's do by default. The colors
+of a raised header bar are in `surface.header` and `surface.header_backdrop` for an app that draws
+one of its own.
+
+A content pane sits on the window color, and so does a list in it. An app whose content is a list or
+a document, such as a file manager, calls `scaffold().content_on_view_ground()` to put the pane and
+its header bar on `surface.view`, as GNOME Files does. A dark card is translucent in libadwaita, so
+`surface.raised` in a pane is the card's color over that pane. For text in your own fill of a
+region, take the colors from `theme.on(Ground::View)`, or the ground that you filled.
 
 ## Matugen on Linux
 

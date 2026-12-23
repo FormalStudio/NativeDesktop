@@ -16,8 +16,8 @@ Sources: [GNOME HIG](https://developer.gnome.org/hig/),
 | --- | --- | --- | --- |
 | Window | `#fafafb` | `#222226` | `surface.base`, `palette.rs` (`baked_for`, Adwaita arms) |
 | View (lists, text, a content pane like Files') | `#ffffff` | `#1d1d20` | `surface.view` |
-| Header bar, raised | `#ffffff` | `#2e2e32` | `surface.header`, inactive `surface.header_backdrop` (the window colour) |
-| Card | `#ffffff` | `#333337` | `surface.raised` |
+| Header bar, raised | `#ffffff` | `#2e2e32` | `surface.header`, inactive `surface.header_backdrop` (the window colour); nd draws only flat bars |
+| Card | `#ffffff` | 8% white over its pane (`#333337` on the window) | `surface.raised` |
 | Sidebar | `#ebebed`, inactive `#f2f2f4` | `#2e2e32`, inactive `#28282c` | `surface.sidebar`, `surface.sidebar_backdrop` |
 | Second sidebar (inspector) | `#f3f3f5`, inactive `#f6f6fa` | `#28282c`, inactive `#252529` | `surface.secondary_sidebar`, `surface.secondary_sidebar_backdrop` |
 | Popover | `#ffffff` | `#36363a` | `surface.overlay` |
@@ -34,7 +34,7 @@ Sources: [GNOME HIG](https://developer.gnome.org/hig/),
 Every region has a text colour of its own too: `theme.on(Ground::Sidebar)` is the theme for content
 drawn on the sidebar. A user's `gtk.css` can set each of these by libadwaita's name, and
 `nd-os-linux/src/gtk_css.rs` holds the table from name to token. A name the file leaves out keeps
-libadwaita's own value.
+libadwaita's own value. `tests/gtk_css` there holds files with what GTK computes for them.
 
 GNOME's nine accent names map to `blue #3584e4, teal #2190a4, green #3a944a, yellow #c88800,
 orange #ed5b00, red #e62d42, pink #d56199, purple #9141ac, slate #6f8396`, read from

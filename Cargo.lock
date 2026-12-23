@@ -5179,6 +5179,7 @@ dependencies = [
  "nd-ui",
  "ndshell",
  "notify",
+ "svgtypes",
  "zbus",
 ]
 

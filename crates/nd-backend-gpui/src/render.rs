@@ -18,7 +18,7 @@ use nd_gpui::gpui::{
     Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, ParentElement,
     Pixels, Refineable, StatefulInteractiveElement, StyleRefinement, Styled, WindowControlArea, div, px,
 };
-use nd_theme::color::{close, over, with_alpha};
+use nd_theme::color::{over, with_alpha};
 use nd_theme::{Ground, Preset, Theme, ThemeRefinement, ThemeRegistry};
 use nd_ui::backend::NodeKind;
 use nd_ui::overlay::Overlay;
@@ -562,7 +562,7 @@ impl<'a> Build<'a> {
         if ink.theme.preset != Preset::Adwaita {
             return inside();
         }
-        let theme = Rc::new(ink.plain.on(ground));
+        let theme = Rc::new(ink.plain.on_over(ground, ink.theme.surface.base));
         if ink.text == ink.theme.text.primary {
             ink.text = theme.text.primary;
         }
@@ -661,12 +661,13 @@ impl<'a> Build<'a> {
         let theme = self.registry.resolve_subtree(Some(self.window_id), &composed);
         let mut scopes = outer.scopes.clone();
         scopes.push(Scope::new(scope.clone()));
+        let plain = Rc::new(theme);
+        let theme = Rc::new(plain.on(outer.ground));
         let surface = (theme.scheme != outer.theme.scheme).then_some(theme.surface.base);
-        let theme = Rc::new(theme);
         self.ink.borrow_mut().push(Ink {
             text: theme.text.primary,
             background: outer.background,
-            plain: theme.clone(),
+            plain,
             theme,
             ground: outer.ground,
             refinement: Some(composed),
@@ -976,32 +977,8 @@ impl<'a> Build<'a> {
         node.children.iter().find_map(|&child| self.selection_target(child))
     }
 
-    /// libadwaita paints a list, grid or table straight on the window's ground as a view. One on a
-    /// surface of its own (a sidebar, a card, a panel, the app's fill) stays see-through.
+    /// A list shows the ground it is on: libadwaita's view colour comes from its pane.
     fn virtual_list(&self, id: NodeId, node: &Node, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
-        let ink = self.top();
-        let bare = ink.theme.preset == Preset::Adwaita
-            && ink.ground == Ground::Window
-            && close(ink.background, ink.theme.surface.base)
-            && !self.in_panel.get()
-            && node.props.downcast_ref::<nd_virtual::ListProps>().is_some_and(|props| props.style.background.is_none());
-        if !bare {
-            return self.list_rows(id, node, None, window, cx);
-        }
-        let view = ink.theme.surface.view;
-        self.grounded(Ground::View, || {
-            self.painted(id, Some(view), None, "list", || self.list_rows(id, node, Some(view), window, cx))
-        })
-    }
-
-    fn list_rows(
-        &self,
-        id: NodeId,
-        node: &Node,
-        ground: Option<Hsla>,
-        window: &mut gpui::Window,
-        cx: &mut App,
-    ) -> AnyElement {
         let props = node.props.downcast_ref::<nd_virtual::ListProps>().expect("ListProps").clone();
         let emit = self.backend.state.borrow().events.emitter(id);
         let look = self.look();
@@ -1130,7 +1107,6 @@ impl<'a> Build<'a> {
         crate::virtual_list::VirtualList {
             node: id,
             props,
-            ground,
             rows,
             header,
             emit,

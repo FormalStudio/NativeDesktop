@@ -411,9 +411,10 @@ pub(super) fn lyrics(
         root = root.children(b.overshoot(id, &p.style, window));
     }
     if synced && !following {
-        let fill = theme.surface.overlay;
+        let theme = b.grounded(nd_theme::Ground::Overlay, || b.theme());
+        let (fill, ink) = (theme.surface.overlay, theme.text.primary);
         marks.fill("lyrics resync", fill, &[]);
-        marks.fill("lyrics resync glyph", primary, &[fill]);
+        marks.fill("lyrics resync glyph", ink, &[fill]);
         let (sink, state) = (ctl.sink.clone(), state.clone());
         root = root.child(
             div()
@@ -435,7 +436,7 @@ pub(super) fn lyrics(
                 .occlude()
                 .cursor_pointer()
                 .hover(move |s| s.bg(theme.hover(fill)))
-                .child(glyph(Glyph::LocateFixed, px(16.), primary, look.glyph_stroke))
+                .child(glyph(Glyph::LocateFixed, px(16.), ink, look.glyph_stroke))
                 .on_click(move |_, window, cx| {
                     let mut s = state.borrow_mut();
                     s.model.follow.resync();
