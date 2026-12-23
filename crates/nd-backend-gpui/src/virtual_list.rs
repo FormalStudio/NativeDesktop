@@ -307,7 +307,7 @@ pub(crate) struct Prepainted {
     hitbox: Hitbox,
     /// Indices into `rows` that are painted, with their bounds.
     placed: Vec<(usize, Bounds<Pixels>)>,
-    selected: Vec<Bounds<Pixels>>,
+    selected: Vec<(RowId, Bounds<Pixels>)>,
     disclosures: Vec<(Bounds<Pixels>, bool)>,
     header: Option<Bounds<Pixels>>,
     /// The router's offset and scrollable range this frame.
@@ -520,7 +520,7 @@ impl gpui::Element for VirtualList {
                 self.rows[i].element.prepaint_at(origin, window, cx);
                 let full = Bounds::new(point(view.origin.x, origin.y), size(view.size.width, px(h)));
                 if selected.contains(&p.row) {
-                    sel.push(if grid.is_some() { row_bounds } else { full });
+                    sel.push((p.row, if grid.is_some() { row_bounds } else { full }));
                 }
                 if let Some(files) = &files {
                     use gpui::{
@@ -556,7 +556,7 @@ impl gpui::Element for VirtualList {
         if self.props.selection == Selection::Single
             && !self.props.own_highlight
             && let [row] = self.props.selected.as_slice()
-            && let [b] = sel.as_mut_slice()
+            && let [(_, b)] = sel.as_mut_slice()
             && let Some(index) = handle.0.borrow().index_of(*row)
         {
             if let Some(tile) = &self.target
@@ -593,7 +593,7 @@ impl gpui::Element for VirtualList {
         } else {
             state.highlight = Highlight::default();
             if self.props.inset || self.sidebar.fluent_pressed.is_some() {
-                for b in &mut sel {
+                for (_, b) in &mut sel {
                     *b = self.sidebar.inner(*b);
                 }
             }
@@ -997,13 +997,12 @@ impl gpui::Element for VirtualList {
                 }
             }
             let radius = self.target.as_ref().and_then(|tile| tile.radius).unwrap_or(self.selection_radius);
-            for b in prepainted.selected.iter().filter(|_| !own) {
-                let over = hovered.is_some_and(|(r, row)| {
-                    selected_rows.contains(&r) && pressed != Some(r) && row.contains(&b.center())
-                });
+            for (row, b) in prepainted.selected.iter().filter(|_| !own) {
+                let over =
+                    hovered.is_some_and(|(r, bounds)| r == *row && pressed != Some(r) && bounds.contains(&b.center()));
                 let color = fluent.filter(|_| over && self.target.is_none()).unwrap_or(self.selection_color);
                 window.paint_quad(fill(*b, color).corner_radii(radius));
-                if fluent.is_some() && selection == Selection::Single && b.size.height > px(8.) {
+                if fluent.is_some() && selection != Selection::None && b.size.height > px(8.) {
                     let mark = if self.target.is_some() {
                         let at = point(b.center().x - px(8.), b.bottom() - px(5.));
                         Bounds::new(at, size(px(16.), px(3.)))
@@ -1015,7 +1014,7 @@ impl gpui::Element for VirtualList {
                         } else {
                             let available = b.size.height + px(4.);
                             let height = (available - px(40.)).max(px(16.));
-                            if pressed.is_some_and(|id| selected_rows.contains(&id)) { height - px(6.) } else { height }
+                            if pressed == Some(*row) { height - px(6.) } else { height }
                         }
                         .min(b.size.height - px(4.));
                         let at = point(b.origin.x, b.origin.y + (b.size.height - h) / 2.);
@@ -1189,6 +1188,7 @@ impl Pick {
         let size = gpui::size(bounds.size.width.min(px(240.)), bounds.size.height.min(px(120.)));
         self.with(|p| {
             p.press = None;
+            p.pressed_row = None;
             p.pending = None;
             p.marquee = None;
             p.drag = Some(RowsDrag {

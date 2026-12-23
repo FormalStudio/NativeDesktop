@@ -475,6 +475,53 @@ fn adwaita_selection_moves_between_measured_rows() {
     selection_moves_between_measured_rows(nd_theme::Preset::Adwaita);
 }
 
+fn fluent_multiple_selection_marks_each_row_without_sliding() {
+    if common::no_captures() {
+        return;
+    }
+    struct Rows(ListState<u32>);
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            nd_virtual::list("files", &self.0, |_, _, _| div().w_full().h(px(40.)))
+                .selection(Selection::Multiple)
+                .drag_rows("files", |row: &u32| Some(format!("file-{row}").into()))
+                .drag_out_files(|row: &u32| Some(std::path::PathBuf::from(format!("/tmp/file-{row}"))))
+        }
+    }
+    let (mut cx, host, window, view) = open(|cx| {
+        let mut list = ListState::new(cx);
+        list.set_items(0..5, cx);
+        list.set_selected(vec![0, 2], cx);
+        Rows(list)
+    });
+    host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Fluent));
+    frames(&mut cx, &host, 5);
+    let list = host.read(|app| view.read(app).0.clone());
+    let (viewport, _) = host.backend().painted_rows(host.backend().lists()[0]).unwrap();
+    let top = viewport.origin.y;
+    let pills = |cx: &mut HeadlessAppContext| {
+        let image = cx.capture_screenshot(host.window_handle(window).unwrap()).unwrap();
+        let scale = image.width() / 300;
+        [0, 1, 2].map(|row| {
+            (0..40)
+                .filter(|dy| {
+                    let y = (top as u32 + row * 40 + dy) * scale + scale / 2;
+                    let [r, _, b, _] = image.get_pixel(5 * scale + scale / 2, y).0;
+                    b.saturating_sub(r) > 80
+                })
+                .count()
+        })
+    };
+    assert_eq!(pills(&mut cx), [16, 0, 16]);
+    let mut down = press(MouseButton::Left, 100., top + 20., Modifiers::none());
+    down.pop();
+    dispatch(&mut cx, &host, window, down);
+    assert_eq!(pills(&mut cx), [10, 0, 16]);
+    dispatch(&mut cx, &host, window, vec![moved(140., top + 20.)]);
+    assert_eq!(list.selected(), [0, 2]);
+    assert_eq!(pills(&mut cx), [16, 0, 16], "a drag can leave without a mouse release");
+}
+
 fn fluent_selection_moves_between_measured_rows() {
     selection_moves_between_measured_rows(nd_theme::Preset::Fluent);
 }
@@ -652,7 +699,7 @@ fn pinned_tile_audit_uses_the_covered_ink_only_inside_the_target() {
 mod motion;
 
 fn main() {
-    let tests: [(&str, fn()); 21] = [
+    let tests: [(&str, fn()); 22] = [
         ("gpui_selection::a_table_marquee_has_to_reach_the_inset_rows", a_table_marquee_has_to_reach_the_inset_rows),
         ("gpui_selection::pinned_tile_audit", pinned_tile_audit_uses_the_covered_ink_only_inside_the_target),
         ("motion::pinned_tile_follows_divider", motion::pinned_tile_follows_divider),
@@ -668,6 +715,7 @@ fn main() {
             "gpui_selection::adwaita_selection_moves_between_measured_rows",
             adwaita_selection_moves_between_measured_rows,
         ),
+        ("gpui_selection::fluent_multiple_selection", fluent_multiple_selection_marks_each_row_without_sliding),
         ("gpui_selection::fluent_selection_moves_between_measured_rows", fluent_selection_moves_between_measured_rows),
         ("gpui_selection::keys_reach_a_list_whose_rows_drag_files_out", keys_reach_a_list_whose_rows_drag_files_out),
         ("gpui_selection::a_cell_field_renames_inline", a_cell_field_renames_inline),

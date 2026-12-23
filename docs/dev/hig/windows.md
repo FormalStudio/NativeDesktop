@@ -72,8 +72,10 @@ Accent hover is the accent at 0.9 opacity, pressed at 0.8 (`accent_hover`, `acce
 Disabled buttons use the disabled text and fill brushes. The title row and sidebar share
 Mica. NavigationView paints LayerFillColorDefault over it (`#80FFFFFF` light, `#4C3A3A3A`
 dark, in ARGB). Without a backdrop the content is `#f9f9f9` light and `#272727` dark.
-Menus, pickers and tooltips blur the content behind them. GPUI combines the luminosity
-and tint of AcrylicInAppFillColorDefault into one tint pass and keeps the solid fallback.
+Menus, pickers and tooltips use the solid acrylic fallback on Windows. The Direct3D
+blur would composite over sharp text on a transparent Mica frame. On opaque renderers
+with blur, GPUI combines the luminosity and tint of AcrylicInAppFillColorDefault in one pass.
+A mouse tooltip is centred 20 px above the pointer, or 20 px below near the top edge.
 
 ## States and elevation
 
@@ -88,7 +90,8 @@ and tint of AcrylicInAppFillColorDefault into one tint pass and keeps the solid 
 - Navigation and picker selections carry a 3x16 accent pill with radius 1.5 over a subtle
   fill. Ordinary [ListView rows](https://github.com/microsoft/microsoft-ui-xaml/blob/main/dxaml/xcp/core/core/elements/ListViewBaseItemChrome.cpp)
   inset the fill by 4 px horizontally and 2 px vertically. The pill grows with the row above
-  56 px and shortens by 6 px on press. The keyboard outline sits 1 px inside the row.
+  56 px and shortens by 6 px on press. Multiple selection marks each selected row
+  without sliding. The keyboard outline sits 1 px inside the row.
 - HyperlinkButton: accent text, button padding, subtle fill under the pointer, no underline
   (`FormLook::link_button`).
 - The pointer stays an arrow over controls; only links take the hand (`FormLook::cursor`).

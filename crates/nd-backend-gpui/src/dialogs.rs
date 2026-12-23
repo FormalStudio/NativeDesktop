@@ -136,10 +136,10 @@ struct DialogFrame {
 impl DialogFrame {
     const REST: Self = Self { scale: 1., opacity: 1., leaving: false };
 
-    fn opening(elapsed: f64) -> Self {
+    fn opening(elapsed: f64, scrim_age: f64) -> Self {
         let t = (elapsed / 0.250).clamp(0., 1.) as f32;
         let progress = crate::forms::look::cubic_bezier([0., 0., 0., 1.], t);
-        Self { scale: 1. + 0.05 * (1. - progress), opacity: (elapsed / 0.083).clamp(0., 1.) as f32, leaving: false }
+        Self { scale: 1. + 0.05 * (1. - progress), opacity: (scrim_age / 0.083).clamp(0., 1.) as f32, leaving: false }
     }
 
     fn closing(self, elapsed: f64) -> Self {
@@ -875,6 +875,8 @@ pub(crate) struct DialogState {
     sheets: HashMap<WindowId, Vec<Shown>>,
     modal: Option<Shown>,
     leaving: HashMap<WindowId, Shown>,
+    /// Queued and stacked alerts share a scrim while each card scales independently.
+    covered_since: HashMap<WindowId, f64>,
     /// The handle each covered window's layer tracks, and what had focus before it.
     focus: HashMap<WindowId, FocusHandle>,
     previous: HashMap<WindowId, Option<FocusHandle>>,
@@ -987,6 +989,7 @@ impl GpuiBackend {
                 answers.extend(d.modal.take());
             }
             d.leaving.remove(&window);
+            d.covered_since.remove(&window);
             d.focus.remove(&window);
             d.previous.remove(&window);
         }
@@ -1154,6 +1157,7 @@ impl Build<'_> {
         let mut d = self.backend.dialogs.borrow_mut();
         let covered = d.covers(window_id);
         if !covered && !d.leaving.contains_key(&window_id) {
+            d.covered_since.remove(&window_id);
             return None;
         }
         let theme = self.theme();
@@ -1163,26 +1167,37 @@ impl Build<'_> {
         if covered || !animate {
             d.leaving.remove(&window_id);
         }
-        let frame = if !covered {
+        let frame = if !animate {
+            d.covered_since.remove(&window_id);
+            if !covered {
+                return None;
+            }
+            DialogFrame::REST
+        } else if !covered {
             let shown = d.leaving.get_mut(&window_id)?;
             let closed = *shown.closing.get_or_insert(self.time);
             let age = self.time - closed;
             if age >= 0.083 {
                 d.leaving.remove(&window_id);
+                d.covered_since.remove(&window_id);
                 return None;
             }
             window.request_animation_frame();
-            DialogFrame::opening(closed - shown.opened?).closing(age)
-        } else if animate && let Some(shown) = d.top_mut(window_id).filter(|s| s.owner == window_id) {
-            let age = self.time - *shown.opened.get_or_insert(self.time);
-            if age < 0.250 {
+            let opened = shown.opened?;
+            let since = d.covered_since.get(&window_id).copied().unwrap_or(opened);
+            DialogFrame::opening(closed - opened, closed - since).closing(age)
+        } else {
+            let since = *d.covered_since.entry(window_id).or_insert(self.time);
+            let age = d
+                .top_mut(window_id)
+                .filter(|s| s.owner == window_id)
+                .map(|s| self.time - *s.opened.get_or_insert(self.time));
+            if let Some(age) = age.filter(|age| *age < 0.250) {
                 window.request_animation_frame();
-                DialogFrame::opening(age)
+                DialogFrame::opening(age, self.time - since)
             } else {
                 DialogFrame::REST
             }
-        } else {
-            DialogFrame::REST
         };
         let focus = d.focus.get(&window_id).filter(|_| covered);
         let element = if fluent(&theme) {
@@ -1221,17 +1236,17 @@ mod tests {
 
     #[test]
     fn fluent_content_dialog_fades_before_the_scale_settles() {
-        let start = DialogFrame::opening(0.);
+        let start = DialogFrame::opening(0., 0.);
         assert_eq!((start.scale, start.opacity), (1.05, 0.));
-        let mid = DialogFrame::opening(0.083);
+        let mid = DialogFrame::opening(0.083, 0.083);
         assert_eq!(mid.opacity, 1.);
         assert!((1.0..1.02).contains(&mid.scale));
-        assert_eq!(DialogFrame::opening(0.250).scale, 1.);
+        assert_eq!(DialogFrame::opening(0.250, 0.250).scale, 1.);
         let closing = DialogFrame::REST.closing(0.0415);
         assert!(closing.scale > 1.);
         assert_eq!(closing.opacity, 0.5);
         assert_eq!(DialogFrame::REST.closing(0.083).opacity, 0.);
-        let interrupted = DialogFrame::opening(0.020);
+        let interrupted = DialogFrame::opening(0.020, 0.020);
         assert_eq!(interrupted.closing(0.).opacity, interrupted.opacity);
         assert!((interrupted.closing(0.).scale - interrupted.scale).abs() < 0.001);
     }

@@ -573,8 +573,17 @@ impl FormLook {
     }
 
     pub(crate) fn flyout_surface<E: gpui::Styled>(&self, surface: E) -> E {
-        if self.preset != nd_theme::Preset::Fluent {
-            return surface.bg(self.popover);
+        match self.flyout_backdrop(cfg!(target_os = "windows")) {
+            Some(filter) => nd_gpui::backdrop::apply(surface, filter),
+            None => surface.bg(self.popover),
+        }
+    }
+
+    fn flyout_backdrop(&self, directx: bool) -> Option<nd_gpui::backdrop::Backdrop> {
+        // Direct3D blends over the sharp frame on Mica and would compile five shaders
+        // and retain three window-sized textures on the first tooltip.
+        if self.preset != nd_theme::Preset::Fluent || directx {
+            return None;
         }
         // GPUI has one tint pass. Fold AcrylicInAppFillColorDefault's luminosity and
         // tint opacities into it, and keep an explicit overlay override solid.
@@ -583,9 +592,16 @@ impl FormLook {
         } else if self.popover == gpui::rgb(0xf9f9f9).into() {
             with_alpha(gpui::rgb(0xfcfcfc).into(), 0.85)
         } else {
-            return surface.bg(self.popover);
+            return None;
         };
-        surface.backdrop(gpui::BackdropFilter::blur(px(30.)).tint(tint).fallback(self.popover))
+        Some(nd_gpui::backdrop::Backdrop {
+            blur: px(30.),
+            saturation: 1.,
+            tint,
+            highlight: (0., px(1.)),
+            desktop: false,
+            fallback: self.popover,
+        })
     }
 
     /// A popover's shadow: libadwaita's near 9% and far 5% layers, elsewhere `popover_shadow`.
@@ -719,6 +735,20 @@ mod tests {
             assert_eq!(form.control_height, px(button));
             assert_eq!(form.entry_height(), px(entry));
             assert_eq!(form.menu_row_height, px(menu));
+        }
+    }
+
+    #[test]
+    fn fluent_flyouts_use_the_opaque_fallback_on_directx() {
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let palette = Palette::baked_for(Preset::Fluent, scheme);
+            let theme = Theme::derive(Preset::Fluent, scheme, palette, Metrics::preset(Preset::Fluent), 1.);
+            let look = super::FormLook::of(&theme);
+            assert!(look.flyout_backdrop(true).is_none());
+            assert_eq!(look.popover.a, 1.);
+            let filter = look.flyout_backdrop(false).unwrap();
+            assert_eq!(filter.fallback, look.popover);
+            assert!(filter.tint.a < 1.);
         }
     }
 

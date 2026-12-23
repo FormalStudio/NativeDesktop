@@ -886,13 +886,19 @@ mod gate_m6 {
         let entering = shade(&mut o, 0.041);
         let covered = shade(&mut o, 0.300);
         assert!(covered < entering && entering < clear, "{covered}, {entering}, {clear}");
+        o.alert(Alert::new("Another window needs attention").modal().button("OK"));
+        assert_eq!(o.showing().as_deref(), Some("Another window needs attention"));
+        assert_eq!(shade(&mut o, 0.300), covered);
+        o.keys(&["enter"]);
+        assert_eq!(o.showing().as_deref(), Some("Delete the note?"));
+        assert_eq!(shade(&mut o, 0.300), covered);
         o.keys(&["tab", "enter"]);
         assert_eq!(o.showing(), None);
         let leaving = shade(&mut o, 0.341);
         assert!(covered < leaving && leaving < clear, "{leaving}");
         o.keys(&["enter"]);
         assert_eq!(shade(&mut o, 0.400), clear);
-        assert_eq!(o.log.borrow().answers, [1]);
+        assert_eq!(o.log.borrow().answers, [0, 1]);
     }
 
     pub fn gpui_alert_keys_answer_once() {

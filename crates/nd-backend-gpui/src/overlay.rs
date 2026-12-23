@@ -97,16 +97,20 @@ impl gpui::Render for AdwaitaTip {
             .max_h(room.height.max(px(0.)))
             .overflow_hidden()
             .child(self.text.clone());
-        anchored_tip(label, owner, viewport, margin, false)
+        anchored_tip(label, TipAnchor::Control(owner), viewport, margin)
     }
+}
+
+pub(crate) enum TipAnchor {
+    Control(Bounds<Pixels>),
+    Pointer(gpui::Point<Pixels>),
 }
 
 pub(crate) fn anchored_tip(
     label: impl IntoElement,
-    owner: Bounds<Pixels>,
+    anchor: TipAnchor,
     viewport: gpui::Size<Pixels>,
     margin: Pixels,
-    prefer_above: bool,
 ) -> impl IntoElement {
     let mut label = Occluding::passive(label).into_any_element();
     canvas(
@@ -116,18 +120,25 @@ pub(crate) fn anchored_tip(
                 window,
                 cx,
             );
-            let x = owner.center().x - size.width / 2.;
-            let below = owner.bottom() + px(4.);
-            let above = owner.top() - px(4.) - size.height;
-            let fits_below = below + size.height <= viewport.height - margin;
-            let fits_above = above >= margin;
-            let y = if fits_below && (!prefer_above || !fits_above)
-                || !fits_above && owner.center().y < viewport.height / 2.
-            {
-                below
-            } else {
-                above
+            let (center, y) = match anchor {
+                TipAnchor::Control(owner) => {
+                    let below = owner.bottom() + px(4.);
+                    let above = owner.top() - px(4.) - size.height;
+                    let y = if below + size.height <= viewport.height - margin
+                        || above < margin && owner.center().y < viewport.height / 2.
+                    {
+                        below
+                    } else {
+                        above
+                    };
+                    (owner.center().x, y)
+                }
+                TipAnchor::Pointer(at) => {
+                    let above = at.y - px(20.) - size.height;
+                    (at.x, if above >= margin { above } else { at.y + px(20.) })
+                }
             };
+            let x = center - size.width / 2.;
             let x = x.min(viewport.width - margin - size.width).max(margin);
             let y = y.min(viewport.height - margin - size.height).max(margin);
             label.prepaint_at(point(x.round(), y.round()), window, cx);
@@ -176,13 +187,13 @@ pub(crate) fn hover_tip<E: StatefulInteractiveElement + ParentElement>(
         let tip = crate::render::FluentTip::of(theme, text);
         return element.tooltip(move |_, cx| cx.new(|_| tip.clone()).into());
     }
+    if theme.preset == nd_theme::Preset::Fluent {
+        let tip = crate::render::FluentTip::of(theme, text);
+        return element.tooltip(move |window, cx| cx.new(|_| tip.clone().at_pointer(window.mouse_position())).into());
+    }
     let owner = Rc::new(std::cell::Cell::new(Bounds::default()));
     let bounds = owner.clone();
     let track = canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
-    if theme.preset == nd_theme::Preset::Fluent {
-        let tip = crate::render::FluentTip::of(theme, text);
-        return element.child(track).tooltip(move |_, cx| cx.new(|_| tip.clone().anchored(owner.get())).into());
-    }
     let style = TipStyle::adwaita(theme);
     let family = theme.fonts.body.family.clone();
     let size = theme.type_scale.body;

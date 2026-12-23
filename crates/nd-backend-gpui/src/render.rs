@@ -1499,7 +1499,7 @@ impl<'a> Build<'a> {
         if fluent.is_some() {
             let (ctl, _) = self.ctl(id, props.enabled, window, cx, || ());
             if ctl.ring() {
-                button = button.relative().child(crate::forms::toggle::focus_visual(ctl.look, edge_radius));
+                button = button.child(crate::forms::toggle::focus_visual(ctl.look, edge_radius));
             }
             if props.enabled {
                 button = crate::forms::toggle::pressable(button, &ctl)
@@ -1741,7 +1741,7 @@ pub(crate) fn fluent_bezel(
 /// 320 wide, on the control radius with the flyout stroke and [`TIP_SHADOW`].
 #[derive(Clone)]
 pub(crate) struct FluentTip {
-    owner: Option<Bounds<Pixels>>,
+    pointer: Option<gpui::Point<Pixels>>,
     text: gpui::SharedString,
     look: crate::forms::FormLook,
     family: gpui::SharedString,
@@ -1753,15 +1753,15 @@ pub(crate) struct FluentTip {
 pub(crate) const TIP_SHADOW: (gpui::Pixels, gpui::Pixels) = (px(2.), px(3.));
 
 impl FluentTip {
-    pub(crate) fn anchored(mut self, owner: Bounds<Pixels>) -> Self {
-        self.owner = Some(owner);
+    pub(crate) fn at_pointer(mut self, pointer: gpui::Point<Pixels>) -> Self {
+        self.pointer = Some(pointer);
         self
     }
 
     /// A tooltip on the theme's overlay surface, for drawn controls that show one on hover.
     pub(crate) fn of(theme: &nd_theme::Theme, text: gpui::SharedString) -> Self {
         let look = crate::forms::FormLook::fluent(theme);
-        Self { owner: None, text, look, family: theme.fonts.body.family.clone() }
+        Self { pointer: None, text, look, family: theme.fonts.body.family.clone() }
     }
 }
 
@@ -1771,7 +1771,7 @@ impl gpui::Render for FluentTip {
         let viewport = window.viewport_size();
         let label = div()
             .max_w(px(320.))
-            .when(self.owner.is_some(), |d| {
+            .when(self.pointer.is_some(), |d| {
                 d.max_w(px(320.).min((viewport.width - margin * 2.).max(px(0.))))
                     .max_h((viewport.height - margin * 2.).max(px(0.)))
                     .overflow_hidden()
@@ -1794,9 +1794,10 @@ impl gpui::Render for FluentTip {
             .line_height(px(16.))
             .text_color(self.look.text)
             .child(self.text.clone());
-        let Some(owner) = self.owner else { return label.bg(self.look.popover).into_any_element() };
+        let Some(pointer) = self.pointer else { return label.bg(self.look.popover).into_any_element() };
         let label = self.look.flyout_surface(label);
         let label = crate::overlay::flyout_enter(label, "nd-tooltip", cx.reduce_motion());
-        crate::overlay::anchored_tip(label, owner, viewport, margin, true).into_any_element()
+        crate::overlay::anchored_tip(label, crate::overlay::TipAnchor::Pointer(pointer), viewport, margin)
+            .into_any_element()
     }
 }
