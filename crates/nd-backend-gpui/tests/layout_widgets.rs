@@ -851,7 +851,7 @@ impl Opened {
             return;
         }
         for _ in 0..8 {
-            self.cx.advance_clock(std::time::Duration::from_millis(150));
+            self.cx.advance_clock(std::time::Duration::from_millis(60));
             settle(&mut self.cx, &self.host);
         }
     }
@@ -859,6 +859,22 @@ impl Opened {
     fn pane_fill(&self) -> Hsla {
         let paints = self.host.backend().paints(self.window).expect("paints");
         paints.iter().find(|p| p.label == "pane").expect("the sidebar's fill").color
+    }
+}
+
+/// Slides take four times as long until this drops: the tests here share one process.
+struct SlowMotion;
+
+impl SlowMotion {
+    fn start() -> Self {
+        unsafe { std::env::set_var("ND_ANIMATION_SLOWDOWN", "4") };
+        Self
+    }
+}
+
+impl Drop for SlowMotion {
+    fn drop(&mut self) {
+        unsafe { std::env::remove_var("ND_ANIMATION_SLOWDOWN") };
     }
 }
 
@@ -2138,7 +2154,7 @@ mod gate_m6 {
     /// the width it has with the sidebar shut while its leading edge follows the sidebar, so a
     /// page in it is laid out once per slide and shows no strip it has not painted.
     pub fn gpui_sidebar_slide_holds_the_content_width() {
-        unsafe { std::env::set_var("ND_ANIMATION_SLOWDOWN", "4") };
+        let _slow = SlowMotion::start();
         let mut o = open(Kind::Chrome);
         let open_width = o.node("nd-content").bounds.expect("content laid out").size.width;
         assert!(open_width < 800., "the sidebar takes its share at rest: {open_width}");
@@ -2185,7 +2201,7 @@ mod gate_m6 {
     /// frame to the last no control jumps, the toggle stays where it is, and the content's bar
     /// ends at the window's edge (or the inspector's) the whole way.
     pub fn gpui_headers_slide_with_the_sidebar() {
-        unsafe { std::env::set_var("ND_ANIMATION_SLOWDOWN", "4") };
+        let _slow = SlowMotion::start();
         for (width, inspector) in [(1000., false), (1000., true), (700., false)] {
             let kind = Kind::Headers { collapsed: false, inspector };
             let mut o = open_hooked(kind, Preset::Adwaita, Scheme::Light, true, width);
@@ -2231,7 +2247,7 @@ mod gate_m6 {
     /// An inspector slides in under the window's controls, and the content's header gives way to
     /// it without a jump.
     pub fn gpui_headers_slide_with_the_inspector() {
-        unsafe { std::env::set_var("ND_ANIMATION_SLOWDOWN", "4") };
+        let _slow = SlowMotion::start();
         for collapsed in [false, true] {
             let kind = Kind::Headers { collapsed, inspector: false };
             let mut o = open_hooked(kind, Preset::Adwaita, Scheme::Light, true, 1000.);
