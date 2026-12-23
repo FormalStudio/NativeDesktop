@@ -11,8 +11,8 @@ use std::sync::Arc;
 use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost};
 use nd_components::{Chrome, Menu, MenuItem, SubtreeOverrides};
 use nd_gpui::gpui::{
-    self, HeadlessAppContext, Modifiers, MouseButton as GpuiButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
+    self, HeadlessAppContext, Modifiers, MouseButton as GpuiButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
 };
 use nd_ui::backend::Backend;
 use nd_ui::prelude::*;
@@ -456,6 +456,86 @@ mod gate_m4_overlays {
         assert!(menu.origin.x + menu.size.width <= WIDTH);
     }
 
+    /// GNOME's menus: a submenu is a page of the same popover, opened by a click or a key and
+    /// never by hovering, under a back row that takes the keyboard.
+    pub fn gpui_adwaita_submenu_slides_in_place() {
+        let mut o = open();
+        o.host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        settle(&mut o.cx, &o.host);
+        let surface = by_test_id(&o.host, o.window, "surface").and_then(|n| n.bounds).expect("surface bounds");
+        let open_at = nd_ui::Point { x: surface.origin.x + 10., y: surface.origin.y + 20. };
+        let menu = |o: &Opened| {
+            let tree = o.host.read(|app| app.semantic_window(o.window)).expect("window");
+            tree.root.children.into_iter().find(|n| n.kind == "Menu").expect("a menu")
+        };
+        let on = |o: &Opened| menu(o).children.iter().find(|n| n.focused).map(|n| n.name.clone());
+        let chosen = |o: &Opened| o.host.read(|app| o.scene.read(app).chosen);
+        // The slide runs on the frame clock, 200 ms of real time.
+        let slid = |o: &mut Opened| {
+            settle(&mut o.cx, &o.host);
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            settle(&mut o.cx, &o.host);
+        };
+        // 6 px of padding, 32 px rows, and a separator 13 px high with its margins.
+        let at = |y: f32| nd_ui::Point { x: open_at.x + 30., y: open_at.y + 6. + y };
+        let (choose, more, second) = (at(16.), at(32. + 13. + 32. + 16.), at(32. + 16.));
+
+        post(&mut o, click(open_at, GpuiButton::Right));
+        let b = menu(&o).bounds.expect("laid out");
+        assert_eq!((b.origin.x, b.origin.y), (open_at.x.round(), open_at.y.round() + 1.), "it hangs from the pointer");
+        assert_eq!(b.size.height, 12. + 3. * 32. + 13.);
+        post(&mut o, wiggle(more));
+        rest(&mut o);
+        assert_eq!(menu_rows(&o).expect("open"), ["Choose", "Again", "More"], "hovering opens nothing");
+        assert_eq!(on(&o).as_deref(), Some("More"), "the highlight follows the pointer");
+        key(&mut o, "up");
+        settle(&mut o.cx, &o.host);
+        assert_eq!(on(&o).as_deref(), Some("Again"), "a key takes it from a pointer that rests");
+        post(&mut o, wiggle(choose));
+        assert_eq!(on(&o).as_deref(), Some("Choose"), "and the pointer takes it back");
+        let out = MouseExitEvent {
+            position: point(px(choose.x + 2.), px(choose.y)),
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        };
+        post(&mut o, vec![PlatformInput::MouseExited(out)]);
+        assert_eq!(on(&o), None, "none once the pointer left the window");
+        key(&mut o, "up");
+        post(&mut o, wiggle(choose));
+        assert_eq!(on(&o).as_deref(), Some("Choose"), "back over the row it had left");
+
+        post(&mut o, click(more, GpuiButton::Left));
+        assert_eq!(menu_rows(&o).expect("open"), ["More", "Deeper"], "a click turns to the submenu's page");
+        assert_eq!(on(&o).as_deref(), Some("More"), "on its back row");
+        slid(&mut o);
+        assert_eq!(on(&o).as_deref(), Some("More"), "with the pointer at rest over the page");
+        let page = menu(&o).bounds.expect("laid out");
+        assert_eq!((page.origin.x, page.origin.y, page.size.height), (b.origin.x, b.origin.y, 12. + 64.));
+        post(&mut o, click(choose, GpuiButton::Left));
+        assert_eq!(menu_rows(&o).expect("open"), ["Choose", "Again", "More"], "the back row goes back");
+        slid(&mut o);
+        post(&mut o, click(more, GpuiButton::Left));
+        slid(&mut o);
+        post(&mut o, click(second, GpuiButton::Left));
+        assert!(!o.host.backend().menu_open(o.window));
+        assert_eq!(chosen(&o), 1);
+
+        post(&mut o, click(open_at, GpuiButton::Right));
+        for name in ["up", "right", "down", "left"] {
+            key(&mut o, name);
+        }
+        assert_eq!(menu_rows(&o).expect("open"), ["More", "Deeper"], "left on an item stays");
+        for name in ["down", "left", "enter", "down", "enter"] {
+            key(&mut o, name);
+        }
+        assert_eq!(chosen(&o), 2, "back by left, in again by enter, and Deeper chosen");
+        post(&mut o, click(open_at, GpuiButton::Right));
+        for name in ["up", "right", "escape"] {
+            key(&mut o, name);
+        }
+        assert!(!o.host.backend().menu_open(o.window), "Esc closes the menu from any page");
+    }
+
     pub fn gpui_context_menu_is_drawn_above_and_consumes() {
         let mut o = open();
         let surface = center(&o.host, o.window, "surface");
@@ -506,9 +586,17 @@ mod gate_m4_overlays {
         assert_eq!(texts.iter().filter(|t| *t == "Ctrl+K").count(), 2, "a shortcut beside each bound row in {texts:?}");
     }
 
+    /// The scene under a look whose submenus open beside their row; Adwaita's slide in place.
+    fn open_cascading() -> Opened {
+        let mut o = open();
+        o.host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::MacOs));
+        settle(&mut o.cx, &o.host);
+        o
+    }
+
     /// A submenu opens beside its row on hover, and its items dispatch like the menu's own.
     pub fn gpui_context_submenu_opens_on_hover() {
-        let mut o = open();
+        let mut o = open_cascading();
         let surface = by_test_id(&o.host, o.window, "surface").and_then(|n| n.bounds).expect("surface bounds");
         // Far enough from the window's edge for the menu and its submenu side by side.
         let open_at = nd_ui::Point { x: surface.origin.x + 10., y: surface.origin.y + 20. };
@@ -543,7 +631,7 @@ mod gate_m4_overlays {
     /// A submenu shuts once the pointer has left the whole menu for the menu delay, and stays
     /// while the pointer is in it.
     pub fn gpui_context_submenu_closes_when_the_pointer_leaves_the_menu() {
-        let mut o = open();
+        let mut o = open_cascading();
         let surface = by_test_id(&o.host, o.window, "surface").and_then(|n| n.bounds).expect("surface bounds");
         let open_at = nd_ui::Point { x: surface.origin.x + 10., y: surface.origin.y + 20. };
         post(&mut o, click(open_at, GpuiButton::Right));
@@ -627,7 +715,7 @@ mod gate_m4_overlays {
     /// A submenu with no room past the menu's trailing edge opens past its leading edge, beside
     /// the menu rather than over it: the menu's own rows stay under the pointer.
     pub fn gpui_a_submenu_at_the_window_edge_opens_on_the_other_side() {
-        let mut o = open();
+        let mut o = open_cascading();
         let surface = by_test_id(&o.host, o.window, "surface").and_then(|n| n.bounds).expect("surface bounds");
         // A 180 px menu ending near the window's edge leaves no room after it.
         let x = (WIDTH - 8. - 180. - 10.).min(surface.origin.x + surface.size.width - 10.);
@@ -734,6 +822,10 @@ fn main() {
         (
             "gate_m4_overlays::gpui_context_menu_is_drawn_above_and_consumes",
             gate_m4_overlays::gpui_context_menu_is_drawn_above_and_consumes,
+        ),
+        (
+            "gate_m4_overlays::gpui_adwaita_submenu_slides_in_place",
+            gate_m4_overlays::gpui_adwaita_submenu_slides_in_place,
         ),
         (
             "gate_m4_overlays::gpui_context_menu_rows_show_their_shortcut",

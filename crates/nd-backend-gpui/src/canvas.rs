@@ -160,6 +160,9 @@ impl MenuBar {
                         out.push(Some(Entry { label, action: Some(action), enabled, checked }));
                     }
                     nd_components::MenuItem::Separator => out.push(None),
+                    nd_components::MenuItem::Heading(label) => {
+                        out.push(Some(Entry { label, action: None, enabled: false, checked: false }));
+                    }
                     nd_components::MenuItem::Submenu(menu) => {
                         out.push(None);
                         out.push(Some(Entry { label: menu.title, action: None, enabled: false, checked: false }));

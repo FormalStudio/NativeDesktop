@@ -25,8 +25,8 @@ use std::time::Duration;
 
 use nd_components::services::{AlertCallback, ChromeServices, OpenCallback, SaveCallback};
 use nd_components::{
-    AboutPanel, Alert, ContextMenu, ImageFit, ImagePipeline, ImageProps, Menu, MenuButton, MenuButtonFace, MenuItem,
-    OpenDialog, SaveDialog,
+    AboutPanel, Alert, ContextMenu, ImageFit, ImagePipeline, ImageProps, Menu, MenuButton, MenuButtonFace, MenuImage,
+    MenuItem, OpenDialog, SaveDialog,
 };
 use nd_core::semantic::{Role, SemanticNode};
 use nd_core::time::Instant;
@@ -200,7 +200,23 @@ pub(crate) struct MenuOverlay {
     pub hot: Option<usize>,
     /// The button the keyboard is on while `hot` is a row of them. Kept as it passes other rows,
     /// so up and down keep their column.
-    column: usize,
+    pub column: usize,
+    /// GNOME's menus: one popover, its submenus pages of it, instead of menus beside each other.
+    pub paged: bool,
+    /// The page the open one is taking over from.
+    pub turn: Option<crate::adwaita_menu::Turn>,
+    /// The open page's position when it is taller than the window.
+    pub scroll: gpui::ScrollHandle,
+    /// The side it opened to, so that a page of another height keeps it.
+    pub upwards: Rc<std::cell::Cell<Option<bool>>>,
+    /// The mouse went down in the menu.
+    pub pressed: Rc<std::cell::Cell<bool>>,
+    /// The row the pointer is on: as it last moved, and while a move is on its way through them.
+    pub pointed: Option<crate::adwaita_menu::Over>,
+    pub over: Rc<std::cell::Cell<Option<crate::adwaita_menu::Over>>>,
+    /// The width of its widest page, once measured.
+    pub wide: Rc<std::cell::Cell<Option<Pixels>>>,
+    pub pictures: crate::adwaita_menu::Pictures,
     /// Bumped by every hover and key, so a delayed submenu switch from an older hover lapses.
     pub hover_generation: u64,
     /// The levels the pointer is over, by depth.
@@ -234,6 +250,15 @@ impl MenuOverlay {
             open: Vec::new(),
             hot: None,
             column: 0,
+            paged: false,
+            turn: None,
+            scroll: Default::default(),
+            upwards: Default::default(),
+            pressed: Default::default(),
+            pointed: None,
+            over: Default::default(),
+            wide: Default::default(),
+            pictures: Default::default(),
             hover_generation: 0,
             pointer_in: Default::default(),
             pointer: None,
@@ -264,12 +289,12 @@ impl MenuOverlay {
         }
     }
 
-    fn shortcut(&self, action: &dyn gpui::Action) -> Option<SharedString> {
+    pub(crate) fn shortcut(&self, action: &dyn gpui::Action) -> Option<SharedString> {
         self.shortcuts.iter().find(|(a, _)| a.partial_eq(action)).map(|(_, keys)| keys.clone())
     }
 
     /// The items of the innermost open level; none in a presenter's menu.
-    fn level(&self) -> &[MenuItem] {
+    pub(crate) fn level(&self) -> &[MenuItem] {
         let MenuContent::Actions(items) = &self.content else { return &[] };
         let mut level: &[MenuItem] = items;
         for &at in &self.open {
@@ -297,12 +322,12 @@ impl MenuOverlay {
 
     /// Moves along the row of buttons `at`, wrapping. False when `at` is no such row, or when
     /// `forward` is false and the keyboard is on its first button in a submenu, where Left closes
-    /// the submenu.
+    /// the submenu that hangs beside its menu.
     fn along(&mut self, at: usize, forward: bool) -> bool {
         let Some(buttons) = self.buttons_at(at) else { return false };
         let enabled: Vec<usize> = (0..buttons.len()).filter(|&i| buttons[i].enabled).collect();
         let Some(now) = enabled.iter().position(|&i| i == self.column) else { return false };
-        if !forward && now == 0 && !self.open.is_empty() {
+        if !forward && now == 0 && !self.open.is_empty() && !self.paged {
             return false;
         }
         let n = enabled.len();
@@ -347,7 +372,7 @@ impl MenuOverlay {
 
     /// The rows of the innermost open level.
     fn innermost(&self) -> Vec<KeyRow> {
-        match &self.content {
+        let mut rows: Vec<KeyRow> = match &self.content {
             MenuContent::Actions(_) => self
                 .level()
                 .iter()
@@ -357,7 +382,9 @@ impl MenuOverlay {
                     MenuItem::Buttons { buttons, .. } => {
                         (buttons.iter().any(|b| b.enabled), false, SharedString::default())
                     }
-                    MenuItem::Separator | MenuItem::Role(_) => (false, false, SharedString::default()),
+                    MenuItem::Separator | MenuItem::Heading(_) | MenuItem::Role(_) => {
+                        (false, false, SharedString::default())
+                    }
                 })
                 .collect(),
             MenuContent::Rows(rows, _) => rows
@@ -367,11 +394,13 @@ impl MenuOverlay {
                     MenuRow::Separator => (false, false, SharedString::default()),
                 })
                 .collect(),
-        }
+        };
+        rows.extend(self.back_row().map(|_| (true, false, SharedString::default())));
+        rows
     }
 
     /// The action of row `at` in the innermost open level.
-    fn action_at(&self, at: usize) -> Option<Box<dyn gpui::Action>> {
+    pub(crate) fn action_at(&self, at: usize) -> Option<Box<dyn gpui::Action>> {
         match self.level().get(at) {
             Some(MenuItem::Buttons { buttons, .. }) => {
                 buttons.get(self.column).filter(|b| b.enabled).map(|b| b.action.boxed_clone())
@@ -396,6 +425,7 @@ struct Cell<'a> {
     /// `None` for an item that is no toggle.
     checked: Option<bool>,
     icon: Option<nd_components::Icon>,
+    image: Option<AnyElement>,
     shortcut: Option<SharedString>,
     submenu: bool,
     /// Drawn hovered: the keyboard is on it, or its submenu is open.
@@ -987,7 +1017,12 @@ impl Build<'_> {
     }
 
     /// The window's open context menu, drawn above everything, with a light-dismiss backdrop.
-    pub(crate) fn menu(&self, menu: &MenuOverlay, window: &gpui::Window) -> AnyElement {
+    pub(crate) fn menu(&self, menu: &MenuOverlay, window: &mut gpui::Window, cx: &mut gpui::App) -> AnyElement {
+        if menu.paged {
+            let popover = self.adwaita_menu(menu, window, cx);
+            return self.menu_backdrop(popover, window);
+        }
+        let pictures = self.menu_pictures(menu, window, cx);
         let theme = self.theme();
         let marks = crate::nav::Marks::default();
         let (surface, body) = (theme.surface.overlay, theme.type_scale.body);
@@ -1030,7 +1065,7 @@ impl Build<'_> {
             None => theme.hover(surface),
         };
         let row = |i: usize, columns: Columns, cell: Cell<'_>| {
-            let Cell { label, enabled, checked: toggle, icon, shortcut, submenu, lit, focused } = cell;
+            let Cell { label, enabled, checked: toggle, icon, image, shortcut, submenu, lit, focused } = cell;
             let checked = toggle == Some(true);
             let ink = if enabled { theme.text.primary } else { theme.text.tertiary };
             marks.text(label, ink, &[surface], body, regular);
@@ -1068,6 +1103,7 @@ impl Build<'_> {
             }
             if columns.icon {
                 let art = icon.and_then(|i| crate::nav::icon_glyph(Some(i))).map(|g| glyph(g, px(16.), ink, px(1.5)));
+                let art = image.or(art);
                 row = row.child(div().flex_none().w(px(28.)).flex().items_center().children(art));
             }
             row = row.child(div().flex_1().child(label.clone()));
@@ -1107,6 +1143,19 @@ impl Build<'_> {
                 None => line.my(px(4.)).into_any_element(),
             }
         };
+        // WinUI's MenuFlyout has no titled groups; its Caption style is what its settings lists use.
+        let heading = |label: &SharedString| {
+            marks.text(label, secondary, &[surface], px(12.), gpui::FontWeight::SEMIBOLD);
+            div()
+                .px(fluent.map_or(px(12.), |look| px(4.) + look.padding_x))
+                .pt(px(6.))
+                .pb(px(2.))
+                .text_size(px(12.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(secondary)
+                .child(label.clone())
+                .into_any_element()
+        };
         let list = match &menu.content {
             MenuContent::Actions(items) => {
                 // Each level of submenus, the open one's index in the level above it.
@@ -1124,8 +1173,12 @@ impl Build<'_> {
                 for (depth, (items, open)) in levels.iter().enumerate().rev() {
                     let columns = Columns {
                         check: items.iter().any(|i| matches!(i, MenuItem::Action { checked: Some(true), .. })),
-                        icon: fluent.is_some()
-                            && items.iter().any(|i| matches!(i, MenuItem::Action { icon: Some(_), .. })),
+                        icon: items.iter().any(|i| match i {
+                            MenuItem::Action { icon, image, .. } => {
+                                image.is_some() || fluent.is_some() && icon.is_some()
+                            }
+                            _ => false,
+                        }),
                     };
                     let (backend, wake) = (self.backend.clone(), self.wake.clone());
                     let mut level = list(if depth == 0 { "nd-context-menu" } else { "nd-context-submenu" }).on_hover(
@@ -1149,13 +1202,19 @@ impl Build<'_> {
                         };
                         level = level.child(match item {
                             MenuItem::Separator => separator(),
-                            MenuItem::Action { label, action, enabled, checked, icon, .. } => {
+                            MenuItem::Heading(label) => heading(label),
+                            MenuItem::Action { label, action, enabled, checked, icon, image, .. } => {
                                 let shortcut = menu.shortcut(&**action);
                                 let cell = Cell {
                                     label,
                                     enabled: *enabled,
                                     checked: *checked,
-                                    icon: *icon,
+                                    icon: icon.filter(|_| fluent.is_some()),
+                                    image: image.as_ref().and_then(|i| pictures.get(i)).map(|art| {
+                                        let fit = ImageFit::Contain;
+                                        let art = crate::media::image::picture(art.clone(), fit, &Default::default());
+                                        div().size(px(MenuImage::SIZE)).child(art).into_any_element()
+                                    }),
                                     shortcut,
                                     submenu: false,
                                     lit,
@@ -1181,6 +1240,7 @@ impl Build<'_> {
                                     enabled: true,
                                     checked: None,
                                     icon: None,
+                                    image: None,
                                     shortcut: None,
                                     submenu: true,
                                     lit: lit || shown,
@@ -1238,6 +1298,7 @@ impl Build<'_> {
                                 enabled: *enabled,
                                 checked: *checked,
                                 icon: None,
+                                image: None,
                                 shortcut: None,
                                 submenu: false,
                                 lit: menu.hot == Some(i),
@@ -1302,6 +1363,12 @@ impl Build<'_> {
         )
         .absolute()
         .size_full();
+        self.menu_backdrop(positioned, window)
+    }
+
+    /// The window under an open menu: a press on it closes the menu and goes no further.
+    fn menu_backdrop(&self, menu: impl IntoElement, window: &gpui::Window) -> AnyElement {
+        let (viewport, window_id) = (window.viewport_size(), self.window_id);
         let backend = self.backend.clone();
         let wake = self.wake.clone();
         let backdrop = div()
@@ -1318,7 +1385,7 @@ impl Build<'_> {
                 backend.close_menu(window_id);
                 wake(cx);
             })
-            .child(positioned);
+            .child(menu);
         deferred(anchored().position(point(px(0.), px(0.))).child(Occluding::backdrop(backdrop)))
             .with_priority(MENU_PRIORITY)
             .into_any_element()
@@ -1360,6 +1427,12 @@ impl GpuiBackend {
             children,
         };
         let mut items = Vec::new();
+        if let Some(back) = menu.back_row() {
+            let name = menu.title().cloned().unwrap_or_default();
+            let mut item = node(part_id(menu.node, back + 1), Role::MenuItem, "MenuItem", name, true, None, Vec::new());
+            item.focused = menu.hot == Some(back);
+            items.push(item);
+        }
         for (i, (enabled, _, label)) in menu.innermost().into_iter().enumerate() {
             if let Some(buttons) = menu.buttons_at(i) {
                 items.extend(buttons.iter().enumerate().map(|(j, b)| {
@@ -1374,6 +1447,7 @@ impl GpuiBackend {
                 let id = part_id(menu.node, i + 1);
                 let mut item = node(id, Role::MenuItem, "MenuItem", label, enabled, None, Vec::new());
                 item.checked = menu.checked_at(i);
+                item.focused = menu.hot == Some(i);
                 items.push(item);
             }
         }
@@ -1411,7 +1485,7 @@ impl GpuiBackend {
     }
 
     /// Closes the window's presenter menu and tells its callback what was picked.
-    fn respond(&self, window: WindowId, row: Option<usize>) {
+    pub(crate) fn respond(&self, window: WindowId, row: Option<usize>) {
         let menu = {
             let mut state = self.state.borrow_mut();
             state.dirty.insert(window);
@@ -1429,18 +1503,25 @@ impl GpuiBackend {
     pub fn show_menu(&self, window: WindowId, node: NodeId, at: Point, rows: Vec<MenuRow>, respond: MenuResponse) {
         let origin = self.bounds(node).map_or(Point::default(), |b| b.origin);
         let content = MenuContent::Rows(rows, Some(respond));
+        let at = Point { x: origin.x + at.x, y: origin.y + at.y };
+        self.put_menu(window, MenuOverlay::new(node, at, false, content));
+        self.wake();
+    }
+
+    fn put_menu(&self, window: WindowId, mut menu: MenuOverlay) {
+        menu.paged = self.adwaita(window);
         let replaced = {
             let mut state = self.state.borrow_mut();
             state.dirty.insert(window);
-            state.menus.insert(
-                window,
-                MenuOverlay::new(node, Point { x: origin.x + at.x, y: origin.y + at.y }, false, content),
-            )
+            state.menus.insert(window, menu)
         };
         if let Some(old) = replaced {
             old.dismissed();
         }
-        self.wake();
+    }
+
+    fn adwaita(&self, window: WindowId) -> bool {
+        self.state.borrow().theme.window_theme(window).preset == nd_theme::Preset::Adwaita
     }
 
     /// Shows the submenus at `open` in the window's context menu. False when they already show.
@@ -1575,6 +1656,8 @@ impl GpuiBackend {
     /// A key while the window's menu is open, as WinUI's menus take it: Up and Down move along
     /// the innermost level, Right, Enter and Space open the submenu under the keyboard, Left and
     /// Esc close it (Esc closes the menu from its top level), Enter and Space choose an item.
+    /// GNOME's take Left on the back row only, Esc closes the whole menu and Space changes a toggle
+    /// without closing it.
     /// In a row of buttons Left and Right move along it first. Home and End go to the level's
     /// first and last row; Tab and Shift+Tab step through everything in it.
     /// A character key type-selects a row, as macOS's menus do.
@@ -1585,14 +1668,22 @@ impl GpuiBackend {
             Close,
             Choose(Box<dyn gpui::Action>),
             Respond(usize),
+            Activate(usize, bool),
         }
         let then = {
             let mut state = self.state.borrow_mut();
             let Some(menu) = state.menus.get_mut(&window) else { return false };
             let rows = menu.innermost();
             let hot = menu.hot.filter(|&h| rows.get(h).is_some_and(|r| r.0));
+            let back = menu.back_row();
             let open_hot = |menu: &mut MenuOverlay| {
                 let Some(h) = hot.filter(|&h| rows[h].1) else { return false };
+                if menu.paged {
+                    let mut open = menu.open.clone();
+                    open.push(h);
+                    menu.turn_to(open);
+                    return true;
+                }
                 menu.open.push(h);
                 menu.hot = step(&menu.innermost(), None, true);
                 true
@@ -1625,11 +1716,18 @@ impl GpuiBackend {
                 }
                 "left" => {
                     if hot.is_some_and(|h| menu.along(h, false)) {
+                    } else if menu.paged {
+                        // On any other row GTK keeps the key and does nothing.
+                        if hot.is_some() && hot == back {
+                            let open = menu.open[..menu.open.len() - 1].to_vec();
+                            menu.turn_to(open);
+                        }
                     } else if let Some(at) = menu.open.pop() {
                         menu.hot = Some(at);
                     }
                     Then::Stay
                 }
+                "escape" if menu.paged => Then::Close,
                 "escape" => match menu.open.pop() {
                     Some(at) => {
                         menu.hot = Some(at);
@@ -1638,7 +1736,10 @@ impl GpuiBackend {
                     None => Then::Close,
                 },
                 "home" | "end" => {
-                    menu.hot = step(&rows, None, key == "home");
+                    menu.hot = match back {
+                        Some(back) if key == "home" => Some(back),
+                        _ => step(&rows, back, key == "home"),
+                    };
                     menu.enter_row(key == "home");
                     Then::Stay
                 }
@@ -1653,6 +1754,7 @@ impl GpuiBackend {
                 // They act on what is under the menu.
                 "pageup" | "pagedown" | "backspace" | "delete" | "insert" => Then::Stay,
                 "enter" | "space" if shift => Then::Stay,
+                "enter" | "space" if menu.paged => hot.map_or(Then::Stay, |h| Then::Activate(h, key == "space")),
                 "enter" | "space" => match hot {
                     Some(_) if open_hot(menu) => Then::Stay,
                     Some(h) => match &menu.content {
@@ -1664,6 +1766,7 @@ impl GpuiBackend {
                 _ => return false,
             };
             menu.land();
+            menu.reveal();
             menu.hover_generation += 1;
             state.dirty.insert(window);
             then
@@ -1675,6 +1778,7 @@ impl GpuiBackend {
             }
             Then::Choose(action) => self.choose(window, action),
             Then::Respond(row) => self.respond(window, Some(row)),
+            Then::Activate(row, keep) => self.activate_row(window, row, None, keep),
         }
         true
     }
@@ -1759,24 +1863,18 @@ impl ChromeServices for GpuiChrome {
     ) {
         let origin = self.0.bounds(node).map_or(Point::default(), |b| b.origin);
         let at = Point { x: origin.x + x, y: origin.y + y };
+        let gtk = self.0.adwaita(window);
         let mut overlay = MenuOverlay::new(node, at, menu.above, MenuContent::Actions(menu.items));
         overlay.shortcuts = cx
             .key_bindings()
             .iter()
             .rev()
             .filter_map(|b| match b.keystrokes() {
-                [one] => Some((b.action().boxed_clone(), accelerator_text(one.modifiers(), one.key()))),
+                [one] => Some((b.action().boxed_clone(), accelerator_text(one.modifiers(), one.key(), gtk))),
                 _ => None,
             })
             .collect();
-        let replaced = {
-            let mut state = self.0.state.borrow_mut();
-            state.dirty.insert(window);
-            state.menus.insert(window, overlay)
-        };
-        if let Some(old) = replaced {
-            old.dismissed();
-        }
+        self.0.put_menu(window, overlay);
     }
 
     fn emoji_picker(
@@ -1807,9 +1905,9 @@ impl ChromeServices for GpuiChrome {
     }
 }
 
-/// A key binding as a menu row shows it on Windows and GNOME: "Ctrl+Shift+S". The platform key
-/// is Super on Linux.
-fn accelerator_text(modifiers: &gpui::Modifiers, key: &str) -> SharedString {
+/// A key binding as a menu row shows it on Windows: "Ctrl+Shift+S". With `gtk`, as GTK's
+/// `gtk_accelerator_get_label` writes it: "Shift+Ctrl+S". The platform key is Super on Linux.
+fn accelerator_text(modifiers: &gpui::Modifiers, key: &str, gtk: bool) -> SharedString {
     let platform = if cfg!(target_os = "macos") {
         "Cmd"
     } else if cfg!(target_os = "windows") {
@@ -1818,18 +1916,22 @@ fn accelerator_text(modifiers: &gpui::Modifiers, key: &str) -> SharedString {
         "Super"
     };
     let mut parts: Vec<String> = Vec::new();
-    for (on, name) in [
-        (modifiers.control, "Ctrl"),
-        (modifiers.platform, platform),
-        (modifiers.alt, "Alt"),
-        (modifiers.shift, "Shift"),
-    ] {
+    let (control, alt) = ((modifiers.control, "Ctrl"), (modifiers.alt, "Alt"));
+    let (shift, platform) = ((modifiers.shift, "Shift"), (modifiers.platform, platform));
+    let order = if gtk { [shift, control, alt, platform] } else { [control, platform, alt, shift] };
+    for (on, name) in order {
         if on {
             parts.push(name.into());
         }
     }
     let mut chars = key.chars();
     let key = match key {
+        "backspace" if gtk => "BackSpace".into(),
+        "delete" if gtk => "Delete".into(),
+        "escape" if gtk => "Escape".into(),
+        "enter" if gtk => "Return".into(),
+        "pageup" if gtk => "Page Up".into(),
+        "pagedown" if gtk => "Page Down".into(),
         "backspace" => "Backspace".into(),
         "delete" => "Del".into(),
         "escape" => "Esc".into(),
@@ -2095,7 +2197,7 @@ mod tests {
     fn accelerators_read_as_the_platform_writes_them() {
         let keys = |binding: &'static str| {
             let k = nd_gpui::gpui::Keystroke::parse(binding).expect("keystroke");
-            super::accelerator_text(&k.modifiers, &k.key).to_string()
+            super::accelerator_text(&k.modifiers, &k.key, false).to_string()
         };
         assert_eq!(keys("ctrl-shift-t"), "Ctrl+Shift+T");
         assert_eq!(keys("ctrl-,"), "Ctrl+,");
@@ -2103,6 +2205,26 @@ mod tests {
         assert_eq!(keys("f2"), "F2");
         if cfg!(target_os = "linux") {
             assert_eq!(keys("super-l"), "Super+L");
+        }
+    }
+
+    /// What `gtk_accelerator_get_label` of GTK 4.24 returns for the same keys.
+    #[test]
+    fn gnome_accelerators_read_as_gtk_writes_them() {
+        for (binding, label) in [
+            ("ctrl-shift-s", "Shift+Ctrl+S"),
+            ("ctrl-alt-x", "Ctrl+Alt+X"),
+            ("alt-shift-up", "Shift+Alt+Up"),
+            ("ctrl-,", "Ctrl+,"),
+            ("delete", "Delete"),
+            ("backspace", "BackSpace"),
+            ("escape", "Escape"),
+            ("enter", "Return"),
+            ("pageup", "Page Up"),
+            ("f2", "F2"),
+        ] {
+            let k = nd_gpui::gpui::Keystroke::parse(binding).expect("keystroke");
+            assert_eq!(super::accelerator_text(&k.modifiers, &k.key, true).as_ref(), label);
         }
     }
 

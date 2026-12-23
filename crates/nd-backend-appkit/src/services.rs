@@ -230,6 +230,9 @@ impl Builder<'_> {
         for entry in items {
             match entry {
                 MenuItem::Separator => menu.addItem(&NSMenuItem::separatorItem(self.mtm)),
+                MenuItem::Heading(title) => {
+                    menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(&title), self.mtm));
+                }
                 MenuItem::Role(role) => menu.addItem(&role_item(self.mtm, role, self.app_name)),
                 MenuItem::Submenu(sub) => {
                     let parent = item(self.mtm, &sub.title, None, "");
@@ -262,7 +265,7 @@ impl Builder<'_> {
                     parent.setSubmenu(Some(&sub));
                     menu.addItem(&parent);
                 }
-                MenuItem::Action { label, action, icon, destructive: _, enabled, checked } => {
+                MenuItem::Action { label, action, icon, destructive: _, enabled, checked, radio: _, image } => {
                     let i = item(self.mtm, &label, Some(sel!(fire:)), "");
                     bind(&i, &*action, self.bindings);
                     unsafe { i.setTarget(Some(self.target)) };
@@ -276,6 +279,11 @@ impl Builder<'_> {
                             // NSMenuItemImageVisibilityVisible, macOS 27 and later.
                             let _: () = unsafe { msg_send![&*i, setPreferredImageVisibility: 1isize] };
                         }
+                    }
+                    if let Some(picture) = image.and_then(|image| crate::icons::picture(&image.source(1.)?)) {
+                        let side = f64::from(nd_components::MenuImage::SIZE);
+                        picture.setSize(NSSize::new(side, side));
+                        i.setImage(Some(&picture));
                     }
                     i.setTag(self.target.add(action, enabled));
                     menu.addItem(&i);

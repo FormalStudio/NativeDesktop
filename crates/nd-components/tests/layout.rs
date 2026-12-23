@@ -245,6 +245,7 @@ fn labels(items: &[MenuItem]) -> Vec<String> {
             MenuItem::Action { label, .. } => label.to_string(),
             MenuItem::Submenu(sub) => format!("{} [{}]", sub.title, labels(&sub.items).join(", ")),
             MenuItem::Separator => "-".into(),
+            MenuItem::Heading(label) => format!("# {label}"),
             MenuItem::Role(role) => format!("{role:?}"),
             MenuItem::Buttons { label, buttons } => {
                 format!("{label} ({})", buttons.iter().map(|b| b.label.as_ref()).collect::<Vec<_>>().join(", "))

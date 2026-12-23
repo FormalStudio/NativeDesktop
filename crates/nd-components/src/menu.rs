@@ -5,6 +5,7 @@
 use nd_gpui::gpui::{Action, SharedString};
 
 use crate::icon::Icon;
+use crate::media::ImageSource;
 
 /// An item the OS implements itself, placed where the platform expects it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -50,9 +51,15 @@ pub enum MenuItem {
         enabled: bool,
         /// `None` for an item that is no toggle.
         checked: Option<bool>,
+        /// The toggle is one choice of several: its neighbours up to the next separator or heading.
+        radio: bool,
+        /// Artwork before the label, on every look.
+        image: Option<MenuImage>,
     },
     Submenu(Menu),
     Separator,
+    /// The title of the items under it, up to the next separator or heading.
+    Heading(SharedString),
     Role(MenuRole),
     /// A row of small buttons: the quick reactions at the top of a message's menu, or cut, copy
     /// and paste as icons. The arrows move along it and Enter chooses, as on any other row. Where
@@ -62,6 +69,52 @@ pub enum MenuItem {
         label: SharedString,
         buttons: Vec<MenuButton>,
     },
+}
+
+/// The artwork of a menu item, drawn in its own colours in a 16 point square at the display's
+/// scale. GNOME's menus show it for what has a picture of its own, such as an app or a file, and no
+/// icon for a plain command.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum MenuImage {
+    /// An app, by its desktop file's `Icon=`: a name in the icon theme or an absolute path. The
+    /// theme's generic app icon stands in for a missing one. Nothing away from Linux.
+    App(SharedString),
+    /// A name in the desktop's icon theme. Nothing away from Linux.
+    Themed(SharedString),
+    Source(ImageSource),
+}
+
+impl MenuImage {
+    /// Its side in a menu, in points.
+    pub const SIZE: f32 = 16.;
+
+    #[doc(hidden)]
+    pub fn source(&self, scale: f32) -> Option<ImageSource> {
+        if let Self::Source(source) = self {
+            return Some(source.clone());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let (size, scale) = (Self::SIZE as u32, scale.ceil().max(1.) as u32);
+            match self {
+                Self::App(icon) => nd_icons::app_icon(icon, size, scale),
+                Self::Themed(name) => nd_icons::themed(name, size, scale),
+                Self::Source(_) => None,
+            }
+            .map(ImageSource::path)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = scale;
+            None
+        }
+    }
+}
+
+impl From<ImageSource> for MenuImage {
+    fn from(source: ImageSource) -> Self {
+        Self::Source(source)
+    }
 }
 
 /// What a [`MenuButton`] shows.
@@ -128,7 +181,14 @@ impl MenuItem {
             destructive: false,
             enabled: true,
             checked: None,
+            radio: false,
+            image: None,
         }
+    }
+
+    /// A title over the items that follow.
+    pub fn heading(label: impl Into<SharedString>) -> Self {
+        MenuItem::Heading(label.into())
     }
 
     pub fn separator() -> Self {
@@ -154,6 +214,19 @@ impl MenuItem {
         self
     }
 
+    /// Artwork before the label: an app's icon, a file's, a picture.
+    pub fn image(mut self, with: impl Into<MenuImage>) -> Self {
+        if let MenuItem::Action { image, .. } = &mut self {
+            *image = Some(with.into());
+        }
+        self
+    }
+
+    /// An app's icon before the label, by its desktop file's `Icon=`.
+    pub fn app_icon(self, icon: impl Into<SharedString>) -> Self {
+        self.image(MenuImage::App(icon.into()))
+    }
+
     pub fn destructive(mut self) -> Self {
         if let MenuItem::Action { destructive, .. } = &mut self {
             *destructive = true;
@@ -172,6 +245,16 @@ impl MenuItem {
     pub fn checked(mut self, on: bool) -> Self {
         if let MenuItem::Action { checked, .. } = &mut self {
             *checked = Some(on);
+        }
+        self
+    }
+
+    /// Makes it one choice of several, with a radio mark where the look has one and a check mark
+    /// elsewhere.
+    pub fn radio(mut self, on: bool) -> Self {
+        if let MenuItem::Action { checked, radio, .. } = &mut self {
+            *checked = Some(on);
+            *radio = true;
         }
         self
     }
@@ -275,6 +358,12 @@ impl ContextMenu {
         self
     }
 
+    /// A title over the items that follow; see [`MenuItem::Heading`].
+    pub fn heading(mut self, label: impl Into<SharedString>) -> Self {
+        self.items.push(MenuItem::heading(label));
+        self
+    }
+
     /// A row of small buttons; see [`MenuItem::Buttons`].
     pub fn buttons(mut self, label: impl Into<SharedString>, buttons: impl IntoIterator<Item = MenuButton>) -> Self {
         self.items.push(MenuItem::buttons(label, buttons));
@@ -287,9 +376,9 @@ impl ContextMenu {
     }
 }
 
-/// `items` without the submenus and button rows that hold nothing, and without the separators that leaves
-/// leading, trailing or doubled. AppKit shows an empty submenu's row with its chevron and opens
-/// nothing on hover, as a note's Move To does with no folder to move to.
+/// `items` without the submenus, button rows and headings that hold nothing, and without the
+/// separators that leaves leading, trailing or doubled. AppKit shows an empty submenu's row with its
+/// chevron and opens nothing on hover, as a note's Move To does with no folder to move to.
 pub(crate) fn prune(items: Vec<MenuItem>) -> Vec<MenuItem> {
     let mut out: Vec<MenuItem> = Vec::with_capacity(items.len());
     for item in items {
@@ -304,12 +393,17 @@ pub(crate) fn prune(items: Vec<MenuItem>) -> Vec<MenuItem> {
             MenuItem::Buttons { buttons, .. } if buttons.is_empty() => continue,
             other => other,
         };
+        if matches!(item, MenuItem::Separator | MenuItem::Heading(_))
+            && matches!(out.last(), Some(MenuItem::Heading(_)))
+        {
+            out.pop();
+        }
         if matches!(item, MenuItem::Separator) && out.last().is_none_or(|last| matches!(last, MenuItem::Separator)) {
             continue;
         }
         out.push(item);
     }
-    if matches!(out.last(), Some(MenuItem::Separator)) {
+    while matches!(out.last(), Some(MenuItem::Separator | MenuItem::Heading(_))) {
         out.pop();
     }
     out
@@ -328,16 +422,19 @@ impl MenuItem {
     /// A copy of the item; the action is cloned through `boxed_clone`.
     pub fn duplicate(&self) -> MenuItem {
         match self {
-            MenuItem::Action { label, action, icon, destructive, enabled, checked } => MenuItem::Action {
+            MenuItem::Action { label, action, icon, destructive, enabled, checked, radio, image } => MenuItem::Action {
                 label: label.clone(),
                 action: action.boxed_clone(),
                 icon: *icon,
                 destructive: *destructive,
                 enabled: *enabled,
                 checked: *checked,
+                radio: *radio,
+                image: image.clone(),
             },
             MenuItem::Submenu(menu) => MenuItem::Submenu(menu.duplicate()),
             MenuItem::Separator => MenuItem::Separator,
+            MenuItem::Heading(label) => MenuItem::Heading(label.clone()),
             MenuItem::Role(role) => MenuItem::Role(*role),
             MenuItem::Buttons { label, buttons } => {
                 MenuItem::Buttons { label: label.clone(), buttons: buttons.iter().map(MenuButton::duplicate).collect() }

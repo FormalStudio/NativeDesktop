@@ -4,10 +4,11 @@
 
 use block2::RcBlock;
 use nd_icons::{Icon, Seg};
+use objc2::AnyThread as _;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2_app_kit::{NSBezierPath, NSColor, NSImage, NSLineCapStyle, NSLineJoinStyle};
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString};
 
 /// Side of the drawn fallback, in points; an image view scales it to fit.
 const DRAWN: f64 = 24.;
@@ -18,6 +19,18 @@ pub(crate) fn symbol(lucide: &str) -> Option<Retained<NSImage>> {
     symbol_name(lucide)
         .and_then(|name| NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None))
         .or_else(|| drawn(icon))
+}
+
+/// A picture the app holds or has on disk; `None` for one still to be downloaded.
+pub(crate) fn picture(source: &nd_components::ImageSource) -> Option<Retained<NSImage>> {
+    use nd_components::ImageSource;
+    match source {
+        ImageSource::Path(path) => {
+            NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&path.to_string_lossy()))
+        }
+        ImageSource::Bytes { bytes, .. } => NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes)),
+        ImageSource::Url(_) => None,
+    }
 }
 
 /// The SF Symbol this OS has for a Lucide name, for SwiftUI's `systemImage:`.

@@ -36,6 +36,7 @@ impl ChromeServices for Platform {
             .map(|item| match item {
                 MenuItem::Action { label, .. } => label.to_string(),
                 MenuItem::Separator => "-".to_owned(),
+                MenuItem::Heading(label) => format!("# {label}"),
                 _ => "?".to_owned(),
             })
             .collect();

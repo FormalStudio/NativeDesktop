@@ -6,6 +6,7 @@
 
 mod a11y;
 mod access_keys;
+mod adwaita_menu;
 mod backend;
 mod budget;
 mod canvas;

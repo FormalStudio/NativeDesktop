@@ -67,6 +67,20 @@ does.
 an `NSMenu`. On other platforms, it's a drawn menu in the overlay layer. Notes attaches one to each
 row of its list in [note_list.rs](../../../examples/notes/src/note_list.rs).
 
+`heading` titles the items under it, up to the next separator. A `MenuItem` with `.checked(on)` is a
+toggle, and with `.radio(on)` one choice of several.
+
+`.app_icon(name)` puts an app's icon before a label, from the `Icon=` of its desktop file: a name in
+the icon theme, a Flatpak export or an absolute path. The theme's generic app icon stands in for a
+missing one. `.image(..)` takes a `MenuImage::Themed(name)` or any `ImageSource`. The picture is
+16 px and keeps its own colors, so save it for things that have one, such as apps and files. GNOME
+shows no icon beside a plain command, so `Icon` symbols set on an item stay hidden on Adwaita.
+
+On Adwaita, a menu follows GTK. A submenu takes the place of the menu, under a row that leads back,
+and opens by a click, Enter or Right. Escape closes the whole menu, and Space changes a toggle
+without closing it. On the other presets, a submenu opens beside its row when the pointer rests on
+it, and Escape closes one level.
+
 `buttons` adds a row of small icon or emoji buttons, such as the quick reactions at the top of a
 message's menu:
 

@@ -149,6 +149,12 @@ pub fn themed(name: &str, size: u32, scale: u32) -> Option<PathBuf> {
     lookup(&[name], size, scale)
 }
 
+/// The icon of an app, from its desktop file's `Icon=`: an absolute path, or a name in the current
+/// theme, `hicolor` or a Flatpak export. The theme's generic app icon when that is missing.
+pub fn app_icon(icon: &str, size: u32, scale: u32) -> Option<PathBuf> {
+    desktop(|d| d.icons.app(icon, size, scale.max(1)))?
+}
+
 /// Full-colour artwork for a MIME type, including its generic icon and folder fallback.
 pub fn for_mime(mime: &str, size: u32, scale: u32) -> Option<PathBuf> {
     if mime == "inode/directory" {

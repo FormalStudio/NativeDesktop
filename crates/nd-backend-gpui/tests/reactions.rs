@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost};
 use nd_components::{
-    Alert, Chrome, Icon, Menu, MenuButton, MenuItem, PaletteCancelled, SubtreeOverrides, command_palette, emoji_picker,
-    emoji_picker_at_menu,
+    Alert, Chrome, ContextMenu, Icon, ImageSource, Menu, MenuButton, MenuItem, PaletteCancelled, SubtreeOverrides,
+    command_palette, emoji_picker, emoji_picker_at_menu,
 };
 use nd_gpui::gpui::{
     self, HeadlessAppContext, Modifiers, MouseButton as GpuiButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -48,6 +48,8 @@ struct Scene {
     log: Log,
     /// Adds the app's own controls, made of plain elements.
     plain: bool,
+    /// The message's menu holds one of each kind of item instead.
+    kinds: bool,
     over: Option<Over>,
 }
 
@@ -78,6 +80,22 @@ fn quick() -> Vec<MenuButton> {
     ]
 }
 
+fn every_kind(menu: ContextMenu) -> ContextMenu {
+    let art = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/browser/extension/icon.png");
+    menu.heading("Default App")
+        .entry(MenuItem::action("Pictures", Copy).image(ImageSource::path(art)))
+        .separator()
+        .item("Delete", DeleteForGood)
+        .entry(MenuItem::action("Paste", Copy).enabled(false))
+        .entry(MenuItem::action("Pinned", Copy).checked(true))
+        .submenu(Menu::new("Sort By").items([
+            MenuItem::action("Name", Copy).radio(true),
+            MenuItem::action("Size", Copy).radio(false),
+            MenuItem::separator(),
+            MenuItem::action("Folders First", Copy).checked(true),
+        ]))
+}
+
 impl Render for Scene {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let reply = self.log.clone();
@@ -91,6 +109,7 @@ impl Render for Scene {
         };
         let (heart, up, laugh, party, copy) = (say("heart"), say("up"), say("laugh"), say("party"), say("copy"));
         let (delete, plain) = (say("delete for good"), self.plain);
+        let kinds = self.kinds;
         let (more, at_message, at_nothing) = (picked(), picked(), picked());
         v_flex()
             .id("scene")
@@ -115,6 +134,9 @@ impl Render for Scene {
                     .w(px(200.))
                     .h(px(40.))
                     .context_menu(move |menu, _, _| {
+                        if kinds {
+                            return every_kind(menu);
+                        }
                         let menu = if plain {
                             menu.entry(MenuItem::action("Pinned", Copy).checked(true))
                                 .entry(MenuItem::action("Muted", Copy).checked(false))
@@ -180,10 +202,10 @@ struct Rig {
 }
 
 fn open(preset: Preset, scheme: Scheme) -> Rig {
-    open_with(preset, scheme, false)
+    open_with(preset, scheme, false, false)
 }
 
-fn open_with(preset: Preset, scheme: Scheme, plain: bool) -> Rig {
+fn open_with(preset: Preset, scheme: Scheme, plain: bool, kinds: bool) -> Rig {
     let text = nd_gpui::gpui_platform::current_platform(true).text_system();
     let mut cx =
         HeadlessAppContext::with_platform(text, Arc::new(()), nd_gpui::gpui_platform::current_headless_renderer);
@@ -199,7 +221,7 @@ fn open_with(preset: Preset, scheme: Scheme, plain: bool) -> Rig {
                 cx.new(|cx| {
                     let mut list = ListState::new(cx);
                     list.set_items((0..40).collect::<Vec<u32>>(), cx);
-                    Scene { list, log: scene_log, plain, over: None }
+                    Scene { list, log: scene_log, plain, kinds, over: None }
                 })
             });
             window = Some(handle.id());
@@ -305,7 +327,7 @@ impl Rig {
         })
     }
 
-    /// The menu item the keyboard is on, when it is a button.
+    /// The menu item the keyboard is on.
     fn on(&self) -> Option<String> {
         self.overlay("Menu")?.children.iter().find(|n| n.focused).map(|n| n.name.clone())
     }
@@ -372,7 +394,7 @@ fn the_keyboard_moves_along_the_buttons() {
     r.key("right");
     assert_eq!(r.on().as_deref(), Some("Party"), "a disabled button is passed over");
     r.key("down");
-    assert_eq!(r.on(), None, "down goes on to Copy");
+    assert_eq!(r.on().as_deref(), Some("Copy"), "down goes on to Copy");
     r.key("up");
     assert_eq!(r.on().as_deref(), Some("Party"), "and back up to the same button");
     r.keys(&["right", "right"]);
@@ -389,22 +411,27 @@ fn buttons_work_in_a_submenu() {
     let mut r = adwaita();
     r.open_menu();
     r.keys(&["up", "right"]);
-    assert_eq!(r.on().as_deref(), Some("Heart"), "the submenu opens on its first button");
+    assert_eq!(r.on().as_deref(), Some("More"), "the submenu's page opens on its back row");
+    r.key("down");
+    assert_eq!(r.on().as_deref(), Some("Heart"));
     r.key("right");
     r.key("left");
     assert_eq!(r.on().as_deref(), Some("Heart"), "left moves along the row first");
     r.key("left");
+    assert_eq!(r.on().as_deref(), Some("More Reactions"), "and wraps in it");
+    r.key("down");
+    assert_eq!(r.on().as_deref(), Some("More"), "past the last row is the back row");
+    r.key("left");
     let names: Vec<String> = r.overlay("Menu").unwrap().children.iter().map(|n| n.name.clone()).collect();
-    assert_eq!(names.last().map(String::as_str), Some("More"), "from the first button it closes the submenu");
+    assert_eq!(names.last().map(String::as_str), Some("More"), "left on the back row goes back");
     assert_eq!(names.len(), 7);
 }
 
 /// Where the centre of button `at` of the open menu's first row is.
 fn button_at(r: &Rig, at: usize) -> (f32, f32) {
     let menu = r.overlay("Menu").and_then(|n| n.bounds).expect("laid out");
-    // The menu's border and row padding, then five buttons spread over the row.
-    let (first, last) = (menu.origin.x + 5. + 19., menu.origin.x + menu.size.width - 5. - 19.);
-    (first + (last - first) * at as f32 / 4., menu.origin.y + 5. + 19.)
+    // The page's padding and the row's, then 32 px buttons side by side.
+    (menu.origin.x + 6. + 12. + 16. + 32. * at as f32, menu.origin.y + 6. + 16.)
 }
 
 fn a_click_runs_a_button_and_a_disabled_one_keeps_the_menu() {
@@ -522,7 +549,7 @@ fn focus(tree: &serde_json::Value) -> Option<&str> {
 
 fn plain_elements_reach_the_accessibility_tree() {
     use serde_json::json;
-    let mut r = open_with(Preset::Adwaita, Scheme::Light, true);
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, true, false);
     let tree = r.a11y();
     assert_eq!(named(&tree, "Reactions"), json!({ "role": "Toolbar", "label": "Reactions" }));
     assert_eq!(named(&tree, "Mine"), json!({ "role": "Button", "label": "Mine", "toggled": "True" }));
@@ -645,13 +672,13 @@ fn home_end_and_tab_stay_in_the_menu() {
     assert_eq!(on(&r).as_deref(), Some("Heart"), "home on the row itself goes to its first button");
     r.keys(&["end", "right", "end"]);
     assert_eq!(on(&r).as_deref(), Some("More Reactions"), "end in a submenu that ends in a row");
-    r.keys(&["escape", "escape"]);
+    r.key("escape");
     r.key("shift-delete");
     assert_eq!(r.take_log(), ["delete for good"], "with the menu closed the shortcut runs");
 }
 
 fn a_plain_toggle_tells_its_state() {
-    let mut r = open_with(Preset::Adwaita, Scheme::Light, true);
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, true, false);
     r.open_menu();
     let checked = |r: &Rig, name: &str| {
         let menu = r.overlay("Menu").expect("open");
@@ -691,6 +718,16 @@ fn goldens() {
             r.wait(400);
             failed.extend(golden::golden(&r.image(), &format!("emoji-picker-{look}-{tone}")).err());
         }
+    }
+    for (scheme, tone) in SCHEMES {
+        let mut r = open_with(Preset::Adwaita, scheme, false, true);
+        r.open_menu();
+        r.keys(&["down", "down"]);
+        r.wait(200);
+        failed.extend(golden::golden(&r.image(), &format!("menu-adwaita-{tone}")).err());
+        r.keys(&["end", "right"]);
+        r.wait(400);
+        failed.extend(golden::golden(&r.image(), &format!("menu-page-adwaita-{tone}")).err());
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }

@@ -36,6 +36,19 @@ and the one it moves to.
   [MenuButton::emoji("Heart", "❤️", React)])`. Left and Right move along it, Enter runs a button,
   and `.selected(true)` fills one. On macOS the row is a submenu.
 
+- Context menus on Adwaita look and behave as GTK's: 32 px rows on the popover's 15 px corners, the
+  highlight shared by pointer and keyboard, GTK's shortcut labels, and radio marks. A submenu is a
+  page that slides in under a back row. It opens by a click, Enter or Right, not by hovering. Esc
+  closes the whole menu, and Space changes a toggle without closing it. A menu taller than the
+  window scrolls. Button rows are 32 px buttons from the leading edge. Fluent and macOS menus are
+  unchanged.
+
+- Menu items can carry artwork in its own colours: `.app_icon("org.gnome.Loupe")` takes the `Icon=`
+  of a desktop file (theme name, Flatpak export or path), `.image(MenuImage::Themed(..))` a name in
+  the icon theme, and `.image(ImageSource::path(..))` any picture. `MenuItem::heading("Sort")`
+  titles the items under it and `.radio(on)` makes an item one choice of several. An exhaustive
+  `match` on `MenuItem` needs a `Heading` arm. `nd_icons::app_icon` resolves the same names.
+
 - Drawn context menus take Home, End, Tab and Shift+Tab. Those keys, Page Up, Page Down, Insert,
   Delete and Backspace, alone or with Shift, no longer reach the app under an open menu.
 
