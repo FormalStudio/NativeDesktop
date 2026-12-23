@@ -3175,17 +3175,26 @@ impl RenderingParameters {
             .find(|&n| format_features.flags.sample_count_supported(n))
             .unwrap_or(1);
 
+        // GTK 4 multiplies the text colour by the glyph's coverage as it is. The correction is
+        // DirectWrite's: next to GTK text it comes out bolder on dark and thinner on light.
+        let (gamma, grayscale_contrast) =
+            if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+                (1.0_f32, 0.0_f32)
+            } else {
+                (1.8, 1.0)
+            };
+
         let gamma = env::var("ZED_FONTS_GAMMA")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(1.8_f32)
+            .unwrap_or(gamma)
             .clamp(1.0, 2.2);
         let gamma_ratios = get_gamma_correction_ratios(gamma);
 
         let grayscale_enhanced_contrast = env::var("ZED_FONTS_GRAYSCALE_ENHANCED_CONTRAST")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(1.0_f32)
+            .unwrap_or(grayscale_contrast)
             .max(0.0);
 
         let subpixel_enhanced_contrast = env::var("ZED_FONTS_SUBPIXEL_ENHANCED_CONTRAST")

@@ -110,6 +110,12 @@ face. GPUI's Linux text system shapes and draws a variable face at the requested
 (`nd-gpui/vendor/gpui-*-wgpu/src/cosmic_text_system.rs` `weighted`); without it bold labels
 render at 400.
 
+Text is drawn as GTK 4 draws it under `font-rendering` `automatic`, GNOME's default, where GTK
+ignores `font-hinting`, `font-antialiasing` and `font-rgba-order`: grayscale, FreeType's light
+hinting (vertical only), glyph coverage blended in sRGB without a gamma or contrast curve, and
+the `opsz` axis at the text's point size. `slight_hinting.rs` in the same directory holds the
+hinting; `manual` is not followed.
+
 Links are the standalone accent (`#0461be` light, `#81d0ff` dark), underlined at rest.
 `forms/display.rs` `link`.
 

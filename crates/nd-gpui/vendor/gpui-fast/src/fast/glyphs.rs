@@ -5,7 +5,7 @@ use crate::{
     App, AtlasTile, Bounds, ContentMask, DecorationRun, DevicePixels, FontId, GlyphId, Hsla,
     IsZero, MonochromeSprite, Pixels, Point, RenderGlyphParams, SUBPIXEL_VARIANTS_X,
     SUBPIXEL_VARIANTS_Y, ScaledPixels, Size, SubpixelSprite, TransformationMatrix, Window,
-    util::round_half_toward_zero,
+    util::round_glyph_origin,
 };
 use anyhow::Result;
 use std::borrow::Cow;
@@ -28,23 +28,22 @@ pub(crate) fn quantize_origin(origin: Point<ScaledPixels>) -> (Point<ScaledPixel
 }
 
 /// The whole pixel at or below `value` plus the nearest of `variants` steps
-/// within it, ties toward the pixel; the last step carries into the next pixel.
+/// within it, ties as `round_glyph_origin` has them; the last step carries into the next pixel.
 /// On non-negative values `floor` is `trunc` and the steps round like
-/// upstream's `round_half_toward_zero(value * variants)`.
+/// upstream's `round_glyph_origin(value * variants)`.
 fn quantize_axis(value: f32, variants: u8) -> (f32, u8) {
     let whole = value.floor();
-    let steps = round_half_toward_zero((value - whole) * variants as f32) as i32;
+    let steps = round_glyph_origin((value - whole) * variants as f32) as i32;
     let carry = steps / variants as i32;
     (whole + carry as f32, (steps % variants as i32) as u8)
 }
 
-/// An emoji's whole-pixel origin: the nearest whole pixel, ties toward the
-/// pixel below, which is upstream's `round_half_toward_zero` on non-negative
-/// values and shifts with whole-pixel moves on negative ones.
+/// An emoji's whole-pixel origin: the nearest whole pixel, which is upstream's
+/// `round_glyph_origin` on non-negative values and shifts with whole-pixel moves on negative ones.
 pub(crate) fn quantize_emoji_origin(origin: Point<ScaledPixels>) -> Point<ScaledPixels> {
     origin.map(|c| {
         let whole = c.0.floor();
-        ScaledPixels(whole + round_half_toward_zero(c.0 - whole))
+        ScaledPixels(whole + round_glyph_origin(c.0 - whole))
     })
 }
 

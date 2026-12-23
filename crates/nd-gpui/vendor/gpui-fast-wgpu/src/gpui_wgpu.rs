@@ -1,5 +1,7 @@
 // Modified by Longbridge for gpui-fast.
 mod cosmic_text_system;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod slight_hinting;
 mod fast;
 mod wgpu_atlas;
 mod wgpu_context;

@@ -131,6 +131,17 @@ pub(crate) fn round_half_toward_zero(value: f32) -> f32 {
     (value.abs() - 0.5).ceil().copysign(value)
 }
 
+/// Rounds a glyph's origin to the grid it is drawn on. GTK 4 rounds ties up, and a baseline at
+/// 2x often is one.
+#[inline]
+pub(crate) fn round_glyph_origin(value: f32) -> f32 {
+    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        (value + 0.5).floor()
+    } else {
+        round_half_toward_zero(value)
+    }
+}
+
 #[inline]
 pub(crate) fn round_half_toward_zero_f64(value: f64) -> f64 {
     (value.abs() - 0.5).ceil().copysign(value)

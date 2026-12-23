@@ -5,6 +5,10 @@ and the one it moves to.
 
 ## Unreleased
 
+- Text on Linux is drawn as GTK 4 draws it: the same weight on dark and light, the same grid
+  fitting and baseline, and narrower Adwaita Sans above 14 pt. Symbolic icons lose the same
+  correction, so they are lighter on dark too.
+
 - On Linux and Windows the Menu key and Shift+F10 open the context menu of the focused element or
   list row, under it and with its first item highlighted.
 

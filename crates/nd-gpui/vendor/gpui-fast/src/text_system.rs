@@ -56,9 +56,20 @@ pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
 // Leave enough room below the underline for its stroke while keeping it below the baseline.
 const UNDERLINE_DESCENT_OFFSET_FACTOR: f32 = 0.618;
 
+/// The space above the text in a line taller than it. GTK centres text on whole logical pixels,
+/// so on Linux a fraction left over goes below the text.
+pub(crate) fn line_padding_top(line_height: Pixels, ascent: Pixels, descent: Pixels) -> Pixels {
+    let padding = (line_height - ascent - descent) / 2.;
+    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        px(f32::from(padding).trunc())
+    } else {
+        padding
+    }
+}
+
 /// Returns the vertical offset used to paint an underline within a line.
 pub fn underline_y_offset(line_height: Pixels, ascent: Pixels, descent: Pixels) -> Pixels {
-    let padding_top = (line_height - ascent - descent) / 2.;
+    let padding_top = line_padding_top(line_height, ascent, descent);
     padding_top + ascent + descent * UNDERLINE_DESCENT_OFFSET_FACTOR
 }
 
@@ -490,7 +501,7 @@ impl TextSystem {
     ) -> Pixels {
         let ascent = self.ascent(font_id, font_size);
         let descent = self.descent(font_id, font_size);
-        let padding_top = (line_height - ascent - descent) / 2.;
+        let padding_top = line_padding_top(line_height, ascent, descent);
         padding_top + ascent
     }
 

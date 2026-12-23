@@ -472,8 +472,8 @@ fn a_tile_scene_keeps_overlapping_primitives_in_drawing_order() {
 /// Upstream's glyph quantization, as `Window::paint_glyph` had it.
 fn old_quantize(x: f32, y: f32) -> (f32, f32, u8) {
     use crate::{SUBPIXEL_VARIANTS_X as VX, SUBPIXEL_VARIANTS_Y as VY};
-    let qx = crate::util::round_half_toward_zero(x * VX as f32) / VX as f32;
-    let qy = crate::util::round_half_toward_zero(y * VY as f32) / VY as f32;
+    let qx = crate::util::round_glyph_origin(x * VX as f32) / VX as f32;
+    let qy = crate::util::round_glyph_origin(y * VY as f32) / VY as f32;
     (qx.trunc(), qy.trunc(), (qx.fract() * VX as f32) as u8)
 }
 
@@ -495,8 +495,8 @@ fn glyph_quantization_is_unchanged_on_screen() {
         assert_eq!(
             (emoji.x.0, emoji.y.0),
             (
-                crate::util::round_half_toward_zero(x),
-                crate::util::round_half_toward_zero(y)
+                crate::util::round_glyph_origin(x),
+                crate::util::round_glyph_origin(y)
             ),
             "emoji at ({x}, {y})"
         );
