@@ -73,9 +73,9 @@ impl Desktop {
             (INTERFACE, "gtk-enable-primary-paste") => self.primary_paste = Some(value == "true"),
             (INTERFACE, "enable-animations") => self.reduced = Some(value == "false"),
             (WM, "button-layout") => self.layout = ButtonLayout::parse(value),
-            (WM, "action-double-click-titlebar") => titlebar_action(value, &mut self.titlebar.double_click),
-            (WM, "action-middle-click-titlebar") => titlebar_action(value, &mut self.titlebar.middle_click),
-            (WM, "action-right-click-titlebar") => titlebar_action(value, &mut self.titlebar.right_click),
+            (WM, "action-double-click-titlebar") => self.titlebar.double_click = titlebar_action(value),
+            (WM, "action-middle-click-titlebar") => self.titlebar.middle_click = titlebar_action(value),
+            (WM, "action-right-click-titlebar") => self.titlebar.right_click = titlebar_action(value),
             (MOUSE, "drag-threshold") => {
                 if let Ok(threshold) = value.parse() {
                     self.titlebar.drag_threshold = threshold;
@@ -210,16 +210,16 @@ impl Desktop {
     }
 }
 
-/// GDesktopTitlebarAction. GTK takes every way to maximize as the whole one.
-fn titlebar_action(value: &str, action: &mut TitlebarAction) {
-    *action = match value {
-        "none" => TitlebarAction::None,
+/// GDesktopTitlebarAction. GTK takes every way to maximize as the whole one, and does nothing for
+/// an action it has none for, such as `toggle-shade`.
+fn titlebar_action(value: &str) -> TitlebarAction {
+    match value {
         "lower" => TitlebarAction::Lower,
         "minimize" => TitlebarAction::Minimize,
         "menu" => TitlebarAction::Menu,
         _ if value.starts_with("toggle-maximize") => TitlebarAction::ToggleMaximize,
-        _ => return,
-    };
+        _ => TitlebarAction::None,
+    }
 }
 
 async fn listen_portal(tx: mpsc::UnboundedSender<Option<Desktop>>, fallback: Desktop) -> zbus::Result<()> {
@@ -479,6 +479,11 @@ mod tests {
                 drag_threshold: 12.,
             }
         );
+        desktop.portal(HashMap::from([(
+            WM.into(),
+            HashMap::from([("action-middle-click-titlebar".into(), string("toggle-shade"))]),
+        )]));
+        assert_eq!(desktop.titlebar.middle_click, TitlebarAction::None, "an action nd has none for replaces the last");
         assert_eq!(desktop.reduced, Some(true));
         assert_eq!(desktop.scheme, Some(Scheme::Dark));
         assert_eq!(desktop.palette(Scheme::Dark).text_secondary, Some(gpui::white()));
