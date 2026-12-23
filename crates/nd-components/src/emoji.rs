@@ -28,27 +28,39 @@ pub fn is_emoji(text: &str) -> bool {
     if matches!(text, "\u{a9}" | "\u{ae}" | "\u{2122}") {
         return false;
     }
-    !text.is_ascii() && (emojis::get(text).is_some() || emojis::get(&format!("{text}\u{fe0f}")).is_some())
+    !text.is_ascii() && lookup(text).is_some()
+}
+
+/// The emoji `text` is, with or without its variation selector.
+pub fn lookup(text: &str) -> Option<&'static emojis::Emoji> {
+    emojis::get(text).or_else(|| emojis::get(&format!("{text}\u{fe0f}")))
 }
 
 /// An emoji picker to open; see [`emoji_picker`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use = "`open` shows it"]
 pub struct EmojiPicker {
-    anchor: EmojiAnchor,
-    placement: Placement,
+    pub anchor: EmojiAnchor,
+    pub placement: Placement,
+    pub selected: Option<SharedString>,
+    pub recents: Option<Vec<SharedString>>,
 }
 
 /// An emoji picker anchored to the element with `.id(anchor)`, under it unless `.placement(..)`
 /// says otherwise.
 pub fn emoji_picker(anchor: impl Into<SharedString>) -> EmojiPicker {
-    EmojiPicker { anchor: EmojiAnchor::Element(anchor.into()), placement: Placement::Below }
+    EmojiPicker {
+        anchor: EmojiAnchor::Element(anchor.into()),
+        placement: Placement::Below,
+        selected: None,
+        recents: None,
+    }
 }
 
 /// An emoji picker in place of the menu whose item the app is answering: the "more" button at
 /// the end of a [`crate::MenuItem::Buttons`] row opens it from the action it dispatches.
 pub fn emoji_picker_at_menu() -> EmojiPicker {
-    EmojiPicker { anchor: EmojiAnchor::Menu, placement: Placement::Below }
+    EmojiPicker { anchor: EmojiAnchor::Menu, placement: Placement::Below, selected: None, recents: None }
 }
 
 impl EmojiPicker {
@@ -57,11 +69,32 @@ impl EmojiPicker {
         self
     }
 
+    /// The emoji the app has now, such as the user's own reaction. The picker opens on it and shows
+    /// it as selected. Picking it again hands `done` this same text, so an app can compare the two
+    /// and take it off.
+    pub fn selected(mut self, emoji: impl Into<Option<SharedString>>) -> Self {
+        self.selected = emoji.into();
+        self
+    }
+
+    /// The emoji used last, in the app's own order, such as by how often each is used. They stand in
+    /// for the list nd's apps share, and a pick is not added to that list.
+    pub fn recents(mut self, emoji: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        self.recents = Some(emoji.into_iter().map(Into::into).collect());
+        self
+    }
+
     /// Opens it in `window`. It takes the keyboard until it closes: on a pick, on Escape, on a
-    /// press outside, or when another one opens. `done` runs once either way, with `None` when
+    /// press outside, when another one opens, or with [`crate::services::dismiss_menus`]. `done` runs once either way, with `None` when
     /// no element has the anchor's id.
     pub fn open(self, window: &Window, cx: &mut App, done: impl FnOnce(Option<SharedString>, &mut App) + 'static) {
-        crate::services::emoji_picker(cx, window.id(), self.anchor, self.placement, Box::new(done));
+        let selected = self.selected.clone();
+        let done = move |picked: Option<SharedString>, cx: &mut App| {
+            let same = |a: &str, b: &str| lookup(a).is_some_and(|a| lookup(b) == Some(a));
+            let again = selected.filter(|s| picked.as_ref().is_some_and(|p| same(s, p)));
+            done(again.or(picked), cx);
+        };
+        crate::services::emoji_picker(cx, window.id(), self, Box::new(done));
     }
 }
 

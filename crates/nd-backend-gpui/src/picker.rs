@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use nd_components::emoji::EmojiCallback;
-use nd_components::{CommandPaletteProps, EmojiAnchor};
+use nd_components::{CommandPaletteProps, EmojiAnchor, EmojiPicker};
 use nd_core::semantic::{Role, SemanticNode};
 use nd_core::{NodeId, Rect, WindowId};
 use nd_gpui::gpui::{self, Anchor, AnyElement, InteractiveElement, IntoElement, ParentElement, Styled, div, point, px};
@@ -25,6 +25,8 @@ struct Open {
     picker: emoji::Picker,
     /// The element it opened at, which it follows; a menu's place stays put.
     node: Option<NodeId>,
+    /// The element whose menu it took the place of: it closes when that goes away.
+    owner: Option<NodeId>,
     /// The anchor in window coordinates as last seen: an element can leave while the picker is up.
     at: Cell<Rect>,
     placement: Placement,
@@ -38,8 +40,8 @@ struct Open {
 pub(crate) struct Pickers {
     open: HashMap<WindowId, Open>,
     /// Where each window's last menu was, for [`EmojiAnchor::Menu`]: a point at the corner it
-    /// hung from, and the side it hung on.
-    menus: HashMap<WindowId, (Rect, Placement)>,
+    /// hung from, the side it hung on, and the element it was tied to.
+    menus: HashMap<WindowId, (Rect, Placement, Option<NodeId>)>,
     focus: HashMap<WindowId, gpui::FocusHandle>,
     /// What had GPUI focus before the picker took it.
     previous: HashMap<WindowId, Option<gpui::FocusHandle>>,
@@ -73,13 +75,13 @@ fn corner(placement: Placement, a: Rect) -> ((f32, f32), Anchor) {
 
 impl GpuiBackend {
     /// Remembers where the menu that just closed on a pick was.
-    pub(crate) fn note_menu(&self, window: WindowId, shown: Rect, above: bool) {
+    pub(crate) fn note_menu(&self, window: WindowId, shown: Rect, above: bool, owner: Option<NodeId>) {
         let (y, placement) = if above {
             (shown.origin.y + shown.size.height + GAP, Placement::Above)
         } else {
             (shown.origin.y - GAP, Placement::Below)
         };
-        self.pickers.borrow_mut().menus.insert(window, (Rect::new(shown.origin.x, y, 0., 0.), placement));
+        self.pickers.borrow_mut().menus.insert(window, (Rect::new(shown.origin.x, y, 0., 0.), placement, owner));
     }
 
     /// The window's next press or key ends the answer to the menu's action.
@@ -87,21 +89,29 @@ impl GpuiBackend {
         self.pickers.borrow_mut().menus.remove(&window);
     }
 
-    pub(crate) fn open_picker(&self, window: WindowId, anchor: EmojiAnchor, placement: Placement, done: EmojiCallback) {
+    pub(crate) fn open_picker(
+        &self,
+        window: WindowId,
+        EmojiPicker { anchor, placement, selected, recents }: EmojiPicker,
+        done: EmojiCallback,
+    ) {
         self.close_picker(window);
+        let picker = emoji::Picker::new(selected.as_deref(), recents.as_deref());
         match anchor {
             EmojiAnchor::Element(id) => {
                 let backend = self.clone();
                 self.defer(move |cx| {
                     let node = cx.node_with_id(window, &id).map(|(node, _)| node);
                     let at = node.and_then(|n| backend.bounds(n));
-                    backend.show_picker(window, node, at, placement, done);
+                    backend.show_picker(window, picker, (node, None), (at, placement), done);
                 });
             }
             EmojiAnchor::Menu => {
+                // Space on a toggle runs its action and leaves the menu open.
+                self.close_noted_menu(window);
                 let menu = self.pickers.borrow().menus.get(&window).copied();
-                let side = menu.map_or(placement, |(_, side)| side);
-                self.show_picker(window, None, menu.map(|(at, _)| at), side, done);
+                let (at, side, owner) = menu.map_or((None, placement, None), |(at, side, of)| (Some(at), side, of));
+                self.show_picker(window, picker, (None, owner), (at, side), done);
             }
         }
     }
@@ -109,15 +119,15 @@ impl GpuiBackend {
     fn show_picker(
         &self,
         window: WindowId,
-        node: Option<NodeId>,
-        at: Option<Rect>,
-        placement: Placement,
+        picker: emoji::Picker,
+        (node, owner): (Option<NodeId>, Option<NodeId>),
+        (at, placement): (Option<Rect>, Placement),
         done: EmojiCallback,
     ) {
         let Some(at) = at else { return self.defer(move |cx| done(None, cx)) };
         self.close_picker(window);
         let under = self.surfaces(window);
-        let open = Open { picker: emoji::Picker::new(), node, at: Cell::new(at), placement, under, done };
+        let open = Open { picker, node, owner, at: Cell::new(at), placement, under, done };
         self.pickers.borrow_mut().open.insert(window, open);
         self.state.borrow_mut().dirty.insert(window);
         self.wake();
@@ -162,7 +172,7 @@ impl GpuiBackend {
     fn answer_picker(&self, window: WindowId, picked: Option<&'static str>) {
         let Some(open) = self.pickers.borrow_mut().open.remove(&window) else { return };
         if let Some(e) = picked {
-            emoji::used(e);
+            open.picker.used(e);
         }
         self.state.borrow_mut().dirty.insert(window);
         self.defer(move |cx| (open.done)(picked.map(Into::into), cx));
@@ -170,6 +180,18 @@ impl GpuiBackend {
 
     pub(crate) fn close_picker(&self, window: WindowId) {
         self.answer_picker(window, None);
+    }
+
+    pub(crate) fn close_picker_of(&self, node: NodeId) {
+        let owned = self.pickers.borrow().open.iter().find(|(_, o)| o.owner == Some(node)).map(|(window, _)| *window);
+        if let Some(window) = owned {
+            self.close_picker(window);
+        }
+    }
+
+    /// Whether the window's open picker takes `key` as an answer; `None` when none is open.
+    pub(crate) fn picker_answers(&self, window: WindowId, key: &str) -> Option<bool> {
+        self.pickers.borrow().open.get(&window).map(|o| o.picker.answers(key))
     }
 
     pub(crate) fn forget_picker(&self, window: WindowId) {
@@ -248,9 +270,16 @@ impl GpuiBackend {
         search.value = Some(open.picker.query().to_owned());
         search.focused = true;
         let mut children = vec![search];
-        children.extend(open.picker.highlighted().map(|name| {
+        let (on, chosen) = (open.picker.highlighted(), open.picker.selected());
+        children.extend(on.map(|name| {
             let mut n = node(2, Role::ListItem, "Emoji", name.to_owned(), Vec::new());
             n.selected = Some(true);
+            n.checked = (chosen == on).then_some(true);
+            n
+        }));
+        children.extend(chosen.filter(|_| chosen != on).map(|name| {
+            let mut n = node(3, Role::ListItem, "Emoji", name.to_owned(), Vec::new());
+            n.checked = Some(true);
             n
         }));
         Some(node(0, Role::Dialog, "EmojiPicker", "Emoji".into(), children))

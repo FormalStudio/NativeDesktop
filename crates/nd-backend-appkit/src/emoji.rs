@@ -3,20 +3,91 @@
 //! character that arrives to the app, and gives focus back.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use nd_components::emoji::{EmojiCallback, is_emoji};
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSApplication, NSColor, NSControl, NSResponder, NSText, NSTextView, NSView, NSWindow};
-use objc2_foundation::{MainThreadMarker, NSAttributedString, NSNotFound, NSObjectProtocol, NSRange, NSRect, NSString};
+use objc2_foundation::{
+    MainThreadMarker, NSArray, NSAttributedString, NSDictionary, NSNotFound, NSNumber, NSObjectProtocol, NSRange,
+    NSRect, NSString,
+};
 
 use crate::app_host::defer_with_app;
 use crate::events::defer;
+use crate::media::Ticker;
 
 pub struct CatcherIvars {
     done: Cell<Option<EmojiCallback>>,
     previous: RefCell<Option<Previous>>,
+    watch: Rc<Ticker>,
+}
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    static kTISPropertyInputSourceID: &'static NSString;
+    static kTISPropertyInputSourceIsSelected: &'static NSString;
+    fn TISCreateInputSourceList(properties: *const NSDictionary<NSString, NSString>, all: u8) -> *mut NSArray;
+    fn TISGetInputSourceProperty(source: *const AnyObject, key: *const NSString) -> *const NSNumber;
+}
+
+/// Whether the Character Viewer is up. Nothing reports that it closed, but it shows in one of two
+/// ways: as a popover, which is a window of this process, or in its own window, while its input
+/// source counts as selected.
+struct Viewer {
+    before: Vec<isize>,
+    popover: Cell<Option<isize>>,
+    source: Option<Retained<AnyObject>>,
+    seen: Cell<bool>,
+    gone: Cell<u32>,
+}
+
+impl Viewer {
+    /// Taken before the viewer opens.
+    fn new(mtm: MainThreadMarker) -> Self {
+        // SAFETY: Core Foundation's dictionary, array and string are toll-free bridged to these,
+        // and a "Create" function hands over its reference.
+        let source = unsafe {
+            let id = NSString::from_str("com.apple.CharacterPaletteIM");
+            let only = NSDictionary::from_slices(&[kTISPropertyInputSourceID], &[&*id]);
+            Retained::from_raw(TISCreateInputSourceList(&*only, 1)).and_then(|list| list.firstObject())
+        };
+        let before = visible_windows(mtm);
+        Self { before, popover: Cell::default(), source, seen: Cell::default(), gone: Cell::default() }
+    }
+
+    fn showing(&self, mtm: MainThreadMarker) -> bool {
+        // SAFETY: the property is a CFBoolean, which is an NSNumber, borrowed from the source.
+        let selected = self.source.as_ref().is_some_and(|source| unsafe {
+            TISGetInputSourceProperty(&**source, kTISPropertyInputSourceIsSelected)
+                .as_ref()
+                .is_some_and(|selected| selected.boolValue())
+        });
+        let windows = visible_windows(mtm);
+        if self.popover.get().is_none() {
+            self.popover.set(windows.iter().find(|w| !self.before.contains(w)).copied());
+        }
+        selected || self.popover.get().is_some_and(|w| windows.contains(&w))
+    }
+
+    /// Whether it was up and has closed. Two looks have to agree, so that a character it sends as
+    /// it closes still arrives, and so does one picked after the popover grew into the window.
+    fn closed(&self, mtm: MainThreadMarker) -> bool {
+        if self.showing(mtm) {
+            self.seen.set(true);
+            self.gone.set(0);
+        } else if self.seen.get() {
+            self.gone.set(self.gone.get() + 1);
+        }
+        self.gone.get() >= 2
+    }
+}
+
+fn visible_windows(mtm: MainThreadMarker) -> Vec<isize> {
+    let windows = NSApplication::sharedApplication(mtm).windows();
+    windows.iter().filter(|w| w.isVisible()).map(|w| w.windowNumber()).collect()
 }
 
 /// What had first responder. The window's field editor leaves with it, so for a text field this
@@ -128,6 +199,7 @@ impl NdEmojiCatcher {
     /// ended it. `restore` hands first responder back to what had it, and `typed` after it.
     fn finish(&self, picked: Option<String>, restore: bool, typed: Option<Typed>) {
         let Some(done) = self.ivars().done.take() else { return };
+        self.ivars().watch.stop();
         defer_with_app(move |cx| done(picked.map(Into::into), cx));
         let this = objc2::Message::retain(self);
         defer(move || {
@@ -148,16 +220,40 @@ impl NdEmojiCatcher {
     }
 }
 
+/// Ends the wait for a character in `window`, with no pick. The viewer itself stays: it is the
+/// system's, and AppKit has no call that closes it.
+pub(crate) fn dismiss(window: &NSWindow) {
+    let Some(content) = window.contentView() else { return };
+    for view in content.subviews() {
+        if let Some(catcher) = view.downcast_ref::<NdEmojiCatcher>() {
+            catcher.finish(None, true, None);
+        }
+    }
+}
+
 /// Opens the Character Viewer at `anchor`, in the coordinates of `window`'s content view.
 pub(crate) fn open(mtm: MainThreadMarker, window: &NSWindow, anchor: NSRect, done: EmojiCallback) {
     let previous = Previous::of(window);
-    let this = NdEmojiCatcher::alloc(mtm)
-        .set_ivars(CatcherIvars { done: Cell::new(Some(done)), previous: RefCell::new(previous) });
+    let this = NdEmojiCatcher::alloc(mtm).set_ivars(CatcherIvars {
+        done: Cell::new(Some(done)),
+        previous: RefCell::new(previous),
+        watch: Rc::default(),
+    });
     let view: Retained<NdEmojiCatcher> = unsafe { msg_send![super(this), initWithFrame: anchor] };
     view.setDrawsBackground(false);
     view.setInsertionPointColor(Some(&NSColor::clearColor()));
     let Some(content) = window.contentView() else { return view.finish(None, false, None) };
     content.addSubview(&view);
     window.makeFirstResponder(Some(&view));
+    let viewer = Viewer::new(mtm);
     NSApplication::sharedApplication(mtm).orderFrontCharacterPalette(None);
+    let catcher = Weak::from_retained(&view);
+    view.ivars().watch.start(4., move || {
+        let Some(catcher) = catcher.load() else { return false };
+        let closed = viewer.closed(mtm);
+        if closed {
+            catcher.finish(None, true, None);
+        }
+        !closed
+    });
 }

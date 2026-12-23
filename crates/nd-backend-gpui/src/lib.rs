@@ -19,6 +19,7 @@ mod fade;
 mod fluent_icons;
 mod forms;
 mod gestures;
+mod held_keys;
 mod host;
 mod input;
 mod into_view;

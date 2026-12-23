@@ -126,6 +126,9 @@ pub struct GpuiBackend {
     /// The button whose click the app is answering, by window, so a picker it asks for opens at
     /// that button. The window's next press or key clears it.
     pub(crate) invoker: Rc<RefCell<HashMap<WindowId, NodeId>>>,
+    /// The key that answered a menu, picker, palette or dialog, until it is let go
+    /// ([`crate::held_keys`]).
+    pub(crate) taken_key: Rc<RefCell<Option<String>>>,
     /// Windows showing access key tips ([`crate::access_keys`]).
     pub(crate) key_tips: crate::access_keys::Showing,
     /// Pointer input each native surface received, written by its paint-time listeners.
@@ -230,6 +233,7 @@ impl GpuiBackend {
             focus_requests: Rc::default(),
             platform_focus: Rc::default(),
             invoker: Rc::default(),
+            taken_key: Rc::default(),
             key_tips: Rc::default(),
             surface_counts: Rc::default(),
             deferred: Rc::default(),
@@ -718,6 +722,7 @@ impl Backend for GpuiBackend {
             }
         }
         drop(state);
+        self.close_menus_of(node);
         self.bounds.borrow_mut().remove(&node);
         self.laid.borrow_mut().forget(node);
         self.fades.forget(node);

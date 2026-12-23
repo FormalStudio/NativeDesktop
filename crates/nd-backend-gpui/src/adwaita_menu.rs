@@ -24,7 +24,7 @@ use nd_ui::semantics::part_id;
 
 use crate::forms::glyph::{Glyph, glyph};
 use crate::occlusion::Occluding;
-use crate::overlay::{MenuContent, MenuOverlay, MenuRow, hover_tip};
+use crate::overlay::{MenuContent, MenuOverlay, MenuRow, button_part, hover_tip, row_part, spot};
 use crate::render::Build;
 use crate::scrollbar::{Frame, ScrollbarLook, Source, indicator};
 
@@ -637,6 +637,7 @@ impl Build<'_> {
                 .justify_center()
                 .child(sheet.arrow(true).absolute().left(PADDING + REACH))
                 .child(div().min_w_0().truncate().child(title.clone()));
+            let row = row.children(live.then(|| spot(&menu.spots, row_part(back))));
             let row = sheet.button(row, lit, sheet.theme.radius.md);
             page = page.child(if live { self.row_input(row, menu, back, None) } else { row });
         }
@@ -645,6 +646,7 @@ impl Build<'_> {
             page = page.child(match line {
                 Line::Row(row) => {
                     let element = self.adwaita_row(i, row, columns, hot == Some(i), sheet, marks);
+                    let element = element.children(live.then(|| spot(&menu.spots, row_part(i))));
                     if live && row.enabled {
                         self.row_input(element, menu, i, None).into_any_element()
                     } else {
@@ -795,7 +797,8 @@ impl Build<'_> {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(face);
+                .child(face)
+                .children(live.then(|| spot(&menu.spots, button_part(row, i))));
             let button = hover_tip(button, sheet.theme, b.label.clone());
             if !b.enabled {
                 return crate::a11y::disabled(button.opacity(0.3), true);

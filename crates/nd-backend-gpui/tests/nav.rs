@@ -178,6 +178,15 @@ mod gate_m6 {
         assert_eq!(palette_node(&o).value.as_deref(), Some("trip to Lisbon"), "the first row's completion shows");
         press(&mut o, "tab");
         assert_eq!(o.log.borrow().queries.last().map(String::as_str), Some("trip to Lisbon"), "Tab accepts it");
+        let held = gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: Keystroke::parse("enter").expect("keystroke"),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        let handle = o.host.window_handle(o.window).expect("handle");
+        o.cx.update(|cx| handle.update(cx, |_, window, cx| window.dispatch_event(held, cx).propagate)).expect("window");
+        settle(&mut o.cx, &o.host);
+        assert!(o.log.borrow().activated.is_empty(), "a Return that was already down runs nothing");
         press(&mut o, "enter");
         assert_eq!(o.log.borrow().activated, ["Trip to Lisbon"]);
         assert_eq!(palette_node(&o).expanded, Some(false), "the app closed it");

@@ -190,6 +190,8 @@ type Placed = Rc<RefCell<std::collections::BTreeMap<usize, Bounds<Pixels>>>>;
 pub(crate) struct MenuOverlay {
     /// The node that asked for it, which its paints are recorded under.
     pub node: NodeId,
+    /// It closes when `node` goes away.
+    pub tied: bool,
     pub at: Point,
     /// `at` is the menu's bottom left corner rather than its top left.
     pub above: bool,
@@ -230,11 +232,37 @@ pub(crate) struct MenuOverlay {
     pub placed: Placed,
     /// Where the top level was laid out in its last frame; `None` until one draws it.
     pub shown: Rc<std::cell::Cell<Option<Rect>>>,
+    pub spots: Spots,
     /// The single keystroke bound to each action, as the menu shows it ("Ctrl+C").
     pub shortcuts: Vec<(Box<dyn gpui::Action>, SharedString)>,
     /// What the user typed to select a row, and when the last key of it came.
     typed: String,
     typed_at: Option<Instant>,
+}
+
+/// Where the open level's rows and buttons are in the window, by their part of the menu's ids.
+pub(crate) type Spots = Rc<RefCell<std::collections::HashMap<usize, Rect>>>;
+
+pub(crate) fn row_part(row: usize) -> usize {
+    row + 1
+}
+
+/// Past the rows' own parts, one block of ids per row of buttons.
+pub(crate) fn button_part(row: usize, column: usize) -> usize {
+    (row + 1) * 1000 + column
+}
+
+/// Fills the element it is a child of and records where that is, unless it is scrolled out of view.
+pub(crate) fn spot(spots: &Spots, part: usize) -> impl IntoElement + use<> {
+    let spots = spots.clone();
+    let record = move |b: gpui::Bounds<Pixels>, window: &mut gpui::Window, _: &mut gpui::App| {
+        if window.content_mask().bounds.contains(&b.center()) {
+            let (at, size) = (b.origin, b.size);
+            let rect = Rect::new(at.x.as_f32(), at.y.as_f32(), size.width.as_f32(), size.height.as_f32());
+            spots.borrow_mut().insert(part, rect);
+        }
+    };
+    canvas(record, |_, _, _, _| {}).absolute().top_0().left_0().size_full()
 }
 
 /// One row of a menu level for the keyboard: whether it takes the keyboard, whether it opens a
@@ -248,6 +276,7 @@ impl MenuOverlay {
     pub(crate) fn new(node: NodeId, at: Point, above: bool, content: MenuContent) -> Self {
         Self {
             node,
+            tied: false,
             at,
             above,
             content,
@@ -270,6 +299,7 @@ impl MenuOverlay {
             pointer: None,
             placed: Default::default(),
             shown: Default::default(),
+            spots: Default::default(),
             shortcuts: Vec::new(),
             typed: String::new(),
             typed_at: None,
@@ -277,7 +307,7 @@ impl MenuOverlay {
     }
 
     /// Whether a type-select prefix is being typed, so Space extends it instead of choosing.
-    fn typing(&self) -> bool {
+    pub(crate) fn typing(&self) -> bool {
         !self.typed.is_empty() && self.typed_at.is_some_and(|t| t.elapsed() <= TYPE_SELECT_PAUSE)
     }
 
@@ -438,6 +468,8 @@ struct Cell<'a> {
     lit: bool,
     /// The keyboard is on it.
     focused: bool,
+    /// On the level the keyboard is in.
+    live: bool,
 }
 
 /// MenuFlyoutSubItem's chevron: ChevronRightMed from Segoe Fluent Icons where Windows ships it.
@@ -940,9 +972,10 @@ impl Build<'_> {
         label: &SharedString,
         buttons: &[MenuButton],
         lit: Option<usize>,
-        surface: gpui::Hsla,
-        theme: &nd_theme::Theme,
+        spots: Option<&Spots>,
     ) -> gpui::Stateful<gpui::Div> {
+        let theme = &self.theme();
+        let surface = theme.surface.overlay;
         let look = crate::forms::FormLook::of(theme);
         let fluent = theme.preset == nd_theme::Preset::Fluent;
         let (hovered, pressed) =
@@ -1008,7 +1041,8 @@ impl Build<'_> {
                 .aria_label(b.label.clone())
                 .when_some(b.selected, |d, on| d.aria_toggled(crate::a11y::toggled(on)))
                 .when(lit, |d| d.aria_focused())
-                .child(fill);
+                .child(fill)
+                .children(spots.map(|s| spot(s, button_part(row, i))));
             let button = hover_tip(button, theme, b.label.clone());
             if !b.enabled {
                 return crate::a11y::disabled(button, true);
@@ -1024,6 +1058,7 @@ impl Build<'_> {
 
     /// The window's open context menu, drawn above everything, with a light-dismiss backdrop.
     pub(crate) fn menu(&self, menu: &MenuOverlay, window: &mut gpui::Window, cx: &mut gpui::App) -> AnyElement {
+        menu.spots.borrow_mut().clear();
         if menu.paged {
             let popover = self.adwaita_menu(menu, window, cx);
             return self.menu_backdrop(popover, window);
@@ -1071,7 +1106,7 @@ impl Build<'_> {
             None => theme.hover(surface),
         };
         let row = |i: usize, columns: Columns, cell: Cell<'_>| {
-            let Cell { label, enabled, checked: toggle, icon, image, shortcut, submenu, lit, focused } = cell;
+            let Cell { label, enabled, checked: toggle, icon, image, shortcut, submenu, lit, focused, live } = cell;
             let checked = toggle == Some(true);
             let ink = if enabled { theme.text.primary } else { theme.text.tertiary };
             marks.text(label, ink, &[surface], body, regular);
@@ -1092,7 +1127,8 @@ impl Build<'_> {
                 .role(if toggle.is_some() { gpui::Role::MenuItemCheckBox } else { gpui::Role::MenuItem })
                 .aria_label(label.clone())
                 .when_some(toggle, |d, on| d.aria_toggled(crate::a11y::toggled(on)))
-                .when(focused, |d| d.aria_focused());
+                .when(focused, |d| d.aria_focused())
+                .children(live.then(|| spot(&menu.spots, row_part(i))));
             row = crate::a11y::disabled(row, !enabled);
             if columns.check {
                 let mark = match fluent {
@@ -1228,6 +1264,7 @@ impl Build<'_> {
                                     submenu: false,
                                     lit,
                                     focused: lit,
+                                    live: depth == innermost,
                                 };
                                 let row = row(i, columns, cell).on_mouse_move(hover(None));
                                 if *enabled {
@@ -1254,6 +1291,7 @@ impl Build<'_> {
                                     submenu: true,
                                     lit: lit || shown,
                                     focused: lit,
+                                    live: depth == innermost,
                                 };
                                 // A click opens it at once, as WinUI's MenuFlyoutSubItem does for
                                 // every pointer; hovering opens it too.
@@ -1283,7 +1321,13 @@ impl Build<'_> {
                             }
                             MenuItem::Role(_) => div().into_any_element(),
                             MenuItem::Buttons { label, buttons } => self
-                                .menu_buttons(i, label, buttons, lit.then_some(menu.column), surface, &theme)
+                                .menu_buttons(
+                                    i,
+                                    label,
+                                    buttons,
+                                    lit.then_some(menu.column),
+                                    (depth == innermost).then_some(&menu.spots),
+                                )
                                 .on_mouse_move(hover(None))
                                 .into_any_element(),
                         });
@@ -1312,6 +1356,7 @@ impl Build<'_> {
                                 submenu: false,
                                 lit: menu.hot == Some(i),
                                 focused: menu.hot == Some(i),
+                                live: true,
                             };
                             let row = row(i, columns, cell);
                             if *enabled {
@@ -1418,8 +1463,8 @@ impl GpuiBackend {
         let state = self.state.try_borrow().ok()?;
         let menu = state.menus.get(&window)?;
         let bounds = menu.shown.get()?;
-        let node = |id, role, kind: &str, name: SharedString, enabled, bounds, children| SemanticNode {
-            id,
+        let node = |part, role, kind: &str, name: SharedString, enabled, bounds, children| SemanticNode {
+            id: part_id(menu.node, part),
             role,
             kind: kind.into(),
             name: name.to_string(),
@@ -1435,32 +1480,33 @@ impl GpuiBackend {
             visible: true,
             children,
         };
+        let spots = menu.spots.borrow();
+        let entry = |part, name, enabled| {
+            node(part, Role::MenuItem, "MenuItem", name, enabled, spots.get(&part).copied(), Vec::new())
+        };
         let mut items = Vec::new();
         if let Some(back) = menu.back_row() {
             let name = menu.title().cloned().unwrap_or_default();
-            let mut item = node(part_id(menu.node, back + 1), Role::MenuItem, "MenuItem", name, true, None, Vec::new());
+            let mut item = entry(row_part(back), name, true);
             item.focused = menu.hot == Some(back);
             items.push(item);
         }
         for (i, (enabled, _, label)) in menu.innermost().into_iter().enumerate() {
             if let Some(buttons) = menu.buttons_at(i) {
                 items.extend(buttons.iter().enumerate().map(|(j, b)| {
-                    // Past the rows' own parts, one block of ids per row of buttons.
-                    let id = part_id(menu.node, (i + 1) * 1000 + j);
-                    let mut item = node(id, Role::MenuItem, "MenuItem", b.label.clone(), b.enabled, None, Vec::new());
+                    let mut item = entry(button_part(i, j), b.label.clone(), b.enabled);
                     item.checked = b.selected;
                     item.focused = menu.hot == Some(i) && menu.column == j;
                     item
                 }));
             } else if !label.is_empty() {
-                let id = part_id(menu.node, i + 1);
-                let mut item = node(id, Role::MenuItem, "MenuItem", label, enabled, None, Vec::new());
+                let mut item = entry(row_part(i), label, enabled);
                 item.checked = menu.checked_at(i);
                 item.focused = menu.hot == Some(i);
                 items.push(item);
             }
         }
-        Some(node(part_id(menu.node, 0), Role::Menu, "Menu", SharedString::default(), true, Some(bounds), items))
+        Some(node(0, Role::Menu, "Menu", SharedString::default(), true, Some(bounds), items))
     }
 
     /// Closes the window's context menu and queues `action` for its focused node.
@@ -1470,9 +1516,30 @@ impl GpuiBackend {
         state.dirty.insert(window);
         state.actions.push((window, action));
         drop(state);
-        if let Some((shown, above)) = menu.and_then(|m| Some((m.shown.get()?, m.above))) {
-            self.note_menu(window, shown, above);
+        self.note(window, menu.as_ref());
+    }
+
+    fn note(&self, window: WindowId, menu: Option<&MenuOverlay>) {
+        if let Some((menu, shown)) = menu.and_then(|m| Some((m, m.shown.get()?))) {
+            self.note_menu(window, shown, menu.above, menu.tied.then_some(menu.node));
         }
+    }
+
+    /// Closes the window's menu, if one is open, and remembers where it was.
+    pub(crate) fn close_noted_menu(&self, window: WindowId) {
+        self.note(window, self.state.borrow().menus.get(&window));
+        self.close_menu(window);
+    }
+
+    /// `node` left its window: what was opened for it goes too.
+    pub(crate) fn close_menus_of(&self, node: NodeId) {
+        let menus = self.state.borrow();
+        let menu = menus.menus.iter().find(|(_, m)| m.tied && m.node == node).map(|(window, _)| *window);
+        drop(menus);
+        if let Some(window) = menu {
+            self.close_menu(window);
+        }
+        self.close_picker_of(node);
     }
 
     pub(crate) fn close_menu(&self, window: WindowId) -> bool {
@@ -1874,6 +1941,7 @@ impl ChromeServices for GpuiChrome {
         let at = Point { x: origin.x + x, y: origin.y + y };
         let gtk = self.0.adwaita(window);
         let mut overlay = MenuOverlay::new(node, at, menu.above, MenuContent::Actions(menu.items));
+        overlay.tied = menu.tied;
         overlay.shortcuts = cx
             .key_bindings()
             .iter()
@@ -1890,11 +1958,17 @@ impl ChromeServices for GpuiChrome {
         &self,
         _cx: &mut nd_ui::App,
         window: WindowId,
-        anchor: nd_components::EmojiAnchor,
-        placement: Placement,
+        picker: nd_components::EmojiPicker,
         done: nd_components::emoji::EmojiCallback,
     ) {
-        self.0.open_picker(window, anchor, placement, done);
+        self.0.open_picker(window, picker, done);
+    }
+
+    fn dismiss_menus(&self, _cx: &mut nd_ui::App, window: WindowId) {
+        self.0.close_menu(window);
+        // After the picker an earlier call in this update opens.
+        let backend = self.0.clone();
+        self.0.defer(move |_| backend.close_picker(window));
     }
 
     fn alert(&self, _cx: &mut nd_ui::App, window: WindowId, alert: Alert, done: AlertCallback) {

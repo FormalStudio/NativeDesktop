@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 use block2::RcBlock;
 use nd_components::emoji::EmojiCallback;
@@ -16,7 +17,7 @@ use nd_components::{
     MenuButtonFace, MenuItem, MenuKind, MenuRole, OpenDialog, SaveDialog,
 };
 use nd_core::{NodeId, WindowId};
-use nd_ui::{Action, App, KeyBinding, Placement};
+use nd_ui::{Action, App, KeyBinding};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send, sel};
@@ -464,11 +465,13 @@ pub struct AppKitChrome {
     backend: AppKitBackend,
     /// Where the last context menu opened, in its node's view, for a picker in its place.
     last_menu: Cell<Option<(WindowId, NodeId, NSPoint)>>,
+    /// The context menu that is open or about to be.
+    open_menu: Rc<RefCell<Option<(WindowId, Retained<NSMenu>)>>>,
 }
 
 impl AppKitChrome {
     pub fn new(backend: AppKitBackend) -> Self {
-        Self { backend, last_menu: Cell::new(None) }
+        Self { backend, last_menu: Cell::new(None), open_menu: Rc::default() }
     }
 }
 
@@ -489,25 +492,44 @@ impl ChromeServices for AppKitChrome {
         let y = if above { f64::from(y) - ns.size().height } else { f64::from(y) };
         // Menu tracking is a nested run loop: start it from a later turn, never inside the
         // handler that asked for it (3.13).
+        let open = self.open_menu.clone();
+        open.replace(Some((window, ns.clone())));
         crate::events::defer(move || {
             let _target = target;
+            let ours = || open.borrow().as_ref().is_some_and(|(_, menu)| std::ptr::eq(&**menu, &*ns));
+            if !ours() {
+                return;
+            }
             ns.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(x.into(), y), Some(&view));
+            if ours() {
+                open.take();
+            }
         });
     }
 
-    /// The Character Viewer places itself, so the placement does not apply.
-    fn emoji_picker(
-        &self,
-        _cx: &mut App,
-        window: WindowId,
-        anchor: EmojiAnchor,
-        _placement: Placement,
-        done: EmojiCallback,
-    ) {
+    fn dismiss_menus(&self, _cx: &mut App, window: WindowId) {
+        let open = self.open_menu.borrow_mut().take_if(|(at, _)| *at == window);
+        if let Some((_, menu)) = open {
+            menu.cancelTracking();
+        }
+        // Two turns, as the picker takes to open: one opened earlier in this update is there by then.
+        let backend = self.backend.clone();
+        defer_with_app(move |_| {
+            let window = ns_window(&backend, window);
+            crate::events::defer(move || {
+                if let Some(window) = window {
+                    crate::emoji::dismiss(&window);
+                }
+            });
+        });
+    }
+
+    /// The Character Viewer places itself and shows its own recents, so only the anchor applies.
+    fn emoji_picker(&self, _cx: &mut App, window: WindowId, picker: nd_components::EmojiPicker, done: EmojiCallback) {
         let backend = self.backend.clone();
         let menu = self.last_menu.get().filter(|(w, ..)| *w == window);
         defer_with_app(move |cx| {
-            let place = match anchor {
+            let place = match picker.anchor {
                 EmojiAnchor::Element(id) => {
                     cx.node_with_id(window, &id).and_then(|(node, _)| backend.view(node)).map(|v| (v.bounds(), v))
                 }
@@ -538,18 +560,23 @@ impl ChromeServices for AppKitChrome {
             AlertStyle::Warning => NSAlertStyle::Warning,
             AlertStyle::Critical => NSAlertStyle::Critical,
         });
+        let default = alert.default_index();
         let mut default_cancel = None;
         for (i, b) in alert.buttons.iter().enumerate() {
             let button = ns.addButtonWithTitle(&NSString::from_str(&b.label));
-            match b.role {
-                ButtonRole::Destructive => button.setHasDestructiveAction(true),
-                // NSAlert gives a button titled Cancel Esc even when it is first, the default.
-                ButtonRole::Cancel if i == 0 => {
-                    button.setKeyEquivalent(&NSString::from_str("\r"));
+            if b.role == ButtonRole::Destructive {
+                button.setHasDestructiveAction(true);
+            }
+            // NSAlert gives Return to the first button and Esc to one titled Cancel.
+            if i == default {
+                button.setKeyEquivalent(&NSString::from_str("\r"));
+                if b.role == ButtonRole::Cancel {
                     default_cancel = Some(button);
                 }
-                ButtonRole::Cancel => button.setKeyEquivalent(&NSString::from_str("\u{1b}")),
-                ButtonRole::Default => {}
+            } else if b.role == ButtonRole::Cancel {
+                button.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+            } else if i == 0 {
+                button.setKeyEquivalent(&NSString::new());
             }
         }
         // A button holds one key equivalent, so Esc reaches a Cancel that holds Return here.

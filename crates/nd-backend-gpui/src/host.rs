@@ -438,6 +438,15 @@ impl Inner {
                     ..InputRecord::default()
                 });
             }
+            if !event.is_held {
+                // Before the menu takes the key: a menu it closes is remembered for its action.
+                inner.backend.invoker.borrow_mut().remove(&id);
+                inner.backend.forget_menu(id);
+            }
+            if inner.backend.holds_key(id, &event.keystroke.key, event.is_held) {
+                cx.stop_propagation();
+                return;
+            }
             let m = event.keystroke.modifiers;
             let plain = !gpui::Modifiers { shift: false, ..m }.modified();
             if plain && inner.backend.menu_key(id, &event.keystroke.key, m.shift) {
@@ -1621,7 +1630,7 @@ impl Inner {
             *self.backend.external_drag.borrow_mut() = Default::default();
             self.backend.defer(|app| app.cancel_drag());
         }
-        let (unclaimed, keyed, wake) = (self.backend.clone(), self.backend.clone(), self.wake());
+        let (unclaimed, wake) = (self.backend.clone(), self.wake());
         let held = Rc::new(RefCell::new(None::<gpui::FocusHandle>));
         let holding = held.clone();
         div()
@@ -1644,10 +1653,6 @@ impl Inner {
                     window.refresh();
                 }
                 *holding.borrow_mut() = window.focused(cx);
-            })
-            .capture_key_down(move |_, _, _| {
-                keyed.invoker.borrow_mut().remove(&id);
-                keyed.forget_menu(id);
             })
             // Buttons, overlays and window drag areas occlude or stop their presses. One that gets
             // here, moved no focus and fell outside the focused drawn control landed on content

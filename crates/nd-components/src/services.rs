@@ -9,10 +9,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use nd_core::{NodeId, WindowId};
-use nd_ui::{App, Placement};
+use nd_ui::App;
 
 use crate::dialogs::{AboutPanel, Alert, AlertPresentation, AlertResponse, OpenDialog, SaveDialog};
-use crate::emoji::{EmojiAnchor, EmojiCallback};
+use crate::emoji::{EmojiCallback, EmojiPicker};
 use crate::menu::{ContextMenu, Menu};
 
 pub type AlertCallback = Box<dyn FnOnce(AlertResponse, &mut App)>;
@@ -25,16 +25,10 @@ pub trait ChromeServices {
     /// Pops `menu` up over `node` at `(x, y)` in the node's coordinates. Its items dispatch
     /// their actions from the window's focused node, as a key binding would.
     fn show_context_menu(&self, cx: &mut App, window: WindowId, node: NodeId, x: f32, y: f32, menu: ContextMenu);
-    /// Opens the emoji picker at `anchor` and hands `done` the pick, or `None` when it closes
-    /// without one.
-    fn emoji_picker(
-        &self,
-        cx: &mut App,
-        _window: WindowId,
-        _anchor: EmojiAnchor,
-        _placement: Placement,
-        done: EmojiCallback,
-    ) {
+    /// Closes the context menu and the emoji picker open in `window`.
+    fn dismiss_menus(&self, _cx: &mut App, _window: WindowId) {}
+    /// Opens the emoji picker and hands `done` the pick, or `None` when it closes without one.
+    fn emoji_picker(&self, cx: &mut App, _window: WindowId, _picker: EmojiPicker, done: EmojiCallback) {
         done(None, cx);
     }
     /// Shows `alert` attached to `window` (a sheet on macOS), or in front of the app when its
@@ -74,9 +68,17 @@ pub fn show_context_menu(cx: &mut App, window: WindowId, node: NodeId, x: f32, y
     }
 }
 
-pub fn emoji_picker(cx: &mut App, window: WindowId, anchor: EmojiAnchor, placement: Placement, done: EmojiCallback) {
+/// Closes the context menu and the [`crate::emoji_picker`] open in `window`, as Escape does: when
+/// what they were opened for is gone. No item runs, and the picker's callback hears `None`.
+pub fn dismiss_menus(cx: &mut App, window: WindowId) {
+    if let Some(s) = services(cx) {
+        s.dismiss_menus(cx, window);
+    }
+}
+
+pub fn emoji_picker(cx: &mut App, window: WindowId, picker: EmojiPicker, done: EmojiCallback) {
     match services(cx) {
-        Some(s) => s.emoji_picker(cx, window, anchor, placement, done),
+        Some(s) => s.emoji_picker(cx, window, picker, done),
         None => done(None, cx),
     }
 }

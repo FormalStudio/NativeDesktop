@@ -85,7 +85,8 @@ pub trait SubtreeOverrides: ScopedContainer {
     /// focused node.
     fn context_menu(self, build: impl Fn(ContextMenu, &mut Window, &mut App) -> ContextMenu + 'static) -> Self {
         self.update_scope(|s| s.context_menu = true).on_native(move |e: &ContextMenuRequested, window, cx| {
-            let menu = build(ContextMenu::default(), window, cx);
+            let mut menu = build(ContextMenu::default(), window, cx);
+            menu.tied = true;
             services::show_context_menu(cx, window.id(), e.node, e.x, e.y, menu);
         })
     }

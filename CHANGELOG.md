@@ -50,6 +50,36 @@ and the one it moves to.
   `match` on `MenuItem` needs a `Heading` arm, and code that builds `MenuItem::Action { .. }` itself
   needs the new `radio` and `image` fields. `nd_icons::app_icon` resolves the same names.
 
+- `Alert::confirm`, `window.confirm(..)` and any alert whose only other button is destructive now have
+  Cancel as the button Return presses, on every platform. Before, Return ran the destructive action.
+  `.default_button(index)` chooses the button, and is the only way to give Return to a destructive
+  one. `Alert` has a `default` field for it, and `alert.default_index()` tells which one it is. On
+  Adwaita, a Cancel that Return presses is no longer drawn as a suggested button.
+
+- In drawn alerts, menus, the emoji picker and the command palette, a key that repeats because it is
+  held down chooses nothing. Enter held on a menu item no longer confirms the alert the item opens,
+  and Return held after it closed a menu or the picker no longer sends the draft in the field under it.
+  GPUI's `KeystrokeEvent` has `is_held`, and X11 reports held keys.
+
+- `window.dismiss_menus(cx)`, or `nd::chrome::dismiss_menus(cx, window_id)`, closes the context menu
+  and the emoji picker open in a window. A drawn menu from `.context_menu(..)`, and a picker opened in
+  its place, close by themselves when their element leaves the window. `ContextMenu` has a `tied`
+  field for that, so code that builds one without `..Default::default()` needs it.
+
+- `emoji_picker(..).selected(emoji)` marks the emoji the app has now and opens the picker on it.
+  Choosing it again reports the same text, so an app can take it off. `.recents(list)`
+  shows the app's own recent emoji in place of the list nd's apps share. `ChromeServices::emoji_picker`
+  takes the whole `EmojiPicker`, whose fields are public, and the trait has `dismiss_menus`.
+
+- On macOS, closing the Character Viewer ends the wait for an emoji: the callback gets `None` and the
+  focus goes back.
+
+- In the semantic tree, the items of an open drawn menu have their bounds in the window, so a test can
+  click one by name.
+
+- `emoji_picker_at_menu()` opens the picker when its menu item is chosen with the keyboard while a
+  field has the focus. Before, it answered `None`.
+
 - Drawn context menus take Home, End, Tab and Shift+Tab. Those keys, Page Up, Page Down, Insert,
   Delete and Backspace, alone or with Shift, no longer reach the app under an open menu.
 

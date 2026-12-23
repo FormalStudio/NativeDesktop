@@ -309,7 +309,11 @@ fn alerts_wait_their_turn_per_window_and_each_answer_reaches_its_own_callback() 
 
     let confirm = Alert::confirm("Delete?", "Delete");
     assert_eq!(confirm.buttons[0].role, ButtonRole::Destructive);
-    assert_eq!(confirm.cancel_index(), 1);
+    assert_eq!((confirm.default_index(), confirm.cancel_index()), (1, 1), "Return is safe");
+    assert_eq!(confirm.default_button(0).default_index(), 0, "unless the app says so");
+    let close = Alert::new("Save?").destructive("Discard").cancel("Cancel").button("Save");
+    assert_eq!((close.default_index(), close.cancel_index()), (2, 1));
+    assert_eq!(Alert::new("Done").default_button(3).default_index(), 0);
 
     services::about(&mut cx, Some(a), AboutPanel::new().name("Notes").version("1.0"));
     assert_eq!(chrome.abouts.borrow()[0].name.as_deref(), Some("Notes"));

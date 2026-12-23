@@ -337,6 +337,9 @@ pub struct ContextMenu {
     /// Shows the rows' icons where the platform would hide them: macOS 27 hides menu item
     /// images unless an item asks for them, and Messages' "+" menu asks.
     pub icons_shown: bool,
+    /// Closes when the element it opened over leaves the window, as does an emoji picker opened in
+    /// its place. `.context_menu(..)` sets it; menus of the system's own stay open.
+    pub tied: bool,
 }
 
 impl ContextMenu {

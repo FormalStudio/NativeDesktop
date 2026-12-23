@@ -99,11 +99,6 @@ fn buttons(alert: &Alert) -> Vec<(SharedString, ButtonRole)> {
     alert.buttons.iter().map(|b| (b.label.clone(), b.role)).collect()
 }
 
-/// The button Return presses when the alert opens: the first default one, else the first.
-pub fn default_button(alert: &Alert) -> usize {
-    alert.buttons.iter().position(|b| b.role == ButtonRole::Default).unwrap_or(0)
-}
-
 fn shadow() -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: gpui::black().opacity(SHADOW_OPACITY),
@@ -256,7 +251,7 @@ pub fn alert_view(
         message = message.child(line(text.clone(), TextStyle::Body, theme.text.primary, &look));
     }
 
-    let default = default_button(alert);
+    let default = alert.default_index();
     let labels = buttons(alert);
     let stacked = labels.len() > 2;
     let mut row = div().flex().gap(s.md).px(s.xl).pb(s.xl);
@@ -314,8 +309,8 @@ pub fn alert_view(
 /// AdwAlertDialog (`_message-dialog.scss`): the dialog colour at radius 18 under libadwaita's
 /// dialog shadow, a `title-2` heading 32 px from the top with the body 10 px under it, 24 px
 /// sides, 9 px under the message and 12 px over the responses, and 44 px responses at radius 12,
-/// 12 px apart: plain responses as regular buttons, the default as a suggested one, destructive
-/// ones as red text on a red tint.
+/// 12 px apart: plain responses as regular buttons, the default one of them as suggested,
+/// destructive ones as red text on a red tint. A Cancel that Return presses stays regular.
 fn adw_alert(
     alert: &Alert,
     focused: Option<usize>,
@@ -343,7 +338,7 @@ fn adw_alert(
         marks.text(text, theme.text.primary, &under, size, weight);
         message = message.child(line(text.clone(), TextStyle::Body, theme.text.primary, &look));
     }
-    let default = default_button(alert);
+    let default = alert.default_index();
     let labels = buttons(alert);
     let stacked = labels.len() > 2;
     let mut row = div().flex().gap(px(12.)).px(px(24.)).pt(px(12.)).pb(px(24.));
@@ -352,7 +347,7 @@ fn adw_alert(
     for (i, (label, role)) in labels.iter().enumerate() {
         let (kind, what) = match role {
             ButtonRole::Destructive => (AdwButton::Destructive, "destructive button"),
-            _ if i == default => (AdwButton::Suggested, "suggested button"),
+            ButtonRole::Default if i == default => (AdwButton::Suggested, "suggested button"),
             _ => (AdwButton::Regular, "button"),
         };
         let fills = kind.fills(theme);
@@ -692,7 +687,7 @@ fn content_dialog_alert(
         marks.text(text, theme.text.primary, &under, size, weight);
         content = content.child(left_line(text.clone(), TextStyle::Body, theme.text.primary, &look));
     }
-    let default = default_button(alert);
+    let default = alert.default_index();
     let labels = buttons(alert);
     let stacked = labels.len() > 3;
     let mut row = div();
@@ -879,7 +874,7 @@ impl GpuiBackend {
         let modal = alert.presentation == AlertPresentation::Modal;
         let shown = Shown {
             owner: window,
-            content: Content::Alert { focused: default_button(&alert), alert, done: Some(done), keyboard: false },
+            content: Content::Alert { focused: alert.default_index(), alert, done: Some(done), keyboard: false },
         };
         let replaced = {
             let mut d = self.dialogs.borrow_mut();
@@ -1122,11 +1117,7 @@ mod tests {
     }
 
     #[test]
-    fn default_is_the_first_default_button() {
-        let confirm = Alert::confirm("Delete?", "Delete");
-        assert_eq!((default_button(&confirm), confirm.cancel_index()), (0, 1));
-        let save = Alert::new("Save?").cancel("Cancel").button("Save");
-        assert_eq!((default_button(&save), save.cancel_index()), (1, 0));
+    fn an_alert_without_buttons_shows_one() {
         assert_eq!(buttons(&Alert::new("Done")).len(), 1);
     }
 

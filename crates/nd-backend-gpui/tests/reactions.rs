@@ -15,11 +15,11 @@ use std::time::Duration;
 use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost};
 use nd_components::{
     Alert, Chrome, ContextMenu, Icon, ImageSource, Menu, MenuButton, MenuItem, PaletteCancelled, SubtreeOverrides,
-    command_palette, emoji_picker, emoji_picker_at_menu,
+    command_palette, emoji_picker, emoji_picker_at_menu, text_field,
 };
 use nd_gpui::gpui::{
-    self, HeadlessAppContext, Modifiers, MouseButton as GpuiButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
+    self, HeadlessAppContext, KeyDownEvent, Modifiers, MouseButton as GpuiButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
 };
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
 use nd_ui::prelude::*;
@@ -28,7 +28,7 @@ use nd_ui::{Keystroke, Role, Scope, SemanticNode, WindowId};
 use nd_virtual::{ListState, RowActions, list, row_action};
 
 gpui::actions!(reactions, [Copy, MoreReactions, Heart, ThumbsUp, Laugh, Party, PickAtMessage, PickAtNothing]);
-gpui::actions!(over, [OverAlert, OverPalette, OverPanel, DeleteForGood]);
+gpui::actions!(over, [OverAlert, OverPalette, OverPanel, DeleteForGood, EmptyTrash, PickAgain, PickOwn, RemoveMessage]);
 
 /// What opens over the scene.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,6 +52,7 @@ struct Scene {
     /// The message's menu, in place of the reactions.
     items: Option<Items>,
     over: Option<Over>,
+    removed: bool,
 }
 
 /// A reaction bar an app draws itself: a pressed button, one that is off, and two tabs.
@@ -97,6 +98,13 @@ fn every_kind(menu: ContextMenu) -> ContextMenu {
         ]))
 }
 
+fn opens_things(menu: ContextMenu) -> ContextMenu {
+    menu.item("Empty Trash", EmptyTrash)
+        .item("Pick", MoreReactions)
+        .entry(MenuItem::action("Pick and Stay", MoreReactions).checked(false))
+        .buttons("Add Reaction", [MenuButton::icon("More Reactions", Icon::Ellipsis, MoreReactions)])
+}
+
 /// Taller than the window, and so is its last row's submenu.
 fn tall(menu: ContextMenu) -> ContextMenu {
     let rows = |name: &'static str| (1..=40).map(move |i| MenuItem::action(format!("{name} {i}"), Copy));
@@ -134,7 +142,9 @@ impl Render for Scene {
         let (heart, up, laugh, party, copy) = (say("heart"), say("up"), say("laugh"), say("party"), say("copy"));
         let (delete, plain) = (say("delete for good"), self.plain);
         let items = self.items;
-        let (more, at_message, at_nothing) = (picked(), picked(), picked());
+        let (more, at_message, at_nothing, again, own) = (picked(), picked(), picked(), picked(), picked());
+        let sent = say("sent");
+        let answers = self.log.clone();
         v_flex()
             .id("scene")
             .size_full()
@@ -148,10 +158,27 @@ impl Render for Scene {
             .on_action(move |_: &PickAtMessage, window, cx| {
                 emoji_picker("message").open(window, cx, at_message.clone());
             })
+            .on_action(move |_: &PickAgain, window, cx| {
+                emoji_picker("message").selected(SharedString::from("\u{2764}")).open(window, cx, again.clone());
+            })
+            .on_action(move |_: &PickOwn, window, cx| {
+                emoji_picker("message").recents(["\u{1f389}", "\u{1f408}"]).open(window, cx, own.clone());
+            })
+            .on_action(cx.listener(|this, _: &RemoveMessage, _, cx| {
+                this.removed = true;
+                cx.notify();
+            }))
+            .on_action(move |_: &EmptyTrash, window, cx| {
+                let log = answers.clone();
+                let alert = Alert::new("Empty Trash?").button("Empty").cancel("Cancel");
+                nd_components::services::alert(cx, window.id(), alert, move |answer, _| {
+                    log.borrow_mut().push(format!("answer {}", answer.0));
+                });
+            })
             .on_action(move |_: &PickAtNothing, window, cx| {
                 emoji_picker("nothing").open(window, cx, at_nothing.clone());
             })
-            .child(
+            .children((!self.removed).then(|| {
                 div()
                     .id("message")
                     .m(px(16.))
@@ -172,8 +199,8 @@ impl Render for Scene {
                             .item("Copy", Copy)
                             .submenu(Menu::new("More").item(MenuItem::buttons("Add Reaction", quick())))
                     })
-                    .child(text("See you at eight?")),
-            )
+                    .child(text("See you at eight?"))
+            }))
             .on_action(|_: &OverAlert, window, cx| {
                 nd_components::services::alert(cx, window.id(), Alert::new("Delete?"), |_, _| {})
             })
@@ -200,6 +227,7 @@ impl Render for Scene {
                 })))
             })
             .children(self.plain.then(|| plain_controls(&self.log)))
+            .children(self.plain.then(|| text_field("composer").w(px(200.)).on_submit(move |_, _, _| sent())))
             .child(
                 list("rows", &self.list, |row: u32, _, _| {
                     div().w_full().h(px(48.)).px(px(16.)).child(text(format!("Message {row}")))
@@ -245,7 +273,7 @@ fn open_with(preset: Preset, scheme: Scheme, plain: bool, items: Option<Items>) 
                 cx.new(|cx| {
                     let mut list = ListState::new(cx);
                     list.set_items((0..40).collect::<Vec<u32>>(), cx);
-                    Scene { list, log: scene_log, plain, items, over: None }
+                    Scene { list, log: scene_log, plain, items, over: None, removed: false }
                 })
             });
             window = Some(handle.id());
@@ -331,6 +359,29 @@ impl Rig {
             .update(|cx| self.host.update(cx, |app| app.synthesize(window, &SyntheticInput::Key(key))))
             .expect("posted");
         self.settle();
+    }
+
+    /// The key repeats: it went down before this and has not been let go.
+    fn hold(&mut self, name: &'static str) {
+        let keystroke = Keystroke::parse(name).expect("keystroke");
+        for _ in 0..3 {
+            self.send(PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: true,
+                prefer_character_input: false,
+            }));
+        }
+    }
+
+    /// The keyboard goes down the open menu to the item called `name`.
+    fn go_to(&mut self, name: &str) {
+        for _ in 0..12 {
+            if self.on().as_deref() == Some(name) {
+                return;
+            }
+            self.key("tab");
+        }
+        panic!("no {name}");
     }
 
     fn keys(&mut self, names: &[&'static str]) {
@@ -451,6 +502,33 @@ fn buttons_work_in_a_submenu() {
     assert_eq!(names.len(), 7);
 }
 
+/// An app's test finds a row or a button by name and presses it where it is.
+fn menu_items_say_where_they_are() {
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        let mut r = open(preset, Scheme::Light);
+        let press = |r: &mut Rig, name: &str| {
+            let menu = r.overlay("Menu").expect("open");
+            let item = menu.children.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no {name}"));
+            let b = item.bounds.unwrap_or_else(|| panic!("{preset:?}: {name} has no bounds"));
+            r.click(b.origin.x + b.size.width / 2., b.origin.y + b.size.height / 2., GpuiButton::Left);
+        };
+        for (name, says) in [("Copy", "copy"), ("Thumbs Up", "up"), ("Party", "party")] {
+            r.open_menu();
+            press(&mut r, name);
+            assert_eq!(r.take_log(), [says], "{preset:?}");
+        }
+        r.open_menu();
+        press(&mut r, "More");
+        r.wait(400);
+        press(&mut r, "Heart");
+        assert_eq!(r.take_log(), ["heart"], "{preset:?}: in a submenu");
+    }
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(tall));
+    r.open_menu();
+    let rows = r.overlay("Menu").expect("open").children;
+    assert!(rows[0].bounds.is_some() && rows[39].bounds.is_none(), "a row scrolled out of view has none");
+}
+
 /// Where the centre of button `at` of the open menu's first row is.
 fn button_at(r: &Rig, at: usize) -> (f32, f32) {
     let menu = r.overlay("Menu").and_then(|n| n.bounds).expect("laid out");
@@ -493,6 +571,181 @@ fn the_picker_opens_where_the_menu_was() {
     assert!(r.host.backend().picker_open(r.window));
     r.key("escape");
     assert_eq!(r.take_log(), ["picked None"]);
+}
+
+/// GPUI hands a key to the root's own listeners only while something in the window has the focus.
+fn the_picker_opens_from_the_keyboard_with_a_field_focused() {
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        let mut r = open_with(preset, Scheme::Light, true, Some(opens_things));
+        r.keys(&["tab", "tab"]);
+        let focused = r.host.read(|app| (app.focused(r.window), app.node_with_id(r.window, "composer").map(|n| n.0)));
+        assert!(focused.0.is_some() && focused.0 == focused.1, "{preset:?}: the field has the focus");
+        for item in ["Pick", "Pick and Stay", "More Reactions"] {
+            for key in ["enter", "space"] {
+                r.open_menu();
+                r.go_to(item);
+                r.key(key);
+                assert!(r.host.backend().picker_open(r.window), "{preset:?}: {item} by {key}");
+                assert!(!r.host.backend().menu_open(r.window), "{preset:?}: {item} by {key}");
+                r.hold(key);
+                assert!(r.host.backend().picker_open(r.window), "{preset:?}: {item}: the held {key} picks nothing");
+                r.key("escape");
+                if r.host.backend().picker_open(r.window) {
+                    r.key("escape");
+                }
+                assert_eq!(r.take_log(), ["picked None"], "{preset:?}: {item} by {key}");
+            }
+        }
+    }
+}
+
+/// Emptying the Trash for good: Enter on the menu's item, held into the alert it opens.
+fn a_held_key_answers_neither_a_menu_nor_the_alert_it_opened() {
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        let mut r = open_with(preset, Scheme::Light, false, Some(opens_things));
+        let showing = |r: &Rig| r.host.backend().showing_dialog(r.window).is_some();
+        r.open_menu();
+        r.hold("down");
+        r.hold("up");
+        r.go_to("Empty Trash");
+        for key in ["enter", "space"] {
+            r.hold(key);
+            assert!(r.host.backend().menu_open(r.window) && !showing(&r), "{preset:?}: held {key} runs no item");
+        }
+        r.key("enter");
+        assert!(showing(&r), "{preset:?}: a new press does");
+        for key in ["enter", "space", "escape"] {
+            r.hold(key);
+            assert!(showing(&r) && r.take_log().is_empty(), "{preset:?}: held {key} answers nothing");
+        }
+        r.key("enter");
+        assert_eq!(r.take_log(), ["answer 0"], "{preset:?}: a press that starts after it opened does");
+        r.hold("enter");
+        assert!(r.take_log().is_empty() && !showing(&r));
+
+        r.pick(&EmptyTrash);
+        r.hold("tab");
+        r.key("escape");
+        assert_eq!(r.take_log(), ["answer 1"], "{preset:?}");
+    }
+}
+
+/// Return closes a menu or a picker over the field a chat sends its draft from.
+fn a_key_that_closed_something_stays_out_of_the_field_under_it() {
+    let panel_up = |r: &Rig| {
+        r.host.read(|app| {
+            app.semantic_window(r.window).expect("window").root.iter().any(|n| n.name == "Over it" && n.visible)
+        })
+    };
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        let mut r = open_with(preset, Scheme::Light, true, None);
+        r.keys(&["tab", "tab", "enter"]);
+        assert_eq!(r.take_log(), ["sent"], "{preset:?}: Return in the field sends");
+
+        r.open_menu();
+        r.go_to("Copy");
+        r.key("enter");
+        r.hold("enter");
+        assert_eq!(r.take_log(), ["copy"], "{preset:?}: held after it closed the menu");
+        r.key("enter");
+        assert_eq!(r.take_log(), ["sent"], "{preset:?}: pressed again");
+
+        r.pick(&PickAtMessage);
+        r.keys(&["down", "enter"]);
+        r.hold("enter");
+        let log = r.take_log();
+        assert!(log.len() == 1 && log[0].starts_with("picked Some"), "{preset:?}: held after a pick: {log:?}");
+
+        r.pick(&EmptyTrash);
+        r.key("enter");
+        r.hold("enter");
+        assert_eq!(r.take_log(), ["answer 0"], "{preset:?}: held after the alert");
+
+        r.pick(&OverPanel);
+        r.pick(&PickAtMessage);
+        r.key("escape");
+        r.hold("escape");
+        assert_eq!(r.take_log(), ["picked None"], "{preset:?}");
+        assert!(panel_up(&r), "{preset:?}: Escape held after a picker leaves the panel");
+        r.key("escape");
+        assert!(!panel_up(&r), "{preset:?}: pressed again it closes it");
+    }
+}
+
+fn a_menu_and_its_picker_close_with_their_element() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(opens_things));
+    r.open_menu();
+    r.pick(&RemoveMessage);
+    assert!(!r.host.backend().menu_open(r.window));
+    assert!(r.take_log().is_empty(), "no item ran");
+
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(opens_things));
+    r.open_menu();
+    r.go_to("Pick");
+    r.key("enter");
+    assert!(r.host.backend().picker_open(r.window));
+    r.pick(&RemoveMessage);
+    assert!(!r.host.backend().picker_open(r.window));
+    assert_eq!(r.take_log(), ["picked None"]);
+
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, None);
+    r.pick(&PickAtMessage);
+    r.pick(&RemoveMessage);
+    assert!(r.host.backend().picker_open(r.window), "one the app put at an element stays");
+}
+
+fn an_app_shows_its_own_recents() {
+    let mut r = adwaita();
+    r.pick(&PickOwn);
+    let on = |r: &Rig| r.overlay("EmojiPicker").expect("open").children.get(1).map(|n| n.name.clone());
+    r.key("down");
+    assert_eq!(on(&r).as_deref(), Some("party popper"), "it opens on them, in the app's order");
+    r.key("right");
+    assert_eq!(on(&r).as_deref(), Some("cat"));
+    r.key("enter");
+    assert_eq!(r.take_log(), ["picked Some(\"\u{1f408}\")"]);
+}
+
+fn an_app_closes_its_menu_and_picker() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(opens_things));
+    let dismiss = |r: &mut Rig| {
+        let window = r.window;
+        r.cx.update(|cx| r.host.update(cx, |app| nd_components::services::dismiss_menus(app, window)));
+        r.settle();
+    };
+    dismiss(&mut r);
+    r.open_menu();
+    dismiss(&mut r);
+    assert!(!r.host.backend().menu_open(r.window));
+    assert!(r.take_log().is_empty(), "no item ran");
+
+    r.pick(&PickAtMessage);
+    dismiss(&mut r);
+    assert!(!r.host.backend().picker_open(r.window));
+    assert_eq!(r.take_log(), ["picked None"]);
+
+    let window = r.window;
+    r.cx.update(|cx| {
+        r.host.update(cx, |app| {
+            app.dispatch_action(window, &PickAtMessage);
+            nd_components::services::dismiss_menus(app, window);
+        })
+    });
+    r.settle();
+    assert!(!r.host.backend().picker_open(r.window), "one opened in the same update closes too");
+    assert_eq!(r.take_log(), ["picked None"]);
+}
+
+fn the_picker_shows_the_selected_emoji_and_reports_it_again() {
+    let mut r = adwaita();
+    r.pick(&PickAgain);
+    let options = r.overlay("EmojiPicker").expect("open").children;
+    let heart = options.iter().find(|n| n.checked == Some(true)).expect("the selected emoji shows");
+    assert_eq!((heart.name.as_str(), heart.selected), ("red heart", None), "marked, with the keyboard still in search");
+    let tree = r.a11y();
+    assert_eq!(named(&tree, "red heart")["toggled"], "True");
+    r.keys(&["down", "enter"]);
+    assert_eq!(r.take_log(), ["picked Some(\"\u{2764}\")"], "the arrows start from it, and the app hears its own text");
 }
 
 fn the_picker_opens_at_an_element_and_always_answers_once() {
@@ -935,6 +1188,26 @@ fn main() {
             a_click_runs_a_button_and_a_disabled_one_keeps_the_menu,
         ),
         ("reactions::the_picker_opens_where_the_menu_was", the_picker_opens_where_the_menu_was),
+        (
+            "reactions::the_picker_opens_from_the_keyboard_with_a_field_focused",
+            the_picker_opens_from_the_keyboard_with_a_field_focused,
+        ),
+        (
+            "reactions::a_held_key_answers_neither_a_menu_nor_the_alert_it_opened",
+            a_held_key_answers_neither_a_menu_nor_the_alert_it_opened,
+        ),
+        ("reactions::an_app_closes_its_menu_and_picker", an_app_closes_its_menu_and_picker),
+        (
+            "reactions::a_key_that_closed_something_stays_out_of_the_field_under_it",
+            a_key_that_closed_something_stays_out_of_the_field_under_it,
+        ),
+        ("reactions::a_menu_and_its_picker_close_with_their_element", a_menu_and_its_picker_close_with_their_element),
+        ("reactions::menu_items_say_where_they_are", menu_items_say_where_they_are),
+        ("reactions::an_app_shows_its_own_recents", an_app_shows_its_own_recents),
+        (
+            "reactions::the_picker_shows_the_selected_emoji_and_reports_it_again",
+            the_picker_shows_the_selected_emoji_and_reports_it_again,
+        ),
         (
             "reactions::the_picker_opens_at_an_element_and_always_answers_once",
             the_picker_opens_at_an_element_and_always_answers_once,

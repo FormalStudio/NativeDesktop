@@ -8,12 +8,10 @@ use std::rc::Rc;
 use nd_backend_gpui::GpuiBackend;
 use nd_components::emoji::EmojiCallback;
 use nd_components::services::{AlertCallback, OpenCallback, SaveCallback};
-use nd_components::{
-    Alert, AlertResponse, ButtonRole, ChromeServices, ContextMenu, EmojiAnchor, Menu, OpenDialog, SaveDialog,
-};
+use nd_components::{Alert, AlertResponse, ButtonRole, ChromeServices, ContextMenu, Menu, OpenDialog, SaveDialog};
 use nd_core::{NodeId, WindowId};
+use nd_ui::WindowKind;
 use nd_ui::prelude::*;
-use nd_ui::{Placement, WindowKind};
 
 pub struct WebChrome {
     backend: GpuiBackend,
@@ -38,17 +36,16 @@ impl ChromeServices for WebChrome {
         }
     }
 
-    fn emoji_picker(
-        &self,
-        cx: &mut App,
-        window: WindowId,
-        anchor: EmojiAnchor,
-        placement: Placement,
-        done: EmojiCallback,
-    ) {
+    fn emoji_picker(&self, cx: &mut App, window: WindowId, picker: nd_components::EmojiPicker, done: EmojiCallback) {
         match &self.inner {
-            Some(inner) => inner.emoji_picker(cx, window, anchor, placement, done),
+            Some(inner) => inner.emoji_picker(cx, window, picker, done),
             None => done(None, cx),
+        }
+    }
+
+    fn dismiss_menus(&self, cx: &mut App, window: WindowId) {
+        if let Some(inner) = &self.inner {
+            inner.dismiss_menus(cx, window);
         }
     }
 

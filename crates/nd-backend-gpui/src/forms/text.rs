@@ -1561,7 +1561,7 @@ pub(crate) fn text_area(
         area = area.border_color(look.border);
     }
     if p.enabled {
-        area = area.on_key_down(picker_keys(&editor, on_key(&editor)));
+        area = area.on_key_down(picker_keys(&editor, b.backend, on_key(&editor)));
         if p.accepts_media {
             let sink = ctl.sink.clone();
             area = area.on_drop(move |paths: &gpui::ExternalPaths, _: &mut Window, cx: &mut App| {
@@ -1639,23 +1639,30 @@ fn open_emoji_picker(
         // is where the platform reads the caret.
         window.on_next_frame(|window, _| window.show_character_palette());
     } else {
-        editor.borrow_mut().picker = Some(super::emoji::Picker::new());
+        editor.borrow_mut().picker = Some(super::emoji::Picker::new(None, None));
     }
 }
 
 /// While nd's picker is open, keys drive it first; the rest reach the field.
 fn picker_keys(
     editor: &Rc<std::cell::RefCell<Editor>>,
+    backend: &crate::GpuiBackend,
     keys: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
 ) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
     use super::emoji::Outcome;
-    let editor = editor.clone();
+    let (editor, backend) = (editor.clone(), backend.clone());
     move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
         let mut e = editor.borrow_mut();
         let Some(picker) = e.picker.as_mut() else {
             drop(e);
             return keys(event, window, cx);
         };
+        if picker.answers(&event.keystroke.key) {
+            backend.take_key(&event.keystroke.key);
+            if event.is_held {
+                return cx.stop_propagation();
+            }
+        }
         match picker.key(&event.keystroke) {
             Outcome::Pass => {
                 drop(e);

@@ -40,13 +40,15 @@ pub enum AlertPresentation {
     Modal,
 }
 
-/// An alert. The first button is the default; with none, the platform's OK is shown.
+/// An alert. Return presses [`Alert::default_index`]; with no buttons, the platform's OK is shown.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Alert {
     pub title: SharedString,
     pub message: Option<SharedString>,
     pub style: AlertStyle,
     pub buttons: Vec<AlertButton>,
+    /// The button Return presses, by its index in `buttons`, where the app chose one.
+    pub default: Option<usize>,
     pub presentation: AlertPresentation,
 }
 
@@ -80,6 +82,13 @@ impl Alert {
         self
     }
 
+    /// Makes the button at `index` the one Return presses. A destructive button is never that
+    /// unless it is named here.
+    pub fn default_button(mut self, index: usize) -> Self {
+        self.default = Some(index);
+        self
+    }
+
     /// Shows the alert in front of the whole app instead of attached to its window.
     pub fn modal(mut self) -> Self {
         self.presentation = AlertPresentation::Modal;
@@ -87,10 +96,21 @@ impl Alert {
     }
 
     /// Asks before a destructive action: `action` styled destructive (red on macOS, the theme's
-    /// danger colour elsewhere) and a Cancel that Esc presses. Index 0 of the response is the
-    /// action, 1 is Cancel.
+    /// danger colour elsewhere) and a Cancel that Return and Esc press. Index 0 of the response is
+    /// the action, 1 is Cancel.
     pub fn confirm(title: impl Into<SharedString>, action: impl Into<SharedString>) -> Self {
         Self::new(title).style(AlertStyle::Warning).destructive(action).cancel("Cancel")
+    }
+
+    /// The index of the button Return presses: the one the app chose with
+    /// [`Alert::default_button`], else the first plain one, else the first that is not destructive.
+    pub fn default_index(&self) -> usize {
+        let first = |wanted: fn(ButtonRole) -> bool| self.buttons.iter().position(|b| wanted(b.role));
+        self.default
+            .filter(|&i| i < self.buttons.len())
+            .or_else(|| first(|role| role == ButtonRole::Default))
+            .or_else(|| first(|role| role != ButtonRole::Destructive))
+            .unwrap_or(0)
     }
 
     /// The index the platform reports when the user dismisses the alert (Esc, a click on the
