@@ -73,6 +73,7 @@ impl Render for Editor {
                     .px(theme.spacing.content_margin)
                     .py_4()
                     .text_size(font_size)
+                    .w_full()
                     .max_w(theme.spacing.content_width)
                     .mx_auto(),
             )

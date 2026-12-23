@@ -129,6 +129,15 @@ impl Rig {
 }
 
 #[nd::test]
+fn the_editor_fills_its_pane_up_to_the_readable_width() {
+    let mut rig = open();
+    let pane = rig.node("editor").bounds.expect("laid out");
+    let body = rig.node("body").bounds.expect("laid out");
+    let readable = rig.cx.theme().spacing.content_width.as_f32();
+    assert_eq!(body.size.width, pane.size.width.min(readable));
+}
+
+#[nd::test]
 fn a_new_note_is_first_selected_and_focused() {
     let mut rig = open();
     let id = rig.id();
