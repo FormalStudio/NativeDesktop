@@ -1,5 +1,38 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/fast/composition/wayland.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/fast/composition/wayland.rs
+index 48c18845..f1b533c8 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/fast/composition/wayland.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/fast/composition/wayland.rs
+@@ -96,14 +96,22 @@ pub(crate) fn pointer_position(
+     if let Some(surface) = surface {
+         input.focused = Some(surface.clone());
+     }
+-    input
+-        .focused
+-        .as_ref()
+-        .and_then(|id| input.surfaces.get(id))
++    match input.focused.clone() {
++        Some(surface) => position + surface_origin(state, &surface),
++        None => position,
++    }
++}
++
++/// Where a surface's own coordinates begin in its window.
++pub(crate) fn surface_origin(state: &WaylandClientState, surface: &ObjectId) -> Point<Pixels> {
++    state
++        .fast_composition_input_surfaces
++        .surfaces
++        .get(surface)
+         .and_then(|surface| surface.native.as_ref()?.upgrade())
+-        .map_or(position, |native| {
++        .map_or(Point::default(), |native| {
+             let native = native.borrow();
+-            position + native.bounds.to_pixels(native.scale.get()).origin
++            native.bounds.to_pixels(native.scale.get()).origin
+         })
+ }
+ 
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
-index 347f558..bfee543 100644
+index 347f558a..816ec144 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
 @@ -36,6 +36,7 @@ use wayland_client::protocol::wl_data_offer::WlDataOffer;
@@ -30,7 +63,7 @@ index 347f558..bfee543 100644
      cursor_shape_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
      data_device: Option<wl_data_device::WlDataDevice>,
      primary_selection: Option<zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1>,
-@@ -451,6 +456,25 @@ pub(crate) struct WaylandClientState {
+@@ -451,6 +456,26 @@ pub(crate) struct WaylandClientState {
      ime_enabled: Option<bool>,
  }
  
@@ -38,6 +71,7 @@ index 347f558..bfee543 100644
 +struct ActiveTouch {
 +    id: TouchId,
 +    window: WaylandWindowStatePtr,
++    surface: ObjectId,
 +    position: Point<Pixels>,
 +}
 +
@@ -56,7 +90,7 @@ index 347f558..bfee543 100644
  /// The frame's surface a press that began in the window has moved onto: until `button` is released
  /// its events are the window's.
  struct PressOntoFrame {
-@@ -1107,6 +1131,28 @@ impl WaylandClientStatePtr {
+@@ -1107,6 +1132,28 @@ impl WaylandClientStatePtr {
          state.text_input = Some(text_input);
      }
  
@@ -85,7 +119,7 @@ index 347f558..bfee543 100644
      pub fn disable_ime(&self) {
          let client = self.get_client();
          let mut state = client.borrow_mut();
-@@ -1189,6 +1235,9 @@ impl WaylandClientStatePtr {
+@@ -1189,6 +1236,9 @@ impl WaylandClientStatePtr {
          state
              .frame_under_pointer
              .take_if(|(window, _)| window.ptr_eq(&closed_window));
@@ -95,7 +129,7 @@ index 347f558..bfee543 100644
          if let Some(window) = state.keyboard_focused_window.take()
              && !window.ptr_eq(&closed_window)
          {
-@@ -1483,6 +1532,9 @@ impl WaylandConnection {
+@@ -1483,6 +1533,9 @@ impl WaylandConnection {
              wl_seat: seat,
              wl_pointer: None,
              wl_keyboard: None,
@@ -105,7 +139,7 @@ index 347f558..bfee543 100644
              pinch_gesture: None,
              swipe_gesture: None,
              hold_gesture: None,
-@@ -2055,12 +2107,13 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
+@@ -2055,12 +2108,13 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                      if let Some(wl_keyboard) = state.wl_keyboard.take() {
                          wl_keyboard.release();
                      }
@@ -120,7 +154,7 @@ index 347f558..bfee543 100644
                          window.handle_input(input);
                      }
                  }
-@@ -2607,8 +2660,18 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
+@@ -2607,8 +2661,18 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                  }
                  SeatDevice::Keep => {}
              }
@@ -140,7 +174,7 @@ index 347f558..bfee543 100644
                  window.handle_input(input);
              }
              if let Some((window, modifiers)) = keyboard_left {
-@@ -3313,23 +3376,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -3313,23 +3377,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                  }
                  match button_state {
                      wl_pointer::ButtonState::Pressed => {
@@ -167,7 +201,7 @@ index 347f558..bfee543 100644
                          // A resize or move can delay dispatch past the double-click interval.
                          let click_elapsed = Duration::from_millis(
                              time.wrapping_sub(state.click.last_click_ms).into(),
-@@ -3477,6 +3526,87 @@ impl Dispatch<zwp_pointer_gestures_v1::ZwpPointerGesturesV1, ()> for WaylandClie
+@@ -3477,6 +3527,94 @@ impl Dispatch<zwp_pointer_gestures_v1::ZwpPointerGesturesV1, ()> for WaylandClie
  
  type TrackpadDelivery = (WaylandWindowStatePtr, PlatformInput);
  
@@ -195,8 +229,10 @@ index 347f558..bfee543 100644
 +                y,
 +                ..
 +            } => {
-+                let position = point(px(x as f32), px(y as f32));
-+                let window = get_window(&mut state, &surface.id());
++                let position = crate::fast::composition::wayland::surface_origin(&state, &surface.id())
++                    + point(px(x as f32), px(y as f32));
++                let window =
++                    crate::fast::composition::wayland::get_pointer_window(&mut state, &surface.id());
 +                state.serial_tracker.update_with_focused_surface(
 +                    SerialKind::MousePress,
 +                    serial,
@@ -216,6 +252,7 @@ index 347f558..bfee543 100644
 +                let touch = ActiveTouch {
 +                    id: state.last_touch,
 +                    window: window.clone(),
++                    surface: surface.id(),
 +                    position,
 +                };
 +                let input = touch.event(TouchPhase::Started);
@@ -225,10 +262,14 @@ index 347f558..bfee543 100644
 +                window.handle_input(input);
 +            }
 +            wl_touch::Event::Motion { id, x, y, .. } => {
++                let Some(surface) = state.touches.get(&id).map(|touch| touch.surface.clone()) else {
++                    return;
++                };
++                let origin = crate::fast::composition::wayland::surface_origin(&state, &surface);
 +                let Some(touch) = state.touches.get_mut(&id) else {
 +                    return;
 +                };
-+                touch.position = point(px(x as f32), px(y as f32));
++                touch.position = origin + point(px(x as f32), px(y as f32));
 +                let (window, input) = (touch.window.clone(), touch.event(TouchPhase::Moved));
 +                drop(state);
 +                window.handle_input(input);
@@ -255,7 +296,7 @@ index 347f558..bfee543 100644
  impl WaylandClientState {
      fn cancel_scroll(&mut self) -> Option<TrackpadDelivery> {
          self.axis_frame = AxisFrame::default();
-@@ -3496,6 +3626,21 @@ impl WaylandClientState {
+@@ -3496,6 +3634,21 @@ impl WaylandClientState {
          ))
      }
  
@@ -278,7 +319,7 @@ index 347f558..bfee543 100644
          if let Some(pinch) = self.pinch_gesture.take() {
              pinch.destroy();
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/serial.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/serial.rs
-index 1bc4f00..b2bed9d 100644
+index 1bc4f001..b2bed9d5 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/serial.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/serial.rs
 @@ -6,6 +6,7 @@ pub(crate) enum SerialKind {

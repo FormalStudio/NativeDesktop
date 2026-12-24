@@ -3,19 +3,19 @@
 //! lavapipe does (`VK_DRIVER_FILES`), so it shows nothing and needs no GPU.
 #![cfg(all(target_os = "linux", not(feature = "fast")))]
 
+#[allow(dead_code)]
 mod compositor;
+mod harness;
 
 use std::cell::{Cell, RefCell};
-use std::process::Command;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use compositor::{Compositor, Finger};
-use nd_gpui::gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions};
+use compositor::Compositor;
+use harness::{alone, app, sleep, until};
 use nd_gpui::gpui::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, InteractiveElement as _, IntoElement, Pixels,
-    QuitMode, Render, Rgba, ScrollEvent, Size, StatefulInteractiveElement as _, Styled as _, Window, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions, WindowVisibility, div, px, rgb, size,
+    AnyWindowHandle, AppContext as _, AsyncApp, Bounds, Context, IntoElement, Pixels, Render, Rgba, Size, Styled as _,
+    Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, WindowVisibility, div, px, rgb, size,
 };
 use nd_gpui::gpui_linux::{SurfaceRoleEvents, SurfaceRoleObject, surface_role};
 use wayland_client::Proxy as _;
@@ -25,61 +25,6 @@ const GREEN: [u8; 3] = [0, 255, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
 /// Past the 10 seconds a hidden window keeps its swapchain.
 const PAST_RELEASE: Duration = Duration::from_millis(11_500);
-
-/// Runs `test` in a process of its own, as an application has one connection, named by the
-/// environment, and one main thread.
-fn alone(name: &str, test: impl FnOnce(Compositor)) {
-    const CHILD: &str = "ND_WAYLAND_TEST_SOCKET";
-    if std::env::var_os(CHILD).is_none() {
-        let output = Command::new(std::env::current_exe().expect("this test"))
-            .args([name, "--exact", "--nocapture"])
-            .env(CHILD, "1")
-            .output()
-            .expect("the test's process");
-        let text = [output.stdout, output.stderr].concat();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&text));
-        return;
-    }
-    let (compositor, socket) = Compositor::start();
-    let socket = std::os::fd::IntoRawFd::into_raw_fd(socket);
-    // SAFETY: the process runs this one test, and nothing reads the environment beside it.
-    unsafe {
-        std::env::set_var("WAYLAND_SOCKET", socket.to_string());
-        std::env::set_var("WAYLAND_DISPLAY", "the-socket-counts");
-        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
-        std::env::remove_var("DISPLAY");
-    }
-    test(compositor);
-}
-
-fn app(name: &str, test: impl AsyncFnOnce(Compositor, &mut AsyncApp) + 'static) {
-    alone(name, |compositor| {
-        let finished = Rc::new(Cell::new(false));
-        let done = finished.clone();
-        nd_gpui::gpui_platform::application().run(move |cx: &mut App| {
-            cx.set_quit_mode(QuitMode::Explicit);
-            cx.spawn(async move |cx| {
-                test(compositor, cx).await;
-                done.set(true);
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        });
-        assert!(finished.get(), "the application quit before the test was done");
-    });
-}
-
-async fn sleep(cx: &AsyncApp, time: Duration) {
-    cx.background_executor().timer(time).await;
-}
-
-async fn until(cx: &AsyncApp, what: &str, mut condition: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !condition() {
-        assert!(start.elapsed() < Duration::from_secs(30), "never happened: {what}");
-        sleep(cx, Duration::from_millis(5)).await;
-    }
-}
 
 struct Fill(Rgba);
 
@@ -310,80 +255,6 @@ fn a_prewarmed_toplevel_catches_up_with_the_next_frame_callback() {
 
         compositor.withhold_frames(false);
         until(cx, "its latest picture", || shows(&compositor, surface, (300, 200), GREEN)).await;
-    });
-}
-
-/// Counts taps, and how far a finger scrolled it.
-#[derive(Clone, Default)]
-struct Touched(Rc<Cell<(usize, Pixels)>>);
-
-impl Render for Touched {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("touched")
-            .size_full()
-            .bg(rgb(0xff0000))
-            .on_click(cx.listener(|this, _, window, _| {
-                let (taps, scrolled) = this.0.get();
-                this.0.set((taps + 1, scrolled));
-                window.start_window_move();
-            }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
-                let (taps, scrolled) = this.0.get();
-                this.0.set((taps, scrolled + event.delta.pixel_delta(px(16.)).y));
-            }))
-    }
-}
-
-#[test]
-fn a_finger_taps_scrolls_and_gives_its_serial_to_a_grab() {
-    app("a_finger_taps_scrolls_and_gives_its_serial_to_a_grab", async |compositor, cx| {
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds {
-                origin: Default::default(),
-                size: size(px(300.), px(200.)),
-            })),
-            titlebar: None,
-            ..Default::default()
-        };
-        let touched = Touched::default();
-        let seen = touched.0.clone();
-        let window = cx.update(|cx| cx.open_window(options, |_, cx| cx.new(|_| touched))).expect("a window");
-        until(cx, "the first picture", || toplevel(&compositor, (300, 200)) != 0).await;
-
-        compositor.finger(Finger::Down(500, 20., 20.));
-        compositor.finger(Finger::Up(501));
-        until(cx, "a tap clicks and its press moves the window", || compositor.grabs() == [500]).await;
-        assert_eq!(seen.get(), (1, px(0.)));
-
-        // Taken by the compositor, as for a swipe of its own. The next has its id and is another touch.
-        compositor.finger(Finger::Down(510, 20., 20.));
-        compositor.finger(Finger::Cancel);
-        compositor.finger(Finger::Down(520, 20., 150.));
-        for y in [130., 100., 60.] {
-            compositor.finger(Finger::Motion(20., y));
-        }
-        until(cx, "a drag scrolls", || seen.get().1 < px(-40.)).await;
-        // At rest when it is lifted, or it would go on scrolling and the next touch would only stop that.
-        sleep(cx, Duration::from_millis(300)).await;
-        compositor.finger(Finger::Up(521));
-        sleep(cx, Duration::from_millis(500)).await;
-        assert_eq!((seen.get().0, compositor.grabs()), (1, vec![500]), "a cancelled touch or a drag clicked");
-
-        compositor.finger(Finger::Down(530, 250., 20.));
-        compositor.finger(Finger::Up(531));
-        until(cx, "it taps again", || compositor.grabs() == [500, 530]).await;
-        let popup = PopupOptions {
-            parent: window.into(),
-            anchor_rect: Bounds { origin: Default::default(), size: size(px(10.), px(10.)) },
-            anchor: PopupAnchor::Bottom,
-            gravity: PopupGravity::Bottom,
-            constraint_adjustment: PopupConstraintAdjustment::empty(),
-            offset: Default::default(),
-            grab: true,
-        };
-        open(cx, WindowKind::AnchoredPopup(popup), size(px(50.), px(50.)));
-        until(cx, "a popup grabs with it", || compositor.grabs() == [500, 530, 530]).await;
     });
 }
 

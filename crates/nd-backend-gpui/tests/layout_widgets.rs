@@ -789,6 +789,16 @@ impl Opened {
         settle(&mut self.cx, &self.host);
     }
 
+    fn finger(&mut self, phase: gpui::TouchPhase, at: Point) {
+        use nd_gpui::gpui::{PlatformInput, TouchEvent, TouchId, point, px};
+        let handle = self.host.window_handle(self.window).expect("gpui window");
+        let event = TouchEvent { id: TouchId(1), phase, position: point(px(at.x), px(at.y)), ..Default::default() };
+        self.cx.update(|cx| {
+            let _ = handle.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::Touch(event), cx));
+        });
+        settle(&mut self.cx, &self.host);
+    }
+
     fn drag(&mut self, from: Point, (dx, dy): (f32, f32)) {
         let to = Point { x: from.x + dx, y: from.y + dy };
         self.input(vec![SyntheticInput::Drag { from, to, steps: 8 }]);
@@ -1104,6 +1114,35 @@ mod gate_m6 {
         let body = Point { x: 300., y: 300. };
         o.drag(body, (40., 0.));
         assert_eq!(asked.moves.take(), 0, "the content is no handle");
+    }
+
+    /// The window moves while the finger is still down, or the compositor has nothing to follow.
+    #[cfg(target_os = "linux")]
+    pub fn gpui_a_finger_drags_the_window_by_its_header() {
+        use gpui::TouchPhase::{Cancelled, Ended, Moved, Started};
+        let (mut o, asked) = open_handle();
+        let new = o.centre("new");
+        o.finger(Started, new);
+        o.finger(Moved, Point { x: new.x + 3., ..new });
+        o.finger(Ended, Point { x: new.x + 3., ..new });
+        assert_eq!((o.clicks(), asked.moves.take()), (vec!["new"], 0), "a tap clicks");
+        for at in [new, empty(&o)] {
+            o.finger(Started, at);
+            assert_eq!(asked.moves.take(), 0);
+            for by in [20., 40.] {
+                o.finger(Moved, Point { x: at.x + by, ..at });
+            }
+            assert_eq!(asked.moves.take(), 1, "one move, before the finger is lifted");
+            o.finger(Cancelled, at);
+            assert_eq!((o.clicks(), asked.moves.take()), (vec![], 0));
+        }
+        let body = Point { x: 300., y: 300. };
+        o.finger(Started, body);
+        o.finger(Moved, Point { x: 340., ..body });
+        o.finger(Cancelled, body);
+        assert_eq!(asked.moves.take(), 0, "the content is no handle");
+        o.click(new);
+        assert_eq!((o.clicks(), asked.moves.take()), (vec!["new"], 0), "the mouse clicks as before");
     }
 
     /// The button a window move took the press from is drawn at rest again.
@@ -2786,6 +2825,11 @@ fn main() {
         (
             "gate_m6::gpui_a_header_control_clicks_or_drags_the_window",
             gate_m6::gpui_a_header_control_clicks_or_drags_the_window,
+        ),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m6::gpui_a_finger_drags_the_window_by_its_header",
+            gate_m6::gpui_a_finger_drags_the_window_by_its_header,
         ),
         #[cfg(target_os = "linux")]
         ("gate_m6::gpui_a_window_drag_lets_go_of_the_button", gate_m6::gpui_a_window_drag_lets_go_of_the_button),

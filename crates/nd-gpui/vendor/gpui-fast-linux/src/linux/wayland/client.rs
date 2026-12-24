@@ -460,6 +460,7 @@ pub(crate) struct WaylandClientState {
 struct ActiveTouch {
     id: TouchId,
     window: WaylandWindowStatePtr,
+    surface: ObjectId,
     position: Point<Pixels>,
 }
 
@@ -3550,8 +3551,10 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                 y,
                 ..
             } => {
-                let position = point(px(x as f32), px(y as f32));
-                let window = get_window(&mut state, &surface.id());
+                let position = crate::fast::composition::wayland::surface_origin(&state, &surface.id())
+                    + point(px(x as f32), px(y as f32));
+                let window =
+                    crate::fast::composition::wayland::get_pointer_window(&mut state, &surface.id());
                 state.serial_tracker.update_with_focused_surface(
                     SerialKind::MousePress,
                     serial,
@@ -3571,6 +3574,7 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                 let touch = ActiveTouch {
                     id: state.last_touch,
                     window: window.clone(),
+                    surface: surface.id(),
                     position,
                 };
                 let input = touch.event(TouchPhase::Started);
@@ -3580,10 +3584,14 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                 window.handle_input(input);
             }
             wl_touch::Event::Motion { id, x, y, .. } => {
+                let Some(surface) = state.touches.get(&id).map(|touch| touch.surface.clone()) else {
+                    return;
+                };
+                let origin = crate::fast::composition::wayland::surface_origin(&state, &surface);
                 let Some(touch) = state.touches.get_mut(&id) else {
                     return;
                 };
-                touch.position = point(px(x as f32), px(y as f32));
+                touch.position = origin + point(px(x as f32), px(y as f32));
                 let (window, input) = (touch.window.clone(), touch.event(TouchPhase::Moved));
                 drop(state);
                 window.handle_input(input);
