@@ -73,7 +73,10 @@ pub fn legible(color: Hsla, under: &[Hsla], ratio: f32) -> Hsla {
         return color;
     }
     let towards = with_alpha(color, 1.);
-    let ink = if under.iter().all(|b| is_dark(*b)) { white() } else { black() };
+    // Whichever still reads best on the colour it reads worst on: two fills of one control can lie
+    // on both sides of the middle.
+    let worst = |ink: Hsla| under.iter().map(|b| contrast(ink, *b)).fold(f32::MAX, f32::min);
+    let ink = if worst(white()) >= worst(black()) { white() } else { black() };
     for step in 1..=100 {
         let t = step as f32 / 100.;
         let candidate =
@@ -90,6 +93,18 @@ pub fn legible(color: Hsla, under: &[Hsla], ratio: f32) -> Hsla {
 /// least 0.85 on a dark one, hue and chroma kept.
 pub fn standalone(color: Hsla, dark: bool) -> Hsla {
     with_lightness(color, |l| if dark { l.max(0.85) } else { l.min(0.5) })
+}
+
+/// [`standalone`] at `share` of its alpha, as it blends. A light accent on a dark window is brighter
+/// in one channel than sRGB can show, which only a blend brings back into it: the alpha carries
+/// what the cut colour would lose, and with it the hue.
+pub fn standalone_tint(color: Hsla, dark: bool, share: f32) -> Hsla {
+    let [lightness, a, b] = to_oklab(color);
+    let lightness = if dark { lightness.max(0.85) } else { lightness.min(0.5) };
+    let [r, g, b] = oklab_channels([lightness, a, b]).map(|v| v.max(0.));
+    let most = r.max(g).max(b).max(1.);
+    let alpha = (share * most).min(1.);
+    Rgba { r: r / most, g: g / most, b: b / most, a: color.a * alpha }.into()
 }
 
 /// `color` with its OKLab lightness passed through `f`, hue and chroma kept.
@@ -114,21 +129,22 @@ pub fn to_oklab(color: Hsla) -> [f32; 3] {
 }
 
 /// The colour at an OKLab lightness, a and b, cut to what sRGB can show.
-pub fn from_oklab([lightness, a, b]: [f32; 3], alpha: f32) -> Hsla {
+pub fn from_oklab(lab: [f32; 3], alpha: f32) -> Hsla {
+    let [r, g, b] = oklab_channels(lab).map(|v| v.clamp(0., 1.));
+    Rgba { r, g, b, a: alpha }.into()
+}
+
+/// The sRGB channels of an OKLab colour, past 0 and 1 where sRGB cannot show it.
+fn oklab_channels([lightness, a, b]: [f32; 3]) -> [f32; 3] {
     let l = (lightness + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
     let m = (lightness - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
     let s = (lightness - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
-    let gamma = |v: f32| {
-        let v = v.clamp(0., 1.);
-        if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1. / 2.4) - 0.055 }
-    };
-    Rgba {
-        r: gamma(4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s),
-        g: gamma(-1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s),
-        b: gamma(-0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s),
-        a: alpha,
-    }
-    .into()
+    let gamma = |v: f32| if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1. / 2.4) - 0.055 };
+    [
+        gamma(4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s),
+        gamma(-1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s),
+        gamma(-0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s),
+    ]
 }
 
 /// `color` moved away from `text` in OKLab lightness, hue and chroma kept, until the two are
@@ -177,6 +193,11 @@ mod tests {
         assert_eq!(to_hex(standalone(hex("#c01c28"), true)), "#ff938c");
         assert_eq!(to_hex(standalone(hex("#3584e4"), false)), "#0461be");
         assert_eq!(to_hex(standalone(hex("#3584e4"), true)), "#81d0ff");
+        // Half of it over a dark window, as libadwaita 1.10 draws its focus ring there.
+        let ring = super::over(super::standalone_tint(hex("#3584e4"), true, 0.5), hex("#222226"));
+        let off = |a: f32, b: f32| (a - b).abs() * 255.;
+        let (ring, want) = (ring.to_rgb(), hex("#5179ae").to_rgb());
+        assert!(off(ring.r, want.r) < 6. && off(ring.g, want.g) < 6. && off(ring.b, want.b) < 6., "{ring:?}");
     }
 
     use super::*;

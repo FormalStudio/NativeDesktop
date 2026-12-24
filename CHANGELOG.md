@@ -27,6 +27,30 @@ and the one it moves to.
 - `video(..).volume(v)`, `Div::on_pointer_move`, `App::defer`, `App::bounds_of` and the icons
   `Maximize`, `Minimize` and `RotateCcw`.
 - A `label` with styled runs keeps its own `text_size` on the GPUI backend.
+- The Linux look is drawn by a crate of its own, `nd-adwaita`, which the Dwerg desktop uses too
+  (`docs/dev/adwaita.md`). What changes in an app:
+  - At scale 1.25 and 1.5 rings, outlines and knobs are even and hairlines are whole pixels.
+  - The focus ring takes the accent as it reads on its ground, at 3:1. Buttons, toggles and entries
+    have it inside their edge, as libadwaita 1.10 does.
+  - A suggested button gets darker under the pointer instead of lighter, and the labels of destructive
+    buttons and placeholders are a shade stronger, so all of them read at 4.5:1 in every state.
+  - Settings groups have libadwaita's soft shadow instead of a line, and the shadows of popovers,
+    dialogs and toasts are GNOME's.
+  - A flat toggle button that is on has 10% of the text color behind it, as in GNOME, not 16%.
+  - The radio dot is 8 px, the mark of a mixed checkbox a round 12x4 bar, and a slider's knob 20 px.
+  - A disabled switch or checkbox no longer shows its track through its knob or mark, and a short
+    progress bar no longer sticks out of its trough.
+- On the Adwaita look the icon of a button and an `icon()` go over into their other state: play into
+  pause, a volume into the next, copy into done. Only two states of one thing do, and with reduced
+  motion they change at once (`docs/dev/adwaita.md` has the list).
+  `Application::symbolic_icons(false)` turns this and the desktop's icons off.
+- On the Fluent look the count on a dragged stack of items is black on the light accent of the dark
+  scheme, not white. On the look GPUI draws for macOS and the web a slider's knob is centred on its
+  trough, not 1 px up and to the left of it.
+- In a Dwerg session apps take their colors from the desktop's own palette file, live.
+- New theme tokens: `surface.osd`, `text.on_osd` and `shadow`, with the `theme.toml` keys
+  `surface.osd`, `text.on_osd` and `shadow.base`.
+- A box shadow with a spread grows its corners by it, as CSS has it.
 - Text on Linux is drawn as GTK 4 draws it: the same weight on dark and light, the same grid
   fitting and baseline, and narrower Adwaita Sans above 14 pt. Symbolic icons lose the same
   correction, so they are lighter on dark too.
@@ -53,6 +77,21 @@ and the one it moves to.
 
 - `scaffold().content_on_view_ground()` puts the content pane and its header bar on
   `surface.view`, as GNOME Files does. A list has the color of its pane.
+
+- An idle app no longer wakes twice a second for each file read or dialog thread it ever started:
+  nd holds the `blocking` crate at 1.6.2, because the threads of 1.7.0 never exit. An app that has
+  1.7.0 in its `Cargo.lock` runs `cargo update -p blocking --precise 1.6.2` before `nd upgrade`.
+  From this version on, `nd upgrade` moves such a crate itself.
+
+- An app on Linux takes less memory per window: its windows share one glyph and image atlas and one
+  set of pipelines, and a window allocates its path textures once it draws a path.
+
+- On Wayland a window hidden for 10 seconds gives its buffers back and draws again when it is
+  visible. A window with `window.set_prewarmed(true)` keeps them, so it shows a picture at once: a new
+  one if the compositor asked for frames meanwhile, otherwise the one from before.
+
+- `nd_gpui::gpui_linux::surface_role` opens a GPUI window whose Wayland surface role is the app's
+  own protocol object, for a shell with a protocol of its own.
 
 - On Linux, Windows and the web the Menu key and Shift+F10 open the context menu of the focused
   element or list row, under it and with its first item highlighted.
@@ -81,6 +120,10 @@ and the one it moves to.
   what is under the pointer while nothing there moves or is about to change. Any other release where
   nothing was outlined drops nothing on a list, a source list or a tab strip, and is not passed to
   `on_file_drop`.
+
+- On GPUI backends a drop reaches only what is on top at the pointer. Files let go on a popover, a
+  dialog, an alert or a sidebar laid over the content went to the row or the drop target under it, and
+  so did files let go where a row is scrolled out of view, below a list's edge.
 
 - An unoptimised build draws deep trees on a small stack: a component inside another takes about
   40 KB of it, where it took over 320 KB. 48 of them nested fit the 2 MB of a test's thread.

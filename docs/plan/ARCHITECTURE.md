@@ -59,6 +59,7 @@ native widget's macOS module (checked by `nd check`, 15.4).
 | `nd-virtual` | Virtualization model: keyed diff, anchor, follow, measurement cache, selection; presenters per backend | nd-ui |
 | `nd-components` | Built-in widgets, each a `NativeWidget` with an AppKit impl and a drawn impl (3.5); chrome intents (`scaffold`, `toolbar`, `sidebar`), overlays, panes model | nd-ui, nd-theme, nd-virtual, nd-icons; objc2 on macOS |
 | `nd-icons` | Lucide set as assets, SF Symbol and Segoe Fluent name maps | nd-ui |
+| `nd-adwaita` | GNOME's look drawn with GPUI: libadwaita's controls, which `nd-backend-gpui` draws the Linux look with, and GNOME Shell's, for the Dwerg desktop (`docs/dev/adwaita.md`) | nd-gpui, nd-theme, nd-icons, nd-gesture |
 | `nd-webview` | WKWebView, WebView2 composition, WPE WebKit, iframe on web | nd-components, nd-platform |
 | `nd-cef` | CEF via `cef` crate, OSR default, windowed Chrome-style opt-in | nd-webview, cef |
 | `nd-adblock` | Content blocking (port of the old repo's Rust crate) | adblock |
@@ -603,7 +604,8 @@ Linux compositor blur where the compositor offers it (KDE blur protocol; on Hypr
 surface the compositor blurs by rule) else a translucent matugen surface; web plain GPUI
 translucency. It takes every override like any other element.
 
-Palette sources, first hit wins: app or user `theme.toml`; on Linux the matugen `theme.json`, first existing of `ND_THEME_JSON`,
+Palette sources, first hit wins: app or user `theme.toml`; on Linux the matugen `theme.json`: `ND_THEME_JSON`, in a Dwerg
+session `$XDG_STATE_HOME/dwerg/theme.json` alone (Dwerg's token names), else the first existing of
 `~/.config/<app>/theme.json`, FormalShell's `$XDG_STATE_HOME/formalshell/theme.json` (shadcn keys
 plus `mode`, so a FormalShell desktop needs no template; watched with `notify` on the parent directory, 50 ms debounce, 1 s
 mtime fallback, half-written files keep the last palette; the app never spawns matugen; token map

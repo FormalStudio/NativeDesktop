@@ -10,12 +10,13 @@ use gpui::{
 use log::warn;
 #[cfg(not(target_family = "wasm"))]
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use parking_lot::Mutex;
 use smallvec::SmallVec;
 use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
 
@@ -124,7 +125,7 @@ pub struct WgpuSurfaceConfig {
     pub preferred_present_mode: Option<wgpu::PresentMode>,
 }
 
-struct WgpuPipelines {
+pub(crate) struct WgpuPipelines {
     quads: wgpu::RenderPipeline,
     shadows: wgpu::RenderPipeline,
     path_rasterization: wgpu::RenderPipeline,
@@ -168,6 +169,40 @@ struct WgpuBindGroupLayouts {
     surfaces: wgpu::BindGroupLayout,
 }
 
+/// The pipelines of a device, which its windows share. Each set lives as long as a window uses it.
+#[derive(Default)]
+pub(crate) struct SharedPipelines {
+    /// By format, and whether they blend for premultiplied alpha.
+    scene: PipelineCache<(wgpu::TextureFormat, bool), WgpuPipelines>,
+    pub(crate) window_corners: PipelineCache<wgpu::TextureFormat, crate::window_corners::CornersPipeline>,
+    pub(crate) backdrops: PipelineCache<wgpu::TextureFormat, crate::backdrop::BackdropPipelines>,
+}
+
+pub(crate) struct PipelineCache<K, T>(Mutex<Vec<(K, Weak<T>)>>);
+
+impl<K, T> Default for PipelineCache<K, T> {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+
+impl<K: PartialEq, T> PipelineCache<K, T> {
+    pub(crate) fn get(&self, key: K, build: impl FnOnce() -> T) -> Arc<T> {
+        let mut cached = self.0.lock();
+        if let Some(pipelines) = cached
+            .iter()
+            .find(|(own, _)| *own == key)
+            .and_then(|(_, pipelines)| pipelines.upgrade())
+        {
+            return pipelines;
+        }
+        cached.retain(|(_, pipelines)| pipelines.strong_count() > 0);
+        let pipelines = Arc::new(build());
+        cached.push((key, Arc::downgrade(&pipelines)));
+        pipelines
+    }
+}
+
 /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
 pub type GpuContext = Rc<RefCell<Option<WgpuContext>>>;
 
@@ -187,7 +222,8 @@ enum InstanceData {
 struct WgpuResources {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
-    pipelines: WgpuPipelines,
+    shared_pipelines: Arc<SharedPipelines>,
+    pipelines: Arc<WgpuPipelines>,
     bind_group_layouts: WgpuBindGroupLayouts,
     atlas_sampler: wgpu::Sampler,
     atlas_texture_bind_groups: FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
@@ -263,6 +299,8 @@ pub struct WgpuRenderer {
     compositor_gpu: Option<CompositorGpuHint>,
     state: RendererState,
     surface_config: wgpu::SurfaceConfiguration,
+    /// Whether the surface has its swapchain, which the first frame makes.
+    surface_configured: bool,
     atlas: Arc<WgpuAtlas>,
     transparent_alpha_mode: wgpu::CompositeAlphaMode,
     opaque_alpha_mode: wgpu::CompositeAlphaMode,
@@ -279,6 +317,8 @@ pub struct WgpuRenderer {
     /// Draws the frames of a live resize, while the surface is larger than the drawable.
     edge_extend: Option<EdgeExtend>,
     needs_redraw: bool,
+    /// The atlas' at the last frame. Another window that shares the atlas can clear it.
+    atlas_generation: u64,
     /// Whether the surface can be copied from, which backdrops need: it is configured so the
     /// first time a frame draws one.
     surface_copy_src: bool,
@@ -768,11 +808,6 @@ impl WgpuRenderer {
     ) -> anyhow::Result<Self> {
         let (surface_config, transparent_alpha_mode, opaque_alpha_mode) =
             Self::surface_configuration(&surface, &context.adapter, &context.device, &config)?;
-        // Adapter selection configures the surface with this same configuration when it
-        // creates the context, so only configure it here when that did not happen.
-        if !surface_configured {
-            surface.configure(&context.device, &surface_config);
-        }
 
         let surface_copy_src = surface
             .get_capabilities(&context.adapter)
@@ -782,6 +817,7 @@ impl WgpuRenderer {
         let alpha_mode = surface_config.alpha_mode;
         let max_texture_size = context.device.limits().max_texture_dimension_2d;
         let core = WgpuRendererCore::new(context, atlas.clone(), surface_format, alpha_mode);
+        let atlas_generation = atlas.generation();
 
         Ok(Self {
             context: gpu_context,
@@ -793,10 +829,12 @@ impl WgpuRenderer {
             },
             edge_extend: None,
             surface_config,
+            surface_configured,
             atlas,
             transparent_alpha_mode,
             opaque_alpha_mode,
             max_texture_size,
+            atlas_generation,
             is_bgr: false,
             corner_radius: 0.,
             failed_frame_count: 0,
@@ -982,6 +1020,30 @@ impl WgpuRendererCore {
     }
 
     fn create_pipelines(
+        device: &wgpu::Device,
+        layouts: &WgpuBindGroupLayouts,
+        surface_format: wgpu::TextureFormat,
+        alpha_mode: wgpu::CompositeAlphaMode,
+        path_sample_count: u32,
+        dual_source_blending: bool,
+        uses_webgl_instance_data: bool,
+        shared: &SharedPipelines,
+    ) -> Arc<WgpuPipelines> {
+        let premultiplied = alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
+        shared.scene.get((surface_format, premultiplied), || {
+            Self::build_pipelines(
+                device,
+                layouts,
+                surface_format,
+                alpha_mode,
+                path_sample_count,
+                dual_source_blending,
+                uses_webgl_instance_data,
+            )
+        })
+    }
+
+    fn build_pipelines(
         device: &wgpu::Device,
         layouts: &WgpuBindGroupLayouts,
         surface_format: wgpu::TextureFormat,
@@ -1401,13 +1463,14 @@ impl WgpuRenderer {
             std::thread::sleep(cost);
         }
 
+        let surface_configured = self.surface_configured;
         let Some(core) = self.core_mut() else {
             return;
         };
         let resources = &mut core.resources;
 
         // Wait for any in-flight GPU work to complete before destroying textures
-        if let Err(e) = resources.device.poll(wgpu::PollType::Wait {
+        if surface_configured && let Err(e) = resources.device.poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         }) {
@@ -1427,7 +1490,9 @@ impl WgpuRenderer {
         // panics when the device/surface is in an invalid state during resize.
         resources.invalidate_intermediate_textures();
 
-        if let RendererState::Ready { surface, core } = &self.state {
+        if self.surface_configured
+            && let RendererState::Ready { surface, core } = &self.state
+        {
             surface.configure(&core.resources.device, &self.surface_config);
         }
     }
@@ -1472,9 +1537,12 @@ impl WgpuRenderer {
             core.rendering_params.path_sample_count,
             core.dual_source_blending,
             core.uses_webgl_instance_data,
+            &resources.shared_pipelines,
         );
 
-        if let RendererState::Ready { surface, core } = &self.state {
+        if self.surface_configured
+            && let RendererState::Ready { surface, core } = &self.state
+        {
             surface.configure(&core.resources.device, &self.surface_config);
         }
     }
@@ -1555,12 +1623,24 @@ impl WgpuRenderer {
             self.failed_frame_count = 0;
         }
 
+        let atlas_generation = self.atlas.generation();
+        if self.atlas_generation != atlas_generation {
+            self.atlas_generation = atlas_generation;
+            self.needs_redraw = true;
+            return false;
+        }
+
         if self.surface_copy_src
             && !self.surface_config.usage.contains(wgpu::TextureUsages::COPY_SRC)
             && scene.backdrops.iter().any(|b| b.source == gpui::BackdropSource::Window)
         {
             self.surface_config.usage |= wgpu::TextureUsages::COPY_SRC;
+            self.surface_configured = false;
+        }
+
+        if !self.surface_configured {
             surface.configure(&core.resources.device, &self.surface_config);
+            self.surface_configured = true;
         }
 
         let frame = match surface.get_current_texture() {
@@ -1682,6 +1762,7 @@ impl WgpuRendererCore {
             rendering_params.path_sample_count,
             dual_source_blending,
             uses_webgl_instance_data,
+            &context.pipelines,
         );
         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("atlas_sampler"),
@@ -1789,6 +1870,7 @@ impl WgpuRendererCore {
             resources: WgpuResources {
                 device,
                 queue,
+                shared_pipelines: Arc::clone(&context.pipelines),
                 pipelines,
                 bind_group_layouts,
                 atlas_sampler,
@@ -1886,7 +1968,9 @@ impl WgpuRendererCore {
         );
 
         self.atlas.before_frame();
-        self.ensure_intermediate_textures(size);
+        if !scene.paths.is_empty() {
+            self.ensure_intermediate_textures(size);
+        }
 
         let gamma_params = GammaParams {
             gamma_ratios: self.rendering_params.gamma_ratios,
@@ -1952,10 +2036,10 @@ impl WgpuRendererCore {
         self.prepare_texture_bind_groups(scene);
         if !scene.backdrops.is_empty() {
             let device = Arc::clone(&self.resources.device);
-            let format = self.target_format;
+            let (format, shared) = (self.target_format, Arc::clone(&self.resources.shared_pipelines));
             self.resources
                 .backdrops
-                .get_or_insert_with(|| crate::backdrop::Backdrops::new(&device, format))
+                .get_or_insert_with(|| crate::backdrop::Backdrops::new(&device, format, &shared))
                 .begin_frame(&device, &scene.backdrops);
         }
 
@@ -2134,7 +2218,9 @@ impl WgpuRendererCore {
         let device = &resources.device;
         resources
             .window_corners
-            .get_or_insert_with(|| crate::window_corners::WindowCorners::new(device, format))
+            .get_or_insert_with(|| {
+                crate::window_corners::WindowCorners::new(device, format, &resources.shared_pipelines)
+            })
             .draw(&resources.queue, pass, size, drawable, self.corner_radius);
     }
 
@@ -2668,6 +2754,7 @@ impl WgpuRenderer {
     /// (e.g. Android `TerminateWindow`) but you intend to re-create the
     /// surface later without losing cached atlas textures.
     pub fn unconfigure_surface(&mut self) {
+        self.surface_configured = false;
         self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
             RendererState::Ready { core, surface } => {
                 drop(surface);
@@ -2732,9 +2819,40 @@ impl WgpuRenderer {
             }
         };
         surface.configure(&core.resources.device, &self.surface_config);
+        self.surface_configured = true;
         core.resources.invalidate_intermediate_textures();
         self.state = RendererState::Ready { surface, core };
 
+        Ok(())
+    }
+
+    /// Whether the renderer has a swapchain: from its first frame until `unconfigure_surface`.
+    pub fn has_swapchain(&self) -> bool {
+        self.surface_configured && matches!(self.state, RendererState::Ready { .. })
+    }
+
+    /// Takes back the surface of `window` after [`unconfigure_surface`](Self::unconfigure_surface).
+    /// The next frame makes its swapchain, at the size and transparency set meanwhile.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn restore_surface<W>(&mut self, window: &W) -> anyhow::Result<()>
+    where
+        W: HasWindowHandle + HasDisplayHandle,
+    {
+        if !matches!(self.state, RendererState::Unconfigured { .. }) {
+            return Ok(());
+        }
+        let window_handle = window.window_handle()?.as_raw();
+        let display_handle = window.display_handle().ok().map(|d| d.as_raw());
+        let context = self.context.as_ref().context("the renderer has no shared context")?;
+        let surface = {
+            let context = context.borrow();
+            let context = context.as_ref().context("the GPU context is gone")?;
+            create_surface_on(&context.instance, display_handle, window_handle)?
+        };
+        self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
+            RendererState::Unconfigured { core } => RendererState::Ready { surface, core },
+            state => state,
+        };
         Ok(())
     }
 
@@ -2823,6 +2941,7 @@ impl WgpuRenderer {
         let context = ctx_ref.as_ref().expect("context should exist");
 
         self.state = RendererState::Released;
+        // The window holds the atlas too, so it is moved rather than replaced.
         self.atlas.handle_device_lost(context);
 
         let (is_bgr, corner_radius) = (self.is_bgr, self.corner_radius);
@@ -2886,7 +3005,13 @@ impl WgpuHeadlessRenderer {
         // The device may be shared with earlier renderers; observe only errors raised from
         // here on, including any while this renderer builds its pipelines.
         let observed_error_generation = context.errors().current_generation();
-        let atlas = Arc::new(WgpuAtlas::from_context(&context));
+        // Renderers of one process share the device, but each has a text system of its own whose
+        // font ids name other fonts than the next one's.
+        let atlas = Arc::new(WgpuAtlas::new(
+            context.device.clone(),
+            context.queue.clone(),
+            context.color_texture_format(),
+        ));
         let core = WgpuRendererCore::new(
             &context,
             atlas,
@@ -3347,6 +3472,53 @@ mod tests {
         assert_pixel(&image, 24, 16, RED);
         assert_pixel(&image, 40, 16, BLUE);
         assert_pixel(&image, 56, 16, BLUE);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn headless_renderers_keep_their_own_tiles() -> anyhow::Result<()> {
+        use gpui::{AtlasKey, ImageId, PolychromeSprite, RenderImageParams};
+
+        let size = device_size(32, 32);
+        let bounds = Bounds {
+            origin: Point::default(),
+            size: Size {
+                width: ScaledPixels(32.0),
+                height: ScaledPixels(32.0),
+            },
+        };
+        // Both renderers stay open: with a tile per process, the second would find the first's.
+        let mut renderers = [
+            (WgpuHeadlessRenderer::new()?, [0, 0, 255, 255], RED),
+            (WgpuHeadlessRenderer::new()?, [255, 0, 0, 255], BLUE),
+        ];
+        for (renderer, bgra, expected) in &mut renderers {
+            let key = AtlasKey::Image(RenderImageParams {
+                image_id: ImageId(1),
+                frame_index: 0,
+            });
+            let tile = renderer
+                .sprite_atlas()
+                .get_or_insert_with(key, &mut || {
+                    Ok(Some((size, std::borrow::Cow::Owned(bgra.repeat(32 * 32)))))
+                })?
+                .expect("an image");
+            let mut scene = Scene::default();
+            scene.insert_primitive(PolychromeSprite {
+                order: 0,
+                pad: 0,
+                grayscale: false.into(),
+                opacity: 1.0,
+                bounds,
+                content_mask: ContentMask { bounds },
+                corner_radii: Corners::default(),
+                tile,
+            });
+            scene.finish();
+            let image = renderer.render_scene_to_image(&scene, size)?;
+            assert_pixel(&image, 16, 16, *expected);
+        }
         Ok(())
     }
 

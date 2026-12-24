@@ -1,11 +1,13 @@
 //! Drawn on/off controls: `checkbox` (with its mixed state) and `switch`. A click or Space
 //! reports [`Toggled`] with the state the control would move to; the shown state is the prop's.
 
+use nd_adwaita::Pointer;
+use nd_adwaita::check::{self, Mark};
 use nd_components::forms::*;
 use nd_core::NodeId;
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
-    self, AnimationExt as _, App, ElementId, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
+    self, App, ElementId, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nd_theme::color::with_alpha;
@@ -20,50 +22,13 @@ pub(crate) fn ring(look: FormLook, on: bool, radius: Pixels, inner: impl IntoEle
     if look.focus_inner.is_some() {
         return div().flex_none().relative().child(inner).when(on, |d| d.child(focus_visual(look, radius)));
     }
-    if !look.ring_settles {
-        return div()
-            .flex_none()
-            .p(px(1.))
-            .rounded(radius + px(3.))
-            .border_2()
-            .border_color(if on { look.focus_ring } else { gpui::transparent_black() })
-            .child(inner);
-    }
-    div()
-        .relative()
-        .flex_none()
-        .p(px(3.))
-        .child(inner)
-        .when(on, |d| d.child(focus_outline(look.focus_ring, radius + px(3.), px(-2.), true)))
+    nd_adwaita::ring::with_focus(&look, on, radius, inner)
 }
 
 /// Space between a check or radio indicator and its label: libadwaita's 4 px `border-spacing`
 /// less the 3 px its focus ring pads the indicator by; elsewhere the look's gap.
 pub(crate) fn check_label_gap(look: &FormLook) -> Pixels {
     if look.preset == nd_theme::Preset::Adwaita { px(1.) } else { look.gap }
-}
-
-/// libadwaita's focus outline over an element rounded at `radius`: 2 px of `color`, `offset`
-/// outside its edge (inside when negative), drawn over it so its layout never moves. When it
-/// `settles`, it starts 4 px further out and closes onto the element over 200 ms, as GTK's
-/// outline transition does.
-pub(crate) fn focus_outline(color: gpui::Hsla, radius: Pixels, offset: Pixels, settles: bool) -> gpui::AnyElement {
-    let edge = move |d: gpui::Div, grow: Pixels| {
-        let out = (offset + px(2.) + grow).as_f32();
-        let at = px(-out);
-        d.top(at).left(at).right(at).bottom(at).rounded(px((radius.as_f32() + out).max(0.)))
-    };
-    let outline = edge(div().absolute().border_2().border_color(color), px(0.));
-    if !settles {
-        return outline.into_any_element();
-    }
-    let settle = gpui::Animation::new(std::time::Duration::from_millis(200))
-        .with_easing(|t| super::look::cubic_bezier(super::look::EASE_OUT_QUAD, t));
-    outline
-        .with_animation("nd-focus-outline", settle, move |d, t| {
-            edge(d, px(4. * (1. - t))).border_color(with_alpha(color, color.a * t))
-        })
-        .into_any_element()
 }
 
 /// WinUI's focus visual for a control of `radius` filling its parent (which must be
@@ -133,42 +98,18 @@ pub(crate) fn checkbox(
     cx: &mut App,
 ) -> gpui::AnyElement {
     let (ctl, _) = b.ctl(id, p.enabled, window, cx, || ());
-    let look = ctl.look;
-    let on = p.checked || p.mixed;
-    let mark = if p.mixed { Glyph::Dash } else { Glyph::Check };
-    let (rest, hover, active) = if on {
-        (look.accent, look.accent_hover, look.accent_active)
+    let (look, opacity) = if p.enabled { (ctl.look, 1.) } else { ctl.look.faint(b.backdrop()) };
+    let indicator = if look.preset == nd_theme::Preset::Fluent {
+        fluent_check(&look, p)
     } else {
-        (look.check_fill[0], look.check_fill[1], look.check_fill[2])
+        let mark = match (p.mixed, p.checked) {
+            (true, _) => Mark::Mixed,
+            (false, true) => Mark::On,
+            (false, false) => Mark::Off,
+        };
+        let indicator = check::check(&look, mark, &pointer(p.enabled, CHECK_GROUP));
+        if mark == Mark::Off { indicator } else { look.ticked(indicator) }
     };
-    let mut indicator = div()
-        .id("box")
-        .size(look.check_size)
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(look.check_radius)
-        .border(look.check_stroke_width)
-        .border_color(if on { look.accent } else { look.check_stroke })
-        .bg(rest)
-        .children(on.then(|| glyph(mark, look.check_glyph, look.on_accent, look.glyph_stroke + px(0.25))));
-    if p.enabled && look.trough_states && !on {
-        // libadwaita: the ring darkens hovered; pressed, the box fills and the ring goes.
-        let (hover, active) = (look.track_hover, look.track_active);
-        indicator = indicator
-            .group_hover(CHECK_GROUP, move |s| s.border_color(hover))
-            .group_active(CHECK_GROUP, move |s| s.bg(active).border_color(gpui::transparent_black()));
-    } else if p.enabled {
-        indicator = indicator
-            .group_hover(CHECK_GROUP, move |s| s.bg(hover).border_color(if on { hover } else { look.check_stroke }))
-            .group_active(CHECK_GROUP, move |s| {
-                s.bg(active).border_color(if on {
-                    active
-                } else {
-                    look.check_stroke_active.unwrap_or(look.check_stroke)
-                })
-            });
-    }
     let toggled = if p.mixed {
         gpui::Toggled::Mixed
     } else if p.checked {
@@ -191,11 +132,50 @@ pub(crate) fn checkbox(
         .text_size(look.text_size)
         .natural_line_height(look.line_height)
         .child(ring(look, ctl.ring(), look.check_radius, indicator))
-        .children((!p.label.is_empty()).then(|| p.label.clone()));
+        .children((!p.label.is_empty()).then(|| words(&look, p.label.clone(), p.enabled, opacity)));
     // A mixed checkbox checks, as AppKit's cycle does from mixed.
     let next = p.mixed || !p.checked;
-    let row = if p.enabled { toggles(row, &ctl, next) } else { row.opacity(look.disabled_opacity) };
+    let row = if p.enabled { toggles(row, &ctl, next) } else { row.opacity(opacity) };
     with_style(row, &p.style).into_any_element()
+}
+
+/// The label beside an indicator, as faint as [`FormLook::faint`] drew that. `opacity` is what the
+/// row has already.
+pub(crate) fn words(look: &FormLook, label: gpui::SharedString, enabled: bool, opacity: f32) -> gpui::AnyElement {
+    if enabled || opacity < 1. {
+        return label.into_any_element();
+    }
+    div().opacity(look.disabled_opacity).child(label).into_any_element()
+}
+
+/// What a control's part shows of the pointer over the control's `group`.
+pub(crate) fn pointer(enabled: bool, group: &'static str) -> Pointer {
+    if enabled { Pointer::over(group) } else { Pointer::REST }
+}
+
+/// WinUI's check box: a 1 px outline over ControlAltFillColor.
+fn fluent_check(look: &FormLook, p: &CheckboxProps) -> gpui::Stateful<gpui::Div> {
+    let on = p.checked || p.mixed;
+    let mark = if p.mixed { Glyph::Dash } else { Glyph::Check };
+    let [rest, hover, active] = if on { [look.accent, look.accent_hover, look.accent_active] } else { look.check_fill };
+    let stroke = look.check_stroke;
+    let pressed_stroke = look.check_stroke_active.unwrap_or(stroke);
+    let indicator = div()
+        .id("box")
+        .size(look.check_size)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(look.check_radius)
+        .border(look.check_stroke_width)
+        .border_color(if on { look.accent } else { stroke })
+        .bg(rest)
+        .children(on.then(|| glyph(mark, look.check_glyph, look.on_accent, look.glyph_stroke + px(0.25))));
+    pointer(p.enabled, CHECK_GROUP).style(
+        indicator,
+        move |s| s.bg(hover).border_color(if on { hover } else { stroke }),
+        move |s| s.bg(active).border_color(if on { active } else { pressed_stroke }),
+    )
 }
 
 /// The checkbox row, whose hover and press the box shows.
@@ -215,7 +195,7 @@ pub(crate) struct Slide {
 
 pub(crate) fn switch(b: &Build, id: NodeId, p: &SwitchProps, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
     let (ctl, slide) = b.ctl(id, p.enabled, window, cx, Slide::default);
-    let look = ctl.look;
+    let (look, opacity) = if p.enabled { (ctl.look, 1.) } else { ctl.look.faint(b.backdrop()) };
     let target = if p.checked { 1. } else { 0. };
     let at = {
         let mut s = slide.borrow_mut();
@@ -231,73 +211,11 @@ pub(crate) fn switch(b: &Build, id: NodeId, p: &SwitchProps, window: &mut Window
         }
         s.at
     };
-    let knob = look.switch_height - look.switch_inset * 2.;
-    let travel = look.switch_width - look.switch_inset * 2. - knob;
-    let (top, left) = (look.switch_inset, look.switch_inset + travel * at);
-    let (grow, press) = (look.knob_hover_grow, look.knob_press);
-    // WinUI's off track: ControlAltFillColorSecondary, Tertiary and Quarternary, as a checkbox.
-    let [off_fill, off_hover, off_active] =
-        if look.switch_outline.is_some() { look.check_fill } else { [look.fill, look.fill_hover, look.fill_active] };
-    let (on_hover, on_active) = (look.accent_hover, look.accent_active);
-    let mut knob_el = div()
-        .id("knob")
-        .absolute()
-        .top(top)
-        .left(left)
-        .size(knob)
-        .rounded_full()
-        .bg(if p.checked { look.knob_hover } else { look.knob_off })
-        .border_1()
-        .border_color(look.knob_edge);
-    if let Some(shadow) = look.knob_shadow {
-        knob_el = knob_el.shadow(knob_shadow(shadow));
-    }
-    if p.enabled && look.trough_states {
-        let lit = look.knob_hover;
-        knob_el = knob_el.group_hover(SWITCH_GROUP, move |s| s.bg(lit));
-    }
-    let mut track = div()
-        .id("track")
-        .relative()
-        .w(look.switch_width)
-        .h(look.switch_height)
-        .rounded_full()
-        .bg(match (p.checked, look.switch_outline) {
-            (true, _) => look.accent,
-            (false, Some(_)) => off_fill,
-            (false, None) => look.track,
-        })
-        // Over the track, not a border of it: absolute insets start inside a border, which
-        // pixel snapping makes uneven at fractional scales, and WinUI measures the knob's
-        // inset from the outer edge.
-        .when_some(look.switch_outline.filter(|_| !p.checked), |track, outline| {
-            track.child(div().absolute().size_full().rounded_full().border_1().border_color(outline))
-        });
-    if p.enabled && look.trough_states {
-        // libadwaita: the trough darkens hovered and pressed; checked, a 10% veil and a 20% shade.
-        let (hover, active) = if p.checked { (on_hover, on_active) } else { (look.track_hover, look.track_active) };
-        track = track.group_hover(SWITCH_GROUP, move |s| s.bg(hover)).group_active(SWITCH_GROUP, move |s| s.bg(active));
-    } else if p.enabled && look.switch_outline.is_some() {
-        // WinUI's knob grows under the pointer and stretches towards the middle while pressed,
-        // and the track takes the hovered and pressed fills.
-        let half = grow / 2.;
-        let stretch_left = if p.checked { left - half - press } else { left - half };
-        knob_el = knob_el
-            .group_hover(SWITCH_GROUP, move |s| s.size(knob + grow).top(top - half).left(left - half))
-            .group_active(SWITCH_GROUP, move |s| {
-                s.w(knob + grow + press).h(knob + grow).top(top - half).left(stretch_left)
-            });
-        track = if p.checked {
-            track
-                .group_hover(SWITCH_GROUP, move |s| s.bg(on_hover))
-                .group_active(SWITCH_GROUP, move |s| s.bg(on_active))
-        } else {
-            track
-                .group_hover(SWITCH_GROUP, move |s| s.bg(off_hover))
-                .group_active(SWITCH_GROUP, move |s| s.bg(off_active))
-        };
-    }
-    let track = track.child(knob_el);
+    let track = if look.preset == nd_theme::Preset::Fluent {
+        fluent_switch(&look, at, p)
+    } else {
+        check::switch(&look, at, p.checked, &pointer(p.enabled, SWITCH_GROUP))
+    };
     let name = p.label.clone().or_else(|| p.tooltip.clone()).unwrap_or_default();
     let control = div()
         .id(ElementId::Integer(id.0))
@@ -307,17 +225,41 @@ pub(crate) fn switch(b: &Build, id: NodeId, p: &SwitchProps, window: &mut Window
         .aria_toggled(if p.checked { gpui::Toggled::True } else { gpui::Toggled::False })
         .flex_none()
         .child(ring(look, ctl.ring(), look.switch_height / 2., track));
-    let control = if p.enabled { toggles(control, &ctl, !p.checked) } else { control.opacity(look.disabled_opacity) };
+    let control = if p.enabled { toggles(control, &ctl, !p.checked) } else { control.opacity(opacity) };
     with_style(control, &p.style).into_any_element()
 }
 
-/// libadwaita's knob shadow: `0 2px 4px` of `color`.
-pub(crate) fn knob_shadow(color: gpui::Hsla) -> Vec<gpui::BoxShadow> {
-    vec![gpui::BoxShadow {
-        color,
-        offset: gpui::point(px(0.), px(2.)),
-        blur_radius: px(4.),
-        spread_radius: px(0.),
-        inset: false,
-    }]
+/// WinUI's toggle switch, its knob `at` of the way across: the knob grows under the pointer and
+/// stretches towards the middle while pressed, and the track takes the hovered and pressed fills.
+fn fluent_switch(look: &FormLook, at: f32, p: &SwitchProps) -> gpui::Stateful<gpui::Div> {
+    let knob = look.switch_height - look.switch_inset * 2.;
+    let travel = look.switch_width - look.switch_inset * 2. - knob;
+    let (top, left) = (look.switch_inset, look.switch_inset + travel * at);
+    let (grow, press) = (look.knob_hover_grow, look.knob_press);
+    let half = grow / 2.;
+    let stretch_left = if p.checked { left - half - press } else { left - half };
+    let pointer = pointer(p.enabled, SWITCH_GROUP);
+    let handle = div().id("knob").absolute().top(top).left(left).size(knob).rounded_full();
+    let handle = pointer.style(
+        handle.bg(if p.checked { look.knob_hover } else { look.knob_off }),
+        move |s| s.size(knob + grow).top(top - half).left(left - half),
+        move |s| s.w(knob + grow + press).h(knob + grow).top(top - half).left(stretch_left),
+    );
+    // ControlAltFillColorSecondary, Tertiary and Quarternary while off, as a checkbox.
+    let [rest, hover, active] =
+        if p.checked { [look.accent, look.accent_hover, look.accent_active] } else { look.check_fill };
+    let track = div()
+        .id("track")
+        .relative()
+        .w(look.switch_width)
+        .h(look.switch_height)
+        .rounded_full()
+        .bg(rest)
+        // Over the track, not a border of it: absolute insets start inside a border, which
+        // pixel snapping makes uneven at fractional scales, and WinUI measures the knob's
+        // inset from the outer edge.
+        .when_some(look.switch_outline.filter(|_| !p.checked), |track, outline| {
+            track.child(div().absolute().size_full().rounded_full().border_1().border_color(outline))
+        });
+    pointer.style(track, move |s| s.bg(hover), move |s| s.bg(active)).child(handle)
 }

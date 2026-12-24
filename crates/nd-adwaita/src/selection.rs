@@ -1,4 +1,6 @@
-//! The selection spring, sampled in the container's coordinates.
+//! The moving selection: one shape under a group's items that slides from the old one to the new,
+//! and text that changes colour where its edge passes. The spring is sampled in the container's
+//! coordinates.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -9,13 +11,13 @@ use nd_gpui::gpui::{self, Bounds, IntoElement, ParentElement, Pixels, Styled, po
 // Unit mass, stiffness 2500 and damping 100.
 const PILL: Spring = Spring { response: 0.1257, damping: 1. };
 
-pub(crate) fn at_rest(m: &SpringMotion, now: f64) -> bool {
+pub fn at_rest(m: &SpringMotion, now: f64) -> bool {
     let (x, v) = m.sample(now);
     (x - m.target()).abs() < 0.002 && v.abs() < 0.02
 }
 
 #[derive(Default)]
-pub(crate) struct Slide {
+pub struct Slide {
     target: Option<Bounds<Pixels>>,
     drawn: Bounds<Pixels>,
     offsets: [Option<SpringMotion>; 4],
@@ -72,7 +74,7 @@ impl Slide {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Coverage(Rc<Cell<Option<Bounds<Pixels>>>>);
+pub struct Coverage(Rc<Cell<Option<Bounds<Pixels>>>>);
 
 impl Coverage {
     pub fn set(&self, bounds: Bounds<Pixels>) {
@@ -176,12 +178,12 @@ impl gpui::Element for SelectionInk {
 
 /// A group with a single moving background. The first child paints beneath the items,
 /// after prepaint has measured every item at its actual width.
-pub(crate) fn track(selected: Option<usize>, shape: gpui::Div, time: Option<f64>) -> gpui::Div {
+pub fn track(selected: Option<usize>, shape: gpui::Div, time: Option<f64>) -> gpui::Div {
     let Some(index) = selected else { return gpui::div() };
     track_at(index, shape, time, None, move |items| items.get(index).copied())
 }
 
-pub(crate) fn track_at<K: Clone + Eq + 'static>(
+pub fn track_at<K: Clone + Eq + 'static>(
     key: K,
     shape: gpui::Div,
     time: Option<f64>,
@@ -195,11 +197,11 @@ pub(crate) fn track_at<K: Clone + Eq + 'static>(
 type Going<K> = ((K, usize), Slide);
 
 /// A slide kept outside the element tree, for a group whose place in it changes.
-pub(crate) type Kept<K> = Rc<RefCell<Option<Going<K>>>>;
+pub type Kept<K> = Rc<RefCell<Option<Going<K>>>>;
 
 /// [`track_at`] for a group whose items change places. The background is on an item that moved
 /// at once: what is left of a slide to its old place would take it off the item.
-pub(crate) fn track_in<K: Clone + Eq + 'static>(
+pub fn track_in<K: Clone + Eq + 'static>(
     item: (K, usize),
     shape: gpui::Div,
     time: Option<f64>,
@@ -230,7 +232,13 @@ pub(crate) fn track_in<K: Clone + Eq + 'static>(
         )
         .on_children_prepainted(move |children, window, cx| {
             let Some((anchor, items)) = children.split_first() else { return };
-            let Some(b) = selected(items) else { return };
+            let Some(b) = selected(items) else {
+                // The next one is there at once: a slide from where this one was hidden means nothing.
+                if let Some(kept) = &kept {
+                    kept.take();
+                }
+                return;
+            };
             let origin = anchor.origin;
             let target = Bounds::new(b.origin - origin, b.size);
             let step = |last: Option<Going<K>>, window: &mut gpui::Window| {
@@ -260,17 +268,11 @@ pub(crate) fn track_in<K: Clone + Eq + 'static>(
         })
 }
 
-pub(crate) fn underline(color: gpui::Hsla, bottom: Pixels) -> gpui::Div {
+pub fn underline(color: gpui::Hsla, bottom: Pixels) -> gpui::Div {
     gpui::div()
         .flex()
         .items_end()
         .justify_center()
         .pb(bottom)
         .child(gpui::div().w(px(16.)).h(px(3.)).rounded_full().bg(color))
-}
-
-impl crate::render::Build<'_> {
-    pub(crate) fn selection_time(&self) -> Option<f64> {
-        (self.backend.platform_reduce_motion() != Some(true)).then_some(self.time)
-    }
 }

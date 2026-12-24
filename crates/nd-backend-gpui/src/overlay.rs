@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use nd_adwaita::surface::Tip;
 use nd_components::services::{AlertCallback, ChromeServices, OpenCallback, SaveCallback};
 use nd_components::{
     AboutPanel, Alert, ContextMenu, ImageFit, ImagePipeline, ImageProps, Menu, MenuButton, MenuButtonFace, MenuImage,
@@ -37,7 +38,6 @@ use nd_gpui::gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Refineable, ScrollEvent, SharedString,
     StatefulInteractiveElement, Styled, anchored, canvas, deferred, div, fill, hsla, point, px,
 };
-use nd_theme::color::with_alpha;
 use nd_ui::backend::NodeKind;
 use nd_ui::semantics::part_id;
 use nd_ui::{DismissCause, Dismissed, DivProps, Modality, OverlayKind, OverlayProps, Placement, SurfaceProps};
@@ -48,32 +48,8 @@ use crate::occlusion::Occluding;
 use crate::render::{Build, Tracked};
 use crate::ties::Tie;
 
-#[derive(Clone, Copy)]
-struct TipStyle {
-    fill: gpui::Hsla,
-    ink: gpui::Hsla,
-    radius: Pixels,
-}
-
-impl TipStyle {
-    fn adwaita(theme: &nd_theme::Theme) -> Self {
-        Self { fill: with_alpha(theme.scrim, 0.8), ink: theme.text.on_osd, radius: theme.radius.md }
-    }
-
-    fn apply<E: Styled>(self, element: E) -> E {
-        element
-            .bg(self.fill)
-            .text_color(self.ink)
-            .border_1()
-            .border_color(with_alpha(gpui::white(), 0.1))
-            .rounded(self.radius)
-            .px(px(10.))
-            .py(px(6.))
-    }
-}
-
 struct AdwaitaTip {
-    style: TipStyle,
+    style: Tip,
     text: SharedString,
     family: SharedString,
     size: Pixels,
@@ -92,7 +68,7 @@ impl gpui::Render for AdwaitaTip {
         let ch = text.ch_advance(font, self.size).unwrap_or(self.size * 0.5);
         let label = self
             .style
-            .apply(div())
+            .apply(div(), nd_adwaita::Grid::of(window))
             .font_family(self.family.clone())
             .text_size(self.size)
             .natural_line_height(px(18.))
@@ -197,7 +173,7 @@ pub(crate) fn hover_tip<E: StatefulInteractiveElement + ParentElement>(
     let owner = Rc::new(std::cell::Cell::new(Bounds::default()));
     let bounds = owner.clone();
     let track = canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
-    let style = TipStyle::adwaita(theme);
+    let style = Tip::of(theme);
     let family = theme.fonts.body.family.clone();
     let size = theme.type_scale.body;
     element.child(track).tooltip_show_delay(Duration::from_millis(500)).tooltip(move |_, cx| {
@@ -728,7 +704,7 @@ impl Build<'_> {
         let styled = props.style.background.as_ref().and_then(|f| f.color()).and_then(|b| b.as_solid());
         let cover = props.kind == OverlayKind::Cover;
         let adwaita = theme.preset == nd_theme::Preset::Adwaita;
-        let tip = (adwaita && props.kind == OverlayKind::Tooltip).then(|| TipStyle::adwaita(&theme));
+        let tip = (adwaita && props.kind == OverlayKind::Tooltip).then(|| Tip::of(&theme));
         let fill =
             styled.unwrap_or_else(|| if cover { theme.scrim } else { tip.map_or(theme.surface.overlay, |t| t.fill) });
         let ink = tip.map_or(theme.text.primary, |t| t.ink);
@@ -737,16 +713,10 @@ impl Build<'_> {
         } else if styled.is_none()
             && let Some(tip) = tip
         {
-            content = tip.apply(content);
+            content = tip.apply(content, nd_adwaita::Grid::of(window));
         } else if styled.is_none() && adwaita {
-            // `popover > contents`: 15 px corners, a 14% black edge and two soft shadows.
-            let look = crate::forms::FormLook::of(&theme);
-            content = content
-                .bg(fill)
-                .border_1()
-                .border_color(look.popover_stroke)
-                .rounded(theme.radius.xl)
-                .shadow(look.popover_shadows());
+            let look = nd_adwaita::Look::of(&theme).on_grid(nd_adwaita::Grid::of(window));
+            content = nd_adwaita::surface::popover(&look, content);
         } else if styled.is_none() {
             // WinUI's ToolTip takes the control radius, its flyouts the overlay radius.
             let fluent_tip = props.kind == OverlayKind::Tooltip && theme.preset == nd_theme::Preset::Fluent;
@@ -821,11 +791,8 @@ impl Build<'_> {
             } else {
                 theme.motion.normal
             };
-            let ease: fn(f32) -> f32 = if fluent {
-                |t| crate::forms::look::cubic_bezier([0., 0., 0., 1.], t)
-            } else {
-                |t| 1. - (1. - t).powi(3)
-            };
+            let ease: fn(f32) -> f32 =
+                if fluent { |t| nd_adwaita::ease::bezier([0., 0., 0., 1.], t) } else { |t| 1. - (1. - t).powi(3) };
             gpui::AnimationExt::with_animation(
                 content,
                 ElementId::NamedInteger("nd-overlay-enter".into(), id.0),
@@ -896,7 +863,10 @@ impl Build<'_> {
                     }
                 })
                 .child(positioned);
-            anchored().position(point(px(0.), px(0.))).child(Occluding::backdrop(backdrop)).into_any_element()
+            anchored()
+                .position(point(px(0.), px(0.)))
+                .child(Occluding::backdrop(backdrop).modal(!light))
+                .into_any_element()
         };
         deferred(layer).with_priority(PANEL_PRIORITY + 1 + self.overlay_depth(id)).into_any_element()
     }
@@ -1302,7 +1272,7 @@ impl Build<'_> {
             if t < 1. {
                 window.request_animation_frame();
             }
-            crate::forms::look::cubic_bezier([0., 0., 0., 1.], t)
+            nd_adwaita::ease::bezier([0., 0., 0., 1.], t)
         } else {
             1.
         };
@@ -2176,7 +2146,7 @@ fn accelerator_text(modifiers: &gpui::Modifiers, key: &str, gtk: bool) -> Shared
 /// (cubic-bezier(1, 0, 1, 1), 167 ms); elsewhere the look's fast motion, easing in.
 pub(crate) fn exit_timing(theme: &nd_theme::Theme) -> (f64, fn(f32) -> f32) {
     if theme.preset == nd_theme::Preset::Fluent {
-        (0.167, |t| crate::forms::look::cubic_bezier([1., 0., 1., 1.], t))
+        (0.167, |t| nd_adwaita::ease::bezier([1., 0., 1., 1.], t))
     } else {
         (theme.motion.fast.as_secs_f64(), |t| t * t * t)
     }

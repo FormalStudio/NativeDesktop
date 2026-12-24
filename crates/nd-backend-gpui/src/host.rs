@@ -83,7 +83,6 @@ impl Render for NdView {
         crate::occlusion::begin_frame(window, cx);
         match self.host.upgrade() {
             Some(host) => {
-                host.backend.laid.borrow_mut().begin_draw(window.window_handle().window_id());
                 let content = match self.surface {
                     _ if host.single_canvas => host.render_canvas(window, cx),
                     Some(surface) => host.render_group(surface, window, cx),

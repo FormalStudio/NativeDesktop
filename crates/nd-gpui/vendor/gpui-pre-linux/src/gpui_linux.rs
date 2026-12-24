@@ -3,4 +3,4 @@ mod linux;
 
 pub use linux::{current_platform, linux_platform};
 #[cfg(feature = "wayland")]
-pub use linux::set_toplevel_tag;
+pub use linux::{SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject, set_toplevel_tag, surface_role};

@@ -32,7 +32,7 @@ use nd_virtual::{
 
 use crate::backend::Wake;
 use crate::forms::glyph::{Glyph, glyph};
-use crate::render::{DropMark, Rest, Shown};
+use crate::render::{DropMark, MarkDrawn, Rest, Shown};
 use crate::row_picture::{CardLook, RowPicture};
 
 /// Points of indentation per tree level; the disclosure triangle sits in the last one.
@@ -122,6 +122,11 @@ impl ListDrop {
             mark: DropMark {
                 slot: nd_ui::DropSlot { parent: None, index, on: row.map(|(row, _)| row.0.to_string().into()) },
                 at,
+                drawn: match (outlined || whole, line) {
+                    (true, _) => MarkDrawn::Outline,
+                    (_, Some(_)) => MarkDrawn::Line,
+                    _ => MarkDrawn::Nothing,
+                },
             },
             row,
             outlined,
@@ -161,7 +166,7 @@ struct Scroll {
 
 #[derive(Default)]
 struct Highlight {
-    slide: crate::selection::Slide,
+    slide: nd_adwaita::selection::Slide,
     last: Option<(HighlightKey, f64)>,
 }
 
@@ -325,7 +330,7 @@ pub(crate) struct SelectionTarget {
     pub index: usize,
     pub bounds: Rc<RefCell<HashMap<NodeId, Rect>>>,
     pub radius: Option<Pixels>,
-    pub coverage: crate::selection::Coverage,
+    pub coverage: nd_adwaita::selection::Coverage,
 }
 
 pub(crate) struct VirtualList {
@@ -359,6 +364,7 @@ pub(crate) struct VirtualList {
     pub focus: crate::forms::Sink,
     /// The marquee's band.
     pub accent: Hsla,
+    pub on_accent: Hsla,
     /// The keyboard focus ring, 2 px wide.
     pub ring_color: Hsla,
     pub ring_inner: Option<Hsla>,
@@ -685,7 +691,7 @@ impl gpui::Element for VirtualList {
             window.request_animation_frame();
         }
         let moves = state.painted != painted || state.viewport != rect(view) || handle.0.borrow().animating();
-        let shown = self.backend.laid.borrow_mut().shown(window);
+        let shown = self.backend.laid.borrow().shown(window);
         state.rest = Some((Rest::new(shown, moves, state.rest.map(|(rest, _)| rest)), handle.0.borrow().generation()));
         state.painted = painted;
         state.viewport = rect(view);
@@ -743,7 +749,7 @@ impl gpui::Element for VirtualList {
                         .px(px(5.))
                         .rounded_full()
                         .bg(self.accent)
-                        .text_color(gpui::white())
+                        .text_color(self.on_accent)
                         .text_size(px(12.))
                         .flex()
                         .items_center()
@@ -1178,7 +1184,7 @@ impl gpui::Element for VirtualList {
                 window.paint_quad(row_ring(*b, Ring::Drop));
             }
             if let Some(p) = self.presenters.borrow_mut().get_mut(&self.node) {
-                let shown = self.backend.laid.borrow_mut().shown(window);
+                let shown = self.backend.laid.borrow().shown(window);
                 p.drop_shown = drop.filter(|drop| !drop.outlined || target.is_some()).map(|drop| (drop, shown));
             }
             // Finder lets the selection stand in for focus. WinUI always outlines the keyboard row.
@@ -1203,7 +1209,7 @@ impl gpui::Element for VirtualList {
             }
             if let Some(edges) = self.edges {
                 let (offset, max) = prepainted.scrolled;
-                crate::scrollbar::paint_adwaita_edges(window, view, edges, offset, max);
+                nd_adwaita::scroll::paint_edges(window, view, edges, offset, max);
                 #[cfg(target_os = "linux")]
                 crate::overshoot::paint(
                     window,

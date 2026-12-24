@@ -7,7 +7,9 @@
 //! counting those had every app read its palette again forever. The first write of a burst is
 //! read at once (a recolour lands in one frame); writes in the next [`DEBOUNCE`] are read once
 //! at its end. A file that fails to parse (half written, mid-edit) is skipped, so the last good
-//! theme stays. Nothing runs between writes, except a retry every [`POLL`] while a watched
+//! theme stays. A file that is still gone at the end of a burst is reported as no theme, so a
+//! writer that removes it before it puts the new one in place does not show the default between.
+//! Nothing runs between writes, except a retry every [`POLL`] while a watched
 //! directory is gone.
 
 // Modification times are std's type, and a browser tab has no theme files to watch.
@@ -82,11 +84,12 @@ fn targets(path: &Path, dir: &Path) -> Targets {
 
 impl ThemeFileWatcher {
     /// Reads `path` now (when it exists) and on every change after. `parse` turns its text
-    /// into a theme; `on_change` gets each parsed version that differs from the last.
+    /// into a theme; `on_change` gets each parsed version that differs from the last, and `None`
+    /// when a file that had one is removed.
     pub fn spawn<T, E>(
         path: impl Into<PathBuf>,
         parse: impl Fn(&str) -> Result<T, E> + Send + 'static,
-        on_change: impl Fn(T) + Send + 'static,
+        on_change: impl Fn(Option<T>) + Send + 'static,
     ) -> std::io::Result<ThemeFileWatcher>
     where
         T: Send + 'static,
@@ -113,18 +116,23 @@ impl ThemeFileWatcher {
 
         let thread = thread::Builder::new().name("nd-theme-watch".into()).spawn(move || {
             let mut last_text: Option<String> = None;
-            let read = |last_text: &mut Option<String>| {
-                let Ok(text) = std::fs::read_to_string(&path) else { return };
+            // False when a file that was there is gone.
+            let read = |last_text: &mut Option<String>| -> bool {
+                let text = match std::fs::read_to_string(&path) {
+                    Ok(text) => text,
+                    Err(e) => return last_text.is_none() || e.kind() != std::io::ErrorKind::NotFound,
+                };
                 if last_text.as_deref() == Some(text.as_str()) {
-                    return;
+                    return true;
                 }
                 match parse(&text) {
                     Ok(theme) => {
                         *last_text = Some(text);
-                        on_change(theme);
+                        on_change(Some(theme));
                     }
                     Err(e) => eprintln!("nd: {} kept the last theme: {e}", path.display()),
                 }
+                true
             };
             // Points the watch at the directories the path resolves to now. False while one is
             // missing, which leaves a retry every POLL until it is back.
@@ -177,7 +185,7 @@ impl ThemeFileWatcher {
                         if burst.is_some() && !moved {
                             pending = true;
                         } else {
-                            read(&mut last_text);
+                            pending |= !read(&mut last_text);
                             burst = Some(Instant::now() + DEBOUNCE);
                         }
                         if moved {
@@ -188,8 +196,9 @@ impl ThemeFileWatcher {
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if burst.is_some_and(|end| Instant::now() >= end) {
                             burst = None;
-                            if std::mem::take(&mut pending) {
-                                read(&mut last_text);
+                            if std::mem::take(&mut pending) && !read(&mut last_text) {
+                                last_text = None;
+                                on_change(None);
                             }
                         } else if broken && burst.is_none() {
                             broken = !rearm(&mut watching, true);

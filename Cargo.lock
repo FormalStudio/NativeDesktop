@@ -839,9 +839,9 @@ dependencies = [
 
 [[package]]
 name = "blocking"
-version = "1.7.0"
+version = "1.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a70e4329df6cb94385eed412ec92375c3cdd8a6e502493d1229b6414e4036dfa"
+checksum = "e83f8d02be6967315521be875afa792a316e28d57b5a2d401897e2a7921b7f21"
 dependencies = [
  "async-channel",
  "async-task",
@@ -3159,8 +3159,6 @@ dependencies = [
 [[package]]
 name = "gpui-fast-windows"
 version = "0.1.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "088654835f1408e1aaa79afcc316530461a14fa1c4e543d47b1881b6ced63f19"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -5150,6 +5148,7 @@ dependencies = [
  "futures-channel",
  "image",
  "nd",
+ "nd-adwaita",
  "nd-automation",
  "nd-backend-appkit",
  "nd-backend-gpui",
@@ -5179,6 +5178,17 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "wasm-bindgen-test",
+]
+
+[[package]]
+name = "nd-adwaita"
+version = "0.6.1"
+dependencies = [
+ "image",
+ "nd-gesture",
+ "nd-gpui",
+ "nd-icons",
+ "nd-theme",
 ]
 
 [[package]]
@@ -5233,6 +5243,7 @@ dependencies = [
  "futures",
  "image",
  "libloading 0.8.9",
+ "nd-adwaita",
  "nd-backend-gpui",
  "nd-components",
  "nd-core",
@@ -5459,13 +5470,19 @@ dependencies = [
 name = "nd-gpui"
 version = "0.6.1"
 dependencies = [
+ "blocking",
  "gpui-fast",
  "gpui-fast-linux",
  "gpui-fast-platform",
  "gpui-pre",
  "gpui-pre-linux",
  "gpui-pre-platform",
+ "gpui-pre-wgpu",
+ "raw-window-handle",
  "taffy",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-server",
 ]
 
 [[package]]
@@ -10012,6 +10029,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]
@@ -10062,6 +10080,19 @@ dependencies = [
  "proc-macro2",
  "quick-xml 0.41.0",
  "quote",
+]
+
+[[package]]
+name = "wayland-server"
+version = "0.31.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0dde9c29be0f723a573977de51ee455bf3dfa03652730a74f9dd3b337e374d75"
+dependencies = [
+ "bitflags 2.13.2",
+ "downcast-rs",
+ "rustix",
+ "wayland-backend",
+ "wayland-scanner",
 ]
 
 [[package]]

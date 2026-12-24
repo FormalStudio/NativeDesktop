@@ -109,6 +109,31 @@ pub struct RoleFills {
     pub danger: Hsla,
 }
 
+/// What GNOME's controls paint besides the text colour and the accent. The other looks read the
+/// few they share.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WidgetTokens {
+    /// The fill of what is on (a checked box, a switch, a slider up to its knob): the accent, moved
+    /// just far enough to stand 3:1 off the ground it is on.
+    pub on: Hsla,
+    /// The mark on `on`, at 3:1.
+    pub on_ink: Hsla,
+    /// The knob of a switch that is off and of a slider, and either under the pointer.
+    pub knob: Hsla,
+    pub knob_lit: Hsla,
+    /// The knob of a switch that is on, at 3:1 on `on`.
+    pub knob_on: Hsla,
+    /// The active toggle of a group, raised off it.
+    pub raised: Hsla,
+    /// What a drop shadow is made of. Each control takes a share of it.
+    pub shadow: Hsla,
+    /// The line round a popover.
+    pub outline: Hsla,
+    /// Tooltips, and their text.
+    pub tip: Hsla,
+    pub on_tip: Hsla,
+}
+
 /// What a filled surface means, which picks its fill and the ink on it from the theme. Apps
 /// name the role; the colour is always a token.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -170,6 +195,7 @@ pub struct Theme {
     pub shade_header: Hsla,
     /// The line around an overlay scrollbar's thumb.
     pub scrollbar_outline: Hsla,
+    pub widget: WidgetTokens,
     pub spacing: Spacing,
     pub radius: Radii,
     /// Multiplies every radius nd draws, including the radii apps set with `.rounded_*()`.
@@ -208,6 +234,7 @@ impl Theme {
             .unwrap_or_else(|| if adwaita { mix(p.surface_sidebar, p.surface, 0.5) } else { p.surface_sidebar });
         let shade = p.shade.unwrap_or_else(|| stock(0.25, 0.07));
         let [banner, banner_backdrop] = banners([p.surface; 2]);
+        let (widget, focus_ring) = widgets(preset, scheme, &p, p.surface, text.primary);
         Theme {
             preset,
             scheme,
@@ -234,7 +261,11 @@ impl Theme {
                 banner,
                 banner_backdrop,
                 layer: nd_gpui::gpui::rgb(if scheme.is_dark() { 0x272727 } else { 0xf9f9f9 }).into(),
-                osd: if preset == Preset::Adwaita { nd_gpui::gpui::rgb(0x505053).into() } else { p.surface_overlay },
+                osd: p.surface_osd.unwrap_or(if adwaita {
+                    nd_gpui::gpui::rgb(0x505053).into()
+                } else {
+                    p.surface_overlay
+                }),
             },
             border,
             separator,
@@ -251,7 +282,7 @@ impl Theme {
             danger: p.danger,
             success: p.success,
             warning: p.warning,
-            focus_ring: with_alpha(p.accent, 0.5),
+            focus_ring,
             // libadwaita dims behind a dialog with twice its shade.
             scrim: if adwaita {
                 with_alpha(shade, (shade.a * 2.).min(1.))
@@ -263,6 +294,7 @@ impl Theme {
             scrollbar_outline: p.scrollbar_outline.unwrap_or_else(|| {
                 if dark { with_alpha(nd_gpui::gpui::rgb(0x00000c).into(), 0.95) } else { nd_gpui::gpui::white() }
             }),
+            widget,
             spacing: metrics.spacing,
             radius: metrics.radius.scaled(radius_scale),
             radius_scale,
@@ -329,6 +361,7 @@ impl Theme {
             (theme.text, theme.border, theme.separator) = inks(self.preset, self.scheme, &own, base);
         }
         if adwaita {
+            (theme.widget, theme.focus_ring) = widgets(self.preset, self.scheme, &own, base, theme.text.primary);
             theme.surface.raised = over(card, base);
             theme.surface.raised_hover =
                 raised_hover(theme.surface.raised, with_alpha(own.text_primary, 1.), self.is_dark());
@@ -429,6 +462,47 @@ fn banners([active, backdrop]: [Hsla; 2]) -> [Hsla; 2] {
     [(active, 0.3), (backdrop, 0.15)].map(|(ground, share)| mix(ground, nd_gpui::gpui::rgb(0x7d7d83).into(), share))
 }
 
+/// The controls' colours on `ground`, and the focus ring there.
+fn widgets(preset: Preset, scheme: Scheme, p: &Palette, ground: Hsla, text: Hsla) -> (WidgetTokens, Hsla) {
+    let (white, black) = (nd_gpui::gpui::white(), nd_gpui::gpui::black());
+    let adwaita = preset == Preset::Adwaita;
+    let on = if adwaita { legible(p.accent, &[ground], 3.) } else { p.accent };
+    // Whichever of the colours meant for the accent stands off it, and black or white where a
+    // source's own do not.
+    let mark = |first: Hsla| {
+        let reads = |c: &Hsla| contrast(over(*c, on), on) >= 3.;
+        if !adwaita {
+            return first;
+        }
+        [first, p.on_accent, white, black].into_iter().find(reads).unwrap_or(first)
+    };
+    // libadwaita's outline is half of its standalone accent, the one links have.
+    let ring =
+        if adwaita { crate::color::standalone_tint(p.accent, scheme.is_dark(), 0.5) } else { with_alpha(on, 0.5) };
+    // libadwaita's `--shade-color`.
+    let shadow = p.shadow.unwrap_or_else(|| if adwaita { nd_gpui::gpui::rgb(0x000006).into() } else { black });
+    let widget = WidgetTokens {
+        on,
+        on_ink: mark(p.on_accent),
+        // libadwaita's knob: 80% white over the view, white under the pointer and on the accent.
+        knob: mix(p.surface_view.unwrap_or(p.surface), white, 0.8),
+        knob_lit: white,
+        knob_on: mark(white),
+        raised: if !adwaita {
+            p.surface_raised
+        } else if scheme.is_dark() {
+            with_alpha(text, text.a * 0.2)
+        } else {
+            white
+        },
+        shadow,
+        outline: with_alpha(black, 0.14),
+        tip: if adwaita { with_alpha(shadow, 0.8) } else { p.surface_overlay },
+        on_tip: if adwaita { white } else { text },
+    };
+    (widget, if adwaita { legible(ring, &[ground], 3.) } else { ring })
+}
+
 /// The text colours, borders and separator that follow from `p`'s text colour, on `ground`.
 fn inks(preset: Preset, scheme: Scheme, p: &Palette, ground: Hsla) -> (TextTokens, BorderTokens, Hsla) {
     let adwaita = preset == Preset::Adwaita;
@@ -440,7 +514,9 @@ fn inks(preset: Preset, scheme: Scheme, p: &Palette, ground: Hsla) -> (TextToken
     let all = [p.surface, p.surface_view.unwrap_or(p.surface), p.surface_sidebar, p.surface_raised];
     let own = [ground];
     let surfaces: &[Hsla] = if adwaita { &own } else { &all };
-    let primary = legible(p.text_primary, surfaces, 4.5);
+    // libadwaita's rows and flat buttons fill with up to 16% of the text colour under their text.
+    let lit = [ground, over(with_alpha(p.text_primary, p.text_primary.a * 0.16), ground)];
+    let primary = legible(p.text_primary, if adwaita { &lit } else { surfaces }, 4.5);
     let secondary = legible(p.text_secondary, surfaces, 4.5);
     // Coloured text: libadwaita's standalone colours on its own look (lightened or darkened
     // only as far as 4.5:1 on a 15% tint of themselves, the destructive button), elsewhere
@@ -471,7 +547,11 @@ fn inks(preset: Preset, scheme: Scheme, p: &Palette, ground: Hsla) -> (TextToken
         secondary,
         tertiary: p.text_tertiary,
         on_accent: p.on_accent,
-        on_osd: if adwaita { nd_gpui::gpui::white() } else { primary },
+        on_osd: match (p.surface_osd, p.text_on_osd) {
+            (Some(osd), Some(ink)) => legible(ink, &[over(osd, ground)], 4.5),
+            _ if adwaita => nd_gpui::gpui::white(),
+            _ => primary,
+        },
         danger: role_text(p.danger),
         // Links, mentions and search matches sit inside body text, so a derived link keeps a
         // step of lightness from it: a pastel accent lifted for legibility otherwise

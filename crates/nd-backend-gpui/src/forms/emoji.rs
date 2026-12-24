@@ -636,7 +636,7 @@ pub(crate) fn popover(
     });
 
     let active = TABS.iter().position(|tab| picker.query.is_empty() && picker.tab == *tab);
-    let tabs = crate::selection::track(active, div().rounded(look.radius).bg(look.fill_active), host.time)
+    let tabs = nd_adwaita::selection::track(active, div().rounded(look.radius).bg(look.fill_active), host.time)
         .id("nd-emoji-tabs")
         .role(gpui::Role::TabList)
         .flex()
@@ -779,6 +779,11 @@ pub(crate) fn popover(
         .child(name);
 
     let header = div().flex().flex_row().items_center().gap(look.gap).child(search).child(tone_button);
+    let (edge, shadow) = if look.preset == nd_theme::Preset::Adwaita {
+        (look.popover_stroke, look.popover_shadows())
+    } else {
+        (look.border, vec![nd_adwaita::shadow::layer(gpui::black(), 0.18, 4., 24., 0.)])
+    };
     // GTK's chooser keeps its sections along the bottom; Windows' panel puts them over the grid.
     let mut card = div()
         .id("nd-emoji-picker")
@@ -792,16 +797,11 @@ pub(crate) fn popover(
         .rounded(look.popover_radius)
         .bg(look.popover)
         .border_1()
-        .border_color(look.border)
-        .shadow(vec![gpui::BoxShadow {
-            color: gpui::hsla(0., 0., 0., 0.18),
-            offset: point(px(0.), px(4.)),
-            blur_radius: px(12.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
+        .border_color(edge)
+        .shadow(shadow)
         .text_size(look.text_size)
         .text_color(look.text)
+        .child(crate::occlusion::cover(true))
         .child(header)
         .children(tones);
     card = if fluent {

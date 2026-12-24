@@ -7,10 +7,12 @@
 //! a region at the same origin as its sample region, so one frame-sized texture holds the whole
 //! batch.
 
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 use gpui::{Backdrop, BackdropMask, BackdropSource, Rgba, ScaledPixels};
+
+use crate::wgpu_renderer::SharedPipelines;
 
 pub(crate) const SHADER: &str = r#"
 // Every vec4 on a 16-byte boundary, so the layout is the same under WGSL's, HLSL's and C's rules.
@@ -286,14 +288,19 @@ struct Scratch {
     from_b: wgpu::BindGroup,
 }
 
-pub(crate) struct Backdrops {
-    format: wgpu::TextureFormat,
+pub(crate) struct BackdropPipelines {
     layout: wgpu::BindGroupLayout,
     region: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
     erase: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+    clip_layout: wgpu::BindGroupLayout,
+}
+
+pub(crate) struct Backdrops {
+    format: wgpu::TextureFormat,
+    pipelines: Arc<BackdropPipelines>,
     params: wgpu::Buffer,
     params_capacity: u64,
     /// Where the next batch of this frame writes its params.
@@ -303,13 +310,12 @@ pub(crate) struct Backdrops {
     /// Bound where a batch blurs nothing, so no scratch texture is needed.
     placeholder_view: wgpu::TextureView,
     placeholder: wgpu::BindGroup,
-    clip_layout: wgpu::BindGroupLayout,
     /// Bound for a backdrop without a mask, which the shader then does not read.
     no_clip: wgpu::BindGroup,
 }
 
-impl Backdrops {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+impl BackdropPipelines {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("backdrop_layout"),
             entries: &[
@@ -427,6 +433,21 @@ impl Backdrops {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        Self {
+            layout,
+            region,
+            blur,
+            composite,
+            erase,
+            sampler,
+            clip_layout,
+        }
+    }
+}
+
+impl Backdrops {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, shared: &SharedPipelines) -> Self {
+        let pipelines = shared.backdrops.get(format, || BackdropPipelines::new(device, format));
         let stride = (std::mem::size_of::<Params>() as u64)
             .next_multiple_of(device.limits().min_uniform_buffer_offset_alignment as u64);
         let params_capacity = stride * 64;
@@ -447,16 +468,11 @@ impl Backdrops {
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let placeholder = bind_group(device, &layout, &params, &sampler, &placeholder_view);
-        let no_clip = clip_bind_group(device, &clip_layout, &clip_texture(device, 1, 1));
+        let placeholder = bind_group(device, &pipelines.layout, &params, &pipelines.sampler, &placeholder_view);
+        let no_clip = clip_bind_group(device, &pipelines.clip_layout, &clip_texture(device, 1, 1));
         Self {
             format,
-            layout,
-            region,
-            blur,
-            composite,
-            erase,
-            sampler,
+            pipelines,
             params,
             params_capacity,
             params_cursor: 0,
@@ -464,7 +480,6 @@ impl Backdrops {
             scratch: None,
             placeholder_view,
             placeholder,
-            clip_layout,
             no_clip,
         }
     }
@@ -479,9 +494,9 @@ impl Backdrops {
             self.params = Self::params_buffer(device, self.params_capacity);
             self.placeholder = bind_group(
                 device,
-                &self.layout,
+                &self.pipelines.layout,
                 &self.params,
-                &self.sampler,
+                &self.pipelines.sampler,
                 &self.placeholder_view,
             );
             self.scratch = None;
@@ -536,7 +551,7 @@ impl Backdrops {
     }
 
     fn bind_group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
-        bind_group(device, &self.layout, &self.params, &self.sampler, view)
+        bind_group(device, &self.pipelines.layout, &self.params, &self.pipelines.sampler, view)
     }
 
     /// Blurs the regions of `backdrops` out of `frame` into the scratch textures, ready for
@@ -667,7 +682,7 @@ impl Backdrops {
                 p.clip_origin = [mask.bounds.origin.x.0, mask.bounds.origin.y.0];
                 p.clip_size = [mask.bounds.size.width.0, mask.bounds.size.height.0];
                 p.has_clip = 1;
-                Some(clip_bind_group(device, &self.clip_layout, &texture))
+                Some(clip_bind_group(device, &self.pipelines.clip_layout, &texture))
             });
             let erase = (backdrop.source == BackdropSource::Desktop).then(|| push(Params { mode: 1, ..p }));
             if backdrop.source == BackdropSource::Desktop {
@@ -708,9 +723,9 @@ impl Backdrops {
                 );
             }
             let steps = [
-                (&scratch.a_view, &self.region, &scratch.from_copy, 1),
-                (&scratch.b_view, &self.blur, &scratch.from_a, 2),
-                (&scratch.a_view, &self.blur, &scratch.from_b, 3),
+                (&scratch.a_view, &self.pipelines.region, &scratch.from_copy, 1),
+                (&scratch.b_view, &self.pipelines.blur, &scratch.from_a, 2),
+                (&scratch.a_view, &self.pipelines.blur, &scratch.from_b, 3),
             ];
             for (target, pipeline, source, step) in steps {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -757,11 +772,11 @@ impl Backdrops {
         for (offset, erase, clip) in &prepared.composites {
             pass.set_bind_group(1, clip.as_ref().unwrap_or(&self.no_clip), &[]);
             if let Some(erase) = erase {
-                pass.set_pipeline(&self.erase);
+                pass.set_pipeline(&self.pipelines.erase);
                 pass.set_bind_group(0, blurred, &[*erase]);
                 pass.draw(0..4, 0..1);
             }
-            pass.set_pipeline(&self.composite);
+            pass.set_pipeline(&self.pipelines.composite);
             pass.set_bind_group(0, blurred, &[*offset]);
             pass.draw(0..4, 0..1);
         }
@@ -866,7 +881,7 @@ mod tests {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
             frame.size(),
         );
-        let mut backdrops = Backdrops::new(&device, FORMAT);
+        let mut backdrops = Backdrops::new(&device, FORMAT, &SharedPipelines::default());
         backdrops.begin_frame(&device, &[backdrop]);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         let prepared = backdrops.prepare(&device, &queue, &mut encoder, &frame, &[backdrop], &[]);

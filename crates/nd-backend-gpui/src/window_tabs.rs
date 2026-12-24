@@ -27,11 +27,12 @@ use nd_ui::semantics::{Paint, PaintKind};
 
 use crate::host::{Inner, NdView};
 use crate::nav::{Marks, OnInput};
-use crate::selection::Kept;
+use crate::render::{DropMark, MarkDrawn};
 use crate::tab_bar::{
     Bar, BarInput, BarLayout, BarTab, LayoutSink, Motion, OverviewInput, TabLook, contains, drag_preview,
     overview_view, tab_bar_at,
 };
+use nd_adwaita::selection::Kept;
 
 /// Builds a group window's tab bar once its place is known: the window's top row (`true`), or
 /// under a title row.
@@ -62,11 +63,12 @@ pub(crate) struct TabSeam {
 
 impl TabSeam {
     /// Where a drag at `at` would drop on the strip `node` of the tabs `ids`: on the tab under it.
-    pub fn drop_at(&self, node: NodeId, ids: &[SharedString], at: nd_core::Point) -> nd_ui::DropSlot {
+    pub fn drop_at(&self, node: NodeId, ids: &[SharedString], at: nd_core::Point) -> DropMark {
         let hit = self.strips.get(&node).and_then(|layout| {
             layout.borrow().tabs.iter().position(|r| crate::tab_bar::contains(r, at.x, at.y)).filter(|i| *i < ids.len())
         });
-        nd_ui::DropSlot { parent: None, index: hit.unwrap_or(ids.len()), on: hit.map(|i| ids[i].clone()) }
+        let slot = nd_ui::DropSlot { parent: None, index: hit.unwrap_or(ids.len()), on: hit.map(|i| ids[i].clone()) };
+        DropMark { slot, at, drawn: if hit.is_some() { MarkDrawn::Outline } else { MarkDrawn::Nothing } }
     }
 }
 

@@ -5,6 +5,11 @@ On Linux nd draws its controls with GPUI under `Preset::Adwaita`. The target is 
 compiled stylesheet (`/org/gnome/Adwaita/styles/gtk.css` inside `libadwaita-1.so`) and were checked
 against captures of real widgets. The gap tracker is `docs/parity/linux-hig.md`.
 
+The drawing is the crate `nd-adwaita`, which the Dwerg desktop's shell uses too;
+[adwaita.md](../adwaita.md) has what it holds, what GTK and St draw badly, and where nd goes its own
+way. Paths below that start with `nd-adwaita` are in that crate's `src`, the others in
+`nd-backend-gpui/src`.
+
 Sources: [GNOME HIG](https://developer.gnome.org/hig/),
 [libadwaita style classes](https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/style-classes.html),
 [libadwaita CSS variables](https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/css-variables.html),
@@ -50,18 +55,18 @@ Fills are the text colour (`currentColor`) at a share, so they work on any surfa
 
 | Control | Rest | Hover | Pressed | nd |
 | --- | --- | --- | --- | --- |
-| Button | 10% | 15% | 30% | `AdwButton::Regular`, `forms/look.rs` |
-| Flat button | 0 | 7% | 16% | `AdwButton::Flat` |
+| Button | 10% | 15% | 30% | `Button::Regular`, `nd-adwaita/button.rs` |
+| Flat button | 0 | 7% | 16% | `Button::Flat` |
 | Toggle button, checked | 30% | 35% | 40% | |
-| Suggested | `accent_fill` | + white 10% | + `rgb(0 0 6/20%)` | `AdwButton::Suggested` |
-| Destructive | red ink over 15% of it | 20% | 35% | `AdwButton::Destructive` |
-| Entry | 10% | | | `FormLook::fill` |
-| Switch trough, scale and progress trough | 15% | 20% | 25% | `FormLook::track*` |
-| Check and radio ring (2 px inset) | 15% | 20% | 25% fill | `forms/toggle.rs` |
-| Menu row | 0 | 10% | 19% | `FormLook::menu_hover/menu_highlight` |
+| Suggested | `accent_fill` | darkens (GNOME lightens it to 3.8:1) | + `rgb(0 0 6/20%)` | `Button::Suggested` |
+| Destructive | red ink over 15% of it | 20% | 35% | `Button::Destructive`, as far as the ink allows at 4.5:1 |
+| Entry | 10% | | | `Look::fill` |
+| Switch trough, scale and progress trough | 15% | 20% | 25% | `Look::track*` |
+| Check and radio ring (2 px inset) | 15% | 20% | 25% fill | `nd-adwaita/check.rs` |
+| Menu row | 0 | 10% | 19% | `nd-adwaita/menu.rs` |
 | Navigation sidebar row | 0 | 7% | selected 10%, text unchanged | `nav.rs` `source_tree` |
 | Boxed list activatable row | 0 | 4% | 8% | |
-| Toggle group: group 10%, toggle hover 7%, pressed 16% | | | | `forms/choice.rs` `segmented` |
+| Toggle group: group 10%, toggle hover 7%, pressed 16% | | | | `nd-adwaita/group.rs` |
 
 ## Shape and metrics
 
@@ -70,20 +75,20 @@ Fills are the text colour (`currentColor`) at a share, so they work on any surfa
   `(6, 9, 12, 15)`.
 - Buttons: 34 px high (24 + 5 px padding), text buttons 17 px each side and bold, icon buttons 34x34
   with 16 px symbolic icons, circular 34x34, pill padding 10x32. `render.rs` `button`.
-- Entries 34 px, 9 px side padding. Check and radio 20 px (14 + 3 padding). Switch 46x26, knob 20
+- Entries 34 px, 9 px side padding. Check and radio 20 px (14 + 3 padding), radio dot 8 px, mixed bar 12x4. Switch 46x26, knob 20
   (`white 80%` over the view colour, white when hovered or checked, shadow `0 2px 4px rgb(0 0 6/20%)`).
-- Scale: 4 px trough, 20 px knob with a 1 px 10% ring and the switch knob shadow. Progress bar 8 px
+- Scale: 4 px trough, 20 px knob with a 1 px 10% ring round it and the switch knob shadow. Progress bar 8 px
   trough, 150 px minimum. Spinner 16 px.
 - Popover: 1 px `black 14%` border, shadow `0 1px 5px 1px black 9%, 0 2px 14px 3px black 5%`,
-  menu box padding 6, rows 32 px with 12 px padding. `FormLook::popover_shadow`, `forms/text.rs`.
+  menu box padding 6, rows 32 px with 12 px padding. `nd-adwaita/shadow.rs`, `surface.rs`.
 - Tooltip: `rgb(0 0 6/80%)`, white text, 1 px white 10% border, padding 6x10, radius 9.
-  `overlay.rs`.
+  `nd-adwaita/surface.rs` `Tip`.
 - Navigation sidebar rows: 36 px, radius 9, 6 px margin, 2 px apart, icon in the text colour.
 - Toast: pill, 46 px, padding 6 (12 leading), bold title, regular action button, flat circular
   close, 12 px from the sides and 24 px from the bottom, shadow `0 1px 3px 1px rgb(0 0 6/7%),
-  0 2px 6px 2px rgb(0 0 6/3%)`. `nav.rs` `adw_toast`.
+  0 2px 6px 2px rgb(0 0 6/3%)`. `nd-adwaita/notice.rs` `toast`.
 - Banner: `mix(#7d7d83 30%, window)`, 46 px, bold centred title, regular button. 15% of the grey in
-  backdrop: `surface.banner`, `surface.banner_backdrop`. `nav.rs` `adw_banner`.
+  backdrop: `surface.banner`, `surface.banner_backdrop`. `nd-adwaita/notice.rs` `banner`.
 - Alert dialog: 372 px wide, heading `title-2` 32 px from the top, body 10 px below it, 24 px
   sides, responses 44 px high (padding 10x20), radius 12, 12 px apart, 24 px bottom.
   `dialogs.rs` `adw_alert`.
@@ -153,22 +158,23 @@ tab bar (`drawn.rs`, `render.rs`), `surface.sidebar_backdrop` the sidebar (`draw
 
 ## Focus
 
-The ring is 2 px of the accent at 50%. Buttons and toggles draw it right outside their edge
-(offset 0), switches 1 px out, entries, rows and links 2 px inside. On focus it settles in over
-200 ms: it starts 4 px further out and closes onto the control. Buttons are tab stops; a click
-does not move keyboard focus. `forms/toggle.rs` `ring`, `focus_outline`; `render.rs` `button`.
+The ring is 2 px of the accent as it stands out on its ground, made to reach 3:1 (GNOME's own is
+2.1:1 to 2.3:1 in light). Buttons, toggles, entries, rows and links draw it 2 px inside their edge;
+suggested buttons, switches, checks and radios outside, 1 px off; a slider's right on its knob. On
+focus it settles in over 200 ms: it starts 4 px further out and closes onto the control. Buttons are
+tab stops; a click does not move keyboard focus. `nd-adwaita/ring.rs`, `button.rs` `focus_ring`.
 
 ## Motion
 
 | What | Duration | Curve | nd |
 | --- | --- | --- | --- |
-| Hover, press, focus ring | 200 ms | ease-out-quad `cubic-bezier(.25,.46,.45,.94)` | `EASE_OUT_QUAD`, `motion.fast` |
+| Hover, press, focus ring | 200 ms | ease-out-quad `cubic-bezier(.25,.46,.45,.94)` | `nd-adwaita/ease.rs` `OUT_QUAD`, `motion.fast` |
 | Revealer, banner | 250 ms | ease-out-cubic | `motion.normal` |
-| Toast in | 300 ms | `cubic-bezier(.25,.1,.25,1)`, up from below the window | `adw_toast` |
+| Toast in | 300 ms | `cubic-bezier(.25,.1,.25,1)`, up from below the window | `nd-adwaita/notice.rs` |
 | Popover open and close | none | | `overlay.rs`, no entrance and no exit ghost |
 | Dialog open | spring, damping 0.62, mass 1, stiffness 500, scale 0.8 to 1 | | not yet matched |
 | Navigation push | spring, damping 1, mass 1, stiffness 1000 | | `motion.spring` |
-| Spinner | 1.2 s per turn, linear | | `FormLook::spinner_seconds` |
+| Spinner | 1.2 s per turn, linear | | `Look::spinner_seconds` |
 
 Reduced motion (`org.gnome.desktop.interface enable-animations false`) turns transitions into
 instant changes; the focus ring then appears at once.

@@ -511,6 +511,8 @@ fn tokens(theme: &Theme) -> Vec<nd_ui::prelude::Hsla> {
             t.text.success,
             t.text.warning,
         ]);
+        // A button's label is its token as far as it has to move to read on the button's own fills.
+        base.extend(nd_adwaita::button::Button::ALL.map(|button| button.fills(t).ink));
     }
     base.iter().chain(t.terminal.ansi.iter()).flat_map(|c| [*c, t.hover(*c), t.pressed(*c), t.disabled(*c)]).collect()
 }

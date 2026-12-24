@@ -11,36 +11,25 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use nd_adwaita::Grid;
+use nd_adwaita::menu::{self, CHECKED, CHECKED_LIT, GAP, INSET, MARGIN, MIN_WIDTH, Mark, PADDING, REACH, Spot};
+use nd_adwaita::scroll::PAGE_FADE as FADE;
 use nd_components::{ImageFit, MenuButton, MenuButtonFace, MenuImage, MenuItem};
 use nd_core::{Rect, WindowId};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
-    self, AnyElement, AvailableSpace, Axis, BoxShadow, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, RenderImage, ScrollHandle, SharedString, Size,
-    Stateful, StatefulInteractiveElement, Styled, canvas, div, hsla, point, px,
+    self, AnyElement, AvailableSpace, Axis, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, RenderImage, ScrollHandle, SharedString, Size, Stateful,
+    StatefulInteractiveElement, Styled, canvas, div, point, px,
 };
 use nd_theme::{TextStyle, Theme};
 use nd_ui::semantics::part_id;
 
-use crate::forms::glyph::{Glyph, glyph};
+use crate::forms::glyph::glyph;
 use crate::occlusion::Occluding;
 use crate::overlay::{MenuContent, MenuOverlay, MenuRow, button_part, hover_tip, row_part, spot};
 use crate::render::Build;
 use crate::scrollbar::{Frame, ScrollbarLook, Source, indicator};
-
-/// `popover.menu > contents`' min-width.
-const MIN_WIDTH: Pixels = px(120.);
-/// The padding round a page of items.
-const INSET: Pixels = px(6.);
-/// `modelbutton`'s own padding.
-const PADDING: Pixels = px(12.);
-/// A check, radio or arrow, which reaches 2 px into the row's padding.
-const REACH: Pixels = px(-2.);
-const GAP: Pixels = px(6.);
-/// The menu's distance to the window's edges.
-const MARGIN: Pixels = px(8.);
-/// How far a scrolled page fades out at an edge it continues past.
-const FADE: Pixels = px(16.);
 
 /// Pages' sizes by their path, before the window's room limits them.
 pub(crate) type Sizes = Rc<RefCell<HashMap<Vec<usize>, Size<Pixels>>>>;
@@ -255,6 +244,7 @@ impl Columns {
 struct Sheet<'a> {
     theme: &'a Theme,
     ink: Hsla,
+    grid: Grid,
     row_height: Pixels,
     line_height: Pixels,
     images: HashMap<MenuImage, Arc<RenderImage>>,
@@ -265,53 +255,18 @@ impl Sheet<'_> {
         self.ink.opacity(share)
     }
 
-    /// The box a check or radio sits in.
     fn mark(&self, checked: Option<bool>, radio: bool) -> gpui::Div {
-        let mark = div().flex_none().size(px(18.)).ml(REACH).mr(GAP).flex().items_center().justify_center();
-        match (checked, radio) {
-            (Some(on), true) => mark
-                .rounded_full()
-                .border_1()
-                .border_color(self.tint(0.3))
-                .when(on, |d| d.child(div().size(px(8.)).rounded_full().bg(self.ink))),
-            (Some(true), false) => mark.child(glyph(Glyph::Check, px(15.), self.ink, px(2.))),
-            _ => mark,
-        }
-    }
-
-    fn arrow(&self, back: bool) -> gpui::Div {
-        let icon = if back { Glyph::ChevronLeft } else { Glyph::ChevronRight };
-        div().flex_none().size(px(16.)).child(glyph(icon, px(16.), self.tint(0.3), px(1.5)))
+        let mark = match (checked, radio) {
+            (Some(on), true) => Mark::Radio(on),
+            (Some(true), false) => Mark::Check,
+            _ => Mark::Room,
+        };
+        menu::mark(self.ink, self.grid, mark)
     }
 
     /// The fill of a row or button the highlight is on, and while it is held.
-    fn button<E: StatefulInteractiveElement + Styled>(&self, element: E, lit: bool, radius: Pixels) -> E {
-        let (selected, pressed) = (self.tint(0.1), self.tint(0.19));
-        let element = element.rounded(radius).active(move |s| s.bg(pressed));
-        if lit { element.bg(selected) } else { element }
-    }
-}
-
-/// The menu's box in a window of `room`: flipped above the point or anchor it has no room under, moved
-/// along to stay inside, and cut to the window when it is larger.
-struct Spot {
-    x: Pixels,
-    /// The edge it hangs from, downwards or upwards.
-    below: Pixels,
-    above: Pixels,
-}
-
-impl Spot {
-    fn upwards(&self, height: Pixels, room: Rect) -> bool {
-        let (top, bottom) = (px(room.origin.y), px(room.origin.y + room.size.height));
-        self.below + height > bottom && self.above - top > bottom - self.below
-    }
-
-    fn place(&self, size: Size<Pixels>, upwards: bool, room: Rect) -> gpui::Point<Pixels> {
-        let (left, top) = (px(room.origin.x), px(room.origin.y));
-        let (right, bottom) = (left + px(room.size.width), top + px(room.size.height));
-        let y = if upwards { self.above - size.height } else { self.below };
-        point(self.x.min(right - size.width).max(left).round(), y.min(bottom - size.height).max(top).round())
+    fn button<E: StatefulInteractiveElement + Styled>(&self, element: E, lit: bool) -> E {
+        menu::item(self.ink, self.theme.radius.md, element, lit)
     }
 }
 
@@ -323,6 +278,7 @@ impl Build<'_> {
         let sheet = Sheet {
             theme: &theme,
             ink,
+            grid: Grid::of(window),
             row_height: theme.control.menu_row,
             line_height: body.line_height,
             images: self.menu_pictures(menu, window, cx),
@@ -414,27 +370,15 @@ impl Build<'_> {
         let scrollbars = self.backend.scrollbars.clone();
         let (backend, wake, window_id) = (self.backend.clone(), self.wake.clone(), self.window_id);
         let viewport = window.viewport_size();
-        let ring = hsla(0., 0., 0., 0.05);
-        let shadows = {
-            let mut shadows = vec![BoxShadow {
-                color: ring,
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(1.),
-                inset: false,
-            }];
-            shadows.extend(crate::forms::FormLook::of(&theme).popover_shadows());
-            shadows
-        };
-        let clear = nd_theme::color::with_alpha(surface, 0.);
+        let shadows = nd_adwaita::shadow::popover(theme.widget.shadow);
+        let edge = theme.widget.shadow.opacity(0.05);
+        let edge = nd_adwaita::ring::outline(sheet.grid, edge, radius, px(0.), sheet.grid.hair());
         canvas(
             move |_, window, cx| {
                 let margin = MARGIN + window.client_inset().unwrap_or_default();
-                let room = Rect::new(
-                    margin.as_f32(),
-                    margin.as_f32(),
-                    (viewport.width - margin * 2.).max(px(0.)).as_f32(),
-                    (viewport.height - margin * 2.).max(px(0.)).as_f32(),
+                let room = menu::Room::new(
+                    point(margin, margin),
+                    Size::new((viewport.width - margin * 2.).max(px(0.)), (viewport.height - margin * 2.).max(px(0.))),
                 );
                 let mut natural = |page: Stateful<gpui::Div>| {
                     let any = Size::new(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
@@ -450,9 +394,7 @@ impl Build<'_> {
                 let target = size_of(measured);
                 let width = wide.get().unwrap_or(widest).max(target.width);
                 wide.set(Some(width));
-                let fit = |page: Size<Pixels>| {
-                    Size::new(width.min(px(room.size.width)), page.height.min(px(room.size.height)))
-                };
+                let fit = |page: Size<Pixels>| Size::new(width.min(room.size.width), page.height.min(room.size.height));
                 let target = fit(target);
                 let (size, pages) = match leaving {
                     None => (target, vec![(coming, scroll, target, px(0.))]),
@@ -503,20 +445,11 @@ impl Build<'_> {
                             .track_scroll(&scroll),
                     );
                     if alone && max > px(0.) {
-                        let fade = |up: bool| {
-                            let strip = div().absolute().left_0().right_0().h(FADE).bg(gpui::linear_gradient(
-                                if up { 180. } else { 0. },
-                                gpui::linear_color_stop(surface, 0.),
-                                gpui::linear_color_stop(clear, 1.),
-                            ));
-                            if up { strip.top_0().rounded_t(radius) } else { strip.bottom_0().rounded_b(radius) }
-                        };
-                        slide = slide
-                            .when(offset > px(0.5), |d| d.child(fade(true)))
-                            .when(offset < max - px(0.5), |d| d.child(fade(false)));
+                        let fade = |hidden, up| nd_adwaita::scroll::page_fade(surface, radius, size.height, hidden, up);
+                        slide = slide.children(fade(offset, true)).children(fade(max - offset, false));
                     }
                 }
-                popover = popover.child(slide).children(bar);
+                popover = popover.child(slide).children(bar).child(edge);
                 let mut popover = Occluding::surface(popover).into_any_element();
                 let exact = Size::new(AvailableSpace::Definite(size.width), AvailableSpace::Definite(size.height));
                 popover.layout_as_root(exact, window, cx);
@@ -575,7 +508,7 @@ impl Build<'_> {
         for (page, path) in pages.iter().enumerate() {
             let lines = menu.lines(path);
             let columns = Columns::of(&lines);
-            let column = px(22.);
+            let column = menu::COLUMN;
             let lead = PADDING * 2. + column * f32::from(u8::from(columns.mark) + u8::from(columns.image));
             if let Some(title) = menu.page(path).1 {
                 rows.push((run(title) + PADDING * 2. + px(40.), page, lines.len()));
@@ -630,15 +563,15 @@ impl Build<'_> {
                 .relative()
                 .flex_none()
                 .min_h(sheet.row_height)
-                .pl(PADDING + px(22.))
+                .pl(PADDING + menu::COLUMN)
                 .pr(PADDING + px(18.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(sheet.arrow(true).absolute().left(PADDING + REACH))
+                .child(menu::arrow(sheet.ink, true).absolute().left(PADDING + REACH))
                 .child(div().min_w_0().truncate().child(title.clone()));
             let row = row.children(live.then(|| spot(&menu.spots, row_part(back))));
-            let row = sheet.button(row, lit, sheet.theme.radius.md);
+            let row = sheet.button(row, lit);
             page = page.child(if live { self.row_input(row, menu, back, None) } else { row });
         }
         for (i, line) in lines.iter().enumerate().filter(|(i, _)| only.is_none_or(|only| only.contains(i))) {
@@ -668,30 +601,18 @@ impl Build<'_> {
                         .flex_none()
                         .flex()
                         .flex_col()
-                        .when(i > 0 && !after_line, |d| d.child(self.adwaita_separator(sheet)))
-                        .child(
-                            div()
-                                .px(px(32.))
-                                .py(px(4.))
-                                .truncate()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(color)
-                                .child(SharedString::clone(label)),
-                        )
+                        .when(i > 0 && !after_line, |d| d.child(menu::separator(sheet.ink)))
+                        .child(menu::heading(sheet.ink, SharedString::clone(label)))
                         .into_any_element()
                 }
                 Line::Separator => {
                     marks.fill("menu separator", sheet.tint(0.15), &[sheet.theme.surface.overlay]);
-                    self.adwaita_separator(sheet).into_any_element()
+                    menu::separator(sheet.ink).into_any_element()
                 }
                 Line::Nothing => div().into_any_element(),
             });
         }
         page
-    }
-
-    fn adwaita_separator(&self, sheet: &Sheet<'_>) -> gpui::Div {
-        div().flex_none().h(px(1.)).my(px(6.)).bg(sheet.tint(0.15))
     }
 
     fn adwaita_row(
@@ -744,9 +665,9 @@ impl Build<'_> {
                 marks.text(&keys, color, &[surface], size, FontWeight::NORMAL);
                 d.child(div().flex_none().ml(PADDING).whitespace_nowrap().text_color(color).child(keys))
             })
-            .when(*submenu, |d| d.child(sheet.arrow(false).ml(GAP).mr(REACH)));
+            .when(*submenu, |d| d.child(menu::arrow(sheet.ink, false).ml(GAP).mr(REACH)));
         if *enabled {
-            sheet.button(element, lit, sheet.theme.radius.md)
+            sheet.button(element, lit)
         } else {
             // The accelerator keeps its own dim colour.
             crate::a11y::disabled(element, true)
@@ -803,7 +724,7 @@ impl Build<'_> {
             if !b.enabled {
                 return crate::a11y::disabled(button.opacity(0.3), true);
             }
-            let mut button = sheet.button(button, lit, sheet.theme.radius.md);
+            let mut button = sheet.button(button, lit);
             if b.selected == Some(true) {
                 button = button.bg(sheet.tint(if lit { CHECKED_LIT } else { CHECKED }));
             }
@@ -840,11 +761,6 @@ impl Build<'_> {
 
 /// The scroll bar's part of the node a menu opened on, past the parts of its items.
 const BAR_PART: usize = 900_000;
-
-/// A checked button's share of the text colour. GTK gives the highlight the same one, which hides
-/// the keyboard on a checked button, so that is a step darker here.
-const CHECKED: f32 = 0.1;
-const CHECKED_LIT: f32 = 0.15;
 
 impl crate::backend::GpuiBackend {
     /// The pointer moved to `position`, or out of the window, over a row or none. The highlight follows it from row to
@@ -956,29 +872,5 @@ impl MenuOverlay {
             _ => return false,
         }
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_menu_flips_over_its_point_then_moves_along_then_shrinks_to_the_window() {
-        let room = Rect::new(8., 8., 784., 584.);
-        let at = |x: f32, y: f32| Spot { x: px(x), below: px(y), above: px(y) };
-        let size = Size::new(px(200.), px(300.));
-        let place = |spot: &Spot, size: Size<Pixels>| spot.place(size, spot.upwards(size.height, room), room);
-        assert_eq!(place(&at(100., 100.), size), point(px(100.), px(100.)), "its corner on the pointer");
-        assert_eq!(place(&at(100., 500.), size), point(px(100.), px(200.)), "no room under it");
-        assert_eq!(place(&at(700., 100.), size), point(px(592.), px(100.)), "slid back from the side");
-        assert_eq!(
-            place(&at(100., 300.), Size::new(px(200.), px(400.))),
-            point(px(100.), px(192.)),
-            "fits neither way"
-        );
-        assert_eq!(place(&at(100., 300.), Size::new(px(200.), px(584.))).y, px(8.));
-        let under_button = Spot { x: px(100.), below: px(540.), above: px(506.) };
-        assert_eq!(place(&under_button, size).y, px(206.), "over the button, not the point");
     }
 }

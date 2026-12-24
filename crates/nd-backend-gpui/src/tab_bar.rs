@@ -22,7 +22,7 @@ use nd_theme::Theme;
 
 use crate::nav::{Marks, OnInput};
 use crate::render::Build;
-use crate::selection::{Kept, track_in, underline};
+use nd_adwaita::selection::{Kept, track_in, underline};
 
 /// What the drawn tabs read from the theme. One constructor, as [`crate::forms`]' `FormLook`.
 #[derive(Clone, Copy, Debug)]
@@ -997,38 +997,25 @@ pub(crate) fn switcher_at(
         return selector_switcher(key, bar, theme, on_input, sink, marks, motion);
     }
     let toggle_height = look.tab_height - look.padding * 2.;
-    marks.fill("view switcher", look.track, &[]);
-    let face = div().rounded_full().bg(look.raised).border_1().border_color(look.border).shadow(vec![BoxShadow {
-        color: look.shadow.opacity(0.3),
-        offset: point(px(0.), px(1.)),
-        blur_radius: look.padding,
-        spread_radius: px(0.),
-        inset: false,
-    }]);
-    let mut track = motion
-        .track(bar.selected, face)
+    let views = nd_adwaita::group::Switcher::of(theme);
+    marks.fill("view switcher", views.track, &[]);
+    let track = motion.track(bar.selected, views.active(look.padding));
+    let mut track = views
+        .track(track, toggle_height, look.padding)
         .id(ElementId::Name(format!("{key}-switcher").into()))
         .role(gpui::Role::TabList)
         .aria_label(bar.label.clone().unwrap_or_else(|| "Views".into()))
-        .flex()
-        .flex_row()
-        .items_center()
-        .h(look.tab_height)
-        .p(look.padding)
-        .gap(look.padding)
-        .rounded(toggle_height / 2. + look.padding)
-        .bg(look.track)
         .text_size(look.text_size)
         .text_color(text);
     for (i, tab) in bar.tabs.iter().enumerate() {
         let selected = bar.selected == Some(i);
-        let mut under = vec![look.track];
+        let mut under = vec![views.track];
         if selected {
-            marks.fill("selected view", look.raised, &under);
-            under.push(look.raised);
+            marks.fill("selected view", views.raised, &under);
+            under.push(views.raised);
         }
         marks.text(&tab.title, text, &under, look.text_size, FontWeight::NORMAL);
-        let hover = theme.hover(look.track);
+        let hover = theme.hover(views.track);
         let mut toggle = div()
             .id(ElementId::Name(format!("{key}-view-{i}").into()))
             .role(gpui::Role::Tab)
@@ -1313,7 +1300,7 @@ impl Build<'_> {
         let (seam, ids) = (self.backend.tab_seam.clone(), props.tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
         let (accent, radius, laid) = (theme.accent, theme.radius.md, self.backend.laid.clone());
         let ring = crate::render::over_all(move |window, _| {
-            let shown = laid.borrow_mut().shown(window);
+            let shown = laid.borrow().shown(window);
             let mut seam = seam.borrow_mut();
             let tabs = seam.strips.get(&id).map(|layout| layout.borrow().tabs.clone()).unwrap_or_default();
             let (moved, rest) = seam.rests.get(&id).map_or((true, None), |(was, rest)| (*was != tabs, Some(*rest)));

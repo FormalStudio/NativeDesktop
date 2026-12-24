@@ -13,6 +13,7 @@ use std::collections::HashMap;
 
 use nd_gpui::gpui::{
     self, AnyElement, App, Bounds, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels,
+    Styled,
 };
 
 /// One overlay surface in window coordinates.
@@ -58,6 +59,118 @@ pub fn sliding(window: &gpui::Window) -> Option<gpui::Hsla> {
     SLIDING.with(|s| s.borrow().get(&window.window_handle().window_id()).copied())
 }
 
+/// A surface over the content of its window, as painted.
+#[derive(Clone, Copy)]
+struct Cover {
+    order: u64,
+    bounds: Bounds<Pixels>,
+    /// A popover, a menu or a dialog, and not a pane of the window floating over the others.
+    layer: bool,
+}
+
+/// What covers what in a window, for a drag to drop on what the pointer sees. It is written while
+/// the window paints and stands until its next paint: between them nd may look for a target while a
+/// frame is being built.
+#[derive(Default)]
+struct Painted {
+    draw: u64,
+    covers: Vec<Cover>,
+}
+
+/// Where an element was last painted.
+#[derive(Clone, Copy)]
+pub(crate) struct Spot {
+    window: gpui::WindowId,
+    draw: u64,
+    order: u64,
+    /// What its ancestors leave of it.
+    clipped: Bounds<Pixels>,
+}
+
+thread_local! {
+    /// The number of each window's draw, counted as it starts.
+    static DRAWS: RefCell<HashMap<gpui::WindowId, u64>> = RefCell::default();
+    static PAINTED: RefCell<HashMap<gpui::WindowId, Painted>> = RefCell::default();
+    static ORDER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of `window`'s last draw.
+pub(crate) fn draw_of(window: gpui::WindowId) -> u64 {
+    DRAWS.with(|d| d.borrow().get(&window).copied().unwrap_or_default())
+}
+
+/// Counts up through everything drawn on this thread.
+pub(crate) fn next_order() -> u64 {
+    ORDER.with(|o| {
+        o.set(o.get() + 1);
+        o.get()
+    })
+}
+
+fn painting<R>(window: &gpui::Window, f: impl FnOnce(&mut Painted) -> R) -> R {
+    let id = window.window_handle().window_id();
+    PAINTED.with(|p| {
+        let mut painted = p.borrow_mut();
+        let painted = painted.entry(id).or_default();
+        let draw = draw_of(id);
+        if painted.draw != draw {
+            *painted = Painted { draw, covers: Vec::new() };
+        }
+        f(painted)
+    })
+}
+
+/// An element is about to paint at `bounds`, before what is in it.
+pub(crate) fn spot(window: &gpui::Window, bounds: Bounds<Pixels>) -> Spot {
+    let clipped = bounds.intersect(&window.content_mask().bounds);
+    let window_id = window.window_handle().window_id();
+    painting(window, |painted| Spot { window: window_id, draw: painted.draw, order: next_order(), clipped })
+}
+
+impl Spot {
+    /// Its place among what is painted at `at`: none where it is clipped away, under a surface that
+    /// covers it, or not in its window's last paint.
+    pub(crate) fn reached(&self, at: gpui::Point<Pixels>) -> Option<u64> {
+        let there = self.clipped.contains(&at) && !self.covered(at) && {
+            PAINTED.with(|p| p.borrow().get(&self.window).is_some_and(|p| p.draw == self.draw))
+        };
+        there.then_some(self.order)
+    }
+
+    /// Whether a surface painted after it is at `at`.
+    pub(crate) fn covered(&self, at: gpui::Point<Pixels>) -> bool {
+        PAINTED.with(|p| {
+            let painted = p.borrow();
+            painted
+                .get(&self.window)
+                .is_some_and(|p| p.covers.iter().any(|c| c.order > self.order && c.bounds.contains(&at)))
+        })
+    }
+
+    /// Whether a popover, a menu or a dialog of its window is at `at`.
+    pub(crate) fn under_layer(&self, at: gpui::Point<Pixels>) -> bool {
+        PAINTED.with(|p| {
+            let painted = p.borrow();
+            painted.get(&self.window).is_some_and(|p| p.covers.iter().any(|c| c.layer && c.bounds.contains(&at)))
+        })
+    }
+}
+
+fn cover_at(window: &gpui::Window, bounds: Bounds<Pixels>, layer: bool) {
+    let bounds = bounds.intersect(&window.content_mask().bounds);
+    painting(window, |painted| painted.covers.push(Cover { order: next_order(), bounds, layer }));
+}
+
+/// The first child of an opaque surface that is no [`Occluding`]: what is under the surface takes no
+/// drop there. `layer` for a popover, whose drops are not the window's either.
+pub(crate) fn cover(layer: bool) -> impl IntoElement {
+    gpui::canvas(|_, _, _| (), move |bounds, (), window, _| cover_at(window, bounds, layer))
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+}
+
 /// Set as a window's list starts afresh.
 struct FrameStart;
 
@@ -74,6 +187,7 @@ pub(crate) fn follow_frames(cx: &App) {
 /// surfaces it no longer drew hide.
 pub(crate) fn begin_frame(window: &gpui::Window, cx: &mut App) {
     let id = window.window_handle().window_id();
+    DRAWS.with(|d| *d.borrow_mut().entry(id).or_default() += 1);
     FRAME.with(|f| f.borrow_mut().remove(&id));
     cx.set_global(FrameStart);
     SHOWN.with(|s| s.borrow_mut().remove(&id));
@@ -134,34 +248,76 @@ pub struct Occluding {
     blocks_input: bool,
     takes_keys: bool,
     shadow: bool,
+    modal: bool,
 }
 
 impl Occluding {
     /// Content that draws over what is under it and takes the pointer there.
     pub fn surface(inner: impl IntoElement) -> Self {
-        Self { inner: inner.into_any_element(), draws: true, blocks_input: true, takes_keys: true, shadow: true }
+        Self {
+            inner: inner.into_any_element(),
+            draws: true,
+            blocks_input: true,
+            takes_keys: true,
+            shadow: true,
+            modal: false,
+        }
     }
 
     /// Window chrome over the content (Windows' caption buttons): it draws and takes the
     /// pointer, casts no shadow, and the keyboard stays with the page under it.
     pub fn chrome(inner: impl IntoElement) -> Self {
-        Self { inner: inner.into_any_element(), draws: true, blocks_input: true, takes_keys: false, shadow: false }
+        Self {
+            inner: inner.into_any_element(),
+            draws: true,
+            blocks_input: true,
+            takes_keys: false,
+            shadow: false,
+            modal: false,
+        }
     }
 
     /// A transparent backdrop that takes the pointer and draws nothing.
     pub(crate) fn backdrop(inner: impl IntoElement) -> Self {
-        Self { inner: inner.into_any_element(), draws: false, blocks_input: true, takes_keys: true, shadow: false }
+        Self {
+            inner: inner.into_any_element(),
+            draws: false,
+            blocks_input: true,
+            takes_keys: true,
+            shadow: false,
+            modal: false,
+        }
+    }
+
+    /// Nothing under it takes a drop: a backdrop that a press outside does not dismiss.
+    pub(crate) fn modal(mut self, modal: bool) -> Self {
+        self.modal = modal;
+        self
     }
 
     /// A strip that takes the pointer and draws nothing, with the keyboard left where it is (a
     /// pane's or a split's resize grab, which lies over the content beside it).
     pub(crate) fn grab(inner: impl IntoElement) -> Self {
-        Self { inner: inner.into_any_element(), draws: false, blocks_input: true, takes_keys: false, shadow: false }
+        Self {
+            inner: inner.into_any_element(),
+            draws: false,
+            blocks_input: true,
+            takes_keys: false,
+            shadow: false,
+            modal: false,
+        }
     }
 
     /// Content that draws and takes no input (a tooltip, a toast's shadow).
     pub(crate) fn passive(inner: impl IntoElement) -> Self {
-        Self { inner: inner.into_any_element(), draws: true, blocks_input: false, takes_keys: false, shadow: true }
+        Self {
+            inner: inner.into_any_element(),
+            draws: true,
+            blocks_input: false,
+            takes_keys: false,
+            shadow: true,
+            modal: false,
+        }
     }
 }
 
@@ -222,12 +378,15 @@ impl gpui::Element for Occluding {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         index: &mut usize,
         window: &mut gpui::Window,
         cx: &mut App,
     ) {
+        if self.modal || self.draws && self.blocks_input {
+            cover_at(window, bounds, self.takes_keys);
+        }
         let outer = PAINTING.with(|p| p.replace(Some(*index)));
         self.inner.paint(window, cx);
         PAINTING.with(|p| p.set(outer));

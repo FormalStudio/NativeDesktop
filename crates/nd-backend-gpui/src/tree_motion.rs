@@ -13,7 +13,7 @@ use nd_gesture::{Spring, SpringMotion};
 use nd_gpui::gpui::{self, Bounds, ContentMask, Pixels};
 use nd_ui::Curve;
 
-use crate::selection::{Slide, at_rest};
+use nd_adwaita::selection::{Slide, at_rest};
 
 /// Cubic ease-out, `1 - (1 - t)^3`.
 const DRAWER_CURVE: Curve = Curve::Bezier(0.33, 1., 0.68, 1.);
@@ -85,7 +85,7 @@ struct Row {
 /// One frame of a tree's motion: what the builder reads while drawing the rows.
 #[derive(Clone)]
 pub struct TreeFrame {
-    pub(crate) coverage: crate::selection::Coverage,
+    pub(crate) coverage: nd_adwaita::selection::Coverage,
     motion: TreeMotion,
     now: f64,
     reduce: bool,

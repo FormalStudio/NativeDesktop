@@ -14,9 +14,12 @@ use std::sync::Arc;
 use std::f32::consts::PI;
 
 use crate::forms::glyph::{Glyph, glyph, turned_glyph};
-use crate::render::{Rest, Shown};
+use crate::render::{DropMark, MarkDrawn, Rest, Shown};
 use crate::tree_motion::{RISE, Timing, drawer_rows, reveal};
 pub use crate::tree_motion::{TreeFrame, TreeMotion};
+use nd_adwaita::Pointer;
+use nd_adwaita::button::{Button, filled};
+use nd_adwaita::notice::{self, Osd};
 use nd_components::{
     BANNER, BannerProps, CaretMove, CommandPaletteProps, DecodeRequest, FieldSelection, ImageFit, PALETTE, PaletteKey,
     PaletteModel, SourceIndex, SourceTreeProps, TOAST, Toast, ToastOverlayProps, ToastQueue,
@@ -205,7 +208,7 @@ fn selection_colors(theme: &Theme, secondary: bool) -> (Hsla, Hsla) {
 }
 
 fn selection_labels(
-    coverage: Option<&crate::selection::Coverage>,
+    coverage: Option<&nd_adwaita::selection::Coverage>,
     theme: &Theme,
 ) -> impl Fn(SharedString, bool) -> AnyElement {
     move |text, secondary| {
@@ -216,7 +219,7 @@ fn selection_labels(
 }
 
 fn selection_icon(
-    coverage: Option<&crate::selection::Coverage>,
+    coverage: Option<&nd_adwaita::selection::Coverage>,
     theme: &Theme,
     secondary: bool,
     color: Hsla,
@@ -376,9 +379,9 @@ fn palette_at(
         .overflow_y_scroll()
         .px(theme.spacing.sm)
         .py(px(m.list_gap));
-    let coverage = (!fluent && time.is_some()).then(crate::selection::Coverage::default);
+    let coverage = (!fluent && time.is_some()).then(nd_adwaita::selection::Coverage::default);
     let mut results = if let Some(index) = model.highlight() {
-        crate::selection::track_at(index, face, time, coverage.clone(), move |items| items.get(index).copied())
+        nd_adwaita::selection::track_at(index, face, time, coverage.clone(), move |items| items.get(index).copied())
     } else {
         div()
     }
@@ -474,7 +477,7 @@ fn palette_at(
         .border_color(theme.border.subtle)
         .rounded(px(m.radius))
         .shadow(vec![BoxShadow {
-            color: gpui::black().opacity(m.shadow_opacity),
+            color: theme.widget.shadow.opacity(m.shadow_opacity),
             offset: point(px(0.), px(0.)),
             blur_radius: px(m.shadow_radius),
             spread_radius: px(0.),
@@ -1559,100 +1562,51 @@ fn adw_toast(
     on_input: Option<OnInput<ToastInput>>,
     marks: &Marks,
 ) -> AnyElement {
-    const HEIGHT: f32 = 46.;
-    const BOTTOM: f32 = 24.;
-    let (bg, ink) = (theme.surface.osd, theme.text.on_osd);
-    let tint = |share: f32| with_alpha(ink, ink.a * share);
+    let osd = Osd::of(theme);
+    let (bg, ink) = (osd.fill, osd.ink);
     let under = [bg];
     marks.fill("toast", bg, &[]);
     marks.text(&toast.title, ink, &under, theme.type_scale.body, FontWeight::BOLD);
-    let button = |id: &'static str, rest: Hsla, hover: Hsla, active: Hsla| {
-        div()
-            .id(id)
-            .role(gpui::Role::Button)
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .h(px(34.))
-            .rounded(theme.radius.md)
-            .bg(rest)
-            .hover(move |s| s.bg(hover))
-            .active(move |s| s.bg(active))
-    };
-    let mut body = div()
+    let body = div()
         .id(ElementId::Name(format!("nd-toast-{}", toast.id).into()))
         .role(gpui::Role::Status)
         .aria_label(toast.title.clone())
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.))
-        .h(px(HEIGHT))
-        .max_w(px((viewport.width.as_f32() - 24.).max(0.)))
-        .p(px(6.))
-        .pl(px(12.))
-        .rounded_full()
-        .bg(bg)
-        .shadow(vec![
-            BoxShadow {
-                color: gpui::hsla(240. / 360., 1., 0.012, 0.07),
-                offset: point(px(0.), px(1.)),
-                blur_radius: px(3.),
-                spread_radius: px(1.),
-                inset: false,
-            },
-            BoxShadow {
-                color: gpui::hsla(240. / 360., 1., 0.012, 0.03),
-                offset: point(px(0.), px(2.)),
-                blur_radius: px(6.),
-                spread_radius: px(2.),
-                inset: false,
-            },
-        ])
-        .text_size(theme.type_scale.body)
-        .text_color(ink)
-        .occlude()
-        .child(div().min_w_0().flex_1().px(px(6.)).truncate().font_weight(FontWeight::BOLD).child(toast.title.clone()));
+        .occlude();
+    let mut body = notice::toast(theme, body, toast.title.clone(), viewport.width);
+    let press = |on_input: OnInput<ToastInput>, input: fn() -> ToastInput| {
+        move |_: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
+            cx.stop_propagation();
+            on_input(input(), window, cx);
+        }
+    };
     if let Some(label) = &toast.action {
-        marks.fill("toast button", tint(0.1), &under);
-        marks.text(label, ink, &[bg, tint(0.1)], theme.type_scale.body, FontWeight::BOLD);
-        let mut action = button("nd-toast-action", tint(0.1), tint(0.15), tint(0.3))
-            .aria_label(label.clone())
-            .px(px(17.))
-            .font_weight(FontWeight::BOLD)
-            .child(label.clone());
+        let fills = osd.button(false);
+        marks.fill("toast button", fills.rest, &under);
+        marks.text(label, ink, &[bg, fills.rest], theme.type_scale.body, FontWeight::BOLD);
+        let action = div().id("nd-toast-action").role(gpui::Role::Button).aria_label(label.clone());
+        let mut action = filled(notice::button(theme, action, label.clone()), fills, &Pointer::Own);
         if let Some(on_input) = on_input.clone() {
-            action = action.on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                on_input(ToastInput::Action, window, cx);
-            });
+            action = action.on_click(press(on_input, || ToastInput::Action));
         }
         body = body.child(action);
     }
     marks.fill("toast close", ink, &under);
-    let mut close = button("nd-toast-close", gpui::transparent_black(), tint(0.07), tint(0.16))
-        .aria_label("Dismiss")
-        .w(px(34.))
-        .rounded_full()
-        .child(glyph(Glyph::Clear, px(16.), ink, px(1.75)));
+    let close = div().id("nd-toast-close").role(gpui::Role::Button).aria_label("Dismiss");
+    let mut close = filled(notice::close(close, ink), osd.button(true), &Pointer::Own);
     if let Some(on_input) = on_input.clone() {
-        close = close.on_click(move |_, window, cx| {
-            cx.stop_propagation();
-            on_input(ToastInput::Body, window, cx);
-        });
+        close = close.on_click(press(on_input, || ToastInput::Body));
     }
     body = body.child(close);
     if let Some(on_input) = on_input {
         body = body.on_click(move |_, window, cx| on_input(ToastInput::Body, window, cx));
     }
     let body: AnyElement = if animate {
-        let rise = HEIGHT + BOTTOM;
+        let rise = notice::TOAST_HEIGHT + notice::TOAST_BOTTOM;
         body.with_animation(
             ElementId::Name(format!("nd-toast-enter-{}", toast.id).into()),
-            Animation::new(std::time::Duration::from_millis(300))
-                .with_easing(|t| crate::forms::look::cubic_bezier([0.25, 0.1, 0.25, 1.], t)),
-            move |el, delta| el.mt(px(rise * (1. - delta))),
+            Animation::new(std::time::Duration::from_secs_f64(notice::TOAST_SECONDS))
+                .with_easing(|t| nd_adwaita::ease::bezier(nd_adwaita::ease::EASE, t)),
+            move |el, delta| el.mt(rise * (1. - delta)),
         )
         .into_any_element()
     } else {
@@ -1665,8 +1619,8 @@ fn adw_toast(
         .flex_col()
         .justify_end()
         .items_center()
-        .px(px(12.))
-        .pb(px(BOTTOM))
+        .px(notice::TOAST_SIDE)
+        .pb(notice::TOAST_BOTTOM)
         .child(crate::occlusion::Occluding::passive(body));
     deferred(anchored().position(point(px(0.), px(0.))).child(layer))
         .with_priority(crate::overlay::TOAST_PRIORITY)
@@ -1833,48 +1787,18 @@ fn adw_banner(
     marks: &Marks,
 ) -> AnyElement {
     let ink = theme.text.primary;
-    let bg = nd_theme::color::mix(theme.surface.banner, theme.surface.banner_backdrop, inactive);
-    let content = 1. - 0.5 * inactive;
-    let button = with_alpha(ink, ink.a * 0.1);
+    let bg = notice::banner_fill(theme, inactive);
+    let fills = Button::Regular.fills(theme);
     marks.fill("banner", bg, &[]);
     marks.text(&props.title, ink, &[bg], theme.type_scale.body, FontWeight::BOLD);
-    let mut bar = div()
-        .id(ElementId::Integer(id.0))
-        .role(gpui::Role::Status)
-        .aria_label(props.title.clone())
-        .flex()
-        .flex_row()
-        .items_center()
-        .w_full()
-        .min_h(px(46.))
-        .gap(px(6.))
-        .p(px(6.))
-        .bg(bg)
-        .text_color(ink)
-        .text_size(theme.type_scale.body)
-        .font_weight(FontWeight::BOLD)
-        .child(
-            div().flex_1().min_w_0().px(px(6.)).text_center().truncate().opacity(content).child(props.title.clone()),
-        );
+    let bar = div().id(ElementId::Integer(id.0)).role(gpui::Role::Status).aria_label(props.title.clone());
+    let mut bar = notice::banner(theme, bar, props.title.clone(), inactive);
     if let Some(label) = &props.action {
-        marks.fill("banner button", button, &[bg]);
-        marks.text(label, ink, &[bg, button], theme.type_scale.body, FontWeight::BOLD);
-        let (hover, active) = (with_alpha(ink, ink.a * 0.15), with_alpha(ink, ink.a * 0.3));
-        let mut b = div()
-            .id("nd-banner-action")
-            .role(gpui::Role::Button)
-            .aria_label(label.clone())
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .h(px(34.))
-            .px(px(17.))
-            .rounded(theme.radius.md)
-            .bg(button)
-            .opacity(content)
-            .hover(move |s| s.bg(hover))
-            .active(move |s| s.bg(active))
-            .child(label.clone());
+        marks.fill("banner button", fills.rest, &[bg]);
+        marks.text(label, ink, &[bg, fills.rest], theme.type_scale.body, FontWeight::BOLD);
+        let b = div().id("nd-banner-action").role(gpui::Role::Button).aria_label(label.clone());
+        let b = notice::button(theme, b, label.clone()).opacity(notice::banner_content(inactive));
+        let mut b = filled(b, fills, &Pointer::Own);
         if let Some(on_action) = on_action {
             b = b.on_click(move |_, _, cx| on_action(cx));
         }
@@ -1989,7 +1913,17 @@ pub(crate) fn drag_source(
 impl TreeDrawn {
     /// Where a drag at `at` (window coordinates) lands among `props`' rows as last laid out, and what
     /// marks it.
-    pub(crate) fn drop_at(&self, props: &SourceTreeProps, at: nd_core::Point) -> (nd_ui::DropSlot, TreeMark) {
+    pub(crate) fn drop_at(&self, props: &SourceTreeProps, at: nd_core::Point) -> TreeDrop {
+        let (slot, shape) = self.slot_at(props, at);
+        let drawn = match shape {
+            TreeMark::Row => MarkDrawn::Outline,
+            TreeMark::Line { .. } => MarkDrawn::Line,
+            TreeMark::None => MarkDrawn::Nothing,
+        };
+        TreeDrop { mark: DropMark { slot, at, drawn }, shape }
+    }
+
+    fn slot_at(&self, props: &SourceTreeProps, at: nd_core::Point) -> (nd_ui::DropSlot, TreeMark) {
         let index = SourceIndex::new(&props.nodes);
         let visible = index.visible(&props.nodes);
         let y = px(at.y);
@@ -2023,10 +1957,7 @@ impl TreeDrawn {
 
     /// The drag is at `at`, or no longer over the list. Returns where it lands.
     pub(crate) fn drag_over(&mut self, props: &SourceTreeProps, at: Option<nd_core::Point>) -> Option<nd_ui::DropSlot> {
-        self.drop = at.map(|at| {
-            let (slot, shape) = self.drop_at(props, at);
-            TreeDrop { mark: crate::render::DropMark { slot, at }, shape }
-        });
+        self.drop = at.map(|at| self.drop_at(props, at));
         self.drop.as_ref().map(|drop| drop.mark.slot.clone())
     }
 
@@ -2061,14 +1992,14 @@ impl TreeDrawn {
             true
         });
         self.drop_shown = marked.map(|drop| (drop, shown));
-        self.drop.as_ref().is_some_and(|drop| self.drop_at(props, drop.mark.at).0 != drop.mark.slot)
+        self.drop.as_ref().is_some_and(|drop| self.slot_at(props, drop.mark.at).0 != drop.mark.slot)
     }
 }
 
 /// Where a drag over a source list lands.
 #[derive(Clone)]
 pub(crate) struct TreeDrop {
-    pub mark: crate::render::DropMark,
+    pub mark: DropMark,
     shape: TreeMark,
 }
 
@@ -2556,7 +2487,7 @@ impl Build<'_> {
             let (over, laid, all) = (drawn_tree, self.backend.laid.clone(), props.clone());
             let (accent, radius) = (theme.accent, theme.radius.md);
             let marks_drop = crate::render::over_all(move |window, _| {
-                let shown = laid.borrow_mut().shown(window);
+                let shown = laid.borrow().shown(window);
                 if let Drawn::Tree(t) = &mut *over.borrow_mut()
                     && t.paint_drop(&all, accent, radius, shown, window)
                 {

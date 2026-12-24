@@ -117,6 +117,8 @@ apps use). On Linux the Adwaita preset looks up the desktop's symbolic icon and 
 the current text color. For example, `Icon::Search` uses `edit-find-symbolic`, `Icon::Menu` uses
 `open-menu-symbolic`, and `Icon::ArrowLeft` uses `go-previous-symbolic`. Missing symbols fall back
 to the bundled Lucide shapes, which the web also uses. An app's registered icon keeps its own SVG.
+To draw the Lucide shapes there too, start the app with `Application::symbolic_icons(false)`. That
+also turns off the way icons such as play and pause change into each other.
 
 Pass a freedesktop name including `-symbolic` and a fallback anywhere a widget takes an `Icon`.
 

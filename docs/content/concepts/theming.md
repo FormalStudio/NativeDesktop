@@ -17,11 +17,11 @@ rendered, with that window's override applied. It has these fields:
 
 | Group | Tokens |
 | --- | --- |
-| Surfaces | `surface.base`, `surface.sidebar`, `surface.raised`, `surface.raised_hover`, `surface.overlay`, `surface.layer` (the opaque content layer beside a Mica sidebar) |
+| Surfaces | `surface.base`, `surface.sidebar`, `surface.raised`, `surface.raised_hover`, `surface.overlay`, `surface.layer` (the opaque content layer beside a Mica sidebar), `surface.osd` (toasts and tooltips) |
 | Regions | `surface.view` (lists and documents), `surface.header`, `surface.header_backdrop`, `surface.sidebar_backdrop`, `surface.secondary_sidebar`, `surface.secondary_sidebar_backdrop`, `surface.dialog`, `surface.thumbnail`, `surface.banner`, `surface.banner_backdrop` (`backdrop` is an inactive window) |
 | Lines | `border.subtle`, `border.strong`, `border.sidebar`, `border.secondary_sidebar`, `separator`, `scrollbar_outline` |
-| Text | `text.primary`, `text.secondary`, `text.tertiary`, `text.on_accent`, `text.danger` |
-| Accent and state | `accent`, `accent_container.{bg, fg}`, `selection`, `danger`, `success`, `warning`, `focus_ring`, `scrim` |
+| Text | `text.primary`, `text.secondary`, `text.tertiary`, `text.on_accent`, `text.on_osd`, `text.danger` |
+| Accent and state | `accent`, `accent_container.{bg, fg}`, `selection`, `danger`, `success`, `warning`, `focus_ring`, `scrim`, `shadow` |
 | Metrics | `spacing` (`xs` to `xl`, `content_margin`, `content_width`), `radius` (`sm` to `xl`), `control` heights, `type_scale` (`caption` to `large_title`), `fonts`, `motion`, `materials` |
 | Other | `terminal.ansi` (16 colors), `palette` (the base colors that the rest derive from) |
 
@@ -72,7 +72,8 @@ reads no matugen file), `on_windows`/`on_linux` follow it, and `appearance = "da
 For each of the 16 base colors, the first source that sets it wins:
 
 1. `theme.toml` in the app's config directory.
-2. On Linux, the matugen `theme.json`.
+2. On Linux, a palette file: the desktop's own in a [Dwerg](#a-palette-from-the-desktop) session, else
+   the matugen `theme.json`.
 3. The OS: appearance, accent, and semantic colors (`NSColor`, `UISettings`, the desktop portal).
 4. The baked-in light and dark palettes.
 
@@ -195,6 +196,16 @@ a create, a rename into place, or a removal. Opens and reads don't, so the app r
 palette never wakes the watcher, and an idle app spends no CPU on it. The first write of a burst is
 read at once, and writes in the next 50 ms are read once at its end. The app skips a half-written
 or invalid file and keeps the last palette. On other OSes, you opt in to the file through `ND_THEME_JSON`.
+
+### A palette from the desktop
+
+A Dwerg session writes its palette to `$XDG_STATE_HOME/dwerg/theme.json` (`~/.local/state/dwerg/`),
+and there an app reads that file and no other, live. Its keys are Dwerg's token names (`window`,
+`text`, `accent`, `on-accent` and so on; `DWERG_MAP` in
+[matugen.rs](../../../crates/nd-theme/src/matugen.rs) has them all). `surface.raised` is its
+`window-card`; its `card` is for a group on a panel, so an app doesn't read it. On any other desktop the file is
+ignored, so one left behind doesn't color a GNOME session. FormalShell's
+`$XDG_STATE_HOME/formalshell/theme.json` is read when the app has no `theme.json` of its own.
 
 ## The appearance audit
 

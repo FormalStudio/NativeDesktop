@@ -11,6 +11,7 @@ use std::any::Any;
 use std::ops::Range;
 use std::rc::Rc;
 
+use nd_adwaita::field;
 use nd_components::forms::*;
 use nd_core::NodeId;
 use nd_gpui::gpui::prelude::FluentBuilder as _;
@@ -1145,7 +1146,7 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
     chrome = match look.field_underline {
         // The border stays, clear, so the text sits where a bordered area's would.
         Some(_) if f.borderless => chrome.border_1().border_color(transparent_black()),
-        None if f.borderless => chrome.border_2().border_color(transparent_black()),
+        None if f.borderless => field::ring_room(&look, chrome, false),
         // WinUI's TextBox: a 1 px elevation border whose bottom edge is the strong stroke, and
         // focused, a 2 px accent underline over the input-active fill, with no focus ring.
         Some(underline) => {
@@ -1174,11 +1175,7 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
                 .border_color(look.field_stroke.unwrap_or(look.border))
                 .child(bottom)
         }
-        None => chrome.bg(look.fill).border_2().border_color(if ctl.focused {
-            look.focus_ring
-        } else {
-            look.field_stroke.unwrap_or(gpui::transparent_black())
-        }),
+        None => field::entry(&look, chrome, ctl.focused),
     };
     chrome = if f.multiline {
         chrome.flex_col().py(look.padding_y).overflow_hidden()
@@ -1528,8 +1525,8 @@ pub(crate) fn text_area(
     let mut look = ctl.look;
     // The app's text size sets the area's, its line height scaled with it.
     if let Some(text_size) = p.style.text.font_size.map(|s| s.to_pixels(look.text_size)) {
-        look.line_height *= text_size / look.text_size;
-        look.text_size = text_size;
+        look.base.line_height *= text_size / look.text_size;
+        look.base.text_size = text_size;
     }
     let name = p.label.clone().or_else(|| p.tooltip.clone()).or_else(|| p.placeholder.clone()).unwrap_or_default();
     let (content, request) = {
@@ -1951,18 +1948,9 @@ pub(crate) fn menu_item(
         .role(gpui::Role::MenuItem)
         .aria_label(title.clone())
         .aria_selected(current)
-        .relative()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(look.gap)
-        .h(look.menu_row_height)
-        .px(look.padding_x)
-        .rounded(look.radius)
-        .whitespace_nowrap()
         .cursor(look.cursor)
-        .hover(move |s| s.bg(hover))
-        .child(div().flex_1().child(title));
+        .hover(move |s| s.bg(hover));
+    item = nd_adwaita::menu::choice(&look, item, title, current && !look.item_pill);
     if look.item_pill {
         // WinUI's ComboBoxItem: the selected item is filled and marked by the 3x16 pill.
         item = item.active(move |s| s.bg(active));
@@ -1974,8 +1962,7 @@ pub(crate) fn menu_item(
         }
         return item;
     }
-    let item = if highlighted { item.bg(look.menu_highlight) } else { item };
-    if current { item.child(glyph(Glyph::Check, look.icon_size, look.text, look.glyph_stroke)) } else { item }
+    if highlighted { item.bg(look.menu_highlight) } else { item }
 }
 
 /// WinUI's selection indicator: a 3 px accent pill `height` tall, centred on its item's leading
@@ -2038,6 +2025,7 @@ pub(crate) fn popover(
         .shadow(look.popover_shadows())
         .text_size(look.text_size)
         .text_color(look.text)
+        .child(crate::occlusion::cover(true))
         .children(items);
     let card = if look.preset == nd_theme::Preset::Fluent {
         crate::overlay::flyout_enter(

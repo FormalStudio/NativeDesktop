@@ -7,6 +7,9 @@ mod platform_info;
 #[expect(missing_docs)]
 pub mod layer_shell;
 
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub mod surface_role;
+
 /// Types for configuring parent-anchored popup windows such as menus, dropdowns and tooltips.
 pub mod popup;
 
@@ -99,7 +102,8 @@ pub use keystroke::*;
 ///   notification, so a fully covered window stays `Visible`. Display sleep is
 ///   not reported either.
 /// * Wayland: the `xdg_toplevel` `suspended` state (xdg-shell v6). Compositors
-///   that don't support it never report `Hidden`.
+///   that don't support it never report `Hidden`. A [`WindowKind::SurfaceRole`] window is what its
+///   role says.
 /// * X11: mapped state plus `VisibilityNotify`. Compositing window managers
 ///   generally never report a window as fully obscured, so covering is only
 ///   detected without compositing.
@@ -1464,6 +1468,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
+    fn set_prewarmed(&self, _prewarmed: bool) {}
     fn window_decorations(&self) -> Decorations {
         Decorations::Server
     }
@@ -3043,6 +3048,11 @@ pub enum WindowKind {
     /// docks, notifications or wallpapers.
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     LayerShell(layer_shell::LayerShellOptions),
+
+    /// A Wayland window whose surface role is the application's, for protocols between an
+    /// application and its own compositor. Made with `gpui_linux::surface_role`.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    SurfaceRole(surface_role::SurfaceRole),
 
     /// A window that appears on top of its parent window and blocks interaction with it
     /// until the modal window is closed

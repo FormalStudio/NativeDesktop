@@ -16,7 +16,7 @@ use nd_ui::events::EventQueue;
 use nd_ui::semantics::{ActionError, Capture, Paint, Probe, SemanticAction, SyntheticInput, WindowState};
 use nd_ui::{App, Button, ButtonProps, ClickEvent, InputCounts, SurfaceProps};
 
-use crate::render::{DropMark, Place, Released};
+use crate::render::{Place, Released};
 use crate::virtual_list::ListDrop;
 
 #[derive(Clone)]
@@ -77,6 +77,8 @@ pub(crate) struct State {
     /// over, until then one following the platform's scheme.
     pub theme: ThemeRegistry,
     pub platform_scheme: Option<Scheme>,
+    /// Whether the Adwaita look takes the icon theme's icons.
+    pub symbolic_icons: bool,
     pub theme_listener: Option<ThemeListener>,
     pub file_drop_listener: Option<FileDropListener>,
     pub activation_listener: Option<ActivationListener>,
@@ -155,7 +157,7 @@ pub struct GpuiBackend {
     /// Gesture recognition and scroll physics per window.
     pub(crate) gestures: crate::gestures::Gestures,
     /// Controls' fills fading between rest, hover and pressed.
-    pub(crate) fades: crate::fade::Fades,
+    pub(crate) fades: nd_adwaita::Fades<NodeId>,
     /// Drawn scroll bars' state, by scroll view.
     pub(crate) scrollbars: crate::scrollbar::Scrollbars,
     /// When each window redraws next for drawn state that changes on a timer: one timer each.
@@ -230,6 +232,7 @@ impl GpuiBackend {
                 keyed_menus: Default::default(),
                 theme: ThemeRegistry::new(Preset::current()),
                 platform_scheme: None,
+                symbolic_icons: true,
                 theme_listener: None,
                 file_drop_listener: None,
                 activation_listener: None,
@@ -259,7 +262,7 @@ impl GpuiBackend {
             menu_bar: Rc::default(),
             lists: Rc::default(),
             gestures: crate::gestures::Gestures::default(),
-            fades: crate::fade::Fades::default(),
+            fades: nd_adwaita::Fades::default(),
             scrollbars: crate::scrollbar::Scrollbars::default(),
             refresh_timers: Rc::default(),
             overlay_exits: crate::overlay::Exits::default(),
@@ -392,6 +395,16 @@ impl GpuiBackend {
     pub fn set_theme(&self, registry: ThemeRegistry) {
         let mut state = self.state.borrow_mut();
         state.theme = registry;
+        self.fades.settle();
+        let windows: Vec<WindowId> = state.windows.keys().copied().collect();
+        state.dirty.extend(windows);
+    }
+
+    /// Whether windows in the Adwaita look take the desktop's symbolic icons, and with them the
+    /// icons that go over into each other. On from the start; off, they have Lucide's.
+    pub fn set_symbolic_icons(&self, on: bool) {
+        let mut state = self.state.borrow_mut();
+        state.symbolic_icons = on;
         let windows: Vec<WindowId> = state.windows.keys().copied().collect();
         state.dirty.extend(windows);
     }
@@ -426,6 +439,13 @@ impl GpuiBackend {
         self.state.borrow().theme.os().metrics.reduce_motion
     }
 
+    fn set_os(&self, state: &mut State, os: OsTheme) {
+        if state.theme.os() != &os {
+            state.theme.set_os(os);
+            self.fades.settle();
+        }
+    }
+
     pub(crate) fn set_os_theme(&self, mut os: OsTheme, fallback: Scheme) -> bool {
         os.metrics.reduce_motion = nd_theme::reduce_motion_or_env(os.metrics.reduce_motion);
         let mut state = self.state.borrow_mut();
@@ -436,7 +456,7 @@ impl GpuiBackend {
         }
         self.gestures.set_reduce_motion(os.metrics.reduce_motion == Some(true));
         state.platform_scheme = os.scheme;
-        state.theme.set_os(os);
+        self.set_os(&mut state, os);
         let windows: Vec<WindowId> = state.windows.keys().copied().collect();
         state.dirty.extend(windows);
         true
@@ -450,7 +470,7 @@ impl GpuiBackend {
         }
         state.platform_scheme = Some(scheme);
         let os = OsTheme { scheme: Some(scheme), ..state.theme.os().clone() };
-        state.theme.set_os(os);
+        self.set_os(&mut state, os);
         let windows: Vec<WindowId> = state.windows.keys().copied().collect();
         state.dirty.extend(windows);
         true
@@ -851,6 +871,19 @@ impl Backend for GpuiBackend {
         tree.drag_over(props, at)
     }
 
+    fn drop_topmost(&self, _: WindowId, at: nd_core::Point, nodes: &[NodeId]) -> Option<Option<NodeId>> {
+        let laid = self.laid.borrow();
+        let reached = nodes.iter().filter_map(|node| Some((laid.reached(*node, at)?, *node)));
+        Some(reached.max_by_key(|(order, _)| *order).map(|(_, node)| node))
+    }
+
+    fn drop_layer(&self, window: WindowId, at: nd_core::Point) -> bool {
+        let root = self.state.borrow().windows.get(&window).and_then(|w| w.root);
+        let laid = self.laid.borrow();
+        root.and_then(|root| laid.spots.get(&root))
+            .is_some_and(|s| s.under_layer(gpui::point(gpui::px(at.x), gpui::px(at.y))))
+    }
+
     fn take_drop_release(&mut self) -> Option<DropRelease> {
         let released = self.laid.borrow_mut().release.take()?;
         Some(DropRelease {
@@ -1164,9 +1197,10 @@ impl GpuiBackend {
         state.dirty.extend(windows);
         drop(state);
         let mut seam = self.tab_seam.borrow_mut();
-        let slot = at.map(|at| seam.drop_at(node, &ids, at));
-        match at.zip(slot.clone()) {
-            Some((at, slot)) => seam.drop_on.insert(node, DropMark { slot, at }),
+        let mark = at.map(|at| seam.drop_at(node, &ids, at));
+        let slot = mark.as_ref().map(|mark| mark.slot.clone());
+        match mark {
+            Some(mark) => seam.drop_on.insert(node, mark),
             None => seam.drop_on.remove(&node),
         };
         Some(slot)
@@ -1218,6 +1252,7 @@ impl GpuiBackend {
         // Lists tell their rows apart by height alone, so one beside another has to be ruled out.
         let inside = |node: NodeId, at: nd_core::Point| {
             self.bounds(node).is_some_and(|b| crate::tab_bar::contains(&b, at.x, at.y))
+                && laid.reached(node, at).is_some()
         };
         let mut seen = Vec::new();
         // The topmost under the pointer, else the topmost it strayed from.
@@ -1252,7 +1287,8 @@ impl GpuiBackend {
             if let Some((drop, shown)) = &p.drop_shown
                 && laid.on_screen(*shown)
                 && (painted || drop.row.is_some())
-                && drop.mark.holds(at, now.as_ref().map(|now| &now.mark.slot))
+                && !laid.covered(*node, at)
+                && drop.mark.holds(at, now.as_ref().map(|now| &now.mark))
             {
                 mark(now.is_some(), *shown, row(drop));
             }
@@ -1261,7 +1297,7 @@ impl GpuiBackend {
             let crate::nav::Drawn::Tree(tree) = &*drawn.borrow() else { continue };
             let Some((at, painted)) = place(*node) else { continue };
             let Some(props) = state.nodes.get(node).and_then(source_props) else { continue };
-            let now = inside(*node, at).then(|| tree.drop_at(props, at).0);
+            let now = inside(*node, at).then(|| tree.drop_at(props, at).mark);
             let source = |slot: &nd_ui::DropSlot| {
                 let ids = props.nodes.iter().map(|n| n.id.clone()).collect();
                 Place::Source { node: *node, slot: slot.clone(), ids }
@@ -1271,11 +1307,12 @@ impl GpuiBackend {
                 && !tree.scrolls
                 && tree.rest.is_some_and(|rest| laid.still(rest))
             {
-                seen.push(source(now));
+                seen.push(source(&now.slot));
             }
             if let Some((drop, shown)) = &tree.drop_shown
                 && laid.on_screen(*shown)
                 && (painted || drop.mark.slot.on.is_some())
+                && !laid.covered(*node, at)
                 && drop.mark.holds(at, now.as_ref())
             {
                 mark(now.is_some(), *shown, source(&drop.mark.slot));
@@ -1290,11 +1327,12 @@ impl GpuiBackend {
                 && rests(*node, painted)
                 && laid.still(*rest)
             {
-                seen.push(Place::Tab { node: *node, slot: now.clone() });
+                seen.push(Place::Tab { node: *node, slot: now.slot.clone() });
             }
             if let Some((drop, shown)) = seam.drop_shown.get(node)
                 && laid.on_screen(*shown)
                 && (painted || drop.slot.on.is_some())
+                && !laid.covered(*node, at)
                 && drop.holds(at, now.as_ref())
             {
                 mark(now.is_some(), *shown, Place::Tab { node: *node, slot: drop.slot.clone() });
@@ -1311,7 +1349,7 @@ impl GpuiBackend {
         seen.extend(self.bounds.borrow().iter().filter_map(|(node, b)| {
             let hit = points.iter().any(|(_, at, _)| crate::tab_bar::contains(b, at.x, at.y));
             let (at, painted) = place(*node).filter(|_| hit && !widget(node))?;
-            (crate::tab_bar::contains(b, at.x, at.y) && rests(*node, painted)).then_some(Place::Whole(*node))
+            (inside(*node, at) && rests(*node, painted)).then_some(Place::Whole(*node))
         }));
         if let Some((node, shown)) = laid.outline_shown
             && laid.on_screen(shown)
