@@ -116,7 +116,7 @@ pub(super) fn seek_bar(
     );
     if slider && seekable {
         marks.fill("seek thumb", accent, &[]);
-        let thumb = crate::forms::value::thumb(look, "thumb".into(), true, SEEK_GROUP, ctl.ring());
+        let thumb = crate::forms::value::thumb(look, &nd_adwaita::Pointer::over(SEEK_GROUP), ctl.ring());
         bar = bar.group(SEEK_GROUP).child(
             div()
                 .absolute()
@@ -124,7 +124,7 @@ pub(super) fn seek_bar(
                 .bottom_0()
                 .left(px(knob / 2.))
                 .right(px(knob / 2.))
-                .child(thumb.top(px((hit - knob) / 2. - 3.)).left(relative(played)).ml(px(-knob / 2. - 3.))),
+                .child(thumb.absolute().top(px((hit - knob) / 2.)).left(relative(played)).ml(px(-knob / 2.))),
         );
     } else if active && !p.line {
         marks.fill("seek thumb", accent, &[]);

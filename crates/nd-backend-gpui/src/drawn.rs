@@ -53,7 +53,7 @@ impl PageEntrance {
             return 0.;
         }
         // EntranceNavigationTransitionInfo, starting when the new page replaces the old one.
-        140. * (1. - crate::forms::look::cubic_bezier([0.1, 0.9, 0.2, 1.], t))
+        140. * (1. - nd_adwaita::ease::bezier([0.1, 0.9, 0.2, 1.], t))
     }
 }
 
@@ -97,11 +97,7 @@ fn search_toggle(
     radius: gpui::Pixels,
     mode: impl Fn(bool, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    // `%button_basic_flat`: 7% hovered, 16% pressed; checked `$selected_color` 10%, 13%
-    // hovered, 19% pressed.
-    let tint = |share: f32| nd_theme::color::with_alpha(ink, ink.a * share);
-    let (rest, hover, active) =
-        if shown { (tint(0.10), tint(0.13), tint(0.19)) } else { (gpui::transparent_black(), tint(0.07), tint(0.16)) };
+    let nd_adwaita::ButtonFills { rest, hover, active, .. } = nd_adwaita::button::flat(ink, shown);
     div()
         .id(ElementId::Integer(id.0))
         .role(gpui::Role::Button)
@@ -1003,20 +999,16 @@ impl Build<'_> {
         let secondary = theme.text.secondary;
         let title =
             p.title.clone().map(|t| div().mb(s.md).font_weight(FontWeight::SEMIBOLD).text_color(secondary).child(t));
-        // WinUI draws a card's stroke outside its fill, over the layer under it.
-        let edge = if theme.preset == nd_theme::Preset::Fluent {
-            nd_theme::color::over(card_stroke(&theme), theme.surface.layer)
-        } else {
-            look.border
+        let card = div().flex().flex_col().rounded(theme.radius.lg).border_1().bg(look.control);
+        let card = match theme.preset {
+            nd_theme::Preset::Adwaita => nd_adwaita::list::boxed(&theme),
+            // WinUI draws a card's stroke outside its fill, over the layer under it.
+            nd_theme::Preset::Fluent => {
+                card.border_color(nd_theme::color::over(card_stroke(&theme), theme.surface.layer))
+            }
+            _ => card.border_color(look.border),
         };
-        let rows = div()
-            .flex()
-            .flex_col()
-            .rounded(theme.radius.lg)
-            .border_1()
-            .border_color(edge)
-            .bg(look.control)
-            .children(rows);
+        let rows = card.children(rows);
         let footer = p.footer.clone().map(|t| div().mt(s.sm).text_sm().text_color(secondary).child(t));
         div().flex().flex_col().flex_none().children(title).child(rows).children(footer).into_any_element()
     }
@@ -1048,19 +1040,7 @@ impl Build<'_> {
     }
 
     fn row_frame(&self, text: AnyElement, children: Vec<AnyElement>) -> AnyElement {
-        let theme = self.theme();
-        let s = &theme.spacing;
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(s.md)
-            .min_h(theme.control.row)
-            .px(s.md)
-            .py(s.sm)
-            .child(text)
-            .children(children)
-            .into_any_element()
+        nd_adwaita::list::row(&self.theme()).child(text).children(children).into_any_element()
     }
 
     fn search_item(
@@ -1233,7 +1213,7 @@ impl Build<'_> {
             .border_r_1()
             .border_color(look.border)
             .shadow(vec![gpui::BoxShadow {
-                color: gpui::black().opacity(0.12 * shown),
+                color: theme.widget.shadow.opacity(0.12 * shown),
                 offset: gpui::point(px(0.), px(0.)),
                 blur_radius: px(12.),
                 spread_radius: px(0.),
@@ -1335,7 +1315,7 @@ impl Build<'_> {
                 .border_1()
                 .border_color(self.look().border)
                 .shadow(vec![gpui::BoxShadow {
-                    color: gpui::black().opacity(0.28),
+                    color: theme.widget.shadow.opacity(0.28),
                     offset: gpui::point(px(0.), px(0.)),
                     blur_radius: px(18.),
                     spread_radius: px(0.),
@@ -1636,14 +1616,8 @@ impl Build<'_> {
         let preset = theme.preset;
         let ink = self.ink_text();
         let secondary = theme.text.secondary;
-        // `%button_basic_flat`, as the search toggle: 7% hovered, 16% pressed; checked 10%, 13%
-        // hovered, 19% pressed.
-        let tint = |share: f32| nd_theme::color::with_alpha(ink, ink.a * share);
-        let fluent = preset == nd_theme::Preset::Fluent;
-        let (rest, hover, active) = match (selected, fluent) {
-            (true, false) => (tint(0.10), tint(0.13), tint(0.19)),
-            _ => (gpui::transparent_black(), tint(0.07), tint(0.16)),
-        };
+        let on = selected && preset != nd_theme::Preset::Fluent;
+        let nd_adwaita::ButtonFills { rest, hover, active, .. } = nd_adwaita::button::flat(ink, on);
         let emit = self.backend.state.borrow().events.emitter(toolbar);
         let wake = self.wake.clone();
         let tab_id = p.id.clone();
@@ -1766,13 +1740,13 @@ impl Build<'_> {
         let row = if let Some(tab) = selected.filter(|_| element_id == ElementId::Integer(id.0)) {
             let ink = self.ink_text();
             let face = if theme.preset == nd_theme::Preset::Fluent {
-                crate::selection::underline(theme.accent, px(1.))
+                nd_adwaita::selection::underline(theme.accent, px(1.))
             } else {
-                div().rounded(theme.radius.md).bg(nd_theme::color::with_alpha(ink, ink.a * 0.1))
+                nd_adwaita::list::selected(nd_theme::color::with_alpha(ink, ink.a * 0.1), theme.radius.md)
             };
             // Toolbar tabs may be grouped, centred or interleaved with other items.
             let bounds = self.backend.bounds.clone();
-            crate::selection::track_at(tab, face, self.selection_time(), None, move |_| {
+            nd_adwaita::selection::track_at(tab, face, self.selection_time(), None, move |_| {
                 let b = bounds.borrow().get(&tab).copied()?;
                 Some(gpui::Bounds::new(
                     gpui::point(px(b.origin.x), px(b.origin.y)),
@@ -1941,8 +1915,7 @@ impl Build<'_> {
         }
         let mode = self.search_mode(field);
         // GtkSearchBar: 6 px around the entry over a 1 px line of `--headerbar-shade-color`.
-        let shade =
-            nd_theme::color::with_alpha(gpui::rgb(0x000006).into(), if self.theme().is_dark() { 0.36 } else { 0.12 });
+        let shade = self.theme().shade_header;
         Some(
             div()
                 .w_full()

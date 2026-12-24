@@ -7,8 +7,10 @@
 //! controls through [`NativeTheme`]).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use nd_core::WindowId;
+use nd_core::time::Instant;
 use nd_gpui::gpui::Hsla;
 
 use crate::color::contrast;
@@ -80,6 +82,28 @@ pub struct ThemeRegistry {
     app_theme: Theme,
     window_themes: HashMap<WindowId, Theme>,
     generation: u64,
+    fades: bool,
+    fade: Option<Fade>,
+}
+
+/// A change of colours on its way.
+#[derive(Clone, Debug)]
+struct Fade {
+    /// The registry as it was, a fade it was in the middle of standing still.
+    from: Arc<ThemeRegistry>,
+    /// The frame that first showed it.
+    start: Option<Instant>,
+    /// How far it is, eased.
+    t: f32,
+}
+
+/// How many changes can overlap. A colour dragged in a picker starts a fade on every move; past
+/// this the oldest has faded to nothing that shows.
+const OVERLAP: usize = 3;
+
+/// The fades under `registry`, each started before the last had ended.
+fn overlapping(registry: &ThemeRegistry) -> usize {
+    std::iter::successors(registry.fade.as_ref(), |f| f.from.fade.as_ref()).count()
 }
 
 impl Default for ThemeRegistry {
@@ -106,6 +130,8 @@ impl ThemeRegistry {
             ),
             window_themes: HashMap::new(),
             generation: 0,
+            fades: false,
+            fade: None,
         };
         this.recompute();
         this
@@ -113,6 +139,65 @@ impl ThemeRegistry {
 
     pub fn preset(&self) -> Preset {
         self.preset
+    }
+
+    /// Whether a change of colours fades in, on GNOME's look: the host that draws the frames turns
+    /// it on and calls [`ThemeRegistry::tick`] on each. The other looks switch at once, as their
+    /// own systems do.
+    pub fn set_fades(&mut self, on: bool) {
+        self.fades = on;
+        if !on && self.fade.take().is_some() {
+            self.show();
+        }
+    }
+
+    /// Takes over `next`, whose colours fade in from the ones on screen.
+    pub fn replace(&mut self, next: ThemeRegistry) {
+        let from = std::mem::replace(self, next);
+        self.fades = from.fades;
+        self.fade_from(from);
+    }
+
+    /// Moves a fade on to `now` and says whether there is more of it to come.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let Some(fade) = &mut self.fade else { return false };
+        let length = self.app_theme.motion.fast.as_secs_f32();
+        let t = now.duration_since(*fade.start.get_or_insert(now)).as_secs_f32() / length.max(f32::EPSILON);
+        // Ease-out quad: most of the change in the first frames, so it reads as immediate.
+        fade.t = 1. - (1. - t.min(1.)).powi(2);
+        if t >= 1. {
+            self.fade = None;
+        }
+        self.show();
+        self.fade.is_some()
+    }
+
+    fn fade_from(&mut self, mut from: ThemeRegistry) {
+        self.fade = None;
+        let same = |a: &ThemeRegistry, b: &ThemeRegistry| {
+            let windows: std::collections::HashSet<_> = a.windows.keys().chain(b.windows.keys()).collect();
+            let theme = |r: &ThemeRegistry, w: Option<WindowId>| {
+                let theme = r.resolve(&r.stack(w));
+                (theme.palette, theme.scheme)
+            };
+            theme(a, None) == theme(b, None) && windows.into_iter().all(|w| theme(a, Some(*w)) == theme(b, Some(*w)))
+        };
+        let fades = self.fades
+            && self.preset == Preset::Adwaita
+            && from.preset == self.preset
+            && self.os.metrics.reduce_motion != Some(true);
+        if fades {
+            if same(self, &from) {
+                self.fade = from.fade.take();
+            } else {
+                if overlapping(&from) >= OVERLAP {
+                    from.fade = None;
+                    from.show();
+                }
+                self.fade = Some(Fade { from: Arc::new(from), start: None, t: 0. });
+            }
+        }
+        self.show();
     }
 
     /// Bumped on every change; hosts compare it to know when to redraw.
@@ -139,8 +224,12 @@ impl ThemeRegistry {
 
     pub fn set_os(&mut self, os: OsTheme) {
         if self.os != os {
+            let before = self.fades.then(|| self.clone());
             self.os = os;
             self.recompute();
+            if let Some(before) = before {
+                self.fade_from(before);
+            }
         }
     }
 
@@ -212,7 +301,11 @@ impl ThemeRegistry {
 
     /// The theme of a subtree with `refinement` set, inside `window`.
     pub fn resolve_subtree(&self, window: Option<WindowId>, refinement: &ThemeRefinement) -> Theme {
-        self.resolve(&refinement.over(&self.stack(window)))
+        let theme = self.resolve(&refinement.over(&self.stack(window)));
+        match &self.fade {
+            Some(fade) => Theme::between(fade.from.resolve_subtree(window, refinement), theme, fade.t),
+            None => theme,
+        }
     }
 
     /// Resolves one complete override stack against the source chain.
@@ -270,9 +363,16 @@ impl ThemeRegistry {
 
     fn recompute(&mut self) {
         self.generation += 1;
-        self.app_theme = self.resolve(&self.stack(None));
-        let windows: Vec<WindowId> = self.windows.keys().copied().collect();
-        self.window_themes = windows.into_iter().map(|w| (w, self.resolve(&self.stack(Some(w))))).collect();
+        self.show();
+    }
+
+    fn show(&mut self) {
+        let plain = ThemeRefinement::default();
+        self.app_theme = self.resolve_subtree(None, &plain);
+        let mut windows: Vec<WindowId> = self.windows.keys().copied().collect();
+        // A window whose override just went still comes from it.
+        windows.extend(self.fade.iter().flat_map(|f| f.from.window_themes.keys()));
+        self.window_themes = windows.into_iter().map(|w| (w, self.resolve_subtree(Some(w), &plain))).collect();
     }
 }
 
@@ -349,6 +449,54 @@ mod tests {
         r.set_os(os);
         assert_eq!(r.app_theme().accent, hex("#0a84ff"));
         assert_eq!(r.app_native(), NativeTheme { appearance: None, accent: None, radius_scale: 1., font: None });
+    }
+
+    #[test]
+    fn a_change_of_colours_fades_in_and_lays_nothing_out_twice() {
+        use std::time::Duration;
+        let palette = |primary: &str| {
+            let file = format!(r##"{{"mode":"dark","colors":{{"primary":"{primary}","surface":"#101418"}}}}"##);
+            Some(MatugenTheme::parse(&file).unwrap())
+        };
+        let mut shown = ThemeRegistry::new(Preset::Adwaita);
+        shown.set_fades(true);
+        let old = shown.app_theme().clone();
+        let mut next = shown.clone();
+        next.set_matugen(palette("#adc6ff"));
+        let new = next.app_theme().clone();
+        shown.replace(next);
+        assert_eq!(shown.app_theme().surface.base, old.surface.base, "no flash of the new colours");
+        assert_eq!(shown.app_theme().text_styles, new.text_styles);
+        let start = Instant::now();
+        assert!(shown.tick(start));
+        assert!(shown.tick(start + Duration::from_millis(60)));
+        let mid = shown.app_theme().surface.base;
+        assert!(mid.l < old.surface.base.l && mid.l > new.surface.base.l);
+        assert!(shown.resolve_subtree(None, &ThemeRefinement::new()).is_fading());
+
+        // A second change picks up from the colour on screen.
+        let mut next = shown.clone();
+        next.set_fades(false);
+        next.set_matugen(palette("#ffb4ab"));
+        shown.replace(next);
+        assert!(crate::color::close(shown.app_theme().surface.base, mid));
+        let start = Instant::now();
+        shown.tick(start);
+        assert!(!shown.tick(start + Duration::from_millis(500)));
+        assert_eq!(shown.app_theme().accent, hex("#ffb4ab"));
+        assert!(!shown.app_theme().is_fading());
+    }
+
+    #[test]
+    fn a_change_of_colours_is_at_once_without_animations_and_on_the_other_looks() {
+        for (preset, reduce_motion) in [(Preset::Adwaita, Some(true)), (Preset::Fluent, None)] {
+            let mut shown = ThemeRegistry::new(preset);
+            shown.set_fades(true);
+            let metrics = SystemMetrics { reduce_motion, ..Default::default() };
+            shown.set_os(OsTheme { scheme: Some(Scheme::Dark), metrics, ..Default::default() });
+            assert!(!shown.app_theme().is_fading(), "{preset:?}");
+            assert_eq!(shown.app_theme().surface.base, Palette::baked_for(preset, Scheme::Dark).surface);
+        }
     }
 
     #[test]

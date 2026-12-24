@@ -1576,6 +1576,10 @@ impl Inner {
             self.backend.laid.borrow_mut().running.remove(&this);
         }
 
+        if self.backend.state.borrow_mut().theme.tick(Instant::now()) {
+            window.request_animation_frame();
+        }
+
         let state = self.backend.state.borrow();
         // The frame above can close this window, whose OS window stays until the next pump.
         let root = state.windows.get(&id).and_then(|w| w.root).filter(|root| state.nodes.contains_key(root));

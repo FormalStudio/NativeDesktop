@@ -359,6 +359,9 @@ impl Application {
                 }
                 init(cx);
                 crate::theme::sync(cx);
+                if let Some(backend) = cx.backend_as::<crate::gpui_backend::GpuiBackend>() {
+                    backend.set_theme_fades(!nd_theme::dwerg_session());
+                }
             },
             move |sender| {
                 let jobs = sender.clone();
@@ -452,14 +455,14 @@ mod sources {
         if let Some(path) = &files.toml {
             let send = send.clone();
             let watcher = ThemeFileWatcher::spawn(path, theme_toml::parse, move |theme| {
-                send(Box::new(move |app| update_registry(app, |r| r.set_user(theme))));
+                send(Box::new(move |app| update_registry(app, |r| r.set_user(theme.unwrap_or_default()))));
             });
             watchers.extend(watcher.map_err(|e| eprintln!("nd: watching {}: {e}", path.display())).ok());
         }
         if let Some(path) = &files.matugen {
             let send = send.clone();
             let watcher = ThemeFileWatcher::spawn(path, MatugenTheme::parse, move |theme| {
-                send(Box::new(move |app| update_registry(app, |r| r.set_matugen(Some(theme)))));
+                send(Box::new(move |app| update_registry(app, |r| r.set_matugen(theme))));
             });
             watchers.extend(watcher.map_err(|e| eprintln!("nd: watching {}: {e}", path.display())).ok());
         }

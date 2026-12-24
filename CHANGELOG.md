@@ -5,6 +5,25 @@ and the one it moves to.
 
 ## Unreleased
 
+- The Linux look is drawn by a crate of its own, `nd-adwaita`, which the Dwerg desktop uses too
+  (`docs/dev/adwaita.md`). What changes in an app:
+  - At scale 1.25 and 1.5 rings, outlines and knobs are even and hairlines are whole pixels.
+  - The focus ring takes the accent as it reads on its ground, at 3:1. Buttons, toggles and entries
+    have it inside their edge, as libadwaita 1.10 does.
+  - A suggested button gets darker under the pointer instead of lighter, and the labels of destructive
+    buttons and placeholders are a shade stronger, so all of them read at 4.5:1 in every state.
+  - Settings groups have libadwaita's soft shadow instead of a line, and the shadows of popovers,
+    dialogs and toasts are GNOME's.
+  - A flat toggle button that is on has 10% of the text color behind it, as in GNOME, not 16%.
+  - The radio dot is 8 px, the mark of a mixed checkbox a round 12x4 bar, and a slider's knob 20 px.
+  - A disabled switch or checkbox no longer shows its track through its knob or mark, and a short
+    progress bar no longer sticks out of its trough.
+- On the Adwaita look a new theme or accent fades in over 200 ms in open windows.
+- In a Dwerg session apps take their colors from the desktop's own palette file, live.
+- New theme tokens: `surface.osd`, `text.on_osd` and `shadow`, with the `theme.toml` keys
+  `surface.osd`, `text.on_osd` and `shadow.base`.
+- A box shadow with a spread grows its corners by it, as CSS has it.
+
 - Text on Linux is drawn as GTK 4 draws it: the same weight on dark and light, the same grid
   fitting and baseline, and narrower Adwaita Sans above 14 pt. Symbolic icons lose the same
   correction, so they are lighter on dark too.

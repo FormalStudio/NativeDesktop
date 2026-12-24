@@ -15,6 +15,9 @@
     "error": { "light": "{{colors.error.light.hex}}", "dark": "{{colors.error.dark.hex}}" },
     "secondary_container": { "light": "{{colors.secondary_container.light.hex}}", "dark": "{{colors.secondary_container.dark.hex}}" },
     "green": { "light": "{{colors.green.light.hex}}", "dark": "{{colors.green.dark.hex}}" },
-    "yellow": { "light": "{{colors.yellow.light.hex}}", "dark": "{{colors.yellow.dark.hex}}" }
+    "yellow": { "light": "{{colors.yellow.light.hex}}", "dark": "{{colors.yellow.dark.hex}}" },
+    "inverse_surface": { "light": "{{colors.inverse_surface.light.hex}}", "dark": "{{colors.inverse_surface.dark.hex}}" },
+    "inverse_on_surface": { "light": "{{colors.inverse_on_surface.light.hex}}", "dark": "{{colors.inverse_on_surface.dark.hex}}" },
+    "shadow": { "light": "{{colors.shadow.light.hex}}", "dark": "{{colors.shadow.dark.hex}}" }
   }
 }

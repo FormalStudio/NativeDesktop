@@ -14,13 +14,18 @@ fn accent(theme: &MatugenTheme) -> String {
     nd_theme::color::to_hex(theme.palettes.light.accent.expect("accent"))
 }
 
+/// What a change left: the accent, or nothing once the file is gone.
+fn shown(theme: Option<MatugenTheme>) -> String {
+    theme.as_ref().map_or_else(|| "none".into(), accent)
+}
+
 #[test]
 fn reads_writes_skips_half_files_and_survives_renames() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("theme.json");
     std::fs::write(&path, json("#111111")).unwrap();
     let (tx, rx) = mpsc::channel();
-    let _watcher = ThemeFileWatcher::spawn(&path, MatugenTheme::parse, move |t| tx.send(accent(&t)).unwrap()).unwrap();
+    let _watcher = ThemeFileWatcher::spawn(&path, MatugenTheme::parse, move |t| tx.send(shown(t)).unwrap()).unwrap();
     let next = || rx.recv_timeout(Duration::from_secs(3)).expect("a theme within 3 s");
 
     assert_eq!(next(), "#111111", "the file is read at start");
@@ -38,6 +43,15 @@ fn reads_writes_skips_half_files_and_survives_renames() {
 
     std::fs::write(&path, json("#555555")).unwrap();
     assert_eq!(next(), "#555555", "the watch survived the rename");
+
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(next(), "none", "a removed file takes its theme with it");
+    std::fs::write(&path, json("#555555")).unwrap();
+    assert_eq!(next(), "#555555", "and is read again when it is back");
+
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, json("#666666")).unwrap();
+    assert_eq!(next(), "#666666", "a file replaced in two steps never shows as gone");
 }
 
 /// The opens of `name` under `dir` that another watch on the same directory sees.
@@ -71,7 +85,7 @@ fn reading_the_file_reads_nothing_again_and_a_write_does() {
     let path = dir.path().join("theme.json");
     std::fs::write(&path, json("#111111")).unwrap();
     let (tx, rx) = mpsc::channel();
-    let _watcher = ThemeFileWatcher::spawn(&path, MatugenTheme::parse, move |t| tx.send(accent(&t)).unwrap()).unwrap();
+    let _watcher = ThemeFileWatcher::spawn(&path, MatugenTheme::parse, move |t| tx.send(shown(t)).unwrap()).unwrap();
     assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap(), "#111111");
 
     let (_watch, opens) = count_opens(dir.path(), "theme.json");
@@ -105,7 +119,7 @@ fn a_symlinked_file_is_read_through_writes_and_retargets() {
     let path = shell.join("theme.json");
     std::os::unix::fs::symlink(a.join("one.json"), &path).unwrap();
     let (tx, rx) = mpsc::channel();
-    let _watcher = ThemeFileWatcher::spawn(&path, MatugenTheme::parse, move |t| tx.send(accent(&t)).unwrap()).unwrap();
+    let _watcher = ThemeFileWatcher::spawn(&path, MatugenTheme::parse, move |t| tx.send(shown(t)).unwrap()).unwrap();
     // Following a retargeted link restarts the FSEvents stream, which takes seconds on a busy Mac.
     let next = || rx.recv_timeout(Duration::from_secs(10)).expect("a theme within 10 s");
     assert_eq!(next(), "#111111");

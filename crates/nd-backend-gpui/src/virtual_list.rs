@@ -161,7 +161,7 @@ struct Scroll {
 
 #[derive(Default)]
 struct Highlight {
-    slide: crate::selection::Slide,
+    slide: nd_adwaita::selection::Slide,
     last: Option<(HighlightKey, f64)>,
 }
 
@@ -325,7 +325,7 @@ pub(crate) struct SelectionTarget {
     pub index: usize,
     pub bounds: Rc<RefCell<HashMap<NodeId, Rect>>>,
     pub radius: Option<Pixels>,
-    pub coverage: crate::selection::Coverage,
+    pub coverage: nd_adwaita::selection::Coverage,
 }
 
 pub(crate) struct VirtualList {
@@ -359,6 +359,7 @@ pub(crate) struct VirtualList {
     pub focus: crate::forms::Sink,
     /// The marquee's band.
     pub accent: Hsla,
+    pub on_accent: Hsla,
     /// The keyboard focus ring, 2 px wide.
     pub ring_color: Hsla,
     pub ring_inner: Option<Hsla>,
@@ -743,7 +744,7 @@ impl gpui::Element for VirtualList {
                         .px(px(5.))
                         .rounded_full()
                         .bg(self.accent)
-                        .text_color(gpui::white())
+                        .text_color(self.on_accent)
                         .text_size(px(12.))
                         .flex()
                         .items_center()
@@ -1203,7 +1204,7 @@ impl gpui::Element for VirtualList {
             }
             if let Some(edges) = self.edges {
                 let (offset, max) = prepainted.scrolled;
-                crate::scrollbar::paint_adwaita_edges(window, view, edges, offset, max);
+                nd_adwaita::scroll::paint_edges(window, view, edges, offset, max);
                 #[cfg(target_os = "linux")]
                 crate::overshoot::paint(
                     window,

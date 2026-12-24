@@ -2,11 +2,14 @@
 //! `Segmented`, radio buttons for `Radio`. Every pick reports [`SelectChanged`]; the selected
 //! option shown is the prop's.
 
+use nd_adwaita::check;
+use nd_adwaita::selection::{track, underline};
+use nd_adwaita::{Pointer, group};
 use nd_components::Mapping;
 use nd_components::forms::*;
 use nd_core::NodeId;
 use nd_gpui::gpui::{
-    self, App, ElementId, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement,
+    self, App, ElementId, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use nd_theme::color::with_alpha;
@@ -15,10 +18,9 @@ use nd_gpui::gpui::prelude::FluentBuilder as _;
 
 use super::glyph::{Glyph, glyph};
 use super::text::{menu_item, popover};
-use super::toggle::{check_label_gap, elevation_edge, focus_visual, pressable, ring};
+use super::toggle::{check_label_gap, elevation_edge, focus_visual, pressable, ring, words};
 use super::{Ctl, FormLook, Sink, with_style};
 use crate::render::Build;
-use crate::selection::{track, underline};
 
 /// The pop-up's menu while open.
 #[derive(Default)]
@@ -300,35 +302,14 @@ fn segmented(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &m
     if look.preset == nd_theme::Preset::Fluent {
         return selector_bar(id, p, ctl, b);
     }
-    let inset = px(3.);
     // AdwToggleGroup nests its toggles inside its own 9 px corners; elsewhere the group grows
     // around the control radius.
     let adwaita = look.preset == nd_theme::Preset::Adwaita;
-    let (group_radius, segment_radius) =
-        if adwaita { (look.radius, look.radius - inset) } else { (look.radius + inset, look.radius) };
+    let (inset, edge) = (group::inset(&look), look.grid.snap(px(2.)));
     let raised = if adwaita {
-        // The active toggle: the card colour (white, or 20% white on dark) under the
-        // toast's two-layer shadow.
-        let shade = |a: f32| gpui::hsla(240. / 360., 1., 0.012, a);
-        let fill = if look.text.l > 0.5 { with_alpha(gpui::white(), 0.2) } else { gpui::white() };
-        div().rounded(segment_radius).bg(fill).shadow(vec![
-            gpui::BoxShadow {
-                color: shade(0.07),
-                offset: gpui::point(px(0.), px(1.)),
-                blur_radius: px(3.),
-                spread_radius: px(1.),
-                inset: false,
-            },
-            gpui::BoxShadow {
-                color: shade(0.03),
-                offset: gpui::point(px(0.), px(2.)),
-                blur_radius: px(6.),
-                spread_radius: px(2.),
-                inset: false,
-            },
-        ])
+        group::active(&look)
     } else {
-        div().rounded(segment_radius).bg(look.raised).shadow(vec![gpui::BoxShadow {
+        div().rounded(look.radius).bg(look.raised).shadow(vec![gpui::BoxShadow {
             color: gpui::hsla(0., 0., 0., 0.12),
             offset: gpui::point(px(0.), px(1.)),
             blur_radius: px(2.),
@@ -337,21 +318,15 @@ fn segmented(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &m
         }])
     };
     let index = if adwaita { p.selected.saturating_mul(2) } else { p.selected };
-    let mut group = track((p.selected < p.options.len()).then_some(index), raised, b.selection_time())
+    let bar = track((p.selected < p.options.len()).then_some(index), raised, b.selection_time());
+    let mut group = group::track(&look, bar)
+        .when(!adwaita, |g| g.rounded(look.radius + inset))
         .id(ElementId::Integer(id.0))
         .role(gpui::Role::RadioGroup)
         .aria_label(name(p))
-        .flex()
-        .flex_row()
-        .h(look.control_height)
-        .p(inset - px(2.))
-        .rounded(group_radius)
-        .bg(look.fill)
-        .border_2()
-        .border_color(if ctl.ring() { look.focus_ring } else { gpui::transparent_black() })
-        .text_size(look.text_size)
-        .natural_line_height(look.line_height)
-        .text_color(look.text);
+        .p(inset - edge)
+        .border(edge)
+        .border_color(if ctl.ring() { look.focus_ring } else { gpui::transparent_black() });
     for (index, option) in p.options.iter().enumerate() {
         let selected = index == p.selected;
         let mut segment = div()
@@ -359,25 +334,25 @@ fn segmented(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &m
             .role(gpui::Role::RadioButton)
             .aria_label(option.clone())
             .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
-            .flex()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .px(if adwaita { px(8.) } else { look.padding_x })
-            .rounded(segment_radius)
-            .whitespace_nowrap()
             .child(face(p, index, look.text));
         segment = titled(segment, p, index, &b.theme());
-        if adwaita {
-            // AdwToggleGroup's toggles are bold buttons.
-            segment = segment.font_weight(gpui::FontWeight::BOLD);
-        }
+        segment = if adwaita {
+            group::toggle(&look, segment)
+        } else {
+            segment
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .px(look.padding_x)
+                .rounded(look.radius)
+                .whitespace_nowrap()
+        };
         if p.enabled {
             let sink = ctl.sink.clone();
-            // libadwaita's toggles hover at 7% of the text colour over the group's 10%.
-            let hover = if adwaita { with_alpha(look.text, look.text.a * 0.07) } else { look.fill_hover };
+            let (hover, pressed) = group::toggle_fills(&look);
+            let hover = if adwaita { hover } else { look.fill_hover };
             if adwaita && !selected {
-                let pressed = with_alpha(look.text, look.text.a * 0.16);
                 segment = segment.active(move |s| s.bg(pressed));
             }
             segment = segment.cursor(look.cursor).when_hover_bg(!selected, hover).on_click(move |_, window, cx| {
@@ -387,9 +362,7 @@ fn segmented(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &m
         }
         // A hairline between two unchecked toggles, 6 px short of the group's edges.
         if adwaita && index > 0 {
-            let shown = !selected && index - 1 != p.selected;
-            let line = if shown { with_alpha(look.text, look.text.a * 0.15) } else { gpui::transparent_black() };
-            group = group.child(div().flex_none().w(px(1.)).my(px(3.)).bg(line));
+            group = group.child(group::divider(&look, !selected && index - 1 != p.selected));
         }
         group = group.child(segment);
     }
@@ -403,7 +376,7 @@ fn segmented(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &m
 
 fn radio(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
     let (ctl, _) = b.ctl(id, p.enabled, window, cx, || ());
-    let look = ctl.look;
+    let (look, opacity) = if p.enabled { (ctl.look, 1.) } else { ctl.look.faint(b.backdrop()) };
     let mut group = div()
         .id(ElementId::Integer(id.0))
         .role(gpui::Role::RadioGroup)
@@ -419,45 +392,11 @@ fn radio(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
     for (index, option) in p.options.iter().enumerate() {
         let selected = index == p.selected;
         let hover_group = format!("nd-radio-{index}");
-        let [rest, hover, pressed] = look.radio_mark.unwrap_or([px(6.); 3]);
-        let (fill, fill_hover, fill_active) = if selected {
-            (look.accent, look.accent_hover, look.accent_active)
-        } else {
-            (look.check_fill[0], look.check_fill[1], look.check_fill[2])
+        let pointer = if p.enabled { Pointer::over(hover_group.clone()) } else { Pointer::REST };
+        let dot = match look.radio_mark {
+            Some(sizes) => fluent_radio(&look, selected, sizes, ink, &pointer),
+            None => check::radio(&look, selected, &pointer),
         };
-        // An unselected button's mark is there at no size, for the press to grow.
-        let mut mark = div().id("mark").size(if selected { rest } else { px(0.) }).rounded_full().bg(ink);
-        let mut dot = div()
-            .id("dot")
-            .size(look.check_size)
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .border(look.check_stroke_width)
-            .border_color(if selected { look.accent } else { look.check_stroke })
-            .bg(fill);
-        if p.enabled && look.radio_mark.is_some() {
-            // WinUI's mark grows under the pointer and shrinks while pressed; an unselected
-            // button shows only its fill under the pointer, and the pressed mark on the
-            // pressed fill inside a fainter ring while pressed.
-            let ring = look.check_stroke_active.unwrap_or(look.check_stroke);
-            dot = dot.group_hover(hover_group.clone(), move |s| s.bg(fill_hover));
-            if selected {
-                mark = mark
-                    .group_hover(hover_group.clone(), move |s| s.size(hover))
-                    .group_active(hover_group.clone(), move |s| s.size(pressed));
-                dot = dot.group_active(hover_group.clone(), move |s| s.bg(fill_active));
-            } else {
-                // GPUI gives a div the hitbox its press state needs only with a hover style or a
-                // listener, so the mark carries an empty hover style.
-                mark = mark
-                    .group_hover(hover_group.clone(), |s| s)
-                    .group_active(hover_group.clone(), move |s| s.size(pressed));
-                dot = dot.group_active(hover_group.clone(), move |s| s.bg(fill_active).border_color(ring));
-            }
-        }
-        let dot = dot.children((selected || look.radio_mark.is_some()).then_some(mark));
         let mut item = div()
             .id(ElementId::Integer(index as u64))
             .group(hover_group)
@@ -470,7 +409,7 @@ fn radio(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
             .min_h(look.toggle_row)
             .gap(check_label_gap(&look))
             .child(ring(look, selected && ctl.ring(), look.check_size / 2., dot))
-            .child(option.clone());
+            .child(words(&look, option.clone(), p.enabled, opacity));
         if p.enabled {
             let sink = ctl.sink.clone();
             item = item.cursor(look.cursor).on_click(move |_, window, cx| {
@@ -483,9 +422,43 @@ fn radio(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
     let group = if p.enabled {
         pressable(group, &ctl).on_key_down(arrows(ctl.sink.clone(), p.selected, p.options.len()))
     } else {
-        group.opacity(look.disabled_opacity)
+        group.opacity(opacity)
     };
     with_style(group, &p.style).into_any_element()
+}
+
+/// WinUI's radio button, its mark `sizes` across at rest, hovered and pressed. The mark grows under
+/// the pointer and shrinks while pressed; an unselected button shows only its fill under the
+/// pointer, and the pressed mark on the pressed fill inside a fainter ring while pressed.
+fn fluent_radio(
+    look: &FormLook,
+    selected: bool,
+    [rest, hover, pressed]: [Pixels; 3],
+    ink: gpui::Hsla,
+    pointer: &Pointer,
+) -> gpui::Stateful<gpui::Div> {
+    let [fill, fill_hover, fill_active] =
+        if selected { [look.accent, look.accent_hover, look.accent_active] } else { look.check_fill };
+    // An unselected button's mark is there at no size, for the press to grow.
+    let mark = div().id("mark").size(if selected { rest } else { px(0.) }).rounded_full().bg(ink);
+    let mark = pointer.style(mark, move |s| if selected { s.size(hover) } else { s }, move |s| s.size(pressed));
+    let ring = look.check_stroke_active.unwrap_or(look.check_stroke);
+    let dot = div()
+        .id("dot")
+        .size(look.check_size)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border(look.check_stroke_width)
+        .border_color(if selected { look.accent } else { look.check_stroke })
+        .bg(fill)
+        .child(mark);
+    pointer.style(
+        dot,
+        move |s| s.bg(fill_hover),
+        move |s| if selected { s.bg(fill_active) } else { s.bg(fill_active).border_color(ring) },
+    )
 }
 
 /// A hover fill only where `on`, for segments other than the selected one.

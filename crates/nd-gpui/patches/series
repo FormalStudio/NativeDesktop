@@ -59,3 +59,4 @@
 0057-gpui_linux-drop-files-where-the-pointer-is.patch
 0058-gpui-draw-Linux-text-as-GTK-4-does.patch
 0059-gpui-say-whether-an-intercepted-key-is-held.patch
+0060-gpui-grow-a-shadow-s-corners-with-its-spread.patch

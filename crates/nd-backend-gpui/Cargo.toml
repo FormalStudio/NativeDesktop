@@ -16,6 +16,7 @@ nd-core.workspace = true
 nd-gesture.workspace = true
 nd-ui.workspace = true
 nd-diag.workspace = true
+nd-adwaita.workspace = true
 nd-components.workspace = true
 nd-icons.workspace = true
 nd-theme.workspace = true

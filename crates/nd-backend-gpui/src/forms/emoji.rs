@@ -636,7 +636,7 @@ pub(crate) fn popover(
     });
 
     let active = TABS.iter().position(|tab| picker.query.is_empty() && picker.tab == *tab);
-    let tabs = crate::selection::track(active, div().rounded(look.radius).bg(look.fill_active), host.time)
+    let tabs = nd_adwaita::selection::track(active, div().rounded(look.radius).bg(look.fill_active), host.time)
         .id("nd-emoji-tabs")
         .role(gpui::Role::TabList)
         .flex()
@@ -792,14 +792,8 @@ pub(crate) fn popover(
         .rounded(look.popover_radius)
         .bg(look.popover)
         .border_1()
-        .border_color(look.border)
-        .shadow(vec![gpui::BoxShadow {
-            color: gpui::hsla(0., 0., 0., 0.18),
-            offset: point(px(0.), px(4.)),
-            blur_radius: px(12.),
-            spread_radius: px(0.),
-            inset: false,
-        }])
+        .border_color(look.popover_stroke)
+        .shadow(look.popover_shadows())
         .text_size(look.text_size)
         .text_color(look.text)
         .child(header)

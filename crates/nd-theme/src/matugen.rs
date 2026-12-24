@@ -9,6 +9,8 @@
 //! - per scheme, as `matugen --json hex` dumps it: `{"colors": {"light": {"primary": "#.."}}}`;
 //! - FormalShell's `~/.local/state/formalshell/theme.json`: shadcn keys at the top level next to
 //!   `mode` (`{"mode": "dark", "background": "#..", "primary": "#.."}`), mapped by [`SHADCN_MAP`].
+//! - Dwerg's `~/.local/state/dwerg/theme.json`: any of the first three with Dwerg's own token
+//!   names, mapped by [`DWERG_MAP`].
 //!
 //! Unknown roles and values that are not hex colours are ignored; a file that is not JSON is
 //! an error, so the caller keeps the last good palette.
@@ -40,6 +42,9 @@ pub const ROLE_MAP: &[(&str, &str)] = &[
     ("secondary_container", "selection"),
     ("green", "success"),
     ("yellow", "warning"),
+    ("inverse_surface", "surface.osd"),
+    ("inverse_on_surface", "text.on_osd"),
+    ("shadow", "shadow.base"),
 ];
 
 /// FormalShell's shadcn key to nd token. Only keys that carry the same Material role are
@@ -58,8 +63,35 @@ pub const SHADCN_MAP: &[(&str, &str)] = &[
     ("destructive", "danger"),
 ];
 
-fn tokens_for(role: &str) -> impl Iterator<Item = &'static str> {
-    ROLE_MAP.iter().filter(move |(r, _)| *r == role).map(|(_, t)| *t)
+/// Dwerg's token to nd token. Its `surface` is what a panel or a menu lies on, where Material's is
+/// the window, so its files are told from Material's by `text`, which is no Material role.
+pub const DWERG_MAP: &[(&str, &str)] = &[
+    ("window", "surface.base"),
+    ("view", "surface.view"),
+    ("sidebar", "surface.sidebar"),
+    ("card", "surface.raised"),
+    ("surface", "surface.overlay"),
+    ("border", "separator"),
+    ("text", "text.primary"),
+    ("text-second", "text.secondary"),
+    ("accent", "accent"),
+    ("on-accent", "text.on_accent"),
+    ("selection", "selection"),
+    ("danger", "danger"),
+    ("success", "success"),
+    ("warning", "warning"),
+    ("osd", "surface.osd"),
+    ("on-osd", "text.on_osd"),
+    ("shadow", "shadow.base"),
+];
+
+type Map = &'static [(&'static str, &'static str)];
+
+/// The names a file with these colours uses.
+fn map_of(colors: &serde_json::Map<String, Value>) -> Map {
+    let dwerg = |roles: &serde_json::Map<String, Value>| roles.contains_key("text");
+    let nested = || colors.values().filter_map(Value::as_object).any(dwerg);
+    if dwerg(colors) || nested() { DWERG_MAP } else { ROLE_MAP }
 }
 
 /// A parsed `theme.json`.
@@ -112,9 +144,9 @@ fn color(value: &Value) -> Option<nd_gpui::gpui::Hsla> {
     }
 }
 
-fn set(palette: &mut PaletteRefinement, role: &str, value: &Value) {
+fn set(map: Map, palette: &mut PaletteRefinement, role: &str, value: &Value) {
     let Some(color) = color(value) else { return };
-    for token in tokens_for(role) {
+    for (_, token) in map.iter().filter(|(r, _)| *r == role) {
         palette.set(token, color);
     }
 }
@@ -127,6 +159,7 @@ impl MatugenTheme {
             return Self::parse_shadcn(&root, mode);
         };
         let mut theme = MatugenTheme { mode, palettes: SchemePalettes::default() };
+        let map = map_of(colors);
 
         let per_scheme = colors.keys().any(|k| scheme_named(k).is_some())
             && colors.iter().all(|(k, v)| scheme_named(k).is_none() || v.is_object());
@@ -138,7 +171,7 @@ impl MatugenTheme {
                     continue;
                 }
                 for (role, value) in roles {
-                    set(theme.palettes.get_mut(scheme), role, value);
+                    set(map, theme.palettes.get_mut(scheme), role, value);
                 }
             }
             return Ok(theme);
@@ -150,7 +183,7 @@ impl MatugenTheme {
                     for scheme in [Scheme::Light, Scheme::Dark] {
                         let v = o.get(scheme.name()).or_else(|| o.get("default"));
                         if let Some(v) = v {
-                            set(theme.palettes.get_mut(scheme), role, v);
+                            set(map, theme.palettes.get_mut(scheme), role, v);
                         }
                     }
                 }
@@ -158,10 +191,10 @@ impl MatugenTheme {
                     // A flat file renders `.default`, the desktop's current scheme; with no
                     // `mode` the colours stand for both.
                     match mode {
-                        Some(scheme) => set(theme.palettes.get_mut(scheme), role, flat),
+                        Some(scheme) => set(map, theme.palettes.get_mut(scheme), role, flat),
                         None => {
-                            set(&mut theme.palettes.light, role, flat);
-                            set(&mut theme.palettes.dark, role, flat);
+                            set(map, &mut theme.palettes.light, role, flat);
+                            set(map, &mut theme.palettes.dark, role, flat);
                         }
                     }
                 }
@@ -250,6 +283,35 @@ mod tests {
         assert_eq!(t.palettes.dark.danger, parse_hex("#ffb4ab"));
         assert!(t.palettes.dark.warning.is_none());
         assert!(t.palettes.light.is_empty());
+    }
+
+    #[test]
+    fn dwerg_shape() {
+        let t = MatugenTheme::parse(
+            r##"{"mode":"dark","colors":{"window":"#101014","surface":"#36363a","card":"#47474c","text":"#ffffff",
+            "text-second":"#b8b8ba","accent":"#3584e4","on-accent":"#ffffff","control-hover":"#525256"}}"##,
+        )
+        .unwrap();
+        assert_eq!(t.palettes.dark.surface, parse_hex("#101014"));
+        assert_eq!(t.palettes.dark.surface_overlay, parse_hex("#36363a"), "its surface is a panel's, not a window's");
+        assert_eq!(t.palettes.dark.text_secondary, parse_hex("#b8b8ba"));
+        assert_eq!(t.palettes.dark.accent, parse_hex("#3584e4"));
+        let t = MatugenTheme::parse(
+            r##"{"colors":{"light":{"text":"#222226","surface":"#fafafb"},"dark":{"text":"#ffffff","surface":"#36363a"}}}"##,
+        )
+        .unwrap();
+        assert_eq!(t.palettes.light.surface_overlay, parse_hex("#fafafb"));
+        assert_eq!(t.palettes.dark.text_primary, parse_hex("#ffffff"));
+        assert!(t.palettes.dark.surface.is_none());
+    }
+
+    #[test]
+    fn every_mapped_token_exists() {
+        for (_, token) in ROLE_MAP.iter().chain(DWERG_MAP).chain(SHADCN_MAP) {
+            let mut palette = PaletteRefinement::default();
+            palette.set(token, parse_hex("#123456").unwrap());
+            assert!(!palette.is_empty(), "{token}");
+        }
     }
 
     #[test]

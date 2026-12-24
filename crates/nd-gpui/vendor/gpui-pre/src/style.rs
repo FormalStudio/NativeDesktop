@@ -501,6 +501,15 @@ impl BoxShadow {
         self.inset = true;
         self
     }
+
+    /// The corners of a drop shadow whose element has `corner_radii`. A spread grows a round corner
+    /// with the box, as CSS has it, so the shadow keeps one width around it. A square corner stays
+    /// square.
+    pub(crate) fn drop_corner_radii(&self, corner_radii: Corners<Pixels>) -> Corners<Pixels> {
+        corner_radii.map(|radius| {
+            if *radius > px(0.) { (*radius + self.spread_radius).max(px(0.)) } else { px(0.) }
+        })
+    }
 }
 
 /// How to handle whitespace in text
@@ -1459,6 +1468,21 @@ mod tests {
     use super::*;
 
     use util_macros::perf;
+
+    #[test]
+    fn a_shadow_grows_its_corners_with_its_spread() {
+        let corners = Corners { top_left: px(0.), top_right: px(4.), bottom_right: px(12.), bottom_left: px(12.) };
+        let shadow = |spread| BoxShadow::new(px(0.), px(0.), red()).spread_radius(px(spread));
+        assert_eq!(shadow(0.).drop_corner_radii(corners), corners);
+        assert_eq!(
+            shadow(2.).drop_corner_radii(corners),
+            Corners { top_left: px(0.), top_right: px(6.), bottom_right: px(14.), bottom_left: px(14.) }
+        );
+        assert_eq!(
+            shadow(-6.).drop_corner_radii(corners),
+            Corners { top_left: px(0.), top_right: px(0.), bottom_right: px(6.), bottom_left: px(6.) }
+        );
+    }
 
     #[perf]
     fn test_basic_highlight_style_combination() {

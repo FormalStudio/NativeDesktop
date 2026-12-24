@@ -155,7 +155,7 @@ pub struct GpuiBackend {
     /// Gesture recognition and scroll physics per window.
     pub(crate) gestures: crate::gestures::Gestures,
     /// Controls' fills fading between rest, hover and pressed.
-    pub(crate) fades: crate::fade::Fades,
+    pub(crate) fades: nd_adwaita::Fades<NodeId>,
     /// Drawn scroll bars' state, by scroll view.
     pub(crate) scrollbars: crate::scrollbar::Scrollbars,
     /// When each window redraws next for drawn state that changes on a timer: one timer each.
@@ -259,7 +259,7 @@ impl GpuiBackend {
             menu_bar: Rc::default(),
             lists: Rc::default(),
             gestures: crate::gestures::Gestures::default(),
-            fades: crate::fade::Fades::default(),
+            fades: nd_adwaita::Fades::default(),
             scrollbars: crate::scrollbar::Scrollbars::default(),
             refresh_timers: Rc::default(),
             overlay_exits: crate::overlay::Exits::default(),
@@ -391,9 +391,15 @@ impl GpuiBackend {
     /// The theme registry the windows paint from. Every window redraws.
     pub fn set_theme(&self, registry: ThemeRegistry) {
         let mut state = self.state.borrow_mut();
-        state.theme = registry;
+        state.theme.replace(registry);
         let windows: Vec<WindowId> = state.windows.keys().copied().collect();
         state.dirty.extend(windows);
+    }
+
+    /// Whether a change of colours fades in on GNOME's look, in every window at once. Off until the
+    /// app runs on a display, so what tests and audits read is the settled theme.
+    pub fn set_theme_fades(&self, on: bool) {
+        self.state.borrow_mut().theme.set_fades(on);
     }
 
     /// The platform's light or dark setting, as GPUI reports it.

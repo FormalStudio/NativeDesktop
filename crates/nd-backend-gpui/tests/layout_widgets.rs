@@ -2536,7 +2536,7 @@ mod gate_m6 {
     pub fn gpui_header_controls_take_the_colour_of_their_pane() {
         use nd_theme::Ground;
         use nd_theme::color::{parse_hex, to_hex};
-        let (window, view, side, second) = ("#eeeeee", "#ff00ff", "#ffcc00", "#00ffcc");
+        let (window, view, side, second) = ("#eeeeee", "#ff80ff", "#ffcc00", "#00ffcc");
         // What the content sits on, whether the sidebar and the inspector show, then the colours
         // of the leading controls, "Add", "Go" and the trailing controls.
         for (on, sidebar, inspector, want) in [
