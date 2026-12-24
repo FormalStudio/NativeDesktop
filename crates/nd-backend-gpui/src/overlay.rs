@@ -98,32 +98,69 @@ impl gpui::Render for AdwaitaTip {
             .max_h(room.height.max(px(0.)))
             .overflow_hidden()
             .child(self.text.clone());
-        let mut label = Occluding::passive(label).into_any_element();
-        canvas(
-            move |_, window, cx| {
-                let size = label.layout_as_root(
-                    gpui::size(gpui::AvailableSpace::MaxContent, gpui::AvailableSpace::MaxContent),
-                    window,
-                    cx,
-                );
-                let x = owner.center().x - size.width / 2.;
-                let below = owner.bottom() + px(4.);
-                let above = owner.top() - px(4.) - size.height;
-                let y = if below + size.height <= viewport.height - margin
-                    || above < margin && owner.center().y < viewport.height / 2.
-                {
-                    below
-                } else {
-                    above
-                };
-                let x = x.min(viewport.width - margin - size.width).max(margin);
-                let y = y.min(viewport.height - margin - size.height).max(margin);
-                label.prepaint_at(point(x.round(), y.round()), window, cx);
-                label
-            },
-            |_, mut label, window, cx| label.paint(window, cx),
-        )
+        anchored_tip(label, TipAnchor::Control(owner), viewport, margin)
     }
+}
+
+pub(crate) enum TipAnchor {
+    Control(Bounds<Pixels>),
+    Pointer(gpui::Point<Pixels>),
+}
+
+pub(crate) fn anchored_tip(
+    label: impl IntoElement,
+    anchor: TipAnchor,
+    viewport: gpui::Size<Pixels>,
+    margin: Pixels,
+) -> impl IntoElement {
+    let mut label = Occluding::passive(label).into_any_element();
+    canvas(
+        move |_, window, cx| {
+            let size = label.layout_as_root(
+                gpui::size(gpui::AvailableSpace::MaxContent, gpui::AvailableSpace::MaxContent),
+                window,
+                cx,
+            );
+            let (center, y) = match anchor {
+                TipAnchor::Control(owner) => {
+                    let below = owner.bottom() + px(4.);
+                    let above = owner.top() - px(4.) - size.height;
+                    let y = if below + size.height <= viewport.height - margin
+                        || above < margin && owner.center().y < viewport.height / 2.
+                    {
+                        below
+                    } else {
+                        above
+                    };
+                    (owner.center().x, y)
+                }
+                TipAnchor::Pointer(at) => {
+                    let above = at.y - px(20.) - size.height;
+                    (at.x, if above >= margin { above } else { at.y + px(20.) })
+                }
+            };
+            let x = center - size.width / 2.;
+            let x = x.min(viewport.width - margin - size.width).max(margin);
+            let y = y.min(viewport.height - margin - size.height).max(margin);
+            label.prepaint_at(point(x.round(), y.round()), window, cx);
+            label
+        },
+        |_, mut label, window, cx| label.paint(window, cx),
+    )
+}
+
+pub(crate) fn flyout_enter<E: Styled + IntoElement + 'static>(
+    element: E,
+    id: impl Into<ElementId>,
+    reduce: bool,
+) -> AnyElement {
+    use gpui::AnimationExt as _;
+    if reduce {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(id, gpui::Animation::new(Duration::from_millis(83)), |el, t| el.opacity(t))
+        .into_any_element()
 }
 
 pub(crate) fn wrapped_tip(
@@ -132,7 +169,7 @@ pub(crate) fn wrapped_tip(
     theme: &nd_theme::Theme,
     text: Option<&SharedString>,
 ) -> AnyElement {
-    if theme.preset == nd_theme::Preset::Adwaita
+    if matches!(theme.preset, nd_theme::Preset::Adwaita | nd_theme::Preset::Fluent)
         && let Some(text) = text
     {
         hover_tip(wrapper.id(ElementId::Integer(id.0)), theme, text.clone()).into_any_element()
@@ -147,11 +184,14 @@ pub(crate) fn hover_tip<E: StatefulInteractiveElement + ParentElement>(
     text: SharedString,
 ) -> E {
     use gpui::AppContext as _;
-    if theme.preset != nd_theme::Preset::Adwaita {
+    if !matches!(theme.preset, nd_theme::Preset::Adwaita | nd_theme::Preset::Fluent) {
         let tip = crate::render::FluentTip::of(theme, text);
         return element.tooltip(move |_, cx| cx.new(|_| tip.clone()).into());
     }
-    // GTK centres the tooltip on its owner, independent of where the pointer entered.
+    if theme.preset == nd_theme::Preset::Fluent {
+        let tip = crate::render::FluentTip::of(theme, text);
+        return element.tooltip(move |window, cx| cx.new(|_| tip.clone().at_pointer(window.mouse_position())).into());
+    }
     let owner = Rc::new(std::cell::Cell::new(Bounds::default()));
     let bounds = owner.clone();
     let track = canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full();
@@ -188,6 +228,8 @@ type Placed = Rc<RefCell<std::collections::BTreeMap<usize, Bounds<Pixels>>>>;
 
 /// An open drawn context menu: where, and its items.
 pub(crate) struct MenuOverlay {
+    opened: std::cell::Cell<Option<f64>>,
+    closing: Option<f64>,
     /// The node that asked for it, which its paints are recorded under.
     pub node: NodeId,
     pub at: Point,
@@ -227,6 +269,8 @@ const TYPE_SELECT_PAUSE: Duration = Duration::from_secs(1);
 impl MenuOverlay {
     pub(crate) fn new(node: NodeId, at: Point, above: bool, content: MenuContent) -> Self {
         Self {
+            opened: Default::default(),
+            closing: None,
             node,
             at,
             above,
@@ -635,13 +679,13 @@ impl Build<'_> {
             // WinUI's ToolTip takes the control radius, its flyouts the overlay radius.
             let fluent_tip = props.kind == OverlayKind::Tooltip && theme.preset == nd_theme::Preset::Fluent;
             let radius = if fluent_tip { theme.radius.md } else { theme.radius.lg };
-            content = content.bg(fill).border_1().rounded(radius);
+            content = content.border_1().rounded(radius);
             content = if theme.preset == nd_theme::Preset::Fluent {
                 // SurfaceStrokeColorFlyout and the flyout shadow, as the drawn menus.
                 let look = crate::forms::look::FormLook::fluent(&theme);
                 let (offset, blur) =
                     if fluent_tip { crate::render::TIP_SHADOW } else { (look.popover_shadow.1, look.popover_shadow.2) };
-                content.border_color(look.popover_stroke).shadow(vec![gpui::BoxShadow {
+                look.flyout_surface(content).border_color(look.popover_stroke).shadow(vec![gpui::BoxShadow {
                     color: look.popover_shadow.0,
                     offset: point(px(0.), offset),
                     blur_radius: blur,
@@ -649,7 +693,7 @@ impl Build<'_> {
                     inset: false,
                 }])
             } else {
-                content.border_color(theme.border.subtle).shadow_md()
+                content.bg(fill).border_color(theme.border.subtle).shadow_md()
             };
         }
         let children: Vec<AnyElement> =
@@ -921,8 +965,9 @@ impl Build<'_> {
         buttons: &[MenuButton],
         lit: Option<usize>,
         surface: gpui::Hsla,
-        theme: &nd_theme::Theme,
+        live: bool,
     ) -> gpui::Stateful<gpui::Div> {
+        let theme = &*self.theme();
         let look = crate::forms::FormLook::of(theme);
         let fluent = theme.preset == nd_theme::Preset::Fluent;
         let (hovered, pressed) =
@@ -969,6 +1014,9 @@ impl Build<'_> {
                 fill.bg(theme.accent_fill)
             } else if b.enabled {
                 let fill = if lit { fill.bg(hovered) } else { fill };
+                if !live {
+                    return fill;
+                }
                 fill.group_hover(group.clone(), move |s| s.bg(hovered))
                     .group_active(group.clone(), move |s| s.bg(pressed))
             } else {
@@ -989,6 +1037,9 @@ impl Build<'_> {
                 .when_some(b.selected, |d, on| d.aria_toggled(crate::a11y::toggled(on)))
                 .when(lit, |d| d.aria_focused())
                 .child(fill);
+            if !live {
+                return button;
+            }
             let button = hover_tip(button, theme, b.label.clone());
             if !b.enabled {
                 return crate::a11y::disabled(button, true);
@@ -1003,7 +1054,29 @@ impl Build<'_> {
     }
 
     /// The window's open context menu, drawn above everything, with a light-dismiss backdrop.
-    pub(crate) fn menu(&self, menu: &MenuOverlay, window: &gpui::Window) -> AnyElement {
+    pub(crate) fn menu(&self, active: Option<&MenuOverlay>, window: &gpui::Window) -> Option<AnyElement> {
+        let mut closing = self.backend.closing_menus.borrow_mut();
+        let id = self.window_id;
+        if let Some(menu) = active {
+            closing.remove(&id);
+            return Some(self.menu_view(menu, window, None));
+        }
+        let menu = closing.get_mut(&id)?;
+        let age = self.time - *menu.closing.get_or_insert(self.time);
+        if age >= 0.083
+            || self.backend.platform_reduce_motion() == Some(true)
+            || self.theme().preset != nd_theme::Preset::Fluent
+        {
+            closing.remove(&id);
+            return None;
+        }
+        window.request_animation_frame();
+        Some(self.menu_view(menu, window, Some(1. - (age / 0.083) as f32)))
+    }
+
+    fn menu_view(&self, menu: &MenuOverlay, window: &gpui::Window, fading: Option<f32>) -> AnyElement {
+        let live = fading.is_none();
+        let surface_of = |child| if live { Occluding::surface(child) } else { Occluding::passive(child) };
         let theme = self.theme();
         let marks = crate::nav::Marks::default();
         let (surface, body) = (theme.surface.overlay, theme.type_scale.body);
@@ -1019,11 +1092,11 @@ impl Build<'_> {
         let fluent = (theme.preset == nd_theme::Preset::Fluent).then(|| crate::forms::look::FormLook::fluent(&theme));
         let secondary = theme.text.secondary;
         let list = |id: &'static str| {
-            let list =
-                div().id(id).flex().flex_col().min_w(px(180.)).bg(surface).border_1().text_color(theme.text.primary);
-            let list = list.role(gpui::Role::Menu);
+            let list = div().id(id).flex().flex_col().min_w(px(180.)).border_1().text_color(theme.text.primary);
+            let list = list.when(live, |list| list.role(gpui::Role::Menu));
             let list = match fluent {
-                Some(look) => list
+                Some(look) => look
+                    .flyout_surface(list)
                     .py(px(2.))
                     .text_size(body)
                     // Segoe UI's natural line at 14 px, which a MenuFlyoutItem's TextBlock keeps.
@@ -1037,9 +1110,11 @@ impl Build<'_> {
                         spread_radius: px(0.),
                         inset: false,
                     }]),
-                None => list.py(px(4.)).rounded(theme.radius.md).border_color(theme.border.subtle).shadow_md(),
+                None => {
+                    list.bg(surface).py(px(4.)).rounded(theme.radius.md).border_color(theme.border.subtle).shadow_md()
+                }
             };
-            list.occlude().on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            list.when(live, |list| list.occlude().on_any_mouse_down(|_, _, cx| cx.stop_propagation()))
         };
         let hovered = match fluent {
             Some(look) => look.subtle_hover,
@@ -1104,7 +1179,9 @@ impl Build<'_> {
             if lit {
                 row = row.bg(hovered);
             }
-            if enabled {
+            if !live {
+                row.text_color(ink)
+            } else if enabled {
                 let pressed = match fluent {
                     Some(look) => look.subtle_active,
                     None => theme.hover(surface),
@@ -1121,6 +1198,27 @@ impl Build<'_> {
                 // MenuFlyoutSeparator: full width, 1 px clear of the items' own 2 px margins.
                 Some(_) => line.my(px(1.)).into_any_element(),
                 None => line.my(px(4.)).into_any_element(),
+            }
+        };
+        let animate = fluent.is_some() && self.backend.platform_reduce_motion() != Some(true);
+        let reveal = if animate {
+            let start = menu.opened.get().unwrap_or(self.time);
+            menu.opened.set(Some(start));
+            let t = ((menu.closing.unwrap_or(self.time) - start) / 0.250).clamp(0., 1.) as f32;
+            if t < 1. {
+                window.request_animation_frame();
+            }
+            crate::forms::look::cubic_bezier([0., 0., 0., 1.], t)
+        } else {
+            1.
+        };
+        let present = |level: gpui::Stateful<gpui::Div>, depth: usize| {
+            if let Some(opacity) = fading {
+                level.opacity(if depth == 0 { opacity } else { 1. }).into_any_element()
+            } else if animate && depth > 0 {
+                flyout_enter(level, ElementId::NamedInteger("nd-menu-open".into(), depth as u64), false)
+            } else {
+                level.into_any_element()
             }
         };
         let list = match &menu.content {
@@ -1144,11 +1242,12 @@ impl Build<'_> {
                             && items.iter().any(|i| matches!(i, MenuItem::Action { icon: Some(_), .. })),
                     };
                     let (backend, wake) = (self.backend.clone(), self.wake.clone());
-                    let mut level = list(if depth == 0 { "nd-context-menu" } else { "nd-context-submenu" }).on_hover(
-                        move |hovered: &bool, _, cx| {
-                            backend.point_at_menu_level(window_id, depth, *hovered, wake.clone(), cx)
-                        },
-                    );
+                    let mut level =
+                        list(if depth == 0 { "nd-context-menu" } else { "nd-context-submenu" }).when(live, |list| {
+                            list.on_hover(move |hovered: &bool, _, cx| {
+                                backend.point_at_menu_level(window_id, depth, *hovered, wake.clone(), cx)
+                            })
+                        });
                     let path: Vec<usize> = menu.open.iter().copied().take(depth).collect();
                     for (i, item) in items.iter().enumerate() {
                         let lit = depth == innermost && menu.hot == Some(i);
@@ -1177,8 +1276,8 @@ impl Build<'_> {
                                     lit,
                                     focused: lit,
                                 };
-                                let row = row(i, columns, cell).on_mouse_move(hover(None));
-                                if *enabled {
+                                let row = row(i, columns, cell).when(live, |r| r.on_mouse_move(hover(None)));
+                                if *enabled && live {
                                     let (backend, wake, action) =
                                         (self.backend.clone(), self.wake.clone(), action.boxed_clone());
                                     row.on_click(move |_, _, cx| {
@@ -1207,14 +1306,13 @@ impl Build<'_> {
                                 let (backend, wake) = (self.backend.clone(), self.wake.clone());
                                 let mut target = path.clone();
                                 target.push(i);
-                                let mut row = row(i, columns, cell)
-                                    .aria_expanded(shown)
-                                    .relative()
-                                    .on_mouse_move(hover(Some(i)))
-                                    .on_click(move |_, _, cx| {
-                                        if backend.open_submenu(window_id, target.clone()) {
-                                            wake(cx);
-                                        }
+                                let mut row =
+                                    row(i, columns, cell).aria_expanded(shown).relative().when(live, |r| {
+                                        r.on_mouse_move(hover(Some(i))).on_click(move |_, _, cx| {
+                                            if backend.open_submenu(window_id, target.clone()) {
+                                                wake(cx);
+                                            }
+                                        })
                                     });
                                 if shown && let Some(sub) = child.take() {
                                     // From the row to the menu's outer edge: the row's inset and
@@ -1222,7 +1320,7 @@ impl Build<'_> {
                                     let edge = if fluent.is_some() { px(5.) } else { px(1.) };
                                     row = row.child(Beside {
                                         edge,
-                                        child: Occluding::surface(sub).into_any_element(),
+                                        child: surface_of(sub).into_any_element(),
                                         placed: (menu.placed.clone(), depth + 1),
                                     });
                                 }
@@ -1230,12 +1328,12 @@ impl Build<'_> {
                             }
                             MenuItem::Role(_) => div().into_any_element(),
                             MenuItem::Buttons { label, buttons } => self
-                                .menu_buttons(i, label, buttons, lit.then_some(menu.column), surface, &theme)
-                                .on_mouse_move(hover(None))
+                                .menu_buttons(i, label, buttons, lit.then_some(menu.column), surface, live)
+                                .when(live, |r| r.on_mouse_move(hover(None)))
                                 .into_any_element(),
                         });
                     }
-                    child = Some(level.into_any_element());
+                    child = Some(present(level, depth));
                 }
                 child.expect("a menu has a top level")
             }
@@ -1260,10 +1358,10 @@ impl Build<'_> {
                                 focused: menu.hot == Some(i),
                             };
                             let row = row(i, columns, cell);
-                            if *enabled {
+                            if *enabled && live {
                                 let (backend, wake) = (self.backend.clone(), self.wake.clone());
                                 row.on_click(move |_, _, cx| {
-                                    backend.respond(window_id, Some(i));
+                                    backend.finish_menu(window_id, Some(i));
                                     wake(cx);
                                 })
                                 .into_any_element()
@@ -1273,12 +1371,14 @@ impl Build<'_> {
                         }
                     });
                 }
-                level.into_any_element()
+                present(level, 0)
             }
         };
-        self.record_marks(menu.node, marks.take());
+        if live {
+            self.record_marks(menu.node, marks.take());
+        }
         let shown = menu.shown.clone();
-        let mut list = Occluding::surface(list).into_any_element();
+        let mut list = surface_of(list).into_any_element();
         let at = menu.at;
         let above = menu.above;
         let button = self
@@ -1296,11 +1396,13 @@ impl Build<'_> {
                 );
                 let margin = px(8.) + window.client_inset().unwrap_or_default();
                 let x = px(at.x).min(viewport.width - margin - size.width).max(margin);
+                let mut above = above;
                 let mut y = if above { px(at.y) - size.height } else { px(at.y) };
                 if !above
                     && let Some(button) = button
                     && flip_menu(size.height, px(button.origin.y) - margin, viewport.height - margin - y)
                 {
+                    above = true;
                     y = px(button.origin.y) - size.height;
                 }
                 let y = y.min(viewport.height - margin - size.height).max(margin);
@@ -1312,12 +1414,30 @@ impl Build<'_> {
                     size.width.as_f32(),
                     size.height.as_f32(),
                 )));
-                list
+                // MenuPopupThemeTransition opens from half height. Keep row hit targets
+                // fixed from the first frame, even when the pointer opens a submenu at once.
+                let hidden = (size.height * (0.5 * (1. - reveal))).round();
+                let mask = (hidden > px(0.)).then(|| {
+                    let mut bounds = Bounds::new(point(px(0.), px(0.)), viewport);
+                    if above {
+                        bounds.origin.y = origin.y + hidden;
+                    } else {
+                        bounds.size.height = origin.y + size.height - hidden;
+                    }
+                    gpui::ContentMask { bounds }
+                });
+                (list, mask)
             },
-            |_, mut list, window, cx| list.paint(window, cx),
+            |_, (mut list, mask), window, cx| window.with_content_mask(mask, |w| list.paint(w, cx)),
         )
         .absolute()
         .size_full();
+        if !live {
+            let layer = div().w(viewport.width).h(viewport.height).child(positioned);
+            return deferred(anchored().position(point(px(0.), px(0.))).child(layer))
+                .with_priority(MENU_PRIORITY)
+                .into_any_element();
+        }
         let backend = self.backend.clone();
         let wake = self.wake.clone();
         let backdrop = div()
@@ -1398,44 +1518,36 @@ impl GpuiBackend {
 
     /// Closes the window's context menu and queues `action` for its focused node.
     pub(crate) fn choose(&self, window: WindowId, action: Box<dyn gpui::Action>) {
-        let mut state = self.state.borrow_mut();
-        let menu = state.menus.remove(&window);
-        state.dirty.insert(window);
-        state.actions.push((window, action));
-        drop(state);
-        if let Some((shown, above)) = menu.and_then(|m| Some((m.shown.get()?, m.above))) {
+        let shown = self.state.borrow().menus.get(&window).and_then(|m| Some((m.shown.get()?, m.above)));
+        self.close_menu(window);
+        self.state.borrow_mut().actions.push((window, action));
+        if let Some((shown, above)) = shown {
             self.note_menu(window, shown, above);
         }
     }
 
     pub(crate) fn close_menu(&self, window: WindowId) -> bool {
-        let closed = {
-            let mut state = self.state.borrow_mut();
-            let closed = state.menus.remove(&window);
-            if closed.is_some() {
-                state.dirty.insert(window);
-            }
-            closed
-        };
-        match closed {
-            Some(menu) => {
-                menu.dismissed();
-                true
-            }
-            None => false,
-        }
+        self.finish_menu(window, None)
     }
 
-    /// Closes the window's presenter menu and tells its callback what was picked.
-    fn respond(&self, window: WindowId, row: Option<usize>) {
-        let menu = {
+    fn finish_menu(&self, window: WindowId, row: Option<usize>) -> bool {
+        let mut menu = {
             let mut state = self.state.borrow_mut();
+            let Some(menu) = state.menus.remove(&window) else { return false };
             state.dirty.insert(window);
-            state.menus.remove(&window)
+            menu
         };
-        if let Some(MenuOverlay { content: MenuContent::Rows(_, Some(respond)), .. }) = menu {
+        let response = match &mut menu.content {
+            MenuContent::Rows(_, response) => response.take(),
+            MenuContent::Actions(_) => None,
+        };
+        if menu.opened.get().is_some() {
+            self.closing_menus.borrow_mut().insert(window, menu);
+        }
+        if let Some(respond) = response {
             respond(row);
         }
+        true
     }
 
     /// Pops a menu of `rows` up over `node` at `at` (the node's coordinates) in `window`, drawn
@@ -1690,7 +1802,9 @@ impl GpuiBackend {
                 self.close_menu(window);
             }
             Then::Choose(action) => self.choose(window, action),
-            Then::Respond(row) => self.respond(window, Some(row)),
+            Then::Respond(row) => {
+                self.finish_menu(window, Some(row));
+            }
         }
         true
     }

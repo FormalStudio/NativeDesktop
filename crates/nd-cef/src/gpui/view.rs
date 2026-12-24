@@ -564,12 +564,14 @@ impl OsrView {
         }
         let visible = device(window.content_mask().bounds).intersect(frame);
         let occluders = nd_backend_gpui::occlusion::occluders(window);
+        let snap = |p: Pixels| (p.as_f32() * scale).round() as i32;
+        let hairlines: Vec<(R, i32)> =
+            occluders.iter().filter_map(|o| Some((device(o.bounds), snap(o.hairline?)))).collect();
         let overlays: Vec<(R, bool, bool, bool)> =
             occluders.iter().map(|o| (device(o.bounds), o.draws, o.shadow, o.blocks_input)).collect();
         let r = self.st.borrow().radii;
-        let snap = |p: Pixels| (p.as_f32() * scale).round() as i32;
         let radii = [snap(r.top_left), snap(r.top_right), snap(r.bottom_right), snap(r.bottom_left)];
-        let shape = chrome::shape(frame, visible, &overlays, scale, radii);
+        let shape = chrome::shape(frame, visible, &hairlines, &overlays, scale, radii);
         let cut = shape.cut;
         let had = self.st.borrow().frame.is_some();
         // The snapshot is taken before the overlay's hole is cut, while the page still shows.

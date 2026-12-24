@@ -57,12 +57,16 @@ struct Rig {
 }
 
 fn open() -> Rig {
+    open_sized(WINDOW)
+}
+
+fn open_sized(size: Size) -> Rig {
     let mut cx = TestApp::new();
     let platform = Rc::new(Platform::default());
     cx.set_global(Chrome(platform.clone()));
     notes::actions::init(&mut cx);
     notes::demo::seed(&mut cx);
-    let win = cx.open_window(WINDOW, |window, cx| cx.new(|cx| Notes::new(window, cx)));
+    let win = cx.open_window(size, |window, cx| cx.new(|cx| Notes::new(window, cx)));
     let mut rig = Rig { cx, win, platform };
     rig.size_list();
     rig
@@ -126,6 +130,25 @@ impl Rig {
     fn editor_text(&mut self) -> String {
         self.node("body").value.unwrap_or_default()
     }
+}
+
+#[nd::test]
+fn the_editor_fills_its_pane_up_to_the_readable_width() {
+    let widths = |width| {
+        let mut rig = open_sized(Size { width, ..WINDOW });
+        let pane = rig.node("editor").bounds.expect("laid out");
+        let body = rig.node("body").bounds.expect("laid out");
+        let margins =
+            (body.origin.x - pane.origin.x, pane.origin.x + pane.size.width - body.origin.x - body.size.width);
+        (pane.size.width, body.size.width, margins, rig.cx.theme().spacing.content_width.as_f32())
+    };
+    let (pane, body, _, readable) = widths(WINDOW.width);
+    assert!(pane < readable);
+    assert_eq!(body, pane);
+    let (pane, body, (left, right), readable) = widths(1800.);
+    assert!(pane > readable);
+    assert_eq!(body, readable);
+    assert_eq!(left, right, "centred in the wider pane");
 }
 
 #[nd::test]

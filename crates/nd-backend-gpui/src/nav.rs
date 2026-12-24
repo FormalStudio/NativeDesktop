@@ -623,7 +623,8 @@ pub fn source_tree_view(
     // one, and an icon-only rail when the pane is compact.
     let fluent = theme.preset == Preset::Fluent;
     let adwaita = theme.preset == Preset::Adwaita;
-    let subtle = with_alpha(theme.text.primary, if theme.is_dark() { 0.06 } else { 0.04 });
+    let look = crate::forms::FormLook::of(theme);
+    let subtle = look.subtle_hover;
     let (regular, semibold) = (FontWeight::NORMAL, FontWeight::SEMIBOLD);
     let gap = if fluent {
         px(4.)
@@ -668,7 +669,6 @@ pub fn source_tree_view(
     let index = SourceIndex::new(&props.nodes);
     let actions: HashMap<&SharedString, _> = props.actions.iter().map(|a| (&a.id, a)).collect();
     let visibility = props.action_visibility;
-    let look = crate::forms::FormLook::of(theme);
     // A still frame (goldens, a tree drawn without motion) draws the spinner at its start.
     let spin = motion.map_or(0., |m| (m.now() / look.spinner_seconds).rem_euclid(1.) as f32 * 2. * PI);
     let indent = theme.spacing.lg.as_f32();
@@ -698,7 +698,7 @@ pub fn source_tree_view(
     };
     let pitch = (row_height + gap).as_f32();
     let selected_fill = if fluent {
-        subtle
+        if hovered.is_some() && props.selected.as_ref() == hovered { look.subtle_active } else { subtle }
     } else if adwaita {
         with_alpha(theme.text.primary, theme.text.primary.a * 0.1)
     } else {
@@ -1155,9 +1155,9 @@ pub fn source_tree_view(
             row = wash(row, hover, pointer);
         }
         if fluent {
-            // SubtleFillColorTertiary while pressed.
-            let pressed = with_alpha(theme.text.primary, if theme.is_dark() { 0.039 } else { 0.024 });
-            row = row.active(move |s| s.bg(pressed));
+            let pressed = if selected { gpui::transparent_black() } else { look.subtle_active };
+            let ink = theme.text.secondary;
+            row = row.active(move |s| s.bg(pressed).text_color(ink));
         }
         if let Some(on_input) = on_input.clone() {
             let selectable = node.selectable;

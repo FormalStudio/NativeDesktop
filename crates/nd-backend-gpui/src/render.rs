@@ -1023,29 +1023,39 @@ impl<'a> Build<'a> {
         // step deeper: libadwaita's navigation sidebar tints the row with a tenth of the text
         // colour, WinUI's navigation view with its subtle fill and an accent pill. Other lists
         // keep the pressed control fill.
-        let focus = self.ctl(id, true, window, cx, || ()).0.sink;
+        let control = self.ctl(id, true, window, cx, || ()).0;
+        let focus = control.sink;
         let gutter = (props.inset
             && matches!(props.kind, nd_virtual::ListKind::List | nd_virtual::ListKind::Table(_))
             && theme.preset == Preset::Adwaita
             && !self.in_source_pane(node))
         .then_some(if props.narrow_inset { theme.spacing.narrow_list_gutter } else { theme.spacing.list_gutter });
-        let rest = if props.inset { theme.hover(self.top().background) } else { look.control_active };
+        let fluent_rows = fluent && (props.inset || props.kind == nd_virtual::ListKind::List);
+        let rest = if fluent_rows {
+            look.subtle_hover
+        } else if props.inset {
+            theme.hover(self.top().background)
+        } else {
+            look.control_active
+        };
         let emphasized = if props.inset {
             theme.preset == Preset::Adwaita && focus.ring(window) && !self.in_source_pane(node)
         } else {
             focus.focus.is_focused(window)
         };
-        let mut selection = if emphasized { theme.selection } else { rest };
-        let selection_radius =
-            if props.inset || (theme.preset == Preset::Adwaita && props.kind == nd_virtual::ListKind::Grid) {
-                theme.radius.md
-            } else {
-                px(0.)
-            };
+        let mut selection = if emphasized && !fluent_rows { theme.selection } else { rest };
+        let selection_radius = if fluent_rows
+            || props.inset
+            || (theme.preset == Preset::Adwaita && props.kind == nd_virtual::ListKind::Grid)
+        {
+            theme.radius.md
+        } else {
+            px(0.)
+        };
         let sidebar = crate::virtual_list::SidebarSelection {
             adwaita: theme.preset == Preset::Adwaita,
             inset: gutter.map_or(if fluent { 4. } else { 6. }, Pixels::as_f32),
-            pill: fluent.then_some(theme.accent),
+            fluent_pressed: fluent_rows.then_some(look.subtle_active),
         };
         let mut target = None;
         let outer_cells = self.inset_cells.replace(gutter.is_some());
@@ -1138,7 +1148,13 @@ impl<'a> Build<'a> {
         };
         // Half the selection's step: libadwaita lists hover at a twenty-fifth of the text
         // colour against the tenth they select at.
-        let hover_color = if props.inset { rest.opacity(0.5) } else { theme.hover(self.top().background).opacity(0.6) };
+        let hover_color = if fluent_rows {
+            rest
+        } else if props.inset {
+            rest.opacity(0.5)
+        } else {
+            theme.hover(self.top().background).opacity(0.6)
+        };
         crate::virtual_list::VirtualList {
             node: id,
             props,
@@ -1148,7 +1164,7 @@ impl<'a> Build<'a> {
             wake: self.wake.clone(),
             presenters: self.backend.lists.clone(),
             backend: self.backend.clone(),
-            scrollbar: crate::scrollbar::ScrollbarLook::of(&theme).filter(|look| look.adwaita()),
+            scrollbar: crate::scrollbar::ScrollbarLook::of(&theme),
             window_id: self.window_id,
             selection_color: selection,
             selection_radius,
@@ -1164,7 +1180,8 @@ impl<'a> Build<'a> {
             dark: theme.is_dark(),
             focus,
             accent: theme.accent,
-            ring_color: crate::forms::FormLook::of(&theme).focus_ring,
+            ring_color: control.look.focus_ring,
+            ring_inner: control.look.focus_inner.filter(|_| fluent_rows),
             ring_radius: theme.radius.sm,
         }
         .into_any_element()
@@ -1490,18 +1507,9 @@ impl<'a> Build<'a> {
         let dark = theme.is_dark();
         let (fill, ink) = match &fluent {
             Some(_) if explicit.is_some() || settled => (fill, ink),
-            // AccentFillColorDisabled under TextOnAccentFillColorDisabled.
-            Some(_) if !props.enabled && accent => {
-                if dark {
-                    (with_alpha(gpui::white(), 0.157), with_alpha(gpui::white(), 0.53))
-                } else {
-                    (with_alpha(gpui::black(), 0.216), gpui::white())
-                }
-            }
-            // ControlFillColorDisabled under TextFillColorDisabled.
-            Some(_) if !props.enabled => {
-                let fill = if dark { with_alpha(gpui::white(), 0.043) } else { gpui::rgba(0xf9f9f94d).into() };
-                (fill, theme.disabled(theme.text.primary))
+            Some(f) if !props.enabled => {
+                let off = f.disabled(&theme);
+                if accent { (off.accent, off.on_accent) } else { (off.fill, off.text) }
             }
             // TextOnAccentFillColorSecondary.
             Some(_) if accent => (fill, with_alpha(theme.text.on_accent, if dark { 0.5 } else { 0.7 })),
@@ -1544,6 +1552,9 @@ impl<'a> Build<'a> {
         button = match (glyph, leading) {
             (Some(g), _) if adwaita.is_some() => {
                 button.size(px(34.)).child(crate::forms::glyph::glyph(g, icon, ink, px(1.75)))
+            }
+            (Some(g), _) if fluent.is_some() => {
+                button.size(theme.control.regular).child(crate::forms::glyph::glyph(g, icon, ink, px(1.5)))
             }
             (Some(g), _) => button.size(px(28.)).child(crate::forms::glyph::glyph(g, icon, ink, px(1.75))),
             (None, Some(g)) => button
@@ -1588,6 +1599,18 @@ impl<'a> Build<'a> {
             && let Some(text) = props.tooltip.clone()
         {
             button = crate::overlay::hover_tip(button, &theme, text);
+        }
+        if fluent.is_some() {
+            let (ctl, _) = self.ctl(id, props.enabled, window, cx, || ());
+            if ctl.ring() {
+                button = button.child(crate::forms::toggle::focus_visual(ctl.look, edge_radius));
+            }
+            if props.enabled {
+                button = crate::forms::toggle::pressable(button, &ctl)
+                    .capture_any_mouse_down(|_, window, _| window.prevent_default());
+            } else {
+                self.backend.fades.forget(id);
+            }
         }
         if !props.enabled {
             return crate::a11y::disabled(button, true).into_any_element();
@@ -1827,11 +1850,9 @@ pub(crate) fn fluent_bezel(
 /// 320 wide, on the control radius with the flyout stroke and [`TIP_SHADOW`].
 #[derive(Clone)]
 pub(crate) struct FluentTip {
+    pointer: Option<gpui::Point<Pixels>>,
     text: gpui::SharedString,
-    fill: gpui::Hsla,
-    ink: gpui::Hsla,
-    stroke: gpui::Hsla,
-    shadow: gpui::Hsla,
+    look: crate::forms::FormLook,
     family: gpui::SharedString,
 }
 
@@ -1841,33 +1862,37 @@ pub(crate) struct FluentTip {
 pub(crate) const TIP_SHADOW: (gpui::Pixels, gpui::Pixels) = (px(2.), px(3.));
 
 impl FluentTip {
+    pub(crate) fn at_pointer(mut self, pointer: gpui::Point<Pixels>) -> Self {
+        self.pointer = Some(pointer);
+        self
+    }
+
     /// A tooltip on the theme's overlay surface, for drawn controls that show one on hover.
     pub(crate) fn of(theme: &nd_theme::Theme, text: gpui::SharedString) -> Self {
         let look = crate::forms::FormLook::fluent(theme);
-        Self {
-            text,
-            fill: theme.surface.overlay,
-            ink: theme.text.primary,
-            stroke: look.popover_stroke,
-            shadow: look.popover_shadow.0,
-            family: theme.fonts.body.family.clone(),
-        }
+        Self { pointer: None, text, look, family: theme.fonts.body.family.clone() }
     }
 }
 
 impl gpui::Render for FluentTip {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let margin = window.client_inset().unwrap_or_default() + px(6.);
+        let viewport = window.viewport_size();
+        let label = div()
             .max_w(px(320.))
+            .when(self.pointer.is_some(), |d| {
+                d.max_w(px(320.).min((viewport.width - margin * 2.).max(px(0.))))
+                    .max_h((viewport.height - margin * 2.).max(px(0.)))
+                    .overflow_hidden()
+            })
             .px(px(9.))
             .pt(px(6.))
             .pb(px(8.))
             .rounded(px(4.))
             .border_1()
-            .border_color(self.stroke)
-            .bg(self.fill)
+            .border_color(self.look.popover_stroke)
             .shadow(vec![gpui::BoxShadow {
-                color: self.shadow,
+                color: self.look.popover_shadow.0,
                 offset: gpui::point(px(0.), TIP_SHADOW.0),
                 blur_radius: TIP_SHADOW.1,
                 spread_radius: px(0.),
@@ -1876,7 +1901,12 @@ impl gpui::Render for FluentTip {
             .font_family(self.family.clone())
             .text_size(px(12.))
             .line_height(px(16.))
-            .text_color(self.ink)
-            .child(self.text.clone())
+            .text_color(self.look.text)
+            .child(self.text.clone());
+        let Some(pointer) = self.pointer else { return label.bg(self.look.popover).into_any_element() };
+        let label = self.look.flyout_surface(label);
+        let label = crate::overlay::flyout_enter(label, "nd-tooltip", cx.reduce_motion());
+        crate::overlay::anchored_tip(label, crate::overlay::TipAnchor::Pointer(pointer), viewport, margin)
+            .into_any_element()
     }
 }

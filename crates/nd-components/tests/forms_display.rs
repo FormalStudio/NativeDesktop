@@ -6,6 +6,7 @@ use common::*;
 use nd_components::form::{FormProps, FormRowProps, FormSectionProps};
 use nd_components::forms::*;
 use nd_components::{ButtonExt, Icon, form, form_section};
+use nd_theme::Preset;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{ActionError, SemanticAction};
 use nd_ui::{Bezel, ButtonProps, ButtonVariant, Role, Size};
@@ -277,12 +278,11 @@ fn form_field_shows_help_until_an_error_replaces_it() {
     let mut rig = Rig::new(Rows::default(), field_view);
     let labels = labels_of(&rig);
     let texts: Vec<_> = labels.iter().map(|l| (l.text.as_ref(), l.text_style, l.tone)).collect();
+    // WinUI field headers are regular weight.
+    let header = if Preset::current() == Preset::Fluent { TextStyle::Body } else { TextStyle::Headline };
     assert_eq!(
         texts,
-        [
-            ("Email", TextStyle::Headline, LabelTone::Primary),
-            ("Used for receipts", TextStyle::Footnote, LabelTone::Secondary)
-        ]
+        [("Email", header, LabelTone::Primary), ("Used for receipts", TextStyle::Footnote, LabelTone::Secondary)]
     );
     assert_eq!(rig.sem("email").placeholder.as_deref(), Some("name@example.com"));
 

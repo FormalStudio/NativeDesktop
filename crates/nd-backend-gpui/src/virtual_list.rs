@@ -66,6 +66,7 @@ pub struct Presenter {
     reported: Vec<RowId>,
     seen: Vec<RowId>,
     highlight: Highlight,
+    pressed_row: Option<RowId>,
     marquee: Option<Marquee>,
     /// A plain press on a row of a multiple selection: it collapses the selection to that row
     /// on release, unless the press became a drag (the group moves together).
@@ -287,6 +288,7 @@ pub(crate) struct VirtualList {
     pub accent: Hsla,
     /// The keyboard focus ring, 2 px wide.
     pub ring_color: Hsla,
+    pub ring_inner: Option<Hsla>,
     pub ring_radius: Pixels,
 }
 
@@ -296,15 +298,16 @@ pub(crate) struct SidebarSelection {
     pub adwaita: bool,
     /// From the list's edges.
     pub inset: f32,
-    /// WinUI's selection indicator at the leading edge, in this colour.
-    pub pill: Option<Hsla>,
+    /// SubtleFillColorTertiary for pressed and selected pointer-over rows.
+    pub fluent_pressed: Option<Hsla>,
 }
 
 impl SidebarSelection {
     fn inner(self, b: Bounds<Pixels>) -> Bounds<Pixels> {
+        let y = if self.fluent_pressed.is_some() { px(2.) } else { px(1.) };
         Bounds::new(
-            point(b.origin.x + px(self.inset), b.origin.y + px(1.)),
-            size((b.size.width - px(self.inset * 2.)).max(px(0.)), (b.size.height - px(2.)).max(px(0.))),
+            point(b.origin.x + px(self.inset), b.origin.y + y),
+            size((b.size.width - px(self.inset * 2.)).max(px(0.)), (b.size.height - y * 2.).max(px(0.))),
         )
     }
 }
@@ -313,7 +316,7 @@ pub(crate) struct Prepainted {
     hitbox: Hitbox,
     /// Indices into `rows` that are painted, with their bounds.
     placed: Vec<(usize, Bounds<Pixels>)>,
-    selected: Vec<Bounds<Pixels>>,
+    selected: Vec<(RowId, Bounds<Pixels>)>,
     disclosures: Vec<(Bounds<Pixels>, bool)>,
     header: Option<Bounds<Pixels>>,
     /// The router's offset and scrollable range this frame.
@@ -526,7 +529,7 @@ impl gpui::Element for VirtualList {
                 self.rows[i].element.prepaint_at(origin, window, cx);
                 let full = Bounds::new(point(view.origin.x, origin.y), size(view.size.width, px(h)));
                 if selected.contains(&p.row) {
-                    sel.push(if grid.is_some() { row_bounds } else { full });
+                    sel.push((p.row, if grid.is_some() { row_bounds } else { full }));
                 }
                 if let Some(files) = &files {
                     use gpui::{
@@ -562,14 +565,14 @@ impl gpui::Element for VirtualList {
         if self.props.selection == Selection::Single
             && !self.props.own_highlight
             && let [row] = self.props.selected.as_slice()
-            && let [b] = sel.as_mut_slice()
+            && let [(_, b)] = sel.as_mut_slice()
             && let Some(index) = handle.0.borrow().index_of(*row)
         {
             if let Some(tile) = &self.target
                 && let Some(r) = tile.bounds.borrow().get(&tile.id)
             {
                 *b = Bounds::new(point(px(r.origin.x), px(r.origin.y)), size(px(r.size.width), px(r.size.height)));
-            } else if self.props.inset {
+            } else if self.props.inset || self.sidebar.fluent_pressed.is_some() {
                 *b = self.sidebar.inner(*b);
             }
             let target = Bounds::new(b.origin - view.origin, b.size);
@@ -598,8 +601,8 @@ impl gpui::Element for VirtualList {
             window.request_animation_frame();
         } else {
             state.highlight = Highlight::default();
-            if self.props.inset {
-                for b in &mut sel {
+            if self.props.inset || self.sidebar.fluent_pressed.is_some() {
+                for (_, b) in &mut sel {
                     *b = self.sidebar.inner(*b);
                 }
             }
@@ -758,8 +761,9 @@ impl gpui::Element for VirtualList {
         // The row under the pointer gets the hover fill, as GTK's navigation lists and boxed
         // tables show it; a move onto another row repaints. A plain list of mixed rows (a page
         // of headers and shelves) leaves hover to the rows themselves.
+        let fluent = self.sidebar.fluent_pressed;
         let hovers = selection != Selection::None
-            && (self.props.inset || matches!(self.props.kind, ListKind::Table(_) | ListKind::Tree));
+            && (fluent.is_some() || self.props.inset || matches!(self.props.kind, ListKind::Table(_) | ListKind::Tree));
         let gutter = self.row_gutter;
         let row_at = move |rows: &[(RowId, Bounds<Pixels>)], at: Point<Pixels>| {
             if !row_span(view_rect, gutter).contains(&at.x.as_f32()) {
@@ -854,6 +858,10 @@ impl gpui::Element for VirtualList {
                     wake(cx);
                 }
                 (MouseButton::Left, Some(row)) if selection != Selection::None => {
+                    if fluent.is_some() {
+                        pick.with(|p| p.pressed_row = Some(row));
+                        window.refresh();
+                    }
                     let dragged = drags && pressed_ids.contains_key(&row);
                     if dragged && let Some((_, b)) = all.iter().find(|(r, _)| *r == row) {
                         pick.with(|p| p.press = Some((row, at, *b)));
@@ -929,6 +937,13 @@ impl gpui::Element for VirtualList {
         });
         let pick = ctx.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture
+                && event.button == MouseButton::Left
+                && fluent.is_some()
+                && pick.with(|p| p.pressed_row.take()).flatten().is_some()
+            {
+                window.refresh();
+            }
             if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
                 return;
             }
@@ -981,31 +996,43 @@ impl gpui::Element for VirtualList {
         });
         let selected_rows: HashSet<RowId> = self.props.selected.iter().copied().collect();
         let own = self.props.own_highlight;
+        let pressed = fluent.and_then(|_| self.presenters.borrow().get(&self.node)?.pressed_row);
         window.with_content_mask(Some(ContentMask { bounds: view }), |window| {
-            if let Some((_, b)) = hovered.filter(|(r, _)| !own && !selected_rows.contains(r)) {
+            if let Some((row, b)) = hovered.filter(|(r, _)| !own && !selected_rows.contains(r)) {
                 let full = Bounds::new(point(view.origin.x, b.origin.y), size(view.size.width, b.size.height));
-                if self.props.inset {
+                if self.props.inset || fluent.is_some() {
                     let inner = self.sidebar.inner(full);
-                    window.paint_quad(fill(inner, self.hover_color).corner_radii(self.selection_radius));
+                    let color = fluent.filter(|_| pressed == Some(row)).unwrap_or(self.hover_color);
+                    window.paint_quad(fill(inner, color).corner_radii(self.selection_radius));
                 } else {
                     window.paint_quad(fill(full, self.hover_color));
                 }
             }
             let radius = self.target.as_ref().and_then(|tile| tile.radius).unwrap_or(self.selection_radius);
-            for b in prepainted.selected.iter().filter(|_| !own) {
-                window.paint_quad(fill(*b, self.selection_color).corner_radii(radius));
-                if self.props.inset
-                    && let Some(pill) = self.sidebar.pill
-                {
+            for (row, b) in prepainted.selected.iter().filter(|_| !own) {
+                let over =
+                    hovered.is_some_and(|(r, bounds)| r == *row && pressed != Some(r) && bounds.contains(&b.center()));
+                let color = fluent.filter(|_| over && self.target.is_none()).unwrap_or(self.selection_color);
+                window.paint_quad(fill(*b, color).corner_radii(radius));
+                if fluent.is_some() && selection != Selection::None && b.size.height > px(8.) {
                     let mark = if self.target.is_some() {
                         let at = point(b.center().x - px(8.), b.bottom() - px(5.));
                         Bounds::new(at, size(px(16.), px(3.)))
                     } else {
-                        let h = px(16.).min(b.size.height - px(8.));
+                        // NavigationView keeps a fixed pill. ListViewItem grows it past
+                        // 56 px and takes 6 px off its height while pressed.
+                        let h = if self.props.inset {
+                            px(16.)
+                        } else {
+                            let available = b.size.height + px(4.);
+                            let height = (available - px(40.)).max(px(16.));
+                            if pressed == Some(*row) { height - px(6.) } else { height }
+                        }
+                        .min(b.size.height - px(4.));
                         let at = point(b.origin.x, b.origin.y + (b.size.height - h) / 2.);
                         Bounds::new(at, size(px(3.), h))
                     };
-                    window.paint_quad(fill(mark, pill).corner_radii(px(1.5)));
+                    window.paint_quad(fill(mark, self.accent).corner_radii(px(1.5)));
                 }
             }
             for (b, expanded) in &prepainted.disclosures {
@@ -1035,7 +1062,9 @@ impl gpui::Element for VirtualList {
                     Ring::Focus => (self.ring_color, self.ring_radius),
                     Ring::Drop => (self.accent, px(6.)),
                 };
-                let (bounds, radius) = if self.props.inset && self.sidebar.adwaita {
+                let (bounds, radius) = if fluent.is_some() && matches!(kind, Ring::Focus) {
+                    (b.inset(px(1.)), self.selection_radius)
+                } else if self.props.inset && self.sidebar.adwaita {
                     (self.sidebar.inner(b), self.selection_radius)
                 } else if self.props.inset && matches!(kind, Ring::Focus) {
                     let inset = px(self.sidebar.inset);
@@ -1059,15 +1088,21 @@ impl gpui::Element for VirtualList {
             {
                 window.paint_quad(row_ring(*b, Ring::Drop));
             }
-            // The keyboard's row carries the ring only where the selection does not already mark
-            // it (a Ctrl+arrow walk), as in Finder: a focused list's selection is its tint, and a
-            // list with no such row draws no ring round its edge.
+            // Finder lets the selection stand in for focus. WinUI always outlines the keyboard row.
             let cursor = self.presenters.borrow().get(&self.node).and_then(|p| p.cursor);
             let placed = cursor
-                .filter(|r| !selected_rows.contains(r))
+                .filter(|r| fluent.is_some() || !selected_rows.contains(r))
                 .and_then(|r| prepainted.placed.iter().find(|(i, _)| self.rows[*i].tag.row == r));
             if let Some((_, b)) = placed.filter(|_| self.focus.ring(window)) {
-                window.paint_quad(row_ring(*b, Ring::Focus));
+                let ring = row_ring(*b, Ring::Focus);
+                if let Some(inner) = self.ring_inner {
+                    let bounds = ring.bounds.inset(px(2.));
+                    window.paint_quad(
+                        gpui::outline(bounds, inner, gpui::BorderStyle::Solid)
+                            .corner_radii((self.selection_radius - px(2.)).max(px(0.))),
+                    );
+                }
+                window.paint_quad(ring);
             }
             if let Some(band) = self.band(view) {
                 window.paint_quad(fill(band, self.accent.opacity(0.2)));
@@ -1165,6 +1200,7 @@ impl Pick {
         let size = gpui::size(bounds.size.width.min(px(240.)), bounds.size.height.min(px(120.)));
         self.with(|p| {
             p.press = None;
+            p.pressed_row = None;
             p.pending = None;
             p.marquee = None;
             p.drag = Some(RowsDrag {

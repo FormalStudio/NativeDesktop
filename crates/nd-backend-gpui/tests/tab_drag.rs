@@ -233,7 +233,10 @@ fn dock(r: &mut Rig, view: &Entity<Docking>, docked: bool) -> Vec<(f32, f32, Opt
     seen
 }
 
-fn open_docking() -> (Rig, Entity<Docking>) {
+/// The display scales the docking tests run at. GPUI's test windows start at 200%.
+const SCALES: [f32; 3] = [1., 1.5, 2.];
+
+fn open_docking(preset: Preset, scale: f32) -> (Rig, Entity<Docking>) {
     unsafe { std::env::set_var("ND_ANIMATION_SLOWDOWN", "4") };
     let mut cx = headless();
     let mut opened = None;
@@ -244,15 +247,28 @@ fn open_docking() -> (Rig, Entity<Docking>) {
             opened = Some((handle.id(), handle.root().clone()));
         })
     });
+    host.backend().set_theme(ThemeRegistry::new(preset));
     settle(&mut cx, &host);
     let (window, view) = opened.expect("window");
+    let mut test = gpui::TestAppContext::single();
+    test.app = cx.app.clone();
+    test.simulate_window_scale_factor_change(host.window_handle(window).expect("window"), scale);
+    settle(&mut cx, &host);
     (Rig { cx, host, window }, view)
 }
 
 /// An edge-reveal sidebar slides when the app docks or undocks it, the page beside it laid out
 /// at one of its two widths on every frame, and only once it is shut does the edge take over.
 pub fn gpui_an_edge_reveal_sidebar_slides_when_it_docks_and_undocks() {
-    let (mut r, view) = open_docking();
+    for preset in [Preset::native(), Preset::Fluent] {
+        for scale in SCALES {
+            slides_when_docking(preset, scale);
+        }
+    }
+}
+
+fn slides_when_docking(preset: Preset, scale: f32) {
+    let (mut r, view) = open_docking(preset, scale);
     for (docked, x, width) in [(false, 0., 800.), (true, 240., 560.)] {
         let seen = dock(&mut r, &view, docked);
         assert!(seen.iter().any(|(x, ..)| *x > 1. && *x < 239.), "the page's edge follows the sidebar: {seen:?}");
@@ -267,7 +283,15 @@ pub fn gpui_an_edge_reveal_sidebar_slides_when_it_docks_and_undocks() {
 /// Docking from the floating panel keeps the sidebar whole where it is while the page's edge
 /// moves out to it, instead of the panel going and the sidebar sliding in from the edge.
 pub fn gpui_a_floating_sidebar_docks_where_it_is() {
-    let (mut r, view) = open_docking();
+    for preset in [Preset::native(), Preset::Fluent] {
+        for scale in SCALES {
+            docks_from_floating(preset, scale);
+        }
+    }
+}
+
+fn docks_from_floating(preset: Preset, scale: f32) {
+    let (mut r, view) = open_docking(preset, scale);
     dock(&mut r, &view, false);
     r.move_to(Point { x: 300., y: 300. });
     r.move_to(Point { x: 2., y: 300. });
@@ -285,6 +309,29 @@ pub fn gpui_a_floating_sidebar_docks_where_it_is() {
     assert_eq!(seen.last().map(|s| (s.0, s.1)), Some((240., 560.)), "docked beside the page");
 }
 
+/// The content pane's stroke is reported where the page beside the sidebar starts, for a native
+/// page filling the pane to leave uncovered, and goes with the sidebar.
+pub fn gpui_the_content_pane_reports_its_stroke_beside_the_sidebar() {
+    for scale in SCALES {
+        let (mut r, view) = open_docking(Preset::Fluent, scale);
+        let strokes = |r: &mut Rig| {
+            let handle = r.host.window_handle(r.window).expect("window");
+            let read = |_, window: &mut gpui::Window, _: &mut gpui::App| {
+                assert_eq!(window.scale_factor(), scale);
+                let occluders = nd_backend_gpui::occlusion::occluders(window);
+                occluders.into_iter().filter(|o| o.hairline.is_some()).map(|o| o.bounds).collect::<Vec<_>>()
+            };
+            r.cx.update_window(handle, read).expect("window")
+        };
+        let page = r.bounds("page").expect("page");
+        let [stroke] = strokes(&mut r)[..] else { panic!("one stroke beside the sidebar") };
+        assert_eq!((stroke.left().as_f32(), stroke.right().as_f32()), (page.origin.x, 800.));
+        assert_eq!(stroke.bottom().as_f32(), page.origin.y + page.size.height);
+        dock(&mut r, &view, false);
+        assert!(strokes(&mut r).is_empty(), "no stroke without the sidebar");
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: Vec<(&str, fn())> = vec![
@@ -295,6 +342,10 @@ fn main() {
             gpui_an_edge_reveal_sidebar_slides_when_it_docks_and_undocks,
         ),
         ("gpui_a_floating_sidebar_docks_where_it_is", gpui_a_floating_sidebar_docks_where_it_is),
+        (
+            "gpui_the_content_pane_reports_its_stroke_beside_the_sidebar",
+            gpui_the_content_pane_reports_its_stroke_beside_the_sidebar,
+        ),
     ];
     let has = |flag: &str| args.iter().any(|a| a == flag);
     if has("--list") {

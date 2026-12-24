@@ -27,6 +27,9 @@ pub struct Occluder {
     pub takes_keys: bool,
     /// It casts a shadow past its bounds, which a surface under it must not cover either.
     pub shadow: bool,
+    /// Only a 1 px line along its top and left edges, rounded between them by this radius: a pane's
+    /// stroke, which a surface filling the pane leaves uncovered.
+    pub hairline: Option<Pixels>,
 }
 
 type Hide = Box<dyn FnOnce()>;
@@ -94,6 +97,21 @@ pub fn occluders(window: &gpui::Window) -> Vec<Occluder> {
             .map(|o| o[above.min(o.len())..].to_vec())
             .unwrap_or_default()
     })
+}
+
+fn record(window: &gpui::Window, occluder: Occluder) -> usize {
+    FRAME.with(|f| {
+        let mut f = f.borrow_mut();
+        let list = f.entry(window.window_handle().window_id()).or_default();
+        list.push(occluder);
+        list.len() - 1
+    })
+}
+
+/// Records the line drawn along the top and left of `bounds`, from its prepaint.
+pub(crate) fn hairline(window: &gpui::Window, bounds: Bounds<Pixels>, radius: Pixels) {
+    let hairline = Some(radius);
+    record(window, Occluder { bounds, draws: false, blocks_input: false, takes_keys: false, shadow: false, hairline });
 }
 
 /// Records its child's bounds as an occluder of its window.
@@ -180,13 +198,9 @@ impl gpui::Element for Occluding {
             blocks_input: self.blocks_input,
             takes_keys: self.takes_keys,
             shadow: self.shadow,
+            hairline: None,
         };
-        let index = FRAME.with(|f| {
-            let mut f = f.borrow_mut();
-            let list = f.entry(window.window_handle().window_id()).or_default();
-            list.push(occluder);
-            list.len() - 1
-        });
+        let index = record(window, occluder);
         self.inner.prepaint(window, cx);
         index
     }

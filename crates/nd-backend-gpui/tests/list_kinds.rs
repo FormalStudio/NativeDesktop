@@ -437,17 +437,22 @@ fn inset_keyboard_ring_matches_the_preset() {
             assert_eq!(at(180, 41), at(24, 60));
             assert_eq!(at(26, 42), bg);
             assert_eq!(at(180, 79), bg);
-        } else {
-            let inset = if preset == Preset::Fluent { 4 } else { 6 };
-            let ring = at(inset, 60);
+        } else if preset == Preset::Fluent {
+            let ring = at(1, 60);
             assert_ne!(ring, bg);
-            assert_eq!(at(inset - 1, 60), bg);
+            assert_eq!(at(2, 60), ring);
+            assert_ne!(at(3, 60), ring);
+            assert_eq!(at(180, 40), bg);
+            assert_eq!(at(180, 41), ring);
+            assert_eq!(at(180, 78), ring);
+            assert_eq!(at(180, 79), bg);
+            assert_eq!(at(1, 41), bg);
+        } else {
+            let ring = at(6, 60);
+            assert_ne!(ring, bg);
+            assert_eq!(at(5, 60), bg);
             assert_eq!(at(180, 40), ring);
             assert_eq!(at(180, 79), ring);
-            if preset == Preset::Fluent {
-                assert_eq!(at(6, 40), ring);
-                assert_ne!(at(4, 40), ring);
-            }
         }
     }
 }
@@ -719,6 +724,17 @@ fn selection_corners_follow_the_view() {
             let at = |x: u32, y: u32| image.get_pixel(x * scale, y * scale);
             let (background, fill) = (at(40, 120), at(40, 40));
             assert_ne!(fill, background);
+            if preset == Preset::Fluent && !grid {
+                assert_eq!(at(3, 40), background);
+                assert_eq!(at(40, 1), background);
+                assert_eq!(at(4, 2), background);
+                assert_eq!(at(9, 2), fill);
+                assert_eq!(at(5, 19), fill);
+                assert_ne!(at(5, 21), fill);
+                assert_ne!(at(5, 58), fill);
+                assert_eq!(at(5, 60), fill);
+                continue;
+            }
             let rounded = grid && preset == Preset::Adwaita;
             assert_eq!(at(0, 0), if rounded { background } else { fill }, "{preset:?}, grid={grid}");
             assert_eq!(at(9, 0), fill);

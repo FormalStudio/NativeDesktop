@@ -80,11 +80,12 @@ pub(crate) fn parent(window: &nd_gpui::gpui::Window) -> Option<HWND> {
 pub(crate) fn shape(
     frame: R,
     visible: Option<R>,
+    hairlines: &[(R, i32)],
     overlays: &[(R, bool, bool, bool)],
     scale: f32,
     radii: [i32; 4],
 ) -> Shape {
-    let s = shape::shape(frame, visible, overlays, scale, radii);
+    let s = shape::shape(frame, visible, hairlines, overlays, scale, radii);
     let cut = s.cut || s.input != s.bounding;
     Shape { bounding: s.input.clone(), input: s.input, cut }
 }

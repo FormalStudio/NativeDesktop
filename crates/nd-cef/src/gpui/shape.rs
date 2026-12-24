@@ -81,11 +81,12 @@ pub(crate) struct Shape {
 
 /// The shape of a page whose window covers `frame` and shows `visible` of it (both in window
 /// coordinates), with its corners (top left, top right, bottom right, bottom left) rounded by
-/// `radii` device pixels, under overlays given as (bounds, draws, casts a shadow, takes the
-/// pointer) at `scale`.
+/// `radii` device pixels, inside `hairlines` given as (bounds, radius), under overlays given as
+/// (bounds, draws, casts a shadow, takes the pointer) at `scale`.
 pub(crate) fn shape(
     frame: R,
     visible: Option<R>,
+    hairlines: &[(R, i32)],
     overlays: &[(R, bool, bool, bool)],
     scale: f32,
     radii: [i32; 4],
@@ -95,6 +96,12 @@ pub(crate) fn shape(
     let mut bounding = vec![visible];
     for corner in corners(frame, radii) {
         bounding = subtract(&bounding, corner);
+    }
+    // Not a `cut`: the pane draws the line over the page's element, which needs no snapshot there.
+    for &(bounds, radius) in hairlines {
+        for hole in hairline(bounds, radius, scale) {
+            bounding = subtract(&bounding, hole);
+        }
     }
     let mut cut = false;
     for &(bounds, draws, shadow, _) in overlays {
@@ -113,6 +120,18 @@ pub(crate) fn shape(
     }
     let local = |rs: Vec<R>| rs.into_iter().map(|r| r.offset(-frame.x, -frame.y)).collect();
     Shape { bounding: local(bounding), input: local(input), cut }
+}
+
+/// The device pixels of a 1 px line along the top and left of `bounds`, and what its rounded
+/// corner leaves outside it.
+fn hairline(bounds: R, radius: i32, scale: f32) -> Vec<R> {
+    // As GPUI snaps a border: half a pixel rounds down, and a line is never thinner than one.
+    let width = ((scale - 0.5).ceil() as i32).max(1);
+    let inner = R::new(bounds.x + width, bounds.y + width, bounds.w - width, bounds.h - width);
+    let mut out = corners(inner, [(radius - width).max(0), 0, 0, 0]);
+    out.push(R::new(bounds.x, bounds.y, bounds.w, width));
+    out.push(R::new(bounds.x, bounds.y, width, bounds.h));
+    out
 }
 
 /// What rounded corners leave out of `frame`: a strip per pixel row at each corner, as wide as
@@ -149,7 +168,7 @@ mod tests {
     #[test]
     fn rounded_corners_leave_the_corner_pixels_out_and_the_edges_in() {
         let frame = R::new(10, 20, 200, 100);
-        let s = shape(frame, Some(frame), &[], 2., [20; 4]);
+        let s = shape(frame, Some(frame), &[], &[], 2., [20; 4]);
         let shows = |x: i32, y: i32| s.bounding.iter().any(|r| r.intersect(R::new(x, y, 1, 1)).is_some());
         for (x, y) in [(0, 0), (199, 0), (0, 99), (199, 99), (3, 3), (196, 96)] {
             assert!(!shows(x, y), "corner pixel {x},{y} shows");
@@ -159,10 +178,10 @@ mod tests {
         }
         assert_eq!(s.input, s.bounding);
         assert!(!s.cut, "corners are not an overlay's hole");
-        let square = shape(frame, Some(frame), &[], 2., [0; 4]);
+        let square = shape(frame, Some(frame), &[], &[], 2., [0; 4]);
         assert_eq!(square.bounding, vec![R::new(0, 0, 200, 100)]);
         // Only the left corners, as for a page with the DevTools docked to its right.
-        let left = shape(frame, Some(frame), &[], 2., [20, 0, 0, 20]);
+        let left = shape(frame, Some(frame), &[], &[], 2., [20, 0, 0, 20]);
         let shows = |x: i32, y: i32| left.bounding.iter().any(|r| r.intersect(R::new(x, y, 1, 1)).is_some());
         assert!(!shows(0, 0) && !shows(0, 99) && shows(199, 0) && shows(199, 99));
     }
@@ -188,7 +207,7 @@ mod tests {
     #[test]
     fn an_overlay_laid_out_to_nothing_cuts_nothing() {
         let frame = R::new(0, 0, 800, 600);
-        let s = shape(frame, Some(frame), &[(R::new(10, 590, 0, 0), true, true, false)], 1., [0; 4]);
+        let s = shape(frame, Some(frame), &[], &[(R::new(10, 590, 0, 0), true, true, false)], 1., [0; 4]);
         assert!(!s.cut);
         assert_eq!(s.bounding, vec![frame]);
     }
@@ -196,7 +215,7 @@ mod tests {
     #[test]
     fn a_modal_backdrop_takes_all_input_and_cuts_nothing() {
         let frame = R::new(0, 40, 800, 560);
-        let s = shape(frame, Some(frame), &[(R::new(0, 0, 800, 600), false, false, true)], 1., [0; 4]);
+        let s = shape(frame, Some(frame), &[], &[(R::new(0, 0, 800, 600), false, false, true)], 1., [0; 4]);
         assert_eq!(s.bounding, vec![R::new(0, 0, 800, 560)]);
         assert!(s.input.is_empty());
         assert!(!s.cut);
@@ -205,7 +224,7 @@ mod tests {
     #[test]
     fn window_chrome_above_the_page_casts_no_shadow_into_it() {
         let frame = R::new(0, 32, 800, 568);
-        let s = shape(frame, Some(frame), &[(R::new(660, 0, 140, 32), true, false, true)], 1., [0; 4]);
+        let s = shape(frame, Some(frame), &[], &[(R::new(660, 0, 140, 32), true, false, true)], 1., [0; 4]);
         assert!(!s.cut);
         assert_eq!(s.bounding, vec![R::new(0, 0, 800, 568)]);
     }
@@ -214,7 +233,7 @@ mod tests {
     fn a_popover_cuts_a_padded_hole_in_window_coordinates() {
         let frame = R::new(100, 100, 400, 300);
         let popover = R::new(150, 120, 100, 50);
-        let s = shape(frame, Some(frame), &[(popover, true, true, true)], 2., [0; 4]);
+        let s = shape(frame, Some(frame), &[], &[(popover, true, true, true)], 2., [0; 4]);
         assert!(s.cut);
         let hole = popover.inflate(24).offset(-100, -100);
         assert!(s.bounding.iter().all(|r| r.intersect(hole).is_none()));
@@ -222,10 +241,38 @@ mod tests {
     }
 
     #[test]
+    fn a_page_filling_a_pane_leaves_the_panes_stroke_uncovered() {
+        // A pane at 240,40 of 560x560 with an 8 px corner, in device pixels at each scale.
+        for (scale, width) in [(1., 1), (1.5, 1), (2., 2)] {
+            let px = |v: f32| (v * scale) as i32;
+            let pane = R::new(px(240.), px(40.), px(560.), px(560.));
+            let s = shape(pane, Some(pane), &[(pane, px(8.))], &[], scale, [0; 4]);
+            let shows = |x: i32, y: i32| s.bounding.iter().any(|r| r.intersect(R::new(x, y, 1, 1)).is_some());
+            let (mid, last) = (pane.w / 2, pane.w - 1);
+            for at in 0..width {
+                assert!(!shows(at, mid) && !shows(mid, at), "the page covers the stroke at {scale}");
+                assert!(!shows(at, last) && !shows(last, at), "the page covers the stroke's ends at {scale}");
+            }
+            assert!(shows(width, mid) && shows(mid, width), "more than the stroke is cut at {scale}");
+            assert!(shows(last, last), "the other edges are cut at {scale}");
+            // The arc's own pixel on the diagonal, and the first whole one inside it.
+            let arc = (px(8.) as f32 * (1. - std::f32::consts::FRAC_1_SQRT_2)) as i32;
+            assert!(!shows(arc, arc), "the page covers the corner's stroke at {scale}");
+            assert!(shows(arc + width + 1, arc + width + 1), "the corner is cut too deep at {scale}");
+            assert!(!s.cut, "a snapshot for a stroke at {scale}");
+            assert_eq!(s.input, s.bounding);
+        }
+        // Under a header the page meets only the left stroke.
+        let (pane, page) = (R::new(240, 40, 560, 560), R::new(240, 88, 560, 512));
+        let s = shape(page, Some(page), &[(pane, 8)], &[], 1., [0; 4]);
+        assert_eq!(s.bounding, vec![R::new(1, 0, 559, 512)]);
+    }
+
+    #[test]
     fn a_page_scrolled_out_of_its_clip_shows_nothing() {
         let frame = R::new(0, 0, 100, 100);
-        assert_eq!(shape(frame, Some(R::new(200, 0, 10, 10)), &[], 1., [0; 4]), Shape::default());
-        let s = shape(frame, Some(R::new(0, 50, 100, 100)), &[], 1., [0; 4]);
+        assert_eq!(shape(frame, Some(R::new(200, 0, 10, 10)), &[], &[], 1., [0; 4]), Shape::default());
+        let s = shape(frame, Some(R::new(0, 50, 100, 100)), &[], &[], 1., [0; 4]);
         assert_eq!(s.bounding, vec![R::new(0, 50, 100, 50)]);
     }
 }

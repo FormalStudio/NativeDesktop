@@ -305,6 +305,14 @@ mod gate_m2 {
     }
 
     pub fn adwaita_hover_tips_follow_their_controls() {
+        check_hover_tips(nd_theme::Preset::Adwaita);
+    }
+
+    pub fn fluent_hover_tips_follow_the_pointer() {
+        check_hover_tips(nd_theme::Preset::Fluent);
+    }
+
+    fn check_hover_tips(preset: nd_theme::Preset) {
         use nd_components::{ButtonExt, Icon, icon_button, scaffold, tab_strip, toolbar};
         use std::time::Duration;
 
@@ -338,7 +346,7 @@ mod gate_m2 {
             })
         });
         let window = window.unwrap();
-        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Adwaita));
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(preset));
         settle(&mut cx, &host);
         let move_to = |cx: &mut HeadlessAppContext, x, y| {
             let at = nd_ui::Point { x, y };
@@ -365,7 +373,23 @@ mod gate_m2 {
             let b = by_test_id(&host, window, id).bounds.unwrap();
             let bottom = b.origin.y + b.size.height;
             let center = b.origin.x + b.size.width / 2.;
-            move_to(&mut cx, b.origin.x + 6., b.origin.y + b.size.height / 2.);
+            let (pointer_x, pointer_y) = (b.origin.x + 6., b.origin.y + b.size.height / 2.);
+            move_to(&mut cx, pointer_x, pointer_y);
+            if preset == nd_theme::Preset::Fluent {
+                cx.advance_clock(Duration::from_secs(1));
+                settle(&mut cx, &host);
+                let tips = passive_tips(&mut cx);
+                let y = if id == "grid" { pointer_y + 20. } else { pointer_y - 20. - 32. };
+                assert!(
+                    tips.iter().any(|tip| (tip.top().as_f32() - y).abs() <= 1.
+                        && (tip.center().x.as_f32() - pointer_x).abs() <= 1.
+                        && tip.size.height == gpui::px(32.)),
+                    "{id}: {b:?}, {tips:?}"
+                );
+                move_to(&mut cx, 20., 315.);
+                assert!(passive_tips(&mut cx).is_empty());
+                continue;
+            }
             let tip = || {
                 let capture = host.job(|app| app.capture(window)).unwrap();
                 let image = image::load_from_memory(&capture.png).unwrap().to_luma8();
@@ -401,6 +425,19 @@ mod gate_m2 {
         }
         let back = by_test_id(&host, window, "back").bounds.unwrap();
         move_to(&mut cx, back.origin.x + 10., back.origin.y + 10.);
+        if preset == nd_theme::Preset::Fluent {
+            cx.advance_clock(Duration::from_secs(1));
+            settle(&mut cx, &host);
+            let tips = passive_tips(&mut cx);
+            assert!(
+                tips.iter().any(|tip| tip.left() >= gpui::px(6.)
+                    && tip.size.width <= gpui::px(320.)
+                    && tip.size.height > gpui::px(32.)
+                    && tip.bottom() == gpui::px(back.origin.y + 10. - 20.)),
+                "{tips:?}"
+            );
+            return;
+        }
         let frame = || image::load_from_memory(&host.job(|app| app.capture(window)).unwrap().png).unwrap().to_luma8();
         let before = frame();
         cx.advance_clock(Duration::from_millis(500));
@@ -461,6 +498,32 @@ mod gate_m2 {
         if let Some((top, bottom)) = edges(&host) {
             assert!(top.abs_diff(bottom) <= 3, "pressed, both edges match: top {top}, bottom {bottom}");
         }
+    }
+
+    pub fn fluent_focus_keeps_absolute_button_position() {
+        struct Floating;
+        impl Render for Floating {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(button("float", "Jump").focusable().absolute().right(px(24.)).bottom(px(36.)))
+            }
+        }
+        let mut cx = headless();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("focus").size(size(px(320.), px(240.)));
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| Floating)).id());
+            })
+        });
+        let window = window.unwrap();
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(nd_theme::Preset::Fluent));
+        settle(&mut cx, &host);
+        let button = || by_test_id(&host, window, "float");
+        let before = button().bounds.unwrap();
+        assert!(cx.update(|cx| host.update(cx, |app| app.focus_id(window, "float"))));
+        settle(&mut cx, &host);
+        assert!(button().focused);
+        assert_eq!(button().bounds, Some(before));
     }
 
     pub fn fluent_access_keys_press_buttons() {
@@ -2441,6 +2504,8 @@ fn main() {
     // libtest-style listing and filtering for nextest, one test per process.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: Vec<(&str, fn())> = vec![
+        ("gate_m2::fluent_focus_keeps_absolute_button_position", gate_m2::fluent_focus_keeps_absolute_button_position),
+        ("gate_m2::fluent_hover_tips_follow_the_pointer", gate_m2::fluent_hover_tips_follow_the_pointer),
         ("gate_m2::adwaita_hover_tips_follow_their_controls", gate_m2::adwaita_hover_tips_follow_their_controls),
         ("gate_m2::gpui_lays_out_the_retained_tree", gate_m2::gpui_lays_out_the_retained_tree),
         ("gate_m2::a_semantic_click_reaches_the_handler", gate_m2::a_semantic_click_reaches_the_handler),

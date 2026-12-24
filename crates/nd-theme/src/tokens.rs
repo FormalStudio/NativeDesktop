@@ -39,9 +39,8 @@ pub struct SurfaceTokens {
     /// banner in an inactive window.
     pub banner: Hsla,
     pub banner_backdrop: Hsla,
-    /// The opaque content layer a window with a backdrop material (Mica) lays beside a
-    /// see-through sidebar and title row, as Windows' own apps do: LayerFillColorDefault over
-    /// the Mica base (measured on the WinUI 3 Gallery: `#272727` dark, `#f9f9f9` light).
+    /// LayerFillColorDefault composited over the Mica fallback for contrast checks and
+    /// opaque windows (`#272727` dark, `#f9f9f9` light).
     pub layer: Hsla,
     /// Toasts and tooltips: libadwaita's dark grey (`#505053`) under white text in both
     /// schemes; the overlay surface on the other looks.
