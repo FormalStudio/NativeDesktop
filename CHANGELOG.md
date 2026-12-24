@@ -60,6 +60,9 @@ and the one it moves to.
   nothing was outlined drops nothing on a list, a source list or a tab strip, and is not passed to
   `on_file_drop`.
 
+- An unoptimised build draws deep trees on a small stack: a component inside another takes about
+  40 KB of it, where it took over 320 KB. 48 of them nested fit the 2 MB of a test's thread.
+
 - The Windows scroll bar widens 0.4 seconds after the pointer reaches it. Before, it stayed thin when
   the bar had been used in the last two seconds.
 

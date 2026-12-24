@@ -766,9 +766,20 @@ impl<'a> Build<'a> {
     /// Builds what `inside` returns with the colours of `ground`, a region of libadwaita's palette.
     /// The other looks have one set for the whole window.
     pub(crate) fn grounded<R>(&self, ground: Ground, inside: impl FnOnce() -> R) -> R {
+        let entered = self.enter_ground(ground);
+        let out = inside();
+        if entered {
+            self.ink.borrow_mut().pop();
+        }
+        out
+    }
+
+    // What a wrapper needs before the children is worked out in a call that has returned when they
+    // are built: in an unoptimised build a theme is kilobytes of stack at every level of the tree.
+    fn enter_ground(&self, ground: Ground) -> bool {
         let mut ink = self.top();
         if ink.theme.preset != Preset::Adwaita {
-            return inside();
+            return false;
         }
         ink.under = ink.theme.surface.base;
         let theme = Rc::new(ink.plain.on_over(ground, ink.under));
@@ -777,9 +788,7 @@ impl<'a> Build<'a> {
         }
         (ink.theme, ink.ground) = (theme, ground);
         self.ink.borrow_mut().push(ink);
-        let out = inside();
-        self.ink.borrow_mut().pop();
-        out
+        true
     }
 
     /// [`Build::grounded`] on `ground`, or `inside` as it is without one.
@@ -800,6 +809,15 @@ impl<'a> Build<'a> {
         what: &str,
         inside: impl FnOnce() -> R,
     ) -> R {
+        self.enter_fill(node, fill, text, what);
+        let out = inside();
+        if let Some(done) = self.ink.borrow_mut().pop() {
+            self.covers.borrow_mut().insert(node, done.background);
+        }
+        out
+    }
+
+    fn enter_fill(&self, node: NodeId, fill: Option<Hsla>, text: Option<Hsla>, what: &str) {
         let mut ink = self.top();
         ink.surface = None;
         ink.owner = Some(node);
@@ -818,11 +836,6 @@ impl<'a> Build<'a> {
             ink.text = text;
         }
         self.ink.borrow_mut().push(ink);
-        let out = inside();
-        if let Some(done) = self.ink.borrow_mut().pop() {
-            self.covers.borrow_mut().insert(node, done.background);
-        }
-        out
     }
 
     /// Records a text run of `node`: `color` or the inherited colour, over `fill` when the run
@@ -868,8 +881,17 @@ impl<'a> Build<'a> {
     /// scope that changes the scheme leaves its surface for the node to paint, so text inside
     /// reads on it.
     fn scoped<R>(&self, node: &Node, inside: impl FnOnce() -> R) -> R {
-        let Some(scope) = scope_of(&node.props) else { return inside() };
-        let Some(refinement) = &scope.theme else { return inside() };
+        let entered = self.enter_scope(node);
+        let out = inside();
+        if entered {
+            self.ink.borrow_mut().pop();
+        }
+        out
+    }
+
+    fn enter_scope(&self, node: &Node) -> bool {
+        let Some(scope) = scope_of(&node.props) else { return false };
+        let Some(refinement) = &scope.theme else { return false };
         let outer = self.top();
         let composed = match &outer.refinement {
             Some(o) => refinement.over(o),
@@ -895,9 +917,7 @@ impl<'a> Build<'a> {
             surface,
             owner: None,
         });
-        let out = inside();
-        self.ink.borrow_mut().pop();
-        out
+        true
     }
 
     pub fn node(&self, id: NodeId, window: &mut gpui::Window, cx: &mut App) -> AnyElement {

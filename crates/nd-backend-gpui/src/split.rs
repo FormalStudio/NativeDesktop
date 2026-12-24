@@ -146,6 +146,13 @@ impl Build<'_> {
 
     fn split(&self, id: NodeId, node: &Node, window: &mut gpui::Window, cx: &mut gpui::App) -> Option<AnyElement> {
         let p = node.props.downcast_ref::<SplitProps>()?;
+        self.painted(id, Some(self.theme().separator), None, "split divider", || ());
+        let panes = node.children.iter().take(2).map(|c| self.node(*c, window, cx)).collect();
+        Some(self.split_frame(id, node, p, panes))
+    }
+
+    /// The split around its built `panes`.
+    fn split_frame(&self, id: NodeId, node: &Node, p: &SplitProps, panes: Vec<AnyElement>) -> AnyElement {
         let horizontal = p.axis == Axis::Horizontal;
         let theme = self.theme();
         let (first, second) = (node.children.first().copied(), node.children.get(1).copied());
@@ -167,7 +174,6 @@ impl Build<'_> {
         });
 
         let line = theme.separator;
-        self.painted(id, Some(line), None, "split divider", || ());
         let divider = div().flex_none().bg(line);
         let divider = if horizontal { divider.w(px(HAIRLINE)).h_full() } else { divider.h(px(HAIRLINE)).w_full() };
 
@@ -221,21 +227,18 @@ impl Build<'_> {
         .absolute()
         .size_0();
 
-        let panes: Vec<AnyElement> = [first, second].into_iter().flatten().map(|c| self.node(c, window, cx)).collect();
         let mut panes = panes.into_iter();
         let mut container = div().size_full().relative().flex().min_w_0().min_h_0();
         container.style().refine(&p.style);
         let container = if horizontal { container.flex_row() } else { container.flex_col() };
-        Some(
-            container
-                .children(panes.next())
-                .child(divider)
-                .children(panes)
-                // The grab overlaps the panes beside the hairline, which may be native pages.
-                .child(crate::occlusion::Occluding::grab(handle))
-                .child(follow)
-                .into_any_element(),
-        )
+        container
+            .children(panes.next())
+            .child(divider)
+            .children(panes)
+            // The grab overlaps the panes beside the hairline, which may be native pages.
+            .child(crate::occlusion::Occluding::grab(handle))
+            .child(follow)
+            .into_any_element()
     }
 
     fn split_pane(
@@ -245,6 +248,11 @@ impl Build<'_> {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> Option<AnyElement> {
+        let children: Vec<AnyElement> = node.children.iter().map(|c| self.node(*c, window, cx)).collect();
+        self.split_pane_frame(node, children)
+    }
+
+    fn split_pane_frame(&self, node: &Node, children: Vec<AnyElement>) -> Option<AnyElement> {
         let p = node.props.downcast_ref::<SplitPaneProps>()?;
         let horizontal = node
             .parent
@@ -259,7 +267,6 @@ impl Build<'_> {
         if let Some(max) = p.max {
             pane = if horizontal { pane.max_w(px(max)) } else { pane.max_h(px(max)) };
         }
-        let children: Vec<AnyElement> = node.children.iter().map(|c| self.node(*c, window, cx)).collect();
         Some(pane.children(children).into_any_element())
     }
 }
