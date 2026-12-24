@@ -1,0 +1,187 @@
+//! Every kind of file read from bytes and from disk, whole, cut short and scrambled. A file may
+//! fail to load; it may not take the test down.
+
+use std::io::Write;
+use std::sync::Arc;
+
+use nd_preview::{Block, Content, Data, load};
+
+/// A one page PDF, 200 by 100 points, with a line across it.
+fn pdf() -> Vec<u8> {
+    let stream = "0 0 1 RG 4 w 10 50 m 190 50 l S";
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << >> >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut starts = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        starts.push(out.len());
+        out.extend(format!("{} 0 obj\n{object}\nendobj\n", i + 1).bytes());
+    }
+    let xref = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", starts.len() + 1).bytes());
+    for at in starts {
+        out.extend(format!("{at:010} 00000 n \n").bytes());
+    }
+    out.extend(format!("trailer << /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF").bytes());
+    out
+}
+
+fn zipped() -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for name in ["photos/one.jpg", "photos/two.jpg", "read me.txt"] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default()).expect("an entry");
+        zip.write_all(name.as_bytes()).expect("written");
+    }
+    zip.finish().expect("a zip").into_inner()
+}
+
+fn tarred() -> Vec<u8> {
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+    let mut header = tar::Header::new_gnu();
+    header.set_size(5);
+    header.set_mode(0o644);
+    header.set_cksum();
+    tar.append_data(&mut header, "src/main.rs", &b"main!"[..]).expect("an entry");
+    tar.into_inner().expect("a tar").finish().expect("a gzip")
+}
+
+/// A tenth of a second of silence.
+fn wav() -> Vec<u8> {
+    let data = vec![0u8; 1600];
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + data.len() as u32).to_le_bytes());
+    out.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    out.extend(8000u32.to_le_bytes());
+    out.extend(16000u32.to_le_bytes());
+    out.extend(b"\x02\0\x10\0data");
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+    out
+}
+
+fn font() -> Vec<u8> {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../nd-os-web/assets/fonts/NotoSans-Regular.ttf");
+    std::fs::read(path).expect("the web's font")
+}
+
+const NOTES: &str = "---\ntitle: Notes\n---\n# Hello\n\n- [x] done\n- [ ] open\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\n```rust\nfn main() {}\n```\n";
+
+fn files() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("page.pdf", pdf()),
+        ("photos.zip", zipped()),
+        ("source.tar.gz", tarred()),
+        ("quiet.wav", wav()),
+        ("letters.ttf", font()),
+        ("notes.md", NOTES.into()),
+        ("numbers.csv", "name;count\n\"a;b\";2\n".into()),
+        ("data.json", format!("{{\"list\":[{}]}}", vec!["1"; 200].join(",")).into_bytes()),
+        ("main.rs", "fn main() {\n    println!(\"hi\");\n}\n".into()),
+        ("page.html", "<script>alert(1)</script>".into()),
+    ]
+}
+
+fn read(name: &str, bytes: Vec<u8>) -> Result<Content, String> {
+    load(&Data::Bytes { key: format!("{name}:{}", bytes.len()), bytes: Arc::from(bytes) }, name, "")
+}
+
+#[test]
+fn each_kind_reads_as_what_it_is() {
+    for (name, bytes) in files() {
+        let content = read(name, bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let right = match (&content, name) {
+            (Content::Pdf(pages), "page.pdf") => pages.len() == 1 && pages.page(0).is_some(),
+            (Content::Archive(l), "photos.zip") => l.total == 3 && l.names.iter().any(|n| n.contains("two.jpg")),
+            (Content::Archive(l), "source.tar.gz") => l.names.iter().any(|n| n.contains("main.rs")),
+            (Content::Audio(tags, file), "quiet.wav") => {
+                file.path.extension().is_some_and(|e| e == "wav")
+                    && tags.duration.is_some_and(|d| (d - 0.1).abs() < 0.02)
+            }
+            (Content::Font(f), "letters.ttf") => f.family.contains("Noto") && f.glyphs > 100,
+            (Content::Markdown(md, source), "notes.md") => {
+                md.front == [("title".to_owned(), "Notes".to_owned())]
+                    && matches!(md.blocks[0], Block::Heading { level: 1, .. })
+                    && source.lines.len() >= 14
+            }
+            (Content::Table(t, _), "numbers.csv") => t.rows == [["name", "count"], ["a;b", "2"]],
+            (Content::Text(t), "data.json") => t.lines.len() > 200,
+            (Content::Text(t), "main.rs") => t.lines.len() == 3,
+            // Markup is shown as its source and never run.
+            (Content::Text(_), "page.html") => true,
+            _ => false,
+        };
+        assert!(right, "{name}: {content:?}");
+    }
+}
+
+#[test]
+fn a_copy_for_the_player_goes_with_its_content() {
+    let Ok(Content::Audio(_, file)) = read("quiet.wav", wav()) else { panic!("audio") };
+    let path = file.path.clone();
+    assert!(path.exists());
+    drop(file);
+    assert!(!path.exists(), "{path:?} is left behind");
+}
+
+#[test]
+fn a_file_on_disk_is_played_from_where_it_is() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("quiet.wav");
+    std::fs::write(&path, wav()).expect("written");
+    let Ok(Content::Audio(_, file)) = load(&Data::Path(path.clone()), "quiet.wav", "") else { panic!("audio") };
+    assert_eq!(file.path, path);
+    drop(file);
+    assert!(path.exists());
+    assert!(matches!(load(&Data::Path(dir.path().into()), "folder", ""), Ok(Content::Nothing)));
+    assert!(load(&Data::Path(dir.path().join("gone")), "gone", "").is_err());
+}
+
+/// What a page or a specimen draws must hold up as well as the reading.
+fn draw(content: &Content) {
+    let source = match content {
+        Content::Pdf(pages) => pages.page(0),
+        Content::Font(f) => Some(f.picture([0, 0, 0, 255])),
+        Content::Image(source) => Some(source.clone()),
+        _ => None,
+    };
+    if let Some(source) = source {
+        use nd_components::media::{DecodeRequest, ImageFit, ImagePipeline};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let request = DecodeRequest::at(source, 64., 64., 1., ImageFit::Contain);
+        ImagePipeline::global().load(request, move |r| {
+            let _ = tx.send(r.is_ok());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(60)).expect("an answer, good or bad");
+    }
+}
+
+#[test]
+fn files_cut_short_or_scrambled_never_panic() {
+    for (name, bytes) in files() {
+        for part in [0, 1, 4, 16, 100, bytes.len() / 3, bytes.len() / 2, bytes.len().saturating_sub(3)] {
+            if let Ok(content) = read(name, bytes[..part.min(bytes.len())].to_vec()) {
+                draw(&content);
+            }
+        }
+        // The same damage each run.
+        let mut seed = 0x9e37_79b9_u32;
+        for round in 0..12 {
+            let mut hurt = bytes.clone();
+            for _ in 0..(8 << (round % 4)) {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let at = seed as usize % hurt.len();
+                hurt[at] ^= (seed >> 8) as u8 | 1;
+            }
+            hurt.push(round);
+            if let Ok(content) = read(name, hurt) {
+                draw(&content);
+            }
+        }
+    }
+}

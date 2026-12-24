@@ -93,6 +93,9 @@ The Gallery shows one page per component. Select a component in its source list,
 
 - `image`: an image with a decode pipeline that sizes to the display and caches the result. On
   macOS, it's layer contents.
+- `image_view`: a picture shown whole, with zoom and pan by pinch, wheel, keyboard, and drag.
+- `nd::preview`: any file in a pane or a preview window, from pictures and video to Markdown and
+  PDF: see [file preview](../guides/preview.md).
 - `player_bar`, `seek_bar`, and `lyrics_view`: transport controls, a seek bar with a buffered
   range, and synced lyrics. No platform has these, so nd paints them from the theme on every OS.
 - `shelf`: a horizontal scroller. On macOS, it has the OS's momentum and rubber band.

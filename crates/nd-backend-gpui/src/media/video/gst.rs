@@ -331,6 +331,11 @@ impl Pipeline {
                 Command::Muted(muted) => {
                     (gst.object_set)(self.playbin, c"mute".as_ptr(), c_int::from(muted), ptr::null::<c_char>())
                 }
+                Command::Volume(volume) => {
+                    // The property is a linear gain; loudness is heard as about its cube root.
+                    let gain = f64::from(volume).powi(3);
+                    (gst.object_set)(self.playbin, c"volume".as_ptr(), gain, ptr::null::<c_char>())
+                }
                 Command::Looping(looping) => self.looping = looping,
                 Command::Seek(seconds) => {
                     self.ended = !self.seek(seconds) && self.ended;

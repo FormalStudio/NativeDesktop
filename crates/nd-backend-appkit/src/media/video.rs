@@ -115,6 +115,8 @@ impl VideoInner {
         if let Some(p) = self.playback.borrow().as_ref() {
             unsafe {
                 p.player.setMuted(props.muted);
+                // A linear gain; loudness is heard as about its cube root.
+                p.player.setVolume(props.volume.powi(3));
                 if let Some((request, seconds)) = props.seek
                     && self.seek.replace(Some(request)) != Some(request)
                 {

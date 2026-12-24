@@ -89,6 +89,9 @@ fn gestures_of(node: &Node) -> Option<&GestureSet> {
     {
         return node.props.downcast_ref::<nd_virtual::ListProps>().map(|l| &l.gestures);
     }
+    if node.props.downcast_ref::<nd_components::ImageViewProps>().is_some() {
+        return Some(&crate::media::image_view::GESTURES);
+    }
     #[cfg(target_os = "linux")]
     if let Some(shelf) = node.props.downcast_ref::<nd_components::ShelfProps>() {
         static SHELVES: std::sync::LazyLock<[[GestureSet; 2]; 2]> = std::sync::LazyLock::new(|| {
@@ -699,6 +702,49 @@ impl Gestures {
         }
     }
 
+    /// Registers the extent of a widget that draws its own content, moves it to `to` when given,
+    /// and returns the offset to draw at, the pull past an edge included.
+    pub fn place(
+        &self,
+        window: WindowId,
+        node: NodeId,
+        set: &GestureSet,
+        viewport: Size,
+        content: Size,
+        to: Option<Point>,
+    ) -> Point {
+        let mut windows = self.windows.borrow_mut();
+        let w = windows.entry(window).or_insert_with(|| self.window_state());
+        w.router.set_scroll_extent(node, set, viewport, content);
+        let Some(s) = w.router.scroller_mut(node) else { return Point::default() };
+        if let Some(to) = to {
+            s.scroll_to(to);
+        }
+        s.offset()
+    }
+
+    /// A drag on `node` moved what it scrolls by `by`, in offset units: `began` takes hold of it
+    /// and `done` lets go, with the speed it has.
+    pub fn pan(&self, window: WindowId, node: NodeId, began: bool, by: Point, done: bool) {
+        let now = self.now();
+        let mut windows = self.windows.borrow_mut();
+        let Some(w) = windows.get_mut(&window) else { return };
+        #[cfg(target_os = "linux")]
+        let adwaita = w.adwaita;
+        let Some(s) = w.router.scroller_mut(node) else { return };
+        if began {
+            #[cfg(target_os = "linux")]
+            if adwaita {
+                s.set_overshoot_scale(1.);
+            }
+            s.begin(now);
+        }
+        s.track(by, None, now);
+        if done {
+            s.end(now);
+        }
+    }
+
     /// A virtualized list's offset in the router as input and flings left it, `None` before the
     /// list is registered.
     pub fn list_offset(&self, window: WindowId, node: NodeId) -> Option<f32> {
@@ -790,6 +836,7 @@ pub(crate) fn deliver(backend: &crate::backend::GpuiBackend, outputs: Vec<Output
     let (mut queued, mut scrolled) = (false, false);
     for output in outputs {
         match output {
+            Output::Event(node, event) if backend.image_view_gesture(node, &event) => scrolled = true,
             Output::Event(node, event) => {
                 emit_gesture(&events.emitter(node), event);
                 queued = true;
@@ -1137,6 +1184,7 @@ mod tests {
             transform: Default::default(),
             hover: None,
             tracks_hover: false,
+            tracks_pointer: false,
             reports_size: false,
             inert: false,
             glides: false,

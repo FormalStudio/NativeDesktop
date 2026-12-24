@@ -87,6 +87,13 @@ on Fedora, `libfreetype6` on Debian and openSUSE). Without it the app logs a war
 nearly the same text: the dot of an `i` or `j` touches the stem at some small sizes, and GNOME's
 `font-hinting` `full` looks like `slight`.
 
+An app that shows files with [`nd::preview`](preview.md), or pictures in formats nd doesn't decode
+itself, loads the host's gdk-pixbuf when it meets one: `libgdk_pixbuf-2.0.so.0`, version 2.44 or
+newer, with glycin's loaders (`gdk-pixbuf2` and `glycin` on Arch). `libheif` and `libjxl` bring AVIF
+and JPEG XL to them. Video and audio need GStreamer's base, good and libav plugins
+(`gst-plugins-base`, `gst-plugins-good` and `gst-libav` on Arch). `bsdtar` from libarchive lists 7z and
+RAR archives. All of these are optional: without one, the preview shows such a file's icon.
+
 ## Windows
 
 `Setup.exe` takes its name, icon, splash, publisher, accent, and shortcuts from `[windows]`, and

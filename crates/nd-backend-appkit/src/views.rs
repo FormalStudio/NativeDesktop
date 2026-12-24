@@ -166,6 +166,8 @@ pub struct LayerIvars {
     stage: Cell<isize>,
     /// Pointer enter and exit are reported here (`.on_hover`).
     hover_emit: RefCell<Option<(nd_ui::events::Emit, crate::events::Wake)>>,
+    /// Pointer movement is reported here (`.on_pointer_move`).
+    move_emit: RefCell<Option<(nd_ui::events::Emit, crate::events::Wake)>>,
     /// The pointer is over the view, which paints its hover look then.
     hovered: Cell<bool>,
     /// Presses are reported here (`.active`).
@@ -205,6 +207,7 @@ impl Default for LayerIvars {
             gestures: RefCell::new(None),
             stage: Cell::new(0),
             hover_emit: RefCell::new(None),
+            move_emit: RefCell::new(None),
             hovered: Cell::new(false),
             press_emit: RefCell::new(None),
             press_at: Cell::new(None),
@@ -378,11 +381,15 @@ define_class!(
             if let Some(old) = self.ivars().tracking.borrow_mut().take() {
                 self.removeTrackingArea(&old);
             }
-            if self.tracks_hover() {
+            let moves = self.ivars().move_emit.borrow().is_some();
+            if self.tracks_hover() || moves {
                 use objc2::AnyThread;
                 use objc2_app_kit::{NSTrackingArea, NSTrackingAreaOptions};
-                let options =
+                let mut options =
                     NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveInKeyWindow;
+                if moves {
+                    options |= NSTrackingAreaOptions::MouseMoved;
+                }
                 // Not InVisibleRect: inside a scroll view's document, visibleRect can reach past
                 // the view, and a card lit up while the pointer was over its neighbour.
                 let area = unsafe {
@@ -409,6 +416,15 @@ define_class!(
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, _event: &NSEvent) {
             self.set_hovered(true);
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            if let Some((emit, wake)) = &*self.ivars().move_emit.borrow() {
+                emit.emit(nd_ui::PointerMoved);
+                wake.wake();
+            }
+            let _: () = unsafe { msg_send![super(self), mouseMoved: event] };
         }
 
         #[unsafe(method(mouseExited:))]
@@ -655,6 +671,12 @@ impl NdLayerView {
         if had != self.tracks_hover() {
             self.updateTrackingAreas();
         }
+    }
+
+    /// Reports pointer movement through `emit` (`.on_pointer_move`); `None` stops.
+    pub(crate) fn set_move_target(&self, target: Option<(nd_ui::events::Emit, crate::events::Wake)>) {
+        *self.ivars().move_emit.borrow_mut() = target;
+        self.updateTrackingAreas();
     }
 
     /// Reports presses through `emit` (`.active`); `None` stops.

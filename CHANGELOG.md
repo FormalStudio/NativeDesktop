@@ -5,6 +5,17 @@ and the one it moves to.
 
 ## Unreleased
 
+- `nd::preview`, behind the `preview` feature, shows a file in a window, a pane or over a window's
+  content: pictures with zoom and pan, video and audio with their controls, PDF, Markdown, source,
+  tables, archives and fonts. See the File preview guide and `examples/preview`.
+- `image_view(source)` shows a picture whole and zooms it about the pointer, with pinch, Ctrl and the
+  wheel, a double click, and pan.
+- Pictures: animated PNG, BMP, ICO, TIFF, QOI, PNM, HDR, DDS and the JPEG inside a RAW file decode,
+  color profiles are converted to sRGB, and AVIF and JPEG XL go through the system's decoder.
+  `ImageSource::drawn` draws a picture at the size it is shown, and `ImageSource::turned` turns one.
+- `video(..).volume(v)`, `Div::on_pointer_move`, `App::defer`, `App::bounds_of` and the icons
+  `Maximize`, `Minimize` and `RotateCcw`.
+- A `label` with styled runs keeps its own `text_size` on the GPUI backend.
 - Text on Linux is drawn as GTK 4 draws it: the same weight on dark and light, the same grid
   fitting and baseline, and narrower Adwaita Sans above 14 pt. Symbolic icons lose the same
   correction, so they are lighter on dark too.

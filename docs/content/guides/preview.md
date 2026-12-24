@@ -1,0 +1,130 @@
++++
+title = "File preview"
+description = "Show pictures, video, audio, PDF, Markdown, source and more with nd::preview, in a window, a pane or over a window's content."
++++
+
+`nd::preview` shows a file: a picture with zoom, a video or a song with its controls, PDF pages,
+rendered Markdown, source with its syntax colored. It is behind the `preview` feature of `nd`:
+
+```toml
+nd = { version = "..", features = ["preview"] }
+```
+
+<!-- docs:example preview -->
+
+One type, `Preview`, has three forms:
+
+| Form | Where it goes | Differences |
+| --- | --- | --- |
+| `Form::Window` | A window of its own, from `nd::preview::open`, as Quick Look and Sushi have | Has a header and a footer, and fullscreen. Plays right away. Space closes it. |
+| `Form::Pane` | An element in the app's window | Has only the content and its controls. Nothing plays until the user asks. Space plays. |
+| `Form::Overlay` | Inside a `cover(..)` over the window's content | Has its own header with a close button. Plays right away. |
+
+Keep the previews in your state:
+
+<!-- docs:snippet examples/preview/src/lib.rs#state -->
+
+<!-- docs:snippet examples/preview/src/lib.rs#new -->
+
+A pane is an element like any other:
+
+<!-- docs:snippet examples/preview/src/lib.rs#pane -->
+
+A window opens over its parent. It is sized for the first item, and after that it keeps the size
+that the user gave it, until the app quits:
+
+<!-- docs:snippet examples/preview/src/lib.rs#open -->
+
+## Items
+
+The app owns the list. An `Item` has an id, a name, and its `Content`:
+
+| `Content` | Shows |
+| --- | --- |
+| `Absent` | The stand-in, if there is one |
+| `Loading(Option<f32>)` | The stand-in under a spinner, or under a ring when the fraction is known |
+| `Failed(reason)` | The reason, and a button that sends `Event::Retry` |
+| `Ready(Data::Path(..))`, `Ready(Data::Bytes { .. })` | The file |
+
+`stand_in` is a thumbnail or a video's poster. With `pixels`, it takes the size the picture will
+have, so nothing moves when the picture arrives. `icon` (a picture, or an `Icon`) and `facts` show
+for a file that has nothing else to show, and the facts also show in the window's footer. Without
+an `icon` the file gets the one of its type.
+
+`set_items` replaces the list at any time. The current item stays current by its id, and it keeps
+its zoom and its playback. If the item is gone, the one now in its place becomes current.
+
+An app with a long list can hand over only the items around the current one and set
+`set_place(Some((3, 120)))` for the footer.
+
+## Events and actions
+
+The preview does nothing to files. It tells the app what the user asked for:
+
+<!-- docs:snippet examples/preview/src/lib.rs#events -->
+
+`Event::Current` is the time to fetch an item's content, and `Event::CannotPlay` says that the
+platform can't decode it. The handler runs after the update that caused the event, so it can change
+the preview.
+
+`set_actions` gives the header its buttons and the content its context menu. `ItemAction::copy()`,
+`save()` and `open(app)` also answer to their keys. An action is disabled until the item's content is
+ready, unless it is `any_state()`. `confirm(action, "Copied", cx)` shows on the button that it
+worked.
+
+## Keys and gestures
+
+| Input | Does |
+| --- | --- |
+| Space | Closes the window, as in Sushi and Quick Look. Plays and pauses in the other forms, unless `set_space_closes(true)`. On a focused button, it presses the button. |
+| Escape | Leaves fullscreen, then closes the window or the overlay |
+| P or K | Plays and pauses |
+| Left, Right | The previous and the next item. With a single item that plays, 5 seconds back and forward. |
+| Shift+Left, Shift+Right | 5 seconds back and forward |
+| Shift+Up, Shift+Down | Louder and quieter |
+| Up, Down | Previous and next item. With one item, they scroll its document. |
+| Page Up, Page Down, Home, End | Scroll a document |
+| M | Mutes |
+| Tab, Shift+Tab | Moves through the buttons |
+| F or F11 | Fullscreen |
+| `+`, `-`, `0`, `1` | Zoom in and out, fit, and 100% |
+| Ctrl+R, Ctrl+Shift+R (Command on macOS) | Turn a picture |
+| Enter, Ctrl+C, Ctrl+S | The open, copy and save actions |
+
+A pinch, or the wheel with Ctrl, zooms pictures, PDF pages, text and Markdown about the pointer.
+Two fingers pan what is zoomed, and past its edge or at fit they swipe to the next item. A double
+click switches between fit and 100%. In a window, it switches a video to fullscreen. Two fingers
+turning by more than 45 degrees turn a picture. Videos don't zoom.
+
+| Input | macOS | Linux on Wayland | Linux on X11 | Windows |
+| --- | --- | --- | --- | --- |
+| Pinch | Yes | Yes | XI 2.4 | Yes |
+| Swipe between items | Yes | Yes | Yes | Yes |
+| Turn | Yes | Yes | XI 2.4 | No |
+
+With reduced motion, items change without sliding, and zoom steps don't animate.
+
+## Formats
+
+The preview reads a file on a thread of its own. It reads text up to a size limit and refuses very
+large PDF files. A damaged file shows its icon and facts.
+
+| Kind | Built in | From the system |
+| --- | --- | --- |
+| Pictures | PNG and APNG, JPEG, GIF, WebP, HEIC and HEIF, TIFF, BMP, ICO, SVG, QOI, PNM, HDR, DDS, and the JPEG inside a camera's RAW file | AVIF, JPEG XL, and what else the system can decode |
+| Video | | What the system plays: GStreamer on Linux, AVFoundation on macOS, Media Foundation on Windows |
+| Audio | Tags and cover art | Playback, as for video |
+| PDF | All pages | |
+| Markdown | Tables, task lists, and front matter, with a switch to the source | |
+| Text and source | Syntax colors for the common languages. HTML shows as source and never runs. | |
+| CSV and TSV | A table, with a switch to the source | |
+| Archives | The names in ZIP, TAR and compressed TAR files | On Linux, other kinds through `bsdtar` |
+| Fonts | A specimen of TTF, OTF and TTC | |
+
+Colors follow the profile in a picture, and pictures are turned the way their EXIF data says.
+Animated AVIF shows its first frame. Office documents and EPUB have no preview. See
+[packaging](packaging.md#linux) for what a Linux package should depend on.
+
+Pictures in Markdown load from paths beside the file. A picture on the web shows as a link, and
+nothing is fetched. A web link opens in the browser. A link to a file shows it in the file manager
+and does not open it.

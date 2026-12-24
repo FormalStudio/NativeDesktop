@@ -928,3 +928,73 @@ fn a_blurred_picture_keeps_its_colour_to_its_edges() {
     let middle = at(20, 20);
     assert!(middle[0] > 30 && middle[0] < 200, "the halves blend across the middle: {middle:?}");
 }
+
+fn whole(source: ImageSource) -> DecodeRequest {
+    DecodeRequest { source, width: 0, height: 0, fit: ImageFit::Contain, tint: None, blur: 0 }
+}
+
+#[test]
+fn a_turned_picture_swaps_its_sides_and_a_full_turn_is_the_picture_itself() {
+    let mut picture = RgbaImage::from_pixel(4, 2, Rgba([0, 0, 0, 255]));
+    picture.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
+    let mut bytes = Vec::new();
+    picture.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png).unwrap();
+    let source = ImageSource::bytes("turn", bytes);
+    let p = pipeline(|_| Err("offline".into()));
+    let turned = source.clone().turned(1);
+    assert_eq!(p.intrinsic_size(&turned), Some((2, 4)));
+    let d = load(&p, whole(turned.clone())).unwrap();
+    assert_eq!((d.width, d.height, d.source_width, d.source_height), (2, 4, 2, 4));
+    assert_eq!(&d.frames[0].rgba[4..8], [255, 0, 0, 255], "the top left corner came to the top right");
+    assert_eq!(turned.clone().turned(3), source);
+    let known = p.best(&turned.turned(1)).expect("turned from the one in memory");
+    assert_eq!((known.width, known.height), (4, 2));
+}
+
+#[test]
+fn a_drawn_picture_is_drawn_at_the_size_it_is_shown() {
+    let source = ImageSource::drawn("page", (100, 50), |w, h| Ok(vec![7; (w * h * 4) as usize]));
+    assert!(source.is_vector());
+    let p = pipeline(|_| Err("offline".into()));
+    assert_eq!(p.intrinsic_size(&source), Some((100, 50)));
+    let request = DecodeRequest { width: 400, height: 400, ..whole(source) };
+    let d = load(&p, request).unwrap();
+    assert_eq!((d.width, d.height, d.source_width), (400, 200, 100));
+    let broken = ImageSource::drawn("broken", (10, 10), |_, _| panic!("no page"));
+    assert!(load(&p, whole(broken)).is_err(), "a panic while drawing is a failure");
+}
+
+#[test]
+fn files_cut_short_or_scrambled_fail_and_take_nothing_with_them() {
+    let mut files = vec![TINY_HEIC.to_vec(), gif(20, 20, 3, 50), png(40, 30)];
+    for format in
+        [ImageFormat::Jpeg, ImageFormat::Bmp, ImageFormat::Tiff, ImageFormat::Ico, ImageFormat::Qoi, ImageFormat::WebP]
+    {
+        let mut out = Vec::new();
+        let picture = image::DynamicImage::from(RgbaImage::from_pixel(40, 30, Rgba([9, 90, 200, 255])));
+        let picture = if format == ImageFormat::Jpeg { picture.to_rgb8().into() } else { picture };
+        picture.write_to(&mut Cursor::new(&mut out), format).unwrap_or_else(|e| panic!("{format:?}: {e}"));
+        assert_eq!(decode(&out, &whole(ImageSource::bytes("x", vec![])), 1 << 24).unwrap().width, 40, "{format:?}");
+        files.push(out);
+    }
+    let p = pipeline(|_| Err("offline".into()));
+    let mut seed = 0x9e37_79b9_u32;
+    for (n, file) in files.iter().enumerate() {
+        for cut in 1..12 {
+            let mut bytes = file[..file.len() * cut / 12].to_vec();
+            if cut % 2 == 0 {
+                bytes = file.clone();
+                for _ in 0..8 {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let at = 12 + (seed >> 8) as usize % (bytes.len() - 12);
+                    bytes[at] = seed as u8;
+                }
+            }
+            let source = ImageSource::bytes(format!("broken-{n}-{cut}"), bytes);
+            let _ = p.intrinsic_size(&source);
+            // Whatever the answer, the worker gives one and goes on.
+            let _ = load(&p, whole(source));
+        }
+    }
+    assert!(load(&p, whole(ImageSource::bytes("good", png(4, 4)))).is_ok());
+}

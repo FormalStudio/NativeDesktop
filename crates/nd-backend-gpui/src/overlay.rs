@@ -603,12 +603,13 @@ pub type MenuResponse = Box<dyn FnOnce(Option<usize>)>;
 
 /// Whether a press at `at` falls on the scrim of the cover `cover`: nothing it holds draws or
 /// takes input there. A container counts through a fill or a gesture of its own, and a picture
-/// fitted inside its box only where it is drawn.
+/// fitted inside its box only where it is drawn, which `picture` says for one that zooms.
 fn on_scrim(
     nodes: &std::collections::HashMap<NodeId, Node>,
     bounds: &std::collections::HashMap<NodeId, Rect>,
     cover: NodeId,
     at: Point,
+    picture: &dyn Fn(NodeId) -> Option<Rect>,
 ) -> bool {
     fn contains(r: &Rect, p: Point) -> bool {
         p.x >= r.origin.x && p.y >= r.origin.y && p.x < r.origin.x + r.size.width && p.y < r.origin.y + r.size.height
@@ -618,6 +619,7 @@ fn on_scrim(
         bounds: &std::collections::HashMap<NodeId, Rect>,
         id: NodeId,
         at: Point,
+        picture: &dyn Fn(NodeId) -> Option<Rect>,
     ) -> bool {
         let Some(node) = nodes.get(&id) else { return false };
         let div = node.props.downcast_ref::<DivProps>();
@@ -653,12 +655,12 @@ fn on_scrim(
                         contains(&Rect { origin, size }, at)
                     }
                 }
-                _ => contains(b, at),
+                _ => contains(b, at) && picture(id).is_none_or(|r| contains(&r, at)),
             },
         });
-        drawn || node.children.iter().any(|c| shows(nodes, bounds, *c, at))
+        drawn || node.children.iter().any(|c| shows(nodes, bounds, *c, at, picture))
     }
-    nodes.get(&cover).is_some_and(|n| !n.children.iter().any(|c| shows(nodes, bounds, *c, at)))
+    nodes.get(&cover).is_some_and(|n| !n.children.iter().any(|c| shows(nodes, bounds, *c, at, picture)))
 }
 
 impl Build<'_> {
@@ -782,7 +784,7 @@ impl Build<'_> {
                     let at = Point { x: event.position.x.as_f32(), y: event.position.y.as_f32() };
                     let on_scrim = {
                         let (state, bounds) = (backend.state.borrow(), backend.bounds.borrow());
-                        on_scrim(&state.nodes, &bounds, id, at)
+                        on_scrim(&state.nodes, &bounds, id, at, &|n| backend.image_view_rect(n))
                     };
                     if event.button == gpui::MouseButton::Left && on_scrim {
                         backend.swallow_release(*window_id);

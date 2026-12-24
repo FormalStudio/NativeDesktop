@@ -235,6 +235,7 @@ impl Render for Scene {
                         .child(text("tail").id("tail")),
                 )
                 .child(div().text_size(px(20.)).child(rich_text([span("big "), span("type").bold()]).id("big")))
+                .child(label("").rich(RichText::new([span("wee "), span("print").bold()])).text_size(px(9.)))
             }
             Kind::Centered => {
                 let log = self.log.clone();
@@ -1690,6 +1691,7 @@ mod gate_m6 {
         let body = o.theme().text_styles[nd_theme::TextStyle::Body].size.as_f32();
         assert_eq!(size_of("draft"), body, "a row's rich text is the body size, as its plain text is");
         assert_eq!(size_of("type"), 20., "rich text takes its parent's size");
+        assert_eq!(size_of("print"), 9., "and a label its own");
         let row = o.node("row").bounds.expect("row");
         let rich = o.node("rich").bounds.expect("rich");
         let tail = o.node("tail").bounds.expect("tail");

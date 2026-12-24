@@ -480,7 +480,7 @@ impl Run {
 }
 
 /// GPUI's default rem, which text with no size of its own is drawn at.
-const REM: f32 = 16.;
+pub(crate) const REM: f32 = 16.;
 
 fn solid(style: &StyleRefinement) -> Option<Hsla> {
     style.background.as_ref().and_then(|f| f.color()).and_then(|b| b.as_solid()).filter(|c| c.a > 0.)
@@ -1443,6 +1443,14 @@ impl<'a> Build<'a> {
             }
             if props.active.is_some() {
                 d = self.reports_presses(d, id);
+            }
+            if props.tracks_pointer {
+                let emit = self.backend.state.borrow().events.emitter(id);
+                let wake = self.wake.clone();
+                d = d.on_mouse_move(move |_, _, cx| {
+                    emit.emit(nd_ui::PointerMoved);
+                    wake(cx);
+                });
             }
             if props.tracks_hover {
                 let emit = self.backend.state.borrow().events.emitter(id);

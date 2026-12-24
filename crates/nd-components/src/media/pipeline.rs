@@ -7,7 +7,10 @@
 //! - Header probe: [`ImagePipeline::intrinsic_size`] reads only the file header, so a row can
 //!   be laid out at its final size before anything decodes. For a URL that is not on disk yet
 //!   the app passes the size it knows (`image().size_hint(..)`).
-//! - Animated GIF and WebP decode every frame at the display size. An animation over
+//! - A picture with a colour profile is converted to sRGB. A camera's raw file shows the
+//!   largest preview it embeds. What no decoder here reads goes to the operating system's
+//!   ([`set_system_decoder`](super::set_system_decoder)), and a decoder that panics is a failure.
+//! - Animated GIF, WebP and PNG decode every frame at the display size. An animation over
 //!   [`PipelineConfig::animation_budget`] drops every other frame, folding its delay into the
 //!   kept one, until it fits; a frame delay under 20 ms plays at 100 ms, as browsers do.
 //! - Memory: decoded bytes are capped at [`PipelineConfig::memory_budget`], least recently used
@@ -30,11 +33,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use image::codecs::gif::GifDecoder;
+use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::imageops::FilterType;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use nd_core::time::{Duration, Instant};
 use nd_ui::prelude::SharedString;
+
+use super::formats;
 
 /// Display-size decodes round the box up to a multiple of this many device pixels.
 pub const EDGE_STEP: u32 = 64;
@@ -58,7 +64,26 @@ pub enum ImageSource {
         key: SharedString,
         bytes: Arc<[u8]>,
     },
+    /// A picture the app draws itself at the size it is shown, on the pipeline's threads: a page
+    /// of a PDF, a sheet of glyphs.
+    Drawn(Drawn),
+    /// Another source turned clockwise by this many quarters; see [`ImageSource::turned`].
+    Turned(Arc<ImageSource>, u8),
 }
+
+/// A picture drawn on demand; see [`ImageSource::Drawn`].
+#[derive(Clone)]
+pub struct Drawn {
+    /// Names it in the caches, so two different pictures must not share one.
+    pub key: SharedString,
+    /// Its size at 100%, in pixels. It is drawn larger when zoomed.
+    pub width: u32,
+    pub height: u32,
+    pub draw: Draw,
+}
+
+/// Draws straight sRGB RGBA, row-major, at the width and height it is given.
+pub type Draw = Arc<dyn Fn(u32, u32) -> Result<Vec<u8>, String> + Send + Sync>;
 
 impl ImageSource {
     pub fn path(path: impl AsRef<Path>) -> Self {
@@ -73,12 +98,54 @@ impl ImageSource {
         ImageSource::Bytes { key: key.into(), bytes: bytes.into() }
     }
 
+    /// A picture drawn by `draw` at the size it is shown, `width` by `height` pixels at 100%.
+    pub fn drawn(
+        key: impl Into<SharedString>,
+        (width, height): (u32, u32),
+        draw: impl Fn(u32, u32) -> Result<Vec<u8>, String> + Send + Sync + 'static,
+    ) -> Self {
+        ImageSource::Drawn(Drawn { key: key.into(), width, height, draw: Arc::new(draw) })
+    }
+
+    /// The picture turned clockwise by `quarters` of a turn, on top of any turn it has.
+    pub fn turned(self, quarters: i32) -> Self {
+        let (of, already) = match self {
+            ImageSource::Turned(of, quarters) => (of, i32::from(quarters)),
+            other => (Arc::new(other), 0),
+        };
+        match (already + quarters).rem_euclid(4) {
+            0 => Arc::unwrap_or_clone(of),
+            quarters => ImageSource::Turned(of, quarters as u8),
+        }
+    }
+
+    /// The source without its turn, and the quarters it is turned by.
+    fn upright(&self) -> (&ImageSource, u8) {
+        match self {
+            ImageSource::Turned(of, quarters) => (of, *quarters),
+            other => (other, 0),
+        }
+    }
+
+    /// An SVG or a drawn picture, which has no pixels of its own and renders sharp at any size.
+    pub fn is_vector(&self) -> bool {
+        match self {
+            ImageSource::Path(p) => p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")),
+            ImageSource::Url(u) => u.ends_with(".svg"),
+            ImageSource::Bytes { bytes, .. } => is_svg(bytes),
+            ImageSource::Drawn(_) => true,
+            ImageSource::Turned(of, _) => of.is_vector(),
+        }
+    }
+
     /// What the caches key it by.
     pub fn key(&self) -> String {
         match self {
             ImageSource::Path(p) => format!("file:{}", p.display()),
             ImageSource::Url(u) => u.to_string(),
             ImageSource::Bytes { key, .. } => format!("bytes:{key}"),
+            ImageSource::Drawn(drawn) => format!("drawn:{}", drawn.key),
+            ImageSource::Turned(of, quarters) => format!("turned{quarters}:{}", of.key()),
         }
     }
 }
@@ -89,6 +156,8 @@ impl PartialEq for ImageSource {
             (ImageSource::Path(a), ImageSource::Path(b)) => a == b,
             (ImageSource::Url(a), ImageSource::Url(b)) => a == b,
             (ImageSource::Bytes { key: a, .. }, ImageSource::Bytes { key: b, .. }) => a == b,
+            (ImageSource::Drawn(a), ImageSource::Drawn(b)) => a.key == b.key,
+            (ImageSource::Turned(a, x), ImageSource::Turned(b, y)) => x == y && a == b,
             _ => false,
         }
     }
@@ -412,6 +481,36 @@ impl ImagePipeline {
         }
     }
 
+    /// The largest decode of `source` in memory, whatever box and fit it was asked for in: what
+    /// stands in for a larger one that is not ready. Not a tinted or blurred one. A still in
+    /// memory at another turn is turned here, where it is small enough to do that in a frame.
+    pub fn best(&self, source: &ImageSource) -> Option<Arc<Decoded>> {
+        const TURNS: usize = 16 << 20;
+        let (of, to) = source.upright();
+        let ready: Vec<_> = {
+            let state = self.state();
+            let plain = state.cache.iter().filter(|(r, _)| r.tint.is_none() && r.blur == 0);
+            plain
+                .filter_map(|(request, slot)| match (request.source.upright(), slot) {
+                    ((same, from), Slot::Ready { image, .. }) if same == of => Some((from, image.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        let widest = |turned: bool| {
+            let fits = |d: &Decoded| !turned || (!d.is_animated() && d.bytes() <= TURNS);
+            let found = ready.iter().filter(|(from, d)| (*from != to) == turned && fits(d));
+            found.max_by_key(|(_, d)| d.bytes())
+        };
+        if let Some((_, image)) = widest(false) {
+            return Some(image.clone());
+        }
+        let (from, image) = widest(true)?;
+        let mut image = Decoded::clone(image);
+        turn(&mut image, (4 + to - from) % 4);
+        Some(Arc::new(image))
+    }
+
     /// The error of a failed load still inside its retry wait.
     pub fn failed(&self, request: &DecodeRequest) -> Option<String> {
         match self.state().cache.get(request) {
@@ -483,8 +582,8 @@ impl ImagePipeline {
         // No threads on the web: bytes decode now, on the caller's turn. A URL, or a path (which
         // on the web is relative to the page, e.g. assets the bundle ships), is fetched first.
         while let Some(job) = state.queue.pop_front() {
-            let url = match &job.request.source {
-                ImageSource::Bytes { .. } => None,
+            let url = match job.request.source.upright().0 {
+                ImageSource::Bytes { .. } | ImageSource::Drawn(_) | ImageSource::Turned(..) => None,
                 ImageSource::Url(url) => Some(url.to_string()),
                 ImageSource::Path(path) => Some(path.to_string_lossy().into_owned()),
             };
@@ -526,12 +625,17 @@ impl ImagePipeline {
         let size = match source {
             // On the web a path is fetched like a URL: unknown until it has loaded.
             ImageSource::Path(_) if cfg!(target_arch = "wasm32") => return None,
-            ImageSource::Path(p) => header_size_file(p),
+            ImageSource::Path(p) => formats::guarded(|| header_size_file(p).ok_or_else(String::new)).ok(),
             ImageSource::Bytes { bytes, .. } => header_size_bytes(bytes),
+            ImageSource::Drawn(drawn) => Some((drawn.width, drawn.height)),
+            // Not remembered while the picture itself is not known.
+            ImageSource::Turned(of, quarters) => {
+                return self.intrinsic_size(of).map(|(w, h)| if quarters % 2 == 1 { (h, w) } else { (w, h) });
+            }
             ImageSource::Url(url) => {
                 let path = self.0.config.disk_dir.as_ref().map(|d| d.join(disk_name(url)));
                 match path {
-                    Some(p) if p.exists() => header_size_file(&p),
+                    Some(p) if p.exists() => formats::guarded(|| header_size_file(&p).ok_or_else(String::new)).ok(),
                     // Not cached yet: unknown, and not remembered, so the next ask after the
                     // download answers.
                     _ => return None,
@@ -602,8 +706,10 @@ fn finish(config: &PipelineConfig, state: &mut State, request: &DecodeRequest, r
             if let Some(Slot::Ready { image: old, .. }) = state.cache.insert(request.clone(), slot) {
                 state.bytes -= old.bytes();
             }
-            // A URL's size is known now that it is on disk.
-            state.sizes.entry(request.source.clone()).or_insert(Some((image.source_width, image.source_height)));
+            // Known now for a URL that is on disk, and for a file whose header gave none.
+            let size = Some((image.source_width, image.source_height));
+            let known = state.sizes.entry(request.source.clone()).or_insert(size);
+            *known = known.or(size);
             evict(config.memory_budget, state, now);
         }
         Err(error) => {
@@ -659,8 +765,12 @@ fn header_size_file(path: &Path) -> Option<(u32, u32)> {
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
         return header_size_bytes(&std::fs::read(path).ok()?);
     }
-    let mut head = [0u8; 64];
+    let mut head = [0u8; 4096];
     let n = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut head)).ok()?;
+    // Its preview can sit anywhere in tens of megabytes, too many to read for a layout.
+    if formats::is_raw(&head[..n]) {
+        return None;
+    }
     if is_heif(&head[..n]) {
         return header_size_bytes(&std::fs::read(path).ok()?);
     }
@@ -669,6 +779,10 @@ fn header_size_file(path: &Path) -> Option<(u32, u32)> {
 }
 
 fn header_size_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
+    formats::guarded(|| read_header(bytes).ok_or_else(String::new)).ok()
+}
+
+fn read_header(bytes: &[u8]) -> Option<(u32, u32)> {
     if is_svg(bytes) {
         let size = svg_tree(bytes).ok()?.size();
         return Some((size.width().ceil() as u32, size.height().ceil() as u32));
@@ -676,6 +790,12 @@ fn header_size_bytes(bytes: &[u8]) -> Option<(u32, u32)> {
     if is_heif(bytes) {
         let info = heic_rs::probe(bytes).ok()?;
         return Some((info.width, info.height));
+    }
+    if formats::is_raw(bytes) {
+        let (jpeg, orientation) = formats::raw_preview(bytes)?;
+        let size = ImageReader::with_format(Cursor::new(jpeg), ImageFormat::Jpeg).into_dimensions().ok()?;
+        let orientation = orientation.and_then(image::metadata::Orientation::from_exif);
+        return oriented(size, orientation.or_else(|| orientation_of_bytes(jpeg)));
     }
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     oriented(reader.into_dimensions().ok()?, orientation_of_bytes(bytes))
@@ -705,6 +825,8 @@ fn bytes_of(config: &PipelineConfig, source: &ImageSource) -> Result<Arc<[u8]>, 
     match source {
         ImageSource::Path(p) => std::fs::read(p).map(Arc::from).map_err(|e| format!("{}: {e}", p.display())),
         ImageSource::Bytes { bytes, .. } => Ok(bytes.clone()),
+        ImageSource::Drawn(drawn) => Err(format!("{}: a drawn picture has no file", drawn.key)),
+        ImageSource::Turned(of, _) => bytes_of(config, of),
         ImageSource::Url(url) => {
             let Some(dir) = &config.disk_dir else { return (config.fetch)(url).map(Arc::from) };
             let path = dir.join(disk_name(url));
@@ -724,8 +846,49 @@ fn bytes_of(config: &PipelineConfig, source: &ImageSource) -> Result<Arc<[u8]>, 
 }
 
 fn run(config: &PipelineConfig, request: &DecodeRequest) -> LoadResult {
+    if let (ImageSource::Drawn(drawn), _) = request.source.upright() {
+        return formats::guarded(|| finished(draw(drawn, &before_turn(request))?, request)).map(Arc::new);
+    }
     let bytes = bytes_of(config, &request.source)?;
     decode(&bytes, request, config.animation_budget).map(Arc::new)
+}
+
+/// The request for the picture as it is before its turn, which lays the box on its side.
+fn before_turn(request: &DecodeRequest) -> DecodeRequest {
+    let (source, quarters) = request.source.upright();
+    let (width, height) =
+        if quarters % 2 == 1 { (request.height, request.width) } else { (request.width, request.height) };
+    DecodeRequest { source: source.clone(), width, height, ..request.clone() }
+}
+
+/// Draws a picture to fill the request's box by its fit, at its own size for an open box.
+fn draw(drawn: &Drawn, request: &DecodeRequest) -> Result<Decoded, String> {
+    let (sw, sh) = (drawn.width.max(1) as f32, drawn.height.max(1) as f32);
+    let scale = vector_scale(sw, sh, request);
+    let (w, h) = (((sw * scale).round() as u32).max(1), ((sh * scale).round() as u32).max(1));
+    let rgba = (drawn.draw)(w, h)?;
+    if rgba.len() != w as usize * h as usize * 4 {
+        return Err(format!("{}: drawn at another size than asked for", drawn.key));
+    }
+    Ok(still(w, h, (drawn.width, drawn.height), rgba))
+}
+
+fn still(width: u32, height: u32, source: (u32, u32), rgba: Vec<u8>) -> Decoded {
+    let frames = vec![Frame { rgba: Arc::from(rgba), delay: Duration::ZERO }];
+    Decoded { width, height, source_width: source.0, source_height: source.1, frames }
+}
+
+/// The scale that fills the request's box by its fit with a picture that has no pixels of its
+/// own; 1 for an open box.
+fn vector_scale(w: f32, h: f32, request: &DecodeRequest) -> f32 {
+    if request.width == 0 || request.height == 0 {
+        return 1.;
+    }
+    let (sx, sy) = (request.width as f32 / w, request.height as f32 / h);
+    match request.fit {
+        ImageFit::Cover => sx.max(sy),
+        ImageFit::Contain => sx.min(sy),
+    }
 }
 
 /// The scale that shows a `w` x `h` image in the request's box, never above 1.
@@ -784,15 +947,18 @@ fn decode_heif(bytes: &[u8], request: &DecodeRequest) -> Result<Decoded, String>
     let (sw, sh) = (image.width, image.height);
     let rgba = RgbaImage::from_raw(sw, sh, image.data)
         .ok_or_else(|| "heif: pixel buffer does not match its size".to_string())?;
-    let rgba = resize(rgba, scale_for(sw, sh, request));
+    Ok(shown(rgba, formats::heif_icc(bytes).as_deref(), request))
+}
+
+/// A still at the size `request` shows it, in sRGB.
+fn shown(rgba: RgbaImage, icc: Option<&[u8]>, request: &DecodeRequest) -> Decoded {
+    let (sw, sh) = rgba.dimensions();
+    let mut rgba = resize(rgba, scale_for(sw, sh, request));
     let (width, height) = rgba.dimensions();
-    Ok(Decoded {
-        width,
-        height,
-        source_width: sw,
-        source_height: sh,
-        frames: vec![Frame { rgba: Arc::from(rgba.into_raw()), delay: Duration::ZERO }],
-    })
+    if let Some(icc) = icc {
+        formats::to_srgb(&mut rgba, width, icc);
+    }
+    still(width, height, (sw, sh), rgba.into_raw())
 }
 
 fn svg_tree(bytes: &[u8]) -> Result<resvg::usvg::Tree, String> {
@@ -804,15 +970,7 @@ fn decode_svg(bytes: &[u8], request: &DecodeRequest) -> Result<Decoded, String> 
     let tree = svg_tree(bytes)?;
     let size = tree.size();
     let (sw, sh) = (size.width(), size.height());
-    let scale = if request.width == 0 || request.height == 0 {
-        1.
-    } else {
-        let (sx, sy) = (request.width as f32 / sw, request.height as f32 / sh);
-        match request.fit {
-            ImageFit::Cover => sx.max(sy),
-            ImageFit::Contain => sx.min(sy),
-        }
-    };
+    let scale = vector_scale(sw, sh, request);
     let (w, h) = (((sw * scale).round() as u32).max(1), ((sh * scale).round() as u32).max(1));
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).ok_or("svg too large to render")?;
     resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
@@ -825,13 +983,26 @@ fn decode_svg(bytes: &[u8], request: &DecodeRequest) -> Result<Decoded, String> 
             [c.red(), c.green(), c.blue(), c.alpha()]
         })
         .collect();
-    Ok(Decoded {
-        width: w,
-        height: h,
-        source_width: sw.ceil() as u32,
-        source_height: sh.ceil() as u32,
-        frames: vec![Frame { rgba: Arc::from(rgba), delay: Duration::ZERO }],
-    })
+    Ok(still(w, h, (sw.ceil() as u32, sh.ceil() as u32), rgba))
+}
+
+/// Turns every frame clockwise by `quarters` of a turn.
+fn turn(decoded: &mut Decoded, quarters: u8) {
+    use image::imageops::{rotate90, rotate180, rotate270};
+    let rotate: fn(&RgbaImage) -> RgbaImage = match quarters {
+        1 => rotate90,
+        2 => rotate180,
+        3 => rotate270,
+        _ => return,
+    };
+    for frame in &mut decoded.frames {
+        let Some(image) = RgbaImage::from_raw(decoded.width, decoded.height, frame.rgba.to_vec()) else { continue };
+        frame.rgba = Arc::from(rotate(&image).into_raw());
+    }
+    if quarters != 2 {
+        std::mem::swap(&mut decoded.width, &mut decoded.height);
+        std::mem::swap(&mut decoded.source_width, &mut decoded.source_height);
+    }
 }
 
 /// Every pixel in `tint`'s colour, its alpha scaled by the tint's.
@@ -858,17 +1029,28 @@ fn apply_blur(decoded: &mut Decoded, sigma: f32) {
 
 /// Decodes `bytes` for `request`, in its tint when it has one.
 pub fn decode(bytes: &[u8], request: &DecodeRequest, animation_budget: usize) -> Result<Decoded, String> {
-    let mut decoded = decode_untinted(bytes, request, animation_budget)?;
+    let upright = before_turn(request);
+    let decoded = formats::guarded(|| decode_untinted(bytes, &upright, animation_budget)).or_else(|error| {
+        let system = formats::system_decode(bytes).ok_or(error)??;
+        let rgba = RgbaImage::from_raw(system.width, system.height, system.rgba).ok_or("no picture")?;
+        Ok::<_, String>(shown(rgba, None, &upright))
+    })?;
+    finished(decoded, request)
+}
+
+/// The decode with the request's blur, tint and turn on it.
+fn finished(mut decoded: Decoded, request: &DecodeRequest) -> Result<Decoded, String> {
     if request.blur > 0 {
         apply_blur(&mut decoded, request.blur as f32 / 10.);
     }
     if let Some(tint) = request.tint {
         apply_tint(&mut decoded, tint);
     }
+    turn(&mut decoded, request.source.upright().1);
     Ok(decoded)
 }
 
-/// Animated GIF and WebP frame by frame, SVG rendered at the box size, anything else as a
+/// Animated GIF, WebP and PNG frame by frame, SVG rendered at the box size, anything else as a
 /// still with its EXIF orientation applied.
 fn decode_untinted(bytes: &[u8], request: &DecodeRequest, animation_budget: usize) -> Result<Decoded, String> {
     if is_svg(bytes) {
@@ -876,6 +1058,11 @@ fn decode_untinted(bytes: &[u8], request: &DecodeRequest, animation_budget: usiz
     }
     if is_heif(bytes) {
         return decode_heif(bytes, request);
+    }
+    if formats::is_raw(bytes) {
+        let (jpeg, orientation) = formats::raw_preview(bytes).ok_or("a raw file without a preview")?;
+        let orientation = orientation.and_then(image::metadata::Orientation::from_exif);
+        return decode_still(jpeg, ImageFormat::Jpeg, orientation, request);
     }
     let format = image::guess_format(bytes).map_err(|e| e.to_string())?;
     let frames = match format {
@@ -891,27 +1078,38 @@ fn decode_untinted(bytes: &[u8], request: &DecodeRequest, animation_budget: usiz
                 None
             }
         }
+        ImageFormat::Png => {
+            let decoder = PngDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+            if decoder.is_apng().unwrap_or(false) {
+                let frames = decoder.apng().map_err(|e| e.to_string())?.into_frames();
+                Some(frames.collect_frames().map_err(|e| e.to_string())?)
+            } else {
+                None
+            }
+        }
         _ => None,
     };
     if let Some(frames) = frames.filter(|f| f.len() > 1) {
         return Ok(animation(frames, request, animation_budget));
     }
+    decode_still(bytes, format, None, request)
+}
+
+/// A still, turned upright by `orientation`, or by its own where that gives none.
+fn decode_still(
+    bytes: &[u8],
+    format: ImageFormat,
+    orientation: Option<image::metadata::Orientation>,
+    request: &DecodeRequest,
+) -> Result<Decoded, String> {
     let mut decoder = ImageReader::with_format(Cursor::new(bytes), format).into_decoder().map_err(|e| e.to_string())?;
-    let orientation = decoder.orientation().ok();
+    let orientation = orientation.or_else(|| decoder.orientation().ok());
+    let icc = decoder.icc_profile().ok().flatten();
     let mut image = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     if let Some(o) = orientation {
         image.apply_orientation(o);
     }
-    let (sw, sh) = (image.width(), image.height());
-    let rgba = resize(image.into_rgba8(), scale_for(sw, sh, request));
-    let (width, height) = rgba.dimensions();
-    Ok(Decoded {
-        width,
-        height,
-        source_width: sw,
-        source_height: sh,
-        frames: vec![Frame { rgba: Arc::from(rgba.into_raw()), delay: Duration::ZERO }],
-    })
+    Ok(shown(image.into_rgba8(), icc.as_deref(), request))
 }
 
 fn animation(frames: Vec<image::Frame>, request: &DecodeRequest, budget: usize) -> Decoded {

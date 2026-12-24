@@ -277,6 +277,10 @@ impl Application {
     /// copy of the executable launched as the crash helper this never returns.
     pub fn run<R>(self, init: impl FnOnce(&mut nd_ui::App) -> R + 'static) -> Result {
         install_webview(&self.manifest);
+        nd_components::set_system_decoder(|bytes| {
+            let nd_system::DecodedImage { width, height, rgba } = nd_system::decode_image(bytes)?;
+            Ok(nd_components::SystemImage { width, height, rgba })
+        });
         #[cfg(all(target_os = "macos", feature = "gpui"))]
         if std::env::var_os("ND_BACKEND").is_some_and(|v| v == "gpui") {
             return self.run_gpui(init);

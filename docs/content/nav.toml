@@ -32,6 +32,7 @@ pages = [
   "guides/motion",
   "guides/windows-and-tabs",
   "guides/webview",
+  "guides/preview",
   "guides/terminal",
   "guides/system",
   "guides/settings-and-config",

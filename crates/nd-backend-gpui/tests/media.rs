@@ -16,10 +16,11 @@ use std::time::Duration;
 use nd_backend_gpui::GpuiHost;
 use nd_components::forms::{PastedImage, TextChanged, TextSubmitted, text_area};
 use nd_components::{
-    Attachment, BubbleSide, ChatMessage, ComposerEvent, Draft, Icon, ImageFit, ImageLoaded, ImageSource, LyricClicked,
-    LyricLine, Lyrics, LyricsFollowChanged, NowPlaying, Person, PlaybackClock, Reaction, RunPosition, SeekPhase,
-    Seeked, ShelfArrows, ShelfHandle, ShelfScrolled, TransportLayout, avatar, avatar_group, chat_bubble, chat_row,
-    composer, icon_button, image, image_placeholder, lyrics_view, player_bar, seek_bar, shelf,
+    Attachment, BubbleSide, ChatMessage, ComposerEvent, Draft, Icon, ImageFit, ImageLoaded, ImageSource, ImageZoomed,
+    LyricClicked, LyricLine, Lyrics, LyricsFollowChanged, NowPlaying, Person, PlaybackClock, Reaction, RunPosition,
+    SeekPhase, Seeked, ShelfArrows, ShelfHandle, ShelfScrolled, TransportLayout, ZoomTo, avatar, avatar_group,
+    chat_bubble, chat_row, composer, icon_button, image, image_placeholder, image_view, lyrics_view, player_bar,
+    seek_bar, shelf,
 };
 use nd_gpui::gpui::{HeadlessAppContext, Modifiers, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase};
 use nd_gpui::gpui::{WindowAppearance, point as gpoint, px as gpx};
@@ -264,6 +265,95 @@ impl Render for Fits {
     }
 }
 
+/// A picture with a red edge and a green middle in a box a share of the window's size, over
+/// blue: letterboxed by `image`, or in an `image_view`.
+struct Whole {
+    log: Log,
+    path: PathBuf,
+    zooms: bool,
+    zoom: (u64, ZoomTo),
+}
+
+impl Render for Whole {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let log = self.log.clone();
+        let picture = if self.zooms {
+            let zoomed = self.log.clone();
+            image_view(ImageSource::path(&self.path))
+                .id("whole")
+                .size_full()
+                .zoom(self.zoom.0, self.zoom.1)
+                .on_load(move |_: &ImageLoaded, _, _| log.borrow_mut().push("loaded".into()))
+                .on_zoom(move |e: &ImageZoomed, _, _| zoomed.borrow_mut().push(format!("fitted:{}", e.fitted)))
+                .into_any_element()
+        } else {
+            image(ImageSource::path(&self.path))
+                .id("whole")
+                .contain()
+                .size_full()
+                .on_load(move |_: &ImageLoaded, _, _| log.borrow_mut().push("loaded".into()))
+                .into_any_element()
+        };
+        let layer = div().absolute().top_0().left_0().size_full().flex().items_center().justify_center();
+        v_flex().size_full().bg(rgb(0x0000ff)).child(div().h(px(20.)).flex_none()).child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_center()
+                .child(div().flex_1().h_full().min_w_0().relative().child(layer.child(picture))),
+        )
+    }
+}
+
+/// Opens [`Whole`] in a 400 by 220 window with a picture of `w` by `h`, once it is on screen.
+fn open_whole(name: &str, w: u32, h: u32, zooms: bool) -> (Rig, nd_ui::Entity<Whole>) {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("whole-{name}.png"));
+    let (ex, ey) = ((w / 8).max(1), (h / 8).max(1));
+    image::RgbImage::from_fn(w, h, |x, y| {
+        let edge = x < ex || y < ey || x >= w - ex || y >= h - ey;
+        if edge { image::Rgb([255, 0, 0]) } else { image::Rgb([0, 255, 0]) }
+    })
+    .save(&path)
+    .expect("png");
+    let mut cx = headless();
+    let log: Log = Rc::default();
+    let (l, mut window, mut view) = (log.clone(), None, None);
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+            let handle = app.open_window(WindowOptions::main("whole").size(size(px(400.), px(220.))), |_, cx| {
+                let entity = cx.new(|_| Whole { log: l, path, zooms, zoom: (0, ZoomTo::Fit) });
+                view = Some(entity.clone());
+                entity
+            });
+            window = Some(handle.id());
+        })
+    });
+    let mut rig = Rig { cx, host, window: window.expect("window"), log, view: Rc::default() };
+    rig.settle_until("the picture", |r| r.log.borrow().iter().any(|l| l == "loaded"));
+    rig.frames(5);
+    (rig, view.expect("view"))
+}
+
+/// The first and last points with a colour other than the blue behind, down and across the
+/// middle of the area under the 20 point bar, and whether each end is the picture's red edge.
+fn picture_at(rig: &mut Rig) -> ([f32; 4], bool) {
+    let capture = rig.host.job(|app| app.capture(rig.window)).expect("capture");
+    let shot = image::load_from_memory(&capture.png).expect("png").to_rgba8();
+    let scale = shot.width() as f32 / 400.;
+    let blue = |p: &image::Rgba<u8>| p[2] > 128 && p[0] < 128 && p[1] < 128;
+    let red = |p: &image::Rgba<u8>| p[0] > 128 && p[1] < 128 && p[2] < 128;
+    let (cx, cy) = ((200. * scale) as u32, (120. * scale) as u32);
+    let down: Vec<u32> = (0..shot.height()).filter(|y| !blue(shot.get_pixel(cx, *y))).collect();
+    let across: Vec<u32> = (0..shot.width()).filter(|x| !blue(shot.get_pixel(*x, cy))).collect();
+    let (top, bottom) = (down[0], down[down.len() - 1]);
+    let (left, right) = (across[0], across[across.len() - 1]);
+    let whole = red(shot.get_pixel(cx, top + 1))
+        && red(shot.get_pixel(cx, bottom - 1))
+        && red(shot.get_pixel(left + 1, cy))
+        && red(shot.get_pixel(right - 1, cy));
+    ([left, top, right + 1, bottom + 1].map(|v| v as f32 / scale), whole)
+}
+
 fn headless() -> HeadlessAppContext {
     let text = nd_gpui::gpui_platform::current_platform(true).text_system();
     HeadlessAppContext::with_platform(text, Arc::new(()), nd_gpui::gpui_platform::current_headless_renderer)
@@ -456,7 +546,7 @@ impl Rig {
 
     /// Settles until `done`, giving the image workers and wall-clock tweens real time.
     fn settle_until(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
-        for _ in 0..150 {
+        for _ in 0..600 {
             self.settle();
             if done(self) {
                 return;
@@ -539,6 +629,24 @@ impl Rig {
             });
         });
         self.settle();
+    }
+
+    fn dispatch(&mut self, input: PlatformInput) {
+        let handle = self.host.window_handle(self.window).expect("gpui window");
+        self.cx.update(|cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.dispatch_event(input, cx);
+            });
+        });
+        self.settle();
+    }
+
+    /// Draws `n` frames in real time.
+    fn frames(&mut self, n: usize) {
+        for _ in 0..n {
+            std::thread::sleep(Duration::from_millis(16));
+            self.settle();
+        }
     }
 
     fn perform(&mut self, id: &str, action: SemanticAction) -> Result<(), ActionError> {
@@ -645,6 +753,113 @@ mod media {
         assert!(is(at("cover", 0.25, 0.1), red), "the middle's left half, edge to edge: {:?}", at("cover", 0.25, 0.1));
         assert!(is(at("cover", 0.75, 0.9), green), "and its right half: {:?}", at("cover", 0.75, 0.9));
         assert!(is(at("cover", 0.02, 0.5), red), "no black bars: the sides are cut: {:?}", at("cover", 0.02, 0.5));
+    }
+
+    /// A picture in a box that is a share of a flexible one shows whole, whatever its shape.
+    pub fn a_contained_picture_is_whole_in_a_box_sized_in_shares() {
+        if crate::common::no_captures() {
+            return;
+        }
+        for (name, w, h) in [("tall", 300, 1200), ("wide", 1200, 200), ("photo", 800, 600)] {
+            let (mut rig, _) = open_whole(name, w, h, false);
+            let ([left, top, right, bottom], whole) = picture_at(&mut rig);
+            assert!(whole, "{name} is cut: {left} {top} {right} {bottom}");
+            let shown = (right - left) / (bottom - top);
+            assert!((shown / (w as f32 / h as f32) - 1.).abs() < 0.06, "{name} keeps its shape: {shown}");
+        }
+    }
+
+    pub fn an_image_view_opens_whole_and_never_enlarged() {
+        if crate::common::no_captures() {
+            return;
+        }
+        for (name, w, h) in [("tall", 300, 1200), ("wide", 1200, 200), ("photo", 800, 600), ("tiny", 40, 24)] {
+            let (mut rig, _) = open_whole(name, w, h, true);
+            let ([left, top, right, bottom], whole) = picture_at(&mut rig);
+            assert!(whole, "{name} is cut: {left} {top} {right} {bottom}");
+            let shown = (right - left) / (bottom - top);
+            assert!((shown / (w as f32 / h as f32) - 1.).abs() < 0.06, "{name} keeps its shape: {shown}");
+            assert!((left + right - 400.).abs() <= 2. && (top + bottom - 240.).abs() <= 2., "{name} is centred");
+            assert!(right - left <= w as f32 && bottom - top <= h as f32, "{name} is not enlarged");
+        }
+    }
+
+    pub fn an_image_view_zooms_about_the_pointer_and_pans() {
+        let (mut rig, view) = open_whole("zoom", 1600, 800, true);
+        let value = |rig: &Rig| rig.node("whole").value.unwrap_or_default();
+        let percent = |rig: &Rig| value(rig).trim_end_matches('%').parse::<f32>().expect("a percentage");
+        let fit = percent(&rig);
+        let centre = rig.at("whole", 0.5, 0.5);
+        let double = |rig: &mut Rig, at: Point| {
+            let click =
+                |phase, click_count| SyntheticInput::Pointer { phase, at, button: MouseButton::Left, click_count };
+            rig.input(vec![
+                click(PointerPhase::Down, 1),
+                click(PointerPhase::Up, 1),
+                click(PointerPhase::Down, 2),
+                click(PointerPhase::Up, 2),
+            ]);
+            rig.frames(20);
+        };
+        double(&mut rig, centre);
+        assert_eq!(value(&rig), "100%");
+        double(&mut rig, centre);
+        assert_eq!(percent(&rig), fit, "and back to the whole picture");
+
+        let pinch = |rig: &mut Rig, phase, delta| {
+            let position = gpoint(gpx(centre.x), gpx(centre.y));
+            rig.dispatch(PlatformInput::Pinch(nd_gpui::gpui::PinchEvent {
+                position,
+                delta,
+                modifiers: Default::default(),
+                phase,
+            }));
+        };
+        pinch(&mut rig, TouchPhase::Started, 0.);
+        pinch(&mut rig, TouchPhase::Moved, -0.5);
+        assert!(percent(&rig) < fit, "it gives a little below the fit");
+        pinch(&mut rig, TouchPhase::Ended, 0.);
+        rig.frames(20);
+        assert_eq!(percent(&rig), fit, "and springs back");
+        pinch(&mut rig, TouchPhase::Started, 0.);
+        pinch(&mut rig, TouchPhase::Moved, 1.);
+        pinch(&mut rig, TouchPhase::Ended, 0.);
+        assert!((percent(&rig) - fit * 2.).abs() <= 1.);
+
+        // The app's own steps.
+        for to in [ZoomTo::In, ZoomTo::Out, ZoomTo::Actual, ZoomTo::Fit, ZoomTo::Actual] {
+            rig.host.job(|app| {
+                view.update(app, |v, cx| {
+                    v.zoom = (v.zoom.0 + 1, to);
+                    cx.notify();
+                })
+            });
+            rig.frames(20);
+        }
+        assert_eq!(value(&rig), "100%");
+
+        if crate::common::no_captures() {
+            return;
+        }
+        // In the middle there is no edge in sight; a drag to the right shows the left one.
+        let ([left, ..], whole) = picture_at(&mut rig);
+        assert!(!whole && left == 0., "the picture fills the view: {left}");
+        let to = Point { x: centre.x + 190., y: centre.y };
+        for _ in 0..12 {
+            rig.input(vec![SyntheticInput::Drag { from: Point { x: 6., ..centre }, to, steps: 6 }]);
+        }
+        rig.frames(60);
+        let ([left, ..], _) = picture_at(&mut rig);
+        assert!(left == 0., "and stops at its edge: {left}");
+        let capture = rig.host.job(|app| app.capture(rig.window)).expect("capture");
+        let shot = image::load_from_memory(&capture.png).expect("png").to_rgba8();
+        assert!(shot.get_pixel(4, shot.height() / 2)[0] > 200, "the left edge is red");
+        rig.wheel(centre, -4000., 0.);
+        rig.frames(60);
+        let capture = rig.host.job(|app| app.capture(rig.window)).expect("capture");
+        let shot = image::load_from_memory(&capture.png).expect("png").to_rgba8();
+        assert!(shot.get_pixel(shot.width() - 5, shot.height() / 2)[0] > 200, "two fingers reach the right one");
+        assert!(rig.take().iter().any(|l| l == "fitted:false"));
     }
 
     pub fn image_placeholder_has_its_final_size_and_loads_once() {
@@ -1027,6 +1242,15 @@ fn main() {
     let tests: Vec<(&str, fn())> = vec![
         ("media::seek_bar_drag_scrubs_then_commits_once", media::seek_bar_drag_scrubs_then_commits_once),
         ("media::image_fit_letterboxes_and_crops", media::image_fit_letterboxes_and_crops),
+        (
+            "media::a_contained_picture_is_whole_in_a_box_sized_in_shares",
+            media::a_contained_picture_is_whole_in_a_box_sized_in_shares,
+        ),
+        ("media::an_image_view_opens_whole_and_never_enlarged", media::an_image_view_opens_whole_and_never_enlarged),
+        (
+            "media::an_image_view_zooms_about_the_pointer_and_pans",
+            media::an_image_view_zooms_about_the_pointer_and_pans,
+        ),
         (
             "media::image_placeholder_has_its_final_size_and_loads_once",
             media::image_placeholder_has_its_final_size_and_loads_once,

@@ -117,10 +117,11 @@ pub(crate) fn label(b: &Build, id: NodeId, p: &LabelProps) -> gpui::AnyElement {
     let color = p.style.text.color.unwrap_or(color);
     if let Some(rich) = &p.rich {
         let theme = b.theme();
+        let leading = line_height.as_f32() / size.as_f32();
         let base = crate::rich::Base {
             theme: &theme,
-            size,
-            leading: line_height.as_f32() / size.as_f32(),
+            size: p.style.text.font_size.map_or(size, |s| s.to_pixels(px(crate::render::REM))),
+            leading,
             weight: weight.0,
             color,
             ink: None,

@@ -44,8 +44,10 @@ locate-fixed
 lock
 mail
 map-pin
+maximize
 menu
 mic-vocal
+minimize
 minus
 moon
 music
@@ -63,6 +65,7 @@ plus
 repeat
 repeat-1
 reply
+rotate-ccw
 rotate-cw
 search
 send

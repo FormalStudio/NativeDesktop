@@ -26,6 +26,8 @@ audit = ["test", "gpui", "nd-gpui/platform", "nd-gpui/test-support", "dep:ndshel
 gpui = ["dep:nd-backend-gpui", "nd-terminal?/gpui", "nd-webview?/gpui"]
 # `nd::terminal`: the libghostty-vt terminal widget (nd-terminal).
 terminal = ["runtime", "dep:nd-terminal"]
+# `nd::preview`: a file preview in a window, a pane or over a window's content (nd-preview).
+preview = ["runtime", "dep:nd-preview"]
 # `nd::webview`: web pages in a window (nd-webview): WKWebView on macOS, Chromium on Linux, where
 # no OS engine embeds in a GPUI window (nd-os-linux brings nd-cef).
 webview = ["runtime", "dep:nd-webview", "nd-os-linux?/cef"]
@@ -57,13 +59,14 @@ nd-terminal = { workspace = true, optional = true }
 nd-system = { workspace = true, optional = true }
 futures-channel = { version = "0.3.34", optional = true }
 nd-webview = { workspace = true, optional = true }
+nd-preview = { workspace = true, optional = true }
 nd-cef = { workspace = true, optional = true }
 # A Swift widget's props cross to Swift as JSON (`nd::native`).
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
-nd = { path = ".", features = ["audit"] }
+nd = { path = ".", features = ["audit", "preview"] }
 tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

@@ -177,6 +177,8 @@ impl Engine {
                 Command::Playing(true) => e.Play().map_err(hr("play"))?,
                 Command::Playing(false) => e.Pause().map_err(hr("pause"))?,
                 Command::Muted(muted) => e.SetMuted(muted).map_err(hr("mute"))?,
+                // The engine's volume is a linear gain; loudness is heard as about its cube root.
+                Command::Volume(volume) => e.SetVolume(f64::from(volume).powi(3)).map_err(hr("volume"))?,
                 Command::Looping(looping) => {
                     self.looping = looping;
                     e.SetLoop(looping).map_err(hr("loop"))?
