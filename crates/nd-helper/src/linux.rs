@@ -37,6 +37,21 @@ pub(crate) fn before_exec(app: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Closes the descriptors from `first` to `last`.
+pub(crate) fn close(first: RawFd, last: RawFd) {
+    // SAFETY: takes no pointer. What is closed is no longer used by this process.
+    if first <= last && unsafe { libc::syscall(libc::SYS_close_range, first, last, 0) } != 0 {
+        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        // SAFETY: fills a struct on this stack, and as above.
+        unsafe {
+            libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit);
+            for fd in first..=last.min(limit.rlim_cur.min(1 << 20) as RawFd) {
+                libc::close(fd);
+            }
+        }
+    }
+}
+
 /// Room for a picture's pixels to pass through in few turns.
 pub(crate) fn widen(pipe: RawFd) {
     // SAFETY: takes no pointer. A refusal leaves the pipe as it was.
@@ -122,11 +137,13 @@ fn filter() -> Result<BpfProgram, seccompiler::BackendError> {
         SeccompRule::new(conditions)
     };
     let no_code = (2, Dword, MaskedEq(libc::PROT_EXEC as u64), 0);
+    let counted = (libc::MAP_SHARED | libc::MAP_PRIVATE | libc::MAP_GROWSDOWN) as u64;
     let own = u64::from(std::process::id());
     let mut rules: Vec<(c_long, Vec<SeccompRule>)> = FREE.iter().map(|call| (*call, Vec::new())).collect();
     rules.extend([
-        // Private memory, which the limit counts, and never code.
-        (libc::SYS_mmap, vec![rule(&[no_code.clone(), (3, Dword, MaskedEq(3), libc::MAP_PRIVATE as u64)])?]),
+        // Private memory, which the limit counts, and never code. A mapping that grows down is
+        // taken for a stack, and those it does not count.
+        (libc::SYS_mmap, vec![rule(&[no_code.clone(), (3, Dword, MaskedEq(counted), libc::MAP_PRIVATE as u64)])?]),
         (libc::SYS_mprotect, vec![rule(&[no_code])?]),
         // A thread. `clone3` keeps its flags in memory where a filter cannot see them, and the C
         // library goes on with this one when it is not there.

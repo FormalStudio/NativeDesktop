@@ -17,6 +17,19 @@ fn peak() -> usize {
     line.trim().trim_end_matches(" kB").parse::<usize>().unwrap() >> 10
 }
 
+/// Whether this process runs the test `name` and nothing else, for its memory to be of that test
+/// alone. Else the test is run in such a process.
+fn alone(name: &str) -> bool {
+    if std::env::var_os("ND_TEST_ALONE").is_some() {
+        return true;
+    }
+    let mut test = std::process::Command::new(std::env::current_exe().unwrap());
+    let ran = test.args([name, "--exact", "--nocapture"]).env("ND_TEST_ALONE", "1").output().unwrap();
+    let said = [ran.stdout, ran.stderr].map(|b| String::from_utf8_lossy(&b).into_owned()).concat();
+    assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+    false
+}
+
 fn with_helper() {
     nd_helper::set_program(env!("CARGO_BIN_EXE_nd-preview-helper"));
 }
@@ -407,6 +420,9 @@ fn wide_arcs() -> Vec<u8> {
 
 #[test]
 fn pictures_that_take_everything_end_in_the_helper_and_hold_up_no_other() {
+    if !alone("pictures_that_take_everything_end_in_the_helper_and_hold_up_no_other") {
+        return;
+    }
     with_helper();
     let bomb = [&b"a\0\0"[..], &zeros(3500)].concat();
     let files = [
@@ -436,6 +452,34 @@ fn pictures_that_take_everything_end_in_the_helper_and_hold_up_no_other() {
 }
 
 #[test]
+fn a_thumbnail_of_a_thread_of_pixels_is_no_larger_than_its_box_shows() {
+    if !alone("a_thumbnail_of_a_thread_of_pixels_is_no_larger_than_its_box_shows") {
+        return;
+    }
+    with_helper();
+    // Its rows and the byte before each.
+    let pixels = zeros(246);
+    let sizes = [(64, 1_000_000), (64, 1_000_000), (64, 1_000_000), (1_000_000, 64), (1_000_000, 64), (1_000_000, 64)];
+    let answers: Vec<_> = (0..sizes.len())
+        .zip(sizes)
+        .map(|(n, size)| {
+            let source = ImageSource::bytes(format!("thread{n}"), png(size, &[(b"IDAT", pixels.clone())]));
+            let (tx, rx) = mpsc::channel();
+            let request = DecodeRequest::at(source, 64., 64., 1., ImageFit::Cover);
+            ImagePipeline::global().load(request, move |r| drop(tx.send(r)));
+            (size, rx)
+        })
+        .collect();
+    for (size, answer) in answers {
+        let drawn = answer.recv_timeout(AT_LAST).unwrap().expect("a thumbnail");
+        assert_eq!((drawn.source_width, drawn.source_height), size);
+        assert_eq!((drawn.width.min(drawn.height), drawn.width.max(drawn.height)), (64, 4096));
+    }
+    #[cfg(target_os = "linux")]
+    assert!(peak() < 200, "{} MB", peak());
+}
+
+#[test]
 fn a_picture_inside_a_document_is_no_way_around_the_helper() {
     use base64::Engine;
     with_helper();
@@ -453,6 +497,9 @@ fn a_picture_inside_a_document_is_no_way_around_the_helper() {
 
 #[test]
 fn a_songs_compressed_cover_does_not_unfold_in_the_app() {
+    if !alone("a_songs_compressed_cover_does_not_unfold_in_the_app") {
+        return;
+    }
     with_helper();
     let safe = |n: usize| [21, 14, 7, 0].map(|by| (n >> by & 127) as u8);
     let cover = [&safe((1 << 28) - 1)[..], &zeros(3500)].concat();
@@ -471,6 +518,9 @@ fn a_songs_compressed_cover_does_not_unfold_in_the_app() {
 #[cfg(unix)]
 #[test]
 fn a_webp_of_nothing_is_not_walked_to_its_end() {
+    if !alone("a_webp_of_nothing_is_not_walked_to_its_end") {
+        return;
+    }
     with_helper();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.webp");

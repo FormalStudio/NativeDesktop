@@ -399,8 +399,8 @@ impl Pipeline {
 
     fn bus(&mut self, shared: &Shared) -> Result<(), String> {
         let gst = self.gst;
-        if self.guard.as_ref().is_some_and(Guard::is_refused) {
-            return Err("the file refers to the network".into());
+        if let Some(why) = self.guard.as_ref().and_then(Guard::refusal) {
+            return Err(why.into());
         }
         loop {
             // SAFETY: a live bus; a popped message is ours to unref.

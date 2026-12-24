@@ -139,7 +139,9 @@ The preview is safe to point at a file that came from someone else, such as an a
 - The helper runs in a sandbox. It gets the one file, already open, and can't open another of the
   user's, connect to anything, or start a program. It sees none of the app's own environment
   variables. On Linux that is seccomp and Landlock, on macOS a sandbox profile, and on Windows an
-  AppContainer in a job.
+  AppContainer in a job. Where Windows can't start the container, the helper runs with a restricted
+  token instead. The network is open to that one, so it uses no decoder of the system: AVIF, JPEG XL,
+  HEIC that the built-in reader can't take, 7z and RAR then show their icon and facts.
 - The app checks what the helper sends: the size it asked for, the number of rows, the length of a
   line. A picture over 256 megapixels is refused.
 - A file plays only if it starts as a recording does. A playlist with the name of a video does
@@ -150,8 +152,14 @@ The preview is safe to point at a file that came from someone else, such as an a
 - Text, tables, Markdown and archive listings are read up to a size limit.
 
 The app's own process looks only at a file's name and first bytes, to tell what it is and how large
-a picture is. Two things don't go through the helper: video and audio play in the platform's player,
-and on the web everything runs in the page.
+a picture is. On the web everything runs in the page.
+
+**Video and audio are not sandboxed.** They play in the platform's player, inside the app's own
+process and with the app's rights, and a video or a song opens as soon as it shows, before anyone
+presses play. On Linux GStreamer gets only its plugins for common formats: MP4 and MOV, Matroska and
+WebM, AVI, Ogg, FLV, MPEG, MP3, AAC, FLAC, Opus, Vorbis, WAV and AIFF, with H.264, HEVC, VP8, VP9,
+AV1 and MPEG-4 video. It plays no picture larger than 8192 by 4352. An app that shows files
+from strangers and must not trust a media decoder can hand those files over without a preview.
 
 The helper is the app's own executable, started again. `Application::run` handles that. What `main`
 does before that call runs in the helper too, so do what must happen once inside `run`.

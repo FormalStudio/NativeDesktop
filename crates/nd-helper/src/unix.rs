@@ -8,7 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{ChildStdout, Command, Stdio};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::{Bounds, Frame, Message, sandbox};
 
@@ -18,6 +18,8 @@ pub(crate) type Output = ChildStdout;
 /// Seconds of processor time for one question, in case nobody keeps the deadline. Threads add
 /// up, so it is well past any deadline.
 const PROCESSOR: libc::rlim_t = 120;
+/// The usual limit of a stack.
+const STACK: libc::rlim_t = 8 << 20;
 /// The variables of the app's environment that a helper is given: how the libraries beside an
 /// app are found, and the language of a message.
 const KEPT: [&str; 4] = ["LANG", "LC_ALL", "LC_CTYPE", "LD_LIBRARY_PATH"];
@@ -32,8 +34,8 @@ pub(crate) fn spawn(
     program: &Path,
     args: [&str; 3],
     _memory: u64,
-    is_confined: impl Fn(&mut Output) -> bool,
-) -> Result<(Child, Input, Output), String> {
+    is_confined: impl Fn(&Arc<Child>, &mut Output) -> bool,
+) -> Result<(Arc<Child>, Input, Output), String> {
     let failed = |e: io::Error| format!("no helper: {e}");
     let (input, theirs) = UnixStream::pair().map_err(failed)?;
     let mut command = Command::new(program);
@@ -55,10 +57,10 @@ pub(crate) fn spawn(
     // The command holds the helper's end of the socket.
     drop(command);
     let output = running.stdout.take();
-    let child = Child { id: running.id(), running: Mutex::new(Some(running)) };
+    let child = Arc::new(Child { id: running.id(), running: Mutex::new(Some(running)) });
     let mut output = output.ok_or("no line to the helper")?;
     sandbox::widen(output.as_raw_fd());
-    if !is_confined(&mut output) {
+    if !is_confined(&child, &mut output) {
         child.kill();
         child.wait();
         return Err("the helper could not be confined".to_owned());
@@ -204,6 +206,13 @@ pub(crate) fn limit_memory(bytes: u64) {
     // Private memory: what is allocated, without the files an executable maps.
     limit(libc::RLIMIT_DATA, bytes as libc::rlim_t);
     limit(libc::RLIMIT_CORE, 0);
+    // The first thread's stack is not among it, and an app may have been started without a limit.
+    // SAFETY: fills a struct on this stack and lowers this process's own limit.
+    unsafe {
+        let mut stack: libc::rlimit = std::mem::zeroed();
+        libc::getrlimit(libc::RLIMIT_STACK, &mut stack);
+        limit(libc::RLIMIT_STACK, stack.rlim_cur.min(STACK));
+    }
     sandbox::watch(bytes);
 }
 
@@ -220,7 +229,14 @@ pub(crate) fn limit_time() {
     }
 }
 
-pub(crate) fn confine() -> Result<(), String> {
+/// Keeps of the open descriptors the helper's two lines and where a library prints to: what the
+/// app opened before it knew that it is a helper stays out of reach.
+pub(crate) fn confine(input: &File, output: &File) -> Result<(), String> {
+    let (one, other) = (input.as_raw_fd(), output.as_raw_fd());
+    let (first, second) = (one.min(other), one.max(other));
+    sandbox::close(3, first - 1);
+    sandbox::close(first + 1, second - 1);
+    sandbox::close(second + 1, RawFd::MAX);
     limit(libc::RLIMIT_FSIZE, 0);
     sandbox::confine()
 }

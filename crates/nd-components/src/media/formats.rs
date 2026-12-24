@@ -38,7 +38,7 @@ pub(super) fn has_system_decoder() -> bool {
 }
 
 pub(super) fn system_decode(bytes: &[u8], most: u64) -> Result<SystemImage, String> {
-    let decoder = SYSTEM.get().ok_or(NO_PICTURE)?;
+    let decoder = SYSTEM.get().filter(|_| !nd_helper::is_weak()).ok_or(NO_PICTURE)?;
     let image = guarded(|| decoder(bytes, most))?;
     let pixels = image.width as usize * image.height as usize * 4;
     if pixels == 0 || image.rgba.len() != pixels {

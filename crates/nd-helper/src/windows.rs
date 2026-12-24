@@ -8,7 +8,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::{
     DUPLICATE_HANDLE_OPTIONS, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, HLOCAL, LocalFree,
@@ -77,16 +77,25 @@ const NO_UI: JOB_OBJECT_UILIMIT = JOB_OBJECT_UILIMIT(0xff);
 const LOW: u32 = 0x1000;
 
 /// What holds a helper, from the strictest on.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Cage {
     /// An AppContainer without a capability: no file but the system's, no network.
     Container,
-    /// A token that opens what everyone may read and writes nowhere. The network is open to it.
+    /// A token that opens what everyone may read and writes nowhere. The network is open to it,
+    /// so it runs none of the system's decoders ([`crate::is_weak`]).
     Restricted,
 }
 
-/// The cage that started a helper here: 0 while none has, else one more than the cage's place.
-static WORKS: AtomicU8 = AtomicU8::new(0);
+/// Whether a container held a helper here once: it is the only cage from then on.
+static CONTAINED: AtomicBool = AtomicBool::new(false);
+/// Whether the container was let in to the app's files, which is tried once.
+static ADMITTED: AtomicBool = AtomicBool::new(false);
+/// In a helper, whether it runs outside a container.
+static WEAK: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_weak() -> bool {
+    WEAK.load(Ordering::Relaxed)
+}
 
 fn owned(handle: HANDLE) -> OwnedHandle {
     // SAFETY: called with handles that were just made and belong to nobody else.
@@ -105,14 +114,15 @@ pub(crate) fn spawn(
     program: &Path,
     args: [&str; 3],
     memory: u64,
-    is_confined: impl Fn(&mut Output) -> bool,
-) -> Result<(Child, Input, Output), String> {
+    is_confined: impl Fn(&Arc<Child>, &mut Output) -> bool,
+) -> Result<(Arc<Child>, Input, Output), String> {
     // SAFETY: a flag of this process. One that cannot start would show a message box otherwise.
     unsafe { SetErrorMode(THREAD_ERROR_MODE(GetErrorMode()) | SEM_FAILCRITICALERRORS) };
     let mut why = "the helper could not be confined".to_owned();
     let mut start = |cage: Cage| match launch(program, args, memory, cage) {
         Ok((child, input, mut output)) => {
-            if is_confined(&mut output) {
+            let child = Arc::new(child);
+            if is_confined(&child, &mut output) {
                 return Some((child, input, output));
             }
             child.kill();
@@ -124,25 +134,19 @@ pub(crate) fn spawn(
             None
         }
     };
-    let works = WORKS.load(Ordering::Relaxed);
-    if works != Cage::Restricted as u8 + 1 {
-        let mut started = start(Cage::Container);
-        // The files of an app installed for one user are closed to every container.
-        if started.is_none() && works == 0 && admit(program).is_ok() {
-            started = start(Cage::Container);
-        }
-        if let Some(started) = started {
-            WORKS.store(Cage::Container as u8 + 1, Ordering::Relaxed);
-            return Ok(started);
-        }
+    let contained = CONTAINED.load(Ordering::Relaxed);
+    let mut started = start(Cage::Container);
+    // The files of an app installed for one user are closed to every container.
+    if started.is_none() && !contained && !ADMITTED.swap(true, Ordering::Relaxed) && admit(program).is_ok() {
+        started = start(Cage::Container);
     }
-    if works != Cage::Container as u8 + 1
-        && let Some(started) = start(Cage::Restricted)
-    {
-        WORKS.store(Cage::Restricted as u8 + 1, Ordering::Relaxed);
-        return Ok(started);
+    if started.is_some() {
+        CONTAINED.store(true, Ordering::Relaxed);
+    } else if !contained {
+        // For this helper alone: the next one tries the container again.
+        started = start(Cage::Restricted);
     }
-    Err(why)
+    started.ok_or(why)
 }
 
 /// Lets the container read the executable and the libraries beside it.
@@ -286,6 +290,8 @@ fn launch(program: &Path, args: [&str; 3], memory: u64, cage: Cage) -> Attempt<(
         }
         Cage::Restricted => Some(restricted()?),
     };
+    // Before the process, which would be left behind suspended if this failed.
+    let job = job(memory)?;
     let startup = STARTUPINFOEXW {
         StartupInfo: STARTUPINFOW {
             cb: size_of::<STARTUPINFOEXW>() as u32,
@@ -318,7 +324,6 @@ fn launch(program: &Path, args: [&str; 3], memory: u64, cage: Cage) -> Attempt<(
         )?;
     }
     let (process, thread) = (Arc::new(owned(started.hProcess)), owned(started.hThread));
-    let job = job(memory)?;
     let child = Child { id: started.dwProcessId, process: process.clone(), job };
     // SAFETY: handles of the process just made, which has not run yet.
     let limited = unsafe { AssignProcessToJobObject(raw(&child.job), raw(&*child.process)) };
@@ -493,7 +498,8 @@ pub(crate) fn limit_memory(_: u64) {}
 pub(crate) fn limit_time() {}
 
 /// Gives up what the helper no longer needs, and makes sure it runs in its cage.
-pub(crate) fn confine() -> Result<(), String> {
+/// Its lines are the only handles of the app's it was started with.
+pub(crate) fn confine(_: &File, _: &File) -> Result<(), String> {
     let set = |policy: PROCESS_MITIGATION_POLICY, flags: u32| {
         // SAFETY: each of these policies is one word of flags.
         unsafe { SetProcessMitigationPolicy(policy, (&raw const flags).cast(), size_of_val(&flags)) }
@@ -507,6 +513,7 @@ pub(crate) fn confine() -> Result<(), String> {
         if about(&token, TokenIsAppContainer)?[0] as u32 != 0 {
             return Ok(true);
         }
+        WEAK.store(true, Ordering::Relaxed);
         let label = about(&token, TokenIntegrityLevel)?;
         // SAFETY: the buffer holds a label, whose SID lies in the same buffer and has at least
         // the one number that is its level.

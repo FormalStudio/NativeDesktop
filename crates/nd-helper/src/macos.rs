@@ -40,6 +40,16 @@ pub(crate) fn before_exec(_: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Closes the descriptors from `first` to `last`.
+pub(crate) fn close(first: RawFd, last: RawFd) {
+    // SAFETY: takes no pointer. What is closed is no longer used by this process.
+    unsafe {
+        for fd in first..=last.min(libc::getdtablesize().min(1 << 16)) {
+            libc::close(fd);
+        }
+    }
+}
+
 pub(crate) fn widen(_: RawFd) {}
 
 /// macOS takes `RLIMIT_DATA` and does not hold it, and tells nobody that a parent is gone, so the

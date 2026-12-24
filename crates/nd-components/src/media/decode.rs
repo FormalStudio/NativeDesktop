@@ -16,7 +16,7 @@ use image::metadata::Orientation;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, RgbaImage};
 use nd_core::time::{Duration, Instant};
 
-use super::pipeline::{DecodeRequest, Decoded, Drawn, Frame, ImageFit, MIN_FRAME, SLOW_FRAME};
+use super::pipeline::{DecodeRequest, Decoded, Drawn, EDGE_STEP, Frame, ImageFit, MIN_FRAME, SLOW_FRAME};
 use super::sniff::{Nature, jpeg_frame, may_move, nature};
 use super::{formats, svg};
 
@@ -135,6 +135,37 @@ fn scale_for(w: u32, h: u32, request: &DecodeRequest) -> f32 {
     s.min(1.)
 }
 
+/// The most pixels a side of a picture that covers its box has: `side` as the box, `other` as the
+/// box's other side. What a box does not show of a picture far longer than itself is left out.
+/// A box may be up to a step smaller than the one asked for, and so longer in shape; and it
+/// changes shape while it moves, for which a picture of common shape stays whole.
+pub(super) fn covered(side: u32, other: u32) -> u32 {
+    side.saturating_mul((other / other.saturating_sub(EDGE_STEP - 1).max(1)).max(4))
+}
+
+/// What is kept of a picture of `w` by `h` pixels, where `request` shows it that large.
+fn kept(w: u32, h: u32, request: &DecodeRequest) -> (u32, u32) {
+    if request.fit == ImageFit::Contain || request.width == 0 || request.height == 0 {
+        return (w, h);
+    }
+    (w.min(covered(request.width, request.height)), h.min(covered(request.height, request.width)))
+}
+
+/// The middle of `image` that is [`kept`] once it is shown at `scale`.
+fn cropped(image: DynamicImage, scale: f32, request: &DecodeRequest) -> DynamicImage {
+    let (w, h) = (image.width(), image.height());
+    let shown = |side: u32| ((side as f32 * scale).round() as u32).max(1);
+    let (kw, kh) = kept(shown(w), shown(h), request);
+    if (kw, kh) == (shown(w), shown(h)) {
+        return image;
+    }
+    let part = |side: u32, kept: u32| {
+        if kept == shown(side) { side } else { ((kept as f32 / scale).floor() as u32).clamp(1, side) }
+    };
+    let (cw, ch) = (part(w, kw), part(h, kh));
+    image.crop_imm((w - cw) / 2, (h - ch) / 2, cw, ch)
+}
+
 fn resize(image: RgbaImage, scale: f32) -> RgbaImage {
     if scale >= 1. {
         return image;
@@ -168,10 +199,14 @@ fn decode_heif(bytes: &[u8], request: &DecodeRequest, memory: u64) -> Result<Dec
 
 /// A still at the size `request` shows it, upright and in sRGB.
 fn shown(image: DynamicImage, turn: Option<Orientation>, icc: Option<&[u8]>, request: &DecodeRequest) -> Decoded {
+    let (sw, sh) = oriented((image.width(), image.height()), turn);
+    let scale = scale_for(sw, sh, request);
+    // The picture lies as its file has it, and so the box for it.
+    let lying = oriented((request.width, request.height), turn);
+    let image = cropped(image, scale, &DecodeRequest { width: lying.0, height: lying.1, ..request.clone() });
     let (w, h) = (image.width(), image.height());
-    let (sw, sh) = oriented((w, h), turn);
     let pixels = w as f32 * h as f32;
-    let scale = scale_for(sw, sh, request).min((LARGEST / pixels.max(1.)).sqrt());
+    let scale = scale.min((LARGEST / pixels.max(1.)).sqrt());
     // The sharper filter works on a copy in floating point, several times the size of the file.
     let image = if scale < 0.5 && pixels > PLENTY {
         let part = |side: u32| ((side as f32 * scale * 2.).round() as u32).clamp(1, side);
@@ -198,8 +233,11 @@ fn decode_svg(bytes: &[u8], request: &DecodeRequest) -> Result<Decoded, String> 
     let size = tree.size();
     let (sw, sh) = (size.width(), size.height());
     let (w, h) = vector_size(sw, sh, request);
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).ok_or("svg too large to render")?;
-    let scale = resvg::tiny_skia::Transform::from_scale(w as f32 / sw, h as f32 / sh);
+    let (kw, kh) = kept(w, h, request);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(kw, kh).ok_or("svg too large to render")?;
+    let (left, top) = ((w - kw) / 2, (h - kh) / 2);
+    let scale = resvg::tiny_skia::Transform::from_scale(w as f32 / sw, h as f32 / sh)
+        .post_translate(-(left as f32), -(top as f32));
     resvg::render(&tree, scale, &mut pixmap.as_mut());
     // tiny-skia keeps premultiplied alpha; frames are straight.
     let rgba: Vec<u8> = pixmap
@@ -210,7 +248,7 @@ fn decode_svg(bytes: &[u8], request: &DecodeRequest) -> Result<Decoded, String> 
             [c.red(), c.green(), c.blue(), c.alpha()]
         })
         .collect();
-    Ok(still(w, h, (sw.ceil() as u32, sh.ceil() as u32), rgba))
+    Ok(still(kw, kh, (sw.ceil() as u32, sh.ceil() as u32), rgba))
 }
 
 /// The first frame in at most `bytes`, by leaving pixels out: a stand-in, made in a moment.
@@ -398,7 +436,8 @@ fn animate(frames: image::Frames<'_>, request: &DecodeRequest, budget: usize) ->
         let Some(rest) = left.checked_sub(cost) else { break };
         left = rest;
         if seen.is_multiple_of(stride) {
-            let small = resize(pixels, scale_for(w, h, request));
+            let scale = scale_for(w, h, request);
+            let small = resize(cropped(DynamicImage::ImageRgba8(pixels), scale, request).into_rgba8(), scale);
             (source, size) = ((w, h), small.dimensions());
             kept.push(Frame { rgba: Arc::from(small.into_raw()), delay });
         } else if let Some(last) = kept.last_mut() {

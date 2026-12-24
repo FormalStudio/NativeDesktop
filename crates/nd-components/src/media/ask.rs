@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::decode::NOT_OPENED;
-use super::decode::{HERE, LARGEST, MOST_FRAMES, NO_PICTURE, TOO_LARGE, before_turn, draw, finished, read};
+use super::decode::{HERE, LARGEST, MOST_FRAMES, NO_PICTURE, TOO_LARGE, before_turn, covered, draw, finished, read};
 use super::pipeline::{DecodeRequest, Decoded, Drawn, Frame, ImageFit, ImageSource, MIN_FRAME};
 use super::sniff::{self, HEAD, Nature, nature};
 use super::{formats, svg};
@@ -198,15 +198,26 @@ fn whole(mut file: std::fs::File) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The most pixels one frame of an answer to `request` has: its box where the picture has to fit
-/// in it, with a pixel for a side that is rounded, and else the most there are.
+/// The longest sides a frame of an answer to `request` has: those of its box where the picture has
+/// to fit in it, and of what is kept of one that covers it, with a pixel for a side that is
+/// rounded. `None` for an open box.
+fn longest_sides(request: &DecodeRequest) -> Option<(u32, u32)> {
+    let (w, h) = (request.width, request.height);
+    let sides = match request.fit {
+        _ if w == 0 || h == 0 => return None,
+        ImageFit::Contain => (w, h),
+        ImageFit::Cover => (covered(w, h), covered(h, w)),
+    };
+    Some((sides.0.saturating_add(1), sides.1.saturating_add(1)))
+}
+
+/// The most pixels it has. One that covers its box is longer than it on one side alone.
 fn most_pixels(request: &DecodeRequest) -> u64 {
     let most = LARGEST as u64 * 101 / 100;
-    if request.fit == ImageFit::Contain && request.width > 0 && request.height > 0 {
-        most.min((u64::from(request.width) + 1) * (u64::from(request.height) + 1))
-    } else {
-        most
-    }
+    let area = |w: u32, h: u32| u64::from(w) * u64::from(h);
+    let Some((w, h)) = longest_sides(request) else { return most };
+    let (bw, bh) = (request.width.saturating_add(1), request.height.saturating_add(1));
+    most.min(area(w, bh).max(area(bw, h)))
 }
 
 fn ask(
@@ -243,8 +254,7 @@ fn ask(
 /// The picture in an answer, when it is one to `request`.
 fn checked(answer: Answer, pixels: &[u8], request: &DecodeRequest) -> Option<Decoded> {
     let Answer { size: (width, height), source, delays } = answer;
-    let boxed = request.fit == ImageFit::Contain && request.width > 0 && request.height > 0;
-    if boxed && (width > request.width.saturating_add(1) || height > request.height.saturating_add(1))
+    if longest_sides(request).is_some_and(|(w, h)| width > w || height > h)
         || u64::from(width) * u64::from(height) > most_pixels(request)
         || delays.is_empty()
         || delays.len() > MOST_FRAMES
@@ -302,5 +312,10 @@ mod tests {
         assert!(check((20_000, 20_000), vec![0], 0, &request(0, ImageFit::Contain)).is_none());
         assert!(check((65_536, 65_536), vec![0], 0, &request(64, ImageFit::Cover)).is_none());
         assert!(most_pixels(&boxed) < 5000);
+        let covers = request(64, ImageFit::Cover);
+        assert!(check((64, 4096), vec![0], 64 * 4096 * 4, &covers).is_some());
+        assert!(check((64, 8192), vec![0], 64 * 8192 * 4, &covers).is_none());
+        assert!(check((4096, 4096), vec![0], 4096 * 4096 * 4, &covers).is_none());
+        assert!(most_pixels(&request(640, ImageFit::Cover)) < 1_700_000);
     }
 }

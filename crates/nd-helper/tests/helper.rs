@@ -76,6 +76,29 @@ fn one_past_its_deadline_is_killed() {
     assert!(ask(&helper).is_err());
 }
 
+#[cfg(unix)]
+#[test]
+fn one_that_is_never_ready_is_killed() {
+    use_probe("stuck");
+    let running = || {
+        let out = std::process::Command::new("ps").args(["-A", "-o", "stat=,args="]).output().expect("ps");
+        let all = String::from_utf8_lossy(&out.stdout).into_owned();
+        all.lines().filter(|l| l.contains("--nd-helper stuck") && !l.starts_with('Z')).count()
+    };
+    let starts = std::thread::spawn(|| Helper::start("stuck", MEMORY).err());
+    let end = Instant::now() + Duration::from_secs(10);
+    while running() == 0 {
+        assert!(Instant::now() < end, "it starts");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(starts.join().unwrap().as_deref(), Some(nd_helper::NOT_STARTED));
+    let end = Instant::now() + Duration::from_secs(10);
+    while running() > 0 {
+        assert!(Instant::now() < end, "it runs on");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn a_crash_and_a_panic_are_errors() {
     assert_eq!(ask(&start("abort")).unwrap_err(), ENDED);
@@ -208,9 +231,10 @@ fn a_helper_cannot_reach_anything_of_the_user() {
         "spawn /bin/true".into(),
         "kill".into(),
         format!("descriptor {inherited}"),
+        "held".into(),
     ];
     if cfg!(target_os = "linux") {
-        attempts.extend(["trace", "ring", "code", "shared", "other-numbers"].map(String::from));
+        attempts.extend(["trace", "ring", "code", "shared", "stack", "other-numbers"].map(String::from));
         attempts.extend(["read /proc/self/environ", "read /usr/lib", "stat /etc/passwd"].map(String::from));
     }
     let answers: Vec<_> = attempts.iter().map(|what| (what, attempt(what))).collect();

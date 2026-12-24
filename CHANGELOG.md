@@ -13,6 +13,9 @@ and the one it moves to.
   and a sandbox: it opens no file, reaches no network and starts no program. The helper is the
   app's own executable, run again through `Application::run`, so what `main` does before that call
   runs in the helper as well.
+- A local video or song plays on Linux only with GStreamer's plugins for common formats, up to 8192
+  by 4352 pixels. Game music, MIDI, Theora, ProRes, WMV and the like no longer play from a file; a
+  URL still takes any plugin. Playback runs in the app's own process and is not sandboxed.
 - Local video and audio plays only from a real recording, and never makes the player open a
   network connection.
 - `image_view(source)` shows a picture whole and zooms it about the pointer, with pinch, Ctrl and the

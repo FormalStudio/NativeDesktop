@@ -288,9 +288,10 @@ impl Pipeline {
                 }
                 unsafe { (gst.mini_object_unref)(message.cast()) };
             }
-            if !track.stopped && self.guard.as_ref().is_some_and(nd_media::Guard::is_refused) {
+            let refusal = self.guard.as_ref().and_then(nd_media::Guard::refusal);
+            if let Some(why) = refusal.filter(|_| !track.stopped) {
                 self.set_state(STATE_NULL);
-                self.fail(&mut track, "the file refers to the network".into());
+                self.fail(&mut track, why.into());
                 return;
             }
             if track.stopped {

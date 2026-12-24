@@ -8,14 +8,14 @@
 //! # The sandbox
 //!
 //! A helper starts with a few of the app's environment variables, in the root directory, holding
-//! none of the app's descriptors. It loads the libraries its service needs, confines itself, and
-//! only then reads its first question:
+//! none of the app's descriptors. It loads the libraries its service needs, closes what it holds open, confines
+//! itself, and only then reads its first question:
 //!
 //! | | What holds it |
 //! | --- | --- |
 //! | Linux | seccomp: a list of the calls that decoding takes, with no way to open a file, connect, start a program or map code; Landlock with no rights at all, where the kernel has it; no new privileges; killed with the app |
 //! | macOS | a sandbox profile that reads the system's own frameworks and nothing else |
-//! | Windows | an AppContainer without capabilities, or a restricted token of low integrity where that does not start, in a job for one process |
+//! | Windows | an AppContainer without capabilities, or a restricted token of low integrity where that does not start ([`is_weak`]), in a job for one process |
 //!
 //! One that cannot confine itself does not serve.
 //!
@@ -196,6 +196,15 @@ pub fn register(name: &'static str, service: Service) {
 pub fn enter() {
     #[cfg(not(target_arch = "wasm32"))]
     process::enter();
+}
+
+/// Whether this is a helper that the network is open to, which only Windows has and only where it
+/// starts no AppContainer. It leaves files to readers written in Rust.
+pub fn is_weak() -> bool {
+    #[cfg(windows)]
+    return sys::is_weak();
+    #[cfg(not(windows))]
+    false
 }
 
 /// Opens `path` to read when it is a plain file. What it leads to is looked at once it is open,

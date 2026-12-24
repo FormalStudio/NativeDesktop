@@ -152,7 +152,7 @@ unsafe extern "C" fn on_skip(_: Archive, data: *mut c_void, by: i64) -> i64 {
 /// Its names as far as they are read in [`BUDGET`]. The thread that reads on past it ends with
 /// the helper.
 pub(crate) fn list(file: Source) -> Option<Listing> {
-    let api = API.as_ref()?;
+    let api = API.as_ref().filter(|_| !nd_helper::is_weak())?;
     let (send, names) = mpsc::sync_channel::<String>(256);
     let until = Instant::now() + BUDGET;
     std::thread::Builder::new()

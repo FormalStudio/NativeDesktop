@@ -12,6 +12,9 @@ use nd_helper::{Message, Serve};
 static HOME: OnceLock<String> = OnceLock::new();
 
 fn main() {
+    // What an app may hold by the time it learns that it is a helper.
+    #[cfg(unix)]
+    let _held = std::fs::File::open("/etc/passwd");
     nd_helper::register("echo", || {
         let mut asked = 0u64;
         Box::new(move |m| {
@@ -30,6 +33,10 @@ fn main() {
         })
     });
     nd_helper::register("sleep", || never(|| std::thread::sleep(Duration::from_secs(600))));
+    nd_helper::register("stuck", || {
+        std::thread::sleep(Duration::from_secs(600));
+        never(|| ())
+    });
     nd_helper::register("abort", || never(|| std::process::abort()));
     nd_helper::register("panic", || never(|| panic!("a bad file")));
     nd_helper::register("deep", || {
@@ -141,6 +148,11 @@ mod escape {
                     let fd = rest.parse().map_err(|_| "no number")?;
                     done(libc::fcntl(fd, libc::F_GETFD).into())
                 }
+                // Beside its two lines and the three every process has.
+                "held" => match (3..4096).filter(|fd| libc::fcntl(*fd, libc::F_GETFD) >= 0).count() {
+                    0..=2 => Err("nothing".into()),
+                    more => Ok(format!("{more} descriptors")),
+                },
                 "variables" => Ok(std::env::vars().map(|(k, _)| k).collect::<Vec<_>>().join(" ")),
                 "directory" => std::env::current_dir().map(|d| d.display().to_string()).map_err(|e| e.to_string()),
                 #[cfg(target_os = "linux")]
@@ -154,8 +166,9 @@ mod escape {
                     if at == libc::MAP_FAILED { Err(Error::last_os_error().to_string()) } else { Ok("code".into()) }
                 }
                 #[cfg(target_os = "linux")]
-                "shared" => {
-                    let flags = libc::MAP_SHARED | libc::MAP_ANONYMOUS;
+                "shared" | "stack" => {
+                    let kind = if verb == "stack" { libc::MAP_PRIVATE | libc::MAP_GROWSDOWN } else { libc::MAP_SHARED };
+                    let flags = kind | libc::MAP_ANONYMOUS;
                     let at = libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ, flags, -1, 0);
                     if at == libc::MAP_FAILED { Err(Error::last_os_error().to_string()) } else { Ok("shared".into()) }
                 }

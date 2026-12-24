@@ -278,7 +278,9 @@ impl<'a> Tiff<'a> {
 
     /// The tag's value, or the offset it is at when it does not fit an entry.
     pub fn tag(&self, tag: u32) -> Option<u32> {
-        let count = self.short(self.directory)? as usize;
+        // No more of them than there is room for, whatever it says.
+        let room = self.bytes.len().checked_sub(self.directory.checked_add(2)?)? / 12;
+        let count = (self.short(self.directory)? as usize).min(room);
         let entry = (0..count).map(|i| self.directory + 2 + i * 12).find(|at| self.short(*at) == Some(tag))?;
         // Type 3 is a short, held in the entry's first two bytes.
         if self.short(entry + 2)? == 3 { self.short(entry + 8) } else { self.long(entry + 8) }
@@ -321,6 +323,20 @@ mod tests {
                 let _ = size(&[start, &vec![0xff; n]].concat());
             }
         }
+    }
+
+    #[test]
+    fn a_directory_has_no_more_entries_than_its_file_has_room_for() {
+        let segment = [&b"\xff\xe1\0\x12Exif\0\0II*\0\x08\0\0\0\xff\xff"[..]].concat();
+        let frame = b"\xff\xc0\0\x11\x08\0\x40\0\x40\x03\x01\x11\0\x02\x11\0\x03\x11\0";
+        let file = [&b"\xff\xd8"[..], &segment.repeat((HEAD - 64) / segment.len()), frame, b"\xff\xda"].concat();
+        let started = std::time::Instant::now();
+        assert_eq!(size(&file), Some((64, 64)));
+        assert!(started.elapsed().as_millis() < 200, "{:?}", started.elapsed());
+
+        let entry = |tag: u8, value: u8| [tag, 1, 3, 0, 1, 0, 0, 0, value, 0, 0, 0];
+        let tiff = [&b"II*\0\x08\0\0\0\xff\xff"[..], &entry(0, 9), &entry(1, 7), &entry(0x12, 6)].concat();
+        assert_eq!(size(&tiff), Some((7, 9)), "the last entry counts");
     }
 
     #[test]

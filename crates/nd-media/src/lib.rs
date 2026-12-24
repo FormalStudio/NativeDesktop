@@ -1,8 +1,8 @@
 //! What stands between a video or sound file from a stranger and the platform's player. A player
 //! goes by what a file holds: a playlist called `clip.mp4` would have it fetch what the list
 //! names. So only a file that starts like a recording is handed over ([`check`]), and the parts
-//! of the player that reach for the network are cut off as well: `Guard` on Linux,
-//! `options_for_file` on macOS. Media Foundation follows no reference out of a container.
+//! of the player that reach for the network are cut off as well: `Guard` on Linux, which leaves
+//! the decoders of common film and sound alone, and `options_for_file` on macOS. Media Foundation follows no reference out of a container.
 //!
 //! A URL is the app's own choice and plays as it always does, streams included.
 
@@ -54,7 +54,6 @@ pub fn is_media(head: &[u8]) -> bool {
         b"DKIF",
         b"\x0b\x77",         // AC-3
         b"\x7f\xfe\x80\x01", // DTS
-        b"MThd",
         b"ADIF",
     ];
     const ATOMS: &[&[u8]] = &[b"ftyp", b"moov", b"mdat", b"free", b"wide", b"skip", b"pnot"];

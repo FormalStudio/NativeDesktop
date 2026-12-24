@@ -3,7 +3,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::process::Process;
+use crate::process::{Process, Starting};
 use crate::{Bounds, ENDED, Message, NOT_STARTED, TOO_LONG, answer, process, services, sys};
 
 type Answer = Result<Message, String>;
@@ -13,7 +13,7 @@ type Line = (Sender<(Message, Bounds)>, Receiver<Answer>);
 const STOPPED: &str = "stopped";
 /// How often a waiting asker looks whether its answer is still wanted.
 const LOOK: Duration = Duration::from_millis(50);
-/// How long a helper may take to be ready for its first question.
+/// How long a helper may take to be ready for its first question. One that takes longer is killed.
 const START: Duration = Duration::from_secs(15);
 
 /// A service at work. Clones are the same helper, which is killed with the last of them.
@@ -40,6 +40,7 @@ impl Drop for Shared {
 fn work(
     service: &str,
     memory: u64,
+    starting: &Starting,
     started: &Sender<Result<Option<Arc<Process>>, String>>,
     asked: &Receiver<(Message, Bounds)>,
     answers: &Sender<Answer>,
@@ -48,7 +49,7 @@ fn work(
         let _ = started.send(Err(format!("no service {service}")));
         return;
     };
-    let (process, mut input, mut output) = match process::start(service, memory) {
+    let (process, mut input, mut output) = match process::start(service, memory, starting) {
         Ok(Some((process, input, output))) => (Arc::new(process), input, output),
         Ok(None) => {
             let _ = started.send(Ok(None));
@@ -91,11 +92,16 @@ impl Helper {
         let (answers, line) = channel::<Answer>();
         let (tell, started) = channel();
         let hang_up = answers.clone();
+        let starting = Arc::new(Starting::default());
+        let up = starting.clone();
         std::thread::Builder::new()
             .name(format!("nd-{service}"))
-            .spawn(move || work(service, memory, &tell, &asked, &answers))
+            .spawn(move || work(service, memory, &up, &tell, &asked, &answers))
             .map_err(|e| e.to_string())?;
-        let process = started.recv_timeout(START).map_err(|_| NOT_STARTED)??;
+        let process = started.recv_timeout(START).map_err(|_| {
+            starting.give_up();
+            NOT_STARTED
+        })??;
         let line = Mutex::new((questions, line));
         Ok(Self(Arc::new(Shared { line, hang_up, stopped: AtomicBool::new(false), process })))
     }

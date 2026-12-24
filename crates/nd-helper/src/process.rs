@@ -1,8 +1,8 @@
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::sys::{self, Child, Input, Output};
 use crate::{ARG, Bounds, Frame, LARGEST_QUESTION, Message, answer, services};
@@ -42,7 +42,7 @@ fn serve(service: &str, memory: u64) -> i32 {
     sys::limit_memory(memory);
     let Ok((mut input, mut output)) = sys::take_lines() else { return 2 };
     let mut serve = make();
-    if sys::confine().is_err() || output.write_all(&[CONFINED]).and_then(|()| output.flush()).is_err() {
+    if sys::confine(&input, &output).is_err() || output.write_all(&[CONFINED]).and_then(|()| output.flush()).is_err() {
         return 3;
     }
     while let Ok(Some(question)) = sys::receive(&mut input, &LARGEST_QUESTION) {
@@ -74,20 +74,46 @@ pub(crate) fn read_answer(output: &mut Output, bounds: &Bounds) -> Result<Messag
     if frame.failed { Err(Some(crate::said(&message.head))) } else { Ok(message) }
 }
 
+/// A helper on its way up, for whoever waits for it to give up.
+#[derive(Default)]
+pub(crate) struct Starting(Mutex<(bool, Option<Arc<Child>>)>);
+
+impl Starting {
+    /// Kills what was started so far, and what still is.
+    pub(crate) fn give_up(&self) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.0 = true;
+        if let Some(child) = state.1.take() {
+            child.kill();
+        }
+    }
+
+    /// Whether `child` is still waited for.
+    fn is_wanted(&self, child: &Arc<Child>) -> bool {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.1 = Some(child.clone());
+        !state.0
+    }
+}
+
 pub(crate) struct Process {
-    child: Child,
+    child: Arc<Child>,
     killed: AtomicBool,
 }
 
 /// The helper with both ends of its line, confined and waiting for its first question. `None`
 /// where this executable cannot be one. The thread that calls it has to live as long as the
 /// helper: on Linux the helper is killed when it ends.
-pub(crate) fn start(service: &str, memory: u64) -> Result<Option<(Process, Input, Output)>, String> {
+pub(crate) fn start(
+    service: &str,
+    memory: u64,
+    starting: &Starting,
+) -> Result<Option<(Process, Input, Output)>, String> {
     let Some(program) = PROGRAM.get() else { return Ok(None) };
     let (child, input, output) =
-        sys::spawn(program, [ARG, service, &memory.to_string()], memory, |output: &mut Output| {
+        sys::spawn(program, [ARG, service, &memory.to_string()], memory, |child: &Arc<Child>, output: &mut Output| {
             let mut first = [0];
-            output.read_exact(&mut first).is_ok() && first[0] == CONFINED
+            starting.is_wanted(child) && output.read_exact(&mut first).is_ok() && first[0] == CONFINED
         })?;
     Ok(Some((Process { child, killed: AtomicBool::new(false) }, input, output)))
 }
