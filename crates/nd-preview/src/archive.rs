@@ -96,6 +96,8 @@ fn which(tool: &str) -> Option<PathBuf> {
 }
 
 fn run(tool: &Path, path: &Path) -> Option<Listing> {
+    // GNU tar takes `host:name` for an archive on another machine, unless a slash comes first.
+    let path = std::path::absolute(path).ok()?;
     let mut command = Command::new(tool);
     command.arg("-tf").arg(path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]

@@ -653,7 +653,15 @@ mod tests {
         assert_eq!(local("a%20b.png", folder), Some(PathBuf::from("/notes/a b.png")));
         assert_eq!(local("../x.md#part", folder), Some(PathBuf::from("/notes/../x.md")));
         assert_eq!(local("/etc/hosts", None), Some(PathBuf::from("/etc/hosts")));
-        for other in ["https://example.com/a.png", "//example.com/a.png", r"\\host\a.png", "%5c%5chost/a.png", "javascript:alert(1)", "#part", ""] {
+        for other in [
+            "https://example.com/a.png",
+            "//example.com/a.png",
+            r"\\host\a.png",
+            "%5c%5chost/a.png",
+            "javascript:alert(1)",
+            "#part",
+            "",
+        ] {
             assert_eq!(local(other, folder), None, "{other}");
         }
         assert_eq!(local("a.png", None), None, "bytes have nothing beside them");

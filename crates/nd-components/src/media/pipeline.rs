@@ -761,7 +761,29 @@ fn disk_name(url: &str) -> String {
     format!("{:016x}", fnv1a(url))
 }
 
+/// The largest picture file that is read, well past any camera's raw file.
+const LARGEST_FILE: u64 = 1 << 30;
+
+/// Refuses what is no picture file before it is opened: opening a named pipe waits for a writer
+/// that may never come, and a device has no end.
+fn regular(path: &Path) -> std::io::Result<()> {
+    let about = std::fs::metadata(path)?;
+    if !about.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    if about.len() > LARGEST_FILE {
+        return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, "too large for a picture"));
+    }
+    Ok(())
+}
+
+fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    regular(path)?;
+    std::fs::read(path)
+}
+
 fn header_size_file(path: &Path) -> Option<(u32, u32)> {
+    regular(path).ok()?;
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
         return header_size_bytes(&std::fs::read(path).ok()?);
     }
@@ -823,7 +845,7 @@ fn orientation_of_bytes(bytes: &[u8]) -> Option<image::metadata::Orientation> {
 /// Reads the source's bytes, downloading a URL into the disk cache first.
 fn bytes_of(config: &PipelineConfig, source: &ImageSource) -> Result<Arc<[u8]>, String> {
     match source {
-        ImageSource::Path(p) => std::fs::read(p).map(Arc::from).map_err(|e| format!("{}: {e}", p.display())),
+        ImageSource::Path(p) => read_file(p).map(Arc::from).map_err(|e| format!("{}: {e}", p.display())),
         ImageSource::Bytes { bytes, .. } => Ok(bytes.clone()),
         ImageSource::Drawn(drawn) => Err(format!("{}: a drawn picture has no file", drawn.key)),
         ImageSource::Turned(of, _) => bytes_of(config, of),
@@ -961,8 +983,18 @@ fn shown(rgba: RgbaImage, icc: Option<&[u8]>, request: &DecodeRequest) -> Decode
     still(width, height, (sw, sh), rgba.into_raw())
 }
 
+/// An SVG may name other files, which usvg would read by default, a network share on Windows
+/// included. Only pictures embedded as data are drawn.
 fn svg_tree(bytes: &[u8]) -> Result<resvg::usvg::Tree, String> {
-    resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).map_err(|e| e.to_string())
+    use resvg::usvg::{ImageHrefResolver, Options, Tree};
+    let options = Options {
+        image_href_resolver: ImageHrefResolver {
+            resolve_data: ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Options::default()
+    };
+    Tree::from_data(bytes, &options).map_err(|e| e.to_string())
 }
 
 /// Renders an SVG to fill the request's box by its fit, at its own size for an open box.

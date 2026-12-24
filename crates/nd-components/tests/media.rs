@@ -998,3 +998,40 @@ fn files_cut_short_or_scrambled_fail_and_take_nothing_with_them() {
     }
     assert!(load(&p, whole(ImageSource::bytes("good", png(4, 4)))).is_ok());
 }
+
+#[test]
+fn an_svg_draws_what_it_embeds_and_never_reads_another_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let beside = dir.path().join("beside.png");
+    std::fs::write(&beside, png(10, 10)).unwrap();
+    let pixel = |href: &str| {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="{href}" width="10" height="10"/></svg>"#
+        );
+        let request = DecodeRequest::at(
+            ImageSource::bytes(href.to_owned(), svg.clone().into_bytes()),
+            0.,
+            0.,
+            1.,
+            ImageFit::Cover,
+        );
+        let drawn = decode(svg.as_bytes(), &request, 1 << 30).unwrap();
+        drawn.frames[0].rgba[4 * 55 + 3]
+    };
+    use base64::Engine;
+    let embedded = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png(10, 10)));
+    assert_eq!(pixel(&embedded), 255);
+    assert_eq!(pixel(&beside.display().to_string()), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("photo.png");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let p = pipeline(|_| Err("no network".into()));
+    assert_eq!(p.intrinsic_size(&ImageSource::path(&pipe)), None);
+    let failed = load(&p, DecodeRequest::at(ImageSource::path(&pipe), 0., 0., 1., ImageFit::Cover)).err().unwrap();
+    assert!(failed.contains("not a regular file"), "{failed}");
+}
