@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use nd_components::{ContextMenuRequested, GlassProps, ScaffoldProps, SubtreeScope};
+use nd_core::time::Instant;
 use nd_core::{NodeId, Point, Rect, WindowId};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
@@ -78,13 +79,22 @@ pub(crate) struct Layouts {
     pub settling: bool,
     /// The element a drag would drop on as a whole.
     pub outlined: Option<NodeId>,
-    /// The one the last paint outlined.
-    pub outline_shown: Option<NodeId>,
+    /// The one a paint outlined.
+    pub outline_shown: Option<(NodeId, Shown)>,
     /// What the screen showed at the release of a drag that nd has yet to hear of. No frame of nd's
     /// runs until then: it would scroll, open or replace what the drop is on.
     pub release: Option<Released>,
     /// Windows whose tree changed since their last paint.
     pub unpainted: HashSet<WindowId>,
+    /// The number of each OS window's last draw.
+    pub draws: HashMap<gpui::WindowId, u64>,
+    /// The OS windows whose last draw asked for the next frame.
+    pub running: HashSet<gpui::WindowId>,
+    /// The frames of the views the drag last scrolled, until it is known to scroll none. The next
+    /// step can be late, and a step can be too short to move what is painted.
+    pub drag_scrolls: Vec<(WindowId, Rect)>,
+    /// What [`Layouts::shown`] counts.
+    painted: u64,
     /// A drag runs in the app.
     pub dragging: bool,
     /// A list painted other rows than the drag last looked at.
@@ -109,9 +119,57 @@ impl DropMark {
     }
 }
 
+/// A paint of a widget: the draw of the OS window it was part of, and its place in the order things
+/// are painted in. A widget that stays in the tree but is drawn no more keeps its last one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Shown {
+    window: gpui::WindowId,
+    draw: u64,
+    pub order: u64,
+}
+
+/// Whether a widget stands still on screen.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Rest {
+    shown: Shown,
+    /// The last paint that moved it.
+    at: Option<Instant>,
+    /// No paint since then left it where it was.
+    last: bool,
+    /// That move came right after another. One alone is a change of the layout, over once painted.
+    moving: bool,
+}
+
+impl Rest {
+    /// The widget was painted, elsewhere or with other content than in its paint before if it `moved`.
+    pub(crate) fn new(shown: Shown, moved: bool, before: Option<Rest>) -> Self {
+        let Some(before) = before else { return Self { shown, at: None, last: false, moving: false } };
+        if !moved {
+            return Self { shown, last: false, ..before };
+        }
+        Self { shown, at: Some(Instant::now()), last: true, moving: before.moves_on(true) }
+    }
+
+    /// Whether a move now would go on from the last. A slow scroll does not move the widget by a
+    /// pixel on every frame, and a slow machine paints few of them while its window is `running`.
+    fn moves_on(&self, running: bool) -> bool {
+        let within = std::time::Duration::from_millis(if self.last && running { 1000 } else { 150 });
+        self.at.is_some_and(|at| at.elapsed() < within)
+    }
+}
+
 /// See [`Layouts::release`].
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Released {
+    /// The places under the pointer at rest, as painted.
+    pub seen: Vec<Place>,
+    /// What was marked.
+    pub marked: Option<Place>,
+}
+
+/// Somewhere to drop, by what is there rather than where that was.
 #[derive(Clone, Debug)]
-pub(crate) enum Released {
+pub(crate) enum Place {
     /// The element or list outlined, as a whole.
     Whole(NodeId),
     /// The row a list marked and its index then, if any, and the list's rows then.
@@ -131,7 +189,6 @@ pub(crate) enum Released {
         node: NodeId,
         slot: DropSlot,
     },
-    Nothing,
 }
 
 #[derive(Clone, Copy)]
@@ -141,16 +198,45 @@ struct Laid {
     /// Relative to its parent's.
     frame: Rect,
     glides: bool,
+    /// Where in its parent it was drawn instead, waiting for its glide.
+    held: Option<gpui::Point<Pixels>>,
+    rest: Rest,
 }
 
 impl Layouts {
+    /// The OS window starts a draw.
+    pub(crate) fn begin_draw(&mut self, window: gpui::WindowId) {
+        *self.draws.entry(window).or_default() += 1;
+    }
+
+    /// For what is painted now in `window`.
+    pub(crate) fn shown(&mut self, window: &gpui::Window) -> Shown {
+        self.painted += 1;
+        let window = window.window_handle().window_id();
+        Shown { window, draw: self.draws.get(&window).copied().unwrap_or_default(), order: self.painted }
+    }
+
+    /// Whether that paint is what the screen still shows.
+    pub(crate) fn on_screen(&self, shown: Shown) -> bool {
+        self.draws.get(&shown.window).copied().unwrap_or_default() == shown.draw
+    }
+
+    pub(crate) fn still(&self, rest: Rest) -> bool {
+        self.on_screen(rest.shown) && !(rest.moving && rest.moves_on(self.running.contains(&rest.shown.window)))
+    }
+
+    /// Whether `node` was drawn where layout put it, and stands still there.
+    pub(crate) fn node_still(&self, node: NodeId) -> bool {
+        self.nodes.get(&node).is_some_and(|l| l.held.is_none() && self.still(l.rest))
+    }
+
     /// `Backend::layout_frame`.
     pub(crate) fn frame(&self, node: NodeId) -> Option<Rect> {
         self.nodes.get(&node).map(|l| l.frame)
     }
 
     pub(crate) fn forget(&mut self, node: NodeId) {
-        self.outline_shown.take_if(|shown| *shown == node);
+        self.outline_shown.take_if(|(shown, _)| *shown == node);
         self.nodes.remove(&node);
     }
 }
@@ -230,15 +316,23 @@ impl gpui::Element for Tracked {
         let parent = self.parent.and_then(|p| laid.nodes.get(&p)).map_or(gpui::Point::default(), |p| p.origin);
         let (x, y) = ((origin.x - parent.x).as_f32(), (origin.y - parent.y).as_f32());
         let frame = Rect::new(x, y, rect.size.width, rect.size.height);
-        let laid_now = Laid { origin, frame, glides: self.glides };
-        let before = laid.nodes.insert(self.node, laid_now).filter(|l| l.glides).map(|l| l.frame.origin);
+        // While nd runs no frame the glide cannot start, and the node waits where it was.
+        let waits = laid.release.is_some();
+        let before = laid.nodes.get(&self.node).filter(|l| l.glides).map(|l| {
+            let laid = gpui::point(px(l.frame.origin.x), px(l.frame.origin.y));
+            l.held.filter(|_| waits).unwrap_or(laid)
+        });
         // nd learns of the move only after this paint and starts the glide from where the node
         // was, so this frame already draws it there. As in nd, a node glides only once it was
         // laid out gliding.
         let back = before
             .filter(|_| self.glides)
-            .map(|b| gpui::point(px(b.x - x), px(b.y - y)))
+            .map(|b| b - gpui::point(px(x), px(y)))
             .filter(|b| b.x.as_f32().abs() >= 0.01 || b.y.as_f32().abs() >= 0.01);
+        let resting = laid.nodes.get(&self.node).map(|l| l.rest);
+        let rest = Rest::new(laid.shown(window), last != Some(rect), resting);
+        let held = before.filter(|_| back.is_some());
+        laid.nodes.insert(self.node, Laid { origin, frame, glides: self.glides, held, rest });
         if back.is_some() {
             laid.moved = true;
             window.request_animation_frame();
@@ -263,9 +357,10 @@ impl gpui::Element for Tracked {
         self.inner.paint(window, cx);
         if let Some(color) = self.ring {
             window.paint_quad(drop_ring(bounds, color, px(6.)));
-            self.laid.borrow_mut().outline_shown = Some(self.node);
+            let mut laid = self.laid.borrow_mut();
+            laid.outline_shown = Some((self.node, laid.shown(window)));
         } else {
-            self.laid.borrow_mut().outline_shown.take_if(|shown| *shown == self.node);
+            self.laid.borrow_mut().outline_shown.take_if(|(shown, _)| *shown == self.node);
         }
     }
 }
@@ -671,9 +766,20 @@ impl<'a> Build<'a> {
     /// Builds what `inside` returns with the colours of `ground`, a region of libadwaita's palette.
     /// The other looks have one set for the whole window.
     pub(crate) fn grounded<R>(&self, ground: Ground, inside: impl FnOnce() -> R) -> R {
+        let entered = self.enter_ground(ground);
+        let out = inside();
+        if entered {
+            self.ink.borrow_mut().pop();
+        }
+        out
+    }
+
+    // What a wrapper needs before the children is worked out in a call that has returned when they
+    // are built: in an unoptimised build a theme is kilobytes of stack at every level of the tree.
+    fn enter_ground(&self, ground: Ground) -> bool {
         let mut ink = self.top();
         if ink.theme.preset != Preset::Adwaita {
-            return inside();
+            return false;
         }
         ink.under = ink.theme.surface.base;
         let theme = Rc::new(ink.plain.on_over(ground, ink.under));
@@ -682,9 +788,7 @@ impl<'a> Build<'a> {
         }
         (ink.theme, ink.ground) = (theme, ground);
         self.ink.borrow_mut().push(ink);
-        let out = inside();
-        self.ink.borrow_mut().pop();
-        out
+        true
     }
 
     /// [`Build::grounded`] on `ground`, or `inside` as it is without one.
@@ -705,6 +809,15 @@ impl<'a> Build<'a> {
         what: &str,
         inside: impl FnOnce() -> R,
     ) -> R {
+        self.enter_fill(node, fill, text, what);
+        let out = inside();
+        if let Some(done) = self.ink.borrow_mut().pop() {
+            self.covers.borrow_mut().insert(node, done.background);
+        }
+        out
+    }
+
+    fn enter_fill(&self, node: NodeId, fill: Option<Hsla>, text: Option<Hsla>, what: &str) {
         let mut ink = self.top();
         ink.surface = None;
         ink.owner = Some(node);
@@ -723,11 +836,6 @@ impl<'a> Build<'a> {
             ink.text = text;
         }
         self.ink.borrow_mut().push(ink);
-        let out = inside();
-        if let Some(done) = self.ink.borrow_mut().pop() {
-            self.covers.borrow_mut().insert(node, done.background);
-        }
-        out
     }
 
     /// Records a text run of `node`: `color` or the inherited colour, over `fill` when the run
@@ -773,8 +881,17 @@ impl<'a> Build<'a> {
     /// scope that changes the scheme leaves its surface for the node to paint, so text inside
     /// reads on it.
     fn scoped<R>(&self, node: &Node, inside: impl FnOnce() -> R) -> R {
-        let Some(scope) = scope_of(&node.props) else { return inside() };
-        let Some(refinement) = &scope.theme else { return inside() };
+        let entered = self.enter_scope(node);
+        let out = inside();
+        if entered {
+            self.ink.borrow_mut().pop();
+        }
+        out
+    }
+
+    fn enter_scope(&self, node: &Node) -> bool {
+        let Some(scope) = scope_of(&node.props) else { return false };
+        let Some(refinement) = &scope.theme else { return false };
         let outer = self.top();
         let composed = match &outer.refinement {
             Some(o) => refinement.over(o),
@@ -800,9 +917,7 @@ impl<'a> Build<'a> {
             surface,
             owner: None,
         });
-        let out = inside();
-        self.ink.borrow_mut().pop();
-        out
+        true
     }
 
     pub fn node(&self, id: NodeId, window: &mut gpui::Window, cx: &mut App) -> AnyElement {

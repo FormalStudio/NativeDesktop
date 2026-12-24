@@ -72,14 +72,20 @@ and the one it moves to.
   come too late, is given back, and so is one that only `FileDrop` or a text area heard of.
 
 - On GPUI backends a drop goes to the row, tab or element outlined when the button goes up, also when
-  the list scrolls or changes at that moment. A release where nothing was outlined yet drops nothing
-  on a list, a source list or a tab strip, and is not passed to `on_file_drop`.
+  the list scrolls or changes at that moment. A quick drop, let go before the outline shows, goes to
+  what is under the pointer while nothing there moves or is about to change. Any other release where
+  nothing was outlined drops nothing on a list, a source list or a tab strip, and is not passed to
+  `on_file_drop`.
+
+- An unoptimised build draws deep trees on a small stack: a component inside another takes about
+  40 KB of it, where it took over 320 KB. 48 of them nested fit the 2 MB of a test's thread.
 
 - The Windows scroll bar widens 0.4 seconds after the pointer reaches it. Before, it stayed thin when
   the bar had been used in the last two seconds.
 
 - A drag held near the edge of a scroll view or a list scrolls it. This is in the GPUI backend, so
-  Windows and macOS apps on it scroll too, not only Linux ones.
+  Windows and macOS apps on it scroll too, not only Linux ones. A source list with the macOS look
+  scrolls as well.
 
 - `list(..).on_spring_load` opens the folder a drag rests on, on every platform; Trove uses it on
   Linux, macOS and Windows. As in Files, a drag at rest opens one folder: the next needs the pointer
@@ -93,8 +99,7 @@ and the one it moves to.
   `list(..).drops_into_list()` does so for a list as a whole. `refuses_drops` on both, and on source
   lists and tab strips, turns a drag away: no outline, no spring-loading, no drop.
 
-- The outline under a drag at rest follows the rows that come and go there. A release before the new
-  outline is on screen drops nothing.
+- The outline under a drag at rest follows the rows that come and go there.
 
 - A drag between two rows of a source list marks the slot there. In the gap the rows leave between
   them it marked the end of the list.
@@ -251,6 +256,12 @@ and the one it moves to.
 - On X11 with xf86-input-synaptics, which never reports the fingers lifting, a swipe on a list row
   ends when the motion does, so its actions open or run. After a pause has run an action, no row or
   page in the window takes a swipe until the pointer has moved. With libinput, a swipe can rest without being lost.
+
+- On GPUI backends nothing is hovered once the pointer has left the window. Before, a redraw hovered
+  the item it was over last again.
+
+- On the GPUI backend on macOS and Windows, a row swipe whose lift never arrives, since it began over
+  another window, springs back after a pause. Before, the pause ran the row's action.
 
 - On macOS, a row swipe that the system cancels no longer runs the row's full swipe action.
   A row can be swiped while another springs back.

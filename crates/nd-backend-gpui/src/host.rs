@@ -83,6 +83,7 @@ impl Render for NdView {
         crate::occlusion::begin_frame(window, cx);
         match self.host.upgrade() {
             Some(host) => {
+                host.backend.laid.borrow_mut().begin_draw(window.window_handle().window_id());
                 let content = match self.surface {
                     _ if host.single_canvas => host.render_canvas(window, cx),
                     Some(surface) => host.render_group(surface, window, cx),
@@ -617,7 +618,17 @@ impl Inner {
             }
         }
         self.tab_requests(cx);
-        for (id, event) in self.backend.take_pending() {
+        let mut pending = self.backend.take_pending().into_iter();
+        let (mut carried, mut draws) = (false, false);
+        while let Some((id, event)) = pending.next() {
+            // A drag lands on what the screen shows, which has to be drawn once the pointer is there.
+            let lets_go = matches!(&event, gpui::PlatformInput::MouseUp(up) if up.button == gpui::MouseButton::Left);
+            if lets_go && carried {
+                self.backend.put_back(std::iter::once((id, event)).chain(pending).collect());
+                draws = true;
+                break;
+            }
+            carried |= matches!(event, gpui::PlatformInput::MouseMove(_));
             if let Some(handle) = self.backend.window_handle(id) {
                 self.budget.borrow_mut().input(Instant::now());
                 let _ = handle.update(cx, |_, window, cx| match event {
@@ -653,7 +664,12 @@ impl Inner {
                 .collect();
             app.drain_events();
             // A release nothing dragged was a click.
-            self.backend.laid.borrow_mut().release = None;
+            if self.backend.nothing_deferred() {
+                self.backend.laid.borrow_mut().release = None;
+            }
+            if !app.is_dragging() {
+                self.backend.clear_drop_marks();
+            }
             (app.needs_frame(), feedback)
         };
         for (id, taken) in self.backend.settled_drops.take() {
@@ -676,6 +692,27 @@ impl Inner {
             if let Some(fold) = folds.get_mut(&id) {
                 fold.awaiting_feedback = false;
             }
+        }
+        drop(folds);
+        if draws {
+            self.draw(cx);
+            self.pump(cx);
+        }
+    }
+
+    /// Draws every window now. What it drew reaches the screen with the frame it asks for.
+    fn draw(&self, cx: &mut gpui::App) {
+        let mut handles: Vec<AnyWindowHandle> = Vec::new();
+        for handle in self.windows.borrow().values().filter_map(|w| w.handle) {
+            if !handles.contains(&handle) {
+                handles.push(handle);
+            }
+        }
+        for handle in handles {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.refresh();
+            });
         }
     }
 
@@ -1472,16 +1509,20 @@ impl Inner {
                 }
                 let time = self.tick(id, started, window, cx);
                 frame_time = Some(time.target);
-                let moved = {
+                let runs = {
                     let mut laid = self.backend.laid.borrow_mut();
                     laid.dragging = app.is_dragging();
                     if std::mem::take(&mut laid.drag_stale) {
                         app.drag_stale();
                     }
-                    std::mem::take(&mut laid.moved)
+                    // The flag stays for the frame that comes after the release.
+                    let waits = laid.release.is_some();
+                    if waits && laid.moved {
+                        window.request_animation_frame();
+                    }
+                    !waits && (std::mem::take(&mut laid.moved) || app.needs_frame())
                 };
-                let released = self.backend.laid.borrow().release.is_some();
-                if (app.needs_frame() || moved) && !released {
+                if runs {
                     app.tick_window(id, time);
                     app.frame();
                     record_frame(&app, id, time, started.elapsed().as_secs_f64() * 1000.);
@@ -1527,6 +1568,12 @@ impl Inner {
         }
         if more {
             window.request_animation_frame();
+        }
+        let this = window.window_handle().window_id();
+        if needs_more || animating || more {
+            self.backend.laid.borrow_mut().running.insert(this);
+        } else {
+            self.backend.laid.borrow_mut().running.remove(&this);
         }
 
         let state = self.backend.state.borrow();

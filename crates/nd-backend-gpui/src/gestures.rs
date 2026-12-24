@@ -658,16 +658,17 @@ impl Gestures {
     }
 
     /// Scrolls the first of `nodes` on each axis that scrolls on it and has `at` within
-    /// [`DRAG_EDGE`] of an end with room past it: the closer to the end, the faster.
-    pub fn scroll_at_edges(&self, window: WindowId, nodes: &[(NodeId, Rect)], at: Point, seconds: f64) -> bool {
+    /// [`DRAG_EDGE`] of an end with room past it: the closer to the end, the faster. Returns the
+    /// frames of those that have.
+    pub fn scroll_at_edges(&self, window: WindowId, nodes: &[(NodeId, Rect)], at: Point, seconds: f64) -> Vec<Rect> {
         let mut windows = self.windows.borrow_mut();
-        let Some(router) = windows.get_mut(&window).map(|w| &mut w.router) else { return false };
+        let Some(router) = windows.get_mut(&window).map(|w| &mut w.router) else { return Vec::new() };
         let push = |at: f32, start: f32, length: f32| {
             let (before, after) = (at - start, start + length - at);
             let depth = DRAG_EDGE - before.min(after);
             if depth <= 0. { 0. } else { depth.copysign(before - after) / 3. * 60. }
         };
-        let mut scrolls = false;
+        let mut scrolls = Vec::new();
         use nd_gesture::Axis;
         for axis in [Axis::Horizontal, Axis::Vertical] {
             let Some((node, r)) = nodes.iter().find(|(n, _)| router.scroller(*n).is_some_and(|s| s.scrolls(axis)))
@@ -681,7 +682,7 @@ impl Gestures {
             let Some(s) = router.scroller_mut(*node).filter(|s| speed != 0. && s.has_room(axis, speed)) else {
                 continue;
             };
-            scrolls = true;
+            scrolls.push(*r);
             let (mut to, by) = (s.offset(), speed * seconds as f32);
             match axis {
                 Axis::Horizontal => to.x += by,

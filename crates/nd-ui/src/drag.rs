@@ -28,6 +28,11 @@ use crate::backend::DropRelease;
 use crate::events::EventQueue;
 use crate::{App, Window};
 
+/// A node of a window, and the place in it.
+type Target = (WindowId, NodeId, Option<DropSlot>);
+/// Where a release drops, and whether the screen showed that.
+type Landing = (Option<Target>, bool);
+
 /// What is dragged: an app-defined kind targets filter on, and the dragged things' ids. `id` is
 /// the first of `ids`, the one a single drag carries.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -378,7 +383,7 @@ pub(crate) struct Session {
     unnamed: bool,
     over: Option<(WindowId, NodeId)>,
     /// What is under the pointer takes drops, but not this one here.
-    refused: bool,
+    refused: Option<NodeId>,
     /// Where the target over said the drop would land.
     slot: Option<DropSlot>,
     /// Where the pointer last was, in screen points.
@@ -430,7 +435,7 @@ impl App {
             external: false,
             unnamed: false,
             over: None,
-            refused: false,
+            refused: None,
             slot: None,
             screen: None,
             previewing: false,
@@ -577,43 +582,37 @@ impl App {
     /// refused the item, or it came under a still pointer and is not marked on screen yet. Once the
     /// drag is over, whether its release was one of those.
     pub fn drag_refused(&self) -> bool {
-        self.drag.as_ref().map_or(self.release_refused, |s| s.refused || s.unseen > 0)
+        self.drag.as_ref().map_or(self.release_refused, |s| s.refused.is_some() || s.unseen > 0)
     }
 
-    /// Where a release drops: on what was marked on screen as the button went up, whatever came
-    /// under the pointer since. `now` is what is under it now, which only counts for a target that
-    /// marks nothing. `Err` when the drop is refused.
-    fn release_target(
-        &self,
-        release: DropRelease,
-        now: Option<(WindowId, NodeId, Option<DropSlot>)>,
-        item: &DragItem,
-    ) -> Result<Option<(WindowId, NodeId, Option<DropSlot>)>, ()> {
+    /// Where a release drops, and whether that is what the screen showed. `under` is what is under the
+    /// pointer now. `Err` when the drop is refused.
+    fn release_target(&self, release: DropRelease, under: Option<Target>, item: &DragItem) -> Result<Landing, ()> {
         let tree_of = |node: NodeId| {
             self.windows.iter().find_map(|(w, s)| s.tree.as_ref().filter(|t| !t.gone(node)).map(|tree| (*w, tree)))
         };
-        match release {
-            DropRelease::Marked(node, slot) => match tree_of(node) {
-                Some((w, tree)) if !tree.refuses(node, item, slot.as_ref()) => Ok(Some((w, node, slot))),
+        let node = under.as_ref().map(|(_, node, _)| *node);
+        let seen = release.seen.into_iter().find(|(seen, _)| Some(*seen) == node);
+        if let Some((node, slot)) = seen.or(release.marked) {
+            return match tree_of(node) {
+                Some((w, tree)) if !tree.refuses(node, item, slot.as_ref()) => Ok((Some((w, node, slot)), true)),
                 _ => Err(()),
-            },
-            DropRelease::Unmarked => match now {
-                Some((_, node, slot)) if slot.is_some() || tree_of(node).is_some_and(|(_, t)| t.outlines(node)) => {
-                    Err(())
-                }
-                now => Ok(now),
-            },
+            };
+        }
+        match under {
+            Some((_, node, slot)) if slot.is_some() || tree_of(node).is_some_and(|(_, t)| t.outlines(node)) => Err(()),
+            under => Ok((under, false)),
         }
     }
 
     /// Fixes the running drag on what its release drops on. Returns whether it is refused.
     fn settle_release(&mut self, release: Option<DropRelease>) -> bool {
-        let Some(session) = self.drag.as_ref() else { return false };
-        let now = session.over.map(|(w, node)| (w, node, session.slot.clone()));
-        let marks = matches!(release, Some(DropRelease::Marked(..)));
         let Some(release) = release else { return self.drag_refused() };
-        let Ok(target) = self.release_target(release, now, &session.item) else { return true };
-        if !marks {
+        let Some(session) = self.drag.as_ref() else { return false };
+        let refused = session.refused.zip(session.last).map(|(node, (w, _))| (w, node, None));
+        let under = session.over.map(|(w, node)| (w, node, session.slot.clone())).or(refused);
+        let Ok((target, shown)) = self.release_target(release, under, &session.item) else { return true };
+        if !shown {
             return self.drag_refused();
         }
         let Some((w, node, slot)) = target else { return false };
@@ -623,7 +622,7 @@ impl App {
         if let Some(session) = self.drag.as_mut() {
             session.over = Some((w, node));
             session.slot = slot;
-            session.refused = false;
+            session.refused = None;
             session.unseen = 0;
         }
         false
@@ -705,8 +704,7 @@ impl App {
     pub fn hold_drop(&mut self, window: WindowId, at: Point, modifiers: KeyModifiers) {
         let release = self.backend.take_drop_release();
         self.await_external_drag(window, at, modifiers);
-        let marked = matches!(release, Some(DropRelease::Marked(..)));
-        let unseen = !marked && self.drag.as_ref().is_some_and(|s| s.unnamed && s.unseen > 0);
+        let unseen = self.drag.as_ref().is_some_and(|s| s.unnamed && s.unseen > 0);
         self.forget_awaited_drag();
         let item = DragItem::many(DragItem::FILES, std::iter::empty::<SharedString>());
         let hit = self.target_of(window, at, &item.kind, None).map(|(node, _)| {
@@ -716,8 +714,10 @@ impl App {
         });
         let hit = match release {
             Some(release) => self.release_target(release, hit, &item),
-            None => Ok(hit),
+            None => Ok((hit, false)),
         };
+        let unseen = unseen && !matches!(hit, Ok((_, true)));
+        let hit = hit.map(|(hit, _)| hit);
         let tree = self.windows.get(&window).and_then(|w| w.tree.as_ref());
         let refused = hit.as_ref().map_or(true, |hit| {
             hit.as_ref()
@@ -919,17 +919,17 @@ impl App {
     fn hover(&mut self, hit: Option<(WindowId, NodeId, Point, Point)>, look: Look) {
         let Some(item) = self.drag.as_ref().map(|s| s.item.clone()) else { return };
         let mut slot = None;
-        let mut refused = false;
+        let mut refused = None;
         let hit = hit.filter(|(w, node, position, _)| {
             slot = self.backend.drop_slot(*node, Some(*position), &item);
             let tree = self.windows.get(w).and_then(|s| s.tree.as_ref());
-            refused = tree.is_some_and(|t| t.refuses(*node, &item, slot.as_ref()));
-            if refused {
+            refused = tree.is_some_and(|t| t.refuses(*node, &item, slot.as_ref())).then_some(*node);
+            if refused.is_some() {
                 let _ = self.backend.drop_slot(*node, None, &item);
             }
-            !refused
+            refused.is_none()
         });
-        slot = slot.filter(|_| !refused);
+        slot = slot.filter(|_| refused.is_none());
         let onto = hit.map(|(w, n, _, _)| (w, n));
         let whole = onto.filter(|(w, n)| {
             slot.as_ref().is_none_or(|s| s.on.is_none())

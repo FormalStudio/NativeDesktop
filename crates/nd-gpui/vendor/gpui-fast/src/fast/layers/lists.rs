@@ -748,7 +748,7 @@ fn foretold_hit_test(
     translation: Point<ScaledPixels>,
     viewport: Bounds<Pixels>,
 ) -> ForetoldHitTest {
-    if crate::fast::layers::hover_freeze::frozen(window) {
+    if crate::fast::layers::hover_freeze::frozen(window) || window.pointer_left {
         return ForetoldHitTest::default();
     }
     let position = window.mouse_position;

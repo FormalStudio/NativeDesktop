@@ -1457,6 +1457,21 @@ impl X11Client {
                     crate::fast::composition::x11::pointer_window_id(event.event),
                 );
                 state.restore_cursor_after_hide();
+                let modifiers = modifiers_from_xinput_info(event.mods);
+                state.modifiers = modifiers;
+                let position = point(
+                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
+                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                );
+                drop(state);
+                // A window can come back under a pointer that rests, as on a workspace switch.
+                if !window.is_blocked() {
+                    window.handle_input(PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                        position,
+                        pressed_button: pressed_button_from_mask(event.buttons[0]),
+                        modifiers,
+                    }));
+                }
             }
             Event::XinputLeave(event) if event.mode == xinput::NotifyMode::NORMAL => {
                 let mut state = self.0.borrow_mut();

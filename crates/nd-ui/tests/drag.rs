@@ -934,13 +934,38 @@ fn a_release_lands_on_what_was_marked() {
             cx.drag_moved(w, STILL);
             cx.backend_mut().set_drop_slot(rows, row("a2", 1));
             cx.frame();
-            let release = marked.map_or(DropRelease::Unmarked, |on| DropRelease::Marked(rows, Some(row(on, 1))));
+            let release = DropRelease { marked: marked.map(|on| (rows, Some(row(on, 1)))), ..Default::default() };
             cx.backend_mut().set_drop_release(release);
             assert_eq!(cx.drag_released(w, to), marked.is_some(), "{marked:?} marked, a2 under {to:?}");
             assert_eq!(cx.drag_refused(), marked.is_none(), "a refused drop is no drop on the window");
             cx.drain_events();
             let heard: Vec<_> = take(&log).into_iter().filter(|l| l.starts_with("into")).collect();
             assert_eq!(heard, marked.map(|on| format!("into {on}")).into_iter().collect::<Vec<_>>());
+        }
+    }
+}
+
+/// What is at rest under the pointer takes the drop though something else is marked still, or nothing
+/// is. Only the target the drag is over does.
+#[test]
+fn a_release_lands_on_what_was_at_rest_under_the_pointer() {
+    for marked in [Some("a1"), None] {
+        for (over, seen) in [(true, "into a2"), (false, "into a1")] {
+            let (mut cx, log, w, rows) = over_rows();
+            cx.drag_moved(w, STILL);
+            cx.backend_mut().set_drop_slot(rows, row("a2", 1));
+            let node = if over { rows } else { NodeId(9999) };
+            let release = DropRelease {
+                seen: vec![(node, Some(row("a2", 1)))],
+                marked: marked.map(|on| (rows, Some(row(on, 1)))),
+            };
+            cx.backend_mut().set_drop_release(release);
+            let lands = over || marked.is_some();
+            assert_eq!(cx.drag_released(w, STILL), lands);
+            assert_eq!(cx.drag_refused(), !lands);
+            cx.drain_events();
+            let heard: Vec<_> = take(&log).into_iter().filter(|l| l.starts_with("into")).collect();
+            assert_eq!(heard, lands.then_some(seen).into_iter().collect::<Vec<_>>());
         }
     }
 }
@@ -955,7 +980,7 @@ fn held_files_land_on_what_was_marked() {
         take(&log);
         cx.await_external_drag(w, STILL, KeyModifiers::default());
         cx.backend_mut().set_drop_slot(rows, row("a2", 1));
-        let release = marked.map_or(DropRelease::Unmarked, |on| DropRelease::Marked(rows, Some(row(on, 1))));
+        let release = DropRelease { marked: marked.map(|on| (rows, Some(row(on, 1)))), ..Default::default() };
         cx.backend_mut().set_drop_release(release);
         cx.hold_drop(w, STILL, KeyModifiers::default());
         cx.held_files(Some(DragItem::new(DragItem::FILES, "/a")), |_| panic!("not a drop on the window"));

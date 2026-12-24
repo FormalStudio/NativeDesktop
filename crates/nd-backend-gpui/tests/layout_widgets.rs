@@ -64,6 +64,8 @@ enum Kind {
     Status,
     /// Nothing but a label, for the dialogs.
     Plain,
+    /// A label under this many levels, each a scaffold, its pane, glass, a form, a section and a row.
+    Deep(usize),
     /// A toolbar: its own title or none, and an app item before the flexible space or none.
     Bar {
         title: Option<&'static str>,
@@ -522,6 +524,12 @@ impl Render for Scene {
                     )
                     .content(text("Body"))
                     .into_any_element();
+            }
+            Kind::Deep(levels) => {
+                return (0..levels).fold(text("Deep").id("deepest").into_any_element(), |inner, _| {
+                    let row = form_row("Row").child(inner);
+                    scaffold().content(glass().child(form().child(form_section().child(row)))).into_any_element()
+                });
             }
             Kind::Settings => {
                 let tabs = toolbar()
@@ -2285,6 +2293,19 @@ mod gate_m6 {
         assert!(o.log.borrow().clicks.is_empty(), "and goes no further");
     }
 
+    /// An unoptimised build draws a deep tree on the 2 MB stack a test or a spawned thread has.
+    pub fn gpui_a_deep_tree_fits_a_small_stack() {
+        // GPUI's Metal renderer belongs to the main thread.
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        let drawn = std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(|| {
+            let o = open(Kind::Deep(4));
+            o.node("deepest").bounds.is_some()
+        });
+        assert!(drawn.unwrap().join().unwrap());
+    }
+
     /// A changed layout asks for one more frame, and a window at rest for none.
     pub fn gpui_a_settled_layout_asks_for_no_frame() {
         for kind in [Kind::Split, Kind::Resizable, Kind::Chrome, Kind::Glass, Kind::Status] {
@@ -2715,6 +2736,7 @@ fn main() {
             gate_m6::gpui_split_drag_reports_ratio_within_min_sizes,
         ),
         ("gate_m6::gpui_split_echo_and_refusal", gate_m6::gpui_split_echo_and_refusal),
+        ("gate_m6::gpui_a_deep_tree_fits_a_small_stack", gate_m6::gpui_a_deep_tree_fits_a_small_stack),
         ("gate_m6::gpui_a_settled_layout_asks_for_no_frame", gate_m6::gpui_a_settled_layout_asks_for_no_frame),
         ("gate_m6::gpui_side_panes_resize_by_their_edges", gate_m6::gpui_side_panes_resize_by_their_edges),
         ("gate_m6::gpui_footer_list_fits_its_rows", gate_m6::gpui_footer_list_fits_its_rows),

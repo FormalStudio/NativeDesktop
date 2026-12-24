@@ -2469,6 +2469,34 @@ mod motion {
         assert!(gliding < was + 1., "and glides from the old one: {gliding}");
     }
 
+    /// nd runs no frame between a button going up and hearing of it. What moves in a draw then stays
+    /// where it was through the next ones too, and glides from there afterwards.
+    pub fn a_glide_that_starts_as_a_button_goes_up_does_not_jump() {
+        use nd_gpui::gpui::{MouseButton, MouseUpEvent, PlatformInput};
+        let (mut cx, host, window, view) = open(|| Glide { top: false });
+        let inside = by_test_id(&host, window, "inside");
+        let was = inside.bounds.expect("bounds").origin.y;
+        let y = || host.backend().bounds(inside.id).expect("drawn").origin.y;
+        cx.update(|cx| {
+            host.update(cx, |app| {
+                view.update(app, |g, cx| {
+                    g.top = true;
+                    cx.notify();
+                })
+            });
+            host.pump(cx);
+            let up = MouseUpEvent { button: MouseButton::Left, click_count: 1, ..MouseUpEvent::default() };
+            let handle = host.window_handle(window).expect("gpui window");
+            let _ = handle.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::MouseUp(up), cx));
+            for draw in 0..4 {
+                host.draw(cx);
+                assert!((y() - was).abs() < 0.01, "draw {draw} has it where it was: {was} then {}", y());
+            }
+        });
+        settle(&mut cx, &host);
+        assert!((was..was + 1.).contains(&y()), "and it glides from there: {was} then {}", y());
+    }
+
     /// Rows in a scroll view that glide and leave slowly.
     struct Scrolled {
         rows: Vec<usize>,
@@ -2655,6 +2683,10 @@ fn main() {
         (
             "motion::a_layout_glide_starts_from_the_old_place_in_its_first_frame",
             motion::a_layout_glide_starts_from_the_old_place_in_its_first_frame,
+        ),
+        (
+            "motion::a_glide_that_starts_as_a_button_goes_up_does_not_jump",
+            motion::a_glide_that_starts_as_a_button_goes_up_does_not_jump,
         ),
         ("motion::an_exit_and_a_glide_inside_a_scrolled_parent", motion::an_exit_and_a_glide_inside_a_scrolled_parent),
     ];

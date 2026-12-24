@@ -611,11 +611,12 @@ impl crate::render::Build<'_> {
             }
         }
         let theme = self.theme();
-        let Some(look) = ScrollbarLook::of(&theme) else {
-            return place(view, fit).into_any_element();
-        };
         let bars = self.backend.scrollbars.clone();
+        // A drag near an edge scrolls the view through this handle, whether or not a bar is drawn.
         let handle = bars.handle(id);
+        let Some(look) = ScrollbarLook::of(&theme) else {
+            return place(view, fit).track_scroll(&handle).into_any_element();
+        };
         let edges = adwaita_edges(&theme, -handle.offset().y.as_f32(), handle.max_offset().y.as_f32());
         #[cfg(target_os = "linux")]
         let view = if look.adwaita() {
