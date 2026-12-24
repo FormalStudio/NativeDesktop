@@ -240,6 +240,9 @@ and the one it moves to.
   ends when the motion does, so its actions open or run. After a pause has run an action, no row or
   page in the window takes a swipe until the pointer has moved. With libinput, a swipe can rest without being lost.
 
+- On the GPUI backend on macOS and Windows, a row swipe whose lift never arrives, since it began over
+  another window, springs back after a pause. Before, the pause ran the row's action.
+
 - On macOS, a row swipe that the system cancels no longer runs the row's full swipe action.
   A row can be swiped while another springs back.
 

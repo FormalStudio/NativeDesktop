@@ -67,7 +67,6 @@ enum Route {
 }
 
 struct ScrollSession {
-    #[cfg(target_os = "linux")]
     position: Point,
     candidates: Vec<Candidate>,
     accumulated: Point,
@@ -77,7 +76,6 @@ struct ScrollSession {
     caught: Vec<NodeId>,
     /// Last move of a sequence without a begin, in case the driver omits the stop.
     implicit: Option<f64>,
-    #[cfg(target_os = "linux")]
     reports_lift: Option<bool>,
 }
 
@@ -92,7 +90,6 @@ const PENDING_EXTERNAL_TIMEOUT: f64 = 1.5;
 
 /// How long a swipe rests under still fingers before it is given up, on a driver that reports the
 /// lift. A stop that went to another window never arrives here.
-#[cfg(target_os = "linux")]
 const HELD_SWIPE_TIMEOUT: f64 = 1.5;
 
 /// A window's gesture state: the pointer arena, the scroll arbiter, every scroller's physics and
@@ -112,7 +109,6 @@ pub struct GestureRouter {
     /// Where the pointer was when a row acted on a pause because its driver reports no lift. The
     /// fingers can still be down, and two of them do not move the pointer: until it has moved,
     /// what follows can be the same touch.
-    #[cfg(target_os = "linux")]
     acted_at: Option<Point>,
     momentum_target: Option<NodeId>,
     pinch_targets: Option<(Option<NodeId>, Option<NodeId>)>,
@@ -415,7 +411,6 @@ impl GestureRouter {
         if cfg!(target_os = "linux") {
             self.end_idle_scroll(input.time, &mut out);
         }
-        #[cfg(target_os = "linux")]
         if input.reports_lift != Some(false) || self.acted_at != Some(input.position) {
             self.acted_at = None;
         }
@@ -446,10 +441,7 @@ impl GestureRouter {
                     self.begin_session(hit, input.time);
                     if let Some(session) = self.session.as_mut() {
                         session.implicit = Some(input.time);
-                        #[cfg(target_os = "linux")]
-                        {
-                            session.reports_lift = input.reports_lift;
-                        }
+                        session.reports_lift = input.reports_lift;
                         #[cfg(target_os = "linux")]
                         if let Some((candidates, delta, last)) = pending
                             && input.time - last < PENDING_SCROLL_TIMEOUT
@@ -558,12 +550,10 @@ impl GestureRouter {
             self.pending_external = None;
         }
         // Dropped here, so that a pointer moved by another device does not let them in halfway.
-        #[cfg(target_os = "linux")]
         if self.acted_at.is_some() {
             candidates.retain(|c| !matches!(c, Candidate::Row(..) | Candidate::Page(..)));
         }
         self.session = Some(ScrollSession {
-            #[cfg(target_os = "linux")]
             position: Point::default(),
             candidates,
             accumulated: Point::default(),
@@ -571,17 +561,13 @@ impl GestureRouter {
             route: None,
             caught,
             implicit: None,
-            #[cfg(target_os = "linux")]
             reports_lift: None,
         });
     }
 
     fn track(&mut self, input: &ScrollInput, out: &mut Vec<Output>) {
         let Some(mut session) = self.session.take() else { return };
-        #[cfg(target_os = "linux")]
-        {
-            session.position = input.position;
-        }
+        session.position = input.position;
         let mut delta = input.delta;
         if session.route.is_none() {
             session.accumulated.x += delta.x;
@@ -780,41 +766,42 @@ impl GestureRouter {
         if let Some(last) = session.implicit
             && now - last >= IMPLICIT_SCROLL_END
         {
-            #[cfg(target_os = "linux")]
-            {
-                // A pause can still have fingers on the touchpad.
-                let swipe = matches!(session.route, Some(Route::Row(_) | Route::Page(..)));
-                if swipe && session.reports_lift == Some(true) && now - last < HELD_SWIPE_TIMEOUT {
-                    return;
-                }
-                // Only a driver known to report no lift makes the pause a release, since it is the
-                // only one a swipe there gets. A page past half stays a cancel even so: turning it
-                // is left to a release that was seen.
-                let released = session.reports_lift == Some(false)
-                    && match &session.route {
-                        Some(Route::Row(_)) => true,
-                        Some(Route::Page(_, page, _)) => !page.past_half(),
-                        _ => false,
-                    };
-                if let Some(Route::External(node)) = session.route {
-                    self.pending_external = Some((node, last));
-                } else if let Some(Route::Scroller(node)) = session.route
-                    && session.candidates.iter().any(|c| matches!(c, Candidate::External(n, _) if *n == node))
-                {
-                    self.pending_external = Some((node, last));
-                } else if session.lock.is_none() && !session.candidates.is_empty() {
-                    self.pending_scroll = Some((std::mem::take(&mut session.candidates), session.accumulated, last));
-                }
-                let at = session.position;
-                let ended = out.len();
-                self.end_fingers(now, !released, out);
-                if out[ended..].iter().any(|o| matches!(o, Output::Event(_, GestureEvent::RowSwipe(e)) if e.full)) {
-                    self.acted_at = Some(at);
-                }
+            // A pause can still have fingers on the touchpad.
+            let swipe = matches!(session.route, Some(Route::Row(_) | Route::Page(..)));
+            if swipe && session.reports_lift == Some(true) && now - last < HELD_SWIPE_TIMEOUT {
+                return;
             }
-            #[cfg(not(target_os = "linux"))]
+            // Only a driver known to report no lift makes the pause a release, since it is the
+            // only one a swipe there gets. macOS and Windows report every lift: a sequence without
+            // a begin is a mouse there, or a touch that began over another window. A page past half
+            // stays a cancel even so: turning it is left to a release that was seen.
+            let released = session.reports_lift == Some(false)
+                && match &session.route {
+                    Some(Route::Row(_)) => true,
+                    Some(Route::Page(_, page, _)) => !page.past_half(),
+                    _ => false,
+                };
+            #[cfg(target_os = "linux")]
+            if let Some(Route::External(node)) = session.route {
+                self.pending_external = Some((node, last));
+            } else if let Some(Route::Scroller(node)) = session.route
+                && session.candidates.iter().any(|c| matches!(c, Candidate::External(n, _) if *n == node))
             {
+                self.pending_external = Some((node, last));
+            } else if session.lock.is_none() && !session.candidates.is_empty() {
+                self.pending_scroll = Some((std::mem::take(&mut session.candidates), session.accumulated, last));
+            }
+            let at = session.position;
+            let ended = out.len();
+            if cfg!(target_os = "linux") || swipe {
+                self.end_fingers(now, !released, out);
+            } else {
                 self.end_fingers(last, false, out);
+            }
+            if out[ended..].iter().any(|o| matches!(o, Output::Event(_, GestureEvent::RowSwipe(e)) if e.full)) {
+                self.acted_at = Some(at);
+            }
+            if !cfg!(target_os = "linux") {
                 self.momentum_target = None;
             }
         }

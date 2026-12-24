@@ -899,14 +899,12 @@ mod gate_m4 {
     }
 
     /// A move with no begin before it, from a driver that does or does not report the lift.
-    #[cfg(target_os = "linux")]
     fn bare(dx: f32, time: f64, reports_lift: Option<bool>) -> ScrollInput {
         ScrollInput { reports_lift, ..scroll(ScrollPhase::Changed, p(-dx, 0.), time) }
     }
 
     /// A touchpad that says neither when the fingers land nor when they lift
     /// (xf86-input-synaptics): the swipe ends where the motion stops.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_swipe_to_act_ends_with_the_motion_when_the_driver_sends_no_stop() {
         let (row, set) = (NodeId(2), act_row(0.));
@@ -927,7 +925,6 @@ mod gate_m4 {
     }
 
     /// libinput repeats the valuators as the fingers lift, so still fingers are not a release.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_swipe_to_act_waits_for_the_stop_of_a_driver_that_sends_them() {
         let (row, set) = (NodeId(2), act_row(0.));
@@ -947,7 +944,6 @@ mod gate_m4 {
     }
 
     /// Pulled past the distance, rested, moved on in the same touch, then lifted or not.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_pause_with_the_fingers_down_runs_a_row_action_once_at_most() {
         let full = RowSwipeConfig { leading: 80., full_swipe: Some(RowEdge::Leading), ..RowSwipeConfig::default() };
@@ -981,7 +977,6 @@ mod gate_m4 {
     }
 
     /// A mouse beside the touchpad moves the pointer while the touch that acted goes on.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_pointer_moved_by_another_device_does_not_let_a_touch_act_twice() {
         let (row, set) = (NodeId(2), act_row(0.));
@@ -1004,7 +999,6 @@ mod gate_m4 {
         assert!(acts(&router.step(5.11)), "a swipe that began after the pointer moved");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_page_swipe_without_a_stop_falls_short_or_is_cancelled() {
         let node = NodeId(1);
