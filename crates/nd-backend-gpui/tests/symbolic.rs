@@ -2,7 +2,9 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use nd_backend_gpui::GpuiHost;
@@ -122,4 +124,87 @@ fn desktop_symbols_match_librsvg_across_theme_changes() {
             assert!(mean < 12., "{theme}/{name}: {mean}");
         }
     }
+}
+
+struct Player {
+    playing: bool,
+}
+
+impl Render for Player {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let on = |on: Icon, off: Icon| if self.playing { on } else { off };
+        h_flex()
+            .size_full()
+            .items_start()
+            // Clear of the pointer in the corner.
+            .p(px(40.))
+            .child(icon_button("play", on(Icon::Pause, Icon::Play)))
+            .child(icon(on(Icon::Volume2, Icon::VolumeX), 16.).id("volume"))
+            .child(icon_button("other", on(Icon::Trash, Icon::Folder)))
+    }
+}
+
+struct Display(Rc<Cell<f64>>);
+
+impl nd_backend_gpui::OsHooks for Display {
+    fn frame_time(&self, _: &nd_backend_gpui::FrameRequest, _: &nd_gpui::gpui::Window) -> Option<nd_ui::FrameTime> {
+        Some(nd_ui::FrameTime { target: self.0.get(), ..Default::default() })
+    }
+}
+
+/// In an app a button's icon and an icon alone go over into their other state; one that means
+/// something else is there at once.
+#[test]
+fn icons_go_over_into_their_other_state() {
+    if common::no_captures() || nd_icons::themed("media-playback-start-symbolic", 16, 1).is_none() {
+        return;
+    }
+    nd_icons::set_desktop_theme("Adwaita");
+    let time = Rc::new(Cell::new(1000.));
+    let mut cx = HeadlessAppContext::with_platform(
+        current_platform(true).text_system(),
+        Arc::new(()),
+        current_headless_renderer,
+    );
+    let mut opened = None;
+    let host = cx.update(|cx| {
+        GpuiHost::builder().hooks(Display(time.clone())).quit_when_empty(false).start(cx, |app| {
+            let options = WindowOptions::main("player").size(size(px(320.), px(240.)));
+            let handle = app.open_window(options, |_, cx| cx.new(|_| Player { playing: false }));
+            opened = Some((handle.id(), handle.root().clone()));
+        })
+    });
+    let (window, view) = opened.unwrap();
+    host.backend().set_theme(ThemeRegistry::new(Preset::Adwaita));
+    let shot = |cx: &mut HeadlessAppContext, at: f64| {
+        time.set(1000. + at);
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|cx| {
+                host.pump(cx);
+                host.draw(cx);
+            });
+        }
+        let image = cx.capture_screenshot(host.window_handle(window).unwrap()).unwrap();
+        let scale = image.width() / 320;
+        ["play", "volume", "other"].map(|name| {
+            let id = host.read(|app| app.node_with_id(window, name).unwrap().0);
+            let b = host.backend().bounds(id).unwrap();
+            let [x, y, w, h] = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(|v| v as u32 * scale);
+            image::imageops::crop_imm(&image, x, y, w, h).to_image()
+        })
+    };
+    let paused = shot(&mut cx, 0.);
+    time.set(1001.);
+    cx.update(|cx| host.update(cx, |app| view.update(app, |player, cx| (player.playing = true, cx.notify()).1)));
+    let changed = shot(&mut cx, 1.);
+    let between = shot(&mut cx, 1.05);
+    let playing = shot(&mut cx, 2.);
+    for (i, name) in ["play", "volume"].into_iter().enumerate() {
+        assert!(changed[i] == paused[i], "{name} sets out from the icon it was");
+        assert!(between[i] != paused[i] && between[i] != playing[i], "{name} is on its way");
+        assert!(playing[i] != paused[i], "{name} is the other icon");
+    }
+    assert!(changed[2] != paused[2] && changed[2] == playing[2], "a folder is no state of a trash can");
+    assert!(shot(&mut cx, 3.) == playing);
 }

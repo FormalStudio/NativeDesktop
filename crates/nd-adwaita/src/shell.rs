@@ -187,6 +187,13 @@ impl Shell {
         Self::fills(element, [tint(0.), tint(0.07), tint(0.09)], pointer)
     }
 
+    /// What is under one row of a menu, or the dash's app in front, for
+    /// [`track_at`](crate::selection::track_at): one shape that moves to the next, so what it is
+    /// under takes [`Pointer::REST`]. `ink` is the text's colour.
+    pub fn highlight(&self, ink: Hsla, radius: Pixels) -> Div {
+        div().rounded(radius).bg(with_alpha(ink, ink.a * 0.07))
+    }
+
     pub fn menu_separator(&self) -> Div {
         div().flex_none().h(px(1.)).mx(px(12.)).my(px(6.)).bg(with_alpha(self.text, self.text.a * 0.1))
     }

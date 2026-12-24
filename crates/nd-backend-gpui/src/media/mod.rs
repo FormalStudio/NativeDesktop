@@ -77,9 +77,13 @@ impl Build<'_> {
             let color = props.style.text.color.unwrap_or(self.theme().text.secondary);
             let size = gpui::px(props.size);
             let stroke = gpui::px((props.size / 24. * nd_icons::STROKE).max(1.));
-            use gpui::IntoElement as _;
-            crate::forms::glyph::glyph(crate::forms::glyph::Glyph::of(props.icon), size, color, stroke)
-                .into_any_element()
+            let glyph = crate::forms::glyph::Glyph::of(props.icon);
+            if self.theme().preset == nd_theme::Preset::Adwaita {
+                let key = gpui::ElementId::Integer(id.0);
+                nd_adwaita::morph(key, glyph, size, color, stroke, self.selection_time())
+            } else {
+                crate::forms::glyph::glyph(glyph, size, color, stroke)
+            }
         } else {
             return None;
         };

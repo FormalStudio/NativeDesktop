@@ -12,7 +12,8 @@ adds the role, the clicks and the keys to the element it gets back. What it keep
 kept for the caller, in values the caller owns (`Fades`, `selection`).
 
 `cargo run -p nd-adwaita --example gallery` shows every control in every state (`d` for dark, `s` for
-the shell's, `p` for palettes that are hard to read).
+the shell's, `p` for palettes that are hard to read). `m` there plays the icons that change into each
+other, `t` at a tenth of the speed.
 
 ## What stays in the shell
 
@@ -66,6 +67,50 @@ Side by side, GTK left and nd right: [light at 1.25](../parity/linux-hig/control
 
 What changed in an app when its drawing moved here is in the changelog, before on the left and after on
 the right in [this picture](../parity/linux-hig/controls/changes.png).
+
+## Motion
+
+**Icons.** `morph` draws an icon that goes over into the next one drawn under the same id when the two
+are states of one thing, and changes at once when they are not. `STATES` in
+[morph.rs](../../crates/nd-adwaita/src/morph.rs) is the list: play and pause, menu and close, add and
+close, the arrows and chevrons, volume and Wi-Fi levels, muted, Wi-Fi off, microphone, notifications,
+password, favorite, light and dark, copy and done, a download with its progress, lock, full screen, and
+a sidebar shown or hidden. All of them, a frame of a 60 Hz screen each:
+[enlarged](../parity/linux-hig/controls/morphs.png), [at 16 px](../parity/linux-hig/controls/morphs-16.png)
+at scale 1 (left) and 2.
+
+- Each pair is drawn from the parts the two icons share. A part goes to its new place as itself; only
+  what is new appears, from where it belongs.
+- At rest it is the icon theme's own icon. The parts are compared with it once, and an icon theme that
+  draws the pair another way gets no morph. So do Lucide's and Segoe's icons on other looks.
+- Adwaita has no empty heart, so a heart changes at once. It has one sidebar icon, so the hidden state
+  (`Sign::Sidebar`) is our own and no app shows it unless it asks for it.
+- A spring per axis, 0.24 s, critically damped: turned back half way it goes back from there, at the
+  speed it had. No frame is asked for once it is at rest, and with reduced motion it changes at once.
+
+nd uses it for the icon of a button and for `icon()`, on the Adwaita look.
+
+**Selection.** `selection` is nd's one moving highlight, under sidebars, lists, trees, tabs, view
+switchers, segmented controls, toolbar tabs and the date picker. `Shell::highlight` is the shape for a
+menu's rows and the dash; `Shell::dots` takes a position between two workspaces, so it follows a swipe.
+The menus of nd's apps keep GNOME's highlight, which does not move: a pointer crosses their rows too
+often. It keeps the spring of 0.13 s it had, and `selected` in the crate's tests has the cases it has to
+survive: rows of any height, separators, rows added, sorted, grown or filtered out, a held key, right to
+left, a page that opens, reduced motion.
+
+## Where this goes beyond the HIG
+
+The spacing, control sizes, header bars, boxed lists, keys and capitalization are those of
+[GNOME's HIG](https://developer.gnome.org/hig/), and [hig/linux.md](hig/linux.md) has them per control.
+These are our own, on purpose:
+
+- The highlight of a selection moves to the next item. GNOME's changes at once.
+- Icons that are states of one thing go over into each other. GNOME swaps them.
+- The label and icon of a toggle that is on take the accent, beside the darker fill GNOME has.
+- The focus ring is strong enough for 3:1 on any ground. GNOME's is 2.1:1 on its light buttons.
+- A suggested button darkens under the pointer, so its white label keeps 4.5:1. GNOME's lightens.
+- A new theme or accent fades in over 200 ms. GNOME fades only its shell.
+- Colors can come from a wallpaper, on any control. GNOME apps take one of nine accents.
 
 ## Colours
 

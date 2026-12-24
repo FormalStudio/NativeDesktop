@@ -18,6 +18,9 @@ and the one it moves to.
   - The radio dot is 8 px, the mark of a mixed checkbox a round 12x4 bar, and a slider's knob 20 px.
   - A disabled switch or checkbox no longer shows its track through its knob or mark, and a short
     progress bar no longer sticks out of its trough.
+- On the Adwaita look the icon of a button and an `icon()` go over into their other state: play into
+  pause, a volume into the next, copy into done. Only two states of one thing do, and with reduced
+  motion they change at once (`docs/dev/adwaita.md` has the list).
 - On the Adwaita look a new theme or accent fades in over 200 ms in open windows.
 - In a Dwerg session apps take their colors from the desktop's own palette file, live.
 - New theme tokens: `surface.osd`, `text.on_osd` and `shadow`, with the `theme.toml` keys

@@ -42,8 +42,14 @@ impl Glyph {
         self.0
     }
 
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn symbol(self, _: Pixels, _: f32) -> Option<(std::sync::Arc<str>, std::sync::Arc<[u8]>)> {
+        None
+    }
+
+    /// The icon as the desktop's icon theme has it, with a key of its name and content.
     #[cfg(target_os = "linux")]
-    fn symbol(self, size: Pixels, scale: f32) -> Option<(std::sync::Arc<str>, std::sync::Arc<[u8]>)> {
+    pub(crate) fn symbol(self, size: Pixels, scale: f32) -> Option<(std::sync::Arc<str>, std::sync::Arc<[u8]>)> {
         if !ADWAITA.get() {
             return None;
         }

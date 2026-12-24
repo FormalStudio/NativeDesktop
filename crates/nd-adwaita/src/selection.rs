@@ -232,7 +232,13 @@ pub fn track_in<K: Clone + Eq + 'static>(
         )
         .on_children_prepainted(move |children, window, cx| {
             let Some((anchor, items)) = children.split_first() else { return };
-            let Some(b) = selected(items) else { return };
+            let Some(b) = selected(items) else {
+                // The next one is there at once: a slide from where this one was hidden means nothing.
+                if let Some(kept) = &kept {
+                    kept.take();
+                }
+                return;
+            };
             let origin = anchor.origin;
             let target = Bounds::new(b.origin - origin, b.size);
             let step = |last: Option<Going<K>>, window: &mut gpui::Window| {

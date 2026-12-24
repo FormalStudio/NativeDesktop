@@ -7,7 +7,8 @@ use nd_gpui::gpui::{
 use nd_theme::Theme;
 use nd_theme::color::{legible, over, with_alpha};
 
-use crate::icon::{Glyph, glyph};
+use crate::icon::Glyph;
+use crate::morph::morph;
 use crate::pointer::Pointer;
 use crate::tone;
 
@@ -111,18 +112,18 @@ pub enum Face {
 }
 
 /// `element` as a button at least `height` high that holds `face` in `ink`. Its corners and fill are
-/// the caller's.
-pub fn face<E: Styled + ParentElement>(element: E, face: Face, ink: Hsla, height: Pixels) -> E {
+/// the caller's. `time` is the clock of its icon ([`morph`]).
+pub fn face<E: Styled + ParentElement>(element: E, face: Face, ink: Hsla, height: Pixels, time: Option<f64>) -> E {
     let element = element.flex().items_center().justify_center().text_color(ink);
     match face {
-        Face::Icon(icon, size) => element.size(ICON_BUTTON).child(glyph(icon, size, ink, STROKE)),
+        Face::Icon(icon, size) => element.size(ICON_BUTTON).child(morph("nd-morph", icon, size, ink, STROKE, time)),
         Face::Leading(icon, label) => element
             .gap(px(6.))
             .pl(px(10.))
             .pr(px(12.))
             .py(px(4.))
             .min_h(height)
-            .child(glyph(icon, px(16.), ink, STROKE))
+            .child(morph("nd-morph", icon, px(16.), ink, STROKE, time))
             .child(label),
         Face::Label(label) => element.min_h(height).px(px(17.)).font_weight(FontWeight::BOLD).child(label),
     }

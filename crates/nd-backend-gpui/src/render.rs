@@ -1790,7 +1790,7 @@ impl<'a> Build<'a> {
                     (None, Some(g)) => nd_adwaita::button::Face::Leading(g, label),
                     (None, None) => nd_adwaita::button::Face::Label(label),
                 };
-                nd_adwaita::button::face(button, face, ink, theme.control.regular)
+                nd_adwaita::button::face(button, face, ink, theme.control.regular, self.selection_time())
             }
             (Some(g), _) if fluent.is_some() => {
                 button.size(theme.control.regular).child(crate::forms::glyph::glyph(g, icon, ink, px(1.5)))

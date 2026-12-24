@@ -519,6 +519,123 @@ fn pictures(studio: &mut Studio, problems: &mut Problems) {
     }
 }
 
+/// The moving selection under rows of every height, in each case that could throw it off: where it
+/// is, read off the picture.
+fn selected(studio: &mut Studio, problems: &mut Problems) {
+    use nd_adwaita::selection::{Kept, track_in};
+    // A row's name and height; a heading and a separator have none.
+    type Rows = &'static [(&'static str, f32)];
+    const MENU: Rows = &[("a", 12.), ("b", 12.), ("", 5.), ("c", 24.), ("d", 12.)];
+    let kept = Kept::<&'static str>::default();
+    let mut top = |rows: Rows, on: &'static str, time: Option<f64>, across: bool| -> Option<(f32, f32)> {
+        let kept = kept.clone();
+        let picture = studio.shot(1., move |_| {
+            let at = rows.iter().position(|(name, _)| *name == on);
+            let list = track_in((on, at.unwrap_or(usize::MAX)), div().bg(RED), time, None, Some(kept.clone()), {
+                move |items| items.get(at?).copied()
+            });
+            let list = if across { list.flex().flex_row_reverse() } else { list.flex().flex_col() };
+            let rows = rows.iter().map(|(_, long)| {
+                let row = div().flex_none();
+                if across { row.w(px(*long)).h(px(20.)) } else { row.h(px(*long)).w(px(40.)) }
+            });
+            div().size_full().bg(black()).child(list.w(px(100.)).children(rows)).into_any_element()
+        });
+        let cover = picture.cover(black(), RED);
+        cover.at.iter().any(|c| *c > 0.02).then(|| {
+            let [left, top, right, bottom] = cover.edges();
+            if across { (left, right - left) } else { (top, bottom - top) }
+        })
+    };
+    let mut expect = |what: &str, now: Option<(f32, f32)>, wanted: Option<(f32, f32)>| {
+        if now != wanted {
+            problems.push(format!("{what}: at {now:?}, not {wanted:?}"));
+        }
+    };
+    expect("on a page that opens", top(MENU, "a", Some(1.), false), Some((0., 12.)));
+    top(MENU, "c", Some(2.), false);
+    let (at, high) = top(MENU, "c", Some(2.03), false).expect("a highlight");
+    expect(
+        "on its way past a separator",
+        Some((0., 0.)),
+        (at > 1. && at < 28. && high > 12. && high < 24.).then_some((0., 0.)),
+    );
+    expect("turned back", top(MENU, "a", Some(2.03), false), Some((at, high)));
+    expect("back", top(MENU, "a", Some(3.), false), Some((0., 12.)));
+    expect("turned to a higher row", top(MENU, "c", Some(4.), false), Some((0., 12.)));
+    expect("on the higher row", top(MENU, "c", Some(5.), false), Some((29., 24.)));
+    const INSERTED: Rows = &[("new", 30.), ("a", 12.), ("b", 12.), ("", 5.), ("c", 24.), ("d", 12.)];
+    expect("with a row added above", top(INSERTED, "c", Some(5.02), false), Some((59., 24.)));
+    const SORTED: Rows = &[("c", 24.), ("d", 12.), ("b", 12.), ("a", 12.)];
+    expect("with the rows sorted", top(SORTED, "c", Some(5.04), false), Some((0., 24.)));
+    const GROWN: Rows = &[("c", 40.), ("d", 12.)];
+    expect("with its row grown", top(GROWN, "c", Some(5.06), false), Some((0., 40.)));
+    const FILTERED: Rows = &[("a", 12.), ("b", 12.)];
+    expect("with its row filtered out", top(FILTERED, "c", Some(5.08), false), None);
+    expect("on another row after that", top(MENU, "d", Some(5.1), false), Some((53., 12.)));
+    // A held key: a row every 30 ms, and it is there as soon as after a single press.
+    for i in 0..20 {
+        top(MENU, ["a", "b", "c", "d"][i % 4], Some(6. + i as f64 * 0.03), false);
+    }
+    expect("after a held key", top(MENU, "d", Some(6.57 + 0.25), false), Some((53., 12.)));
+    expect("with reduced motion", top(MENU, "a", None, false), Some((0., 12.)));
+    expect("right to left", top(MENU, "a", None, true), Some((88., 12.)));
+    top(MENU, "b", Some(8.), true);
+    top(MENU, "c", Some(9.), true);
+    let (left, _) = top(MENU, "c", Some(9.03), true).expect("a highlight");
+    expect("right to left, on its way", Some((0., 0.)), (left < 76. && left > 47.).then_some((0., 0.)));
+    expect("right to left, there", top(MENU, "c", Some(10.), true), Some((47., 24.)));
+}
+
+/// Every pair of icons that change into each other, a frame of a 60 Hz screen each,
+/// and at rest. The strips begin
+/// and end on the still icons themselves, whatever the parts of a morph make of them.
+fn morphs(studio: &mut Studio, problems: &mut Problems) {
+    const FRAMES: u32 = 16;
+    // Without the icon theme nothing changes but at once.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    nd_icons::set_desktop_theme("Adwaita");
+    nd_adwaita::icon::use_symbolic(true);
+    let strangers = studio.cx.update(|cx| nd_adwaita::morph::strangers(cx));
+    problems.extend(strangers.iter().map(|(name, motif, apart)| format!("{motif:?} is not {name}: {apart:?}")));
+    let mut clock = 0.;
+    for scale in [1., 2.] {
+        let mut frame = |second: bool, time: Option<f64>| {
+            let page = move |_: Grid| {
+                div().size_full().bg(white()).child(specimens::changing(second, black(), time)).into_any_element()
+            };
+            studio.shot(scale, page).image
+        };
+        let still = [false, true].map(|second| frame(second, None));
+        clock += 10.;
+        frame(false, Some(clock));
+        let (width, height) = still[0].dimensions();
+        let mut strip = RgbaImage::new(width * FRAMES, height);
+        for i in 0..FRAMES {
+            let passed = if i == FRAMES - 1 { 1. } else { f64::from(i) / 60. };
+            let now = frame(true, Some(clock + 1. + passed));
+            for (at, name, still) in [(0, "first", &still[0]), (FRAMES - 1, "last", &still[1])] {
+                if i == at && now != *still {
+                    problems.push(format!("the {name} frame at {scale} is not the still icon"));
+                }
+            }
+            image::imageops::replace(&mut strip, &now, i64::from(i * width), 0);
+        }
+        let name = format!("morphs-{}", (scale * 100.) as u32);
+        if let Some(dir) = std::env::var_os("ND_SHOTS").map(std::path::PathBuf::from) {
+            std::fs::create_dir_all(&dir).expect("pictures' directory");
+            strip.save(dir.join(format!("{name}.png"))).expect("picture");
+        }
+        if let Err(e) = shots::golden(&strip, &name) {
+            problems.push(e);
+        }
+    }
+    nd_adwaita::icon::use_symbolic(false);
+}
+
 /// What a control draws in one state sits where it sits in another: the marks of its text do not
 /// move by a pixel.
 fn nothing_jumps(studio: &mut Studio, problems: &mut Problems) {
@@ -530,7 +647,7 @@ fn nothing_jumps(studio: &mut Studio, problems: &mut Problems) {
                     let look = bare(grid);
                     let fills = nd_adwaita::ButtonFills { rest: BLUE, hover: BLUE, active: BLUE, ink: GREEN };
                     let button = button::filled(div().id("b").rounded(look.radius), fills, &Pointer::At(state));
-                    let button = button::face(button, Face::Leading(Glyph::Plus, "Open".into()), GREEN, px(34.));
+                    let button = button::face(button, Face::Leading(Glyph::Plus, "Open".into()), GREEN, px(34.), None);
                     let ring = focused.then(|| ring::focus(grid, RED, look.radius, px(0.), false));
                     div().relative().child(button).children(ring).into_any_element()
                 });
@@ -610,7 +727,7 @@ type Check = fn(&mut Studio, &mut Problems);
 
 fn main() {
     let filter = std::env::args().skip(1).find(|a| !a.starts_with('-'));
-    let checks: [(&str, Check); 8] = [
+    let checks: [(&str, Check); 10] = [
         ("rings", rings),
         ("no_pixel_twice", no_pixel_twice),
         ("no_fill_outside", no_fill_outside),
@@ -618,6 +735,8 @@ fn main() {
         ("whole_lines", whole_lines),
         ("nothing_jumps", nothing_jumps),
         ("pictures", pictures),
+        ("morphs", morphs),
+        ("selected", selected),
         ("legible", legible),
     ];
     if std::env::args().any(|a| a == "--list") {
@@ -635,7 +754,11 @@ fn main() {
     for (name, check) in checks.into_iter().filter(|(name, _)| filter.as_deref().is_none_or(|f| name.contains(f))) {
         let began = std::time::Instant::now();
         // The pages need room, and what is measured alone is quicker to read in a small window.
-        let room = if matches!(name, "pictures" | "legible" | "no_pixel_twice") { (1720., 1040.) } else { (110., 90.) };
+        let room = match name {
+            "pictures" | "legible" | "no_pixel_twice" => (1720., 1040.),
+            "morphs" => (specimens::LARGE + 32., specimens::ROW * specimens::pairs().len() as f32),
+            _ => (110., 90.),
+        };
         let mut problems = Vec::new();
         check(&mut Studio::new(room.0, room.1), &mut problems);
         println!("{} {name} ({:.1?})", if problems.is_empty() { "ok  " } else { "FAIL" }, began.elapsed());

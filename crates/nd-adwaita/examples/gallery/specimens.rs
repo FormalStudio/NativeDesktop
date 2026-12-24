@@ -7,7 +7,8 @@ use nd_adwaita::button::{self, Face};
 use nd_adwaita::check::{Mark, check, radio, switch};
 use nd_adwaita::shell::{Shell, Tile};
 use nd_adwaita::{
-    Button, Glyph, Grid, Look, Pointer, State, field, group, list, menu, notice, range, ring, scroll, surface,
+    Button, Glyph, Grid, Look, Pointer, Sign, State, field, group, list, menu, morph, notice, range, ring, scroll,
+    surface,
 };
 use nd_gpui::gpui::{
     AnyElement, Axis, Bounds, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -51,7 +52,7 @@ fn id(name: &'static str) -> Stateful<Div> {
 fn push(look: &Look, kind: Button, face: Face, state: State, focused: bool, theme: &Theme) -> Div {
     let fills = kind.fills(theme);
     let button = button::filled(id("button").rounded(look.radius), fills, &Pointer::At(state));
-    let button = button::face(button, face, fills.ink, look.control_height);
+    let button = button::face(button, face, fills.ink, look.control_height, None);
     div().relative().flex_none().child(button).children(focused.then(|| button::focus_ring(look, kind, look.radius)))
 }
 
@@ -321,6 +322,77 @@ pub fn shell(theme: &Theme, grid: Grid) -> Vec<Specimen> {
         add("dash item", state, Reads::Free, item.into_any_element());
     }
     all
+}
+
+/// Every two icons that change into each other, by what they stand for.
+pub fn pairs() -> Vec<(&'static str, Sign, Sign)> {
+    let of = |icon: Icon, name: &'static str| Sign::from(Glyph::symbolic(icon, name));
+    let next = of(Icon::ChevronRight, "go-next-symbolic");
+    let high = of(Icon::Volume2, "audio-volume-high-symbolic");
+    let online = of(Icon::Globe, "network-wireless-signal-excellent-symbolic");
+    let download = of(Icon::Download, "folder-download-symbolic");
+    let done = of(Icon::Check, "object-select-symbolic");
+    let close = of(Icon::X, "window-close-symbolic");
+    let down = of(Icon::ChevronDown, "pan-down-symbolic");
+    vec![
+        ("play", of(Icon::Play, "media-playback-start-symbolic"), of(Icon::Pause, "media-playback-pause-symbolic")),
+        ("menu", of(Icon::Menu, "open-menu-symbolic"), close),
+        ("add", of(Icon::Plus, "list-add-symbolic"), close),
+        ("disclose", of(Icon::ChevronRight, "pan-end-symbolic"), down),
+        ("unfold", down, of(Icon::ChevronUp, "pan-up-symbolic")),
+        ("disclose, large", next, down),
+        ("direction", next, of(Icon::ChevronLeft, "go-previous-symbolic")),
+        ("volume", of(Icon::Volume, "audio-volume-low-symbolic"), high),
+        ("mute", high, of(Icon::VolumeX, "audio-volume-muted-symbolic")),
+        ("signal", of(Icon::Globe, "network-wireless-signal-weak-symbolic"), online),
+        ("wi-fi off", online, of(Icon::Globe, "network-wireless-disabled-symbolic")),
+        (
+            "microphone",
+            of(Icon::MicVocal, "audio-input-microphone-symbolic"),
+            of(Icon::MicVocal, "microphone-disabled-symbolic"),
+        ),
+        (
+            "notifications",
+            of(Icon::Info, "preferences-system-notifications-symbolic"),
+            of(Icon::BellOff, "notifications-disabled-symbolic"),
+        ),
+        ("password", of(Icon::Eye, "view-reveal-symbolic"), of(Icon::EyeOff, "view-conceal-symbolic")),
+        ("favourite", of(Icon::Star, "non-starred-symbolic"), of(Icon::Star, "starred-symbolic")),
+        ("dark style", of(Icon::Lightbulb, "weather-clear-symbolic"), of(Icon::Moon, "weather-clear-night-symbolic")),
+        ("copy", of(Icon::Copy, "edit-copy-symbolic"), done),
+        ("download", download, done),
+        ("progress", download, Sign::Progress(0.7)),
+        ("finished", Sign::Progress(1.), done),
+        ("lock", of(Icon::Lock, "changes-prevent-symbolic"), of(Icon::Lock, "changes-allow-symbolic")),
+        ("full screen", of(Icon::Square, "view-fullscreen-symbolic"), of(Icon::Square, "view-restore-symbolic")),
+        ("sidebar", Sign::Sidebar { right: false, shown: true }, Sign::Sidebar { right: false, shown: false }),
+        ("right sidebar", Sign::Sidebar { right: true, shown: true }, Sign::Sidebar { right: true, shown: false }),
+    ]
+}
+
+/// The sizes [`changing`] draws a pair at, and the height of its rows.
+pub const LARGE: f32 = 64.;
+pub const SMALL: f32 = 16.;
+pub const ROW: f32 = 72.;
+
+/// All [`pairs`] under each other, large and at the size of a button's icon, on their first or
+/// second icon at `time`, each with its name.
+pub fn changing(second: bool, ink: Hsla, time: Option<f64>) -> Div {
+    div().flex().flex_col().children(pairs().into_iter().map(|(name, first, then)| {
+        let icon = |id: &'static str, size: f32| {
+            morph(id, if second { then } else { first }, px(size), ink, px(size / 12.), time)
+        };
+        div()
+            .id(ElementId::Name(name.into()))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(ROW))
+            .child(icon("large", LARGE))
+            .child(icon("small", SMALL))
+            .child(name)
+    }))
 }
 
 /// The specimens as rows on a page: each row's name, then its states with their names under them.
