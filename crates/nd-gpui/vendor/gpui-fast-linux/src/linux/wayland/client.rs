@@ -485,8 +485,8 @@ struct DragState<DataOffer = wl_data_offer::WlDataOffer, Window = WaylandWindowS
     /// The button went up before the files were known. The offer is good until it is finished,
     /// so the drop waits for them.
     dropped: bool,
-    /// The window heard of every file the source named.
-    whole: bool,
+    /// How many of the things the source named the window did not hear of.
+    left_out: usize,
     /// The offer of a drop whose window has yet to say whether it took the files.
     unsettled: Option<(DataOffer, Window)>,
 }
@@ -494,10 +494,16 @@ struct DragState<DataOffer = wl_data_offer::WlDataOffer, Window = WaylandWindowS
 /// How long the app a drop comes from has to name the files, from the release on.
 const FILES_READ_LIMIT: Duration = Duration::from_secs(10);
 
-/// The files a drag names. Not `whole`: some have no path here.
+/// The files a drag names, and how many of the things it names are not among them.
 struct DraggedFiles {
     paths: SmallVec<[PathBuf; 2]>,
-    whole: bool,
+    left_out: usize,
+}
+
+impl DraggedFiles {
+    fn named(&self) -> usize {
+        self.paths.len() + self.left_out
+    }
 }
 
 /// The keys `action` stands for in a window that `takes_moves`: any other only ever copies.
@@ -561,18 +567,24 @@ where
         self.cancel_uri_read()
     }
 
-    /// Gives up on the files being read. A window they were dropped on already hears that they do
-    /// not come.
+    /// Where the files still being read are.
+    fn awaited(&self) -> Option<(Window, PlatformInput)> {
+        let reading = self.reading.as_ref().filter(|_| !self.dropped)?;
+        let over = FileDropEvent::Awaited(Some((self.position, self.modifiers)));
+        Some((reading.window.clone(), PlatformInput::FileDrop(over)))
+    }
+
+    /// Gives up on the files being read. The window hears that they do not come.
     fn cancel_uri_read(&mut self) -> Option<(Window, PlatformInput)> {
         let reading = self.reading.take()?;
         reading.deadline.set(Instant::now());
         reading.data_offer.destroy();
-        mem::take(&mut self.dropped).then(|| {
-            (
-                reading.window,
-                PlatformInput::FileDrop(FileDropEvent::Arrived(None)),
-            )
-        })
+        let event = if mem::take(&mut self.dropped) {
+            FileDropEvent::Arrived(None)
+        } else {
+            FileDropEvent::Awaited(None)
+        };
+        Some((reading.window, PlatformInput::FileDrop(event)))
     }
 
     /// The time for the drop of read `generation` is up: a window that still waits for the files
@@ -602,7 +614,7 @@ where
             return;
         };
         // One answer goes for every file.
-        if taken && self.whole {
+        if taken && self.left_out == 0 {
             data_offer.finish();
         }
         data_offer.destroy();
@@ -617,7 +629,9 @@ where
             return None;
         }
         self.position = position;
-        let window = self.window.clone()?;
+        let Some(window) = self.window.clone() else {
+            return self.awaited();
+        };
         Some((
             window,
             PlatformInput::FileDrop(FileDropEvent::Pending { position }),
@@ -635,7 +649,7 @@ where
         };
         self.modifiers = keys(window);
         let Some(window) = self.window.clone() else {
-            return SmallVec::new();
+            return self.awaited().into_iter().collect();
         };
         SmallVec::from_buf(
             [
@@ -653,7 +667,9 @@ where
         if self.dropped {
             return None;
         }
-        self.cancel_uri_read();
+        if self.reading.is_some() {
+            return self.cancel_uri_read();
+        }
         let window = self.window.take()?;
         self.data_offer.take()?.destroy();
         Some((window, PlatformInput::FileDrop(FileDropEvent::Exited {})))
@@ -703,24 +719,28 @@ where
             return SmallVec::new();
         };
         let paths = gpui::ExternalPaths(files.paths);
-        self.whole = files.whole;
+        self.left_out = files.left_out;
+        let left_out = FileDropEvent::LeftOut(files.left_out);
         if mem::take(&mut self.dropped) {
             self.hand_over(data_offer, window.clone());
-            let arrived = PlatformInput::FileDrop(FileDropEvent::Arrived(Some(paths)));
-            return SmallVec::from_iter([(window, arrived)]);
+            return [left_out, FileDropEvent::Arrived(Some(paths))]
+                .into_iter()
+                .map(|event| (window.clone(), PlatformInput::FileDrop(event)))
+                .collect();
         }
         self.data_offer = Some(data_offer);
         self.window = Some(window.clone());
-        SmallVec::from_buf(
-            [
-                FileDropEvent::Modifiers(self.modifiers),
-                FileDropEvent::Entered {
-                    position: self.position,
-                    paths,
-                },
-            ]
-            .map(|event| (window.clone(), PlatformInput::FileDrop(event))),
-        )
+        [
+            left_out,
+            FileDropEvent::Modifiers(self.modifiers),
+            FileDropEvent::Entered {
+                position: self.position,
+                paths,
+            },
+        ]
+        .into_iter()
+        .map(|event| (window.clone(), PlatformInput::FileDrop(event)))
+        .collect()
     }
 }
 
@@ -766,7 +786,7 @@ fn file_names(paths: &FileDragPaths) -> String {
 fn files_of_uri_list(list: &str) -> DraggedFiles {
     let mut files = DraggedFiles {
         paths: SmallVec::new(),
-        whole: true,
+        left_out: 0,
     };
     for line in list.lines() {
         if line.is_empty() || line.starts_with('#') {
@@ -780,13 +800,30 @@ fn files_of_uri_list(list: &str) -> DraggedFiles {
         });
         match path {
             Some(path) => files.paths.push(path),
-            None => {
-                log::warn!("skipping {line:?}, which names no local file");
-                files.whole = false;
-            }
+            None => files.left_out += 1,
         }
     }
+    if files.left_out > 0 {
+        log::warn!("{} things of a drag have no path", files.left_out);
+    }
     files
+}
+
+/// What the portal gave for a list of `named` things. It says nothing of those it could not give.
+fn files_of_portal(named: usize, paths: Vec<PathBuf>) -> DraggedFiles {
+    let given = paths.len();
+    let paths: SmallVec<_> = paths
+        .into_iter()
+        .filter(|path| path.is_absolute() && path.to_str().is_some() && is_there(path))
+        .collect();
+    DraggedFiles {
+        left_out: given.max(named) - paths.len(),
+        paths,
+    }
+}
+
+fn is_there(path: &PathBuf) -> bool {
+    path.symlink_metadata().is_ok()
 }
 
 /// The files of a drag: what its `text/uri-list` names, or what the document portal has under the
@@ -801,9 +838,8 @@ async fn read_dragged_files(
     let read = |fd| anyhow::Ok(String::from_utf8(read_fd_until(fd, &deadline)?)?);
     let files = files_of_uri_list(&read(list)?);
     // A sandboxed app names its files by paths only it has.
-    let there = |path: &PathBuf| path.symlink_metadata().is_ok();
-    let named = files.whole && !files.paths.is_empty() && files.paths.iter().all(there);
-    let Some(mime_type) = transfer.filter(|_| !named) else {
+    let known = files.left_out == 0 && !files.paths.is_empty() && files.paths.iter().all(is_there);
+    let Some(mime_type) = transfer.filter(|_| !known) else {
         return Ok(files);
     };
     let fd = receive_offer(&data_offer, mime_type);
@@ -813,10 +849,7 @@ async fn read_dragged_files(
         file_transfer::retrieve(key.trim_end_matches('\0')).await
     };
     match transferred.await {
-        Ok(paths) => Ok(DraggedFiles {
-            paths: SmallVec::from_vec(paths),
-            whole: true,
-        }),
+        Ok(paths) => Ok(files_of_portal(files.named(), paths)),
         Err(error) => {
             log::error!("no files from the portal: {error:#}");
             Ok(files)
@@ -1484,7 +1517,7 @@ impl WaylandConnection {
                 takes_moves: false,
                 reading: None,
                 dropped: false,
-                whole: true,
+                left_out: 0,
                 unsettled: None,
             },
             external_drags: Vec::new(),
@@ -3822,6 +3855,19 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     ) else {
                         return;
                     };
+                    let offered = |mime_type: &str| {
+                        state.data_offers.iter().any(|offer| {
+                            offer.inner.id() == data_offer.id() && offer.has_mime_type(mime_type)
+                        })
+                    };
+                    let transfer = file_transfer::MIME_TYPES
+                        .into_iter()
+                        .find(|mime_type| offered(mime_type));
+                    // Text or a picture, which nothing here takes.
+                    if !offered(FILE_LIST_MIME_TYPE) {
+                        data_offer.destroy();
+                        return;
+                    }
                     let position = Point::new(x.into(), y.into());
                     let takes_moves = drag_window.takes_file_moves();
                     let (uri_read_generation, deadline) = state.drag.begin_uri_read(
@@ -3830,6 +3876,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                         drag_window,
                         takes_moves,
                     );
+                    let awaited = state.drag.awaited();
 
                     // The compositor picks Copy over the preferred one while Control is held.
                     if takes_moves {
@@ -3839,11 +3886,6 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     }
 
                     let list = receive_offer(&data_offer, FILE_LIST_MIME_TYPE);
-                    let transfer = file_transfer::MIME_TYPES.into_iter().find(|mime_type| {
-                        state.data_offers.iter().any(|offer| {
-                            offer.inner.id() == data_offer.id() && offer.has_mime_type(mime_type)
-                        })
-                    });
 
                     let executor = state.common.borrow().background_executor.clone();
                     let read = executor.spawn(read_dragged_files(
@@ -3866,8 +3908,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                 return;
                             };
                             let files = match files {
-                                // Prevent dropping text from other programs.
-                                Ok(files) => (!files.paths.is_empty()).then_some(files),
+                                Ok(files) => (files.named() > 0).then_some(files),
                                 Err(err) => {
                                     log::error!("error reading the files of a drag: {err:?}");
                                     None
@@ -3882,6 +3923,10 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                             }
                         })
                         .detach();
+                    drop(state);
+                    if let Some((drag_window, input)) = awaited {
+                        drag_window.handle_input(input);
+                    }
                 }
             }
             wl_data_device::Event::Motion { x, y, .. } => {
@@ -4375,14 +4420,14 @@ mod tests {
             takes_moves: false,
             reading: None,
             dropped: false,
-            whole: true,
+            left_out: 0,
             unsettled: None,
         }
     }
 
     fn a_file() -> Option<DraggedFiles> {
         let paths = SmallVec::from_vec(vec![PathBuf::from("/tmp/file")]);
-        Some(DraggedFiles { paths, whole: true })
+        Some(DraggedFiles { paths, left_out: 0 })
     }
 
     /// What the windows heard, a line each.
@@ -4409,6 +4454,11 @@ mod tests {
                     FileDropEvent::Arrived(paths) => {
                         format!("arrived {}", paths.map_or(0, |paths| paths.paths().len()))
                     }
+                    FileDropEvent::LeftOut(count) => format!("without {count}"),
+                    FileDropEvent::Awaited(Some((position, modifiers))) => {
+                        format!("awaits {}{}", at(position), copies(modifiers))
+                    }
+                    FileDropEvent::Awaited(None) => "awaits none".into(),
                     FileDropEvent::Exited => "exited".into(),
                     FileDropEvent::Ended => "ended".into(),
                 };
@@ -4426,10 +4476,14 @@ mod tests {
         let mut drag = drag_state();
         let offer = FakeDataOffer::new("A");
         let (generation, _) = drag.begin_uri_read(at(150., 104.), offer.clone(), "A", false);
-        assert!(drag.handle_motion(at(380., 143.)).is_none());
+        assert_eq!(heard(drag.awaited()), ["A awaits 150 104"]);
+        assert_eq!(
+            heard(drag.handle_motion(at(380., 143.))),
+            ["A awaits 380 143"]
+        );
 
         let inputs = drag.complete_uri_read(generation, a_file());
-        assert_eq!(heard(inputs), ["A keys", "A entered 380 143"]);
+        assert_eq!(heard(inputs), ["A without 0", "A keys", "A entered 380 143"]);
         assert_eq!(heard(drag.handle_motion(at(20., 30.))), ["A moved 20 30"]);
         assert_eq!(heard(drag.handle_drop()), ["A dropped 20 30"]);
         assert!(offer.finished.get() && offer.destroyed.get());
@@ -4441,7 +4495,7 @@ mod tests {
         let offer = FakeDataOffer::new("A");
         let (generation, _) = drag.begin_uri_read(Point::default(), offer.clone(), "A", false);
 
-        assert!(drag.handle_leave().is_none());
+        assert_eq!(heard(drag.handle_leave()), ["A awaits none"]);
         assert!(offer.destroyed.get());
         assert!(drag.complete_uri_read(generation, a_file()).is_empty());
         assert!(drag.data_offer.is_none() && drag.window.is_none());
@@ -4459,7 +4513,7 @@ mod tests {
         assert!(!offer.finished.get() && !offer.destroyed.get());
 
         let inputs = drag.complete_uri_read(generation, a_file());
-        assert_eq!(heard(inputs), ["A arrived 1"]);
+        assert_eq!(heard(inputs), ["A without 0", "A arrived 1"]);
         assert!(offer.finished.get() && offer.destroyed.get());
         assert!(drag.data_offer.is_none() && drag.window.is_none() && !drag.dropped);
         assert!(drag.handle_motion(at(1., 1.)).is_none());
@@ -4497,7 +4551,7 @@ mod tests {
         let (generation_b, _) = drag.begin_uri_read(at(7., 7.), second.clone(), "B", false);
         assert!(drag.complete_uri_read(generation_a, a_file()).is_empty());
         let inputs = drag.complete_uri_read(generation_b, a_file());
-        assert_eq!(heard(inputs), ["B keys", "B entered 7 7"]);
+        assert_eq!(heard(inputs), ["B without 0", "B keys", "B entered 7 7"]);
         assert_eq!(heard(drag.handle_drop()), ["B dropped 7 7"]);
     }
 
@@ -4506,11 +4560,11 @@ mod tests {
         let mut drag = drag_state();
         let (first, second) = (FakeDataOffer::new("A"), FakeDataOffer::new("B"));
         let (generation_a, _) = drag.begin_uri_read(Point::default(), first.clone(), "A", false);
-        assert!(drag.handle_leave().is_none());
+        assert_eq!(heard(drag.handle_leave()), ["A awaits none"]);
         assert!(drag.cancel_uri_read().is_none());
 
         let (generation_b, _) = drag.begin_uri_read(Point::default(), second.clone(), "B", false);
-        assert_eq!(drag.complete_uri_read(generation_b, a_file()).len(), 2);
+        assert_eq!(drag.complete_uri_read(generation_b, a_file()).len(), 3);
         assert!(drag.complete_uri_read(generation_a, a_file()).is_empty());
 
         assert!(first.destroyed.get());
@@ -4528,12 +4582,12 @@ mod tests {
 
         let mut drag = drag_state();
         let (generation, _) = drag.begin_uri_read(at(1., 2.), FakeDataOffer::new("A"), "A", false);
-        assert!(
-            drag.handle_action(|_| copy).is_empty(),
-            "the window has no drag yet"
-        );
+        assert_eq!(heard(drag.handle_action(|_| copy)), ["A awaits 1 2 copy"]);
         let inputs = drag.complete_uri_read(generation, a_file());
-        assert_eq!(heard(inputs), ["A keys copy", "A entered 1 2"]);
+        assert_eq!(
+            heard(inputs),
+            ["A without 0", "A keys copy", "A entered 1 2"]
+        );
         let inputs = drag.handle_action(|_| Modifiers::default());
         assert_eq!(heard(inputs), ["A keys", "A moved 1 2"]);
         assert_eq!(heard(drag.handle_drop()), ["A dropped 1 2"]);
@@ -4554,25 +4608,21 @@ mod tests {
     /// The source hears that its files were moved from no one but the window that took them.
     #[test]
     fn a_move_is_finished_once_the_window_took_the_files() {
-        for (whole, taken, finished) in [
-            (true, true, true),
-            (true, false, false),
-            (false, true, false),
-        ] {
+        for (left_out, taken, finished) in [(0, true, true), (0, false, false), (1, true, false)] {
             for known in [true, false] {
                 let mut drag = drag_state();
                 let offer = FakeDataOffer::new("A");
                 let (generation, _) =
                     drag.begin_uri_read(Point::default(), offer.clone(), "A", true);
-                let files = a_file().map(|files| DraggedFiles { whole, ..files });
+                let files = a_file().map(|files| DraggedFiles { left_out, ..files });
                 if known {
-                    assert_eq!(drag.complete_uri_read(generation, files).len(), 2);
+                    assert_eq!(drag.complete_uri_read(generation, files).len(), 3);
                     assert_eq!(heard(drag.handle_drop()), ["A dropped 0 0"]);
                 } else {
                     assert_eq!(heard(drag.handle_drop()), ["A held 0 0"]);
                     assert_eq!(
                         heard(drag.complete_uri_read(generation, files)),
-                        ["A arrived 1"]
+                        [format!("A without {left_out}"), "A arrived 1".into()]
                     );
                 }
                 assert!(drag.handle_leave().is_none());
@@ -4591,14 +4641,14 @@ mod tests {
         let mut drag = drag_state();
         let offer = FakeDataOffer::new("A");
         let (generation, _) = drag.begin_uri_read(Point::default(), offer.clone(), "A", true);
-        assert_eq!(drag.complete_uri_read(generation, a_file()).len(), 2);
+        assert_eq!(drag.complete_uri_read(generation, a_file()).len(), 3);
         assert_eq!(heard(drag.handle_drop()), ["A dropped 0 0"]);
         assert!(drag.supersede().is_none());
         assert!(offer.destroyed.get() && !offer.finished.get());
 
         let silent = FakeDataOffer::new("A");
         let (generation, _) = drag.begin_uri_read(Point::default(), silent.clone(), "A", true);
-        assert_eq!(drag.complete_uri_read(generation, a_file()).len(), 2);
+        assert_eq!(drag.complete_uri_read(generation, a_file()).len(), 3);
         assert_eq!(heard(drag.handle_drop()), ["A dropped 0 0"]);
         assert!(drag.expire(generation - 1).is_none() && !silent.destroyed.get());
         assert!(drag.expire(generation).is_none());
@@ -4639,7 +4689,7 @@ mod tests {
             files.paths.as_slice(),
             [PathBuf::from("/tmp/a b"), PathBuf::from("/c#d?")]
         );
-        assert!(files.whole);
+        assert_eq!(files.left_out, 0);
 
         for other in [
             "trash:///Documents",
@@ -4652,8 +4702,30 @@ mod tests {
         ] {
             let files = files_of_uri_list(&format!("file:///tmp/a\r\n{other}\r\n"));
             assert_eq!(files.paths.as_slice(), [PathBuf::from("/tmp/a")], "{other}");
-            assert!(!files.whole, "{other}");
+            assert_eq!(files.left_out, 1, "{other}");
         }
+    }
+
+    #[test]
+    fn the_portal_gives_every_file_named_or_some_are_left_out() {
+        let there = std::env::current_exe().unwrap();
+        use std::os::unix::ffi::OsStrExt as _;
+        let unsayable = std::env::temp_dir().join(std::ffi::OsStr::from_bytes(b"gpui-\xff"));
+        std::fs::write(&unsayable, "").unwrap();
+        for (named, paths, left_out) in [
+            (2, vec![there.clone(), unsayable.clone()], 1),
+            (1, vec![there.clone()], 0),
+            (2, vec![there.clone()], 1),
+            (2, vec![there.clone(), "/no/such/file".into()], 1),
+            (1, vec!["relative".into()], 1),
+            (2, vec![], 2),
+            (0, vec!["".into()], 1),
+        ] {
+            let files = files_of_portal(named, paths.clone());
+            assert_eq!(files.left_out, left_out, "{named} named, {paths:?} given");
+            assert!(files.paths.iter().all(|path| *path == there));
+        }
+        std::fs::remove_file(unsayable).unwrap();
     }
 
     #[derive(Default)]

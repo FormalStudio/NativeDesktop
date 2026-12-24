@@ -51,6 +51,8 @@ pub struct TestBackend {
     windows: HashMap<WindowId, Rect>,
     previews: Vec<(NodeId, crate::DragPreview)>,
     settled: Vec<bool>,
+    outlined: Option<NodeId>,
+    slots: HashMap<NodeId, crate::DropSlot>,
     /// The windows opened so far, when the test opens them itself.
     hosted: Option<HashSet<WindowId>>,
 }
@@ -80,6 +82,8 @@ impl TestBackend {
             windows: HashMap::new(),
             previews: Vec::new(),
             settled: Vec::new(),
+            outlined: None,
+            slots: HashMap::new(),
             hosted: None,
         }
     }
@@ -97,6 +101,16 @@ impl TestBackend {
     /// Whether the files of each drop from outside were taken, since the last call.
     pub fn take_settled(&mut self) -> Vec<bool> {
         std::mem::take(&mut self.settled)
+    }
+
+    /// The element outlined as what a drag would drop on.
+    pub fn outlined(&self) -> Option<NodeId> {
+        self.outlined
+    }
+
+    /// Where in `node` a drag anywhere over it would land, as a widget with rows says.
+    pub fn set_drop_slot(&mut self, node: NodeId, slot: crate::DropSlot) {
+        self.slots.insert(node, slot);
     }
 
     /// The node's frame from the window's top-left, from the frames layout gave it and its
@@ -474,6 +488,19 @@ impl Backend for TestBackend {
 
     fn drag_preview(&mut self, _window: WindowId, node: NodeId, preview: crate::DragPreview, _reduce: bool) {
         self.previews.push((node, preview));
+    }
+
+    fn drop_slot(
+        &mut self,
+        node: NodeId,
+        at: Option<nd_core::Point>,
+        _item: &crate::DragItem,
+    ) -> Option<crate::DropSlot> {
+        at.and_then(|_| self.slots.get(&node).cloned())
+    }
+
+    fn drop_outline(&mut self, node: Option<NodeId>) {
+        self.outlined = node;
     }
 
     fn settle_file_drop(&mut self, _window: WindowId, taken: bool) {

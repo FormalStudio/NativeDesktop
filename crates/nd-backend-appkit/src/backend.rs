@@ -193,6 +193,8 @@ pub(crate) struct WindowRecord {
 struct State {
     mtm: MainThreadMarker,
     nodes: HashMap<NodeId, Native>,
+    /// Round what a drag would drop on as a whole.
+    drop_ring: Option<Retained<NSView>>,
     windows: HashMap<WindowId, WindowRecord>,
     open: Option<WindowId>,
     events: EventQueue,
@@ -266,6 +268,7 @@ impl AppKitBackend {
             RefCell::new(State {
                 mtm,
                 nodes: HashMap::new(),
+                drop_ring: None,
                 windows: HashMap::new(),
                 open: None,
                 events: EventQueue::default(),
@@ -1838,6 +1841,26 @@ impl Backend for AppKitBackend {
 
     fn window_state(&self, window: WindowId) -> Option<nd_ui::semantics::WindowState> {
         self.window_state_of(window)
+    }
+
+    fn drop_outline(&mut self, node: Option<NodeId>) {
+        let Ok(mut state) = self.0.try_borrow_mut() else { return };
+        if let Some(ring) = state.drop_ring.take() {
+            ring.removeFromSuperview();
+        }
+        let Some(view) = node.and_then(|n| state.nodes.get(&n)).and_then(Native::view).map(|v| v.retain()) else {
+            return;
+        };
+        let Some(content) = view.window().and_then(|w| w.contentView()) else { return };
+        let ring = NSView::initWithFrame(state.mtm.alloc(), view.convertRect_toView(view.bounds(), Some(&content)));
+        ring.setWantsLayer(true);
+        if let Some(layer) = ring.layer() {
+            layer.setBorderWidth(2.); // nd-lint: allow, NSTableView's drop-on ring
+            layer.setBorderColor(Some(&objc2_app_kit::NSColor::controlAccentColor().CGColor()));
+            layer.setCornerRadius(6.); // nd-lint: allow, NSTableView's drop-on ring
+        }
+        content.addSubview(&ring);
+        state.drop_ring = Some(ring);
     }
 
     fn drop_slot(

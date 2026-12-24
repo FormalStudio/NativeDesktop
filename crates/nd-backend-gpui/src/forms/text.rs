@@ -1568,7 +1568,9 @@ pub(crate) fn text_area(
         if p.accepts_media {
             let sink = ctl.sink.clone();
             area = area.on_drop(move |paths: &gpui::ExternalPaths, _: &mut Window, cx: &mut App| {
-                sink.send(FilesDropped { paths: paths.paths().to_vec() }, cx);
+                if !paths.paths().is_empty() {
+                    sink.send(FilesDropped { paths: paths.paths().to_vec() }, cx);
+                }
             });
             area = area.child(held_files(&ctl, &editor));
         }
@@ -1640,7 +1642,7 @@ fn held_files(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>) -> impl IntoEl
                     gpui::FileDropEvent::Held { .. } => editor.borrow_mut().files_held = hitbox.is_hovered(window),
                     gpui::FileDropEvent::Arrived(paths) => {
                         let held = std::mem::take(&mut editor.borrow_mut().files_held);
-                        if let Some(paths) = paths.as_ref().filter(|_| held) {
+                        if let Some(paths) = paths.as_ref().filter(|p| held && !p.paths().is_empty()) {
                             sink.send(FilesDropped { paths: paths.paths().to_vec() }, cx);
                         }
                     }

@@ -62,13 +62,22 @@ enters, moves and leaves, and `Dropped` on the release. Both carry the position,
 hears `DragEnded` with the outcome. `DragItem::many(kind, ids)` carries several ids, as a list
 dragging its selection does.
 
-On the GPUI backend, files dragged in from a file manager are a `DragItem` of kind
-`DragItem::FILES` whose `ids` are the paths, so a target taking `DragItem::FILES` takes them with
-the same hover and the same `Dropped`. A drop that no target takes still reaches `FileDrop` (see
-[system](system.md)), which is the only place files dropped on macOS arrive for now.
+`.outline_drops()` on a target outlines it while a drag would drop on it, so the user sees where a
+release goes. `.refuses_drops(|item| ..)` turns a drag away before that: nothing is outlined,
+nothing opens and a release does nothing. A folder refuses itself that way. Lists, source lists and
+tab strips have `refuses_drops` too, with the row or slot the drag is on.
+
+What comes under a pointer at rest, because rows were added or the page changed, takes a drop only
+once the window shows it outlined. A release before that does nothing.
+
+Files dragged in from a file manager are a `DragItem` of kind `DragItem::FILES` whose `ids` are the
+paths, so a target taking `DragItem::FILES` takes them with the same hover and the same `Dropped`.
+`left_out` counts what the other app dragged along that is no local file or has a name that is not
+UTF-8: tell the user when it is not 0. A drop that no target takes still reaches `FileDrop` (see
+[system](system.md)).
 
 On Wayland the app the files come from can take a while to name them, and the user can let go
-before it has. The drop belongs to what was under the pointer at the release: `Dropped` arrives
+before it has. Targets show their outline meanwhile. The drop belongs to what was under the pointer at the release: `Dropped` arrives
 there once the files are known, or nowhere when that element, row or window has gone by then.
 Where the drop goes can depend on what the window shows (the folder a list is on), so an app
 that navigates uses `.on_drop_files(|e, files, ..| ..)` instead. It runs at the release; read the
@@ -79,7 +88,8 @@ have ten seconds from the release to arrive; `files.if_lost(|window, cx| ..)` ru
 `modifiers` then say what was asked for: `control` for a copy, which is also what a source that only
 lets its files be copied gives. The other app may delete files it hears were moved, so it hears that
 only once `answer.taken()` is called: call it when your move is done, and drop the answer when the
-files stay or you copied them on your own account. No answer within ten seconds counts as files that
+files stay or you copied them on your own account. It never hears it of a drop with something left
+out. No answer within ten seconds counts as files that
 stayed, and so does a drop that only `FileDrop` or a text area heard of. A plain `.on_drop` handler
 takes the files by running. Without `takes_file_moves()` a drop on Wayland is always a copy to the
 other app, and its `modifiers` are empty.

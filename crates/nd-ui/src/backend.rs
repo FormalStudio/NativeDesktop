@@ -358,6 +358,9 @@ pub trait Backend: Any {
         None
     }
 
+    /// Outlines `node`, which a drag would drop on as a whole, and nothing else.
+    fn drop_outline(&mut self, _node: Option<NodeId>) {}
+
     /// A drag is held at `at` in `window`: scrolls the innermost scroll view that has `at` near an
     /// edge and room past it, by as much as `seconds` take. Returns whether there is one.
     fn drag_scroll(&mut self, _window: WindowId, _at: nd_core::Point, _seconds: f64) -> bool {

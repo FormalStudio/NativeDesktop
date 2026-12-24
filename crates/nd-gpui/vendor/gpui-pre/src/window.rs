@@ -6421,6 +6421,15 @@ impl Window {
                         modifiers,
                     })
                 }
+                FileDropEvent::Awaited(over) => {
+                    if let Some((position, _)) = over {
+                        self.mouse_position = position;
+                    }
+                    PlatformInput::FileDrop(FileDropEvent::Awaited(over))
+                }
+                FileDropEvent::LeftOut(count) => {
+                    PlatformInput::FileDrop(FileDropEvent::LeftOut(count))
+                }
                 FileDropEvent::Arrived(paths) => {
                     PlatformInput::FileDrop(FileDropEvent::Arrived(paths))
                 }

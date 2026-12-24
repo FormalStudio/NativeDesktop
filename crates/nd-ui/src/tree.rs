@@ -562,7 +562,12 @@ impl Tree {
         self.nodes.get(&node).is_some_and(|n| n.drag.springs)
     }
 
-    pub(crate) fn refuses(&self, node: NodeId, item: &crate::DragItem, slot: &crate::DropSlot) -> bool {
+    /// Whether `node` is outlined under a drag it takes as a whole (`.outline_drops()`).
+    pub(crate) fn outlines(&self, node: NodeId) -> bool {
+        self.nodes.get(&node).is_some_and(|n| n.drag.outline)
+    }
+
+    pub(crate) fn refuses(&self, node: NodeId, item: &crate::DragItem, slot: Option<&crate::DropSlot>) -> bool {
         self.nodes.get(&node).and_then(|n| n.drag.refuses.as_ref()).is_some_and(|refuses| refuses(item, slot))
     }
 

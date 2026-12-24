@@ -35,6 +35,22 @@ and the one it moves to.
 - A list with `.drop_on` takes no drop on a row the drag carries, and does not open it. A file
   manager's folder dropped on itself, or on another folder dragged with it, stays where it is.
 
+- `div().outline_drops()` outlines a drop target while a drag would land on it, and
+  `list(..).drops_into_list()` does so for a list as a whole. `refuses_drops` on both, and on source
+  lists and tab strips, turns a drag away: no outline, no spring-loading, no drop.
+
+- The outline under a drag at rest follows the rows that come and go there. A release before the new
+  outline is on screen drops nothing.
+
+- A drag between two rows of a source list marks the slot there. In the gap the rows leave between
+  them it marked the end of the list.
+
+- `DragItem::left_out` counts what another app dragged along that nd could not take. The other app is
+  then never told that its files were moved, so it cannot delete one that stayed behind.
+
+- On macOS files dragged in from other apps reach drop targets, as on the GPUI backend, and
+  `FileDrop` only where none takes them.
+
 - Of drop targets that fill one another the innermost takes the drop. Files dropped where a target
   refuses them no longer reach `FileDrop`.
 

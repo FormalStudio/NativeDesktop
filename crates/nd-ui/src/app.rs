@@ -1099,6 +1099,7 @@ impl App {
     /// [`Self::needs_frame`].
     pub fn frame(&mut self) {
         self.flush_effects();
+        let changes = self.needs_render();
         self.moved.clear();
         self.frames += 1;
         let ids: Vec<WindowId> = self.windows.keys().copied().filter(|id| self.backend.hosts(*id)).collect();
@@ -1117,6 +1118,10 @@ impl App {
         // render; models need no frame and renders notifying themselves would loop.
         self.dirty.retain(|e| self.view_windows.contains_key(e));
         self.drag_frame();
+        // The backend lays out what this frame changed after it.
+        if changes {
+            self.drag_stale();
+        }
         // A render closed or renamed a window, or dispatched an action.
         if !self.deferred.is_empty() || !self.retitled.is_empty() {
             self.flush_effects();

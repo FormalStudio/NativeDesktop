@@ -609,6 +609,10 @@ impl gpui::Element for VirtualList {
                 }
             }
         }
+        if self.backend.laid.borrow().dragging && state.painted != painted {
+            self.backend.laid.borrow_mut().drag_stale = true;
+            window.request_animation_frame();
+        }
         state.painted = painted;
         state.viewport = rect(view);
         if state.seen != self.props.selected {
@@ -1062,9 +1066,7 @@ impl gpui::Element for VirtualList {
                 } else {
                     (b, radius)
                 };
-                let mut ring = gpui::outline(bounds, color, gpui::BorderStyle::Solid).corner_radii(radius);
-                ring.border_widths = px(2.).into();
-                ring
+                crate::render::drop_ring(bounds, color, radius)
             };
             let target = self.presenters.borrow().get(&self.node).and_then(|p| p.drop_row);
             if let Some((_, b)) =

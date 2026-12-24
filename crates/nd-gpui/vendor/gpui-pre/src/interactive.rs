@@ -857,6 +857,14 @@ pub enum FileDropEvent {
     /// The keys the drag stands for from here on, as the platform settled them with the source:
     /// Control where the drop is to copy. Sent ahead of the event they apply to.
     Modifiers(Modifiers),
+    /// How many things of the drag the next event brings have no path, and are not among its
+    /// files.
+    LeftOut(usize),
+    /// Files the platform does not know the names of yet are over the window, with the keys the
+    /// drag stands for as in [`FileDropEvent::Modifiers`]. `None` once they have left it, or when
+    /// their names never came. [`FileDropEvent::Entered`] or [`FileDropEvent::Held`] follows
+    /// otherwise.
+    Awaited(Option<(Point<Pixels>, Modifiers)>),
     /// The files were let go over the window before the platform knew their names, which follow
     /// with [`FileDropEvent::Arrived`]. What is under `position` now is what they were dropped on.
     Held {

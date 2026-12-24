@@ -49,8 +49,15 @@ impl<P: AnyProps> ContainerElement<P> {
     }
 
     /// The widget takes no drop of the item on the slot, nor springs open there: a drag's own rows.
-    pub fn refuses_drops(mut self, f: impl Fn(&crate::DragItem, &crate::DropSlot) -> bool + 'static) -> Self {
+    pub fn refuses_drops(mut self, f: impl Fn(&crate::DragItem, Option<&crate::DropSlot>) -> bool + 'static) -> Self {
         self.drag.refuses = Some(Rc::new(f));
+        self
+    }
+
+    /// Outlined while a drag would land on none of its items; see
+    /// [`Div::outline_drops`](crate::Div::outline_drops).
+    pub fn outline_drops(mut self) -> Self {
+        self.drag.outline = true;
         self
     }
 

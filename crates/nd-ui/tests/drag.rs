@@ -528,7 +528,7 @@ fn a_drop_that_waits_for_its_files_stays_where_it_was_let_go() {
         let log = log.clone();
         move |_: &mut App| log.borrow_mut().push("the window".into())
     };
-    let files = || Some(vec!["/a".into(), "/b".into()]);
+    let files = || Some(DragItem::many(DragItem::FILES, ["/a", "/b"]));
     let copy = KeyModifiers { control: true, ..KeyModifiers::default() };
 
     cx.hold_drop(w, Point { x: 5., y: 60. }, copy);
@@ -596,7 +596,7 @@ fn the_source_of_a_drop_hears_whether_its_files_were_taken() {
     let mut cx = TestApp::new();
     let w = cx.open_window(SIZE, move |_, cx| cx.new(|_| Browser { log: l, folder: f, trash: t, answer: a })).id();
     cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
-    let files = || Some(vec!["/a".into()]);
+    let files = || Some(DragItem::new(DragItem::FILES, "/a"));
     let (page, onto_trash, below) = (Point { x: 5., y: 60. }, Point { x: 5., y: 150. }, Point { x: 5., y: 250. });
 
     for (into, at, taken) in [("alpha", page, true), ("full", page, false), ("alpha", onto_trash, true)] {
@@ -720,15 +720,21 @@ impl Render for Nested {
 }
 
 fn open_nested() -> (TestApp, Log, WindowId) {
+    let (cx, log, w, _) = open_nested_with_view();
+    (cx, log, w)
+}
+
+fn open_nested_with_view() -> (TestApp, Log, WindowId, Entity<Nested>) {
     let log: Log = Rc::default();
     let l = log.clone();
     let mut cx = TestApp::new();
-    let w = cx.open_window(SIZE, move |_, cx| cx.new(|_| Nested { depth: 0, log: l })).id();
+    let handle = cx.open_window(SIZE, move |_, cx| cx.new(|_| Nested { depth: 0, log: l }));
+    let (w, view) = (handle.id(), handle.root().clone());
     cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
     cx.begin_external_drag(w, DragItem::new(DragItem::FILES, "/a"));
     cx.drag_moved(w, Point { x: 50., y: 50. });
     cx.drain_events();
-    (cx, log, w)
+    (cx, log, w, view)
 }
 
 #[test]
@@ -768,4 +774,175 @@ fn the_next_folder_opens_once_the_pointer_has_really_moved() {
     assert_eq!(take(&log), ["opens 1"]);
     frames(&mut cx, 3.);
     assert!(take(&log).is_empty());
+}
+
+/// The hand moves on while the folder opens, and is counted from where it was as it did.
+#[test]
+fn the_pointer_moves_on_from_where_the_folder_opened() {
+    let (mut cx, log, w) = open_nested();
+    while log.borrow().is_empty() {
+        frames(&mut cx, 0.1);
+    }
+    assert_eq!(take(&log), ["opens 0"]);
+    cx.drag_moved(w, Point { x: 56., y: 50. });
+    frames(&mut cx, 0.3);
+    cx.drag_moved(w, Point { x: 60., y: 50. });
+    frames(&mut cx, SPRING_LOAD_DELAY + 0.3);
+    assert_eq!(take(&log), ["opens 1"]);
+}
+
+/// Another program can put a folder under a pointer that rests on something else.
+#[test]
+fn a_folder_that_came_under_a_still_pointer_does_not_open() {
+    let (mut cx, log, w, view) = open_nested_with_view();
+    frames(&mut cx, 0.3);
+    view.update(&mut cx, |this, cx| {
+        this.depth = 7;
+        cx.notify();
+    });
+    frames(&mut cx, 4.);
+    assert!(take(&log).is_empty());
+    cx.drag_moved(w, Point { x: 80., y: 50. });
+    frames(&mut cx, SPRING_LOAD_DELAY + 0.3);
+    assert_eq!(take(&log), ["opens 7"]);
+}
+
+/// A target with rows, where the test says which is under the pointer.
+struct Rows(Log);
+
+impl Render for Rows {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let (over, dropped) = (self.0.clone(), self.0.clone());
+        let on = |slot: &Option<DropSlot>| slot.as_ref().and_then(|s| s.on.clone()).unwrap_or_default();
+        div()
+            .id("rows")
+            .size_full()
+            .accepts_drops([DragItem::FILES])
+            .on_drag_over(move |e: &DragOver, _, _| over.borrow_mut().push(format!("{:?} {}", e.phase, on(&e.slot))))
+            .on_drop(move |e: &Dropped, _, _| dropped.borrow_mut().push(format!("into {}", on(&e.slot))))
+    }
+}
+
+fn row(id: &'static str, index: usize) -> DropSlot {
+    DropSlot { parent: None, index, on: Some(id.into()) }
+}
+
+fn over_rows() -> (TestApp, Log, WindowId, NodeId) {
+    let log: Log = Rc::default();
+    let l = log.clone();
+    let mut cx = TestApp::new();
+    let w = cx.open_window(SIZE, move |_, cx| cx.new(|_| Rows(l))).id();
+    cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
+    let rows = node(&cx, "rows");
+    cx.backend_mut().set_drop_slot(rows, row("a1", 0));
+    cx.begin_external_drag(w, DragItem::new(DragItem::FILES, "/a"));
+    cx.drag_moved(w, STILL);
+    frames(&mut cx, 0.5);
+    assert_eq!(take(&log), ["Entered a1"]);
+    (cx, log, w, rows)
+}
+
+const STILL: Point = Point { x: 50., y: 50. };
+
+#[test]
+fn rows_that_change_under_a_still_drag_move_its_mark() {
+    let (mut cx, log, w, rows) = over_rows();
+    cx.backend_mut().set_drop_slot(rows, row("a0", 0));
+    cx.refresh_window(w);
+    frames(&mut cx, 0.5);
+    assert_eq!(take(&log), ["Moved a0"], "once, though the frames go on");
+    assert!(!cx.needs_frame());
+    assert!(cx.drag_released(w, STILL));
+    cx.drain_events();
+    assert_eq!(take(&log), ["Moved a0", "into a0"], "it was marked, so it takes the drop");
+}
+
+#[test]
+fn a_release_on_a_row_not_marked_yet_drops_nothing() {
+    let (mut cx, log, w, rows) = over_rows();
+    cx.backend_mut().set_drop_slot(rows, row("a0", 0));
+    assert!(!cx.drag_released(w, STILL), "a1 is what the user saw marked");
+    cx.drain_events();
+    assert!(!take(&log).iter().any(|l| l.starts_with("into")));
+    assert_eq!(cx.backend_mut().take_settled(), [false], "the files stay with the other app");
+
+    let (mut cx, log, w, rows) = over_rows();
+    cx.backend_mut().set_drop_slot(rows, row("a1", 3));
+    assert!(cx.drag_released(w, STILL), "the same row, with others above it now");
+    cx.drain_events();
+    assert_eq!(take(&log).last().unwrap(), "into a1");
+
+    let (mut cx, log, w, rows) = over_rows();
+    cx.backend_mut().set_drop_slot(rows, row("a0", 0));
+    assert!(cx.drag_released(w, Point { x: 50., y: 20. }), "the pointer went to it");
+    cx.drain_events();
+    assert_eq!(take(&log).last().unwrap(), "into a0");
+}
+
+/// Where files land shows before the other app has named them, and nothing opens for them.
+#[test]
+fn files_without_a_name_yet_show_where_they_land() {
+    let (mut cx, log, w) = open_nested();
+    cx.cancel_drag();
+    cx.await_external_drag(w, STILL, KeyModifiers::default());
+    assert!(cx.drag_has_target());
+    frames(&mut cx, 3.);
+    assert!(take(&log).is_empty(), "they can be the folder itself");
+    cx.forget_awaited_drag();
+    assert!(!cx.is_dragging());
+
+    let (mut cx, log, w, rows) = over_rows();
+    cx.forget_awaited_drag();
+    assert!(cx.is_dragging(), "a drag with names goes on");
+    cx.cancel_drag();
+    for (now, into) in [("a1", vec!["into a1"]), ("a0", vec![])] {
+        cx.backend_mut().set_drop_slot(rows, row("a1", 0));
+        cx.await_external_drag(w, STILL, KeyModifiers::default());
+        frames(&mut cx, 0.5);
+        cx.backend_mut().set_drop_slot(rows, row(now, 0));
+        cx.hold_drop(w, STILL, KeyModifiers::default());
+        cx.held_files(Some(DragItem::new(DragItem::FILES, "/a")), |_| panic!("a target took them"));
+        cx.drain_events();
+        let heard: Vec<_> = take(&log).into_iter().filter(|l| l.starts_with("into")).collect();
+        assert_eq!(heard, into, "marked on a1, released on {now}");
+    }
+}
+
+/// One folder outlined as a whole, and one that takes nothing it is part of.
+struct Whole;
+
+impl Render for Whole {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let folder = |id: &'static str| {
+            div().id(id).w_full().h(px(100.)).accepts_drops([DragItem::FILES]).on_drop(|_: &Dropped, _, _| ())
+        };
+        v_flex()
+            .size_full()
+            .child(folder("open").outline_drops())
+            .child(folder("self").outline_drops().refuses_drops(|item| item.ids.iter().any(|id| id == "/self")))
+    }
+}
+
+#[test]
+fn a_target_is_outlined_only_while_it_takes_the_drop() {
+    let mut cx = TestApp::new();
+    let w = cx.open_window(SIZE, |_, cx| cx.new(|_| Whole)).id();
+    cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
+    let (open, own) = (Point { x: 5., y: 50. }, Point { x: 5., y: 150. });
+    for (file, at, outlined) in [("/a", open, Some("open")), ("/a", own, Some("self")), ("/self", own, None)] {
+        let outlined = outlined.map(|id| node(&cx, id));
+        cx.begin_external_drag(w, DragItem::new(DragItem::FILES, file));
+        cx.drag_moved(w, at);
+        assert_eq!(cx.backend().outlined(), outlined, "{file} at {at:?}");
+        assert_eq!(cx.drag_released(w, at), outlined.is_some());
+        assert_eq!(cx.backend().outlined(), None, "the drag is over");
+        cx.drain_events();
+    }
+    cx.backend_mut().take_settled();
+    for (file, taken) in [("/a", true), ("/self", false)] {
+        cx.hold_drop(w, own, KeyModifiers::default());
+        cx.held_files(Some(DragItem::new(DragItem::FILES, file)), |_| panic!("no other target gets them"));
+        cx.drain_events();
+        assert_eq!(cx.backend_mut().take_settled(), [taken], "{file}, known after the release");
+    }
 }

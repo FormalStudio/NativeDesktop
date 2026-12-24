@@ -138,6 +138,8 @@ pub struct GpuiBackend {
     pub(crate) external_drag: Rc<RefCell<ExternalDrag>>,
     /// Where files were let go that the platform has not named yet.
     pub(crate) held_at: Rc<Cell<Option<(WindowId, nd_core::Point)>>>,
+    /// How many things of the drag from outside have no path.
+    pub(crate) files_left_out: Rc<Cell<usize>>,
     /// Whether the files dropped on a window were taken, for the app they come from.
     pub(crate) settled_drops: Rc<RefCell<Vec<(WindowId, bool)>>>,
     /// Presenter state of each `nd-virtual` list, by its node.
@@ -239,6 +241,7 @@ impl GpuiBackend {
             pickers: Rc::default(),
             external_drag: Rc::default(),
             held_at: Rc::default(),
+            files_left_out: Rc::default(),
             settled_drops: Rc::default(),
             menu_bar: Rc::default(),
             lists: Rc::default(),
@@ -778,6 +781,14 @@ impl Backend for GpuiBackend {
         self.settled_drops.borrow_mut().push((window, taken));
     }
 
+    fn drop_outline(&mut self, node: Option<NodeId>) {
+        if std::mem::replace(&mut self.laid.borrow_mut().outlined, node) != node {
+            let mut state = self.state.borrow_mut();
+            let windows: Vec<WindowId> = state.windows.keys().copied().collect();
+            state.dirty.extend(windows);
+        }
+    }
+
     fn drop_slot(
         &mut self,
         node: NodeId,
@@ -1038,6 +1049,29 @@ impl Backend for GpuiBackend {
 }
 
 impl GpuiBackend {
+    /// What is outlined under a drag: an element or a list as a whole, or a list's row, a strip's tab
+    /// or a source list's row by its index in there. For tests.
+    pub fn drop_mark(&self) -> Option<(NodeId, Option<usize>)> {
+        if let Some(node) = self.laid.borrow().outlined {
+            return Some((node, None));
+        }
+        let state = self.state.borrow();
+        let row = self.lists.borrow().iter().find_map(|(node, p)| {
+            let list = state.nodes.get(node)?.props.downcast_ref::<nd_virtual::ListProps>()?;
+            Some((*node, list.handle.0.borrow().index_of(p.drop_row?)))
+        });
+        let tab = || self.tab_seam.borrow().drop_on.iter().next().map(|(node, tab)| (*node, Some(*tab)));
+        let source = || {
+            self.drawn.borrow().iter().find_map(|(node, drawn)| {
+                let crate::nav::Drawn::Tree(tree) = &*drawn.borrow() else { return None };
+                let props = state.nodes.get(node)?.props.downcast_ref::<nd_components::SourceTreeProps>()?;
+                let row = tree.outlined()?;
+                Some((*node, props.nodes.iter().position(|n| n.id == row)))
+            })
+        };
+        row.or_else(tab).or_else(source)
+    }
+
     /// Where a drag over an `nd-virtual` list would drop: on the painted row under `at` that
     /// [`drop_on`](nd_virtual::List::drop_on) lets take it, outlined, else into the slot between
     /// rows, marked with a line. A grid drops on the cell under `at`. `None` when `node` is no
@@ -1065,6 +1099,9 @@ impl GpuiBackend {
         let core = props.handle.0.borrow();
         let on = |row: nd_virtual::RowId| Some(row.0.to_string().into());
         let onto = under.filter(|row| props.drop_on.as_ref().is_some_and(|on| on.contains(row)));
+        if props.drop_whole && onto.is_none() {
+            return Some(Some(nd_ui::DropSlot::default()));
+        }
         if grid || onto.is_some() {
             let row =
                 if grid { under.filter(|row| props.drop_on.as_ref().is_none_or(|on| on.contains(row))) } else { onto };
