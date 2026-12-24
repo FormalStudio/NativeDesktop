@@ -20,7 +20,7 @@ build = ["dep:toml", "dep:image", "dep:embed-resource"]
 settings-ui = ["runtime", "nd-components/settings"]
 test = ["runtime", "nd-ui/test-support", "dep:wasm-bindgen-test"]
 # `nd::audit`, the tier 2 appearance audit: both backend kinds, the GPUI one headless.
-audit = ["test", "gpui", "nd-gpui/platform", "nd-gpui/test-support", "dep:ndshell"]
+audit = ["test", "gpui", "nd-gpui/platform", "nd-gpui/test-support", "dep:nd-adwaita", "dep:ndshell"]
 # The GPUI backend on macOS as well, picked at launch with `ND_BACKEND=gpui`, for running the
 # Linux and Windows backend on the macbook. Off by default: AppKit apps never link `gpui_macos`.
 gpui = ["dep:nd-backend-gpui", "nd-terminal?/gpui", "nd-webview?/gpui"]
@@ -45,6 +45,8 @@ nd-macros = { workspace = true, optional = true }
 nd-automation = { workspace = true, optional = true, features = ["server"] }
 nd-theme = { workspace = true, optional = true }
 nd-components = { workspace = true, optional = true }
+# The audit knows the inks of GNOME's buttons.
+nd-adwaita = { workspace = true, optional = true }
 nd-icons = { workspace = true, optional = true }
 nd-settings = { workspace = true, optional = true }
 nd-virtual = { workspace = true, optional = true }

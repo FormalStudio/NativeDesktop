@@ -4817,6 +4817,7 @@ dependencies = [
  "futures-channel",
  "image",
  "nd",
+ "nd-adwaita",
  "nd-automation",
  "nd-backend-appkit",
  "nd-backend-gpui",
