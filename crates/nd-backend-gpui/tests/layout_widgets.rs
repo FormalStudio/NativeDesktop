@@ -52,7 +52,7 @@ fn find<'a>(node: &'a SemanticNode, f: &impl Fn(&SemanticNode) -> bool) -> Optio
     node.children.iter().find_map(|c| find(c, f))
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Split,
     /// A resizable sidebar and inspector, their widths the app's.
@@ -2101,6 +2101,20 @@ mod gate_m6 {
         assert!(o.log.borrow().clicks.is_empty(), "and goes no further");
     }
 
+    /// A changed layout asks for one more frame, and a window at rest for none.
+    pub fn gpui_a_settled_layout_asks_for_no_frame() {
+        for kind in [Kind::Split, Kind::Resizable, Kind::Chrome, Kind::Glass, Kind::Status] {
+            let name = format!("{kind:?}");
+            let mut o = open(kind);
+            for _ in 0..3 {
+                settle(&mut o.cx, &o.host);
+            }
+            let handle = o.host.window_handle(o.window).unwrap();
+            let asked = o.cx.update(|cx| handle.update(cx, |_, w, cx| w.simulate_next_frame(cx)).unwrap());
+            assert_eq!(asked, 0, "{name}");
+        }
+    }
+
     /// A sidebar sliding shut or open never narrows the content frame by frame: the content keeps
     /// the width it has with the sidebar shut while its leading edge follows the sidebar, so a
     /// page in it is laid out once per slide and shows no strip it has not painted.
@@ -2286,6 +2300,7 @@ fn main() {
             gate_m6::gpui_split_drag_reports_ratio_within_min_sizes,
         ),
         ("gate_m6::gpui_split_echo_and_refusal", gate_m6::gpui_split_echo_and_refusal),
+        ("gate_m6::gpui_a_settled_layout_asks_for_no_frame", gate_m6::gpui_a_settled_layout_asks_for_no_frame),
         ("gate_m6::gpui_side_panes_resize_by_their_edges", gate_m6::gpui_side_panes_resize_by_their_edges),
         ("gate_m6::gpui_footer_list_fits_its_rows", gate_m6::gpui_footer_list_fits_its_rows),
         ("gate_m6::gpui_fitting_list_does_not_scroll", gate_m6::gpui_fitting_list_does_not_scroll),

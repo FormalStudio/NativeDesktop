@@ -55,11 +55,24 @@ pub fn sliding(window: &gpui::Window) -> Option<gpui::Hsla> {
     SLIDING.with(|s| s.borrow().get(&window.window_handle().window_id()).copied())
 }
 
+/// Set as a window's list starts afresh.
+struct FrameStart;
+
+impl gpui::Global for FrameStart {}
+
+/// Has the view being rendered built again whenever its window's list starts afresh. For a view
+/// of its own that holds an [`Occluding`]: gpui-fast draws a view nothing changed for from the
+/// last frame, which records no occluder.
+pub(crate) fn follow_frames(cx: &App) {
+    cx.try_global::<FrameStart>();
+}
+
 /// A window's frame starts: its overlays record themselves afresh, and once it is drawn the
 /// surfaces it no longer drew hide.
 pub(crate) fn begin_frame(window: &gpui::Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     FRAME.with(|f| f.borrow_mut().remove(&id));
+    cx.set_global(FrameStart);
     SHOWN.with(|s| s.borrow_mut().remove(&id));
     SLIDING.with(|s| s.borrow_mut().remove(&id));
     cx.defer(move |_| end_frame(id));

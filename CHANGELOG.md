@@ -18,6 +18,11 @@ and the one it moves to.
 - On Linux a label at its font's own line height grows for a taller fallback font, as in GTK, so a
   label with Chinese or Japanese in it is a few pixels taller. A line height the app sets holds.
 
+- On GPUI backends a split's drag handle, the window controls' row and a scroll view's range follow
+  a layout change right away. Before, they waited for the next redraw. With the `fast` feature a
+  text field also ends its edit when it loses focus, and a scroll bar stays wide while the wheel
+  turns over it.
+
 - On Linux and Windows the Menu key and Shift+F10 open the context menu of the focused element or
   list row, under it and with its first item highlighted.
 

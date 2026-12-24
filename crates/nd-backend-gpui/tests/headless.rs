@@ -1496,6 +1496,7 @@ mod gate_m4 {
             // Read back before GPUI can flush effects and draw a second frame.
             let first = cx
                 .update_window(handle, |_, w, cx| {
+                    w.refresh();
                     w.draw(cx).clear(cx);
                     rim(w)
                 })

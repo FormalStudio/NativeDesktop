@@ -3278,8 +3278,12 @@ impl Interactivity {
                 let hover_listener_mode = self.hover_listener_mode;
 
                 if has_mouse_down.borrow().is_none() {
-                    let is_hovered =
-                        !cx.has_active_drag() && hover_listener_mode.is_hovered(hitbox, window);
+                    let is_hovered = !cx.has_active_drag()
+                        && (hover_listener_mode.is_hovered(hitbox, window)
+                            || *was_hovered.borrow()
+                                && crate::fast::layers::hover_freeze::keeps_hover(
+                                    hitbox.id, window,
+                                ));
                     if is_hovered != *was_hovered.borrow() {
                         let update_hover = update_hover.clone();
                         window.defer(cx, move |window, cx| {

@@ -1397,6 +1397,8 @@ impl Inner {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> AnyElement {
+        self.backend.laid.borrow_mut().settling = false;
+        let had_focus = window.focused(cx);
         let started = Instant::now();
         let animating = self.budget.borrow_mut().animating(started);
         let mut frame_time = None;
@@ -1612,6 +1614,11 @@ impl Inner {
         // somewhere no drawn control is.
         if self.backend.focus_requests.borrow_mut().remove(&id).is_some() {
             window.blur(cx);
+        }
+        // What was built before focus moved shows it where it was, and moving it redraws nothing
+        // while a frame is being drawn.
+        if window.focused(cx) != had_focus {
+            window.request_animation_frame();
         }
         let origin = self.origin;
         let (down, up, moved, wheel, pinch, pressure) = (

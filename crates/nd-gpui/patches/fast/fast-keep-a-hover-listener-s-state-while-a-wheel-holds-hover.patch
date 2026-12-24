@@ -1,0 +1,36 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs b/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs
+index fc49ac5c..fd732efe 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs
+@@ -3278,8 +3278,12 @@ impl Interactivity {
+                 let hover_listener_mode = self.hover_listener_mode;
+ 
+                 if has_mouse_down.borrow().is_none() {
+-                    let is_hovered =
+-                        !cx.has_active_drag() && hover_listener_mode.is_hovered(hitbox, window);
++                    let is_hovered = !cx.has_active_drag()
++                        && (hover_listener_mode.is_hovered(hitbox, window)
++                            || *was_hovered.borrow()
++                                && crate::fast::layers::hover_freeze::keeps_hover(
++                                    hitbox.id, window,
++                                ));
+                     if is_hovered != *was_hovered.borrow() {
+                         let update_hover = update_hover.clone();
+                         window.defer(cx, move |window, cx| {
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/fast/layers/hover_freeze.rs b/crates/nd-gpui/vendor/gpui-fast/src/fast/layers/hover_freeze.rs
+index da269007..89a2b107 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/fast/layers/hover_freeze.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/fast/layers/hover_freeze.rs
+@@ -90,6 +90,12 @@ pub(crate) fn hides_hover(window: &Window) -> bool {
+     window.last_input_was_keyboard() || (!window.invalidator.not_drawing() && frozen(window))
+ }
+ 
++/// Whether a hover listener that was told of `hitbox` is not told otherwise yet: hover reads as
++/// nothing only because it is held still, and the pointer is still over the hitbox.
++pub(crate) fn keeps_hover(hitbox: crate::HitboxId, window: &Window) -> bool {
++    frozen(window) && !window.last_input_was_keyboard() && hitbox.hit_test(window)
++}
++
+ impl Window {
+     /// Turns holding hover still while a wheel scrolls on or off for this
+     /// window, for the crate's tests.

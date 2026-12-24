@@ -80,7 +80,8 @@ struct AdwaitaTip {
 }
 
 impl gpui::Render for AdwaitaTip {
-    fn render(&mut self, window: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        crate::occlusion::follow_frames(cx);
         let owner = self.owner;
         let viewport = window.viewport_size();
         let margin = window.client_inset().unwrap_or_default() + px(6.);

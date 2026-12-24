@@ -57,6 +57,10 @@ pub(crate) struct Layouts {
     /// A gliding node moved and was drawn where it was. nd has to run a frame before the next
     /// paint to start its glide, or that paint would draw it at its new place.
     pub moved: bool,
+    /// A node landed elsewhere than in the last frame, and the one more frame that takes is
+    /// asked for. Splits, panes, header rows and scroll extents are built from the last frame's
+    /// layout, so a frame that changes the layout still shows them where they were.
+    pub settling: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -137,9 +141,12 @@ impl gpui::Element for Tracked {
             bounds.size.width.as_f32(),
             bounds.size.height.as_f32(),
         );
-        self.bounds.borrow_mut().insert(self.node, rect);
+        let last = self.bounds.borrow_mut().insert(self.node, rect);
         let origin = bounds.origin - window.pixel_snap_point(window.element_offset());
         let mut laid = self.laid.borrow_mut();
+        if last != Some(rect) && !std::mem::replace(&mut laid.settling, true) {
+            window.request_animation_frame();
+        }
         let parent = self.parent.and_then(|p| laid.nodes.get(&p)).map_or(gpui::Point::default(), |p| p.origin);
         let (x, y) = ((origin.x - parent.x).as_f32(), (origin.y - parent.y).as_f32());
         let frame = Rect::new(x, y, rect.size.width, rect.size.height);

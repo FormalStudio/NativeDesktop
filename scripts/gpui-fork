@@ -182,6 +182,10 @@ $pkg = { path = \"crates/nd-gpui/vendor/$pkg\" }"
       port="$fork_dir/patches/fast/${patch#*-}"
       [ ! -f "$port" ] || patch -s -p1 --no-backup-if-mismatch -d "$out" <"$port" || die "$patch: fast port failed"
     done < <(queue)
+    # Fixes to code only gpui-fast has, so no patch of the queue carries them.
+    for port in "$fork_dir"/patches/fast/fast-*.patch; do
+      [ ! -f "$port" ] || patch -s -p1 --no-backup-if-mismatch -d "$out" <"$port" || die "${port##*/} failed"
+    done
     # Publishing rewrites Cargo.toml, so the queue's changes to it never apply there. It also drops
     # the shader validator the fork uses in its tests.
     for pkg in gpui-pre-wgpu gpui-fast-wgpu; do
