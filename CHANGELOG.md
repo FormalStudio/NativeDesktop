@@ -10,11 +10,13 @@ and the one it moves to.
   correction, so they are lighter on dark too.
   GNOME's font rendering, hinting, antialiasing and text scaling settings are followed live.
   The system's FreeType draws it, loaded at run time: apps need `libfreetype.so.6` 2.14 or newer
-  for this, and log a warning and draw text less sharply without it.
+  for this. Without it they log a warning and draw the same shapes, no row of a glyph more than 7
+  of 255 gray levels off at its darkest, except that the dot of an `i` or `j` touches the stem at
+  some sizes (12, 13 and 18 px in Adwaita Sans) and `font-hinting` `full` looks like `slight`.
 - A fallback font takes the weight of the text around it, on Linux and the web, whether the app
   lists it or the system picks it. A variable one such as Noto Sans CJK drew at its thinnest before.
 - On Linux a label at its font's own line height grows for a taller fallback font, as in GTK, so a
-  label with Chinese or Japanese in it is a few pixels taller.
+  label with Chinese or Japanese in it is a few pixels taller. A line height the app sets holds.
 
 - On Linux and Windows the Menu key and Shift+F10 open the context menu of the focused element or
   list row, under it and with its first item highlighted.

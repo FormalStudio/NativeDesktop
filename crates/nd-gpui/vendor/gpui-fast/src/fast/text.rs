@@ -138,6 +138,7 @@ impl TextMeasureInputs {
         if !(self.text == other.text
             && self.font_size == other.font_size
             && self.line_height == other.line_height
+            && style.natural_line_height == other_style.natural_line_height
             && self.font_generation == other.font_generation
             && style.white_space == other_style.white_space
             && style.line_clamp == other_style.line_clamp
@@ -496,12 +497,11 @@ fn measure_text(
         });
         return Size::default();
     };
-    let line_height = window.pixel_snap(window.text_system().fit_line_height(
-        line_height,
-        font_size,
-        &runs,
-        &lines,
-    ));
+    let line_height = if text_style.natural_line_height {
+        window.pixel_snap(window.text_system().fit_line_height(line_height, &lines))
+    } else {
+        line_height
+    };
 
     let mut size: Size<Pixels> = Size::default();
     for line in &lines {

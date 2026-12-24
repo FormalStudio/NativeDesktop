@@ -86,7 +86,7 @@ fn popup(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
         .rounded(look.radius)
         .bg(look.fill)
         .text_size(look.text_size)
-        .line_height(look.line_height)
+        .natural_line_height(look.line_height)
         .text_color(look.text)
         .whitespace_nowrap()
         .child(div().flex_1().child(title))
@@ -266,7 +266,7 @@ fn selector_bar(id: NodeId, p: &SelectProps, ctl: Ctl, b: &Build) -> gpui::AnyEl
             .gap(px(8.))
             .py(px(4.))
             .text_size(look.text_size)
-            .line_height(look.line_height)
+            .natural_line_height(look.line_height)
             .text_color(look.text);
     for (index, option) in p.options.iter().enumerate() {
         let selected = index == p.selected;
@@ -349,7 +349,7 @@ fn segmented(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &m
         .border_2()
         .border_color(if ctl.ring() { look.focus_ring } else { gpui::transparent_black() })
         .text_size(look.text_size)
-        .line_height(look.line_height)
+        .natural_line_height(look.line_height)
         .text_color(look.text);
     for (index, option) in p.options.iter().enumerate() {
         let selected = index == p.selected;
@@ -410,7 +410,7 @@ fn radio(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
         .flex()
         .gap(if p.horizontal { look.radio_spacing.1 } else { look.radio_spacing.0 })
         .text_size(look.text_size)
-        .line_height(look.line_height)
+        .natural_line_height(look.line_height)
         .text_color(look.text);
     group = if p.horizontal { group.flex_row().flex_wrap() } else { group.flex_col() };
     // RadioButtonCheckGlyphFillDisabled is TextOnAccentFillColorPrimary, not its disabled shade.

@@ -2,12 +2,12 @@
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::sync::Arc;
+    use std::{cell::RefCell, rc::Rc, sync::Arc};
 
     use nd_gpui::gpui::{
-        self, AppContext as _, Font, FontFallbacks, FontRendering, FontWeight, HeadlessAppContext, IntoElement,
-        LineLayout, ParentElement as _, Pixels, PlatformTextSystem, RenderGlyphParams, Styled as _, StyledText,
-        TextLayout, TextRun, TextSystem, WindowTextSystem, div, px, relative, size,
+        self, AnyWindowHandle, AppContext as _, Font, FontFallbacks, FontRendering, FontWeight, HeadlessAppContext,
+        IntoElement, LineLayout, ParentElement as _, Pixels, PlatformTextSystem, RenderGlyphParams, Styled as _,
+        StyledText, TextLayout, TextRun, TextSystem, WindowTextSystem, div, px, relative,
     };
 
     const FONT: &str = "Adwaita Sans";
@@ -73,25 +73,50 @@ mod linux {
         mask.chunks_exact(size.width.0 as usize).map(|row| *row.iter().max().unwrap()).collect()
     }
 
-    struct Label(StyledText, f32, f32);
+    /// A label, its line height, and whether that is its font's own.
+    struct Label {
+        text: &'static str,
+        size: f32,
+        leading: f32,
+        natural: bool,
+        layout: Rc<RefCell<Option<TextLayout>>>,
+    }
 
     impl gpui::Render for Label {
         fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            let Label(text, size, leading) = self;
-            let text = std::mem::replace(text, StyledText::new(""));
-            div().font_family(FONT).text_size(px(*size)).line_height(relative(*leading)).child(text)
+            let text = StyledText::new(self.text);
+            *self.layout.borrow_mut() = Some(text.layout().clone());
+            let label = div().font_family(FONT).text_size(px(self.size));
+            let leading = relative(self.leading);
+            let label = if self.natural { label.natural_line_height(leading) } else { label.line_height(leading) };
+            // Set on the parent, as a window's root sets it for the labels in it.
+            label.child(div().child(text))
         }
     }
 
-    /// The line height a label in Adwaita Sans gets at 2x, the scale of a headless window.
-    fn line_height(text: &'static str, font_size: f32, leading: f32, rendering: FontRendering) -> f32 {
+    /// The line heights a label in Adwaita Sans gets at 2x, the scale of a headless window, under
+    /// each of `settings` in turn, in one window.
+    fn line_heights<const N: usize>(
+        text: &'static str,
+        size: f32,
+        leading: f32,
+        natural: bool,
+        settings: [FontRendering; N],
+    ) -> [f32; N] {
         let mut cx = HeadlessAppContext::with_platform(platform_text(), Arc::new(()), || Ok(None));
-        let text = StyledText::new(text);
-        let layout: TextLayout = text.layout().clone();
-        cx.update(|cx| cx.text_system().set_font_rendering(rendering));
-        cx.open_window(size(px(600.), px(200.)), |_, cx| cx.new(|_| Label(text, font_size, leading))).unwrap();
-        cx.run_until_parked();
-        layout.line_height().as_f32()
+        let layout = Rc::default();
+        let label = Label { text, size, leading, natural, layout: Rc::clone(&layout) };
+        cx.update(|cx| cx.text_system().set_font_rendering(settings[0]));
+        let window = cx.open_window(gpui::size(px(600.), px(200.)), |_, cx| cx.new(|_| label)).unwrap();
+        let window = AnyWindowHandle::from(window);
+        settings.map(|rendering| {
+            cx.update(|cx| {
+                cx.text_system().set_font_rendering(rendering);
+                cx.refresh_windows();
+                window.update(cx, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            });
+            layout.borrow().as_ref().unwrap().line_height().as_f32()
+        })
     }
 
     pub fn main() {
@@ -105,12 +130,15 @@ mod linux {
         let (automatic, hinted) =
             (FontRendering::default(), FontRendering { hint_metrics: true, ..Default::default() });
         const BODY: f32 = 18. / 14.6667;
-        assert_eq!(line_height("Settings", 14.6667, BODY, automatic), 18.);
-        assert_eq!(line_height("\u{8a2d}\u{5b9a} Settings", 14.6667, BODY, automatic), 22.);
-        assert_eq!(line_height("\u{8a2d}\u{5b9a} Settings", 14.6667, 1.6, automatic), 23.5);
-        assert_eq!(line_height("\u{8a2d}\u{5b9a} Settings", 14.6667, 1., automatic), 14.5);
-        assert_eq!(line_height("Settings", 14.6667, BODY, hinted), 19.);
-        assert_eq!(line_height("Settings", 32., BODY, hinted), 39.5);
+        const CJK: &str = "\u{8a2d}\u{5b9a} Settings";
+        assert_eq!(line_heights("Settings", 32., BODY, true, [hinted]), [39.5]);
+        assert_eq!(line_heights(CJK, 14.6667, BODY, true, [automatic]), [22.]);
+        // A line height the app chose holds, also one next to the font's own.
+        for (leading, height) in [(1.6, 23.5), (BODY, 18.), (1.2, 17.5), (1., 14.5)] {
+            assert_eq!(line_heights(CJK, 14.6667, leading, false, [automatic, hinted]), [height; 2]);
+        }
+        // The desktop's settings change while the window is open.
+        assert_eq!(line_heights("Settings", 14.6667, BODY, true, [automatic, hinted, automatic]), [18., 19., 18.]);
 
         let text = text_system(FontRendering::default());
 

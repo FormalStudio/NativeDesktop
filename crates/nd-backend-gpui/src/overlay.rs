@@ -93,7 +93,7 @@ impl gpui::Render for AdwaitaTip {
             .apply(div())
             .font_family(self.family.clone())
             .text_size(self.size)
-            .line_height(px(18.))
+            .natural_line_height(px(18.))
             .max_w((ch * 50. + px(22.)).min(room.width.max(px(0.))))
             .max_h(room.height.max(px(0.)))
             .overflow_hidden()
@@ -1011,7 +1011,7 @@ impl Build<'_> {
                     .py(px(2.))
                     .text_size(body)
                     // Segoe UI's natural line at 14 px, which a MenuFlyoutItem's TextBlock keeps.
-                    .line_height(px(19.))
+                    .natural_line_height(px(19.))
                     .rounded(theme.radius.lg)
                     .border_color(look.popover_stroke)
                     .shadow(vec![gpui::BoxShadow {

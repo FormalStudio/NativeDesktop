@@ -136,7 +136,8 @@ pub(crate) fn label(b: &Build, id: NodeId, p: &LabelProps) -> gpui::AnyElement {
     }
     let (title, ink) = b.tile_label(p.text.clone(), color);
     b.text_run(id, &p.text, crate::render::Run { size: size.as_f32(), weight: weight.0 }, Some(ink), None);
-    let mut text = div().text_size(size).line_height(line_height).font_weight(weight).text_color(color).child(title);
+    let mut text =
+        div().text_size(size).natural_line_height(line_height).font_weight(weight).text_color(color).child(title);
     match (p.wraps, p.max_lines) {
         (false, _) => text = text.truncate(),
         (true, Some(lines)) => text = text.line_clamp(usize::from(lines)),
@@ -156,7 +157,7 @@ pub(crate) fn link(b: &Build, id: NodeId, p: &LinkProps, window: &mut Window, cx
         .role(gpui::Role::Link)
         .aria_label(p.title.clone())
         .text_size(look.text_size)
-        .line_height(look.line_height)
+        .natural_line_height(look.line_height)
         .text_color(look.accent_text)
         .whitespace_nowrap()
         // libadwaita underlines a link at rest; WinUI's HyperlinkButton is never underlined.

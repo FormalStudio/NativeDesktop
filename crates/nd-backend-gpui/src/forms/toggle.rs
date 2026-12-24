@@ -189,7 +189,7 @@ pub(crate) fn checkbox(
         .gap(check_label_gap(&look))
         .text_color(look.text)
         .text_size(look.text_size)
-        .line_height(look.line_height)
+        .natural_line_height(look.line_height)
         .child(ring(look, ctl.ring(), look.check_radius, indicator))
         .children((!p.label.is_empty()).then(|| p.label.clone()));
     // A mixed checkbox checks, as AppKit's cycle does from mixed.

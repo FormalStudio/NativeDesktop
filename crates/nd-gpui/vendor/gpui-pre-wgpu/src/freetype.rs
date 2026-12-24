@@ -1,6 +1,6 @@
 //! Glyph masks from the system's FreeType, loaded and rendered as cairo does it for GTK 4. The
-//! same library on the same outline gives the same pixels, whatever its version does to them, so
-//! it is opened at run time and never bundled.
+//! same library on the same outline gives the same pixels, so it is opened at run time and never
+//! bundled. A library older than `MIN_VERSION` is refused.
 
 use anyhow::{Context as _, Result};
 use collections::HashMap;

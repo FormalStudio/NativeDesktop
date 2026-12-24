@@ -217,7 +217,14 @@ fn adw_sheet<E: Styled + FluentBuilder>(card: E, theme: &Theme) -> E {
 /// A centred, wrapping line of text in `style`.
 fn line(text: SharedString, style: TextStyle, color: Hsla, look: &FormLook) -> gpui::Div {
     let (size, weight, height) = look.type_of(style);
-    div().w_full().text_center().text_size(size).line_height(height).font_weight(weight).text_color(color).child(text)
+    div()
+        .w_full()
+        .text_center()
+        .text_size(size)
+        .natural_line_height(height)
+        .font_weight(weight)
+        .text_color(color)
+        .child(text)
 }
 
 /// The alert: heading, message, and its buttons, the first trailing in a row of two, or
@@ -649,7 +656,7 @@ impl ContentDialog {
         let button = crate::render::fluent_bezel(button, look, accent, true, fill, look.radius, theme.is_dark())
             .text_color(text)
             .text_size(look.text_size)
-            .line_height(look.line_height)
+            .natural_line_height(look.line_height)
             .hover(move |st| st.bg(hover))
             .active(move |st| st.bg(pressed))
             .when(focused, |b| b.border_2().border_color(theme.focus_ring))
@@ -660,7 +667,7 @@ impl ContentDialog {
 
 fn left_line(text: SharedString, style: TextStyle, color: Hsla, look: &FormLook) -> gpui::Div {
     let (size, weight, height) = look.type_of(style);
-    div().text_size(size).line_height(height).font_weight(weight).text_color(color).child(text)
+    div().text_size(size).natural_line_height(height).font_weight(weight).text_color(color).child(text)
 }
 
 /// The alert as a ContentDialog: title and message left aligned, the buttons in their own

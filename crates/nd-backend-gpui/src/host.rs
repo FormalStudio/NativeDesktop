@@ -334,7 +334,13 @@ impl GpuiHost {
             }
         }
         for handle in handles {
-            let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+            let _ = handle.update(cx, |_, window, cx| {
+                // Headless windows have no frame loop to run what animations left for this frame,
+                // and gpui-fast draws a view again only once that has notified it.
+                #[cfg(feature = "capture")]
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx)
+            });
         }
     }
 }
@@ -1632,7 +1638,8 @@ impl Inner {
             .font(body_font)
             // Relative, so text sized smaller below keeps the body's leading, not its 20 px.
             .when_some(body, |d, body| {
-                d.text_size(body.size).line_height(gpui::relative(body.line_height.as_f32() / body.size.as_f32()))
+                d.text_size(body.size)
+                    .natural_line_height(gpui::relative(body.line_height.as_f32() / body.size.as_f32()))
             })
             // A new press starts clean: a release owed to an earlier consumed press that never
             // arrived (the compositor dropped it) must not eat this press's release.

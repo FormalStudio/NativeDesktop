@@ -738,7 +738,18 @@ pub trait Styled: Sized {
 
     /// Sets the line height of this element and its children.
     fn line_height(mut self, line_height: impl Into<DefiniteLength>) -> Self {
-        self.text_style().line_height = Some(line_height.into());
+        let text_style = self.text_style();
+        text_style.line_height = Some(line_height.into());
+        text_style.natural_line_height = Some(false);
+        self
+    }
+
+    /// Sets the line height of this element and its children to their font's own, which on Linux
+    /// makes room for a taller fallback face.
+    fn natural_line_height(mut self, line_height: impl Into<DefiniteLength>) -> Self {
+        let text_style = self.text_style();
+        text_style.line_height = Some(line_height.into());
+        text_style.natural_line_height = Some(true);
         self
     }
 

@@ -1131,7 +1131,7 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
         .px(look.field_padding_x)
         .rounded(look.radius)
         .text_size(look.text_size)
-        .line_height(look.line_height)
+        .natural_line_height(look.line_height)
         .text_color(look.text);
     chrome = match look.field_underline {
         // The border stays, clear, so the text sits where a bordered area's would.

@@ -7,8 +7,8 @@ use cosmic_text::{
     FontFeatures as CosmicFontFeatures, FontSystem, ShapeBuffer, ShapeLine, Stretch, Style, Weight,
 };
 use gpui::{
-    Bounds, DevicePixels, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontId,
-    FontMetrics, FontRendering, FontRun, GlyphId, IsZero as _, LineLayout, MissingGlyph,
+    Bounds, DevicePixels, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontHinting,
+    FontId, FontMetrics, FontRendering, FontRun, GlyphId, IsZero as _, LineLayout, MissingGlyph,
     MissingGlyphSink, Pixels, PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X,
     SUBPIXEL_VARIANTS_Y, ShapedGlyph, ShapedRun, SharedString, Size, TextRenderingMode, point,
     size,
@@ -695,7 +695,7 @@ impl CosmicTextSystemState {
             .swash_scale_context
             .builder(font_ref)
             .size(pixel_size * params.scale_factor)
-            .hint(true)
+            .hint(loaded_font.rendering.hinting != FontHinting::None)
             .normalized_coords(&coords)
             .build();
 
@@ -720,9 +720,17 @@ impl CosmicTextSystemState {
         }
 
         let glyph_id: u16 = params.glyph_id.0.try_into()?;
-        renderer
+        let mut image = renderer
             .render(&mut scaler, glyph_id)
-            .with_context(|| format!("unable to render glyph via swash for {params:?}"))
+            .with_context(|| format!("unable to render glyph via swash for {params:?}"))?;
+        if !loaded_font.rendering.antialias
+            && matches!(image.content, swash::scale::image::Content::Mask)
+        {
+            for alpha in &mut image.data {
+                *alpha = if *alpha < 128 { 0 } else { 255 };
+            }
+        }
+        Ok(image)
     }
 
     /// This is used when cosmic_text has chosen a fallback font instead of using the requested

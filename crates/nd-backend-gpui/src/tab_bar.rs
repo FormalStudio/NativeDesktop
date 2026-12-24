@@ -743,7 +743,7 @@ pub(crate) fn tab_bar_at(
             .flex_row()
             .items_center()
             .text_size(text_size)
-            .when_some(fluent, |e, f| e.line_height(f.line_height))
+            .when_some(fluent, |e, f| e.natural_line_height(f.line_height))
             .text_color(ink);
         element = match fluent {
             // TabViewItemHeaderPadding: 8 before the title, 4 after the close button or 8 without.
@@ -1102,7 +1102,7 @@ fn selector_switcher(
         .gap(px(8.))
         .py(px(4.))
         .text_size(look.text_size)
-        .line_height(look.line_height)
+        .natural_line_height(look.line_height)
         .text_color(text);
     for (i, tab) in bar.tabs.iter().enumerate() {
         let selected = bar.selected == Some(i);

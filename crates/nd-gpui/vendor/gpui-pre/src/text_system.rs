@@ -586,17 +586,11 @@ impl TextSystem {
         padding_top + ascent
     }
 
-    /// The line height text laid out as `lines` is drawn at. A GTK label is as tall as the tallest
-    /// face in it, so a line at its own font's height, which is what `line_height` then is, makes
-    /// room for a taller fallback face and for ascents and descents hinting rounded up. Any other
-    /// line height was asked for, and holds. Every line of wrapped text has the tallest one's.
-    pub(crate) fn fit_line_height(
-        &self,
-        line_height: Pixels,
-        font_size: Pixels,
-        runs: &[TextRun],
-        lines: &[WrappedLine],
-    ) -> Pixels {
+    /// The line height text laid out as `lines` is drawn at when `line_height` is its font's own.
+    /// A GTK label is as tall as the tallest face in it, so a line makes room for a taller fallback
+    /// face and for ascents and descents hinting rounded up. Every line of wrapped text has the
+    /// tallest one's.
+    pub(crate) fn fit_line_height(&self, line_height: Pixels, lines: &[WrappedLine]) -> Pixels {
         if cfg!(not(any(target_os = "linux", target_os = "freebsd"))) {
             return line_height;
         }
@@ -604,23 +598,11 @@ impl TextSystem {
             .iter()
             .map(|line| line.ascent() + line.descent())
             .fold(Pixels::ZERO, Pixels::max);
+        // Theme line heights are whole pixels, so the font's own may be a fraction taller.
         if content <= line_height + px(0.5) {
-            return line_height;
-        }
-        let own = runs
-            .iter()
-            .filter(|run| run.len > 0)
-            .map(|run| {
-                self.read_metrics(self.resolve_font(&run.font), |metrics| {
-                    metrics.ascent(font_size) + metrics.descent(font_size).abs()
-                })
-            })
-            .fold(Pixels::ZERO, Pixels::max);
-        // Theme line heights are whole pixels, and scale with text that inherits them.
-        if (line_height - own).abs() <= own * 0.02 + px(0.5) {
-            content.ceil()
-        } else {
             line_height
+        } else {
+            content.ceil()
         }
     }
 

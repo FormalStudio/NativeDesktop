@@ -1,5 +1,5 @@
 diff --git a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/cosmic_text_system.rs b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/cosmic_text_system.rs
-index a3aa49c3..5cb13266 100644
+index a3aa49c3..0d897195 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/cosmic_text_system.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/cosmic_text_system.rs
 @@ -1,14 +1,17 @@
@@ -12,11 +12,12 @@ index a3aa49c3..5cb13266 100644
      FontFeatures as CosmicFontFeatures, FontSystem, ShapeBuffer, ShapeLine, Stretch, Style, Weight,
  };
  use gpui::{
-     Bounds, DevicePixels, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontId,
+-    Bounds, DevicePixels, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontId,
 -    FontMetrics, FontRun, GlyphId, IsZero as _, LineLayout, MissingGlyph, MissingGlyphSink, Pixels,
 -    PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ShapedGlyph,
 -    ShapedRun, SharedString, Size, TextRenderingMode, point, size,
-+    FontMetrics, FontRendering, FontRun, GlyphId, IsZero as _, LineLayout, MissingGlyph,
++    Bounds, DevicePixels, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontHinting,
++    FontId, FontMetrics, FontRendering, FontRun, GlyphId, IsZero as _, LineLayout, MissingGlyph,
 +    MissingGlyphSink, Pixels, PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X,
 +    SUBPIXEL_VARIANTS_Y, ShapedGlyph, ShapedRun, SharedString, Size, TextRenderingMode, point,
 +    size,
@@ -230,7 +231,7 @@ index a3aa49c3..5cb13266 100644
      fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
          let glyph_id = self.loaded_font(font_id).font.as_swash().charmap().map(ch);
          if glyph_id == 0 {
-@@ -585,13 +660,37 @@ impl CosmicTextSystemState {
+@@ -585,18 +660,42 @@ impl CosmicTextSystemState {
  
          // Always set the coordinates: the scale context keeps the last glyph's otherwise, so a
          // default-instance glyph drawn after a bold one would come out bold.
@@ -275,7 +276,33 @@ index a3aa49c3..5cb13266 100644
          let mut scaler = self
              .swash_scale_context
              .builder(font_ref)
-@@ -635,11 +734,11 @@ impl CosmicTextSystemState {
+             .size(pixel_size * params.scale_factor)
+-            .hint(true)
++            .hint(loaded_font.rendering.hinting != FontHinting::None)
+             .normalized_coords(&coords)
+             .build();
+ 
+@@ -621,9 +720,17 @@ impl CosmicTextSystemState {
+         }
+ 
+         let glyph_id: u16 = params.glyph_id.0.try_into()?;
+-        renderer
++        let mut image = renderer
+             .render(&mut scaler, glyph_id)
+-            .with_context(|| format!("unable to render glyph via swash for {params:?}"))
++            .with_context(|| format!("unable to render glyph via swash for {params:?}"))?;
++        if !loaded_font.rendering.antialias
++            && matches!(image.content, swash::scale::image::Content::Mask)
++        {
++            for alpha in &mut image.data {
++                *alpha = if *alpha < 128 { 0 } else { 255 };
++            }
++        }
++        Ok(image)
+     }
+ 
+     /// This is used when cosmic_text has chosen a fallback font instead of using the requested
+@@ -635,11 +742,11 @@ impl CosmicTextSystemState {
      /// current use of this field is for the *input* of `layout_line`, and so it's fine to use
      /// `font_id_for_cosmic_id` when computing the *output* of `layout_line`.
      fn font_id_for_cosmic_id(&mut self, id: cosmic_text::fontdb::ID) -> Result<FontId> {
@@ -292,7 +319,7 @@ index a3aa49c3..5cb13266 100644
              Ok(FontId(ix))
          } else {
              let font = self
-@@ -661,12 +760,29 @@ impl CosmicTextSystemState {
+@@ -661,12 +768,29 @@ impl CosmicTextSystemState {
                  is_known_emoji_font,
                  user_fallback_chain: Arc::from(Vec::new()),
                  weight: None,
@@ -322,7 +349,7 @@ index a3aa49c3..5cb13266 100644
      /// The system's colour emoji face: a face of a family named as an emoji font that carries
      /// colour glyphs, Noto Color Emoji first.
      fn color_emoji_font(&mut self) -> Option<(FontId, SharedString)> {
-@@ -867,13 +983,19 @@ impl CosmicTextSystemState {
+@@ -867,13 +991,19 @@ impl CosmicTextSystemState {
              offs = run_end;
          }
  
@@ -343,7 +370,7 @@ index a3aa49c3..5cb13266 100644
          let mut layout_lines = Vec::with_capacity(1);
          line.layout_to_buffer(
              &mut self.scratch,
-@@ -912,24 +1034,18 @@ impl CosmicTextSystemState {
+@@ -912,24 +1042,18 @@ impl CosmicTextSystemState {
  
          let mut runs: Vec<ShapedRun> = Vec::new();
          for glyph in &layout.glyphs {
@@ -379,7 +406,7 @@ index a3aa49c3..5cb13266 100644
  
              // HACK: Prevent crash caused by variation selectors.
              if glyph.glyph_id == 3 && is_emoji {
-@@ -963,8 +1079,8 @@ impl CosmicTextSystemState {
+@@ -963,8 +1087,8 @@ impl CosmicTextSystemState {
          LineLayout {
              font_size,
              width: layout.w.into(),
@@ -390,7 +417,7 @@ index a3aa49c3..5cb13266 100644
              runs,
              len: text.len(),
          }
-@@ -1392,6 +1508,56 @@ fn is_emoji_presentation(grapheme: &str) -> bool {
+@@ -1392,6 +1516,56 @@ fn is_emoji_presentation(grapheme: &str) -> bool {
      }
  }
  
@@ -449,13 +476,13 @@ index a3aa49c3..5cb13266 100644
      use super::*;
 diff --git a/crates/nd-gpui/vendor/gpui-fast-wgpu/src/freetype.rs b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/freetype.rs
 new file mode 100644
-index 00000000..17aaf10b
+index 00000000..94b961c1
 --- /dev/null
 +++ b/crates/nd-gpui/vendor/gpui-fast-wgpu/src/freetype.rs
 @@ -0,0 +1,422 @@
 +//! Glyph masks from the system's FreeType, loaded and rendered as cairo does it for GTK 4. The
-+//! same library on the same outline gives the same pixels, whatever its version does to them, so
-+//! it is opened at run time and never bundled.
++//! same library on the same outline gives the same pixels, so it is opened at run time and never
++//! bundled. A library older than `MIN_VERSION` is refused.
 +
 +use anyhow::{Context as _, Result};
 +use collections::HashMap;
@@ -1260,7 +1287,7 @@ index 2d565d83..5b1e05f9 100644
          assert_eq!(
              (b.x.0 - a.x.0, b.y.0 - a.y.0),
 diff --git a/crates/nd-gpui/vendor/gpui-fast/src/fast/text.rs b/crates/nd-gpui/vendor/gpui-fast/src/fast/text.rs
-index 2fc94b8c..b926cb14 100644
+index 2fc94b8c..efa849ea 100644
 --- a/crates/nd-gpui/vendor/gpui-fast/src/fast/text.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast/src/fast/text.rs
 @@ -43,6 +43,8 @@ pub(crate) struct TextMeasureInputs {
@@ -1272,15 +1299,16 @@ index 2fc94b8c..b926cb14 100644
      /// The layout of the element whose inputs these are, or of a later one
      /// that took the measurement over while leaving the node with these.
      layout: RefCell<TextLayout>,
-@@ -136,6 +138,7 @@ impl TextMeasureInputs {
+@@ -136,6 +138,8 @@ impl TextMeasureInputs {
          if !(self.text == other.text
              && self.font_size == other.font_size
              && self.line_height == other.line_height
++            && style.natural_line_height == other_style.natural_line_height
 +            && self.font_generation == other.font_generation
              && style.white_space == other_style.white_space
              && style.line_clamp == other_style.line_clamp
              && style.text_overflow == other_style.text_overflow
-@@ -230,6 +233,7 @@ fn measure_inputs(
+@@ -230,6 +234,7 @@ fn measure_inputs(
          text_style,
          font_size,
          line_height,
@@ -1288,7 +1316,7 @@ index 2fc94b8c..b926cb14 100644
          layout: RefCell::new(layout.clone()),
      }
  }
-@@ -379,6 +383,7 @@ fn measure_text(
+@@ -379,6 +384,7 @@ fn measure_text(
      let TextMeasureInputs {
          text,
          runs: _,
@@ -1296,16 +1324,15 @@ index 2fc94b8c..b926cb14 100644
          text_style,
          font_size,
          line_height,
-@@ -491,6 +496,12 @@ fn measure_text(
+@@ -491,6 +497,11 @@ fn measure_text(
          });
          return Size::default();
      };
-+    let line_height = window.pixel_snap(window.text_system().fit_line_height(
-+        line_height,
-+        font_size,
-+        &runs,
-+        &lines,
-+    ));
++    let line_height = if text_style.natural_line_height {
++        window.pixel_snap(window.text_system().fit_line_height(line_height, &lines))
++    } else {
++        line_height
++    };
  
      let mut size: Size<Pixels> = Size::default();
      for line in &lines {
@@ -1347,8 +1374,55 @@ index a8254069..b56e1825 100644
      /// Get the glyph ID for a character.
      fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId>;
      /// Get raster bounds for a glyph.
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/style.rs b/crates/nd-gpui/vendor/gpui-fast/src/style.rs
+index bae28ed5..887a5abf 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/style.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/style.rs
+@@ -455,6 +455,10 @@ pub struct TextStyle {
+     /// The line height to use, in pixels or fractions
+     pub line_height: DefiniteLength,
+ 
++    /// Whether `line_height` is the font's own rather than a chosen one. Linux then draws a line
++    /// taller when a fallback face in it is, as GTK does.
++    pub natural_line_height: bool,
++
+     /// The font weight, e.g. bold
+     pub font_weight: FontWeight,
+ 
+@@ -493,6 +497,7 @@ impl Default for TextStyle {
+             font_fallbacks: None,
+             font_size: rems(1.).into(),
+             line_height: phi(),
++            natural_line_height: false,
+             font_weight: FontWeight::default(),
+             font_style: FontStyle::default(),
+             background_color: None,
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/styled.rs b/crates/nd-gpui/vendor/gpui-fast/src/styled.rs
+index aa77a20a..45b56258 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/styled.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/styled.rs
+@@ -738,7 +738,18 @@ pub trait Styled: Sized {
+ 
+     /// Sets the line height of this element and its children.
+     fn line_height(mut self, line_height: impl Into<DefiniteLength>) -> Self {
+-        self.text_style().line_height = Some(line_height.into());
++        let text_style = self.text_style();
++        text_style.line_height = Some(line_height.into());
++        text_style.natural_line_height = Some(false);
++        self
++    }
++
++    /// Sets the line height of this element and its children to their font's own, which on Linux
++    /// makes room for a taller fallback face.
++    fn natural_line_height(mut self, line_height: impl Into<DefiniteLength>) -> Self {
++        let text_style = self.text_style();
++        text_style.line_height = Some(line_height.into());
++        text_style.natural_line_height = Some(true);
+         self
+     }
+ 
 diff --git a/crates/nd-gpui/vendor/gpui-fast/src/text_system.rs b/crates/nd-gpui/vendor/gpui-fast/src/text_system.rs
-index feb1b00a..e6b4b9f2 100644
+index feb1b00a..284da985 100644
 --- a/crates/nd-gpui/vendor/gpui-fast/src/text_system.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast/src/text_system.rs
 @@ -56,9 +56,71 @@ pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
@@ -1503,7 +1577,7 @@ index feb1b00a..e6b4b9f2 100644
      }
  
      /// Get the recommended baseline offset for the given font and line height.
-@@ -490,10 +585,48 @@ impl TextSystem {
+@@ -490,10 +585,30 @@ impl TextSystem {
      ) -> Pixels {
          let ascent = self.ascent(font_id, font_size);
          let descent = self.descent(font_id, font_size);
@@ -1512,17 +1586,11 @@ index feb1b00a..e6b4b9f2 100644
          padding_top + ascent
      }
  
-+    /// The line height text laid out as `lines` is drawn at. A GTK label is as tall as the tallest
-+    /// face in it, so a line at its own font's height, which is what `line_height` then is, makes
-+    /// room for a taller fallback face and for ascents and descents hinting rounded up. Any other
-+    /// line height was asked for, and holds. Every line of wrapped text has the tallest one's.
-+    pub(crate) fn fit_line_height(
-+        &self,
-+        line_height: Pixels,
-+        font_size: Pixels,
-+        runs: &[TextRun],
-+        lines: &[WrappedLine],
-+    ) -> Pixels {
++    /// The line height text laid out as `lines` is drawn at when `line_height` is its font's own.
++    /// A GTK label is as tall as the tallest face in it, so a line makes room for a taller fallback
++    /// face and for ascents and descents hinting rounded up. Every line of wrapped text has the
++    /// tallest one's.
++    pub(crate) fn fit_line_height(&self, line_height: Pixels, lines: &[WrappedLine]) -> Pixels {
 +        if cfg!(not(any(target_os = "linux", target_os = "freebsd"))) {
 +            return line_height;
 +        }
@@ -1530,23 +1598,11 @@ index feb1b00a..e6b4b9f2 100644
 +            .iter()
 +            .map(|line| line.ascent() + line.descent())
 +            .fold(Pixels::ZERO, Pixels::max);
++        // Theme line heights are whole pixels, so the font's own may be a fraction taller.
 +        if content <= line_height + px(0.5) {
-+            return line_height;
-+        }
-+        let own = runs
-+            .iter()
-+            .filter(|run| run.len > 0)
-+            .map(|run| {
-+                self.read_metrics(self.resolve_font(&run.font), |metrics| {
-+                    metrics.ascent(font_size) + metrics.descent(font_size).abs()
-+                })
-+            })
-+            .fold(Pixels::ZERO, Pixels::max);
-+        // Theme line heights are whole pixels, and scale with text that inherits them.
-+        if (line_height - own).abs() <= own * 0.02 + px(0.5) {
-+            content.ceil()
-+        } else {
 +            line_height
++        } else {
++            content.ceil()
 +        }
 +    }
 +

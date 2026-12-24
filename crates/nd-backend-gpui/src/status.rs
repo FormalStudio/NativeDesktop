@@ -56,7 +56,7 @@ pub fn status_page_view(props: &StatusPageProps, theme: &Theme, marks: &Marks) -
         div()
             .w_full()
             .text_size(title_size)
-            .line_height(title_line)
+            .natural_line_height(title_line)
             .font_weight(title_weight)
             .text_color(theme.text.primary)
             .child(props.title.clone()),
@@ -67,7 +67,7 @@ pub fn status_page_view(props: &StatusPageProps, theme: &Theme, marks: &Marks) -
             div()
                 .w_full()
                 .text_size(body_size)
-                .line_height(body_line)
+                .natural_line_height(body_line)
                 .font_weight(FontWeight::NORMAL)
                 .text_color(theme.text.primary)
                 .child(description.clone()),

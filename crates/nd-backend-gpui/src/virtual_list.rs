@@ -1292,7 +1292,7 @@ pub(crate) fn header(
         Some(style) => row
             .h(style.line_height.max(px(24.)) + px(6.))
             .text_size(style.size)
-            .line_height(style.line_height)
+            .natural_line_height(style.line_height)
             .font_weight(gpui::FontWeight::BOLD),
         None => row.h(px(24.)).border_b_1().border_color(look.border),
     };
