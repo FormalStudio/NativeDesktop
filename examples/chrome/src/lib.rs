@@ -47,6 +47,7 @@ impl Mail {
 impl Render for Mail {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let details = theme.on(nd::theme::Ground::SecondarySidebar).text.secondary;
         scaffold()
             // docs:begin dispatch
             .key_context("Mail")
@@ -108,7 +109,7 @@ impl Render for Mail {
                 inspector()
                     .collapsed(!self.inspector)
                     .min_w(px(200.))
-                    .child(v_flex().p_3().child(text("Details").text_color(theme.text.secondary))),
+                    .child(v_flex().p_3().child(text("Details").text_color(details))),
             )
         // docs:end inspector
     }
