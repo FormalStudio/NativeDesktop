@@ -819,6 +819,15 @@ impl Backend for GpuiBackend {
         }
     }
 
+    fn drop_shown(&self, node: NodeId, slot: &nd_ui::DropSlot) -> bool {
+        let shown = self.lists.borrow().get(&node).and_then(|p| p.drop_shown);
+        shown.is_some_and(|row| slot.on.as_ref().is_some_and(|on| **on == row.0.to_string()))
+    }
+
+    fn take_drag_stale(&mut self) -> bool {
+        std::mem::take(&mut self.laid.borrow_mut().drag_stale)
+    }
+
     fn drag_scroll(&mut self, window: WindowId, at: nd_core::Point, seconds: f64) -> bool {
         let mut state = self.state.borrow_mut();
         let Some(root) = state.windows.get(&window).and_then(|w| w.root) else { return false };
@@ -1058,7 +1067,7 @@ impl GpuiBackend {
         let state = self.state.borrow();
         let row = self.lists.borrow().iter().find_map(|(node, p)| {
             let list = state.nodes.get(node)?.props.downcast_ref::<nd_virtual::ListProps>()?;
-            Some((*node, list.handle.0.borrow().index_of(p.drop_row?)))
+            Some((*node, list.handle.0.borrow().index_of(p.drop_shown?)))
         });
         let tab = || self.tab_seam.borrow().drop_on.iter().next().map(|(node, tab)| (*node, Some(*tab)));
         let source = || {

@@ -911,14 +911,14 @@ fn a_drop_goes_where_the_outline_is() {
 fn rows_that_change_under_a_drag_move_its_outline() {
     let to = (40., 60.);
     let mut refused = 0;
-    for wait in 0..6 {
+    for (wait, shake) in (0..6).flat_map(|wait| [(wait, 0.), (wait, 1.)]) {
         let (mut r, _) = open_folder();
         r.drag_over(to);
         assert_eq!(r.marked(), (false, Some(2)));
         r.set_rows(vec![10, 11, 0, 1, 2]);
         frames(&mut r.cx, &r.host, wait);
         let marked = r.marked().1.expect("a row is outlined");
-        r.let_go(to);
+        r.let_go((to.0 + shake, to.1));
         match r.take().as_slice() {
             [] => refused += 1,
             [heard] => assert!(heard.starts_with(&format!("Some({marked}) ")), "{heard} with {marked} outlined"),
@@ -929,6 +929,31 @@ fn rows_that_change_under_a_drag_move_its_outline() {
             assert!(refused > 0, "one frame shows the new rows and the old outline");
         }
     }
+}
+
+/// While a drag at the edge scrolls the list, a drop goes to the folder outlined or nowhere, and
+/// mostly to the folder.
+fn a_drop_while_the_list_scrolls_goes_to_the_outlined_folder() {
+    let mut landed = 0;
+    for wait in 0..16 {
+        let (mut r, _) = open_folder();
+        r.set_rows((0..200).map(|row| row * 2).collect());
+        frames(&mut r.cx, &r.host, 4);
+        r.drag_over((40., 190.));
+        frames(&mut r.cx, &r.host, 20 + wait);
+        assert!(r.list.handle().0.borrow().scroll_top() > 0.);
+        let marked = r.marked().1.expect("a row is outlined");
+        r.let_go((40. + (wait % 2) as f32, 190.));
+        match r.take().as_slice() {
+            [] => {}
+            [heard] => {
+                assert!(heard.starts_with(&format!("Some({marked}) ")), "{heard} with {marked} outlined");
+                landed += 1;
+            }
+            more => panic!("{more:?}"),
+        }
+    }
+    assert!(landed >= 10, "{landed} of 16 landed");
 }
 
 /// Files whose names are still to come show where they would land. The ones the other app could not
@@ -1084,6 +1109,10 @@ fn main() {
         ),
         ("gpui_drops::a_drop_goes_where_the_outline_is", a_drop_goes_where_the_outline_is),
         ("gpui_drops::rows_that_change_under_a_drag_move_its_outline", rows_that_change_under_a_drag_move_its_outline),
+        (
+            "gpui_drops::a_drop_while_the_list_scrolls_goes_to_the_outlined_folder",
+            a_drop_while_the_list_scrolls_goes_to_the_outlined_folder,
+        ),
         (
             "gpui_drops::files_without_names_are_outlined_and_the_missing_counted",
             files_without_names_are_outlined_and_the_missing_counted,

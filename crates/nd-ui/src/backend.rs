@@ -361,6 +361,16 @@ pub trait Backend: Any {
     /// Outlines `node`, which a drag would drop on as a whole, and nothing else.
     fn drop_outline(&mut self, _node: Option<NodeId>) {}
 
+    /// Whether the last paint of `node` outlined the item `slot` is on.
+    fn drop_shown(&self, _node: NodeId, _slot: &crate::DropSlot) -> bool {
+        false
+    }
+
+    /// Whether what is under a drag changed on screen since the last call, by a paint alone.
+    fn take_drag_stale(&mut self) -> bool {
+        false
+    }
+
     /// A drag is held at `at` in `window`: scrolls the innermost scroll view that has `at` near an
     /// edge and room past it, by as much as `seconds` take. Returns whether there is one.
     fn drag_scroll(&mut self, _window: WindowId, _at: nd_core::Point, _seconds: f64) -> bool {

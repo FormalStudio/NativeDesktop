@@ -77,6 +77,8 @@ pub struct Presenter {
     drag: Option<RowsDrag>,
     /// The row a drag over the list would drop on, outlined.
     pub(crate) drop_row: Option<RowId>,
+    /// The row the last paint outlined for a drag.
+    pub(crate) drop_shown: Option<RowId>,
     /// The y in window coordinates of the line between rows a drag over the list would drop
     /// into.
     pub(crate) drop_line: Option<f32>,
@@ -1069,10 +1071,12 @@ impl gpui::Element for VirtualList {
                 crate::render::drop_ring(bounds, color, radius)
             };
             let target = self.presenters.borrow().get(&self.node).and_then(|p| p.drop_row);
-            if let Some((_, b)) =
-                target.and_then(|t| prepainted.placed.iter().find(|(i, _)| self.rows[*i].tag.row == t))
-            {
+            let target = target.and_then(|t| prepainted.placed.iter().find(|(i, _)| self.rows[*i].tag.row == t));
+            if let Some((_, b)) = target {
                 window.paint_quad(row_ring(*b, Ring::Drop));
+            }
+            if let Some(p) = self.presenters.borrow_mut().get_mut(&self.node) {
+                p.drop_shown = target.map(|(i, _)| self.rows[*i].tag.row);
             }
             // The keyboard's row carries the ring only where the selection does not already mark
             // it (a Ctrl+arrow walk), as in Finder: a focused list's selection is its tint, and a

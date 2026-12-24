@@ -356,6 +356,8 @@ struct Dwell {
 enum Look {
     /// The pointer moved.
     Moved,
+    /// The pointer moved no more than a hand at rest does, while what is under it changes.
+    Shaken,
     /// The pointer is where it was, on content the drag itself scrolls.
     Scrolled,
     /// The pointer was reported again where it is. The keys can have changed.
@@ -400,6 +402,13 @@ pub(crate) struct Session {
     /// Frames until the mark is on screen, after it moved to another place while the pointer was
     /// still. A release until then drops nothing: the user has not seen where it would go.
     unseen: u8,
+    /// Where the pointer was, in screen points, as what is under it began to change.
+    rest: Option<Point>,
+}
+
+/// Whether a pointer that went from `a` to `b` can be a hand at rest.
+fn is_shake(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs().max((a.y - b.y).abs()) <= SPRING_LOAD_SLACK
 }
 
 fn contains(r: &Rect, p: Point) -> bool {
@@ -432,6 +441,7 @@ impl App {
             scrolling: None,
             stale: false,
             unseen: 0,
+            rest: None,
         });
     }
 
@@ -486,6 +496,9 @@ impl App {
         let Some(session) = self.drag.as_mut() else { return };
         session.scrolling = scrolled.then_some(now);
         session.unseen = session.unseen.saturating_sub(1);
+        if session.unseen == 0 {
+            session.rest = None;
+        }
         let look = std::mem::take(&mut session.stale) || scrolled;
         if let Some((window, at)) = session.last {
             let hit = self.target_at(window, at).map(|(n, local)| (window, n, at, local));
@@ -562,7 +575,17 @@ impl App {
     /// Whether a release now drops nothing though a target that takes the drag's kind is there: it
     /// refused the item, or it came under a still pointer and is not marked on screen yet.
     pub fn drag_refused(&self) -> bool {
-        self.drag.as_ref().is_some_and(|s| s.refused || s.unseen > 0)
+        self.drag.as_ref().is_some_and(|s| s.refused) || self.drag_unseen()
+    }
+
+    /// Whether the user has not seen yet where a release now would drop. Under a drag that scrolls
+    /// a list the mark goes from row to row, and a row the last paint outlined counts as seen.
+    fn drag_unseen(&self) -> bool {
+        self.drag.as_ref().filter(|s| s.unseen > 0).is_some_and(|s| {
+            let shown =
+                s.over.zip(s.slot.as_ref()).is_some_and(|((_, node), slot)| self.backend.drop_shown(node, slot));
+            s.scrolling.is_none() || !shown
+        })
     }
 
     /// Escape ends the running drag, unless the backend owns it (its session takes the key).
@@ -576,21 +599,31 @@ impl App {
         else {
             return;
         };
+        if self.backend.take_drag_stale() {
+            self.drag_stale();
+        }
         let Some(session) = self.drag.as_mut() else { return };
         // A window reports the pointer again where it is when what is under it changes.
-        let moved = session.screen.replace(screen) != Some(screen);
-        if session
-            .unmoved
-            .is_some_and(|from| (screen.x - from.x).abs().max((screen.y - from.y).abs()) > SPRING_LOAD_SLACK)
-        {
+        let before = session.screen.replace(screen);
+        if session.unmoved.is_some_and(|from| !is_shake(from, screen)) {
             session.unmoved = None;
         }
+        let changing = session.stale || session.unseen > 0;
+        let rest = session.rest.take().or(before).filter(|rest| changing && is_shake(*rest, screen));
+        session.rest = rest;
+        let look = if before == Some(screen) {
+            Look::Still
+        } else if rest.is_some() || session.scrolling.is_some() {
+            Look::Shaken
+        } else {
+            Look::Moved
+        };
         let target = if session.native { Some((window, at)) } else { self.window_at(screen, window) };
         let hit = target.and_then(|(w, p)| self.target_at(w, p).map(|(n, local)| (w, n, p, local)));
         if let Some(session) = self.drag.as_mut() {
             session.last = target;
         }
-        self.hover(hit, if moved { Look::Moved } else { Look::Still });
+        self.hover(hit, look);
         let now = self.now();
         let scrolls = self.drag_scroll(0.);
         if let Some(session) = self.drag.as_mut() {
@@ -630,7 +663,7 @@ impl App {
     /// under the pointer now is what they land on. [`App::held_files`] follows.
     pub fn hold_drop(&mut self, window: WindowId, at: Point, modifiers: KeyModifiers) {
         self.await_external_drag(window, at, modifiers);
-        let unseen = self.drag.as_ref().is_some_and(|s| s.unnamed && s.unseen > 0);
+        let unseen = self.drag.as_ref().is_some_and(|s| s.unnamed) && self.drag_unseen();
         self.forget_awaited_drag();
         let item = DragItem::many(DragItem::FILES, std::iter::empty::<SharedString>());
         let hit = self.target_of(window, at, &item.kind, None).map(|(node, local)| {
@@ -858,10 +891,8 @@ impl App {
                 (Some(old), Some(new)) => old.same_place(new),
                 (old, new) => old.is_none() == new.is_none(),
             };
-        if look == Look::Moved {
-            session.unseen = 0;
-        } else if !same_place && onto.is_some() {
-            session.unseen = FRAMES_TO_SHOW;
+        if !same_place {
+            session.unseen = if look == Look::Moved || onto.is_none() { 0 } else { FRAMES_TO_SHOW };
         }
         if look == Look::Laid && same_place && session.refused == refused {
             session.slot = slot;

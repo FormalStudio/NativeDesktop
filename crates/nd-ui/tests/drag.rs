@@ -879,6 +879,80 @@ fn a_release_on_a_row_not_marked_yet_drops_nothing() {
     assert_eq!(take(&log).last().unwrap(), "into a0");
 }
 
+/// A row that came under the pointer takes no drop from a hand that shakes before it was marked on
+/// screen, however many frames have gone by.
+#[test]
+fn a_hand_that_shakes_takes_no_row_not_marked_yet() {
+    let shaken = Point { x: STILL.x + 1., y: STILL.y };
+    let mut taken = Vec::new();
+    for waited in 0..6 {
+        let (mut cx, log, w, rows) = over_rows();
+        cx.backend_mut().set_drop_slot(rows, row("a0", 0));
+        cx.refresh_window(w);
+        (0..waited).for_each(|_| cx.frame());
+        let refused = cx.drag_refused();
+        cx.drag_moved(w, shaken);
+        assert!(!refused || cx.drag_refused(), "after {waited} frames the move made it count as marked");
+        taken.push(cx.drag_released(w, shaken));
+        cx.drain_events();
+        assert_eq!(take(&log).last().is_some_and(|l| l == "into a0"), taken[waited]);
+    }
+    assert_eq!(taken, [false, false, false, false, true, true]);
+
+    let (mut cx, _, w, rows) = over_rows();
+    cx.backend_mut().set_drop_slot(rows, row("a0", 0));
+    cx.drag_moved(w, shaken);
+    assert!(!cx.drag_released(w, Point { x: 90., y: 50. }), "a move along the row marks it no sooner");
+
+    // One pixel at a time goes somewhere in the end, and so does one big move.
+    for step in [1., 20.] {
+        let (mut cx, _, w, rows) = over_rows();
+        cx.refresh_window(w);
+        cx.frame();
+        let mut at = STILL;
+        while at.x < STILL.x + 9. {
+            at.x += step;
+            cx.drag_moved(w, at);
+        }
+        cx.backend_mut().set_drop_slot(rows, row("a0", 0));
+        let to = Point { x: at.x + 20., y: at.y };
+        assert!(cx.drag_released(w, to), "the pointer went to it");
+    }
+}
+
+/// Under a drag that scrolls the rows, a release lands on the row outlined on screen and on no
+/// other, whether the hand is still or not.
+#[test]
+fn a_drag_that_scrolls_rows_drops_on_the_one_outlined() {
+    for to in [STILL, Point { x: STILL.x + 30., y: STILL.y }] {
+        for (shown, scrolls, taken) in [("a2", true, true), ("a1", true, false), ("a2", false, false)] {
+            let (mut cx, log, w, rows) = over_rows();
+            cx.backend_mut().set_drag_scrolls(true);
+            cx.drag_moved(w, STILL);
+            cx.backend_mut().set_drop_slot(rows, row("a2", 1));
+            cx.frame();
+            assert!(cx.drag_refused(), "nothing painted a2 yet");
+            cx.backend_mut().set_drop_shown(row(shown, 1));
+            cx.backend_mut().set_drag_scrolls(scrolls);
+            assert_eq!(cx.drag_released(w, to), taken, "{shown} outlined, scrolls {scrolls}, at {to:?}");
+            cx.drain_events();
+            assert_eq!(take(&log).last().is_some_and(|l| l == "into a2"), taken);
+        }
+    }
+}
+
+/// A hand that moves while the rows scroll did not choose the row that came under it.
+#[test]
+fn a_move_while_rows_scroll_waits_for_the_mark() {
+    for (scrolls, taken) in [(true, false), (false, true)] {
+        let (mut cx, _, w, rows) = over_rows();
+        cx.backend_mut().set_drag_scrolls(scrolls);
+        cx.drag_moved(w, STILL);
+        cx.backend_mut().set_drop_slot(rows, row("a2", 1));
+        assert_eq!(cx.drag_released(w, Point { x: 90., y: 50. }), taken, "scrolls: {scrolls}");
+    }
+}
+
 /// Where files land shows before the other app has named them, and nothing opens for them.
 #[test]
 fn files_without_a_name_yet_show_where_they_land() {

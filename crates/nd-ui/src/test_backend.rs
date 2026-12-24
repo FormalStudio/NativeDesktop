@@ -53,6 +53,9 @@ pub struct TestBackend {
     settled: Vec<bool>,
     outlined: Option<NodeId>,
     slots: HashMap<NodeId, crate::DropSlot>,
+    shown: Option<crate::DropSlot>,
+    drag_stale: bool,
+    drag_scrolls: bool,
     /// The windows opened so far, when the test opens them itself.
     hosted: Option<HashSet<WindowId>>,
 }
@@ -84,6 +87,9 @@ impl TestBackend {
             settled: Vec::new(),
             outlined: None,
             slots: HashMap::new(),
+            shown: None,
+            drag_stale: false,
+            drag_scrolls: false,
             hosted: None,
         }
     }
@@ -108,9 +114,21 @@ impl TestBackend {
         self.outlined
     }
 
-    /// Where in `node` a drag anywhere over it would land, as a widget with rows says.
+    /// Where in `node` a drag anywhere over it would land, as a widget with rows says once it has
+    /// painted other ones.
     pub fn set_drop_slot(&mut self, node: NodeId, slot: crate::DropSlot) {
         self.slots.insert(node, slot);
+        self.drag_stale = true;
+    }
+
+    /// The slot whose item the last paint outlined.
+    pub fn set_drop_shown(&mut self, slot: crate::DropSlot) {
+        self.shown = Some(slot);
+    }
+
+    /// Whether a drag is held where it scrolls what is under it.
+    pub fn set_drag_scrolls(&mut self, scrolls: bool) {
+        self.drag_scrolls = scrolls;
     }
 
     /// The node's frame from the window's top-left, from the frames layout gave it and its
@@ -497,6 +515,18 @@ impl Backend for TestBackend {
         _item: &crate::DragItem,
     ) -> Option<crate::DropSlot> {
         at.and_then(|_| self.slots.get(&node).cloned())
+    }
+
+    fn drop_shown(&self, _node: NodeId, slot: &crate::DropSlot) -> bool {
+        self.shown.as_ref() == Some(slot)
+    }
+
+    fn take_drag_stale(&mut self) -> bool {
+        std::mem::take(&mut self.drag_stale)
+    }
+
+    fn drag_scroll(&mut self, _window: WindowId, _at: nd_core::Point, _seconds: f64) -> bool {
+        self.drag_scrolls
     }
 
     fn drop_outline(&mut self, node: Option<NodeId>) {

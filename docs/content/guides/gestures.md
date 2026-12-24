@@ -73,8 +73,9 @@ once the window shows it outlined. A release before that does nothing.
 Files dragged in from a file manager are a `DragItem` of kind `DragItem::FILES` whose `ids` are the
 paths, so a target taking `DragItem::FILES` takes them with the same hover and the same `Dropped`.
 `left_out` counts what the other app dragged along that is no local file or has a name that is not
-UTF-8: tell the user when it is not 0. A drop that no target takes still reaches `FileDrop` (see
-[system](system.md)).
+UTF-8: tell the user when it is not 0. `ids` is empty when nothing dragged along is a local file, as
+with a link from a browser: the drag still reaches the target, so never index into `ids`. A drop that no
+target takes still reaches `FileDrop` (see [system](system.md)).
 
 On Wayland the app the files come from can take a while to name them, and the user can let go
 before it has. Targets show their outline meanwhile. The drop belongs to what was under the pointer at the release: `Dropped` arrives
