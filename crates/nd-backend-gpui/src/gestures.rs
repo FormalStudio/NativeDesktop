@@ -41,6 +41,10 @@ struct WindowGestures {
     force: bool,
 }
 
+/// How close to the end of a scroll view a drag scrolls it: GtkListBase's `SCROLL_EDGE_SIZE`. A
+/// third of the way in from there is what it scrolls by in a sixtieth of a second.
+const DRAG_EDGE: f32 = 30.;
+
 /// Every window's gesture state, kept apart from the backend's seam state so input handlers and
 /// paints never contend with a seam op.
 #[derive(Clone)]
@@ -101,6 +105,15 @@ fn gestures_of(node: &Node) -> Option<&GestureSet> {
         return None;
     }
     node.props.downcast_ref::<DivProps>().map(|d| &d.gestures).filter(|g| !g.is_empty())
+}
+
+/// Whether nd moves what `node` scrolls: a scroll view or a list, not a widget with an offset of
+/// its own.
+pub(crate) fn scrolls_itself(node: &Node) -> bool {
+    match node.kind {
+        NodeKind::Widget(w) => w.type_id == std::any::TypeId::of::<nd_virtual::ListWidget>(),
+        _ => gestures_of(node).is_some_and(|g| g.scroll.any()),
+    }
 }
 
 /// A `visibility: Hidden` view keeps its box but shows nothing, and an inert one (on its way
@@ -639,6 +652,43 @@ impl Gestures {
         let windows = self.windows.borrow();
         let s = windows.get(&window)?.router.scroller(node)?;
         Some((s.offset(), s.max_offset()))
+    }
+
+    /// Scrolls the first of `nodes` on each axis that scrolls on it and has `at` within
+    /// [`DRAG_EDGE`] of an end with room past it: the closer to the end, the faster.
+    pub fn scroll_at_edges(&self, window: WindowId, nodes: &[(NodeId, Rect)], at: Point, seconds: f64) -> bool {
+        let mut windows = self.windows.borrow_mut();
+        let Some(router) = windows.get_mut(&window).map(|w| &mut w.router) else { return false };
+        let push = |at: f32, start: f32, length: f32| {
+            let (before, after) = (at - start, start + length - at);
+            let depth = DRAG_EDGE - before.min(after);
+            if depth <= 0. { 0. } else { depth.copysign(before - after) / 3. * 60. }
+        };
+        let mut scrolls = false;
+        use nd_gesture::Axis;
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            let Some((node, r)) = nodes.iter().find(|(n, _)| router.scroller(*n).is_some_and(|s| s.scrolls(axis)))
+            else {
+                continue;
+            };
+            let speed = match axis {
+                Axis::Horizontal => push(at.x, r.origin.x, r.size.width),
+                Axis::Vertical => push(at.y, r.origin.y, r.size.height),
+            };
+            let Some(s) = router.scroller_mut(*node).filter(|s| speed != 0. && s.has_room(axis, speed)) else {
+                continue;
+            };
+            scrolls = true;
+            let (mut to, by) = (s.offset(), speed * seconds as f32);
+            match axis {
+                Axis::Horizontal => to.x += by,
+                Axis::Vertical => to.y += by,
+            }
+            if by != 0. {
+                s.scroll_to(to);
+            }
+        }
+        scrolls
     }
 
     /// Moves a scroll view to `offset` (clamped), as a scroll bar drag or page does.

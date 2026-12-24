@@ -1400,6 +1400,7 @@ pub struct Window {
     pub(crate) pending_input_observers: SingleSubscriberSet<AnyObserver>,
     prompt: Option<RenderablePromptHandle>,
     pub(crate) client_inset: Option<Pixels>,
+    file_drop_modifiers: Modifiers,
     client_titlebar_height: Pixels,
     /// The hitbox that has captured the pointer, if any.
     /// While captured, mouse events route to this hitbox regardless of hit testing.
@@ -2548,6 +2549,7 @@ impl Window {
             pending_input_observers: SingleSubscriberSet::new(),
             prompt: None,
             client_inset: None,
+            file_drop_modifiers: Modifiers::default(),
             client_titlebar_height: px(0.),
             image_cache_stack: Vec::new(),
             captured_hitbox: None,
@@ -3409,6 +3411,12 @@ impl Window {
     pub fn set_client_inset(&mut self, inset: Pixels) {
         self.client_inset = Some(inset);
         self.platform_window.set_client_inset(inset);
+    }
+
+    /// Files dropped on this window may be moved, not only copied: the drop's modifiers say which
+    /// the source and the keys ask for (Wayland).
+    pub fn set_takes_file_moves(&self, takes: bool) {
+        self.platform_window.set_takes_file_moves(takes);
     }
 
     /// Called once per compositor configure, in order, as it arrives (Wayland and X11). A later
@@ -6334,7 +6342,7 @@ impl Window {
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
                         pressed_button: Some(MouseButton::Left),
-                        modifiers: Modifiers::default(),
+                        modifiers: self.file_drop_modifiers,
                     })
                 }
                 FileDropEvent::Pending { position } => {
@@ -6342,7 +6350,7 @@ impl Window {
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
                         pressed_button: Some(MouseButton::Left),
-                        modifiers: Modifiers::default(),
+                        modifiers: self.file_drop_modifiers,
                     })
                 }
                 FileDropEvent::Submit { position } => {
@@ -6351,9 +6359,27 @@ impl Window {
                     PlatformInput::MouseUp(MouseUpEvent {
                         button: MouseButton::Left,
                         position,
-                        modifiers: Modifiers::default(),
+                        modifiers: self.file_drop_modifiers,
                         click_count: 1,
                     })
+                }
+                FileDropEvent::Modifiers(modifiers) => {
+                    self.file_drop_modifiers = modifiers;
+                    PlatformInput::FileDrop(FileDropEvent::Modifiers(modifiers))
+                }
+                FileDropEvent::Held {
+                    position,
+                    modifiers,
+                } => {
+                    cx.activate(true);
+                    self.mouse_position = position;
+                    PlatformInput::FileDrop(FileDropEvent::Held {
+                        position,
+                        modifiers,
+                    })
+                }
+                FileDropEvent::Arrived(paths) => {
+                    PlatformInput::FileDrop(FileDropEvent::Arrived(paths))
                 }
                 FileDropEvent::Exited => {
                     if !cx.hand_restored_drag_to_platform(self.handle.window_id()) {

@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use nd_core::semantic::Role;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{ActionError, Response, SemanticAction, SemanticPart, Semantics, WidgetSemantics};
-use nd_ui::{DragEnded, DragItem, DragOver, DropSlot, Dropped, Key, NativeElement, StyleRefinement};
+use nd_ui::{DragEnded, DragItem, DragOver, DropFiles, DropSlot, Dropped, Key, NativeElement, StyleRefinement};
 
 use crate::icon::Icon;
 use crate::media::ImageSource;
@@ -578,6 +578,12 @@ impl SourceTree {
     /// A drag was dropped on the list; its `slot` says where among the rows.
     pub fn on_drop(self, f: impl Fn(&Dropped, &mut Window, &mut App) + 'static) -> Self {
         SourceTree(self.0.on(f))
+    }
+
+    /// As [`on_drop`](Self::on_drop), at the release even when the files dropped are not known yet;
+    /// see [`Div::on_drop_files`](nd_ui::Div::on_drop_files).
+    pub fn on_drop_files(self, f: impl Fn(&Dropped, &DropFiles, &mut Window, &mut App) + 'static) -> Self {
+        SourceTree(self.0.on_drop_files(f))
     }
 
     /// A row's drag is over: dropped, cancelled, or released outside the app's windows.

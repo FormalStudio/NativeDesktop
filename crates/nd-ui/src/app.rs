@@ -260,6 +260,7 @@ pub struct App {
     pub(crate) motion: crate::animation::MotionTokens,
     /// The drag and drop running now.
     pub(crate) drag: Option<crate::drag::Session>,
+    pub(crate) held_drop: Option<crate::drag::HeldDrop>,
 }
 
 type QuitHandler = Box<dyn FnOnce(&mut App)>;
@@ -304,6 +305,7 @@ impl App {
             reduce_motion: false,
             motion: crate::animation::MotionTokens::default(),
             drag: None,
+            held_drop: None,
         }
     }
 

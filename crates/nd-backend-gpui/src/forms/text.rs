@@ -100,6 +100,8 @@ pub(crate) struct Editor {
     submit_on_return: bool,
     /// Pasted images go to the app as `ImagesPasted` instead of as text.
     accepts_media: bool,
+    /// Files were let go over it that the platform has not named yet.
+    files_held: bool,
     /// Height of the laid-out text, for an area that grows with it.
     content: Pixels,
     /// The emoji picker request last seen, and nd's own picker while it is open.
@@ -151,6 +153,7 @@ impl Editor {
             sink: None,
             submit_on_return: false,
             accepts_media: false,
+            files_held: false,
             content: px(0.),
             emoji: None,
             picker: None,
@@ -1567,6 +1570,7 @@ pub(crate) fn text_area(
             area = area.on_drop(move |paths: &gpui::ExternalPaths, _: &mut Window, cx: &mut App| {
                 sink.send(FilesDropped { paths: paths.paths().to_vec() }, cx);
             });
+            area = area.child(held_files(&ctl, &editor));
         }
     }
     let mut text = text_element(&ctl, &editor, &f);
@@ -1620,6 +1624,33 @@ pub(crate) fn text_area(
         return area.into_any_element();
     };
     div().flex().flex_col().child(area).child(picker).into_any_element()
+}
+
+/// Takes files let go over the area before the platform knew them, once it does.
+fn held_files(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>) -> impl IntoElement {
+    let (sink, editor) = (ctl.sink.clone(), editor.clone());
+    gpui::canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &gpui::FileDropEvent, phase, window, cx| {
+                if phase != gpui::DispatchPhase::Bubble {
+                    return;
+                }
+                match event {
+                    gpui::FileDropEvent::Held { .. } => editor.borrow_mut().files_held = hitbox.is_hovered(window),
+                    gpui::FileDropEvent::Arrived(paths) => {
+                        let held = std::mem::take(&mut editor.borrow_mut().files_held);
+                        if let Some(paths) = paths.as_ref().filter(|_| held) {
+                            sink.send(FilesDropped { paths: paths.paths().to_vec() }, cx);
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// The platform's picker where it has one (the Character Viewer, the Windows emoji panel),

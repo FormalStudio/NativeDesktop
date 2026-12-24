@@ -155,6 +155,8 @@ pointer with a count badge when there are several; on AppKit the rows ride AppKi
 `.drop_on(|key| ..)` limits which rows take a drop on themselves, as a file manager's folders do.
 `.on_drop` reports `RowDropped { key, item, modifiers, local }`, where `key` is the row it landed
 on or `None` for empty space. Pass `DragItem::FILES` to take files from outside the app.
+`.on_drop_files` also runs for files let go before they were known, and `.on_spring_load(|key, ..|
+..)` opens a row a drag rests on (see [gestures](gestures.md)).
 `.drag_out_files(|key| Some(path))` lets the same drag carry files out of the app: once the
 pointer leaves the window, the platform's drag takes the rows' files to whatever app the user
 drops them on. Apps that take no files get the paths as text, and Flatpak apps get the files

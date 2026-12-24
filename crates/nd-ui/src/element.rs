@@ -865,6 +865,19 @@ impl Div {
         self.on(handler)
     }
 
+    /// As [`on_drop`](Self::on_drop), also told of files let go before the app they come from has
+    /// named them: `f` then runs at the release, and [`DropFiles::then`](crate::DropFiles::then)
+    /// has the files once they are known.
+    pub fn on_drop_files(
+        self,
+        f: impl Fn(&crate::Dropped, &crate::DropFiles, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let f = Rc::new(f);
+        let held = f.clone();
+        self.on(move |e: &crate::Dropped, window, cx| f(e, &crate::DropFiles::known(e.item.clone()), window, cx))
+            .on(move |e: &crate::DropHeld, window, cx| held(&e.drop, &e.files, window, cx))
+    }
+
     /// A drag it takes stayed over the element for [`SPRING_LOAD_DELAY`](crate::drag::SPRING_LOAD_DELAY):
     /// open what it stands for (a folder), so the drag goes on inside, as Finder's
     /// spring-loaded folders do. Once per stay; leaving and coming back starts over.
@@ -1097,6 +1110,17 @@ impl<P: AnyProps> NativeElement<P> {
     pub fn on_spring_load(mut self, handler: impl Fn(&crate::SpringLoaded, &mut Window, &mut App) + 'static) -> Self {
         self.drag.springs = true;
         self.on(handler)
+    }
+
+    /// A drag it takes was dropped on it; see [`Div::on_drop_files`].
+    pub fn on_drop_files(
+        self,
+        f: impl Fn(&crate::Dropped, &crate::DropFiles, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let f = Rc::new(f);
+        let held = f.clone();
+        self.on(move |e: &crate::Dropped, window, cx| f(e, &crate::DropFiles::known(e.item.clone()), window, cx))
+            .on(move |e: &crate::DropHeld, window, cx| held(&e.drop, &e.files, window, cx))
     }
 
     /// The widget takes drags of these kinds; where in it they land is the backend's

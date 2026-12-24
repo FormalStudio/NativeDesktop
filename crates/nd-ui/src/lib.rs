@@ -32,8 +32,8 @@ pub use app::{AnyView, App, Context, Entity, EntityId, Render, Subscription, Wea
 pub use canvas::{Canvas, CanvasPath, CanvasProps, CanvasRect, CanvasResized, PaintOp, Painter, PathStep, canvas};
 pub use container::ContainerElement;
 pub use drag::{
-    DragEnded, DragItem, DragOutcome, DragOver, DragOverPhase, DragPoint, DragPreview, DragSource, DropSlot, Dropped,
-    SPRING_LOAD_DELAY, SpringLoaded,
+    DragEnded, DragItem, DragOutcome, DragOver, DragOverPhase, DragPoint, DragPreview, DragSource, DropFiles, DropHeld,
+    DropSlot, Dropped, SPRING_LOAD_DELAY, SpringLoaded,
 };
 pub use element::{
     AnyElement, Bezel, Button, ButtonProps, ButtonVariant, ClickEvent, DispatchProps, Div, DivProps, HeroFrom,
@@ -71,7 +71,9 @@ pub use window::{
 
 /// What an app imports: the vocabulary plus GPUI's geometry and colour helpers.
 pub mod prelude {
-    pub use crate::drag::{DragEnded, DragItem, DragOutcome, DragOver, DragOverPhase, DropSlot, Dropped, SpringLoaded};
+    pub use crate::drag::{
+        DragEnded, DragItem, DragOutcome, DragOver, DragOverPhase, DropFiles, DropSlot, Dropped, SpringLoaded,
+    };
     pub use crate::overlay::{
         DismissCause, Dismissed, Modality, OverlayKind, Placement, cover, panel, popover, tooltip,
     };

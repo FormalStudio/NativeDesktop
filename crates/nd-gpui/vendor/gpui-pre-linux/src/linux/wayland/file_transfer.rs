@@ -2,10 +2,12 @@
 //! so the source of a drag also offers a key, which the portal trades for paths the receiver can
 //! open. GTK offers and takes the same two types.
 
+use std::ffi::CString;
 use std::fs::File;
 use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -54,11 +56,21 @@ async fn portal() -> ashpd::zbus::Result<Proxy<'static>> {
     .await
 }
 
+/// The portal turns the whole transfer down when it is asked to let the receiver write a file this
+/// app cannot write itself.
+fn writable(path: &Path) -> bool {
+    CString::new(path.as_os_str().as_bytes())
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
+}
+
 /// Registers `paths` with the portal and returns the key for them.
 pub(crate) async fn register(paths: Vec<PathBuf>) -> anyhow::Result<String> {
     let portal = portal().await?;
     let options = HashMap::from_iter([
-        ("writable", Value::from(true)),
+        (
+            "writable",
+            Value::from(paths.iter().all(|path| writable(path))),
+        ),
         ("autostop", Value::from(true)),
     ]);
     let key: String = portal.call("StartTransfer", &(options,)).await?;

@@ -467,3 +467,108 @@ fn a_window_idle_for_a_while_does_not_spring_a_target_at_once() {
     frames(&mut cx, SPRING_LOAD_DELAY);
     assert_eq!(take(&log), ["card opens recipes"]);
 }
+
+/// A page that shows one folder at a time, with a trash that can go away.
+struct Browser {
+    log: Log,
+    folder: Rc<std::cell::Cell<&'static str>>,
+    trash: Rc<std::cell::Cell<bool>>,
+}
+
+impl Render for Browser {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let (page, trash, folder) = (self.log.clone(), self.log.clone(), self.folder.clone());
+        v_flex()
+            .size_full()
+            .child(div().id("page").w_full().h(px(100.)).accepts_drops([DragItem::FILES]).on_drop_files(
+                move |e, files, window, cx| {
+                    let (page, folder) = (page.clone(), folder.get());
+                    let (at, control) = (e.local.y, e.modifiers.control);
+                    files.then(window, cx, move |item, _, _| {
+                        page.borrow_mut().push(format!("{:?} into {folder} at {at} copy {control}", item.ids));
+                    });
+                },
+            ))
+            .when(self.trash.get(), |d| {
+                d.child(
+                    div()
+                        .id("trash")
+                        .w_full()
+                        .h(px(100.))
+                        .accepts_drops([DragItem::FILES])
+                        .on_drop(move |e: &Dropped, _, _| trash.borrow_mut().push(format!("trash {:?}", e.item.ids))),
+                )
+            })
+    }
+}
+
+/// Files let go before the app they come from has named them belong to what was under the pointer
+/// at the release, whatever the window has turned to by the time they are known.
+#[test]
+fn a_drop_that_waits_for_its_files_stays_where_it_was_let_go() {
+    let log: Log = Rc::default();
+    let (folder, trash) = (Rc::new(std::cell::Cell::new("alpha")), Rc::new(std::cell::Cell::new(true)));
+    let (l, f, t) = (log.clone(), folder.clone(), trash.clone());
+    let mut cx = TestApp::new();
+    let w = cx.open_window(SIZE, move |_, cx| cx.new(|_| Browser { log: l, folder: f, trash: t })).id();
+    cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
+    let nowhere = |log: &Log| {
+        let log = log.clone();
+        move |_: &mut App| log.borrow_mut().push("the window".into())
+    };
+    let files = || Some(vec!["/a".into(), "/b".into()]);
+    let copy = KeyModifiers { control: true, ..KeyModifiers::default() };
+
+    cx.hold_drop(w, Point { x: 5., y: 60. }, copy);
+    cx.drain_events();
+    folder.set("beta");
+    cx.refresh_window(w);
+    cx.run_until_idle();
+    assert!(take(&log).is_empty(), "nothing lands before the files are known");
+    cx.held_files(files(), nowhere(&log));
+    cx.drain_events();
+    assert_eq!(take(&log), [r#"["/a", "/b"] into alpha at 60 copy true"#], "the folder shown at the release");
+    cx.held_files(files(), nowhere(&log));
+    cx.drain_events();
+    assert!(take(&log).is_empty(), "once");
+
+    // The files of a drop known already go the same way.
+    cx.begin_external_drag(w, DragItem::many(DragItem::FILES, ["/c"]));
+    cx.drag_released(w, Point { x: 5., y: 10. });
+    cx.drain_events();
+    assert_eq!(take(&log), [r#"["/c"] into beta at 10 copy false"#]);
+
+    // Both in one go, before the app has heard of the release.
+    cx.hold_drop(w, Point { x: 5., y: 60. }, copy);
+    cx.held_files(files(), nowhere(&log));
+    cx.drain_events();
+    assert_eq!(take(&log), [r#"["/a", "/b"] into beta at 60 copy true"#]);
+
+    let onto_trash = Point { x: 5., y: 150. };
+    cx.hold_drop(w, onto_trash, KeyModifiers::default());
+    cx.drain_events();
+    cx.held_files(files(), nowhere(&log));
+    cx.drain_events();
+    assert_eq!(take(&log), [r#"trash ["/a", "/b"]"#], "a target that hears only drops gets one");
+
+    cx.hold_drop(w, onto_trash, KeyModifiers::default());
+    cx.drain_events();
+    trash.set(false);
+    cx.refresh_window(w);
+    cx.run_until_idle();
+    cx.held_files(files(), nowhere(&log));
+    cx.drain_events();
+    assert!(take(&log).is_empty(), "the target has gone, and nothing else takes its files");
+
+    cx.hold_drop(w, onto_trash, KeyModifiers::default());
+    cx.held_files(files(), nowhere(&log));
+    cx.drain_events();
+    assert_eq!(take(&log), ["the window"], "nothing took files there");
+
+    cx.hold_drop(w, Point { x: 5., y: 60. }, copy);
+    cx.held_files(None, nowhere(&log));
+    cx.drain_events();
+    cx.held_files(files(), nowhere(&log));
+    cx.drain_events();
+    assert!(take(&log).is_empty(), "files that never came end the drop");
+}

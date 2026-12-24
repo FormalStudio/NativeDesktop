@@ -67,6 +67,18 @@ On the GPUI backend, files dragged in from a file manager are a `DragItem` of ki
 the same hover and the same `Dropped`. A drop that no target takes still reaches `FileDrop` (see
 [system](system.md)), which is the only place files dropped on macOS arrive for now.
 
+On Wayland the app the files come from can take a while to name them, and the user can let go
+before it has. The drop belongs to what was under the pointer at the release: `Dropped` arrives
+there once the files are known, or nowhere when that element, row or window has gone by then.
+Where the drop goes can depend on what the window shows (the folder a list is on), so an app
+that navigates uses `.on_drop_files(|e, files, ..| ..)` instead. It runs at the release; read the
+destination there and leave the rest to `files.then(window, cx, |item, ..| ..)`.
+
+`WindowOptions::takes_file_moves()` tells the other app that its files may be moved. The drop's
+`modifiers` then say what was asked for: `control` for a copy, which is also what a source that
+only lets its files be copied gives. Without it a drop on Wayland is always a copy to the other
+app, and its `modifiers` are empty.
+
 Lists, source lists and tab strips take drops on their parts. A list's drop names the row under
 the pointer (see [virtualization](virtualization.md)). `source_list(..).drops_onto_rows()` lands
 a drag over the middle of an item on that item, with the item outlined and `slot.on` naming it;
@@ -82,17 +94,17 @@ A picture is the element as it was when the drag lifted, so it still lands after
 the element. `tile_grid(..).fixed_order()` uses it: a sorted grid's tiles drag out to folder
 tiles and sidebar rows without reordering.
 
-`.on_spring_load(|e: &SpringLoaded, ..| ..)` on a target, or on a source list, opens it when a
-drag rests over it for `SPRING_LOAD_DELAY` (0.7 s): navigate into a folder tile, expand a
+`.on_spring_load(|e: &SpringLoaded, ..| ..)` on a target, a source list or a list opens it when a
+drag rests over it for `SPRING_LOAD_DELAY` (0.7 s, half a second on Adwaita): navigate into a folder tile, expand a
 sidebar folder. It fires once per stay, and again only after the drag leaves and comes back; on
-a source list each row is its own stay, named in `e.slot`. A target never hears a drag of
+a source list each row is its own stay, named in `e.slot`. A list's handler gets the row's key. A target never hears a drag of
 itself or of an element inside it. When the folder replaces the page the drag came from, the
-drag carries on from the window's pointer and still drops. A source list scrolls while a drag
-rests near its top or bottom edge.
+drag carries on from the window's pointer and still drops. On the GPUI backend a drag held
+within 30 points of the edge of a scroll view, a list or a source list scrolls it that way,
+sideways too.
 
-Dragging files out of the app to a file manager isn't supported. GPUI's Wayland backend can
-start an outbound file drag, but only from its own element drags, which nd's drag sessions don't
-use; it needs a patch in the GPUI fork.
+Rows of a list drag files out of the app with `.drag_out_files(..)` (see
+[virtualization](virtualization.md)).
 
 ## Trackpad gestures
 

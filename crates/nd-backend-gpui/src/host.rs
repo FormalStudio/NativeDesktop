@@ -938,6 +938,7 @@ impl Inner {
         };
         let opened = self.app.try_borrow().ok().and_then(|app| app.window(id).map(|w| w.options().clone()));
         options.focus = opened.as_ref().is_none_or(|o| o.activate);
+        let takes_file_moves = opened.as_ref().is_some_and(|o| o.takes_file_moves);
         options.window_min_size = opened.as_ref().and_then(|o| o.min_size);
         if opened.as_ref().is_some_and(|o| o.kind == nd_ui::WindowKind::Popup) {
             options.kind = gpui::WindowKind::PopUp;
@@ -987,6 +988,7 @@ impl Inner {
         let weak_appearance = weak.clone();
         let weak_close = weak.clone();
         let view = handle.update(cx, |_, window, cx| {
+            window.set_takes_file_moves(takes_file_moves);
             self.hooks.window_opened(id, window, cx);
             // Light-dismiss overlays close when the app loses activation, checked a turn later so
             // a key change between the app's own windows does not count.
@@ -1993,12 +1995,48 @@ struct HostGlobal(#[allow(dead_code)] GpuiHost);
 
 impl gpui::Global for HostGlobal {}
 
-/// Ends an outside file drag on its release. A window-wide listener, since GPUI's own drop and
-/// release listeners on the root never fire under an occluding part (the tab bar).
+/// Ends an outside file drag on its release, and brings the files of one released before they were
+/// known. Window-wide listeners, since GPUI's own drop and release listeners on the root never fire
+/// under an occluding part (the tab bar).
 fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
     gpui::canvas(
         |_, _, _| (),
-        move |_, (), window, _| {
+        move |bounds, (), window, _| {
+            let held = backend.clone();
+            window.on_mouse_event(move |event: &gpui::FileDropEvent, phase, _, _| {
+                if phase != gpui::DispatchPhase::Capture {
+                    return;
+                }
+                match event {
+                    // Every window's root in this canvas hears it. The last to write is the topmost.
+                    gpui::FileDropEvent::Held { position, modifiers } if bounds.contains(position) => {
+                        let (at, modifiers) = (point_of(*position), crate::gestures::key_modifiers(modifiers));
+                        held.held_at.set(Some((id, at)));
+                        let topmost = held.held_at.clone();
+                        held.defer(move |app| {
+                            if topmost.get().is_none_or(|(window, _)| window == id) {
+                                app.hold_drop(id, at, modifiers);
+                            }
+                        });
+                    }
+                    gpui::FileDropEvent::Arrived(paths) => {
+                        let Some((window, at)) = held.held_at.take() else { return };
+                        let paths = paths.as_ref().map(|p| p.paths().to_vec());
+                        let files = paths
+                            .as_ref()
+                            .map(|paths| paths.iter().map(|p| p.to_string_lossy().into_owned().into()).collect());
+                        let listener = held.state.borrow().file_drop_listener.clone();
+                        held.defer(move |app| {
+                            app.held_files(files, move |_| {
+                                if let (Some(listener), Some(paths)) = (listener, paths) {
+                                    listener(window, paths, (at.x, at.y));
+                                }
+                            });
+                        });
+                    }
+                    _ => {}
+                }
+            });
             window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
                 if phase != gpui::DispatchPhase::Capture
                     || !cx.has_active_drag()
@@ -2025,7 +2063,7 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
         },
     )
     .absolute()
-    .size_0()
+    .inset_0()
     .into_any_element()
 }
 

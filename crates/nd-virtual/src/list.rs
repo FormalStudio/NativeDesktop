@@ -615,6 +615,10 @@ impl<K: RowKey> ListState<K> {
         self.inner.borrow().keys.clone()
     }
 
+    fn key_on(&self, slot: &nd_ui::DropSlot) -> Option<K> {
+        self.key_of(RowId(slot.on.as_ref()?.parse().ok()?))
+    }
+
     pub fn key_of(&self, row: RowId) -> Option<K> {
         self.inner.borrow().key(row).cloned()
     }
@@ -1127,7 +1131,8 @@ pub struct List<K: RowKey> {
     drag_files: Option<DragFileFn<K>>,
     accepts: Vec<SharedString>,
     drop_on: Option<DropOnFn<K>>,
-    on_drop: Option<Handler<RowDropped<K>>>,
+    on_drop: Option<DropHandler<K>>,
+    on_spring_load: Option<Handler<K>>,
 }
 
 type DragIdFn<K> = Rc<dyn Fn(&K) -> Option<SharedString>>;
@@ -1159,6 +1164,7 @@ fn build<K: RowKey>(id: SharedString, state: &ListState<K>, kind: ListKind, rend
         accepts: Vec::new(),
         drop_on: None,
         on_drop: None,
+        on_spring_load: None,
     }
 }
 
@@ -1233,7 +1239,8 @@ impl<K: RowKey> List<K> {
         self
     }
 
-    /// Shown in place of the rows while the list is empty.
+    /// Shown in place of the rows while the list is empty. It takes the drops the list does, on no
+    /// row.
     pub fn empty(mut self, empty: impl IntoElement) -> Self {
         self.empty = Some(empty.into_any_element());
         self
@@ -1381,9 +1388,43 @@ impl<K: RowKey> List<K> {
     }
 
     pub fn on_drop(mut self, f: impl Fn(&RowDropped<K>, &mut Window, &mut App) + 'static) -> Self {
-        self.on_drop = Some(Rc::new(f));
+        self.on_drop = Some(DropHandler::Known(Rc::new(f)));
         self
     }
+
+    /// As [`on_drop`](Self::on_drop), which it replaces, at the release even when the files dropped
+    /// are not known yet; see [`Div::on_drop_files`](nd_ui::Div::on_drop_files).
+    pub fn on_drop_files(
+        mut self,
+        f: impl Fn(&RowDropped<K>, &nd_ui::DropFiles, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_drop = Some(DropHandler::Files(Rc::new(f)));
+        self
+    }
+
+    /// A drag stayed over a row [`drop_on`](Self::drop_on) lets take it for
+    /// [`SPRING_LOAD_DELAY`](nd_ui::SPRING_LOAD_DELAY): open that folder, so the drag goes on inside.
+    pub fn on_spring_load(mut self, f: impl Fn(&K, &mut Window, &mut App) + 'static) -> Self {
+        self.on_spring_load = Some(Rc::new(f));
+        self
+    }
+}
+
+type FilesHandler<K> = Rc<dyn Fn(&RowDropped<K>, &nd_ui::DropFiles, &mut Window, &mut App)>;
+
+enum DropHandler<K> {
+    Known(Handler<RowDropped<K>>),
+    Files(FilesHandler<K>),
+}
+
+/// The drop in the list's terms, or `None` once the row it was on has gone.
+fn row_dropped<K: RowKey>(state: &ListState<K>, e: &nd_ui::Dropped) -> Option<RowDropped<K>> {
+    let key = match &e.slot {
+        Some(slot) if slot.on.is_some() => Some(state.key_on(slot)?),
+        _ => None,
+    };
+    let index = e.slot.as_ref().map_or_else(|| state.len(), |slot| slot.index);
+    Some(RowDropped { key, index, item: e.item.clone(), modifiers: e.modifiers, local: e.local })
 }
 
 impl<K: RowKey> Styled for List<K> {
@@ -1402,6 +1443,22 @@ impl<K: RowKey> IntoElement for List<K> {
         {
             let mut d = div().id(format!("{}-empty", self.id)).flex().flex_col().items_center().justify_center();
             *d.style() = self.style.clone();
+            if !self.accepts.is_empty() {
+                d = d.accepts_drops(self.accepts);
+            }
+            d = match self.on_drop {
+                Some(DropHandler::Known(f)) => d.on(move |e: &nd_ui::Dropped, window, cx| {
+                    if let Some(e) = row_dropped(&state, e) {
+                        f(&e, window, cx);
+                    }
+                }),
+                Some(DropHandler::Files(f)) => d.on_drop_files(move |e, files, window, cx| {
+                    if let Some(e) = row_dropped(&state, e) {
+                        f(&e, files, window, cx);
+                    }
+                }),
+                None => d,
+            };
             return d.flex().flex_col().items_center().justify_center().child(empty).into_any_element();
         }
         if let Some(selected) = self.selected {
@@ -1492,16 +1549,30 @@ impl<K: RowKey> IntoElement for List<K> {
             }
         });
         let s = state.clone();
-        let on_drop = self.on_drop;
-        let el = el.on(move |e: &nd_ui::Dropped, window, cx| {
-            let Some(f) = &on_drop else { return };
-            let key = e.slot.as_ref().and_then(|slot| slot.on.as_ref()).and_then(|on| {
-                let row = RowId(on.parse().ok()?);
-                s.key_of(row)
-            });
-            let index = e.slot.as_ref().map_or_else(|| s.len(), |slot| slot.index);
-            f(&RowDropped { key, index, item: e.item.clone(), modifiers: e.modifiers, local: e.local }, window, cx);
-        });
+        let el = match self.on_drop {
+            Some(DropHandler::Known(f)) => el.on(move |e: &nd_ui::Dropped, window, cx| {
+                if let Some(e) = row_dropped(&s, e) {
+                    f(&e, window, cx);
+                }
+            }),
+            Some(DropHandler::Files(f)) => el.on_drop_files(move |e, files, window, cx| {
+                if let Some(e) = row_dropped(&s, e) {
+                    f(&e, files, window, cx);
+                }
+            }),
+            None => el,
+        };
+        let el = match self.on_spring_load {
+            Some(f) => {
+                let s = state.clone();
+                el.on_spring_load(move |e, window, cx| {
+                    if let Some(key) = e.slot.as_ref().and_then(|slot| s.key_on(slot)) {
+                        f(&key, window, cx);
+                    }
+                })
+            }
+            None => el,
+        };
         let on_sort = self.on_sort;
         el.on(move |e: &SortChanged, window, cx| {
             if let Some(f) = &on_sort {

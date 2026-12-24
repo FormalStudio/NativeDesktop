@@ -14,7 +14,21 @@ and the one it moves to.
 
 - Files dropped on a Wayland window land where they are let go. When the pointer came to rest before
   nd had read which files were dragged, they went to where the drag had entered the window. A
-  drop let go before that read was over did nothing, and now waits for it.
+  drop let go before that read was over did nothing. It now waits up to ten seconds for it and
+  stays with the element or row it was let go on; `.on_drop_files` lets an app settle the
+  destination at the release.
+
+- `WindowOptions::takes_file_moves()` offers other Wayland apps to move their files as well as copy
+  them. The drop's modifiers then hold Control when the user, or the other app, asked for a copy.
+
+- A drag held near the edge of a scroll view or a list scrolls it (GPUI backend), and
+  `list(..).on_spring_load` opens the folder a drag rests on. The delay is half a second on Adwaita,
+  as in Files.
+
+- What a list shows while it is empty (`.empty(..)`) takes the drops the list does.
+
+- `trash:///` and other URLs that are no local files are left out of a drop. nd took their path for
+  one on the disk.
 
 - Files dragged to another app on Wayland are also offered as text (their paths) and through the
   document portal, which Flatpak apps need. Files dragged in from a sandboxed app come through the

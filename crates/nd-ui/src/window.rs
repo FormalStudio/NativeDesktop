@@ -65,6 +65,10 @@ pub struct WindowOptions {
     pub parent: Option<ForeignParent>,
     /// With a `parent`, the parent takes no input until this window closes.
     pub modal: bool,
+    /// Files dropped from other apps may be moved, not only copied, and the drop's modifiers say
+    /// which was asked for. Without it the other app is told that its files are copied. Read on
+    /// Linux.
+    pub takes_file_moves: bool,
 }
 
 impl WindowOptions {
@@ -82,6 +86,7 @@ impl WindowOptions {
             origin: None,
             parent: None,
             modal: false,
+            takes_file_moves: false,
         }
     }
 
@@ -94,6 +99,12 @@ impl WindowOptions {
     /// Blocks the parent's input while open; see [`WindowOptions::modal`].
     pub fn modal(mut self) -> Self {
         self.modal = true;
+        self
+    }
+
+    /// Takes files dropped from other apps to move them; see [`WindowOptions::takes_file_moves`].
+    pub fn takes_file_moves(mut self) -> Self {
+        self.takes_file_moves = true;
         self
     }
 

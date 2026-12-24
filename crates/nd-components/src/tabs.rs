@@ -215,6 +215,15 @@ impl TabStrip {
     pub fn on_drop(self, f: impl Fn(&nd_ui::Dropped, &mut Window, &mut App) + 'static) -> Self {
         TabStrip(self.0.on(f))
     }
+
+    /// As [`on_drop`](Self::on_drop), at the release even when the files dropped are not known yet;
+    /// see [`Div::on_drop_files`](nd_ui::Div::on_drop_files).
+    pub fn on_drop_files(
+        self,
+        f: impl Fn(&nd_ui::Dropped, &nd_ui::DropFiles, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        TabStrip(self.0.on_drop_files(f))
+    }
 }
 
 crate::forms::leaf!(TabStrip, TabStripProps);

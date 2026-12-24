@@ -11,7 +11,7 @@ use std::{
     fs::File,
     io::Read as _,
     os::fd::{AsFd, AsRawFd},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -1338,13 +1338,30 @@ pub(super) const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn read_fd_with_timeout(
+    fd: filedescriptor::FileDescriptor,
+    timeout: Duration,
+) -> Result<Vec<u8>> {
+    read_fd(fd, timeout, None)
+}
+
+/// Reads to the end of the pipe, which may stay silent for `timeout` at a time and has to end by
+/// `deadline`.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) fn read_fd(
     mut fd: filedescriptor::FileDescriptor,
     timeout: Duration,
+    deadline: Option<Instant>,
 ) -> Result<Vec<u8>> {
     fd.set_non_blocking(true)?;
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
+        let timeout = deadline.map_or(timeout, |deadline| {
+            timeout.min(deadline.saturating_duration_since(Instant::now()))
+        });
+        if timeout.is_zero() {
+            anyhow::bail!("the data on the pipe did not end in time");
+        }
         let mut poll_fds = [filedescriptor::pollfd {
             fd: fd.as_raw_fd(),
             events: filedescriptor::POLLIN,

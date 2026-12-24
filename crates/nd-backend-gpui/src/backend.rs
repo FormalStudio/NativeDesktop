@@ -4,7 +4,7 @@
 //! lays out with its own Taffy, so frames and measures never reach this backend.
 
 use std::any::TypeId;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -136,6 +136,8 @@ pub struct GpuiBackend {
     deferred: Rc<RefCell<Vec<Deferred>>>,
     /// An outside file drag, carried as an nd drag session.
     pub(crate) external_drag: Rc<RefCell<ExternalDrag>>,
+    /// Where files were let go that the platform has not named yet.
+    pub(crate) held_at: Rc<Cell<Option<(WindowId, nd_core::Point)>>>,
     /// Presenter state of each `nd-virtual` list, by its node.
     pub(crate) lists: crate::virtual_list::Presenters,
     /// Gesture recognition and scroll physics per window.
@@ -234,6 +236,7 @@ impl GpuiBackend {
             deferred: Rc::default(),
             pickers: Rc::default(),
             external_drag: Rc::default(),
+            held_at: Rc::default(),
             menu_bar: Rc::default(),
             lists: Rc::default(),
             gestures: crate::gestures::Gestures::default(),
@@ -795,6 +798,38 @@ impl Backend for GpuiBackend {
                 tree.pointer = None;
                 None
             }
+        }
+    }
+
+    fn drag_scroll(&mut self, window: WindowId, at: nd_core::Point, seconds: f64) -> bool {
+        let mut state = self.state.borrow_mut();
+        let Some(root) = state.windows.get(&window).and_then(|w| w.root) else { return false };
+        let mut under: Vec<(NodeId, Rect)> = Vec::new();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            let Some(node) = state.nodes.get(&id).filter(|n| !crate::gestures::hidden(n)) else { continue };
+            stack.extend(node.children.iter().copied());
+            if crate::gestures::scrolls_itself(node)
+                && let Some(bounds) = self.bounds(id)
+                && crate::tab_bar::contains(&bounds, at.x, at.y)
+            {
+                under.push((id, bounds));
+            }
+        }
+        under.sort_by(|a, b| (a.1.size.width * a.1.size.height).total_cmp(&(b.1.size.width * b.1.size.height)));
+        let scrolls = self.gestures.scroll_at_edges(window, &under, at, seconds);
+        if scrolls && seconds > 0. {
+            state.dirty.insert(window);
+        }
+        scrolls
+    }
+
+    fn spring_load_delay(&self) -> f64 {
+        // The `HOVER_TIMEOUT` of Files' views, sidebar and path bar.
+        const ADWAITA: f64 = 0.5;
+        match self.state.borrow().theme.app_theme().preset {
+            nd_theme::Preset::Adwaita => ADWAITA,
+            _ => nd_ui::SPRING_LOAD_DELAY,
         }
     }
 

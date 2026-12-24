@@ -271,8 +271,8 @@ pub(crate) struct VirtualList {
     pub scrollbar: Option<crate::scrollbar::ScrollbarLook>,
     pub window_id: nd_core::WindowId,
     pub selection_color: Hsla,
-    /// What the rows stand on.
-    pub background: Hsla,
+    /// The picture of rows dragged out of the window.
+    pub card: CardLook,
     pub selection_radius: Pixels,
     pub target: Option<SelectionTarget>,
     pub time: f64,
@@ -743,7 +743,7 @@ impl gpui::Element for VirtualList {
             selection,
             selected: selected.clone(),
             unselectable: Rc::new(unselectable),
-            card: CardLook { fill: self.background.into(), border: self.accent.into() },
+            card: self.card,
         };
         // Before any child paints: painting one leaves GPUI's active dispatch node on it, and a
         // key listener added after would sit off the list's focus path.
