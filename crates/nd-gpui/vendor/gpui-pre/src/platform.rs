@@ -102,7 +102,8 @@ pub use keystroke::*;
 ///   notification, so a fully covered window stays `Visible`. Display sleep is
 ///   not reported either.
 /// * Wayland: the `xdg_toplevel` `suspended` state (xdg-shell v6). Compositors
-///   that don't support it never report `Hidden`.
+///   that don't support it never report `Hidden`. A [`WindowKind::SurfaceRole`] window is what its
+///   role says.
 /// * X11: mapped state plus `VisibilityNotify`. Compositing window managers
 ///   generally never report a window as fully obscured, so covering is only
 ///   detected without compositing.
@@ -1465,6 +1466,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
+    fn set_prewarmed(&self, _prewarmed: bool) {}
     fn window_decorations(&self) -> Decorations {
         Decorations::Server
     }

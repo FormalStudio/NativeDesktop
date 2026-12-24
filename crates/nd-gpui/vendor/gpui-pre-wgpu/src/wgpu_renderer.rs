@@ -299,6 +299,8 @@ pub struct WgpuRenderer {
     compositor_gpu: Option<CompositorGpuHint>,
     state: RendererState,
     surface_config: wgpu::SurfaceConfiguration,
+    /// Whether the surface has its swapchain, which the first frame makes.
+    surface_configured: bool,
     atlas: Arc<WgpuAtlas>,
     transparent_alpha_mode: wgpu::CompositeAlphaMode,
     opaque_alpha_mode: wgpu::CompositeAlphaMode,
@@ -806,11 +808,6 @@ impl WgpuRenderer {
     ) -> anyhow::Result<Self> {
         let (surface_config, transparent_alpha_mode, opaque_alpha_mode) =
             Self::surface_configuration(&surface, &context.adapter, &context.device, &config)?;
-        // Adapter selection configures the surface with this same configuration when it
-        // creates the context, so only configure it here when that did not happen.
-        if !surface_configured {
-            surface.configure(&context.device, &surface_config);
-        }
 
         let surface_copy_src = surface
             .get_capabilities(&context.adapter)
@@ -832,6 +829,7 @@ impl WgpuRenderer {
             },
             edge_extend: None,
             surface_config,
+            surface_configured,
             atlas,
             transparent_alpha_mode,
             opaque_alpha_mode,
@@ -1465,13 +1463,14 @@ impl WgpuRenderer {
             std::thread::sleep(cost);
         }
 
+        let surface_configured = self.surface_configured;
         let Some(core) = self.core_mut() else {
             return;
         };
         let resources = &mut core.resources;
 
         // Wait for any in-flight GPU work to complete before destroying textures
-        if let Err(e) = resources.device.poll(wgpu::PollType::Wait {
+        if surface_configured && let Err(e) = resources.device.poll(wgpu::PollType::Wait {
             submission_index: None,
             timeout: None,
         }) {
@@ -1491,7 +1490,9 @@ impl WgpuRenderer {
         // panics when the device/surface is in an invalid state during resize.
         resources.invalidate_intermediate_textures();
 
-        if let RendererState::Ready { surface, core } = &self.state {
+        if self.surface_configured
+            && let RendererState::Ready { surface, core } = &self.state
+        {
             surface.configure(&core.resources.device, &self.surface_config);
         }
     }
@@ -1539,7 +1540,9 @@ impl WgpuRenderer {
             &resources.shared_pipelines,
         );
 
-        if let RendererState::Ready { surface, core } = &self.state {
+        if self.surface_configured
+            && let RendererState::Ready { surface, core } = &self.state
+        {
             surface.configure(&core.resources.device, &self.surface_config);
         }
     }
@@ -1632,7 +1635,12 @@ impl WgpuRenderer {
             && scene.backdrops.iter().any(|b| b.source == gpui::BackdropSource::Window)
         {
             self.surface_config.usage |= wgpu::TextureUsages::COPY_SRC;
+            self.surface_configured = false;
+        }
+
+        if !self.surface_configured {
             surface.configure(&core.resources.device, &self.surface_config);
+            self.surface_configured = true;
         }
 
         let frame = match surface.get_current_texture() {
@@ -2746,6 +2754,7 @@ impl WgpuRenderer {
     /// (e.g. Android `TerminateWindow`) but you intend to re-create the
     /// surface later without losing cached atlas textures.
     pub fn unconfigure_surface(&mut self) {
+        self.surface_configured = false;
         self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
             RendererState::Ready { core, surface } => {
                 drop(surface);
@@ -2810,9 +2819,40 @@ impl WgpuRenderer {
             }
         };
         surface.configure(&core.resources.device, &self.surface_config);
+        self.surface_configured = true;
         core.resources.invalidate_intermediate_textures();
         self.state = RendererState::Ready { surface, core };
 
+        Ok(())
+    }
+
+    /// Whether the renderer has a swapchain: from its first frame until `unconfigure_surface`.
+    pub fn has_swapchain(&self) -> bool {
+        self.surface_configured && matches!(self.state, RendererState::Ready { .. })
+    }
+
+    /// Takes back the surface of `window` after [`unconfigure_surface`](Self::unconfigure_surface).
+    /// The next frame makes its swapchain, at the size and transparency set meanwhile.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn restore_surface<W>(&mut self, window: &W) -> anyhow::Result<()>
+    where
+        W: HasWindowHandle + HasDisplayHandle,
+    {
+        if !matches!(self.state, RendererState::Unconfigured { .. }) {
+            return Ok(());
+        }
+        let window_handle = window.window_handle()?.as_raw();
+        let display_handle = window.display_handle().ok().map(|d| d.as_raw());
+        let context = self.context.as_ref().context("the renderer has no shared context")?;
+        let surface = {
+            let context = context.borrow();
+            let context = context.as_ref().context("the GPU context is gone")?;
+            create_surface_on(&context.instance, display_handle, window_handle)?
+        };
+        self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
+            RendererState::Unconfigured { core } => RendererState::Ready { surface, core },
+            state => state,
+        };
         Ok(())
     }
 

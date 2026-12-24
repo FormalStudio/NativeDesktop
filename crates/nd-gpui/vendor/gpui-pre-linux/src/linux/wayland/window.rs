@@ -4,7 +4,7 @@ use std::{
     ptr::NonNull,
     rc::Rc,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::Context as _;
@@ -77,10 +77,28 @@ pub(crate) struct Callbacks {
     configure: Option<Box<dyn FnMut(gpui::Configure)>>,
 }
 
+/// How long a hidden window keeps its swapchain: long enough that switching workspaces back and
+/// forth does not remake it each time.
+pub(crate) const HIDDEN_SWAPCHAIN_LIFETIME: Duration = Duration::from_secs(10);
+
 #[derive(Debug, Clone, Copy)]
 struct RawWindow {
     window: *mut c_void,
     display: *mut c_void,
+}
+
+impl RawWindow {
+    fn new(surface: &wl_surface::WlSurface) -> Self {
+        Self {
+            window: surface.id().as_ptr().cast::<c_void>(),
+            display: surface
+                .backend()
+                .upgrade()
+                .unwrap()
+                .display_ptr()
+                .cast::<c_void>(),
+        }
+    }
 }
 
 // Safety: The raw pointers in RawWindow point to Wayland surface/display
@@ -372,6 +390,10 @@ pub struct WaylandWindowState {
     maximized: bool,
     /// `Hidden` while the `xdg_toplevel` `suspended` state (xdg-shell v6) is set.
     visibility: WindowVisibility,
+    /// Since when the window has been hidden without a break.
+    hidden_since: Option<Instant>,
+    /// See [`gpui::Window::set_prewarmed`].
+    prewarmed: bool,
     tiling: Tiling,
     window_bounds: Bounds<Pixels>,
     client: WaylandClientStatePtr,
@@ -907,15 +929,7 @@ impl WaylandWindowState {
         parent: Option<WaylandWindowStatePtr>,
     ) -> anyhow::Result<Self> {
         let renderer = {
-            let raw_window = RawWindow {
-                window: surface.id().as_ptr().cast::<c_void>(),
-                display: surface
-                    .backend()
-                    .upgrade()
-                    .unwrap()
-                    .display_ptr()
-                    .cast::<c_void>(),
-            };
+            let raw_window = RawWindow::new(&surface);
             let config = WgpuSurfaceConfig {
                 size: Size {
                     width: DevicePixels(f32::from(options.bounds.size.width) as i32),
@@ -976,6 +990,8 @@ impl WaylandWindowState {
             fullscreen: false,
             maximized: false,
             visibility: WindowVisibility::Visible,
+            hidden_since: None,
+            prewarmed: false,
             tiling: Tiling::default(),
             window_bounds: options.bounds,
             in_progress_configure: None,
@@ -1008,6 +1024,24 @@ impl WaylandWindowState {
             client_frame_surfaces: ClientFrameSurfaces::default(),
             accesskit_adapter: None,
         })
+    }
+
+    /// Whether the window waits to be visible before it draws again: it is hidden and has no
+    /// swapchain, before its first frame or after `release_hidden_swapchain`.
+    fn is_dormant(&self) -> bool {
+        self.visibility == WindowVisibility::Hidden
+            && !self.prewarmed
+            && self.can_go_without_buffer()
+            && self
+                .renderer
+                .as_ref()
+                .is_some_and(|renderer| !renderer.has_swapchain())
+    }
+
+    /// A toplevel is not mapped until its first buffer, and may say it is suspended before that.
+    /// A role's protocol says itself what a surface without a buffer is.
+    fn can_go_without_buffer(&self) -> bool {
+        self.presentation.has_presented() || matches!(self.surface_state, WaylandSurfaceState::Role(_))
     }
 
     pub fn is_transparent(&self) -> bool {
@@ -1095,6 +1129,19 @@ impl PresentationState {
         )
     }
 
+    fn has_presented(self) -> bool {
+        matches!(self, Self::Presented | Self::RetryAfterPresent)
+    }
+
+    /// The state once a failed frame needs no retry.
+    fn settled(self) -> Self {
+        if self.has_presented() {
+            Self::Presented
+        } else {
+            Self::Unpresented
+        }
+    }
+
     fn failed(self) -> Self {
         match self {
             Self::Unpresented | Self::RetryBeforeFirstPresent => Self::RetryBeforeFirstPresent,
@@ -1125,6 +1172,18 @@ mod presentation_state_tests {
             PresentationState::RetryAfterPresent.failed(),
             PresentationState::RetryAfterPresent
         );
+    }
+
+    #[test]
+    fn settling_drops_the_retry_and_keeps_whether_the_surface_has_presented() {
+        for (state, settled) in [
+            (PresentationState::Unpresented, PresentationState::Unpresented),
+            (PresentationState::RetryBeforeFirstPresent, PresentationState::Unpresented),
+            (PresentationState::Presented, PresentationState::Presented),
+            (PresentationState::RetryAfterPresent, PresentationState::Presented),
+        ] {
+            assert_eq!(state.settled(), settled);
+        }
     }
 
     #[test]
@@ -1448,6 +1507,9 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn schedule_frame(&self) {
+        if self.state.borrow().is_dormant() {
+            return;
+        }
         match self.frame_loop.get() {
             FrameLoop::Parked => {
                 self.frame_loop.set(FrameLoop::Scheduled);
@@ -1547,8 +1609,6 @@ impl WaylandWindowStatePtr {
             state.fullscreen = configure.fullscreen;
             state.maximized = configure.maximized;
             state.tiling = configure.tiling;
-            let visibility_changed = state.visibility != configure.visibility;
-            state.visibility = configure.visibility;
             if !configure.fullscreen && !configure.maximized {
                 configure.size = if got_unmaximized {
                     Some(state.window_bounds.size)
@@ -1563,9 +1623,7 @@ impl WaylandWindowStatePtr {
                 }
             }
             drop(state);
-            if visibility_changed {
-                self.report_visibility(configure.visibility);
-            }
+            self.set_visibility(configure.visibility);
             self.state.borrow_mut().live_resize = configure.resizing;
             if let Some(size) = configure.size {
                 self.resize(size);
@@ -1809,14 +1867,67 @@ impl WaylandWindowStatePtr {
         self.handle_xdg_surface_event(xdg_surface::Event::Configure { serial });
     }
 
-    /// The visibility of a role of the application's, which its configures do not carry.
     pub fn set_visibility(&self, visibility: WindowVisibility) {
-        let changed = {
+        let was_dormant = {
             let mut state = self.state.borrow_mut();
-            std::mem::replace(&mut state.visibility, visibility) != visibility
+            if state.visibility == visibility {
+                return;
+            }
+            let was_dormant = state.is_dormant();
+            state.visibility = visibility;
+            state.hidden_since = None;
+            was_dormant
         };
-        if changed {
-            self.report_visibility(visibility);
+        self.count_down_hidden_swapchain();
+        self.report_visibility(visibility);
+        if was_dormant && self.is_configured() {
+            self.request_redraw();
+        }
+    }
+
+    fn set_prewarmed(&self, prewarmed: bool) {
+        let was_dormant = {
+            let mut state = self.state.borrow_mut();
+            if state.prewarmed == prewarmed {
+                return;
+            }
+            let was_dormant = state.is_dormant();
+            state.prewarmed = prewarmed;
+            was_dormant
+        };
+        self.count_down_hidden_swapchain();
+        if was_dormant && self.is_configured() {
+            self.request_redraw();
+        }
+    }
+
+    fn count_down_hidden_swapchain(&self) {
+        let mut state = self.state.borrow_mut();
+        if state.visibility == WindowVisibility::Hidden && !state.prewarmed {
+            state.hidden_since = Some(Instant::now());
+            state.client.schedule_swapchain_release(&state.surface.id());
+        }
+    }
+
+    /// Gives back the buffers of a window that stayed hidden. Wayland leaves the contents of a
+    /// surface undefined once its attached buffer is destroyed, so the window draws in full as soon
+    /// as it is visible again.
+    pub fn release_hidden_swapchain(&self) {
+        let mut state = self.state.borrow_mut();
+        if state.prewarmed
+            || !state.can_go_without_buffer()
+            || state
+                .hidden_since
+                .is_none_or(|since| since.elapsed() < HIDDEN_SWAPCHAIN_LIFETIME)
+        {
+            return;
+        }
+        if let Some(renderer) = &mut state.renderer {
+            renderer.unconfigure_surface();
+        }
+        // The next frame is the one that becoming visible asks for, not a callback of the last.
+        if self.is_configured() {
+            self.frame_loop.set(FrameLoop::Parked);
         }
     }
 
@@ -2533,6 +2644,11 @@ impl PlatformWindow for WaylandWindow {
     fn draw(&self, scene: &Scene) {
         let mut state = self.borrow_mut();
         let state = &mut *state;
+        if state.is_dormant() {
+            state.redraw_requested = false;
+            state.presentation = state.presentation.settled();
+            return;
+        }
         // Applies to the commit the renderer's present makes, with the frame that draws them.
         let backdrop_blur = desktop_backdrop_regions(scene, state.scale);
         if backdrop_blur != state.backdrop_blur {
@@ -2544,17 +2660,7 @@ impl PlatformWindow for WaylandWindow {
         };
 
         if renderer.device_lost() {
-            let raw_window = RawWindow {
-                window: state.surface.id().as_ptr().cast::<std::ffi::c_void>(),
-                display: state
-                    .surface
-                    .backend()
-                    .upgrade()
-                    .unwrap()
-                    .display_ptr()
-                    .cast::<std::ffi::c_void>(),
-            };
-            match renderer.recover(&raw_window) {
+            match renderer.recover(&RawWindow::new(&state.surface)) {
                 Ok(()) => {}
                 Err(err) => {
                     log::warn!("GPU recovery failed, will retry on next frame: {err}");
@@ -2562,6 +2668,13 @@ impl PlatformWindow for WaylandWindow {
             }
 
             state.redraw_requested = true;
+            return;
+        }
+
+        if let Err(err) = renderer.restore_surface(&RawWindow::new(&state.surface)) {
+            log::error!("failed to take back the window's surface: {err:#}");
+            state.presentation = state.presentation.failed();
+            self.0.frame_loop.set(FrameLoop::PresentationFailed);
             return;
         }
 
@@ -2708,6 +2821,10 @@ impl PlatformWindow for WaylandWindow {
             // on the next frame.
             state.surface.commit();
         }
+    }
+
+    fn set_prewarmed(&self, prewarmed: bool) {
+        self.0.set_prewarmed(prewarmed);
     }
 
     fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {

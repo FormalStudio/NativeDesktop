@@ -2830,6 +2830,13 @@ impl Window {
         self.platform_window.set_input_region(region);
     }
 
+    /// Keep drawing this window while it is [`WindowVisibility::Hidden`], so that it shows up with
+    /// its latest picture. Otherwise a hidden window gives its buffers back after a while and draws
+    /// again once it is visible. (Wayland only)
+    pub fn set_prewarmed(&self, prewarmed: bool) {
+        self.platform_window.set_prewarmed(prewarmed);
+    }
+
     /// Return the `WindowBounds` to indicate that how a window should be opened
     /// after it has been closed
     pub fn window_bounds(&self) -> WindowBounds {

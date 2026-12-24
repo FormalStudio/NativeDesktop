@@ -1,0 +1,529 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Thu, 24 Dec 2026 10:33:57 +0000
+Subject: [PATCH] gpui: give a hidden window's swapchain back until it is
+ visible again
+
+---
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index bed3ea4e30..f5677cb9f2 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -102,7 +102,8 @@ pub use keystroke::*;
+ ///   notification, so a fully covered window stays `Visible`. Display sleep is
+ ///   not reported either.
+ /// * Wayland: the `xdg_toplevel` `suspended` state (xdg-shell v6). Compositors
+-///   that don't support it never report `Hidden`.
++///   that don't support it never report `Hidden`. A [`WindowKind::SurfaceRole`] window is what its
++///   role says.
+ /// * X11: mapped state plus `VisibilityNotify`. Compositing window managers
+ ///   generally never report a window as fully obscured, so covering is only
+ ///   detected without compositing.
+@@ -1465,6 +1466,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     #[cfg(all(target_os = "linux", feature = "wayland"))]
+     fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
+     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
++    fn set_prewarmed(&self, _prewarmed: bool) {}
+     fn window_decorations(&self) -> Decorations {
+         Decorations::Server
+     }
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index d30849f611..bfa321d4ed 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -2830,6 +2830,13 @@ impl Window {
+         self.platform_window.set_input_region(region);
+     }
+ 
++    /// Keep drawing this window while it is [`WindowVisibility::Hidden`], so that it shows up with
++    /// its latest picture. Otherwise a hidden window gives its buffers back after a while and draws
++    /// again once it is visible. (Wayland only)
++    pub fn set_prewarmed(&self, prewarmed: bool) {
++        self.platform_window.set_prewarmed(prewarmed);
++    }
++
+     /// Return the `WindowBounds` to indicate that how a window should be opened
+     /// after it has been closed
+     pub fn window_bounds(&self) -> WindowBounds {
+diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
+index 9874b7b959..d504e25345 100644
+--- a/crates/gpui_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_linux/src/linux/wayland/client.rs
+@@ -88,7 +88,7 @@ use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
+ 
+ use super::{
+     display::{WaylandDisplay, refresh_interval_from_millihertz},
+-    window::{ImeInput, ResizeEdgeWaylandExt as _, WaylandWindowStatePtr},
++    window::{HIDDEN_SWAPCHAIN_LIFETIME, ImeInput, ResizeEdgeWaylandExt as _, WaylandWindowStatePtr},
+ };
+ 
+ use crate::linux::{
+@@ -693,6 +693,28 @@ impl WaylandClientStatePtr {
+         }
+     }
+ 
++    /// Has the window let go of its swapchain after [`HIDDEN_SWAPCHAIN_LIFETIME`], if it is
++    /// still hidden then.
++    pub fn schedule_swapchain_release(&self, surface_id: &ObjectId) {
++        let Some(client) = self.try_get_client() else {
++            return;
++        };
++        let state = client.borrow();
++        let surface_id = surface_id.clone();
++        let this = self.clone();
++        if let Err(err) = state.loop_handle.insert_source(
++            Timer::from_duration(HIDDEN_SWAPCHAIN_LIFETIME),
++            move |_, _, _| {
++                if let Some(window) = this.window(&surface_id) {
++                    window.release_hidden_swapchain();
++                }
++                TimeoutAction::Drop
++            },
++        ) {
++            log::error!("Failed to schedule a swapchain release: {err}");
++        }
++    }
++
+     pub fn get_serial(&self, kind: SerialKind) -> Serial {
+         self.0.upgrade().unwrap().borrow().serial_tracker.get(kind)
+     }
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+index 905e8da6f6..07b0d42cdc 100644
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -4,7 +4,7 @@ use std::{
+     ptr::NonNull,
+     rc::Rc,
+     sync::Arc,
+-    time::Instant,
++    time::{Duration, Instant},
+ };
+ 
+ use anyhow::Context as _;
+@@ -77,12 +77,30 @@ pub(crate) struct Callbacks {
+     configure: Option<Box<dyn FnMut(gpui::Configure)>>,
+ }
+ 
++/// How long a hidden window keeps its swapchain: long enough that switching workspaces back and
++/// forth does not remake it each time.
++pub(crate) const HIDDEN_SWAPCHAIN_LIFETIME: Duration = Duration::from_secs(10);
++
+ #[derive(Debug, Clone, Copy)]
+ struct RawWindow {
+     window: *mut c_void,
+     display: *mut c_void,
+ }
+ 
++impl RawWindow {
++    fn new(surface: &wl_surface::WlSurface) -> Self {
++        Self {
++            window: surface.id().as_ptr().cast::<c_void>(),
++            display: surface
++                .backend()
++                .upgrade()
++                .unwrap()
++                .display_ptr()
++                .cast::<c_void>(),
++        }
++    }
++}
++
+ // Safety: The raw pointers in RawWindow point to Wayland surface/display
+ // which are valid for the window's lifetime. These are used only for
+ // passing to wgpu which needs Send+Sync for surface creation.
+@@ -372,6 +390,10 @@ pub struct WaylandWindowState {
+     maximized: bool,
+     /// `Hidden` while the `xdg_toplevel` `suspended` state (xdg-shell v6) is set.
+     visibility: WindowVisibility,
++    /// Since when the window has been hidden without a break.
++    hidden_since: Option<Instant>,
++    /// See [`gpui::Window::set_prewarmed`].
++    prewarmed: bool,
+     tiling: Tiling,
+     window_bounds: Bounds<Pixels>,
+     client: WaylandClientStatePtr,
+@@ -907,15 +929,7 @@ impl WaylandWindowState {
+         parent: Option<WaylandWindowStatePtr>,
+     ) -> anyhow::Result<Self> {
+         let renderer = {
+-            let raw_window = RawWindow {
+-                window: surface.id().as_ptr().cast::<c_void>(),
+-                display: surface
+-                    .backend()
+-                    .upgrade()
+-                    .unwrap()
+-                    .display_ptr()
+-                    .cast::<c_void>(),
+-            };
++            let raw_window = RawWindow::new(&surface);
+             let config = WgpuSurfaceConfig {
+                 size: Size {
+                     width: DevicePixels(f32::from(options.bounds.size.width) as i32),
+@@ -976,6 +990,8 @@ impl WaylandWindowState {
+             fullscreen: false,
+             maximized: false,
+             visibility: WindowVisibility::Visible,
++            hidden_since: None,
++            prewarmed: false,
+             tiling: Tiling::default(),
+             window_bounds: options.bounds,
+             in_progress_configure: None,
+@@ -1010,6 +1026,24 @@ impl WaylandWindowState {
+         })
+     }
+ 
++    /// Whether the window waits to be visible before it draws again: it is hidden and has no
++    /// swapchain, before its first frame or after `release_hidden_swapchain`.
++    fn is_dormant(&self) -> bool {
++        self.visibility == WindowVisibility::Hidden
++            && !self.prewarmed
++            && self.can_go_without_buffer()
++            && self
++                .renderer
++                .as_ref()
++                .is_some_and(|renderer| !renderer.has_swapchain())
++    }
++
++    /// A toplevel is not mapped until its first buffer, and may say it is suspended before that.
++    /// A role's protocol says itself what a surface without a buffer is.
++    fn can_go_without_buffer(&self) -> bool {
++        self.presentation.has_presented() || matches!(self.surface_state, WaylandSurfaceState::Role(_))
++    }
++
+     pub fn is_transparent(&self) -> bool {
+         self.decorations == WindowDecorations::Client
+             || self.background_appearance != WindowBackgroundAppearance::Opaque
+@@ -1095,6 +1129,19 @@ impl PresentationState {
+         )
+     }
+ 
++    fn has_presented(self) -> bool {
++        matches!(self, Self::Presented | Self::RetryAfterPresent)
++    }
++
++    /// The state once a failed frame needs no retry.
++    fn settled(self) -> Self {
++        if self.has_presented() {
++            Self::Presented
++        } else {
++            Self::Unpresented
++        }
++    }
++
+     fn failed(self) -> Self {
+         match self {
+             Self::Unpresented | Self::RetryBeforeFirstPresent => Self::RetryBeforeFirstPresent,
+@@ -1127,6 +1174,18 @@ mod presentation_state_tests {
+         );
+     }
+ 
++    #[test]
++    fn settling_drops_the_retry_and_keeps_whether_the_surface_has_presented() {
++        for (state, settled) in [
++            (PresentationState::Unpresented, PresentationState::Unpresented),
++            (PresentationState::RetryBeforeFirstPresent, PresentationState::Unpresented),
++            (PresentationState::Presented, PresentationState::Presented),
++            (PresentationState::RetryAfterPresent, PresentationState::Presented),
++        ] {
++            assert_eq!(state.settled(), settled);
++        }
++    }
++
+     #[test]
+     fn only_retry_states_require_presentation() {
+         assert!(!PresentationState::Unpresented.requires_presentation());
+@@ -1448,6 +1507,9 @@ impl WaylandWindowStatePtr {
+     }
+ 
+     pub fn schedule_frame(&self) {
++        if self.state.borrow().is_dormant() {
++            return;
++        }
+         match self.frame_loop.get() {
+             FrameLoop::Parked => {
+                 self.frame_loop.set(FrameLoop::Scheduled);
+@@ -1547,8 +1609,6 @@ impl WaylandWindowStatePtr {
+             state.fullscreen = configure.fullscreen;
+             state.maximized = configure.maximized;
+             state.tiling = configure.tiling;
+-            let visibility_changed = state.visibility != configure.visibility;
+-            state.visibility = configure.visibility;
+             if !configure.fullscreen && !configure.maximized {
+                 configure.size = if got_unmaximized {
+                     Some(state.window_bounds.size)
+@@ -1563,9 +1623,7 @@ impl WaylandWindowStatePtr {
+                 }
+             }
+             drop(state);
+-            if visibility_changed {
+-                self.report_visibility(configure.visibility);
+-            }
++            self.set_visibility(configure.visibility);
+             self.state.borrow_mut().live_resize = configure.resizing;
+             if let Some(size) = configure.size {
+                 self.resize(size);
+@@ -1809,14 +1867,67 @@ impl WaylandWindowStatePtr {
+         self.handle_xdg_surface_event(xdg_surface::Event::Configure { serial });
+     }
+ 
+-    /// The visibility of a role of the application's, which its configures do not carry.
+     pub fn set_visibility(&self, visibility: WindowVisibility) {
+-        let changed = {
++        let was_dormant = {
+             let mut state = self.state.borrow_mut();
+-            std::mem::replace(&mut state.visibility, visibility) != visibility
++            if state.visibility == visibility {
++                return;
++            }
++            let was_dormant = state.is_dormant();
++            state.visibility = visibility;
++            state.hidden_since = None;
++            was_dormant
+         };
+-        if changed {
+-            self.report_visibility(visibility);
++        self.count_down_hidden_swapchain();
++        self.report_visibility(visibility);
++        if was_dormant && self.is_configured() {
++            self.request_redraw();
++        }
++    }
++
++    fn set_prewarmed(&self, prewarmed: bool) {
++        let was_dormant = {
++            let mut state = self.state.borrow_mut();
++            if state.prewarmed == prewarmed {
++                return;
++            }
++            let was_dormant = state.is_dormant();
++            state.prewarmed = prewarmed;
++            was_dormant
++        };
++        self.count_down_hidden_swapchain();
++        if was_dormant && self.is_configured() {
++            self.request_redraw();
++        }
++    }
++
++    fn count_down_hidden_swapchain(&self) {
++        let mut state = self.state.borrow_mut();
++        if state.visibility == WindowVisibility::Hidden && !state.prewarmed {
++            state.hidden_since = Some(Instant::now());
++            state.client.schedule_swapchain_release(&state.surface.id());
++        }
++    }
++
++    /// Gives back the buffers of a window that stayed hidden. Wayland leaves the contents of a
++    /// surface undefined once its attached buffer is destroyed, so the window draws in full as soon
++    /// as it is visible again.
++    pub fn release_hidden_swapchain(&self) {
++        let mut state = self.state.borrow_mut();
++        if state.prewarmed
++            || !state.can_go_without_buffer()
++            || state
++                .hidden_since
++                .is_none_or(|since| since.elapsed() < HIDDEN_SWAPCHAIN_LIFETIME)
++        {
++            return;
++        }
++        if let Some(renderer) = &mut state.renderer {
++            renderer.unconfigure_surface();
++        }
++        // The next frame is the one that becoming visible asks for, not a callback of the last.
++        if self.is_configured() {
++            self.frame_loop.set(FrameLoop::Parked);
+         }
+     }
+ 
+@@ -2533,6 +2644,11 @@ impl PlatformWindow for WaylandWindow {
+     fn draw(&self, scene: &Scene) {
+         let mut state = self.borrow_mut();
+         let state = &mut *state;
++        if state.is_dormant() {
++            state.redraw_requested = false;
++            state.presentation = state.presentation.settled();
++            return;
++        }
+         // Applies to the commit the renderer's present makes, with the frame that draws them.
+         let backdrop_blur = desktop_backdrop_regions(scene, state.scale);
+         if backdrop_blur != state.backdrop_blur {
+@@ -2544,17 +2660,7 @@ impl PlatformWindow for WaylandWindow {
+         };
+ 
+         if renderer.device_lost() {
+-            let raw_window = RawWindow {
+-                window: state.surface.id().as_ptr().cast::<std::ffi::c_void>(),
+-                display: state
+-                    .surface
+-                    .backend()
+-                    .upgrade()
+-                    .unwrap()
+-                    .display_ptr()
+-                    .cast::<std::ffi::c_void>(),
+-            };
+-            match renderer.recover(&raw_window) {
++            match renderer.recover(&RawWindow::new(&state.surface)) {
+                 Ok(()) => {}
+                 Err(err) => {
+                     log::warn!("GPU recovery failed, will retry on next frame: {err}");
+@@ -2565,6 +2671,13 @@ impl PlatformWindow for WaylandWindow {
+             return;
+         }
+ 
++        if let Err(err) = renderer.restore_surface(&RawWindow::new(&state.surface)) {
++            log::error!("failed to take back the window's surface: {err:#}");
++            state.presentation = state.presentation.failed();
++            self.0.frame_loop.set(FrameLoop::PresentationFailed);
++            return;
++        }
++
+         // Surface state changed during this GPUI tick is included in this presentation.
+         state.redraw_requested = false;
+         if state.pending_frame_callback.is_none() {
+@@ -2710,6 +2823,10 @@ impl PlatformWindow for WaylandWindow {
+         }
+     }
+ 
++    fn set_prewarmed(&self, prewarmed: bool) {
++        self.0.set_prewarmed(prewarmed);
++    }
++
+     fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {
+         let state = self.borrow();
+         match region {
+diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
+index 349e1c41f0..5dbf8907b2 100644
+--- a/crates/gpui_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
+@@ -298,6 +298,8 @@ pub struct WgpuRenderer {
+     compositor_gpu: Option<CompositorGpuHint>,
+     state: RendererState,
+     surface_config: wgpu::SurfaceConfiguration,
++    /// Whether the surface has its swapchain, which the first frame makes.
++    surface_configured: bool,
+     atlas: Arc<WgpuAtlas>,
+     transparent_alpha_mode: wgpu::CompositeAlphaMode,
+     opaque_alpha_mode: wgpu::CompositeAlphaMode,
+@@ -805,11 +807,6 @@ impl WgpuRenderer {
+     ) -> anyhow::Result<Self> {
+         let (surface_config, transparent_alpha_mode, opaque_alpha_mode) =
+             Self::surface_configuration(&surface, &context.adapter, &context.device, &config)?;
+-        // Adapter selection configures the surface with this same configuration when it
+-        // creates the context, so only configure it here when that did not happen.
+-        if !surface_configured {
+-            surface.configure(&context.device, &surface_config);
+-        }
+ 
+         let surface_copy_src = surface
+             .get_capabilities(&context.adapter)
+@@ -831,6 +828,7 @@ impl WgpuRenderer {
+             },
+             edge_extend: None,
+             surface_config,
++            surface_configured,
+             atlas,
+             transparent_alpha_mode,
+             opaque_alpha_mode,
+@@ -1464,13 +1462,14 @@ impl WgpuRenderer {
+             std::thread::sleep(cost);
+         }
+ 
++        let surface_configured = self.surface_configured;
+         let Some(core) = self.core_mut() else {
+             return;
+         };
+         let resources = &mut core.resources;
+ 
+         // Wait for any in-flight GPU work to complete before destroying textures
+-        if let Err(e) = resources.device.poll(wgpu::PollType::Wait {
++        if surface_configured && let Err(e) = resources.device.poll(wgpu::PollType::Wait {
+             submission_index: None,
+             timeout: None,
+         }) {
+@@ -1490,7 +1489,9 @@ impl WgpuRenderer {
+         // panics when the device/surface is in an invalid state during resize.
+         resources.invalidate_intermediate_textures();
+ 
+-        if let RendererState::Ready { surface, core } = &self.state {
++        if self.surface_configured
++            && let RendererState::Ready { surface, core } = &self.state
++        {
+             surface.configure(&core.resources.device, &self.surface_config);
+         }
+     }
+@@ -1538,7 +1539,9 @@ impl WgpuRenderer {
+             &resources.shared_pipelines,
+         );
+ 
+-        if let RendererState::Ready { surface, core } = &self.state {
++        if self.surface_configured
++            && let RendererState::Ready { surface, core } = &self.state
++        {
+             surface.configure(&core.resources.device, &self.surface_config);
+         }
+     }
+@@ -1631,7 +1634,12 @@ impl WgpuRenderer {
+             && scene.backdrops.iter().any(|b| b.source == gpui::BackdropSource::Window)
+         {
+             self.surface_config.usage |= wgpu::TextureUsages::COPY_SRC;
++            self.surface_configured = false;
++        }
++
++        if !self.surface_configured {
+             surface.configure(&core.resources.device, &self.surface_config);
++            self.surface_configured = true;
+         }
+ 
+         let frame = match surface.get_current_texture() {
+@@ -2745,6 +2753,7 @@ impl WgpuRenderer {
+     /// (e.g. Android `TerminateWindow`) but you intend to re-create the
+     /// surface later without losing cached atlas textures.
+     pub fn unconfigure_surface(&mut self) {
++        self.surface_configured = false;
+         self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
+             RendererState::Ready { core, surface } => {
+                 drop(surface);
+@@ -2809,12 +2818,43 @@ impl WgpuRenderer {
+             }
+         };
+         surface.configure(&core.resources.device, &self.surface_config);
++        self.surface_configured = true;
+         core.resources.invalidate_intermediate_textures();
+         self.state = RendererState::Ready { surface, core };
+ 
+         Ok(())
+     }
+ 
++    /// Whether the renderer has a swapchain: from its first frame until `unconfigure_surface`.
++    pub fn has_swapchain(&self) -> bool {
++        self.surface_configured && matches!(self.state, RendererState::Ready { .. })
++    }
++
++    /// Takes back the surface of `window` after [`unconfigure_surface`](Self::unconfigure_surface).
++    /// The next frame makes its swapchain, at the size and transparency set meanwhile.
++    #[cfg(not(target_family = "wasm"))]
++    pub fn restore_surface<W>(&mut self, window: &W) -> anyhow::Result<()>
++    where
++        W: HasWindowHandle + HasDisplayHandle,
++    {
++        if !matches!(self.state, RendererState::Unconfigured { .. }) {
++            return Ok(());
++        }
++        let window_handle = window.window_handle()?.as_raw();
++        let display_handle = window.display_handle().ok().map(|d| d.as_raw());
++        let context = self.context.as_ref().context("the renderer has no shared context")?;
++        let surface = {
++            let context = context.borrow();
++            let context = context.as_ref().context("the GPU context is gone")?;
++            create_surface_on(&context.instance, display_handle, window_handle)?
++        };
++        self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
++            RendererState::Unconfigured { core } => RendererState::Ready { surface, core },
++            state => state,
++        };
++        Ok(())
++    }
++
+     pub fn destroy(&mut self) {
+         // Release surface-bound GPU resources eagerly so the underlying native
+         // window can be destroyed before the renderer itself is dropped.

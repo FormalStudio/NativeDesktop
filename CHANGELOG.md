@@ -5,6 +5,15 @@ and the one it moves to.
 
 ## Unreleased
 
+- An app on Linux takes less memory per window: its windows share one glyph and image atlas and one
+  set of pipelines, and a window allocates its path textures once it draws a path.
+
+- On Wayland a window hidden for 10 seconds gives its buffers back and draws again when it is
+  visible. `window.set_prewarmed(true)` on the GPUI window keeps one drawing while it is hidden.
+
+- `nd_gpui::gpui_linux::surface_role` opens a GPUI window whose Wayland surface role is the app's
+  own protocol object, for a shell with a protocol of its own.
+
 - On Linux, Windows and the web the Menu key and Shift+F10 open the context menu of the focused
   element or list row, under it and with its first item highlighted.
 
