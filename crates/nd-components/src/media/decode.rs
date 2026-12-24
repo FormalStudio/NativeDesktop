@@ -189,7 +189,7 @@ impl Ready {
     pub(super) fn bytes(bytes: Arc<[u8]>, request: &DecodeRequest) -> Result<Self, String> {
         known(&bytes)?;
         let here = match nature(&bytes) {
-            Nature::Svg => svg::light(&bytes, svg_pixels(&bytes, request)),
+            Nature::Svg => svg::light(&bytes, |w, h| svg_pixels((w as f32, h as f32), request)),
             Nature::Known(format) => {
                 let (_, memory) = claimed(&bytes, format)?;
                 if memory > APART {
@@ -483,9 +483,8 @@ fn shown(image: DynamicImage, turn: Option<Orientation>, icc: Option<&[u8]>, req
     still(width, height, (sw, sh), rgba.into_raw())
 }
 
-/// The pixels an SVG is drawn with for `request`.
-fn svg_pixels(bytes: &[u8], request: &DecodeRequest) -> f32 {
-    let (w, h) = svg::size(bytes).map_or((512., 512.), |(w, h)| (w as f32, h as f32));
+/// The pixels an SVG of this size is drawn with for `request`.
+fn svg_pixels((w, h): (f32, f32), request: &DecodeRequest) -> f32 {
     let (w, h) = vector_size(w.max(1.), h.max(1.), request);
     w as f32 * h as f32
 }

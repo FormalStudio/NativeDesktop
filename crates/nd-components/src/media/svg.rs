@@ -18,8 +18,7 @@ const LIGHT_LAYERS: f64 = (64 << 20) as f64;
 /// A layer for a group of its own reaches two sizes of the picture past each edge.
 const LAYER: f64 = 25.;
 const SVG: &str = "http://www.w3.org/2000/svg";
-const DRAWN_ONCE: [&str; 17] = [
-    "svg",
+const DRAWN_ONCE: [&str; 16] = [
     "g",
     "defs",
     "title",
@@ -71,10 +70,15 @@ pub(super) fn size(bytes: &[u8]) -> Option<(u32, u32)> {
             }
         }
     };
+    size_of(value)
+}
+
+fn size_of<'a>(value: impl Fn(&str) -> Option<&'a str>) -> Option<(u32, u32)> {
     let number = |text: &str| text.trim().trim_end_matches("px").parse::<f32>().ok().filter(|n| *n > 0.);
     let side = |name: &str| value(name).filter(|v| *v != "100%" && *v != "auto").map(number);
     let view = value("viewBox").and_then(|v| {
-        let v: Vec<f32> = v.split([' ', ',']).filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect();
+        let v: Result<Vec<f32>, _> = v.split([' ', ',']).filter(|p| !p.is_empty()).map(str::parse).collect();
+        let v = v.ok()?;
         (v.len() == 4 && v[2] > 0. && v[3] > 0.).then(|| (v[2], v[3]))
     });
     let (w, h) = match (side("width"), side("height"), view) {
@@ -117,11 +121,11 @@ fn embedded(data: Arc<Vec<u8>>) -> Option<ImageKind> {
     }
 }
 
-/// Whether drawing it over `pixels` is little enough work. Only for shapes, gradients, clips and
+/// Whether drawing it, with `pixels` for its own size, is little enough work. Only for shapes, gradients, clips and
 /// masks, where a part is drawn once, or once for each reference. What can multiply itself (`use`,
 /// patterns, style sheets) or costs what its numbers say (filters) is not followed but goes to
 /// the helper: a reader that follows it in another way than the renderer has a hole there.
-pub(super) fn light(bytes: &[u8], pixels: f32) -> bool {
+pub(super) fn light(bytes: &[u8], pixels: impl Fn(u32, u32) -> f32) -> bool {
     if bytes.len() > LIGHT_BYTES {
         return false;
     }
@@ -129,14 +133,19 @@ pub(super) fn light(bytes: &[u8], pixels: f32) -> bool {
     let options = ParsingOptions { nodes_limit: NODES, ..ParsingOptions::default() };
     // A document type definition, which can make text out of text, is an error by default.
     let Ok(doc) = Document::parse_with_options(text, options) else { return false };
+    let root = doc.root_element();
+    // The size of what is drawn, and not of what looks like a root in a comment.
+    let Some((w, h)) = size_of(|name| root.attribute(name)) else { return false };
     let mut found = Found::default();
-    if !found.add(doc.root_element(), 1, 0., false) {
+    if !found.add(root, 1, 0., false) {
         return false;
     }
-    let pixels = f64::from(pixels);
+    let pixels = f64::from(pixels(w, h));
     // Each pixel of a gradient goes through its stops, and any part may have any gradient.
     let parts = (found.parts + found.references * found.held) * (1. + found.stops / 8.);
-    parts <= LIGHT_PARTS && parts * pixels <= LIGHT && found.layers * LAYER * pixels <= LIGHT_LAYERS
+    parts <= LIGHT_PARTS
+        && parts * pixels <= LIGHT
+        && (found.layers + found.held_layers) * LAYER * pixels <= LIGHT_LAYERS
 }
 
 #[derive(Default)]
@@ -146,8 +155,9 @@ struct Found {
     held: f64,
     references: f64,
     stops: f64,
-    /// The most that are open at once.
+    /// The most that are open at once, outside of clips and masks and within one.
     layers: f64,
+    held_layers: f64,
 }
 
 impl Found {
@@ -158,7 +168,7 @@ impl Found {
         // Of another namespace's elements only style sheets are read.
         let known = match tag.namespace() {
             Some(other) if other != SVG => tag.name() != "style",
-            _ => holds || DRAWN_ONCE.contains(&tag.name()),
+            _ => holds || DRAWN_ONCE.contains(&tag.name()) || depth == 1 && tag.name() == "svg",
         };
         if depth > 128 || !known {
             return false;
@@ -167,7 +177,7 @@ impl Found {
         self.stops += f64::from(u8::from(tag.name() == "stop"));
         let mut parts = 1.;
         // A clip or a mask takes two more to draw it in.
-        let mut own: f64 = if holds { 3. } else { f64::from(u8::from(depth > 1 && tag.name() == "svg")) };
+        let mut own: f64 = if holds { 3. } else { 0. };
         for attribute in node.attributes() {
             let value = attribute.value();
             let plain = value.to_ascii_lowercase();
@@ -198,7 +208,8 @@ impl Found {
         }
         parts += own * LAYER;
         let layers = layers + own;
-        self.layers = self.layers.max(layers);
+        let most = if held { &mut self.held_layers } else { &mut self.layers };
+        *most = most.max(layers);
         self.parts += parts;
         self.held += if held { parts } else { 0. };
         node.children().filter(Node::is_element).all(|child| self.add(child, depth + 1, layers, held))
@@ -210,7 +221,8 @@ mod tests {
     use super::*;
 
     fn is_light(inner: &str, pixels: f32) -> bool {
-        light(format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{inner}</svg>"#).as_bytes(), pixels)
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">{inner}</svg>"#);
+        light(svg.as_bytes(), |_, _| pixels)
     }
 
     #[test]
@@ -241,6 +253,25 @@ mod tests {
             assert_eq!(nested(group), (true, false), "{group}");
         }
         assert_eq!(nested(r#"fill="red""#), (true, true), "no layer of its own");
+        // A mask's own are open together with those of what it is on.
+        let within = |n: usize| "<g opacity=\".5\">".repeat(n) + &"</g>".repeat(n);
+        let masked = format!(r##"<mask id="a">{}</mask>{}"##, within(4), within(6));
+        assert!(is_light(&within(8), 3e5) && !is_light(&masked, 3e5));
+    }
+
+    #[test]
+    fn the_size_is_that_of_the_root_and_not_of_a_comment() {
+        let ask = |svg: &str| {
+            let seen = std::cell::Cell::new(None);
+            let light = light(svg.as_bytes(), |w, h| {
+                seen.set(Some((w, h)));
+                1.
+            });
+            light.then(|| seen.get()).flatten()
+        };
+        let comment = r#"<!--<svg width="1" height="1">--><svg xmlns="http://www.w3.org/2000/svg" "#;
+        assert_eq!(ask(&format!(r#"{comment} width="900" height="800"/>"#)), Some((900, 800)));
+        assert_eq!(ask(&format!(r#"{comment} width="9in" height="8in"/>"#)), None);
     }
 
     #[test]
@@ -257,6 +288,7 @@ mod tests {
             ("a style sheet", r#"<style>rect{fill:red}</style>"#),
             ("a style sheet in a gradient", r#"<linearGradient><style>rect{fill:red}</style></linearGradient>"#),
             ("a style sheet of another namespace", r#"<x:style xmlns:x="x">rect{filter:blur(9px)}</x:style>"#),
+            ("a drawing in a drawing", "<svg/>"),
             ("a drawing in something unknown", r#"<x:a xmlns:x="x"><use/></x:a>"#),
             ("dashes", r#"<path stroke-dasharray="0.001" d="M0 0h9"/>"#),
             ("dashes in a style", r#"<path style="stroke-dasharray: .001" d="M0 0h9"/>"#),
@@ -267,8 +299,9 @@ mod tests {
         ] {
             assert!(!is_light(inner, 1.), "{what}");
         }
-        let entity = r#"<!DOCTYPE svg [<!ENTITY a "aa">]><svg xmlns="http://www.w3.org/2000/svg"/>"#;
-        assert!(!light(entity.as_bytes(), 1.));
+        let entity =
+            r#"<!DOCTYPE svg [<!ENTITY a "aa">]><svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#;
+        assert!(!light(entity.as_bytes(), |_, _| 1.));
     }
 
     #[test]
