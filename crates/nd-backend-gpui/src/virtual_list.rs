@@ -32,6 +32,7 @@ use nd_virtual::{
 
 use crate::backend::Wake;
 use crate::forms::glyph::{Glyph, glyph};
+use crate::render::DropMark;
 use crate::row_picture::{CardLook, RowPicture};
 
 /// Points of indentation per tree level; the disclosure triangle sits in the last one.
@@ -76,15 +77,69 @@ pub struct Presenter {
     press: Option<(RowId, Point<Pixels>, Bounds<Pixels>)>,
     /// The rows being dragged out, drawn under the pointer.
     drag: Option<RowsDrag>,
-    /// The row a drag over the list would drop on, outlined.
-    pub(crate) drop_row: Option<RowId>,
-    /// The row the last paint outlined for a drag.
-    pub(crate) drop_shown: Option<RowId>,
-    /// The y in window coordinates of the line between rows a drag over the list would drop
-    /// into.
-    pub(crate) drop_line: Option<f32>,
+    /// Where a drag over the list would drop.
+    pub(crate) drop: Option<ListDrop>,
+    /// What the last paint marked for a drag.
+    pub(crate) drop_shown: Option<ListDrop>,
     /// The row a menu key scrolled to, whose menu opens once a frame has painted it.
     pub(crate) menu_due: Option<(WindowId, RowId)>,
+}
+
+/// Where a drag over a list would drop, among the rows of `generation`.
+#[derive(Clone)]
+pub(crate) struct ListDrop {
+    pub mark: DropMark,
+    /// The row it is on, and its index.
+    pub row: Option<(RowId, usize)>,
+    /// That row is outlined.
+    pub outlined: bool,
+    /// The y in window coordinates of the line between rows it would drop into.
+    pub line: Option<f32>,
+    /// It is on the list as a whole.
+    pub whole: bool,
+    pub generation: u64,
+}
+
+impl ListDrop {
+    /// Where a drag at `at` would drop among the `painted` rows: on the row under it that
+    /// [`drop_on`](nd_virtual::List::drop_on) lets take it, outlined, else into the slot between rows,
+    /// marked with a line. A grid drops on the cell under it.
+    pub(crate) fn at(props: &ListProps, painted: &[(RowId, NodeId, Rect)], at: nd_core::Point) -> Self {
+        let core = props.handle.0.borrow();
+        let grid = props.kind == ListKind::Grid;
+        let under = painted
+            .iter()
+            .find(|(_, _, r)| {
+                let (x, y) = (at.x - r.origin.x, at.y - r.origin.y);
+                y >= 0. && y < r.size.height && (!grid || (x >= 0. && x < r.size.width))
+            })
+            .and_then(|(row, _, _)| Some((*row, core.index_of(*row)?)));
+        let takes = |row: &(RowId, usize)| props.drop_on.as_ref().is_some_and(|on| on.contains(&row.0));
+        let onto = under.filter(takes);
+        let made = |row: Option<(RowId, usize)>, index: usize, outlined: bool, line: Option<f32>, whole: bool| Self {
+            mark: DropMark {
+                slot: nd_ui::DropSlot { parent: None, index, on: row.map(|(row, _)| row.0.to_string().into()) },
+                at,
+            },
+            row,
+            outlined,
+            line,
+            whole,
+            generation: core.generation(),
+        };
+        if props.drop_whole && onto.is_none() {
+            return made(None, 0, false, None, true);
+        }
+        if grid || onto.is_some() {
+            let row = if grid { under.filter(|row| props.drop_on.is_none() || takes(row)) } else { onto };
+            return made(row, row.map_or(core.len(), |(_, index)| index), row.is_some(), None, false);
+        }
+        let mut rows: Vec<(usize, f32, f32)> =
+            painted.iter().filter_map(|(row, _, r)| Some((core.index_of(*row)?, r.origin.y, r.size.height))).collect();
+        rows.sort_by_key(|r| r.0);
+        let (index, line) = nd_virtual::drop_slot(&rows, at.y, core.len());
+        made(under.filter(|_| props.drop_on.is_none()), index, false, line, false)
+    }
 }
 
 impl Presenter {
@@ -1072,7 +1127,7 @@ impl gpui::Element for VirtualList {
             for (i, _) in &prepainted.placed {
                 self.rows[*i].element.paint(window, cx);
             }
-            let line = self.presenters.borrow().get(&self.node).and_then(|p| p.drop_line);
+            let line = self.presenters.borrow().get(&self.node).and_then(|p| p.drop.as_ref()?.line);
             if let Some(y) = line {
                 let inset = if self.props.inset { px(self.sidebar.inset) } else { px(0.) };
                 let at = point(view.origin.x + inset, px(y) - px(1.));
@@ -1111,13 +1166,14 @@ impl gpui::Element for VirtualList {
                 };
                 crate::render::drop_ring(bounds, color, radius)
             };
-            let target = self.presenters.borrow().get(&self.node).and_then(|p| p.drop_row);
-            let target = target.and_then(|t| prepainted.placed.iter().find(|(i, _)| self.rows[*i].tag.row == t));
+            let drop = self.presenters.borrow().get(&self.node).and_then(|p| p.drop.clone());
+            let target = drop.as_ref().filter(|drop| drop.outlined).and_then(|drop| drop.row);
+            let target = target.and_then(|(t, _)| prepainted.placed.iter().find(|(i, _)| self.rows[*i].tag.row == t));
             if let Some((_, b)) = target {
                 window.paint_quad(row_ring(*b, Ring::Drop));
             }
             if let Some(p) = self.presenters.borrow_mut().get_mut(&self.node) {
-                p.drop_shown = target.map(|(i, _)| self.rows[*i].tag.row);
+                p.drop_shown = drop.filter(|drop| !drop.outlined || target.is_some());
             }
             // Finder lets the selection stand in for focus. WinUI always outlines the keyboard row.
             let cursor = self.presenters.borrow().get(&self.node).and_then(|p| p.cursor);

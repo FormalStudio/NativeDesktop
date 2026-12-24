@@ -1310,24 +1310,34 @@ impl Build<'_> {
             switcher_at(&key, &bar, &theme, Some(on_input), Some(sink), &marks, motion)
         };
         self.record_marks(id, marks.take());
-        let onto = {
-            let seam = self.backend.tab_seam.borrow();
-            let i = seam.drop_on.get(&id).copied();
-            i.and_then(|i| seam.strips.get(&id)?.borrow().tabs.get(i).copied())
-        };
-        let ring = onto.map(|r| {
-            let ring = div()
-                .w(px(r.size.width))
-                .h(px(r.size.height))
-                .rounded(theme.radius.md)
-                .border_2()
-                .border_color(theme.accent);
-            gpui::deferred(gpui::anchored().position(gpui::point(px(r.origin.x), px(r.origin.y))).child(ring))
-                .with_priority(crate::overlay::PANEL_PRIORITY)
+        let (seam, ids) = (self.backend.tab_seam.clone(), props.tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
+        let (accent, radius) = (theme.accent, theme.radius.md);
+        let ring = crate::render::over_all(move |window, _| {
+            let mut seam = seam.borrow_mut();
+            let Some(mark) = seam.drop_on.get(&id).cloned() else {
+                seam.drop_shown.remove(&id);
+                return;
+            };
+            let tab = mark.slot.on.as_ref().and_then(|on| {
+                let i = ids.iter().position(|id| id == on)?;
+                seam.strips.get(&id)?.borrow().tabs.get(i).copied()
+            });
+            if let Some(r) = tab {
+                let b = gpui::Bounds::new(
+                    gpui::point(px(r.origin.x), px(r.origin.y)),
+                    gpui::size(px(r.size.width), px(r.size.height)),
+                );
+                window.paint_quad(crate::render::drop_ring(b, accent, radius));
+            }
+            if tab.is_some() || mark.slot.on.is_none() {
+                seam.drop_shown.insert(id, mark);
+            } else {
+                seam.drop_shown.remove(&id);
+            }
         });
         let mut wrapper = div();
         wrapper.style().refine(&props.style);
-        let wrapper = wrapper.flex().child(element).children(ring);
+        let wrapper = wrapper.flex().child(element).child(ring);
         crate::overlay::wrapped_tip(wrapper, id, &theme, props.tooltip.as_ref())
     }
 }

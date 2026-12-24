@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use nd_gpui::gpui::{SharedString, px};
+use nd_ui::backend::DropRelease;
 use nd_ui::test_app::TestApp;
 use nd_ui::*;
 
@@ -920,24 +921,47 @@ fn a_hand_that_shakes_takes_no_row_not_marked_yet() {
     }
 }
 
-/// Under a drag that scrolls the rows, a release lands on the row outlined on screen and on no
-/// other, whether the hand is still or not.
+/// A release lands on what was marked on screen as the button went up, whatever came under the
+/// pointer since, and nowhere when nothing was.
 #[test]
-fn a_drag_that_scrolls_rows_drops_on_the_one_outlined() {
+fn a_release_lands_on_what_was_marked() {
     for to in [STILL, Point { x: STILL.x + 30., y: STILL.y }] {
-        for (shown, scrolls, taken) in [("a2", true, true), ("a1", true, false), ("a2", false, false)] {
+        for (marked, scrolls) in
+            [(Some("a1"), true), (Some("a2"), true), (Some("a1"), false), (None, true), (None, false)]
+        {
             let (mut cx, log, w, rows) = over_rows();
-            cx.backend_mut().set_drag_scrolls(true);
+            cx.backend_mut().set_drag_scrolls(scrolls);
             cx.drag_moved(w, STILL);
             cx.backend_mut().set_drop_slot(rows, row("a2", 1));
             cx.frame();
-            assert!(cx.drag_refused(), "nothing painted a2 yet");
-            cx.backend_mut().set_drop_shown(row(shown, 1));
-            cx.backend_mut().set_drag_scrolls(scrolls);
-            assert_eq!(cx.drag_released(w, to), taken, "{shown} outlined, scrolls {scrolls}, at {to:?}");
+            let release = marked.map_or(DropRelease::Unmarked, |on| DropRelease::Marked(rows, Some(row(on, 1))));
+            cx.backend_mut().set_drop_release(release);
+            assert_eq!(cx.drag_released(w, to), marked.is_some(), "{marked:?} marked, a2 under {to:?}");
+            assert_eq!(cx.drag_refused(), marked.is_none(), "a refused drop is no drop on the window");
             cx.drain_events();
-            assert_eq!(take(&log).last().is_some_and(|l| l == "into a2"), taken);
+            let heard: Vec<_> = take(&log).into_iter().filter(|l| l.starts_with("into")).collect();
+            assert_eq!(heard, marked.map(|on| format!("into {on}")).into_iter().collect::<Vec<_>>());
         }
+    }
+}
+
+/// Files let go before their names are known land by the same rule.
+#[test]
+fn held_files_land_on_what_was_marked() {
+    for marked in [Some("a1"), None] {
+        let (mut cx, log, w, rows) = over_rows();
+        cx.cancel_drag();
+        cx.drain_events();
+        take(&log);
+        cx.await_external_drag(w, STILL, KeyModifiers::default());
+        cx.backend_mut().set_drop_slot(rows, row("a2", 1));
+        let release = marked.map_or(DropRelease::Unmarked, |on| DropRelease::Marked(rows, Some(row(on, 1))));
+        cx.backend_mut().set_drop_release(release);
+        cx.hold_drop(w, STILL, KeyModifiers::default());
+        cx.held_files(Some(DragItem::new(DragItem::FILES, "/a")), |_| panic!("not a drop on the window"));
+        cx.drain_events();
+        let heard: Vec<_> = take(&log).into_iter().filter(|l| l.starts_with("into")).collect();
+        assert_eq!(heard, marked.map(|on| format!("into {on}")).into_iter().collect::<Vec<_>>());
     }
 }
 

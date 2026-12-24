@@ -6,12 +6,12 @@
 //! semantic actions see what was painted.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use nd_components::{ContextMenuRequested, GlassProps, ScaffoldProps, SubtreeScope};
-use nd_core::{NodeId, Rect};
+use nd_core::{NodeId, Point, Rect, WindowId};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, AnyElement, App, Bounds, ContentMask, Decorations, ElementId, FontFeatures, FontWeight, GlobalElementId,
@@ -25,8 +25,8 @@ use nd_ui::overlay::Overlay;
 use nd_ui::semantics::{Paint, PaintKind};
 use nd_ui::surface::NativeSurface;
 use nd_ui::{
-    Bezel, ButtonVariant, ClickEvent, DivProps, Scope, TextProps, TitlebarInsets, WindowControls, WindowControlsProps,
-    with_titlebar_insets,
+    Bezel, ButtonVariant, ClickEvent, DivProps, DropSlot, Scope, TextProps, TitlebarInsets, WindowControls,
+    WindowControlsProps, with_titlebar_insets,
 };
 
 use crate::backend::{GpuiBackend, Node, Wake, is_button};
@@ -38,6 +38,12 @@ pub(crate) fn drop_ring(bounds: Bounds<Pixels>, color: Hsla, radius: Pixels) -> 
     let mut ring = gpui::outline(bounds, color, gpui::BorderStyle::Solid).corner_radii(radius);
     ring.border_widths = px(2.).into();
     ring
+}
+
+/// Paints over the window's content, with what this frame laid out.
+pub(crate) fn over_all(paint: impl FnOnce(&mut gpui::Window, &mut App) + 'static) -> AnyElement {
+    let layer = gpui::canvas(|_, _, _| (), move |_, (), window, cx| paint(window, cx)).absolute().size_0();
+    gpui::deferred(layer).with_priority(crate::overlay::PANEL_PRIORITY).into_any_element()
 }
 
 /// Records the bounds GPUI laid an element out at, and its frame in its parent's.
@@ -72,10 +78,60 @@ pub(crate) struct Layouts {
     pub settling: bool,
     /// The element a drag would drop on as a whole.
     pub outlined: Option<NodeId>,
+    /// The one the last paint outlined.
+    pub outline_shown: Option<NodeId>,
+    /// What the screen showed at the release of a drag that nd has yet to hear of. No frame of nd's
+    /// runs until then: it would scroll, open or replace what the drop is on.
+    pub release: Option<Released>,
+    /// Windows whose tree changed since their last paint.
+    pub unpainted: HashSet<WindowId>,
     /// A drag runs in the app.
     pub dragging: bool,
     /// A list painted other rows than the drag last looked at.
     pub drag_stale: bool,
+}
+
+/// A place in a widget marked for a drag at `at`, in the window's coordinates.
+#[derive(Clone, Debug)]
+pub(crate) struct DropMark {
+    pub slot: DropSlot,
+    pub at: Point,
+}
+
+/// How far a pointer strays from where it was when a mark was made and still means that mark.
+const DROP_SLACK: f32 = 8.;
+
+impl DropMark {
+    /// Whether a release at `at`, where the last paint has the place `now`, is on this mark.
+    pub(crate) fn holds(&self, at: Point, now: Option<&DropSlot>) -> bool {
+        (at.x - self.at.x).abs().max((at.y - self.at.y).abs()) <= DROP_SLACK
+            || now.is_some_and(|now| *now == self.slot || now.on.is_some() && now.on == self.slot.on)
+    }
+}
+
+/// See [`Layouts::release`].
+#[derive(Clone, Debug)]
+pub(crate) enum Released {
+    /// The element or list outlined, as a whole.
+    Whole(NodeId),
+    /// The row a list marked and its index then, if any, and the list's rows then.
+    Row {
+        node: NodeId,
+        slot: DropSlot,
+        row: Option<(nd_virtual::RowId, usize)>,
+        generation: u64,
+    },
+    /// The row of a source list, or the slot between those of its rows.
+    Source {
+        node: NodeId,
+        slot: DropSlot,
+        ids: Vec<gpui::SharedString>,
+    },
+    Tab {
+        node: NodeId,
+        slot: DropSlot,
+    },
+    Nothing,
 }
 
 #[derive(Clone, Copy)]
@@ -94,6 +150,7 @@ impl Layouts {
     }
 
     pub(crate) fn forget(&mut self, node: NodeId) {
+        self.outline_shown.take_if(|shown| *shown == node);
         self.nodes.remove(&node);
     }
 }
@@ -206,6 +263,9 @@ impl gpui::Element for Tracked {
         self.inner.paint(window, cx);
         if let Some(color) = self.ring {
             window.paint_quad(drop_ring(bounds, color, px(6.)));
+            self.laid.borrow_mut().outline_shown = Some(self.node);
+        } else {
+            self.laid.borrow_mut().outline_shown.take_if(|shown| *shown == self.node);
         }
     }
 }

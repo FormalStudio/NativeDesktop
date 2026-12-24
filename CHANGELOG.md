@@ -54,6 +54,10 @@ and the one it moves to.
   delete them, only once `answer.taken()` was called. A drop whose target is gone, or whose files
   come too late, is given back, and so is one that only `FileDrop` or a text area heard of.
 
+- On GPUI backends a drop goes to the row, tab or element outlined when the button goes up, also when
+  the list scrolls or changes at that moment. A release where nothing was outlined yet drops nothing
+  on a list, a source list or a tab strip, and is not passed to `on_file_drop`.
+
 - The Windows scroll bar widens 0.4 seconds after the pointer reaches it. Before, it stayed thin when
   the bar had been used in the last two seconds.
 

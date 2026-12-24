@@ -652,6 +652,8 @@ impl Inner {
                 .filter_map(|(&id, fold)| fold.awaiting_feedback.then_some(id))
                 .collect();
             app.drain_events();
+            // A release nothing dragged was a click.
+            self.backend.laid.borrow_mut().release = None;
             (app.needs_frame(), feedback)
         };
         for (id, taken) in self.backend.settled_drops.take() {
@@ -1478,7 +1480,8 @@ impl Inner {
                     }
                     std::mem::take(&mut laid.moved)
                 };
-                if app.needs_frame() || moved {
+                let released = self.backend.laid.borrow().release.is_some();
+                if (app.needs_frame() || moved) && !released {
                     app.tick_window(id, time);
                     app.frame();
                     record_frame(&app, id, time, started.elapsed().as_secs_f64() * 1000.);
@@ -1509,6 +1512,7 @@ impl Inner {
             };
             self.notify(cx, others.into_iter());
         }
+        self.backend.laid.borrow_mut().unpainted.remove(&id);
         self.backend.set_window_state(id, window_state(window));
         if needs_more || animating {
             window.request_animation_frame();
@@ -2074,6 +2078,7 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                     gpui::FileDropEvent::Held { position, modifiers } if bounds.contains(position) => {
                         let (at, modifiers) = (point_of(*position), crate::gestures::key_modifiers(modifiers));
                         held.held_at.set(Some((id, at)));
+                        held.drop_released(id, at);
                         let topmost = held.held_at.clone();
                         held.defer(move |app| {
                             if topmost.get().is_none_or(|(window, _)| window == id) {
@@ -2098,10 +2103,13 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                 }
             });
             window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
-                if phase != gpui::DispatchPhase::Capture
-                    || !cx.has_active_drag()
-                    || !backend.external_drag.borrow().active
-                {
+                if phase != gpui::DispatchPhase::Capture {
+                    return;
+                }
+                if event.button == gpui::MouseButton::Left {
+                    backend.drop_released(id, point_of(event.position));
+                }
+                if !cx.has_active_drag() || !backend.external_drag.borrow().active {
                     return;
                 }
                 let external = std::mem::take(&mut *backend.external_drag.borrow_mut());
@@ -2113,9 +2121,7 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                     if let Some((w, p, _)) = external.moved {
                         app.drag_moved(w, p);
                     }
-                    app.drag_moved(window, at);
-                    let refused = app.drag_refused();
-                    if app.drag_released(window, at) || refused {
+                    if app.drag_released(window, at) || app.drag_refused() {
                         return;
                     }
                     if let Some(listener) = listener.filter(|_| !external.paths.is_empty()) {

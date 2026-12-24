@@ -11,10 +11,13 @@ use std::rc::Rc;
 use nd_core::{NodeId, Point, Rect, Size, WindowId};
 use nd_gpui::gpui::{self, AnyWindowHandle, AsyncApp};
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
-use nd_ui::backend::{Backend, Constraint, NodeKind, Props, PropsPatch, SurfaceOp};
+use nd_ui::backend::{Backend, Constraint, DropRelease, NodeKind, Props, PropsPatch, SurfaceOp};
 use nd_ui::events::EventQueue;
 use nd_ui::semantics::{ActionError, Capture, Paint, Probe, SemanticAction, SyntheticInput, WindowState};
 use nd_ui::{App, Button, ButtonProps, ClickEvent, InputCounts, SurfaceProps};
+
+use crate::render::{DropMark, Released};
+use crate::virtual_list::ListDrop;
 
 #[derive(Clone)]
 pub(crate) struct Node {
@@ -755,6 +758,7 @@ impl Backend for GpuiBackend {
         tabs.strips.remove(&node);
         tabs.scrolls.remove(&node);
         tabs.drop_on.remove(&node);
+        tabs.drop_shown.remove(&node);
         tabs.detached.remove(&node);
     }
 
@@ -764,6 +768,7 @@ impl Backend for GpuiBackend {
         state.open = None;
         state.dirty.insert(window);
         drop(state);
+        self.laid.borrow_mut().unpainted.insert(window);
         self.close_untied(window);
     }
 
@@ -831,20 +836,12 @@ impl Backend for GpuiBackend {
         let props = state.nodes.get(&node)?.props.downcast_ref::<nd_components::SourceTreeProps>()?;
         let mut drawn = drawn.borrow_mut();
         let crate::nav::Drawn::Tree(tree) = &mut *drawn else { return None };
-        match at {
-            Some(at) => Some(tree.drop_slot(props, at)),
-            None => {
-                tree.slot = None;
-                tree.onto = None;
-                tree.pointer = None;
-                None
-            }
-        }
+        tree.drag_over(props, at)
     }
 
-    fn drop_shown(&self, node: NodeId, slot: &nd_ui::DropSlot) -> bool {
-        let shown = self.lists.borrow().get(&node).and_then(|p| p.drop_shown);
-        shown.is_some_and(|row| slot.on.as_ref().is_some_and(|on| **on == row.0.to_string()))
+    fn take_drop_release(&mut self) -> Option<DropRelease> {
+        let released = self.laid.borrow_mut().release.take()?;
+        Some(self.released_slot(released).map_or(DropRelease::Unmarked, |(node, slot)| DropRelease::Marked(node, slot)))
     }
 
     fn take_drag_stale(&mut self) -> bool {
@@ -1080,33 +1077,48 @@ impl Backend for GpuiBackend {
     }
 }
 
+fn list_props(node: &Node) -> Option<&nd_virtual::ListProps> {
+    node.props.downcast_ref()
+}
+
+fn source_props(node: &Node) -> Option<&nd_components::SourceTreeProps> {
+    node.props.downcast_ref()
+}
+
+fn tab_ids(node: &Node) -> Option<Vec<nd_gpui::gpui::SharedString>> {
+    Some(node.props.downcast_ref::<nd_components::TabStripProps>()?.tabs.iter().map(|t| t.id.clone()).collect())
+}
+
 impl GpuiBackend {
     /// What is outlined under a drag: an element or a list as a whole, or a list's row, a strip's tab
     /// or a source list's row by its index in there. For tests.
     pub fn drop_mark(&self) -> Option<(NodeId, Option<usize>)> {
-        if let Some(node) = self.laid.borrow().outlined {
+        if let Some(node) = self.laid.borrow().outline_shown {
             return Some((node, None));
         }
         let state = self.state.borrow();
         let row = self.lists.borrow().iter().find_map(|(node, p)| {
-            let list = state.nodes.get(node)?.props.downcast_ref::<nd_virtual::ListProps>()?;
-            Some((*node, list.handle.0.borrow().index_of(p.drop_shown?)))
+            let (row, _) = p.drop_shown.as_ref().filter(|drop| drop.outlined)?.row?;
+            Some((*node, list_props(state.nodes.get(node)?)?.handle.0.borrow().index_of(row)))
         });
-        let tab = || self.tab_seam.borrow().drop_on.iter().next().map(|(node, tab)| (*node, Some(*tab)));
+        let tab = || {
+            let seam = self.tab_seam.borrow();
+            seam.drop_shown
+                .iter()
+                .find_map(|(node, shown)| shown.slot.on.as_ref().map(|_| (*node, Some(shown.slot.index))))
+        };
         let source = || {
             self.drawn.borrow().iter().find_map(|(node, drawn)| {
                 let crate::nav::Drawn::Tree(tree) = &*drawn.borrow() else { return None };
-                let props = state.nodes.get(node)?.props.downcast_ref::<nd_components::SourceTreeProps>()?;
-                let row = tree.outlined()?;
-                Some((*node, props.nodes.iter().position(|n| n.id == row)))
+                let on = tree.drop_shown.as_ref()?.mark.slot.on.clone()?;
+                let props = source_props(state.nodes.get(node)?)?;
+                Some((*node, props.nodes.iter().position(|n| n.id == on)))
             })
         };
         row.or_else(tab).or_else(source)
     }
 
-    /// Where a drag over an `nd-virtual` list would drop: on the painted row under `at` that
-    /// [`drop_on`](nd_virtual::List::drop_on) lets take it, outlined, else into the slot between
-    /// rows, marked with a line. A grid drops on the cell under `at`. `None` when `node` is no
+    /// Where a drag over an `nd-virtual` list would drop ([`ListDrop::at`]). `None` when `node` is no
     /// list.
     fn list_drop_slot(&mut self, node: NodeId, at: Option<nd_core::Point>) -> Option<Option<nd_ui::DropSlot>> {
         let mut state = self.state.borrow_mut();
@@ -1116,73 +1128,137 @@ impl GpuiBackend {
         drop(state);
         let mut lists = self.lists.borrow_mut();
         let p = lists.entry(node).or_default();
-        p.drop_row = None;
-        p.drop_line = None;
-        let Some(at) = at else { return Some(None) };
-        let grid = props.kind == nd_virtual::ListKind::Grid;
-        let under = p
-            .painted
-            .iter()
-            .find(|(_, _, r)| {
-                let (x, y) = (at.x - r.origin.x, at.y - r.origin.y);
-                y >= 0. && y < r.size.height && (!grid || (x >= 0. && x < r.size.width))
-            })
-            .map(|(row, _, _)| *row);
-        let core = props.handle.0.borrow();
-        let on = |row: nd_virtual::RowId| Some(row.0.to_string().into());
-        let onto = under.filter(|row| props.drop_on.as_ref().is_some_and(|on| on.contains(row)));
-        if props.drop_whole && onto.is_none() {
-            return Some(Some(nd_ui::DropSlot::default()));
-        }
-        if grid || onto.is_some() {
-            let row =
-                if grid { under.filter(|row| props.drop_on.as_ref().is_none_or(|on| on.contains(row))) } else { onto };
-            p.drop_row = row;
-            let index = row.and_then(|r| core.index_of(r)).unwrap_or(core.len());
-            return Some(Some(nd_ui::DropSlot { parent: None, index, on: row.and_then(on) }));
-        }
-        let mut rows: Vec<(usize, f32, f32)> = p
-            .painted
-            .iter()
-            .filter_map(|(row, _, r)| Some((core.index_of(*row)?, r.origin.y, r.size.height)))
-            .collect();
-        rows.sort_by_key(|r| r.0);
-        let (index, line) = nd_virtual::drop_slot(&rows, at.y, core.len());
-        p.drop_line = line;
-        let key = under.filter(|_| props.drop_on.is_none());
-        Some(Some(nd_ui::DropSlot { parent: None, index, on: key.and_then(on) }))
+        p.drop = at.map(|at| ListDrop::at(&props, &p.painted, at));
+        Some(p.drop.as_ref().map(|drop| drop.mark.slot.clone()))
     }
 
     /// Where a drag over a drawn tab strip would drop: on the tab under `at`, outlined. `None`
     /// when `node` is no tab strip.
     fn tab_drop_slot(&mut self, node: NodeId, at: Option<nd_core::Point>) -> Option<Option<nd_ui::DropSlot>> {
         let mut state = self.state.borrow_mut();
-        let ids: Vec<nd_gpui::gpui::SharedString> = state
-            .nodes
-            .get(&node)?
-            .props
-            .downcast_ref::<nd_components::TabStripProps>()?
-            .tabs
-            .iter()
-            .map(|t| t.id.clone())
-            .collect();
+        let ids = tab_ids(state.nodes.get(&node)?)?;
         let windows: Vec<WindowId> = state.windows.keys().copied().collect();
         state.dirty.extend(windows);
         drop(state);
         let mut seam = self.tab_seam.borrow_mut();
-        let hit = at.and_then(|at| {
-            let layout = seam.strips.get(&node)?.borrow();
-            layout.tabs.iter().position(|r| crate::tab_bar::contains(r, at.x, at.y))
-        });
-        match hit {
-            Some(i) => seam.drop_on.insert(node, i),
+        let slot = at.map(|at| seam.drop_at(node, &ids, at));
+        match at.zip(slot.clone()) {
+            Some((at, slot)) => seam.drop_on.insert(node, DropMark { slot, at }),
             None => seam.drop_on.remove(&node),
         };
-        Some(at.map(|_| nd_ui::DropSlot {
-            parent: None,
-            index: hit.unwrap_or(ids.len()),
-            on: hit.map(|i| ids[i].clone()),
-        }))
+        Some(slot)
+    }
+
+    /// The button of a drag went up at `at` in `window`: what the screen marks there is what the drop
+    /// is on, however late nd hears of it.
+    pub(crate) fn drop_released(&self, window: WindowId, at: nd_core::Point) {
+        let released = self.marked_at(window, at).unwrap_or(Released::Nothing);
+        self.laid.borrow_mut().release = Some(released);
+        self.wake();
+    }
+
+    fn marked_at(&self, window: WindowId, at: nd_core::Point) -> Option<Released> {
+        let origin = |w| nd_ui::backend::Backend::window_state(self, w).and_then(|s| s.frame).map(|f| f.origin);
+        // In the coordinates of the window that `node` is in, and whether its tree is as painted.
+        let place = |node: NodeId| {
+            let w = self.window_of(node)?;
+            let painted = !self.laid.borrow().unpainted.contains(&w);
+            if w == window {
+                return Some((at, painted));
+            }
+            let (from, to) = (origin(window)?, origin(w)?);
+            Some((nd_core::Point { x: at.x + from.x - to.x, y: at.y + from.y - to.y }, painted))
+        };
+        // Lists tell their rows apart by height alone, so one beside another has to be ruled out.
+        let inside = |node: NodeId, at: nd_core::Point| {
+            self.bounds(node).is_some_and(|b| crate::tab_bar::contains(&b, at.x, at.y))
+        };
+        let whole = self.laid.borrow().outline_shown;
+        if let Some(node) = whole
+            && let Some((at, true)) = place(node)
+            && inside(node, at)
+        {
+            let list = self.state.borrow().nodes.get(&node).and_then(|n| list_props(n).cloned());
+            let lists = self.lists.borrow();
+            let list = list.zip(lists.get(&node));
+            if list.is_none_or(|(props, p)| {
+                let near = p.drop_shown.as_ref().is_some_and(|d| d.whole && d.mark.holds(at, None));
+                near || ListDrop::at(&props, &p.painted, at).whole
+            }) {
+                return Some(Released::Whole(node));
+            }
+        }
+        for (node, p) in self.lists.borrow().iter() {
+            let Some(shown) = p.drop_shown.as_ref().filter(|d| !d.whole) else { continue };
+            let Some((at, painted)) = place(*node) else { continue };
+            let Some(props) = self.state.borrow().nodes.get(node).and_then(|n| list_props(n).cloned()) else {
+                continue;
+            };
+            let now = inside(*node, at).then(|| ListDrop::at(&props, &p.painted, at).mark.slot);
+            if (painted || shown.row.is_some()) && shown.mark.holds(at, now.as_ref()) {
+                let (slot, row, generation) = (shown.mark.slot.clone(), shown.row, shown.generation);
+                return Some(Released::Row { node: *node, slot, row, generation });
+            }
+        }
+        for (node, drawn) in self.drawn.borrow().iter() {
+            let crate::nav::Drawn::Tree(tree) = &*drawn.borrow() else { continue };
+            let (Some(shown), Some((at, painted))) = (&tree.drop_shown, place(*node)) else { continue };
+            let state = self.state.borrow();
+            let Some(props) = state.nodes.get(node).and_then(source_props) else { continue };
+            let now = inside(*node, at).then(|| tree.drop_at(props, at).0);
+            let slot = shown.mark.slot.clone();
+            if (painted || slot.on.is_some()) && shown.mark.holds(at, now.as_ref()) {
+                let ids = props.nodes.iter().map(|n| n.id.clone()).collect();
+                return Some(Released::Source { node: *node, slot, ids });
+            }
+        }
+        let seam = self.tab_seam.borrow();
+        seam.drop_shown.iter().find_map(|(node, shown)| {
+            let (at, painted) = place(*node)?;
+            let ids = self.state.borrow().nodes.get(node).and_then(tab_ids)?;
+            let now = inside(*node, at).then(|| seam.drop_at(*node, &ids, at));
+            let holds = shown.holds(at, now.as_ref());
+            ((painted || shown.slot.on.is_some()) && holds)
+                .then(|| Released::Tab { node: *node, slot: shown.slot.clone() })
+        })
+    }
+
+    /// The release's place among the rows, tabs or items there are now. One that has gone, or a slot
+    /// between ones that changed, takes nothing.
+    fn released_slot(&self, released: Released) -> Option<(NodeId, Option<nd_ui::DropSlot>)> {
+        let state = self.state.borrow();
+        match released {
+            Released::Whole(node) => {
+                let list = state.nodes.get(&node).is_some_and(|n| list_props(n).is_some());
+                Some((node, list.then(nd_ui::DropSlot::default)))
+            }
+            Released::Row { node, slot, row, generation } => {
+                let props = list_props(state.nodes.get(&node)?)?;
+                let core = props.handle.0.borrow();
+                let index = match row {
+                    Some((row, was)) => core.index_of(row)? + slot.index - was,
+                    None if core.generation() == generation => slot.index,
+                    None => return None,
+                };
+                Some((node, Some(nd_ui::DropSlot { index, ..slot })))
+            }
+            Released::Source { node, slot, ids } => {
+                let props = source_props(state.nodes.get(&node)?)?;
+                let same = props.nodes.iter().map(|n| &n.id).eq(ids.iter());
+                let there = slot.on.as_ref().is_some_and(|on| props.nodes.iter().any(|n| n.id == *on));
+                let slot = if same { slot } else { crate::nav::onto(props, slot.on.as_ref().filter(|_| there)?)? };
+                Some((node, Some(slot)))
+            }
+            Released::Tab { node, slot } => {
+                let ids = tab_ids(state.nodes.get(&node)?)?;
+                let index = match &slot.on {
+                    Some(on) => ids.iter().position(|id| id == on)?,
+                    None => ids.len(),
+                };
+                Some((node, Some(nd_ui::DropSlot { index, ..slot })))
+            }
+            Released::Nothing => None,
+        }
     }
 
     /// Runs one input through the window's gesture router with the current tree and the bounds

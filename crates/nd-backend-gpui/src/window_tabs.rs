@@ -53,7 +53,19 @@ pub(crate) struct TabSeam {
     pub strips: HashMap<NodeId, LayoutSink>,
     pub scrolls: HashMap<NodeId, crate::tab_bar::TabScroll>,
     /// The tab a drag over each strip would drop on.
-    pub drop_on: HashMap<NodeId, usize>,
+    pub drop_on: HashMap<NodeId, crate::render::DropMark>,
+    /// What the last paint of each strip outlined for a drag.
+    pub drop_shown: HashMap<NodeId, crate::render::DropMark>,
+}
+
+impl TabSeam {
+    /// Where a drag at `at` would drop on the strip `node` of the tabs `ids`: on the tab under it.
+    pub fn drop_at(&self, node: NodeId, ids: &[SharedString], at: nd_core::Point) -> nd_ui::DropSlot {
+        let hit = self.strips.get(&node).and_then(|layout| {
+            layout.borrow().tabs.iter().position(|r| crate::tab_bar::contains(r, at.x, at.y)).filter(|i| *i < ids.len())
+        });
+        nd_ui::DropSlot { parent: None, index: hit.unwrap_or(ids.len()), on: hit.map(|i| ids[i].clone()) }
+    }
 }
 
 pub(crate) struct Surface {

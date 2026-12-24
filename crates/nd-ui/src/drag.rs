@@ -24,6 +24,7 @@ use nd_core::{NodeId, Point, Rect, Size, WindowId};
 use nd_gesture::{GesturePhase, KeyModifiers};
 use nd_gpui::gpui::SharedString;
 
+use crate::backend::DropRelease;
 use crate::events::EventQueue;
 use crate::{App, Window};
 
@@ -573,19 +574,59 @@ impl App {
     }
 
     /// Whether a release now drops nothing though a target that takes the drag's kind is there: it
-    /// refused the item, or it came under a still pointer and is not marked on screen yet.
+    /// refused the item, or it came under a still pointer and is not marked on screen yet. Once the
+    /// drag is over, whether its release was one of those.
     pub fn drag_refused(&self) -> bool {
-        self.drag.as_ref().is_some_and(|s| s.refused) || self.drag_unseen()
+        self.drag.as_ref().map_or(self.release_refused, |s| s.refused || s.unseen > 0)
     }
 
-    /// Whether the user has not seen yet where a release now would drop. Under a drag that scrolls
-    /// a list the mark goes from row to row, and a row the last paint outlined counts as seen.
-    fn drag_unseen(&self) -> bool {
-        self.drag.as_ref().filter(|s| s.unseen > 0).is_some_and(|s| {
-            let shown =
-                s.over.zip(s.slot.as_ref()).is_some_and(|((_, node), slot)| self.backend.drop_shown(node, slot));
-            s.scrolling.is_none() || !shown
-        })
+    /// Where a release drops: on what was marked on screen as the button went up, whatever came
+    /// under the pointer since. `now` is what is under it now, which only counts for a target that
+    /// marks nothing. `Err` when the drop is refused.
+    fn release_target(
+        &self,
+        release: DropRelease,
+        now: Option<(WindowId, NodeId, Option<DropSlot>)>,
+        item: &DragItem,
+    ) -> Result<Option<(WindowId, NodeId, Option<DropSlot>)>, ()> {
+        let tree_of = |node: NodeId| {
+            self.windows.iter().find_map(|(w, s)| s.tree.as_ref().filter(|t| !t.gone(node)).map(|tree| (*w, tree)))
+        };
+        match release {
+            DropRelease::Marked(node, slot) => match tree_of(node) {
+                Some((w, tree)) if !tree.refuses(node, item, slot.as_ref()) => Ok(Some((w, node, slot))),
+                _ => Err(()),
+            },
+            DropRelease::Unmarked => match now {
+                Some((_, node, slot)) if slot.is_some() || tree_of(node).is_some_and(|(_, t)| t.outlines(node)) => {
+                    Err(())
+                }
+                now => Ok(now),
+            },
+        }
+    }
+
+    /// Fixes the running drag on what its release drops on. Returns whether it is refused.
+    fn settle_release(&mut self, release: Option<DropRelease>) -> bool {
+        let Some(session) = self.drag.as_ref() else { return false };
+        let now = session.over.map(|(w, node)| (w, node, session.slot.clone()));
+        let marks = matches!(release, Some(DropRelease::Marked(..)));
+        let Some(release) = release else { return self.drag_refused() };
+        let Ok(target) = self.release_target(release, now, &session.item) else { return true };
+        if !marks {
+            return self.drag_refused();
+        }
+        let Some((w, node, slot)) = target else { return false };
+        if session.over != Some((w, node)) {
+            self.hover(None, Look::Moved);
+        }
+        if let Some(session) = self.drag.as_mut() {
+            session.over = Some((w, node));
+            session.slot = slot;
+            session.refused = false;
+            session.unseen = 0;
+        }
+        false
     }
 
     /// Escape ends the running drag, unless the backend owns it (its session takes the key).
@@ -662,20 +703,28 @@ impl App {
     /// Files from another app were let go at `at` in `window`, and are not known yet: what is
     /// under the pointer now is what they land on. [`App::held_files`] follows.
     pub fn hold_drop(&mut self, window: WindowId, at: Point, modifiers: KeyModifiers) {
+        let release = self.backend.take_drop_release();
         self.await_external_drag(window, at, modifiers);
-        let unseen = self.drag.as_ref().is_some_and(|s| s.unnamed) && self.drag_unseen();
+        let marked = matches!(release, Some(DropRelease::Marked(..)));
+        let unseen = !marked && self.drag.as_ref().is_some_and(|s| s.unnamed && s.unseen > 0);
         self.forget_awaited_drag();
         let item = DragItem::many(DragItem::FILES, std::iter::empty::<SharedString>());
-        let hit = self.target_of(window, at, &item.kind, None).map(|(node, local)| {
+        let hit = self.target_of(window, at, &item.kind, None).map(|(node, _)| {
             let slot = self.backend.drop_slot(node, Some(at), &item);
             let _ = self.backend.drop_slot(node, None, &item);
-            (node, local, slot)
+            (window, node, slot)
         });
+        let hit = match release {
+            Some(release) => self.release_target(release, hit, &item),
+            None => Ok(hit),
+        };
         let tree = self.windows.get(&window).and_then(|w| w.tree.as_ref());
-        let refused = hit
-            .as_ref()
-            .is_some_and(|(node, _, slot)| unseen || tree.is_some_and(|t| t.refuses(*node, &item, slot.as_ref())));
-        let on = hit.filter(|_| !refused).map(|(node, local, slot)| {
+        let refused = hit.as_ref().map_or(true, |hit| {
+            hit.as_ref()
+                .is_some_and(|(_, node, slot)| unseen || tree.is_some_and(|t| t.refuses(*node, &item, slot.as_ref())))
+        });
+        let on = hit.ok().flatten().filter(|_| !refused).map(|(_, node, slot)| {
+            let local = self.local(node, at);
             let drop = Dropped { item, position: at, local, source_window: window, slot, modifiers };
             let held = DropHeld { drop, files: DropFiles::awaited() };
             self.events().push(node, Box::new(held.clone()));
@@ -758,8 +807,10 @@ impl App {
     /// The pointer of the running drag was released at `at` in `window`'s coordinates. Returns
     /// whether a target took it.
     pub fn drag_released(&mut self, window: WindowId, at: Point) -> bool {
+        let release = self.backend.take_drop_release();
         self.drag_moved(window, at);
-        let refused = self.drag_refused();
+        let refused = self.settle_release(release);
+        self.release_refused = refused;
         if refused {
             self.hover(None, Look::Moved);
         }

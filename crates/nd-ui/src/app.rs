@@ -282,6 +282,8 @@ pub struct App {
     /// The drag and drop running now.
     pub(crate) drag: Option<crate::drag::Session>,
     pub(crate) held_drop: Option<crate::drag::HeldDrop>,
+    /// The last release was on a target, which did not get it.
+    pub(crate) release_refused: bool,
     /// The answer to another app's drop, for the target that hears of it now.
     pub(crate) drop_answer: Option<crate::DropAnswer>,
     /// Counts the drags that came from other apps, so a late answer goes to no drag but its own.
@@ -332,6 +334,7 @@ impl App {
             motion: crate::animation::MotionTokens::default(),
             drag: None,
             held_drop: None,
+            release_refused: false,
             drop_answer: None,
             external_drags: 0,
         }

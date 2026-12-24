@@ -25,7 +25,7 @@ use nd_gpui::gpui::{
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
 use nd_ui::prelude::*;
 use nd_ui::{DragItem, DragOver, DropSlot, Dropped, WindowId};
-use nd_virtual::{ListState, RowDropped, Selection, column, list, table};
+use nd_virtual::{ListState, RowDropped, Selection, column, grid, list, table};
 
 type Log = Rc<RefCell<Vec<String>>>;
 
@@ -361,7 +361,7 @@ fn rows_carry_files_out_of_the_window() {
     assert!(dragging(&r), "the row drags");
     r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Ended)]);
     assert!(dragging(&r), "a drag still inside the window handed nothing to the platform");
-    r.dispatch(vec![up(x, row_y(table, 4))]);
+    r.dispatch(vec![moved(x, row_y(table, 4)), up(x, row_y(table, 4))]);
     assert_eq!(r.take(), [r#"row Some(4) ["file-1"] alt false"#], "and drops inside the app as before");
 
     r.dispatch(vec![down(row_y(table, 2)), moved(x, row_y(table, 2) + 12.), moved(-20., row_y(table, 2))]);
@@ -596,9 +596,13 @@ impl Rig {
         ]);
     }
 
+    /// Files with no name yet come over `to` and are let go there.
     fn hold(&mut self, to: (f32, f32), modifiers: Modifiers) {
         let position = point(px(to.0), px(to.1));
-        self.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Held { position, modifiers })]);
+        self.dispatch(vec![
+            PlatformInput::FileDrop(FileDropEvent::Awaited(Some((position, modifiers)))),
+            PlatformInput::FileDrop(FileDropEvent::Held { position, modifiers }),
+        ]);
     }
 
     fn arrive(&mut self) {
@@ -907,10 +911,9 @@ fn a_drop_goes_where_the_outline_is() {
 }
 
 /// Rows that come and go under a pointer at rest take the outline along. A drop goes to the row
-/// outlined on screen or nowhere, whichever frame it falls in.
+/// outlined on screen, whichever frame it falls in.
 fn rows_that_change_under_a_drag_move_its_outline() {
     let to = (40., 60.);
-    let mut refused = 0;
     for (wait, shake) in (0..6).flat_map(|wait| [(wait, 0.), (wait, 1.)]) {
         let (mut r, _) = open_folder();
         r.drag_over(to);
@@ -920,21 +923,17 @@ fn rows_that_change_under_a_drag_move_its_outline() {
         let marked = r.marked().1.expect("a row is outlined");
         r.let_go((to.0 + shake, to.1));
         match r.take().as_slice() {
-            [] => refused += 1,
             [heard] => assert!(heard.starts_with(&format!("Some({marked}) ")), "{heard} with {marked} outlined"),
-            more => panic!("{more:?}"),
+            other => panic!("{other:?} with {marked} outlined"),
         }
         if wait == 5 {
             assert_eq!(marked, 0, "the row now under the pointer");
-            assert!(refused > 0, "one frame shows the new rows and the old outline");
         }
     }
 }
 
-/// While a drag at the edge scrolls the list, a drop goes to the folder outlined or nowhere, and
-/// mostly to the folder.
+/// While a drag at the edge scrolls the list, a drop goes to the folder outlined.
 fn a_drop_while_the_list_scrolls_goes_to_the_outlined_folder() {
-    let mut landed = 0;
     for wait in 0..16 {
         let (mut r, _) = open_folder();
         r.set_rows((0..200).map(|row| row * 2).collect());
@@ -945,15 +944,167 @@ fn a_drop_while_the_list_scrolls_goes_to_the_outlined_folder() {
         let marked = r.marked().1.expect("a row is outlined");
         r.let_go((40. + (wait % 2) as f32, 190.));
         match r.take().as_slice() {
-            [] => {}
-            [heard] => {
-                assert!(heard.starts_with(&format!("Some({marked}) ")), "{heard} with {marked} outlined");
-                landed += 1;
-            }
-            more => panic!("{more:?}"),
+            [heard] => assert!(heard.starts_with(&format!("Some({marked}) ")), "{heard} with {marked} outlined"),
+            other => panic!("{other:?} with {marked} outlined"),
         }
     }
-    assert!(landed >= 10, "{landed} of 16 landed");
+}
+
+/// Folders in each of the views that take drops, all taller than the window.
+struct Views {
+    kind: &'static str,
+    list: ListState<u32>,
+    beside: ListState<u32>,
+    log: Log,
+}
+
+const VIEWS: [&str; 5] = ["list", "table", "grid", "column", "source list"];
+
+impl Render for Views {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let (log, opened) = (self.log.clone(), self.log.clone());
+        let cell = |row: u32| div().h(px(24.)).child(format!("Row {row}"));
+        let view = match self.kind {
+            "source list" => {
+                let rows = self.list.items();
+                let items: Vec<_> = rows.iter().map(|k| source_item(k.to_string(), format!("Row {k}"))).collect();
+                let places = source_list("view").section("Places", items);
+                let places = places.drops_onto_rows().accepts_drops([DragItem::FILES]);
+                let places = places.on_drop(move |e: &Dropped, _, _| {
+                    let on = e.slot.as_ref().and_then(|s| s.on.clone());
+                    log.borrow_mut().push(on.map_or("none".into(), |on| on.to_string()))
+                });
+                return div().size_full().child(places).into_any_element();
+            }
+            "table" => {
+                table("view", &self.list, vec![column("name", "Name").width(200.)], move |row: u32, _, _, _| cell(row))
+            }
+            "grid" => grid("view", &self.list, (px(60.), px(40.)), move |row: u32, _, _| cell(row)),
+            _ => list("view", &self.list, move |row: u32, _, _| cell(row)),
+        };
+        let view = view
+            .size_full()
+            .drop_on(|row| row % 2 == 0)
+            .accepts_drops([DragItem::FILES])
+            .on_spring_load(move |row, _, _| opened.borrow_mut().push(format!("opens {row}")))
+            .on_drop(move |e: &RowDropped<u32>, _, _| {
+                log.borrow_mut().push(e.key.map_or("none".into(), |key| key.to_string()))
+            });
+        if self.kind != "column" {
+            return view.into_any_element();
+        }
+        let beside = list("beside", &self.beside, move |row: u32, _, _| cell(row)).size_full();
+        h_flex()
+            .size_full()
+            .child(div().w(px(20.)).h_full().child(beside))
+            .child(div().w(px(200.)).h_full().child(view))
+            .into_any_element()
+    }
+}
+
+fn open_views(kind: &'static str) -> Rig {
+    let mut cx = headless();
+    let log = Log::default();
+    let l = log.clone();
+    let mut opened = None;
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+            let options = WindowOptions::main("views").size(size(px(240.), px(200.)));
+            let handle = app.open_window(options, |_, cx| {
+                cx.new(|cx| {
+                    let [mut list, mut beside] = [ListState::new(cx), ListState::new(cx)];
+                    list.set_items((0..400).map(|row| row * 2), cx);
+                    beside.set_items(0..400, cx);
+                    Views { kind, list, beside, log: l }
+                })
+            });
+            opened = Some((handle.id(), handle.root().clone()));
+        })
+    });
+    let (window, view) = opened.expect("window");
+    let fallback: Fallback = Rc::default();
+    let f = fallback.clone();
+    host.backend().on_file_drop(move |_, paths, _| f.borrow_mut().push(paths));
+    frames(&mut cx, &host, 6);
+    let list = host.read(|app| view.read(app).list.clone());
+    Rig { cx, host, window, list, log, fallback, over: Rc::default() }
+}
+
+impl Rig {
+    /// The folder outlined in the view.
+    fn outlined(&self, kind: &str) -> Option<String> {
+        let (_, row) = self.host.backend().drop_mark()?;
+        // The header of the section is the first item of a source list.
+        Some(self.list.items().get(row? - usize::from(kind == "source list"))?.to_string())
+    }
+
+    /// Sends `events` with the screen drawn `draws` times before nd hears of them.
+    fn drawn_first(&mut self, events: Vec<FileDropEvent>, draws: usize) {
+        let handle = self.host.window_handle(self.window).expect("gpui window");
+        self.cx.update(|cx| {
+            for event in events {
+                let _ = handle.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::FileDrop(event), cx));
+            }
+            for _ in 0..draws {
+                std::thread::sleep(Duration::from_millis(16));
+                self.host.draw(cx);
+            }
+        });
+        frames(&mut self.cx, &self.host, 3);
+    }
+}
+
+/// Every view that scrolls under a drag drops on the folder outlined as the button went up, also when
+/// the screen is drawn again before nd hears of the release.
+fn a_release_while_a_view_scrolls_keeps_its_folder() {
+    for (kind, draws) in VIEWS.into_iter().flat_map(|kind| [(kind, 0), (kind, 1), (kind, 6)]) {
+        let mut r = open_views(kind);
+        let to = (40., 190.);
+        r.drag_over(to);
+        let first = r.outlined(kind);
+        frames(&mut r.cx, &r.host, 40);
+        // The space between the cells of a grid comes by too.
+        r.until("a folder is outlined", |r| r.outlined(kind).is_some());
+        let marked = r.outlined(kind).expect("a folder is outlined");
+        assert_ne!(first.as_ref(), Some(&marked), "{kind} scrolls");
+        r.drawn_first(vec![FileDropEvent::Submit { position: point(px(to.0), px(to.1)) }], draws);
+        assert_eq!(r.take(), [marked], "{kind}, {draws} draws");
+        assert!(r.fallback.borrow().is_empty());
+    }
+}
+
+/// A folder due to open under a drag that is let go on it takes the drop and stays shut.
+fn a_release_on_a_folder_about_to_open_drops_on_it() {
+    let mut r = open_views("list");
+    let to = (40., 60.);
+    r.drag_over(to);
+    let marked = r.outlined("list").expect("a folder is outlined");
+    std::thread::sleep(Duration::from_secs_f64(nd_ui::SPRING_LOAD_DELAY + 0.1));
+    r.drawn_first(vec![FileDropEvent::Submit { position: point(px(to.0), px(to.1)) }], 3);
+    assert_eq!(r.take(), [marked]);
+}
+
+/// A folder the pointer came to with no frame to outline it gets nothing, nor does the window.
+fn a_release_on_a_folder_never_outlined_drops_nothing() {
+    for kind in VIEWS {
+        let mut r = open_views(kind);
+        r.drag_over((40., 60.));
+        assert!(r.outlined(kind).is_some());
+        let position = point(px(40.), px(140.));
+        r.drawn_first(vec![FileDropEvent::Pending { position }, FileDropEvent::Submit { position }], 2);
+        assert!(r.take().is_empty(), "{kind}");
+        assert!(r.fallback.borrow().is_empty());
+        assert_eq!(r.outlined(kind), None, "{kind}: the drag is over");
+        r.files(&["/tmp/a.txt"], (40., 140.));
+        assert_eq!(r.take().len(), 1, "{kind}: the next drag drops as ever");
+    }
+
+    let mut r = open_views("column");
+    r.drag_over((40., 60.));
+    assert!(r.outlined("column").is_some());
+    let position = point(px(5.), px(60.));
+    r.drawn_first(vec![FileDropEvent::Pending { position }, FileDropEvent::Submit { position }], 2);
+    assert!(r.take().is_empty(), "the column beside it, at the height of the folder outlined");
 }
 
 /// Files whose names are still to come show where they would land. The ones the other app could not
@@ -1112,6 +1263,18 @@ fn main() {
         (
             "gpui_drops::a_drop_while_the_list_scrolls_goes_to_the_outlined_folder",
             a_drop_while_the_list_scrolls_goes_to_the_outlined_folder,
+        ),
+        (
+            "gpui_drops::a_release_while_a_view_scrolls_keeps_its_folder",
+            a_release_while_a_view_scrolls_keeps_its_folder,
+        ),
+        (
+            "gpui_drops::a_release_on_a_folder_about_to_open_drops_on_it",
+            a_release_on_a_folder_about_to_open_drops_on_it,
+        ),
+        (
+            "gpui_drops::a_release_on_a_folder_never_outlined_drops_nothing",
+            a_release_on_a_folder_never_outlined_drops_nothing,
         ),
         (
             "gpui_drops::files_without_names_are_outlined_and_the_missing_counted",

@@ -1404,9 +1404,7 @@ fn row_drag_listener(drawn: &Rc<RefCell<Drawn>>, emit: &Emit, wake: &crate::back
                         wake(cx);
                     }
                     t.press = None;
-                    t.slot = None;
-                    t.onto = None;
-                    t.pointer = None;
+                    t.drop = None;
                     window.refresh();
                     return;
                 }
@@ -1430,9 +1428,7 @@ fn row_drag_listener(drawn: &Rc<RefCell<Drawn>>, emit: &Emit, wake: &crate::back
                 }
                 let Drawn::Tree(t) = &mut *drawn.borrow_mut() else { return };
                 let Some(press) = t.press.take() else { return };
-                t.slot = None;
-                t.onto = None;
-                t.pointer = None;
+                t.drop = None;
                 if press.dragging {
                     emit.emit(drag_source(&press.item, nd_ui::GesturePhase::Ended, event.position, &event.modifiers));
                     wake(cx);
@@ -1944,12 +1940,10 @@ pub(crate) struct TreeDrawn {
     pub rows: HashMap<SharedString, gpui::Bounds<Pixels>>,
     /// Each row action button's bounds in the window as last laid out, by row and action id.
     pub actions: HashMap<(SharedString, SharedString), gpui::Bounds<Pixels>>,
-    /// The line marking where a drag over the list lands: its left end and width.
-    pub slot: Option<(gpui::Point<Pixels>, Pixels)>,
-    /// The row a drag over the list lands on, outlined instead of a slot line.
-    pub onto: Option<gpui::Bounds<Pixels>>,
-    /// Where a drag over the list is, in the window: near an edge the list scrolls.
-    pub pointer: Option<gpui::Point<Pixels>>,
+    /// Where a drag over the list lands. Near an edge the list scrolls.
+    pub drop: Option<TreeDrop>,
+    /// What the last paint marked for a drag.
+    pub drop_shown: Option<TreeDrop>,
     /// Each row's artwork load, by id, while the row has artwork.
     pub art: HashMap<SharedString, Rc<RefCell<crate::media::image::Picture>>>,
     pub motion: TreeMotion,
@@ -1985,52 +1979,98 @@ pub(crate) fn drag_source(
 }
 
 impl TreeDrawn {
-    /// The row a drag outlines.
-    pub(crate) fn outlined(&self) -> Option<SharedString> {
-        let onto = self.onto?;
-        self.rows.iter().find(|(_, row)| **row == onto).map(|(id, _)| id.clone())
-    }
-
-    /// Where a drag at `at` (window coordinates) lands among `props`' rows, with the slot line
-    /// placed there.
-    pub(crate) fn drop_slot(&mut self, props: &SourceTreeProps, at: nd_core::Point) -> nd_ui::DropSlot {
+    /// Where a drag at `at` (window coordinates) lands among `props`' rows as last laid out, and what
+    /// marks it.
+    pub(crate) fn drop_at(&self, props: &SourceTreeProps, at: nd_core::Point) -> (nd_ui::DropSlot, TreeMark) {
         let index = SourceIndex::new(&props.nodes);
         let visible = index.visible(&props.nodes);
         let y = px(at.y);
-        self.pointer = Some(point(px(at.x), y));
         let rows: Vec<(usize, gpui::Bounds<Pixels>)> =
             visible.iter().filter_map(|(i, _)| Some((*i, *self.rows.get(&props.nodes[*i].id)?))).collect();
         let inside = rows.first().zip(rows.last()).is_some_and(|(a, z)| y >= a.1.top() && y < z.1.bottom());
         // Between two rows there can be a gap, which is the nearer one's.
         let away = |b: &gpui::Bounds<Pixels>| (b.top() - y).max(y - b.bottom()).max(px(0.));
         let over = rows.iter().filter(|_| inside).min_by(|a, b| away(&a.1).as_f32().total_cmp(&away(&b.1).as_f32()));
-        self.onto = None;
+        let line = |i: usize, below: bool| TreeMark::Line { row: props.nodes[i].id.clone(), below };
         if let Some((i, b)) = over
             && props.lands_on(*i, ((y - b.top()) / b.size.height.max(px(1.))) as f32)
         {
-            self.slot = None;
-            self.onto = Some(*b);
             let row = visible.iter().position(|(v, _)| v == i);
             let between = index.drop_slot(&props.nodes, &visible, row, true);
-            return nd_ui::DropSlot { on: Some(props.nodes[*i].id.clone()), ..between };
+            return (nd_ui::DropSlot { on: Some(props.nodes[*i].id.clone()), ..between }, TreeMark::Row);
         }
-        let (row, upper, line) = match over {
+        let (row, upper, mark) = match over {
             Some((i, b)) => {
                 let upper = y < b.center().y;
                 let below = !upper || props.nodes[*i].section;
-                let line_y = if below { b.bottom() } else { b.top() };
-                (visible.iter().position(|(v, _)| v == i), upper, Some((point(b.left(), line_y), b.size.width)))
+                (visible.iter().position(|(v, _)| v == i), upper, line(*i, below))
             }
             None => match rows.first() {
-                Some((_, first)) if y < first.top() => {
-                    (Some(0), true, Some((point(first.left(), first.top()), first.size.width)))
-                }
-                _ => (None, false, rows.last().map(|(_, b)| (point(b.left(), b.bottom()), b.size.width))),
+                Some((i, first)) if y < first.top() => (Some(0), true, line(*i, false)),
+                _ => (None, false, rows.last().map_or(TreeMark::None, |(i, _)| line(*i, true))),
             },
         };
-        self.slot = line;
-        index.drop_slot(&props.nodes, &visible, row, upper)
+        (index.drop_slot(&props.nodes, &visible, row, upper), mark)
     }
+
+    /// The drag is at `at`, or no longer over the list. Returns where it lands.
+    pub(crate) fn drag_over(&mut self, props: &SourceTreeProps, at: Option<nd_core::Point>) -> Option<nd_ui::DropSlot> {
+        self.drop = at.map(|at| {
+            let (slot, shape) = self.drop_at(props, at);
+            TreeDrop { mark: crate::render::DropMark { slot, at }, shape }
+        });
+        self.drop.as_ref().map(|drop| drop.mark.slot.clone())
+    }
+
+    /// Marks where a drag lands on the rows this frame laid out. Returns whether they moved away
+    /// from under it.
+    fn paint_drop(&mut self, props: &SourceTreeProps, accent: Hsla, radius: Pixels, window: &mut gpui::Window) -> bool {
+        self.drop_shown = self.drop.clone().filter(|drop| {
+            let row = match &drop.shape {
+                TreeMark::Row => drop.mark.slot.on.as_ref(),
+                TreeMark::Line { row, .. } => Some(row),
+                TreeMark::None => return true,
+            };
+            let row = row.filter(|id| props.nodes.iter().any(|n| n.id == **id));
+            let Some(b) = row.and_then(|id| self.rows.get(id)).copied() else { return false };
+            match &drop.shape {
+                TreeMark::Line { below, .. } => {
+                    let y = if *below { b.bottom() } else { b.top() };
+                    let line = gpui::Bounds::new(point(b.left(), y - px(1.)), gpui::size(b.size.width, px(2.)));
+                    window.paint_quad(gpui::fill(line, accent).corner_radii(px(1.)));
+                }
+                _ => window.paint_quad(crate::render::drop_ring(b, accent, radius)),
+            }
+            true
+        });
+        self.drop.as_ref().is_some_and(|drop| self.drop_at(props, drop.mark.at).0 != drop.mark.slot)
+    }
+}
+
+/// Where a drag over a source list lands.
+#[derive(Clone)]
+pub(crate) struct TreeDrop {
+    pub mark: crate::render::DropMark,
+    shape: TreeMark,
+}
+
+/// What marks where a drag over a source list lands.
+#[derive(Clone)]
+pub(crate) enum TreeMark {
+    /// The row it is on is outlined.
+    Row,
+    /// A line along the top of a row, or `below` it.
+    Line { row: SharedString, below: bool },
+    /// The list has no rows.
+    None,
+}
+
+/// The slot of a drop on the row `id`.
+pub(crate) fn onto(props: &SourceTreeProps, id: &SharedString) -> Option<nd_ui::DropSlot> {
+    let index = SourceIndex::new(&props.nodes);
+    let visible = index.visible(&props.nodes);
+    let row = visible.iter().position(|(i, _)| props.nodes[*i].id == *id)?;
+    Some(nd_ui::DropSlot { on: Some(id.clone()), ..index.drop_slot(&props.nodes, &visible, Some(row), true) })
 }
 
 pub(crate) type DrawnMap = Rc<RefCell<HashMap<NodeId, Rc<RefCell<Drawn>>>>>;
@@ -2399,20 +2439,18 @@ impl Build<'_> {
                 .entry(id)
                 .or_insert_with(|| Rc::new(RefCell::new(Drawn::Tree(TreeDrawn::default()))))
                 .clone();
-            let (hovered, slot, onto, preview, motion, pointer) = match &*drawn.borrow() {
+            let (hovered, preview, motion, pointer) = match &*drawn.borrow() {
                 Drawn::Tree(t) => (
                     t.hovered.clone(),
-                    t.slot,
-                    t.onto,
                     t.press.as_ref().filter(|p| p.dragging).map(|p| (p.title.clone(), p.at - p.grab, p.width)),
                     t.motion.clone(),
-                    t.pointer,
+                    t.drop.as_ref().map(|drop| drop.mark.at.y),
                 ),
-                _ => (None, None, None, None, TreeMotion::default(), None),
+                _ => (None, None, TreeMotion::default(), None),
             };
             if !props.fit_rows
                 && let Some(pointer) = pointer
-                && self.backend.scrollbars.autoscroll(id, pointer.y)
+                && self.backend.scrollbars.autoscroll(id, px(pointer))
             {
                 window.request_animation_frame();
             }
@@ -2420,7 +2458,7 @@ impl Build<'_> {
             let frame = motion.frame(&props.nodes, props.selected.as_ref(), self.time, reduce);
             let listener = props.drag_kind.is_some().then(|| row_drag_listener(&drawn, &emit, &wake));
             let art = self.source_art(&drawn, props, window, cx);
-            let tree = drawn.clone();
+            let (tree, drawn_tree) = (drawn.clone(), drawn.clone());
             let bounds = self.backend.bounds.clone();
             let scaffold = self.narrow_scaffold_of(node);
             let backend = self.backend.clone();
@@ -2491,6 +2529,16 @@ impl Build<'_> {
                 }
                 wake(cx);
             });
+            let (over, laid, all) = (drawn_tree, self.backend.laid.clone(), props.clone());
+            let (accent, radius) = (theme.accent, theme.radius.md);
+            let marks_drop = crate::render::over_all(move |window, _| {
+                if let Drawn::Tree(t) = &mut *over.borrow_mut()
+                    && t.paint_drop(&all, accent, radius, window)
+                {
+                    laid.borrow_mut().drag_stale = true;
+                    window.request_animation_frame();
+                }
+            });
             let mut style = div();
             gpui::Refineable::refine(style.style(), &props.style);
             let editor = node.children.first().map(|c| self.node(*c, window, cx));
@@ -2517,21 +2565,7 @@ impl Build<'_> {
                     } else {
                         self.scrolled(id, tree, crate::scrollbar::Fit::Fill, window)
                     })
-                    .children(slot.map(|(at, width)| {
-                        let line = div().w(width).h(px(2.)).rounded(px(1.)).bg(theme.accent);
-                        deferred(anchored().position(point(at.x, at.y - px(1.))).child(line))
-                            .with_priority(crate::overlay::PANEL_PRIORITY)
-                    }))
-                    .children(onto.map(|b| {
-                        let ring = div()
-                            .w(b.size.width)
-                            .h(b.size.height)
-                            .rounded(theme.radius.md)
-                            .border_2()
-                            .border_color(theme.accent);
-                        deferred(anchored().position(b.origin).child(ring))
-                            .with_priority(crate::overlay::PANEL_PRIORITY)
-                    }))
+                    .child(marks_drop)
                     .children(
                         preview
                             .map(|(title, at, width)| crate::tab_bar::drag_preview(&title, theme, at, width.as_f32())),

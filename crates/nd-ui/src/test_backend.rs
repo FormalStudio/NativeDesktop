@@ -53,7 +53,7 @@ pub struct TestBackend {
     settled: Vec<bool>,
     outlined: Option<NodeId>,
     slots: HashMap<NodeId, crate::DropSlot>,
-    shown: Option<crate::DropSlot>,
+    release: Option<crate::backend::DropRelease>,
     drag_stale: bool,
     drag_scrolls: bool,
     /// The windows opened so far, when the test opens them itself.
@@ -87,7 +87,7 @@ impl TestBackend {
             settled: Vec::new(),
             outlined: None,
             slots: HashMap::new(),
-            shown: None,
+            release: None,
             drag_stale: false,
             drag_scrolls: false,
             hosted: None,
@@ -121,9 +121,9 @@ impl TestBackend {
         self.drag_stale = true;
     }
 
-    /// The slot whose item the last paint outlined.
-    pub fn set_drop_shown(&mut self, slot: crate::DropSlot) {
-        self.shown = Some(slot);
+    /// What the screen showed as the button of the drag goes up.
+    pub fn set_drop_release(&mut self, release: crate::backend::DropRelease) {
+        self.release = Some(release);
     }
 
     /// Whether a drag is held where it scrolls what is under it.
@@ -517,8 +517,8 @@ impl Backend for TestBackend {
         at.and_then(|_| self.slots.get(&node).cloned())
     }
 
-    fn drop_shown(&self, _node: NodeId, slot: &crate::DropSlot) -> bool {
-        self.shown.as_ref() == Some(slot)
+    fn take_drop_release(&mut self) -> Option<crate::backend::DropRelease> {
+        self.release.take()
     }
 
     fn take_drag_stale(&mut self) -> bool {

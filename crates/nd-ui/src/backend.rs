@@ -195,6 +195,15 @@ pub struct BoundaryInsets {
     pub left: f32,
 }
 
+/// What the last paint before a release showed the drag would drop on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DropRelease {
+    /// This node, or this place in it. The drop goes there whatever is under the pointer by now.
+    Marked(NodeId, Option<crate::DropSlot>),
+    /// Nothing under the pointer was marked: a target that marks what it takes gets no drop.
+    Unmarked,
+}
+
 /// A window-level request from the app, outside any transaction.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -361,9 +370,10 @@ pub trait Backend: Any {
     /// Outlines `node`, which a drag would drop on as a whole, and nothing else.
     fn drop_outline(&mut self, _node: Option<NodeId>) {}
 
-    /// Whether the last paint of `node` outlined the item `slot` is on.
-    fn drop_shown(&self, _node: NodeId, _slot: &crate::DropSlot) -> bool {
-        false
+    /// What was marked on screen as the button of the drag being released went up, once. `None`
+    /// where the release arrives with nothing drawn since, and is resolved where the pointer is.
+    fn take_drop_release(&mut self) -> Option<DropRelease> {
+        None
     }
 
     /// Whether what is under a drag changed on screen since the last call, by a paint alone.
