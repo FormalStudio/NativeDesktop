@@ -5,7 +5,7 @@ use wayland_backend::client::ObjectId;
 use wayland_client::protocol::{wl_output::WlOutput, wl_surface::WlSurface};
 use wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
 
-use super::{WaylandClientStatePtr, serial::SerialKind, window::WaylandWindowStatePtr};
+use super::{WaylandClientStatePtr, serial::PointerPress, window::WaylandWindowStatePtr};
 
 /// The protocol object that gives a window's `wl_surface` its role. GPUI makes the requests every
 /// role has; the application keeps the object too and makes the rest of its requests itself.
@@ -49,14 +49,21 @@ pub struct SurfaceRoleEvents {
     client: WaylandClientStatePtr,
     surface: ObjectId,
     executor: ForegroundExecutor,
+    pointer_press: PointerPress,
 }
 
 impl SurfaceRoleEvents {
-    pub(super) fn new(client: WaylandClientStatePtr, surface: ObjectId, executor: ForegroundExecutor) -> Self {
+    pub(super) fn new(
+        client: WaylandClientStatePtr,
+        surface: ObjectId,
+        executor: ForegroundExecutor,
+        pointer_press: PointerPress,
+    ) -> Self {
         Self {
             client,
             surface,
             executor,
+            pointer_press,
         }
     }
 
@@ -85,9 +92,7 @@ impl SurfaceRoleEvents {
 
     /// The serial of the last pointer press, for requests that need one, such as starting a drag.
     pub fn press_serial(&self) -> Option<u32> {
-        let client = self.client.try_get_client()?;
-        let serial = client.try_borrow().ok()?.serial_tracker.get(SerialKind::MousePress);
-        Some(serial.as_raw()).filter(|serial| *serial != 0)
+        self.pointer_press.serial()
     }
 
     fn send(&self, event: impl FnOnce(WaylandWindowStatePtr) + 'static) {

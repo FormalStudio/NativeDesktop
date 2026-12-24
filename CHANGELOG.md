@@ -9,7 +9,8 @@ and the one it moves to.
   set of pipelines, and a window allocates its path textures once it draws a path.
 
 - On Wayland a window hidden for 10 seconds gives its buffers back and draws again when it is
-  visible. `window.set_prewarmed(true)` on the GPUI window keeps one drawing while it is hidden.
+  visible. A window with `window.set_prewarmed(true)` keeps them, so it shows a picture at once: a new
+  one if the compositor asked for frames meanwhile, otherwise the one from before.
 
 - `nd_gpui::gpui_linux::surface_role` opens a GPUI window whose Wayland surface role is the app's
   own protocol object, for a shell with a protocol of its own.

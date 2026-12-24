@@ -2921,16 +2921,13 @@ impl WgpuRenderer {
             // may need more time to come back (e.g. after suspend/resume).
             std::thread::sleep(std::time::Duration::from_millis(350));
 
-            let (mut new_context, surface) = WgpuContext::new_with_surface(
+            let (new_context, surface) = WgpuContext::new_with_surface(
                 || Box::new(window.clone()),
                 |instance| create_surface_on(instance, display_handle, window_handle.as_raw()),
                 &config,
                 self.compositor_gpu,
                 true,
             )?;
-            // The windows keep the atlas they hold, so the new context takes it over.
-            self.atlas.handle_device_lost(&new_context);
-            new_context.atlas = Arc::clone(self.atlas.shared());
             *gpu_context.borrow_mut() = Some(new_context);
             surface
         } else {
@@ -2944,6 +2941,8 @@ impl WgpuRenderer {
         let context = ctx_ref.as_ref().expect("context should exist");
 
         self.state = RendererState::Released;
+        // The window holds the atlas too, so it is moved rather than replaced.
+        self.atlas.handle_device_lost(context);
 
         let (is_bgr, corner_radius) = (self.is_bgr, self.corner_radius);
         *self = Self::new_internal(
@@ -3006,7 +3005,13 @@ impl WgpuHeadlessRenderer {
         // The device may be shared with earlier renderers; observe only errors raised from
         // here on, including any while this renderer builds its pipelines.
         let observed_error_generation = context.errors().current_generation();
-        let atlas = Arc::new(WgpuAtlas::from_context(&context));
+        // Renderers of one process share the device, but each has a text system of its own whose
+        // font ids name other fonts than the next one's.
+        let atlas = Arc::new(WgpuAtlas::new(
+            context.device.clone(),
+            context.queue.clone(),
+            context.color_texture_format(),
+        ));
         let core = WgpuRendererCore::new(
             &context,
             atlas,
@@ -3448,6 +3453,53 @@ mod tests {
         assert_pixel(&image, 24, 16, RED);
         assert_pixel(&image, 40, 16, BLUE);
         assert_pixel(&image, 56, 16, BLUE);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn headless_renderers_keep_their_own_tiles() -> anyhow::Result<()> {
+        use gpui::{AtlasKey, ImageId, PolychromeSprite, RenderImageParams};
+
+        let size = device_size(32, 32);
+        let bounds = Bounds {
+            origin: Point::default(),
+            size: Size {
+                width: ScaledPixels(32.0),
+                height: ScaledPixels(32.0),
+            },
+        };
+        // Both renderers stay open: with a tile per process, the second would find the first's.
+        let mut renderers = [
+            (WgpuHeadlessRenderer::new()?, [0, 0, 255, 255], RED),
+            (WgpuHeadlessRenderer::new()?, [255, 0, 0, 255], BLUE),
+        ];
+        for (renderer, bgra, expected) in &mut renderers {
+            let key = AtlasKey::Image(RenderImageParams {
+                image_id: ImageId(1),
+                frame_index: 0,
+            });
+            let tile = renderer
+                .sprite_atlas()
+                .get_or_insert_with(key, &mut || {
+                    Ok(Some((size, std::borrow::Cow::Owned(bgra.repeat(32 * 32)))))
+                })?
+                .expect("an image");
+            let mut scene = Scene::default();
+            scene.insert_primitive(PolychromeSprite {
+                order: 0,
+                pad: 0,
+                grayscale: false.into(),
+                opacity: 1.0,
+                bounds,
+                content_mask: ContentMask { bounds },
+                corner_radii: Corners::default(),
+                tile,
+            });
+            scene.finish();
+            let image = renderer.render_scene_to_image(&scene, size)?;
+            assert_pixel(&image, 16, 16, *expected);
+        }
         Ok(())
     }
 

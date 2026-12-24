@@ -34,7 +34,7 @@ use wayland_protocols::{
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
-use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::SerialKind,
+use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::{PointerPress, SerialKind},
     surface_role::{SurfaceRoleConstructor, SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject},
 };
 use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
@@ -446,6 +446,7 @@ impl WaylandSurfaceState {
         popup_grab: Option<(u32, wl_seat::WlSeat)>,
         target_output: Option<wl_output::WlOutput>,
         client: &WaylandClientStatePtr,
+        pointer_press: PointerPress,
     ) -> anyhow::Result<Self> {
         if let WindowKind::SurfaceRole(role) = &params.kind {
             let constructor = role
@@ -456,7 +457,7 @@ impl WaylandSurfaceState {
                 surface: surface.clone(),
                 output: target_output,
                 size: params.bounds.size,
-                events: SurfaceRoleEvents::new(client.clone(), surface.id(), globals.executor.clone()),
+                events: SurfaceRoleEvents::new(client.clone(), surface.id(), globals.executor.clone(), pointer_press),
             })
             .with_context(|| format!("surface role {:?}", role.name()))?;
             return Ok(WaylandSurfaceState::Role(object));
@@ -1295,6 +1296,7 @@ impl WaylandWindow {
         parent: Option<WaylandWindowStatePtr>,
         popup_grab: Option<(u32, wl_seat::WlSeat)>,
         target_output: Option<wl_output::WlOutput>,
+        pointer_press: PointerPress,
     ) -> anyhow::Result<(Self, ObjectId)> {
         let surface = globals.compositor.create_surface(&globals.qh, ());
         let surface_state = WaylandSurfaceState::new(
@@ -1305,6 +1307,7 @@ impl WaylandWindow {
             popup_grab,
             target_output,
             &client,
+            pointer_press,
         )
         .inspect_err(|_| surface.destroy())?;
 
@@ -1904,6 +1907,13 @@ impl WaylandWindowStatePtr {
     fn count_down_hidden_swapchain(&self) {
         let mut state = self.state.borrow_mut();
         if state.visibility == WindowVisibility::Hidden && !state.prewarmed {
+            // Choosing the GPU gives the process's first window a swapchain before it draws.
+            if state.can_go_without_buffer()
+                && !state.presentation.has_presented()
+                && let Some(renderer) = &mut state.renderer
+            {
+                renderer.unconfigure_surface();
+            }
             state.hidden_since = Some(Instant::now());
             state.client.schedule_swapchain_release(&state.surface.id());
         }

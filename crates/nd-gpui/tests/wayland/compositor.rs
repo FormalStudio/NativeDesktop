@@ -1,0 +1,346 @@
+//! A Wayland compositor in a thread, with what a GPUI window needs and a log of what it was sent.
+//! It draws nothing: a commit's buffer is copied and released at once.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::os::unix::fs::FileExt;
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use wayland_protocols::xdg::shell::server::{
+    xdg_popup::XdgPopup,
+    xdg_positioner::XdgPositioner,
+    xdg_surface::{self, XdgSurface},
+    xdg_toplevel::{self, XdgToplevel},
+    xdg_wm_base::{self, XdgWmBase},
+};
+use wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
+use wayland_server::protocol::{
+    wl_buffer::{self, WlBuffer},
+    wl_callback::WlCallback,
+    wl_compositor::{self, WlCompositor},
+    wl_keyboard::WlKeyboard,
+    wl_pointer::{self, WlPointer},
+    wl_region::WlRegion,
+    wl_seat::{self, WlSeat},
+    wl_shm::{self, WlShm},
+    wl_shm_pool::{self, WlShmPool},
+    wl_surface::{self, WlSurface},
+    wl_touch::WlTouch,
+};
+use wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource};
+
+/// The last picture of a surface, in rows of BGRA.
+#[derive(Clone)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pixels: Vec<u8>,
+}
+
+impl Picture {
+    /// Red, green and blue at a pixel.
+    pub fn at(&self, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * self.width + x) * 4) as usize;
+        [self.pixels[i + 2], self.pixels[i + 1], self.pixels[i]]
+    }
+}
+
+/// What a surface was sent, keyed by its protocol id, which client and compositor share.
+#[derive(Clone, Default)]
+pub struct Surface {
+    pub pictures: usize,
+    pub last: Option<Picture>,
+    pub acked: Option<u32>,
+}
+
+#[derive(Default)]
+struct Log {
+    surfaces: HashMap<u32, Surface>,
+    /// The size of each buffer the client holds now.
+    buffers: HashMap<ObjectId, (u32, u32)>,
+}
+
+type Command = Box<dyn FnOnce(&mut State) + Send>;
+
+#[derive(Clone)]
+pub struct Compositor {
+    log: Arc<Mutex<Log>>,
+    commands: mpsc::Sender<Command>,
+}
+
+#[derive(Default)]
+struct State {
+    log: Arc<Mutex<Log>>,
+    pending: HashMap<ObjectId, Pending>,
+    toplevels: Vec<(XdgSurface, XdgToplevel)>,
+    /// Whether the newest toplevel still waits for the configure its first commit asks for.
+    unconfigured: bool,
+    pointers: Vec<WlPointer>,
+    withheld: Vec<WlCallback>,
+    withhold: bool,
+    serial: u32,
+}
+
+#[derive(Default)]
+struct Pending {
+    buffer: Option<WlBuffer>,
+    callbacks: Vec<WlCallback>,
+}
+
+impl Compositor {
+    /// Starts the compositor and gives the client's end of its only connection.
+    pub fn start() -> (Self, UnixStream) {
+        let (server, client) = UnixStream::pair().expect("socket pair");
+        let (commands, received) = mpsc::channel::<Command>();
+        let log = Arc::new(Mutex::new(Log::default()));
+        let shared = log.clone();
+        std::thread::spawn(move || {
+            let mut display = Display::<State>::new().expect("display");
+            let mut handle = display.handle();
+            handle.create_global::<State, WlCompositor, ()>(6, ());
+            handle.create_global::<State, WlShm, ()>(1, ());
+            handle.create_global::<State, WlSeat, ()>(5, ());
+            handle.create_global::<State, XdgWmBase, ()>(6, ());
+            handle.insert_client(server, Arc::new(NoData)).expect("client");
+            let mut state = State { log: shared, serial: 100, ..Default::default() };
+            loop {
+                match received.recv_timeout(Duration::from_millis(1)) {
+                    Ok(command) => command(&mut state),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+                display.dispatch_clients(&mut state).expect("dispatch");
+                display.flush_clients().ok();
+            }
+        });
+        (Self { log, commands }, client)
+    }
+
+    fn command(&self, command: impl FnOnce(&mut State) + Send + 'static) {
+        self.commands.send(Box::new(command)).expect("the compositor runs");
+    }
+
+    pub fn surface(&self, id: u32) -> Surface {
+        self.log.lock().expect("log").surfaces.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// How many buffers of this size the client holds. A window's are those of its swapchain.
+    pub fn buffers(&self, width: u32, height: u32) -> usize {
+        self.log.lock().expect("log").buffers.values().filter(|size| **size == (width, height)).count()
+    }
+
+    /// Keeps every frame callback back until this is called with `false`.
+    pub fn withhold_frames(&self, withhold: bool) {
+        self.command(move |state| {
+            state.withhold = withhold;
+            if !withhold {
+                state.withheld.drain(..).for_each(|callback| callback.done(0));
+            }
+        });
+    }
+
+    /// Configures the newest toplevel.
+    pub fn configure_toplevel(&self, width: i32, height: i32, suspended: bool) {
+        self.command(move |state| state.configure(width, height, suspended));
+    }
+
+    /// Presses and lets go of a pointer button over the newest toplevel.
+    pub fn press(&self, serial: u32) {
+        self.command(move |state| {
+            let surface =
+                state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface").clone();
+            for pointer in &state.pointers {
+                pointer.enter(serial - 1, &surface, 5., 5.);
+                pointer.frame();
+                for (at, pressed) in [(0, wl_pointer::ButtonState::Pressed), (1, wl_pointer::ButtonState::Released)] {
+                    pointer.button(serial + at, at, 0x110, pressed);
+                    pointer.frame();
+                }
+            }
+        });
+    }
+}
+
+impl State {
+    fn configure(&mut self, width: i32, height: i32, suspended: bool) {
+        self.serial += 1;
+        let (surface, toplevel) = self.toplevels.last().expect("a toplevel");
+        let states = if suspended { vec![xdg_toplevel::State::Suspended as u32] } else { Vec::new() };
+        toplevel.configure(width, height, states.iter().flat_map(|state| state.to_ne_bytes()).collect());
+        surface.configure(self.serial);
+    }
+
+    fn commit(&mut self, surface: &WlSurface) {
+        let pending = self.pending.entry(surface.id()).or_default();
+        let callbacks = std::mem::take(&mut pending.callbacks);
+        if let Some(buffer) = pending.buffer.take() {
+            let picture = buffer.data::<BufferData>().map(BufferData::read);
+            let mut log = self.log.lock().expect("log");
+            let entry = log.surfaces.entry(surface.id().protocol_id()).or_default();
+            entry.pictures += 1;
+            entry.last = picture;
+            drop(log);
+            buffer.release();
+        } else if self.unconfigured && self.toplevels.last().is_some_and(|(xdg, _)| xdg.data() == Some(surface)) {
+            self.unconfigured = false;
+            self.configure(0, 0, false);
+        }
+        if self.withhold {
+            self.withheld.extend(callbacks);
+        } else {
+            callbacks.into_iter().for_each(|callback| callback.done(0));
+        }
+    }
+}
+
+struct NoData;
+
+impl ClientData for NoData {
+    fn initialized(&self, _: ClientId) {}
+    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+}
+
+struct BufferData {
+    file: Arc<File>,
+    offset: u64,
+    width: u32,
+    height: u32,
+    stride: u32,
+}
+
+impl BufferData {
+    fn read(&self) -> Picture {
+        let mut pixels = vec![0; (self.width * self.height * 4) as usize];
+        for (y, row) in pixels.chunks_exact_mut(self.width as usize * 4).enumerate() {
+            let at = self.offset + y as u64 * u64::from(self.stride);
+            self.file.read_exact_at(row, at).expect("the buffer is in its pool");
+        }
+        Picture { width: self.width, height: self.height, pixels }
+    }
+}
+
+macro_rules! global {
+    ($($interface:ty => |$resource:ident| $bound:expr;)*) => {$(
+        impl GlobalDispatch<$interface, ()> for State {
+            fn bind(
+                _: &mut Self, _: &DisplayHandle, _: &Client, new: New<$interface>, _: &(), init: &mut DataInit<'_, Self>,
+            ) {
+                let $resource = init.init(new, ());
+                $bound
+            }
+        }
+    )*};
+}
+
+global! {
+    WlCompositor => |_compositor| {};
+    WlShm => |shm| {
+        shm.format(wl_shm::Format::Argb8888);
+        shm.format(wl_shm::Format::Xrgb8888);
+    };
+    WlSeat => |seat| seat.capabilities(wl_seat::Capability::Pointer);
+    XdgWmBase => |_base| {};
+}
+
+macro_rules! requests {
+    ($($interface:ty, $data:ty => |$state:ident, $resource:ident, $request:ident, $from:ident, $init:ident| $handle:expr;)*) => {$(
+        impl Dispatch<$interface, $data> for State {
+            fn request(
+                $state: &mut Self, _: &Client, $resource: &$interface, $request: <$interface as Resource>::Request,
+                $from: &$data, _: &DisplayHandle, $init: &mut DataInit<'_, Self>,
+            ) {
+                $handle
+            }
+        }
+    )*};
+}
+
+requests! {
+    WlCompositor, () => |_state, _compositor, request, _data, init| match request {
+        wl_compositor::Request::CreateSurface { id } => drop(init.init(id, ())),
+        wl_compositor::Request::CreateRegion { id } => drop(init.init(id, ())),
+        _ => {}
+    };
+    WlSurface, () => |state, surface, request, _data, init| match request {
+        wl_surface::Request::Attach { buffer, .. } => {
+            state.pending.entry(surface.id()).or_default().buffer = buffer;
+        }
+        wl_surface::Request::Frame { callback } => {
+            let callback = init.init(callback, ());
+            state.pending.entry(surface.id()).or_default().callbacks.push(callback);
+        }
+        wl_surface::Request::Commit => state.commit(surface),
+        _ => {}
+    };
+    WlShm, () => |_state, _shm, request, _data, init| if let wl_shm::Request::CreatePool { id, fd, .. } = request {
+        init.init(id, Arc::new(File::from(fd)));
+    };
+    WlShmPool, Arc<File> => |state, _pool, request, file, init| {
+        if let wl_shm_pool::Request::CreateBuffer { id, offset, width, height, stride, .. } = request {
+            let data = BufferData {
+                file: file.clone(),
+                offset: offset as u64,
+                width: width as u32,
+                height: height as u32,
+                stride: stride as u32,
+            };
+            let size = (data.width, data.height);
+            let buffer = init.init(id, data);
+            state.log.lock().expect("log").buffers.insert(buffer.id(), size);
+        }
+    };
+    WlSeat, () => |state, _seat, request, _data, init| match request {
+        wl_seat::Request::GetPointer { id } => state.pointers.push(init.init(id, ())),
+        wl_seat::Request::GetKeyboard { id } => drop(init.init(id, ())),
+        wl_seat::Request::GetTouch { id } => drop(init.init(id, ())),
+        _ => {}
+    };
+    XdgWmBase, () => |_state, _base, request, _data, init| match request {
+        xdg_wm_base::Request::GetXdgSurface { id, surface } => drop(init.init(id, surface)),
+        xdg_wm_base::Request::CreatePositioner { id } => drop(init.init(id, ())),
+        _ => {}
+    };
+    XdgSurface, WlSurface => |state, xdg, request, surface, init| match request {
+        xdg_surface::Request::GetToplevel { id } => {
+            let toplevel = init.init(id, ());
+            state.toplevels.push((xdg.clone(), toplevel));
+            state.unconfigured = true;
+        }
+        xdg_surface::Request::GetPopup { id, .. } => drop(init.init(id, ())),
+        xdg_surface::Request::AckConfigure { serial } => {
+            let id = surface.id().protocol_id();
+            state.log.lock().expect("log").surfaces.entry(id).or_default().acked = Some(serial);
+        }
+        _ => {}
+    };
+}
+
+impl Dispatch<WlBuffer, BufferData> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlBuffer,
+        _: wl_buffer::Request,
+        _: &BufferData,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, buffer: &WlBuffer, _: &BufferData) {
+        state.log.lock().expect("log").buffers.remove(&buffer.id());
+    }
+}
+
+requests! {
+    WlRegion, () => |_state, _region, _request, _data, _init| {};
+    WlCallback, () => |_state, _callback, _request, _data, _init| {};
+    WlPointer, () => |_state, _pointer, _request, _data, _init| {};
+    WlKeyboard, () => |_state, _keyboard, _request, _data, _init| {};
+    WlTouch, () => |_state, _touch, _request, _data, _init| {};
+    XdgToplevel, () => |_state, _toplevel, _request, _data, _init| {};
+    XdgPopup, () => |_state, _popup, _request, _data, _init| {};
+    XdgPositioner, () => |_state, _positioner, _request, _data, _init| {};
+}

@@ -2830,9 +2830,11 @@ impl Window {
         self.platform_window.set_input_region(region);
     }
 
-    /// Keep drawing this window while it is [`WindowVisibility::Hidden`], so that it shows up with
-    /// its latest picture. Otherwise a hidden window gives its buffers back after a while and draws
-    /// again once it is visible. (Wayland only)
+    /// Keep this window's buffers while it is [`WindowVisibility::Hidden`], so that it shows up with
+    /// a picture at once. Otherwise a hidden window gives them back after a while and draws again
+    /// once it is visible. The window draws as often as the compositor asks for frames, and one that
+    /// asks for none of a hidden window leaves it with the last picture from before. A surface role's
+    /// compositor can ask for them; that of an ordinary window may not. (Wayland only)
     pub fn set_prewarmed(&self, prewarmed: bool) {
         self.platform_window.set_prewarmed(prewarmed);
     }

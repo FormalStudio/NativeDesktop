@@ -131,18 +131,9 @@ index 4d66596ff7..ddf0c31a65 100644
  
  use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index 1f6a2a31d6..9874b7b959 100644
+index 1f6a2a31d6..57f2989845 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
-@@ -372,7 +372,7 @@ pub struct Output {
- }
- 
- pub(crate) struct WaylandClientState {
--    serial_tracker: SerialTracker,
-+    pub(super) serial_tracker: SerialTracker,
-     globals: Globals,
-     pub gpu_context: GpuContext,
-     pub compositor_gpu: Option<CompositorGpuHint>,
 @@ -635,6 +635,10 @@ impl WaylandClientStatePtr {
          self.0.upgrade()
      }
@@ -154,12 +145,97 @@ index 1f6a2a31d6..9874b7b959 100644
      /// The only output, when exactly one is connected.
      pub fn sole_output(&self) -> Option<(ObjectId, Output)> {
          let client = self.try_get_client()?;
+@@ -1421,6 +1425,7 @@ impl WaylandConnection {
+             parent,
+             popup_grab,
+             target_output,
++            state.serial_tracker.pointer_press(),
+         )?;
+ 
+         if window.0.toplevel().is_some() {
+diff --git a/crates/gpui_linux/src/linux/wayland/serial.rs b/crates/gpui_linux/src/linux/wayland/serial.rs
+index 1bc4f001de..6fcca95eeb 100644
+--- a/crates/gpui_linux/src/linux/wayland/serial.rs
++++ b/crates/gpui_linux/src/linux/wayland/serial.rs
+@@ -1,3 +1,5 @@
++use std::{cell::Cell, rc::Rc};
++
+ use collections::HashMap;
+ use wayland_client::{Proxy, protocol::wl_surface};
+ 
+@@ -46,6 +48,18 @@ struct Press {
+ pub(crate) struct SerialTracker {
+     serials: HashMap<SerialKind, Serial>,
+     latest_press: Option<Press>,
++    pointer_press: PointerPress,
++}
++
++/// The serial of the last pointer press, readable while the client that tracks it is borrowed, as
++/// it is while a window opens.
++#[derive(Clone, Debug, Default)]
++pub(crate) struct PointerPress(Rc<Cell<Option<u32>>>);
++
++impl PointerPress {
++    pub(super) fn serial(&self) -> Option<u32> {
++        self.0.get()
++    }
+ }
+ 
+ impl SerialTracker {
+@@ -53,6 +67,7 @@ impl SerialTracker {
+         Self {
+             serials: HashMap::default(),
+             latest_press: None,
++            pointer_press: PointerPress::default(),
+         }
+     }
+ 
+@@ -70,6 +85,9 @@ impl SerialTracker {
+     ) {
+         let serial = Serial(value);
+ 
++        if kind == SerialKind::MousePress {
++            self.pointer_press.0.set(Some(value));
++        }
+         if matches!(&kind, SerialKind::KeyPress | SerialKind::MousePress) {
+             self.latest_press = Some(Press {
+                 serial,
+@@ -87,6 +105,10 @@ impl SerialTracker {
+         self.serials.get(&kind).copied().unwrap_or(Serial(0))
+     }
+ 
++    pub fn pointer_press(&self) -> PointerPress {
++        self.pointer_press.clone()
++    }
++
+     pub fn selection_serial(&self) -> Option<SelectionSerial> {
+         self.latest_press
+             .as_ref()
+@@ -146,6 +168,18 @@ mod tests {
+         assert_eq!(raw_selection_serial(&serial_tracker), Some(0x0000_0010));
+     }
+ 
++    #[test]
++    fn a_pointer_press_is_readable_without_the_tracker() {
++        let mut serial_tracker = SerialTracker::new();
++        let press = serial_tracker.pointer_press();
++        serial_tracker.update(SerialKind::KeyPress, 3787);
++        assert_eq!(press.serial(), None);
++
++        serial_tracker.update(SerialKind::MousePress, 3783);
++        serial_tracker.update(SerialKind::KeyPress, 3790);
++        assert_eq!(press.serial(), Some(3783));
++    }
++
+     #[test]
+     fn test_selection_serial_is_unavailable_without_eligible_input() {
+         let mut serial_tracker = SerialTracker::new();
 diff --git a/crates/gpui_linux/src/linux/wayland/surface_role.rs b/crates/gpui_linux/src/linux/wayland/surface_role.rs
 new file mode 100644
-index 0000000000..53b429508c
+index 0000000000..fb5136c34f
 --- /dev/null
 +++ b/crates/gpui_linux/src/linux/wayland/surface_role.rs
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,122 @@
 +use std::rc::Rc;
 +
 +use gpui::{ForegroundExecutor, Pixels, PlatformInput, SharedString, Size, WindowKind, WindowVisibility};
@@ -167,7 +243,7 @@ index 0000000000..53b429508c
 +use wayland_client::protocol::{wl_output::WlOutput, wl_surface::WlSurface};
 +use wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
 +
-+use super::{WaylandClientStatePtr, serial::SerialKind, window::WaylandWindowStatePtr};
++use super::{WaylandClientStatePtr, serial::PointerPress, window::WaylandWindowStatePtr};
 +
 +/// The protocol object that gives a window's `wl_surface` its role. GPUI makes the requests every
 +/// role has; the application keeps the object too and makes the rest of its requests itself.
@@ -211,14 +287,21 @@ index 0000000000..53b429508c
 +    client: WaylandClientStatePtr,
 +    surface: ObjectId,
 +    executor: ForegroundExecutor,
++    pointer_press: PointerPress,
 +}
 +
 +impl SurfaceRoleEvents {
-+    pub(super) fn new(client: WaylandClientStatePtr, surface: ObjectId, executor: ForegroundExecutor) -> Self {
++    pub(super) fn new(
++        client: WaylandClientStatePtr,
++        surface: ObjectId,
++        executor: ForegroundExecutor,
++        pointer_press: PointerPress,
++    ) -> Self {
 +        Self {
 +            client,
 +            surface,
 +            executor,
++            pointer_press,
 +        }
 +    }
 +
@@ -247,9 +330,7 @@ index 0000000000..53b429508c
 +
 +    /// The serial of the last pointer press, for requests that need one, such as starting a drag.
 +    pub fn press_serial(&self) -> Option<u32> {
-+        let client = self.client.try_get_client()?;
-+        let serial = client.try_borrow().ok()?.serial_tracker.get(SerialKind::MousePress);
-+        Some(serial.as_raw()).filter(|serial| *serial != 0)
++        self.pointer_press.serial()
 +    }
 +
 +    fn send(&self, event: impl FnOnce(WaylandWindowStatePtr) + 'static) {
@@ -278,7 +359,7 @@ index 0000000000..53b429508c
 +    WindowKind::SurfaceRole(gpui::surface_role::SurfaceRole::new(name, Rc::new(constructor)))
 +}
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index cc6b25fc9f..905e8da6f6 100644
+index cc6b25fc9f..841be07c07 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -7,6 +7,7 @@ use std::{
@@ -294,7 +375,7 @@ index cc6b25fc9f..905e8da6f6 100644
  use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
  
 -use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::SerialKind};
-+use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::SerialKind,
++use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::{PointerPress, SerialKind},
 +    surface_role::{SurfaceRoleConstructor, SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject},
 +};
  use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
@@ -308,11 +389,12 @@ index cc6b25fc9f..905e8da6f6 100644
  }
  
  impl WaylandSurfaceState {
-@@ -419,7 +423,23 @@ impl WaylandSurfaceState {
+@@ -419,7 +423,24 @@ impl WaylandSurfaceState {
          parent: Option<WaylandWindowStatePtr>,
          popup_grab: Option<(u32, wl_seat::WlSeat)>,
          target_output: Option<wl_output::WlOutput>,
 +        client: &WaylandClientStatePtr,
++        pointer_press: PointerPress,
      ) -> anyhow::Result<Self> {
 +        if let WindowKind::SurfaceRole(role) = &params.kind {
 +            let constructor = role
@@ -323,7 +405,7 @@ index cc6b25fc9f..905e8da6f6 100644
 +                surface: surface.clone(),
 +                output: target_output,
 +                size: params.bounds.size,
-+                events: SurfaceRoleEvents::new(client.clone(), surface.id(), globals.executor.clone()),
++                events: SurfaceRoleEvents::new(client.clone(), surface.id(), globals.executor.clone(), pointer_press),
 +            })
 +            .with_context(|| format!("surface role {:?}", role.name()))?;
 +            return Ok(WaylandSurfaceState::Role(object));
@@ -332,7 +414,7 @@ index cc6b25fc9f..905e8da6f6 100644
          // For layer_shell windows, create a layer surface instead of an xdg surface
          if let WindowKind::LayerShell(options) = &params.kind {
              let Some(layer_shell) = globals.layer_shell.as_ref() else {
-@@ -484,8 +504,18 @@ impl WaylandSurfaceState {
+@@ -484,8 +505,18 @@ impl WaylandSurfaceState {
                  .get_xdg_surface(&surface, &globals.qh, surface.id());
  
              // A layer-shell parent takes a null xdg parent and is attached via the layer
@@ -353,7 +435,7 @@ index cc6b25fc9f..905e8da6f6 100644
                  let xdg_popup = xdg_surface.get_popup(None, &positioner, &globals.qh, surface.id());
                  parent_layer_surface.get_popup(&xdg_popup);
                  xdg_popup
-@@ -680,6 +710,7 @@ impl WaylandSurfaceState {
+@@ -680,6 +711,7 @@ impl WaylandSurfaceState {
              WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
                  xdg_surface.ack_configure(serial);
              }
@@ -361,7 +443,7 @@ index cc6b25fc9f..905e8da6f6 100644
          }
      }
  
-@@ -707,7 +738,7 @@ impl WaylandSurfaceState {
+@@ -707,7 +739,7 @@ impl WaylandSurfaceState {
              WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
                  Some(xdg_surface)
              }
@@ -370,7 +452,7 @@ index cc6b25fc9f..905e8da6f6 100644
          }
      }
  
-@@ -733,6 +764,7 @@ impl WaylandSurfaceState {
+@@ -733,6 +765,7 @@ impl WaylandSurfaceState {
              WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
                  xdg_surface.set_window_geometry(x, y, width, height);
              }
@@ -378,7 +460,7 @@ index cc6b25fc9f..905e8da6f6 100644
          }
      }
  
-@@ -838,6 +870,7 @@ impl WaylandSurfaceState {
+@@ -838,6 +871,7 @@ impl WaylandSurfaceState {
                  xdg_popup.destroy();
                  xdg_surface.destroy();
              }
@@ -386,7 +468,7 @@ index cc6b25fc9f..905e8da6f6 100644
          }
      }
  }
-@@ -1025,12 +1058,16 @@ impl WaylandWindowState {
+@@ -1025,12 +1059,16 @@ impl WaylandWindowState {
          .map(|v| f32::from(v) as i32)
          .map_size(|v| if v <= 0 { 1 } else { v });
  
@@ -409,18 +491,27 @@ index cc6b25fc9f..905e8da6f6 100644
          self.committed = (window_geometry.size.map(|v| px(v as f32)), self.bounds.size);
      }
  
-@@ -1208,7 +1245,9 @@ impl WaylandWindow {
+@@ -1199,6 +1237,7 @@ impl WaylandWindow {
+         parent: Option<WaylandWindowStatePtr>,
+         popup_grab: Option<(u32, wl_seat::WlSeat)>,
+         target_output: Option<wl_output::WlOutput>,
++        pointer_press: PointerPress,
+     ) -> anyhow::Result<(Self, ObjectId)> {
+         let surface = globals.compositor.create_surface(&globals.qh, ());
+         let surface_state = WaylandSurfaceState::new(
+@@ -1208,7 +1247,10 @@ impl WaylandWindow {
              parent.clone(),
              popup_grab,
              target_output,
 -        )?;
 +            &client,
++            pointer_press,
 +        )
 +        .inspect_err(|_| surface.destroy())?;
  
          if let Some(fractional_scale_manager) = globals.fractional_scale_manager.as_ref() {
              fractional_scale_manager.get_fractional_scale(&surface, &globals.qh, surface.id());
-@@ -1755,6 +1794,32 @@ impl WaylandWindowStatePtr {
+@@ -1755,6 +1797,32 @@ impl WaylandWindowStatePtr {
          }
      }
  

@@ -372,7 +372,7 @@ pub struct Output {
 }
 
 pub(crate) struct WaylandClientState {
-    pub(super) serial_tracker: SerialTracker,
+    serial_tracker: SerialTracker,
     globals: Globals,
     pub gpu_context: GpuContext,
     pub compositor_gpu: Option<CompositorGpuHint>,
@@ -1447,6 +1447,7 @@ impl WaylandConnection {
             parent,
             popup_grab,
             target_output,
+            state.serial_tracker.pointer_press(),
         )?;
 
         if window.0.toplevel().is_some() {

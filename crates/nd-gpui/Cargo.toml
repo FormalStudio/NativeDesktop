@@ -47,6 +47,18 @@ gpui_fast_linux = { workspace = true, optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 blocking = "=1.6.2"
 
+# tests/wayland opens GPUI's windows on a compositor of its own.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gpui_wgpu.workspace = true
+raw-window-handle = "0.6"
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["server"] }
+wayland-server = "0.31"
+
+[[test]]
+name = "wayland"
+required-features = ["platform"]
+
 # A bare GPUI window with no nd code: the e1504g baseline (docs/plan/baselines.md).
 [[example]]
 name = "raw_window"
