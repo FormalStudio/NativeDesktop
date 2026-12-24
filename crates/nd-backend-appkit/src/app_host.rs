@@ -288,7 +288,34 @@ impl KeyRouter for AppRouter {
         }
     }
 
+    fn files_entered(&self, paths: Vec<std::path::PathBuf>, at: (f32, f32)) {
+        let ids = paths.iter().filter_map(|p| p.to_str().map(str::to_owned));
+        let item = nd_ui::DragItem::many(nd_ui::DragItem::FILES, ids);
+        let item = nd_ui::DragItem { left_out: paths.len() - item.ids.len(), ..item };
+        self.drag(|app, window| {
+            app.begin_external_drag(window, item);
+            app.drag_moved(window, nd_core::Point { x: at.0, y: at.1 });
+            false
+        });
+    }
+
+    fn files_left(&self) {
+        self.drag(|app, _| {
+            app.cancel_drag();
+            false
+        });
+    }
+
     fn files_dropped(&self, paths: Vec<std::path::PathBuf>, at: (f32, f32)) {
+        let taken = self.drag(|app, window| {
+            let at = nd_core::Point { x: at.0, y: at.1 };
+            app.drag_moved(window, at);
+            let refused = app.drag_refused();
+            app.drag_released(window, at) || refused
+        });
+        if taken {
+            return;
+        }
         if let Some(listener) = FILE_DROP.with(|l| l.borrow().clone()) {
             listener(self.window, paths, at);
         }

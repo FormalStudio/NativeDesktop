@@ -149,15 +149,22 @@ selection takes no focus.
 from a selected row carries the whole selection in list order, and one from an unselected row
 drags it alone and leaves the selection as it was. A press on a row that drags selects it on
 release, so `on_select` never fires for the start of a drag (an app that plays a song on select
-does not play the one being dragged). The GPUI presenter draws the row under the pointer with a
-count badge when there are several; on AppKit the rows ride AppKit's own dragging session.
+does not play the one being dragged). The GPUI presenter draws a picture of the row under the
+pointer with a count badge when there are several; on AppKit the rows ride AppKit's own dragging session.
 `.accepts_drops([kind])` makes the list a target, with the row under the pointer outlined, and
-`.drop_on(|key| ..)` limits which rows take a drop on themselves, as a file manager's folders do.
+`.drop_on(|key| ..)` limits which rows take a drop on themselves, as a file manager's folders do;
+a row the drag itself carries never does. Elsewhere a line marks the slot between rows. With
+`.drops_into_list()` the list as a whole takes those drops instead and is outlined, as the folder
+its rows are in. `.refuses_drops(|item, key| ..)` turns an item away from a row, or from the list
+when `key` is `None`.
 `.on_drop` reports `RowDropped { key, item, modifiers, local }`, where `key` is the row it landed
 on or `None` for empty space. Pass `DragItem::FILES` to take files from outside the app.
+`.on_drop_files` also runs for files let go before they were known, and `.on_spring_load(|key, ..|
+..)` opens a row a drag rests on (see [gestures](gestures.md)).
 `.drag_out_files(|key| Some(path))` lets the same drag carry files out of the app: once the
 pointer leaves the window, the platform's drag takes the rows' files to whatever app the user
-drops them on. That works on the GPUI backend under Wayland, where
+drops them on. Apps that take no files get the paths as text, and Flatpak apps get the files
+through the document portal. That works on the GPUI backend under Wayland, where
 `nd::platform::has(Feature::DragFilesOut)`; elsewhere the rows still drag inside the app.
 
 ```rust

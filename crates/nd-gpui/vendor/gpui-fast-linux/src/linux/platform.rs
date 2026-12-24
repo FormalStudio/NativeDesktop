@@ -11,7 +11,7 @@ use std::{
     fs::File,
     io::Read as _,
     os::fd::{AsFd, AsRawFd},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -1336,21 +1336,73 @@ pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::compose::S
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(4);
 
+/// When a read has to end, which can be settled while it runs.
+#[cfg(feature = "wayland")]
+#[derive(Clone, Default)]
+pub(super) struct Deadline(pub(super) Arc<std::sync::Mutex<Option<Instant>>>);
+
+#[cfg(feature = "wayland")]
+impl Deadline {
+    pub(super) fn set(&self, at: Instant) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+    }
+
+    pub(super) fn passed(&self) -> bool {
+        let at = *self.0.lock().unwrap_or_else(|e| e.into_inner());
+        at.is_some_and(|at| at <= Instant::now())
+    }
+}
+
+/// Reads to the end of the pipe, which may stay silent for `timeout` at a time.
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn read_fd_with_timeout(
-    mut fd: filedescriptor::FileDescriptor,
+    fd: filedescriptor::FileDescriptor,
     timeout: Duration,
+) -> Result<Vec<u8>> {
+    read_fd(fd, timeout, |silent| {
+        anyhow::ensure!(
+            !silent,
+            "timed out waiting for data on pipe after {timeout:?}"
+        );
+        Ok(())
+    })
+}
+
+/// Reads to the end of the pipe, however long that takes until `deadline` passes.
+#[cfg(feature = "wayland")]
+pub(super) fn read_fd_until(
+    fd: filedescriptor::FileDescriptor,
+    deadline: &Deadline,
+) -> Result<Vec<u8>> {
+    read_fd(fd, Duration::from_millis(100), |_| {
+        anyhow::ensure!(
+            !deadline.passed(),
+            "the data on the pipe did not end in time"
+        );
+        Ok(())
+    })
+}
+
+/// Asks `go_on` before each wait of at most `step`, saying whether the pipe was silent for the
+/// last one.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn read_fd(
+    mut fd: filedescriptor::FileDescriptor,
+    step: Duration,
+    go_on: impl Fn(bool) -> Result<()>,
 ) -> Result<Vec<u8>> {
     fd.set_non_blocking(true)?;
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 8192];
+    let mut silent = false;
     loop {
+        go_on(silent)?;
         let mut poll_fds = [filedescriptor::pollfd {
             fd: fd.as_raw_fd(),
             events: filedescriptor::POLLIN,
             revents: 0,
         }];
-        let ready = match filedescriptor::poll(&mut poll_fds, Some(timeout)) {
+        let ready = match filedescriptor::poll(&mut poll_fds, Some(step)) {
             Ok(ready) => ready,
             Err(filedescriptor::Error::Poll(err))
                 if err.kind() == std::io::ErrorKind::Interrupted =>
@@ -1359,8 +1411,9 @@ pub(super) fn read_fd_with_timeout(
             }
             Err(err) => return Err(err.into()),
         };
-        if ready == 0 {
-            anyhow::bail!("timed out waiting for data on pipe after {timeout:?}");
+        silent = ready == 0;
+        if silent {
+            continue;
         }
         match fd.read(&mut chunk) {
             Ok(0) => return Ok(buffer),

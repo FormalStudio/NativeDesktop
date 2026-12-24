@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use nd_core::semantic::Role;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{ActionError, Response, SemanticAction, SemanticPart, Semantics, WidgetSemantics};
-use nd_ui::{DragEnded, DragItem, DragOver, DropSlot, Dropped, Key, NativeElement, StyleRefinement};
+use nd_ui::{DragEnded, DragItem, DragOver, DropFiles, DropSlot, Dropped, Key, NativeElement, StyleRefinement};
 
 use crate::icon::Icon;
 use crate::media::ImageSource;
@@ -549,6 +549,11 @@ impl SourceTree {
         SourceTree(self.0.on(f))
     }
 
+    /// The list takes no drop of the item on the slot, marks nothing there and springs nothing open.
+    pub fn refuses_drops(self, f: impl Fn(&DragItem, Option<&DropSlot>) -> bool + 'static) -> Self {
+        SourceTree(self.0.refuses_drops(f))
+    }
+
     /// The list is as tall as its rows and never scrolls: no scroll view or scroller, for a
     /// few fixed rows pinned under a sidebar's main list (Trash in a [`Pane::footer`]). Its
     /// height follows the rows, so the app sets none.
@@ -579,6 +584,12 @@ impl SourceTree {
     /// A drag was dropped on the list; its `slot` says where among the rows.
     pub fn on_drop(self, f: impl Fn(&Dropped, &mut Window, &mut App) + 'static) -> Self {
         SourceTree(self.0.on(f))
+    }
+
+    /// As [`on_drop`](Self::on_drop), at the release even when the files dropped are not known yet;
+    /// see [`Div::on_drop_files`](nd_ui::Div::on_drop_files).
+    pub fn on_drop_files(self, f: impl Fn(&Dropped, &DropFiles, &mut Window, &mut App) + 'static) -> Self {
+        SourceTree(self.0.on_drop_files(f))
     }
 
     /// A row's drag is over: dropped, cancelled, or released outside the app's windows.

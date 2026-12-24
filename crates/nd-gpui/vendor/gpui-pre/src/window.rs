@@ -1375,6 +1375,7 @@ pub struct Window {
     pub(crate) pending_input_observers: SingleSubscriberSet<AnyObserver>,
     prompt: Option<RenderablePromptHandle>,
     pub(crate) client_inset: Option<Pixels>,
+    file_drop_modifiers: Modifiers,
     client_titlebar_height: Pixels,
     /// The hitbox that has captured the pointer, if any.
     /// While captured, mouse events route to this hitbox regardless of hit testing.
@@ -2524,6 +2525,7 @@ impl Window {
             pending_input_observers: SingleSubscriberSet::new(),
             prompt: None,
             client_inset: None,
+            file_drop_modifiers: Modifiers::default(),
             client_titlebar_height: px(0.),
             image_cache_stack: Vec::new(),
             captured_hitbox: None,
@@ -3205,6 +3207,36 @@ impl Window {
             .render_to_image(&self.rendered_frame.scene)
     }
 
+    /// The part of the last rendered frame inside `bounds`, as its size and its RGBA rows. What
+    /// lies outside the window stays transparent.
+    pub fn read_pixels(
+        &self,
+        bounds: Bounds<Pixels>,
+    ) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
+        let (frame, pixels) = self
+            .platform_window
+            .read_pixels(&self.rendered_frame.scene)?;
+        let scale = self.scale_factor();
+        let device = |v: Pixels| (v.0 * scale).round() as i32;
+        let (left, top) = (device(bounds.origin.x), device(bounds.origin.y));
+        let (width, height) = (
+            device(bounds.size.width).max(0),
+            device(bounds.size.height).max(0),
+        );
+        let mut out = vec![0; width as usize * height as usize * 4];
+        let from = left.clamp(0, frame.width.0);
+        let to = (left + width).clamp(from, frame.width.0);
+        let len = (to - from) as usize * 4;
+        for y in top.max(0)..(top + height).min(frame.height.0) {
+            let source = (y as usize * frame.width.0 as usize + from as usize) * 4;
+            let target = ((y - top) as usize * width as usize + (from - left).max(0) as usize) * 4;
+            if len > 0 {
+                out[target..target + len].copy_from_slice(&pixels[source..source + len]);
+            }
+        }
+        Ok((size(DevicePixels(width), DevicePixels(height)), out))
+    }
+
     /// Returns the quads in the most recently rendered frame's scene, so tests can assert on
     /// painted output without rasterizing the frame. Quad bounds are in scaled pixels and are
     /// not clipped; each quad carries the content mask it will be clipped to when drawn. Quads
@@ -3355,6 +3387,19 @@ impl Window {
     pub fn set_client_inset(&mut self, inset: Pixels) {
         self.client_inset = Some(inset);
         self.platform_window.set_client_inset(inset);
+    }
+
+    /// Files dropped on this window may be moved, not only copied: the drop's modifiers say which
+    /// the source and the keys ask for (Wayland). Each drop then waits for
+    /// [`Window::settle_file_drop`].
+    pub fn set_takes_file_moves(&self, takes: bool) {
+        self.platform_window.set_takes_file_moves(takes);
+    }
+
+    /// Whether the files last dropped on this window were `taken`. The app they come from can
+    /// delete what it hears was moved, and hears it only of files that were.
+    pub fn settle_file_drop(&self, taken: bool) {
+        self.platform_window.settle_file_drop(taken);
     }
 
     /// Called once per compositor configure, in order, as it arrives (Wayland and X11). A later
@@ -6347,7 +6392,7 @@ impl Window {
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
                         pressed_button: Some(MouseButton::Left),
-                        modifiers: Modifiers::default(),
+                        modifiers: self.file_drop_modifiers,
                     })
                 }
                 FileDropEvent::Pending { position } => {
@@ -6355,18 +6400,50 @@ impl Window {
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
                         pressed_button: Some(MouseButton::Left),
-                        modifiers: Modifiers::default(),
+                        modifiers: self.file_drop_modifiers,
                     })
                 }
                 FileDropEvent::Submit { position } => {
                     cx.activate(true);
+                    // A drag of our own back in its window says nothing of files.
+                    let drag = cx.active_drag.as_ref();
+                    if !drag.is_some_and(|drag| drag.value.is::<crate::ExternalPaths>()) {
+                        self.platform_window.settle_file_drop(drag.is_some());
+                    }
                     self.mouse_position = position;
                     PlatformInput::MouseUp(MouseUpEvent {
                         button: MouseButton::Left,
                         position,
-                        modifiers: Modifiers::default(),
+                        modifiers: self.file_drop_modifiers,
                         click_count: 1,
                     })
+                }
+                FileDropEvent::Modifiers(modifiers) => {
+                    self.file_drop_modifiers = modifiers;
+                    PlatformInput::FileDrop(FileDropEvent::Modifiers(modifiers))
+                }
+                FileDropEvent::Held {
+                    position,
+                    modifiers,
+                } => {
+                    cx.activate(true);
+                    self.mouse_position = position;
+                    PlatformInput::FileDrop(FileDropEvent::Held {
+                        position,
+                        modifiers,
+                    })
+                }
+                FileDropEvent::Awaited(over) => {
+                    if let Some((position, _)) = over {
+                        self.mouse_position = position;
+                    }
+                    PlatformInput::FileDrop(FileDropEvent::Awaited(over))
+                }
+                FileDropEvent::LeftOut(count) => {
+                    PlatformInput::FileDrop(FileDropEvent::LeftOut(count))
+                }
+                FileDropEvent::Arrived(paths) => {
+                    PlatformInput::FileDrop(FileDropEvent::Arrived(paths))
                 }
                 FileDropEvent::Exited => {
                     if !cx.hand_restored_drag_to_platform(self.handle.window_id()) {

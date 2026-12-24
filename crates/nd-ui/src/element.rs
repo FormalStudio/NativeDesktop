@@ -856,6 +856,19 @@ impl Div {
         self
     }
 
+    /// The element takes no drop of an item for which `f` is true, nor springs open for it: a
+    /// folder is no target of itself.
+    pub fn refuses_drops(mut self, f: impl Fn(&crate::DragItem) -> bool + 'static) -> Self {
+        self.drag.refuses = Some(Rc::new(move |item, _| f(item)));
+        self
+    }
+
+    /// While a drag it takes is over the element, it is outlined as what the drop lands on.
+    pub fn outline_drops(mut self) -> Self {
+        self.drag.outline = true;
+        self
+    }
+
     /// A drag it takes entered, moved over or left the element.
     pub fn on_drag_over(self, handler: impl Fn(&crate::DragOver, &mut Window, &mut App) + 'static) -> Self {
         self.on(handler)
@@ -863,6 +876,19 @@ impl Div {
 
     pub fn on_drop(self, handler: impl Fn(&crate::Dropped, &mut Window, &mut App) + 'static) -> Self {
         self.on(handler)
+    }
+
+    /// As [`on_drop`](Self::on_drop), also told of files let go before the app they come from has
+    /// named them: `f` then runs at the release, and [`DropFiles::then`](crate::DropFiles::then)
+    /// has the files once they are known.
+    pub fn on_drop_files(
+        self,
+        f: impl Fn(&crate::Dropped, &crate::DropFiles, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let f = Rc::new(f);
+        let held = f.clone();
+        self.on(move |e: &crate::Dropped, window, cx| crate::drag::hear_files(e, &*f, window, cx))
+            .on(move |e: &crate::DropHeld, window, cx| held(&e.drop, &e.files, window, cx))
     }
 
     /// A drag it takes stayed over the element for [`SPRING_LOAD_DELAY`](crate::drag::SPRING_LOAD_DELAY):
@@ -1097,6 +1123,23 @@ impl<P: AnyProps> NativeElement<P> {
     pub fn on_spring_load(mut self, handler: impl Fn(&crate::SpringLoaded, &mut Window, &mut App) + 'static) -> Self {
         self.drag.springs = true;
         self.on(handler)
+    }
+
+    /// A drag it takes was dropped on it; see [`Div::on_drop_files`].
+    pub fn on_drop_files(
+        self,
+        f: impl Fn(&crate::Dropped, &crate::DropFiles, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let f = Rc::new(f);
+        let held = f.clone();
+        self.on(move |e: &crate::Dropped, window, cx| crate::drag::hear_files(e, &*f, window, cx))
+            .on(move |e: &crate::DropHeld, window, cx| held(&e.drop, &e.files, window, cx))
+    }
+
+    /// The widget takes no drop of the item on the slot, nor springs open there.
+    pub fn refuses_drops(mut self, f: impl Fn(&crate::DragItem, Option<&crate::DropSlot>) -> bool + 'static) -> Self {
+        self.drag.refuses = Some(Rc::new(f));
+        self
     }
 
     /// The widget takes drags of these kinds; where in it they land is the backend's

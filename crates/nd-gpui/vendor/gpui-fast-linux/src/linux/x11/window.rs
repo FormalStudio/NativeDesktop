@@ -1879,6 +1879,12 @@ impl PlatformWindow for X11Window {
 
     #[cfg(feature = "test-support")]
     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<gpui::RgbaImage> {
+        let (size, pixels) = self.read_pixels(scene)?;
+        gpui::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels)
+            .ok_or_else(|| anyhow::anyhow!("the read back pixels do not fill {size:?}"))
+    }
+
+    fn read_pixels(&self, scene: &Scene) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
         let (width, height, pixels) = self
             .0
             .state
@@ -1887,8 +1893,7 @@ impl PlatformWindow for X11Window {
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("the window has no renderer"))?
             .render_to_pixels(scene)?;
-        gpui::RgbaImage::from_raw(width, height, pixels)
-            .ok_or_else(|| anyhow::anyhow!("the read back pixels do not fill {width}x{height}"))
+        Ok((gpui::size(width.into(), height.into()), pixels))
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

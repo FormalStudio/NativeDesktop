@@ -654,6 +654,11 @@ impl Inner {
             app.drain_events();
             (app.needs_frame(), feedback)
         };
+        for (id, taken) in self.backend.settled_drops.take() {
+            if let Some(handle) = self.backend.window_handle(id) {
+                let _ = handle.update(cx, |_, window, _| window.settle_file_drop(taken));
+            }
+        }
         self.sync_windows(cx);
         // Those sent to the windows it just opened.
         self.window_commands(cx);
@@ -963,6 +968,7 @@ impl Inner {
         };
         let opened = self.app.try_borrow().ok().and_then(|app| app.window(id).map(|w| w.options().clone()));
         options.focus = opened.as_ref().is_none_or(|o| o.activate);
+        let takes_file_moves = opened.as_ref().is_some_and(|o| o.takes_file_moves);
         options.window_min_size = opened.as_ref().and_then(|o| o.min_size);
         if opened.as_ref().is_some_and(|o| o.kind == nd_ui::WindowKind::Popup) {
             options.kind = gpui::WindowKind::PopUp;
@@ -1012,6 +1018,7 @@ impl Inner {
         let weak_appearance = weak.clone();
         let weak_close = weak.clone();
         let view = handle.update(cx, |_, window, cx| {
+            window.set_takes_file_moves(takes_file_moves);
             self.hooks.window_opened(id, window, cx);
             // Light-dismiss overlays close when the app loses activation, checked a turn later so
             // a key change between the app's own windows does not count.
@@ -1463,7 +1470,14 @@ impl Inner {
                 }
                 let time = self.tick(id, started, window, cx);
                 frame_time = Some(time.target);
-                let moved = std::mem::take(&mut self.backend.laid.borrow_mut().moved);
+                let moved = {
+                    let mut laid = self.backend.laid.borrow_mut();
+                    laid.dragging = app.is_dragging();
+                    if std::mem::take(&mut laid.drag_stale) {
+                        app.drag_stale();
+                    }
+                    std::mem::take(&mut laid.moved)
+                };
                 if app.needs_frame() || moved {
                     app.tick_window(id, time);
                     app.frame();
@@ -1721,8 +1735,7 @@ impl Inner {
                 let mut external = entering.external_drag.borrow_mut();
                 let entered = (!std::mem::replace(&mut external.active, true)).then(|| {
                     external.paths = event.drag(cx).paths().to_vec();
-                    let ids = external.paths.iter().map(|p| p.to_string_lossy().into_owned());
-                    nd_ui::DragItem::many(nd_ui::DragItem::FILES, ids)
+                    file_item(&external.paths, entering.files_left_out.get())
                 });
                 external.over = Some(id);
                 if external.moved.replace((id, at, modifiers)).is_some() {
@@ -2024,12 +2037,66 @@ struct HostGlobal(#[allow(dead_code)] GpuiHost);
 
 impl gpui::Global for HostGlobal {}
 
-/// Ends an outside file drag on its release. A window-wide listener, since GPUI's own drop and
-/// release listeners on the root never fire under an occluding part (the tab bar).
+/// Files as a drag carries them, as text. A path that is not is left out, beside the `left_out` the
+/// platform had no path for: made text, it could name another file.
+fn file_item(paths: &[std::path::PathBuf], left_out: usize) -> nd_ui::DragItem {
+    let item =
+        nd_ui::DragItem::many(nd_ui::DragItem::FILES, paths.iter().filter_map(|p| p.to_str().map(str::to_owned)));
+    nd_ui::DragItem { left_out: left_out + paths.len() - item.ids.len(), ..item }
+}
+
+/// Ends an outside file drag on its release, and brings the files of one released before they were
+/// known. Window-wide listeners, since GPUI's own drop and release listeners on the root never fire
+/// under an occluding part (the tab bar).
 fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
     gpui::canvas(
         |_, _, _| (),
-        move |_, (), window, _| {
+        move |bounds, (), window, _| {
+            let held = backend.clone();
+            window.on_mouse_event(move |event: &gpui::FileDropEvent, phase, _, _| {
+                if phase != gpui::DispatchPhase::Capture {
+                    return;
+                }
+                match event {
+                    gpui::FileDropEvent::LeftOut(count) => held.files_left_out.set(*count),
+                    gpui::FileDropEvent::Awaited(None) => held.defer(|app| app.forget_awaited_drag()),
+                    gpui::FileDropEvent::Awaited(Some((position, modifiers))) if bounds.contains(position) => {
+                        let (at, modifiers) = (point_of(*position), crate::gestures::key_modifiers(modifiers));
+                        held.held_at.set(Some((id, at)));
+                        let topmost = held.held_at.clone();
+                        held.defer(move |app| {
+                            if topmost.get().is_none_or(|(window, _)| window == id) {
+                                app.await_external_drag(id, at, modifiers);
+                            }
+                        });
+                    }
+                    // Every window's root in this canvas hears it. The last to write is the topmost.
+                    gpui::FileDropEvent::Held { position, modifiers } if bounds.contains(position) => {
+                        let (at, modifiers) = (point_of(*position), crate::gestures::key_modifiers(modifiers));
+                        held.held_at.set(Some((id, at)));
+                        let topmost = held.held_at.clone();
+                        held.defer(move |app| {
+                            if topmost.get().is_none_or(|(window, _)| window == id) {
+                                app.hold_drop(id, at, modifiers);
+                            }
+                        });
+                    }
+                    gpui::FileDropEvent::Arrived(paths) => {
+                        let Some((window, at)) = held.held_at.take() else { return };
+                        let paths = paths.as_ref().map(|p| p.paths().to_vec());
+                        let files = paths.as_deref().map(|paths| file_item(paths, held.files_left_out.get()));
+                        let listener = held.state.borrow().file_drop_listener.clone();
+                        held.defer(move |app| {
+                            app.held_files(files, move |_| {
+                                if let Some((f, paths)) = listener.zip(paths.filter(|p| !p.is_empty())) {
+                                    f(window, paths, (at.x, at.y));
+                                }
+                            });
+                        });
+                    }
+                    _ => {}
+                }
+            });
             window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
                 if phase != gpui::DispatchPhase::Capture
                     || !cx.has_active_drag()
@@ -2041,22 +2108,26 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                 let window = external.over.unwrap_or(id);
                 let at = point_of(event.position);
                 let listener = backend.state.borrow().file_drop_listener.clone();
+                let settled = backend.settled_drops.clone();
                 backend.defer(move |app| {
                     if let Some((w, p, _)) = external.moved {
                         app.drag_moved(w, p);
                     }
-                    if app.drag_released(window, at) {
+                    app.drag_moved(window, at);
+                    let refused = app.drag_refused();
+                    if app.drag_released(window, at) || refused {
                         return;
                     }
-                    if let Some(listener) = listener {
+                    if let Some(listener) = listener.filter(|_| !external.paths.is_empty()) {
                         listener(window, external.paths, (at.x, at.y));
                     }
+                    settled.borrow_mut().push((window, false));
                 });
             });
         },
     )
     .absolute()
-    .size_0()
+    .inset_0()
     .into_any_element()
 }
 

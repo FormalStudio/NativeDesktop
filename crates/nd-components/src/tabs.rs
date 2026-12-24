@@ -212,9 +212,23 @@ impl TabStrip {
         TabStrip(self.0.on(f))
     }
 
+    /// The strip takes no drop of the item on the slot: a tab that shows no folder, say.
+    pub fn refuses_drops(self, f: impl Fn(&nd_ui::DragItem, Option<&nd_ui::DropSlot>) -> bool + 'static) -> Self {
+        TabStrip(self.0.refuses_drops(f))
+    }
+
     /// A drag was dropped on the strip; its `slot` names the tab under it.
     pub fn on_drop(self, f: impl Fn(&nd_ui::Dropped, &mut Window, &mut App) + 'static) -> Self {
         TabStrip(self.0.on(f))
+    }
+
+    /// As [`on_drop`](Self::on_drop), at the release even when the files dropped are not known yet;
+    /// see [`Div::on_drop_files`](nd_ui::Div::on_drop_files).
+    pub fn on_drop_files(
+        self,
+        f: impl Fn(&nd_ui::Dropped, &nd_ui::DropFiles, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        TabStrip(self.0.on_drop_files(f))
     }
 }
 

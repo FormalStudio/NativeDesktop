@@ -32,6 +32,7 @@ use nd_virtual::{
 
 use crate::backend::Wake;
 use crate::forms::glyph::{Glyph, glyph};
+use crate::row_picture::{CardLook, RowPicture};
 
 /// Points of indentation per tree level; the disclosure triangle sits in the last one.
 pub(crate) const INDENT: f32 = 16.;
@@ -77,6 +78,8 @@ pub struct Presenter {
     drag: Option<RowsDrag>,
     /// The row a drag over the list would drop on, outlined.
     pub(crate) drop_row: Option<RowId>,
+    /// The row the last paint outlined for a drag.
+    pub(crate) drop_shown: Option<RowId>,
     /// The y in window coordinates of the line between rows a drag over the list would drop
     /// into.
     pub(crate) drop_line: Option<f32>,
@@ -137,6 +140,16 @@ struct RowsDrag {
     at: Point<Pixels>,
     grab: Point<Pixels>,
     size: gpui::Size<Pixels>,
+    picture: Option<RowPicture>,
+}
+
+impl RowsDrag {
+    /// Lets go of the picture's texture.
+    fn end(&mut self, window: &mut gpui::Window, cx: &mut App) {
+        if let Some(picture) = self.picture.take() {
+            cx.drop_image(picture.image, Some(window));
+        }
+    }
 }
 
 /// What a row's GPUI drag carries, so that GPUI can hand the files of the rows being dragged to
@@ -159,7 +172,8 @@ impl FilesOut {
             return None;
         }
         drag.handed = true;
-        Some(gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(entries)))
+        let picture = drag.picture.as_ref().map(|picture| picture.outside(drag.grab));
+        Some(gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(entries).with_picture(picture)))
     }
 }
 
@@ -269,6 +283,8 @@ pub(crate) struct VirtualList {
     pub scrollbar: Option<crate::scrollbar::ScrollbarLook>,
     pub window_id: nd_core::WindowId,
     pub selection_color: Hsla,
+    /// The picture of rows dragged out of the window.
+    pub card: CardLook,
     pub selection_radius: Pixels,
     pub target: Option<SelectionTarget>,
     pub time: f64,
@@ -607,6 +623,10 @@ impl gpui::Element for VirtualList {
                 }
             }
         }
+        if self.backend.laid.borrow().dragging && state.painted != painted {
+            self.backend.laid.borrow_mut().drag_stale = true;
+            window.request_animation_frame();
+        }
         state.painted = painted;
         state.viewport = rect(view);
         if state.menu_due.is_some_and(|(_, row)| crate::menu_keys::shown(state, row).is_some()) {
@@ -632,18 +652,26 @@ impl gpui::Element for VirtualList {
                 (self.wake)(cx);
             }
         }
-        let preview = state.drag.as_ref().map(|d| (d.at - d.grab, d.size, d.item.ids.len()));
+        // Outside the window the platform draws the picture.
+        let preview = state.drag.as_ref().filter(|d| !d.handed).map(|d| {
+            let picture = d.picture.as_ref().map(|picture| (picture.image.clone(), picture.size));
+            (d.at - d.grab, d.size, picture, d.item.ids.len())
+        });
         drop(presenters);
-        if let Some((origin, size, count)) = preview {
+        if let Some((origin, size, picture, count)) = preview {
             use gpui::{ParentElement as _, Styled as _};
-            let mut card = gpui::div()
-                .w(size.width)
-                .h(size.height)
-                .rounded(px(6.))
-                .border_1()
-                .border_color(self.accent)
-                .bg(self.selection_color.opacity(0.85))
-                .opacity(0.9);
+            let card = gpui::div().w(size.width).h(size.height);
+            let mut card = match picture {
+                Some((image, size)) => {
+                    card.child(gpui::img(image).absolute().top_0().left_0().w(size.width).h(size.height))
+                }
+                None => card
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(self.accent)
+                    .bg(self.selection_color.opacity(0.85))
+                    .opacity(0.9),
+            };
             if count > 1 {
                 card = card.child(
                     gpui::div()
@@ -736,6 +764,7 @@ impl gpui::Element for VirtualList {
             selection,
             selected: selected.clone(),
             unselectable: Rc::new(unselectable),
+            card: self.card,
         };
         // Before any child paints: painting one leaves GPUI's active dispatch node on it, and a
         // key listener added after would sit off the list's focus path.
@@ -907,7 +936,7 @@ impl gpui::Element for VirtualList {
                 return;
             }
             if let Some(kind) = &drag_kind
-                && pick.drag(kind, &drag_ids, event, cx)
+                && pick.drag(kind, &drag_ids, event, window, cx)
             {
                 window.refresh();
                 return;
@@ -950,7 +979,8 @@ impl gpui::Element for VirtualList {
             let (pending, marquee, drag) = pick
                 .with(|p| (p.pending.take(), p.marquee.take(), (p.press.take(), p.drag.take()).1))
                 .unwrap_or_default();
-            if let Some(drag) = drag {
+            if let Some(mut drag) = drag {
+                drag.end(window, cx);
                 let source =
                     crate::nav::drag_source(&drag.item, nd_ui::GesturePhase::Ended, event.position, &event.modifiers);
                 pick.emit.emit(source);
@@ -974,7 +1004,8 @@ impl gpui::Element for VirtualList {
             if phase != DispatchPhase::Bubble || !matches!(event, gpui::FileDropEvent::Ended) {
                 return;
             }
-            let Some(drag) = pick.with(|p| p.drag.take_if(|d| d.handed)).flatten() else { return };
+            let Some(mut drag) = pick.with(|p| p.drag.take_if(|d| d.handed)).flatten() else { return };
+            drag.end(window, cx);
             pick.with(|p| p.press = None);
             let mut source =
                 crate::nav::drag_source(&drag.item, nd_ui::GesturePhase::Ended, drag.at, &gpui::Modifiers::default());
@@ -1078,15 +1109,15 @@ impl gpui::Element for VirtualList {
                 } else {
                     (b, radius)
                 };
-                let mut ring = gpui::outline(bounds, color, gpui::BorderStyle::Solid).corner_radii(radius);
-                ring.border_widths = px(2.).into();
-                ring
+                crate::render::drop_ring(bounds, color, radius)
             };
             let target = self.presenters.borrow().get(&self.node).and_then(|p| p.drop_row);
-            if let Some((_, b)) =
-                target.and_then(|t| prepainted.placed.iter().find(|(i, _)| self.rows[*i].tag.row == t))
-            {
+            let target = target.and_then(|t| prepainted.placed.iter().find(|(i, _)| self.rows[*i].tag.row == t));
+            if let Some((_, b)) = target {
                 window.paint_quad(row_ring(*b, Ring::Drop));
+            }
+            if let Some(p) = self.presenters.borrow_mut().get_mut(&self.node) {
+                p.drop_shown = target.map(|(i, _)| self.rows[*i].tag.row);
             }
             // Finder lets the selection stand in for focus. WinUI always outlines the keyboard row.
             let cursor = self.presenters.borrow().get(&self.node).and_then(|p| p.cursor);
@@ -1139,6 +1170,7 @@ struct Pick {
     selection: Selection,
     selected: Vec<RowId>,
     unselectable: Rc<HashSet<RowId>>,
+    card: CardLook,
 }
 
 impl Pick {
@@ -1177,6 +1209,7 @@ impl Pick {
         kind: &SharedString,
         ids: &HashMap<RowId, SharedString>,
         event: &MouseMoveEvent,
+        window: &gpui::Window,
         cx: &mut App,
     ) -> bool {
         let at = event.position;
@@ -1198,6 +1231,7 @@ impl Pick {
         let item = nd_ui::DragItem::many(kind.clone(), rows.iter().filter_map(|r| ids.get(r).cloned()));
         let grab = point(from.x - bounds.origin.x, from.y - bounds.origin.y);
         let size = gpui::size(bounds.size.width.min(px(240.)), bounds.size.height.min(px(120.)));
+        let picture = RowPicture::take(Bounds::new(bounds.origin, size), item.ids.len(), &self.card, window);
         self.with(|p| {
             p.press = None;
             p.pressed_row = None;
@@ -1210,6 +1244,7 @@ impl Pick {
                 at,
                 grab: point(grab.x.min(size.width), grab.y.min(size.height)),
                 size,
+                picture,
             });
         });
         self.emit.emit(crate::nav::drag_source(&item, nd_ui::GesturePhase::Began, from, &event.modifiers));

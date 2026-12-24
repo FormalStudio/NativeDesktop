@@ -801,6 +801,10 @@ impl TableNative {
             let index = core.index_of(row_id).unwrap_or(core.len());
             return Some(nd_ui::DropSlot { parent: None, index, on: on(row_id) });
         }
+        if self.props.drop_whole {
+            self.slot_line.setHidden(true);
+            return Some(nd_ui::DropSlot::default());
+        }
         let shown = self.table.rowsInRect(self.table.visibleRect());
         let rows: Vec<(usize, f32, f32)> = (shown.location..shown.location + shown.length)
             .filter_map(|r| {

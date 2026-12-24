@@ -2,6 +2,8 @@ mod client;
 mod clipboard;
 mod cursor;
 mod display;
+mod drag_icon;
+mod file_transfer;
 mod frame;
 mod gtk_shell;
 mod popup;

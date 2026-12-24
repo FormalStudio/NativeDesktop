@@ -35,6 +35,72 @@ and the one it moves to.
 - On Linux, Windows and the web the Menu key and Shift+F10 open the context menu of the focused
   element or list row, under it and with its first item highlighted.
 
+- A drag keeps its button when the pointer crosses the resize edge nd draws around a window on
+  GNOME. Mutter moves the pointer between the window's surfaces there, and nd took the button for
+  released, so files dragged out of the window at a normal speed never reached the other app.
+
+- A row dragged out of a list looks like the row, on sheets when there are several, and on Wayland
+  it follows the pointer outside the window too. Before, a blank card stopped at the window's edge.
+
+- Files dropped on a Wayland window land where they are let go. When the pointer came to rest before
+  nd had read which files were dragged, they went to where the drag had entered the window. A
+  drop let go before that read was over did nothing. It now waits for it, up to ten seconds from the
+  release, and stays with the element or row it was let go on; `.on_drop_files` lets an app settle
+  the destination at the release, and its `files.if_lost` runs when the files never came.
+
+- `WindowOptions::takes_file_moves()` offers other Wayland apps to move their files as well as copy
+  them. The drop's modifiers then hold Control when the user, or the other app, asked for a copy.
+  `files.then` hands the app a `DropAnswer`: the other app hears that its files were moved, and can
+  delete them, only once `answer.taken()` was called. A drop whose target is gone, or whose files
+  come too late, is given back, and so is one that only `FileDrop` or a text area heard of.
+
+- A drag held near the edge of a scroll view or a list scrolls it. This is in the GPUI backend, so
+  Windows and macOS apps on it scroll too, not only Linux ones.
+
+- `list(..).on_spring_load` opens the folder a drag rests on, on every platform; Trove uses it on
+  Linux, macOS and Windows. As in Files, a drag at rest opens one folder: the next needs the pointer
+  to move over eight points first, and a drop lands on the row that came under the pointer. The
+  delay is half a second on Adwaita. Spring-loaded `div`s and source lists follow the same rule.
+
+- A list with `.drop_on` takes no drop on a row the drag carries, and does not open it. A file
+  manager's folder dropped on itself, or on another folder dragged with it, stays where it is.
+
+- `div().outline_drops()` outlines a drop target while a drag would land on it, and
+  `list(..).drops_into_list()` does so for a list as a whole. `refuses_drops` on both, and on source
+  lists and tab strips, turns a drag away: no outline, no spring-loading, no drop.
+
+- The outline under a drag at rest follows the rows that come and go there. A release before the new
+  outline is on screen drops nothing.
+
+- A drag between two rows of a source list marks the slot there. In the gap the rows leave between
+  them it marked the end of the list.
+
+- `DragItem::left_out` counts what another app dragged along that nd could not take. The other app is
+  then never told that its files were moved, so it cannot delete one that stayed behind.
+
+- On macOS files dragged in from other apps reach drop targets, as on the GPUI backend, and
+  `FileDrop` only where none takes them.
+
+- Of drop targets that fill one another the innermost takes the drop. Files dropped where a target
+  refuses them no longer reach `FileDrop`.
+
+- What a list shows while it is empty (`.empty(..)`) takes the drops the list does.
+
+- `trash:///` and other URLs that are no local files are left out of a drop. nd took their path for
+  one on the disk. So are a `file:` URL with an unescaped `#` or `?`, which was cut there, and a
+  name that is not UTF-8, which could have named another file.
+
+- Files dragged to another app on Wayland are also offered as text (their paths) and through the
+  document portal, which Flatpak apps need. Files dragged in from a sandboxed app come through the
+  portal when their own paths do not exist outside it.
+
+- On Adwaita the header bars slide with their panes. The sidebar toggle stays where it is, the
+  buttons beside it move to their new place, and the content's header always ends at the window's
+  edge. A window with an inspector but no sidebar now has a header bar for each pane.
+
+- `toolbar().sidebar_end(item)` ends the sidebar's header and moves to the end of the toolbar when
+  the sidebar shuts. Use it for a main menu instead of moving the item yourself.
+
 - On Adwaita under Linux the whole header bar moves the window, as in GTK: a press on a button,
   a window control or a custom item that travels past the desktop's drag threshold starts a window
   move and never clicks. Text fields, sliders, tabs and `.draggable()` items keep their own drags.

@@ -50,6 +50,12 @@ pub struct TestBackend {
     commands: Vec<(WindowId, crate::backend::WindowCommand)>,
     windows: HashMap<WindowId, Rect>,
     previews: Vec<(NodeId, crate::DragPreview)>,
+    settled: Vec<bool>,
+    outlined: Option<NodeId>,
+    slots: HashMap<NodeId, crate::DropSlot>,
+    shown: Option<crate::DropSlot>,
+    drag_stale: bool,
+    drag_scrolls: bool,
     /// The windows opened so far, when the test opens them itself.
     hosted: Option<HashSet<WindowId>>,
 }
@@ -78,6 +84,12 @@ impl TestBackend {
             commands: Vec::new(),
             windows: HashMap::new(),
             previews: Vec::new(),
+            settled: Vec::new(),
+            outlined: None,
+            slots: HashMap::new(),
+            shown: None,
+            drag_stale: false,
+            drag_scrolls: false,
             hosted: None,
         }
     }
@@ -90,6 +102,33 @@ impl TestBackend {
     /// Drag previews asked for so far: the source and what its picture does.
     pub fn previews(&self) -> &[(NodeId, crate::DragPreview)] {
         &self.previews
+    }
+
+    /// Whether the files of each drop from outside were taken, since the last call.
+    pub fn take_settled(&mut self) -> Vec<bool> {
+        std::mem::take(&mut self.settled)
+    }
+
+    /// The element outlined as what a drag would drop on.
+    pub fn outlined(&self) -> Option<NodeId> {
+        self.outlined
+    }
+
+    /// Where in `node` a drag anywhere over it would land, as a widget with rows says once it has
+    /// painted other ones.
+    pub fn set_drop_slot(&mut self, node: NodeId, slot: crate::DropSlot) {
+        self.slots.insert(node, slot);
+        self.drag_stale = true;
+    }
+
+    /// The slot whose item the last paint outlined.
+    pub fn set_drop_shown(&mut self, slot: crate::DropSlot) {
+        self.shown = Some(slot);
+    }
+
+    /// Whether a drag is held where it scrolls what is under it.
+    pub fn set_drag_scrolls(&mut self, scrolls: bool) {
+        self.drag_scrolls = scrolls;
     }
 
     /// The node's frame from the window's top-left, from the frames layout gave it and its
@@ -467,6 +506,35 @@ impl Backend for TestBackend {
 
     fn drag_preview(&mut self, _window: WindowId, node: NodeId, preview: crate::DragPreview, _reduce: bool) {
         self.previews.push((node, preview));
+    }
+
+    fn drop_slot(
+        &mut self,
+        node: NodeId,
+        at: Option<nd_core::Point>,
+        _item: &crate::DragItem,
+    ) -> Option<crate::DropSlot> {
+        at.and_then(|_| self.slots.get(&node).cloned())
+    }
+
+    fn drop_shown(&self, _node: NodeId, slot: &crate::DropSlot) -> bool {
+        self.shown.as_ref() == Some(slot)
+    }
+
+    fn take_drag_stale(&mut self) -> bool {
+        std::mem::take(&mut self.drag_stale)
+    }
+
+    fn drag_scroll(&mut self, _window: WindowId, _at: nd_core::Point, _seconds: f64) -> bool {
+        self.drag_scrolls
+    }
+
+    fn drop_outline(&mut self, node: Option<NodeId>) {
+        self.outlined = node;
+    }
+
+    fn settle_file_drop(&mut self, _window: WindowId, taken: bool) {
+        self.settled.push(taken);
     }
 
     /// A button answers clicks the way its native control would, by emitting [`ClickEvent`].

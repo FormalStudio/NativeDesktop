@@ -602,6 +602,13 @@ impl PlatformWindow for TestWindow {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    fn read_pixels(&self, scene: &Scene) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
+        let image = self.render_to_image(scene)?;
+        let size = crate::size(image.width().into(), image.height().into());
+        Ok((size, image.into_raw()))
+    }
+
     fn as_test(&mut self) -> Option<&mut TestWindow> {
         Some(self)
     }

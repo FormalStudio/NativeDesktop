@@ -6,7 +6,7 @@
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 
-use gpui::{BoxShadow, ClientFrame, Bounds, Pixels, Point, ResizeEdge, Rgba, Size, Tiling, point, size};
+use gpui::{BoxShadow, ClientFrame, Bounds, Pixels, Point, ResizeEdge, Rgba, Size, Tiling, point, px, size};
 use wayland_backend::client::ObjectId;
 use wayland_client::Proxy;
 use wayland_client::protocol::{wl_buffer, wl_shm, wl_subsurface, wl_surface};
@@ -443,6 +443,12 @@ impl ClientFrameSurfaces {
         }
     }
 
+    /// Where the piece shown by `surface` starts, in the window's coordinates.
+    pub(crate) fn origin(&self, surface: &ObjectId) -> Option<Point<Pixels>> {
+        let piece = self.pieces.iter().find(|p| p.surface.id() == *surface)?;
+        Some(piece.area?.origin.map(|v| px(v as f32)))
+    }
+
     /// The window edge under `at` on the piece shown by `surface`; `None` when that surface is
     /// not one of the frame's.
     pub(crate) fn edge(&self, surface: &ObjectId, at: Point<Pixels>) -> Option<Option<ResizeEdge>> {
@@ -456,7 +462,7 @@ impl ClientFrameSurfaces {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{hsla, px};
+    use gpui::hsla;
 
     fn frame() -> ClientFrame {
         let shadow = |y: f32, blur: f32, spread: f32, alpha: f32| BoxShadow {

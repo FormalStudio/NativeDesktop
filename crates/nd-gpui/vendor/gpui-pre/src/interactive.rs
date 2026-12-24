@@ -1,9 +1,10 @@
 use crate::{
-    BackGestureEvent, Bounds, Capslock, Context, Empty, IntoElement, Keystroke, LongPressEvent,
-    Modifiers, Pixels, Point, Render, TouchDragEvent, Window, point, seal::Sealed,
+    BackGestureEvent, Bounds, Capslock, Context, DevicePixels, Empty, IntoElement, Keystroke,
+    LongPressEvent, Modifiers, Pixels, Point, Render, Size, TouchDragEvent, Window, point,
+    seal::Sealed,
 };
 use smallvec::SmallVec;
-use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf};
+use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf, sync::Arc};
 
 /// An event from a platform input source.
 pub trait InputEvent: Sealed + 'static {
@@ -781,17 +782,48 @@ pub enum ExternalDragPayload {
 /// Paths handed to the platform for a native file drag. Directory metadata is
 /// provided by the caller to avoid querying it when the platform drag starts.
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
-pub struct FileDragPaths(SmallVec<[(PathBuf, bool); 2]>);
+pub struct FileDragPaths {
+    entries: SmallVec<[(PathBuf, bool); 2]>,
+    picture: Option<DragPicture>,
+}
+
+/// What follows the pointer during a native drag, on platforms that leave drawing it to the
+/// source of the drag.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct DragPicture {
+    /// Rows of RGBA pixels, the alpha not multiplied in.
+    pub rgba: Arc<[u8]>,
+    /// The size of `rgba`.
+    pub pixels: Size<DevicePixels>,
+    /// The size it is shown at.
+    pub size: Size<Pixels>,
+    /// Where the pointer holds it, from its top left.
+    pub grab: Point<Pixels>,
+}
 
 impl FileDragPaths {
     /// Creates a native file-drag payload from paths paired with whether each path is a directory.
     pub fn new(entries: impl IntoIterator<Item = (PathBuf, bool)>) -> Self {
-        Self(entries.into_iter().collect())
+        Self {
+            entries: entries.into_iter().collect(),
+            picture: None,
+        }
+    }
+
+    /// Sets what follows the pointer once the platform has the drag.
+    pub fn with_picture(mut self, picture: Option<DragPicture>) -> Self {
+        self.picture = picture;
+        self
+    }
+
+    /// What follows the pointer.
+    pub fn picture(&self) -> Option<&DragPicture> {
+        self.picture.as_ref()
     }
 
     /// The dragged paths, each paired with whether it is a directory.
     pub fn entries(&self) -> &[(PathBuf, bool)] {
-        &self.0
+        &self.entries
     }
 }
 
@@ -822,6 +854,27 @@ pub enum FileDropEvent {
         /// The position of the mouse relative to the window.
         position: Point<Pixels>,
     },
+    /// The keys the drag stands for from here on, as the platform settled them with the source:
+    /// Control where the drop is to copy. Sent ahead of the event they apply to.
+    Modifiers(Modifiers),
+    /// How many things of the drag the next event brings have no path, and are not among its
+    /// files.
+    LeftOut(usize),
+    /// Files the platform does not know the names of yet are over the window, with the keys the
+    /// drag stands for as in [`FileDropEvent::Modifiers`]. `None` once they have left it, or when
+    /// their names never came. [`FileDropEvent::Entered`] or [`FileDropEvent::Held`] follows
+    /// otherwise.
+    Awaited(Option<(Point<Pixels>, Modifiers)>),
+    /// The files were let go over the window before the platform knew their names, which follow
+    /// with [`FileDropEvent::Arrived`]. What is under `position` now is what they were dropped on.
+    Held {
+        /// The position of the mouse relative to the window.
+        position: Point<Pixels>,
+        /// The keys the drop stands for, as in [`FileDropEvent::Modifiers`].
+        modifiers: Modifiers,
+    },
+    /// The files of the last [`FileDropEvent::Held`], or `None` when they never came.
+    Arrived(Option<ExternalPaths>),
     /// The user has stopped dragging the files over the window.
     Exited,
     /// The platform-owned drag session has ended.

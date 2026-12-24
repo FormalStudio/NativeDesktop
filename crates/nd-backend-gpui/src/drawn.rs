@@ -318,7 +318,7 @@ impl Build<'_> {
             let (bars, panes): (Vec<NodeId>, Vec<NodeId>) =
                 node.children.iter().partition(|c| self.nodes.get(c).is_some_and(is_kind::<Toolbar>));
             self.fold_narrow_sidebar(id, &panes, window, cx);
-            let split = self.split_headers(id, node, &bars);
+            let split = self.split_headers(id, node, &bars, &theme);
             let outer = self.split.replace(split);
             let grabs = self.pane_grabs(id, &panes);
             let mica_fallback = theme.preset == nd_theme::Preset::Fluent
@@ -341,7 +341,7 @@ impl Build<'_> {
                 Some(_) => self.grounded(Ground::View, || self.painted(id, fill, None, "view", build)),
                 None => build(),
             };
-            self.split.replace(outer);
+            let strip = self.split.replace(outer).and_then(|s| s.strip);
             // The grab areas come last, over the panes' content on both sides of each edge.
             let row = div()
                 .flex()
@@ -354,12 +354,14 @@ impl Build<'_> {
             let row = if self.overhangs(&node.children) { row.overflow_hidden() } else { row };
             let row = if grabs.is_empty() { row } else { row.relative().children(grabs) };
             div()
+                .relative()
                 .size_full()
                 .flex()
                 .flex_col()
                 .when_some(fill, |d, fill| d.bg(fill))
                 .children(bars)
                 .child(row)
+                .children(strip)
                 .into_any_element()
         } else if is::<Pane>(kind) {
             let p = props::<PaneProps>(node)?;
@@ -552,7 +554,9 @@ impl Build<'_> {
         } else if is::<Toolbar>(kind) || is::<Titlebar>(kind) {
             let preset = theme.preset;
             let folded;
+            let split = self.split.borrow().as_ref().filter(|s| node.parent == Some(s.scaffold)).map(|s| s.sidebar_at);
             let node = if preset == nd_theme::Preset::Adwaita
+                && split.is_none_or(|at| at == SidebarAt::Shut)
                 && node.parent.is_some_and(|s| {
                     self.backend.narrow_sidebars.borrow().contains_key(&s)
                         || self.backend.hidden_sidebars.borrow().contains(&s)
@@ -569,17 +573,19 @@ impl Build<'_> {
             // and the search bar under the header (`search_bar`).
             let fill = search.filter(|_| preset == nd_theme::Preset::Fluent);
             self.fill_field.set(fill.map(|(_, field, _)| field));
-            let over_sidebar = self.over_sidebar(node);
+            let over_sidebar = if split == Some(SidebarAt::Shut) { 0 } else { self.over_sidebar(node) };
             let content_ground =
-                self.split.borrow().as_ref().filter(|s| node.parent == Some(s.scaffold)).map(|s| s.content_ground);
-            let split = content_ground.is_some();
-            let content_ground = content_ground.flatten();
+                self.split.borrow().as_ref().filter(|s| node.parent == Some(s.scaffold)).and_then(|s| s.content_ground);
+            // The item that ends the sidebar's header is in the content's once half of the
+            // sidebar is gone ([`slot`]).
+            let moved = matches!(split, Some(SidebarAt::Sliding { shown, floated: false, .. }) if shown < 0.5);
             let mut items = node
                 .children
                 .iter()
                 .enumerate()
                 .map(|(i, c)| {
-                    let ground = if split && i < over_sidebar { Some(Ground::Sidebar) } else { content_ground };
+                    let over = split.is_some() && i < over_sidebar && !(moved && self.is_sidebar_end(c));
+                    let ground = if over { Some(Ground::Sidebar) } else { content_ground };
                     self.over_ground(ground, || self.node(*c, window, cx))
                 })
                 .collect();
@@ -635,31 +641,75 @@ impl Build<'_> {
                 items.insert(at, title);
             }
             let bar = search.filter(|_| preset == nd_theme::Preset::Adwaita).and_then(|(at, field, _)| {
-                let ground = if split && at < over_sidebar { Some(Ground::Sidebar) } else { content_ground };
+                let ground = if split.is_some() && at < over_sidebar { Some(Ground::Sidebar) } else { content_ground };
                 self.over_ground(ground, || self.search_bar(field, window, cx))
             });
             let with_bar = |header: AnyElement, bar: Option<AnyElement>| match bar {
                 Some(bar) => div().w_full().flex_none().flex().flex_col().child(header).child(bar).into_any_element(),
                 None => header,
             };
-            if split {
+            if let Some(at) = split {
                 // Split over the panes: what sits over the sidebar heads the sidebar, the title
                 // and the rest head the content. The bar itself takes no room.
-                let rest = items.split_off(over_sidebar);
-                let centered = centered.and_then(|(c, k)| Some((c.checked_sub(over_sidebar)?, k)));
-                let mut split = self.split.borrow_mut();
-                let split = split.as_mut().expect("split headers");
-                let (sidebar, content, inspector) = split.insets(self.insets);
+                let mut rest = items.split_off(over_sidebar);
+                let mut centered = centered.and_then(|(c, k)| Some((c.checked_sub(over_sidebar)?, k)));
+                let over = &node.children[..over_sidebar];
                 // A sidebar header with no item and no window controls over it would be an
                 // empty band (a tiling compositor draws no controls): the sidebar runs to the top.
-                let holds = node.children[..over_sidebar].iter().filter_map(|c| self.nodes.get(c)).any(|n| {
+                let holds = over.iter().filter_map(|c| self.nodes.get(c)).any(|n| {
                     is_kind::<ToolbarItem>(n)
                         || props::<SystemItemProps>(n)
                             .is_some_and(|p| matches!(p.item, SystemItem::ToggleSidebar | SystemItem::ToggleInspector))
                 });
-                split.sidebar = (holds || sidebar.leading > 0. || sidebar.trailing > 0.).then(|| {
-                    let name = ElementId::NamedInteger("sidebar".into(), id.0);
-                    self.grounded(Ground::Sidebar, || self.title_row(id, name, node, items, None, sidebar, window))
+                let holds = at != SidebarAt::Shut && (holds || self.insets.leading > 0.);
+                // The controls at the window's end stay where they are while the inspector slides
+                // under them.
+                let covered = self.split.borrow().as_ref().map_or(0., |s| s.inspector.unwrap_or(0.));
+                let mut content = nd_ui::TitlebarInsets {
+                    leading: if at == SidebarAt::Shut { self.insets.leading } else { 0. },
+                    trailing: (self.insets.trailing - covered).max(0.),
+                    ..self.insets
+                };
+                let mut head = nd_ui::TitlebarInsets { trailing: 0., ..self.insets };
+                let mut strip = None;
+                if let SidebarAt::Sliding { shown, width, floated } = at {
+                    let gap = theme.spacing.sm.as_f32();
+                    // A centred row holds its inset as a spacer, with a gap after it.
+                    let spaced = if centered.is_some() && self.insets.leading > 0. { gap * (1. - shown) } else { 0. };
+                    let folded = self.folded_run(over, gap) + if spaced > 0. { gap } else { 0. } + self.insets.leading;
+                    let lead = folded * (1. - shown);
+                    if let Some(moving) = over.iter().position(|c| self.is_sidebar_end(c)) {
+                        let width = self.backend.bounds(over[moving]).map_or(0., |b| b.size.width);
+                        let mut item = Some(std::mem::replace(&mut items[moving], div().into_any_element()));
+                        let mut slot = |share: f32, whole: bool| {
+                            slot(item.take_if(|_| whole || share > 0.5), width, share, gap, whole)
+                        };
+                        items[moving] = slot(if floated { 1. } else { shown }, floated);
+                        rest.push(slot(1. - shown, false));
+                    }
+                    rest.insert(0, div().flex_none().w(px(lead)).mr(px(-gap)).into_any_element());
+                    if let Some((c, _)) = centered.as_mut() {
+                        *c += 1;
+                    }
+                    content.leading = 0.;
+                    if !floated && holds {
+                        head.leading += spaced;
+                        head.trailing = -gap * (1. - shown);
+                        let items = std::mem::take(&mut items).into_iter().zip(over).enumerate();
+                        let items =
+                            items.map(|(at, (item, c))| self.sliding_item(item, c, at == 0, shown, gap)).collect();
+                        let row_id = ElementId::NamedInteger("sidebar".into(), id.0);
+                        let row = self
+                            .grounded(Ground::Sidebar, || self.title_row(id, row_id, node, items, None, head, window));
+                        let width = (width * shown).round() + lead;
+                        strip = Some(div().absolute().top_0().left_0().w(px(width)).child(row).into_any_element());
+                    }
+                }
+                // While the strip shows the items, the sidebar slides under it with a blank header.
+                let sidebar = holds.then(|| {
+                    let row_id = if strip.is_some() { "sidebar-under" } else { "sidebar" };
+                    let row_id = ElementId::NamedInteger(row_id.into(), id.0);
+                    self.grounded(Ground::Sidebar, || self.title_row(id, row_id, node, items, None, head, window))
                 });
                 let header = self.over_ground(content_ground, || {
                     self.title_row(id, ElementId::Integer(id.0), node, rest, centered, content, window)
@@ -670,24 +720,33 @@ impl Build<'_> {
                     Some((at, _, _)) if at < over_sidebar => (bar, None),
                     _ => (None, bar),
                 };
-                if let Some(head) = split.sidebar.take() {
-                    split.sidebar = Some(with_bar(head, sidebar_bar));
-                }
                 let header = with_bar(header, bar);
                 // As in Nautilus, a group window's tab bar is the content's own, under its header.
-                split.content = Some(match self.over_ground(content_ground, || self.take_tab_bar(id, window)) {
+                let header = match self.over_ground(content_ground, || self.take_tab_bar(id, window)) {
                     Some(tabs) => {
                         div().w_full().flex_none().flex().flex_col().child(header).child(tabs).into_any_element()
                     }
                     None => header,
+                };
+                let mut split = self.split.borrow_mut();
+                let split = split.as_mut().expect("split headers");
+                split.strip = strip;
+                split.sidebar = sidebar.map(|head| with_bar(head, sidebar_bar));
+                // The content is held wide while the sidebar slides; its header ends at the window.
+                split.content = Some(if split.overhang > 0. {
+                    div().w_full().flex_none().pr(px(split.overhang)).child(header).into_any_element()
+                } else {
+                    header
                 });
                 // Nothing goes over the inspector but the window's end controls: with none
                 // there (a tiling compositor), the inspector runs to the top.
-                if let Some(insets) = inspector.filter(|i| i.trailing > 0.) {
+                if split.inspector.is_some() && self.insets.trailing > 0. {
                     let name = ElementId::NamedInteger("inspector".into(), id.0);
-                    split.inspector = Some(self.grounded(Ground::SecondarySidebar, || {
-                        self.title_row(id, name, node, Vec::new(), None, insets, window)
-                    }));
+                    let insets = nd_ui::TitlebarInsets { leading: 0., ..self.insets };
+                    let ground = if self.second_pane(node) { Ground::SecondarySidebar } else { Ground::Sidebar };
+                    split.inspector_header = Some(
+                        self.grounded(ground, || self.title_row(id, name, node, Vec::new(), None, insets, window)),
+                    );
                 }
                 return Some(div().into_any_element());
             }
@@ -1256,7 +1315,9 @@ impl Build<'_> {
     /// While the pane slides open or shut, the share of it shown and its width. `None` once it
     /// rests, and on the first draw: a pane the window opens with is simply there.
     fn pane_slide(&self, id: NodeId, open: bool, theme: &nd_theme::Theme) -> Option<(f32, f32)> {
-        let now = self.backend.pane_now();
+        // One time for the whole frame: the headers read the slide before the panes do.
+        let now = self.pane_time.get().unwrap_or_else(|| self.backend.pane_now());
+        self.pane_time.set(Some(now));
         let mut slides = self.backend.pane_slides.borrow_mut();
         let slide = slides.entry(id).or_insert(PaneSlide {
             open,
@@ -1266,7 +1327,7 @@ impl Build<'_> {
             drawn: None,
             floated: false,
         });
-        let duration = theme.motion.normal.as_secs_f32();
+        let duration = theme.motion.normal.as_secs_f32() * crate::reveal::slowdown();
         let reduce = self.backend.platform_reduce_motion() == Some(true);
         if slide.open != open {
             slide.from = if reduce { slide.target() } else { slide.shown(now, duration) };
@@ -1298,10 +1359,14 @@ impl Build<'_> {
         let row = &self.nodes.get(&content.parent?)?.children;
         let at = row.iter().position(|c| *c == id)?;
         let pane = |c: &NodeId| self.nodes.get(c).and_then(|n| props::<PaneProps>(n));
-        if row[at + 1..].iter().filter_map(pane).any(|p| p.role == PaneRole::Inspector && !p.collapsed) {
+        let slides = self.backend.pane_slides.borrow();
+        let sliding = |c: &NodeId| slides.get(c).is_some_and(|s| s.drawn.is_some());
+        if row[at + 1..]
+            .iter()
+            .any(|c| pane(c).is_some_and(|p| p.role == PaneRole::Inspector && (!p.collapsed || sliding(c))))
+        {
             return None;
         }
-        let slides = self.backend.pane_slides.borrow();
         let overhang: f32 = row[..at]
             .iter()
             .filter(|c| pane(c).is_some_and(|p| p.role == PaneRole::Sidebar))
@@ -1759,17 +1824,19 @@ impl Build<'_> {
         let mut folded = node.clone();
         let end = self.over_sidebar(node);
         let mut leading = Vec::new();
+        let mut last = Vec::new();
         for id in &node.children[..end] {
             let Some(item) = self.nodes.get(id) else { continue };
+            if self.is_sidebar_end(id) {
+                last.push(*id);
+                continue;
+            }
             if props::<SystemItemProps>(item)
                 .is_some_and(|p| matches!(p.item, SystemItem::Space | SystemItem::FlexibleSpace))
             {
                 continue;
             }
-            if props::<ToolbarItemProps>(item).is_some_and(|p| p.leading)
-                && let [child] = item.children.as_slice()
-                && self.nodes.get(child).is_some_and(|n| matches!(n.kind, nd_ui::backend::NodeKind::Text))
-            {
+            if self.is_heading(item) {
                 self.backend.bounds.borrow_mut().remove(id);
                 self.forget_bounds(item);
                 continue;
@@ -1777,7 +1844,50 @@ impl Build<'_> {
             leading.push(*id);
         }
         folded.children.splice(..end, leading);
+        folded.children.extend(last);
         folded
+    }
+
+    /// A leading item of nothing but text: it names the sidebar, so it goes with it.
+    fn is_heading(&self, item: &Node) -> bool {
+        props::<ToolbarItemProps>(item).is_some_and(|p| p.leading)
+            && matches!(item.children.as_slice(), [child]
+                if self.nodes.get(child).is_some_and(|n| matches!(n.kind, nd_ui::backend::NodeKind::Text)))
+    }
+
+    fn is_sidebar_end(&self, id: &NodeId) -> bool {
+        self.nodes.get(id).and_then(props::<ToolbarItemProps>).is_some_and(|p| p.sidebar_end)
+    }
+
+    /// The width the items over the sidebar take in the content's header once it is shut, each
+    /// with the gap after it ([`Self::folded_toolbar`]).
+    fn folded_run(&self, over: &[NodeId], gap: f32) -> f32 {
+        let kept = over.iter().filter(|c| {
+            self.nodes.get(c).is_some_and(|n| {
+                let space = props::<SystemItemProps>(n).is_some_and(|p| p.item != SystemItem::ToggleSidebar);
+                !space && !self.is_heading(n) && !self.is_sidebar_end(c)
+            })
+        });
+        kept.filter_map(|c| self.backend.bounds(*c)).map(|b| b.size.width + gap).sum()
+    }
+
+    /// An item over the sidebar while `shown` of it is on screen: buttons ride to where the
+    /// content's header has them, and a heading and the spaces go, their gaps with them.
+    fn sliding_item(&self, item: AnyElement, id: &NodeId, first: bool, shown: f32, gap: f32) -> AnyElement {
+        let Some(node) = self.nodes.get(id) else { return item };
+        let gone = -gap * (1. - shown);
+        let near = |d: gpui::Div| if first { d.mr(px(gone)) } else { d.ml(px(gone)) };
+        match props::<SystemItemProps>(node).map(|p| p.item) {
+            Some(SystemItem::FlexibleSpace) => near(div().flex_1()).into_any_element(),
+            Some(SystemItem::Space) => {
+                near(div().flex_none().w(px(8. * shown)).overflow_hidden()).child(item).into_any_element()
+            }
+            _ if self.is_heading(node) => {
+                let text = div().flex_none().child(item);
+                near(div().flex().min_w_0().overflow_hidden().opacity(shown)).child(text).into_any_element()
+            }
+            _ => item,
+        }
     }
 
     /// How many of a toolbar's items sit over the sidebar: the sidebar toggle, the tracking
@@ -1811,29 +1921,52 @@ impl Build<'_> {
 
     /// Whether a scaffold's toolbar splits into a header bar per pane, as libadwaita's
     /// `AdwNavigationSplitView` and `AdwOverlaySplitView` lay out Files and Settings: only on
-    /// the libadwaita look, with a toolbar and an open sidebar.
-    fn split_headers(&self, id: NodeId, node: &Node, bars: &[NodeId]) -> Option<SplitHeaders> {
-        if self.theme().preset != nd_theme::Preset::Adwaita || bars.is_empty() {
+    /// the libadwaita look, with a toolbar and a pane beside the content, until it has slid shut.
+    fn split_headers(&self, id: NodeId, node: &Node, bars: &[NodeId], theme: &nd_theme::Theme) -> Option<SplitHeaders> {
+        if theme.preset != nd_theme::Preset::Adwaita
+            || bars.is_empty()
+            || self.backend.narrow_sidebars.borrow().contains_key(&id)
+        {
             return None;
         }
-        let shown = |role: PaneRole| {
-            node.children.iter().filter_map(|c| self.nodes.get(c)).any(|n| {
-                props::<PaneProps>(n).is_some_and(|p| p.role == role && !p.collapsed)
-                    && !(role == PaneRole::Sidebar && self.sidebar_hidden(n))
+        let pane = |role: PaneRole| {
+            node.children.iter().find_map(|c| {
+                let n = self.nodes.get(c)?;
+                Some((*c, n, props::<PaneProps>(n).filter(|p| p.role == role)?))
             })
         };
-        let on_sidebar = node
-            .children
-            .iter()
-            .filter_map(|c| props::<PaneProps>(self.nodes.get(c)?))
-            .any(|p| p.role == PaneRole::Content && p.sidebar_ground);
-        shown(PaneRole::Sidebar).then(|| SplitHeaders {
+        let sidebar_at = pane(PaneRole::Sidebar).map_or(SidebarAt::Shut, |(c, n, p)| {
+            let open = !p.collapsed && !self.sidebar_hidden(n);
+            if !p.collapsed && p.edge_reveal {
+                self.dock_floated(c);
+            }
+            match self.pane_slide(c, open, theme) {
+                Some((shown, width)) => {
+                    let floated = self.backend.pane_slides.borrow().get(&c).is_some_and(|s| s.floated);
+                    SidebarAt::Sliding { shown, width, floated }
+                }
+                None if open => SidebarAt::Open,
+                None => SidebarAt::Shut,
+            }
+        });
+        let inspector = pane(PaneRole::Inspector).and_then(|(c, _, p)| match self.pane_slide(c, !p.collapsed, theme) {
+            Some((shown, width)) => Some((width * shown).round()),
+            None => (!p.collapsed)
+                .then(|| self.backend.bounds(c).filter(|b| b.size.width > 0.).map_or(f32::INFINITY, |b| b.size.width)),
+        });
+        if sidebar_at == SidebarAt::Shut && inspector.is_none() {
+            return None;
+        }
+        Some(SplitHeaders {
             scaffold: id,
-            content_ground: on_sidebar.then_some(Ground::Sidebar),
-            inspector_shown: shown(PaneRole::Inspector),
+            content_ground: pane(PaneRole::Content).filter(|(_, _, p)| p.sidebar_ground).map(|_| Ground::Sidebar),
+            sidebar_at,
+            inspector,
+            overhang: pane(PaneRole::Content).and_then(|(c, n, _)| self.overhang(c, n)).unwrap_or(0.),
+            strip: None,
             sidebar: None,
             content: None,
-            inspector: None,
+            inspector_header: None,
         })
     }
 
@@ -1844,7 +1977,7 @@ impl Build<'_> {
         match role {
             PaneRole::Sidebar => split.sidebar.take(),
             PaneRole::Content => split.content.take(),
-            PaneRole::Inspector => split.inspector.take(),
+            PaneRole::Inspector => split.inspector_header.take(),
             PaneRole::Overlay => None,
         }
     }
@@ -1889,32 +2022,49 @@ impl Build<'_> {
     }
 }
 
+/// Where a scaffold's sidebar is, for the header bars over it and beside it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SidebarAt {
+    Open,
+    /// `shown` of its `width` is on screen. `floated`: it docks from the edge reveal's panel,
+    /// whole, with its header in it.
+    Sliding {
+        shown: f32,
+        width: f32,
+        floated: bool,
+    },
+    Shut,
+}
+
 /// A scaffold's header bars while its toolbar splits over its panes, each taken by its pane.
 pub(crate) struct SplitHeaders {
     scaffold: NodeId,
     /// The content pane's own ground, where it is not the scaffold's.
     content_ground: Option<Ground>,
-    inspector_shown: bool,
+    sidebar_at: SidebarAt,
+    /// The width of the inspector on screen.
+    inspector: Option<f32>,
+    /// How far the content runs past the window's edge ([`Build::overhang`]).
+    overhang: f32,
+    /// The sidebar's header while the sidebar slides: over the panes, its start at the window's.
+    strip: Option<AnyElement>,
     sidebar: Option<AnyElement>,
     content: Option<AnyElement>,
-    inspector: Option<AnyElement>,
+    inspector_header: Option<AnyElement>,
 }
 
-impl SplitHeaders {
-    /// The OS insets each header keeps clear of: the start controls over the sidebar, the end
-    /// ones over the last pane. The inspector's header exists only when the inspector shows.
-    fn insets(
-        &self,
-        window: nd_ui::TitlebarInsets,
-    ) -> (nd_ui::TitlebarInsets, nd_ui::TitlebarInsets, Option<nd_ui::TitlebarInsets>) {
-        let sidebar = nd_ui::TitlebarInsets { trailing: 0., ..window };
-        let middle = nd_ui::TitlebarInsets { leading: 0., ..window };
-        if self.inspector_shown {
-            (sidebar, nd_ui::TitlebarInsets { trailing: 0., ..middle }, Some(middle))
-        } else {
-            (sidebar, middle, None)
-        }
-    }
+/// Where a toolbar's `sidebar_end` item leaves one header and comes into the other: `share` of its
+/// `width`, faded in from half way. `whole` keeps it as it is.
+fn slot(item: Option<AnyElement>, width: f32, share: f32, gap: f32, whole: bool) -> AnyElement {
+    div()
+        .flex_none()
+        .flex()
+        .justify_end()
+        .when(!whole, |d| {
+            d.w(px(width * share)).ml(px(-gap * (1. - share))).overflow_hidden().opacity((2. * share - 1.).max(0.))
+        })
+        .children(item)
+        .into_any_element()
 }
 
 fn is_kind<W: 'static>(node: &Node) -> bool {

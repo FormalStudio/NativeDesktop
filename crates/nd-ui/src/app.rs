@@ -281,6 +281,11 @@ pub struct App {
     pub(crate) motion: crate::animation::MotionTokens,
     /// The drag and drop running now.
     pub(crate) drag: Option<crate::drag::Session>,
+    pub(crate) held_drop: Option<crate::drag::HeldDrop>,
+    /// The answer to another app's drop, for the target that hears of it now.
+    pub(crate) drop_answer: Option<crate::DropAnswer>,
+    /// Counts the drags that came from other apps, so a late answer goes to no drag but its own.
+    pub(crate) external_drags: u64,
 }
 
 type QuitHandler = Box<dyn FnOnce(&mut App)>;
@@ -326,6 +331,9 @@ impl App {
             reduce_motion: false,
             motion: crate::animation::MotionTokens::default(),
             drag: None,
+            held_drop: None,
+            drop_answer: None,
+            external_drags: 0,
         }
     }
 
@@ -1135,6 +1143,7 @@ impl App {
     /// [`Self::needs_frame`].
     pub fn frame(&mut self) {
         self.flush_effects();
+        let changes = self.needs_render();
         self.moved.clear();
         self.frames += 1;
         let ids: Vec<WindowId> = self.windows.keys().copied().filter(|id| self.backend.hosts(*id)).collect();
@@ -1153,6 +1162,10 @@ impl App {
         // render; models need no frame and renders notifying themselves would loop.
         self.dirty.retain(|e| self.view_windows.contains_key(e));
         self.drag_frame();
+        // The backend lays out what this frame changed after it.
+        if changes {
+            self.drag_stale();
+        }
         // A render closed or renamed a window, or dispatched an action.
         if !self.deferred.is_empty() || !self.retitled.is_empty() {
             self.flush_effects();

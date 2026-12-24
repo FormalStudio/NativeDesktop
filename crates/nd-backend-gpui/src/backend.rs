@@ -4,7 +4,7 @@
 //! lays out with its own Taffy, so frames and measures never reach this backend.
 
 use std::any::TypeId;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -141,6 +141,12 @@ pub struct GpuiBackend {
     deferred: Rc<RefCell<Vec<Deferred>>>,
     /// An outside file drag, carried as an nd drag session.
     pub(crate) external_drag: Rc<RefCell<ExternalDrag>>,
+    /// Where files were let go that the platform has not named yet.
+    pub(crate) held_at: Rc<Cell<Option<(WindowId, nd_core::Point)>>>,
+    /// How many things of the drag from outside have no path.
+    pub(crate) files_left_out: Rc<Cell<usize>>,
+    /// Whether the files dropped on a window were taken, for the app they come from.
+    pub(crate) settled_drops: Rc<RefCell<Vec<(WindowId, bool)>>>,
     /// Presenter state of each `nd-virtual` list, by its node.
     pub(crate) lists: crate::virtual_list::Presenters,
     /// Gesture recognition and scroll physics per window.
@@ -244,6 +250,9 @@ impl GpuiBackend {
             deferred: Rc::default(),
             pickers: Rc::default(),
             external_drag: Rc::default(),
+            held_at: Rc::default(),
+            files_left_out: Rc::default(),
+            settled_drops: Rc::default(),
             menu_bar: Rc::default(),
             lists: Rc::default(),
             gestures: crate::gestures::Gestures::default(),
@@ -785,6 +794,18 @@ impl Backend for GpuiBackend {
         self.state.borrow_mut().dirty.insert(window);
     }
 
+    fn settle_file_drop(&mut self, window: WindowId, taken: bool) {
+        self.settled_drops.borrow_mut().push((window, taken));
+    }
+
+    fn drop_outline(&mut self, node: Option<NodeId>) {
+        if std::mem::replace(&mut self.laid.borrow_mut().outlined, node) != node {
+            let mut state = self.state.borrow_mut();
+            let windows: Vec<WindowId> = state.windows.keys().copied().collect();
+            state.dirty.extend(windows);
+        }
+    }
+
     fn drop_slot(
         &mut self,
         node: NodeId,
@@ -812,6 +833,47 @@ impl Backend for GpuiBackend {
                 tree.pointer = None;
                 None
             }
+        }
+    }
+
+    fn drop_shown(&self, node: NodeId, slot: &nd_ui::DropSlot) -> bool {
+        let shown = self.lists.borrow().get(&node).and_then(|p| p.drop_shown);
+        shown.is_some_and(|row| slot.on.as_ref().is_some_and(|on| **on == row.0.to_string()))
+    }
+
+    fn take_drag_stale(&mut self) -> bool {
+        std::mem::take(&mut self.laid.borrow_mut().drag_stale)
+    }
+
+    fn drag_scroll(&mut self, window: WindowId, at: nd_core::Point, seconds: f64) -> bool {
+        let mut state = self.state.borrow_mut();
+        let Some(root) = state.windows.get(&window).and_then(|w| w.root) else { return false };
+        let mut under: Vec<(NodeId, Rect)> = Vec::new();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            let Some(node) = state.nodes.get(&id).filter(|n| !crate::gestures::hidden(n)) else { continue };
+            stack.extend(node.children.iter().copied());
+            if crate::gestures::scrolls_itself(node)
+                && let Some(bounds) = self.bounds(id)
+                && crate::tab_bar::contains(&bounds, at.x, at.y)
+            {
+                under.push((id, bounds));
+            }
+        }
+        under.sort_by(|a, b| (a.1.size.width * a.1.size.height).total_cmp(&(b.1.size.width * b.1.size.height)));
+        let scrolls = self.gestures.scroll_at_edges(window, &under, at, seconds);
+        if scrolls && seconds > 0. {
+            state.dirty.insert(window);
+        }
+        scrolls
+    }
+
+    fn spring_load_delay(&self) -> f64 {
+        // The `HOVER_TIMEOUT` of Files' views, sidebar and path bar.
+        const ADWAITA: f64 = 0.5;
+        match self.state.borrow().theme.app_theme().preset {
+            nd_theme::Preset::Adwaita => ADWAITA,
+            _ => nd_ui::SPRING_LOAD_DELAY,
         }
     }
 
@@ -1013,6 +1075,29 @@ impl Backend for GpuiBackend {
 }
 
 impl GpuiBackend {
+    /// What is outlined under a drag: an element or a list as a whole, or a list's row, a strip's tab
+    /// or a source list's row by its index in there. For tests.
+    pub fn drop_mark(&self) -> Option<(NodeId, Option<usize>)> {
+        if let Some(node) = self.laid.borrow().outlined {
+            return Some((node, None));
+        }
+        let state = self.state.borrow();
+        let row = self.lists.borrow().iter().find_map(|(node, p)| {
+            let list = state.nodes.get(node)?.props.downcast_ref::<nd_virtual::ListProps>()?;
+            Some((*node, list.handle.0.borrow().index_of(p.drop_shown?)))
+        });
+        let tab = || self.tab_seam.borrow().drop_on.iter().next().map(|(node, tab)| (*node, Some(*tab)));
+        let source = || {
+            self.drawn.borrow().iter().find_map(|(node, drawn)| {
+                let crate::nav::Drawn::Tree(tree) = &*drawn.borrow() else { return None };
+                let props = state.nodes.get(node)?.props.downcast_ref::<nd_components::SourceTreeProps>()?;
+                let row = tree.outlined()?;
+                Some((*node, props.nodes.iter().position(|n| n.id == row)))
+            })
+        };
+        row.or_else(tab).or_else(source)
+    }
+
     /// Where a drag over an `nd-virtual` list would drop: on the painted row under `at` that
     /// [`drop_on`](nd_virtual::List::drop_on) lets take it, outlined, else into the slot between
     /// rows, marked with a line. A grid drops on the cell under `at`. `None` when `node` is no
@@ -1040,6 +1125,9 @@ impl GpuiBackend {
         let core = props.handle.0.borrow();
         let on = |row: nd_virtual::RowId| Some(row.0.to_string().into());
         let onto = under.filter(|row| props.drop_on.as_ref().is_some_and(|on| on.contains(row)));
+        if props.drop_whole && onto.is_none() {
+            return Some(Some(nd_ui::DropSlot::default()));
+        }
         if grid || onto.is_some() {
             let row =
                 if grid { under.filter(|row| props.drop_on.as_ref().is_none_or(|on| on.contains(row))) } else { onto };

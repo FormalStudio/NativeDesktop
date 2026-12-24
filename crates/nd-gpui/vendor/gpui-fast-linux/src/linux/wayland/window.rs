@@ -395,6 +395,7 @@ pub struct WaylandWindowState {
     in_progress_window_controls: Option<WindowControls>,
     window_controls: WindowControls,
     client_inset: Option<Pixels>,
+    takes_file_moves: bool,
     /// The window geometry and the surface size last committed, for `Configure`.
     committed: (Size<Pixels>, Size<Pixels>),
     client_corner_radii: Corners<Pixels>,
@@ -968,6 +969,7 @@ impl WaylandWindowState {
             in_progress_window_controls: None,
             window_controls: WindowControls::default(),
             client_inset: None,
+            takes_file_moves: false,
             committed: (Size::default(), Size::default()),
             client_corner_radii: Corners::default(),
             client_content_min: if options.is_resizable {
@@ -1301,6 +1303,16 @@ impl WaylandWindowStatePtr {
     pub fn frame_edge(&self, surface: &ObjectId, at: Point<Pixels>) -> Option<Option<ResizeEdge>> {
         let edge = self.state.borrow().client_frame_surfaces.edge(surface, at)?;
         Some(edge.filter(|_| !self.is_blocked()))
+    }
+
+    /// Where the frame's `surface` starts, in the window's coordinates; `None` when it is not one
+    /// of the frame's.
+    pub fn frame_origin(&self, surface: &ObjectId) -> Option<Point<Pixels>> {
+        self.state.borrow().client_frame_surfaces.origin(surface)
+    }
+
+    pub fn takes_file_moves(&self) -> bool {
+        self.state.borrow().takes_file_moves
     }
 
     pub fn is_blocked(&self) -> bool {
@@ -2574,14 +2586,19 @@ impl PlatformWindow for WaylandWindow {
 
     #[cfg(feature = "test-support")]
     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<gpui::RgbaImage> {
+        let (size, pixels) = self.read_pixels(scene)?;
+        gpui::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels)
+            .ok_or_else(|| anyhow::anyhow!("the read back pixels do not fill {size:?}"))
+    }
+
+    fn read_pixels(&self, scene: &Scene) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
         let (width, height, pixels) = self
             .borrow_mut()
             .renderer
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("the window has no renderer"))?
             .render_to_pixels(scene)?;
-        gpui::RgbaImage::from_raw(width, height, pixels)
-            .ok_or_else(|| anyhow::anyhow!("the read back pixels do not fill {width}x{height}"))
+        Ok((size(width.into(), height.into()), pixels))
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -2634,6 +2651,15 @@ impl PlatformWindow for WaylandWindow {
     fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
         let state = self.borrow();
         state.client.start_external_drag(&state.surface, payload)
+    }
+
+    fn set_takes_file_moves(&self, takes: bool) {
+        self.borrow_mut().takes_file_moves = takes;
+    }
+
+    fn settle_file_drop(&self, taken: bool) {
+        let client = self.borrow().client.clone();
+        client.settle_file_drop(&self.0, taken);
     }
 
     fn start_window_resize(&self, edge: gpui::ResizeEdge) {

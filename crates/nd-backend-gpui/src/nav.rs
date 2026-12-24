@@ -1985,6 +1985,12 @@ pub(crate) fn drag_source(
 }
 
 impl TreeDrawn {
+    /// The row a drag outlines.
+    pub(crate) fn outlined(&self) -> Option<SharedString> {
+        let onto = self.onto?;
+        self.rows.iter().find(|(_, row)| **row == onto).map(|(id, _)| id.clone())
+    }
+
     /// Where a drag at `at` (window coordinates) lands among `props`' rows, with the slot line
     /// placed there.
     pub(crate) fn drop_slot(&mut self, props: &SourceTreeProps, at: nd_core::Point) -> nd_ui::DropSlot {
@@ -1994,7 +2000,10 @@ impl TreeDrawn {
         self.pointer = Some(point(px(at.x), y));
         let rows: Vec<(usize, gpui::Bounds<Pixels>)> =
             visible.iter().filter_map(|(i, _)| Some((*i, *self.rows.get(&props.nodes[*i].id)?))).collect();
-        let over = rows.iter().find(|(_, b)| y >= b.top() && y < b.bottom());
+        let inside = rows.first().zip(rows.last()).is_some_and(|(a, z)| y >= a.1.top() && y < z.1.bottom());
+        // Between two rows there can be a gap, which is the nearer one's.
+        let away = |b: &gpui::Bounds<Pixels>| (b.top() - y).max(y - b.bottom()).max(px(0.));
+        let over = rows.iter().filter(|_| inside).min_by(|a, b| away(&a.1).as_f32().total_cmp(&away(&b.1).as_f32()));
         self.onto = None;
         if let Some((i, b)) = over
             && props.lands_on(*i, ((y - b.top()) / b.size.height.max(px(1.))) as f32)

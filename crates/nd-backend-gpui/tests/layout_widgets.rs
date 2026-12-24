@@ -84,12 +84,18 @@ enum Kind {
     /// a card and a list.
     RegionContents,
     /// Header bars with a button over the sidebar and one over the content, which sits on `on`.
-    Headers {
+    HeaderColors {
         on: nd_theme::Ground,
         sidebar: bool,
         inspector: bool,
     },
     SidebarHeading(bool),
+    /// A file manager's: a heading and a menu over the sidebar, a path bar and buttons over the
+    /// content, and an inspector or none. The app keeps what the toggle does to the sidebar.
+    Headers {
+        collapsed: bool,
+        inspector: bool,
+    },
     Sidebar {
         collapsed: bool,
         controlled: bool,
@@ -356,6 +362,36 @@ impl Render for Scene {
                     .content(text("Body"))
                     .into_any_element();
             }
+            Kind::Headers { collapsed, inspector: shown } => {
+                return scaffold()
+                    .toolbar(
+                        toolbar()
+                            .hide_title()
+                            .sidebar_toggle()
+                            .flexible_space()
+                            .leading(text("Files").id("heading"))
+                            .flexible_space()
+                            .sidebar_end(button("menu", "Menu"))
+                            .navigation(button("back", "Back"))
+                            .flexible_item(div().id("path").w_full().h(px(30.)))
+                            .item(button("view", "View")),
+                    )
+                    .sidebar(
+                        sidebar()
+                            .width(px(240.))
+                            .collapsed(collapsed)
+                            .on_collapse_change(cx.listener(|this, e: &PaneCollapsed, _, cx| {
+                                if let Kind::Headers { collapsed, .. } = &mut this.kind {
+                                    *collapsed = e.collapsed;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(div().id("folders").size_full()),
+                    )
+                    .content(div().id("page").size_full())
+                    .inspector(inspector().width(px(260.)).collapsed(!shown).child(div().id("details").size_full()))
+                    .into_any_element();
+            }
             Kind::Sidebar { collapsed, edge, .. } => {
                 let pane = if edge { sidebar().edge_reveal() } else { sidebar() };
                 return scaffold()
@@ -392,7 +428,7 @@ impl Render for Scene {
                     .inspector(inspector().min_w(px(200.)).child(text("Details")))
                     .into_any_element();
             }
-            Kind::Headers { on, sidebar: shown, inspector: details } => {
+            Kind::HeaderColors { on, sidebar: shown, inspector: details } => {
                 let scaffold = scaffold()
                     .toolbar(
                         toolbar()
@@ -912,6 +948,22 @@ impl Opened {
     fn pane_fill(&self) -> Hsla {
         let paints = self.host.backend().paints(self.window).expect("paints");
         paints.iter().find(|p| p.label == "pane").expect("the sidebar's fill").color
+    }
+}
+
+/// Slides take four times as long until this drops: the tests here share one process.
+struct SlowMotion;
+
+impl SlowMotion {
+    fn start() -> Self {
+        unsafe { std::env::set_var("ND_ANIMATION_SLOWDOWN", "4") };
+        Self
+    }
+}
+
+impl Drop for SlowMotion {
+    fn drop(&mut self) {
+        unsafe { std::env::remove_var("ND_ANIMATION_SLOWDOWN") };
     }
 }
 
@@ -2249,7 +2301,7 @@ mod gate_m6 {
     /// the width it has with the sidebar shut while its leading edge follows the sidebar, so a
     /// page in it is laid out once per slide and shows no strip it has not painted.
     pub fn gpui_sidebar_slide_holds_the_content_width() {
-        unsafe { std::env::set_var("ND_ANIMATION_SLOWDOWN", "4") };
+        let _slow = SlowMotion::start();
         let mut o = open(Kind::Chrome);
         let open_width = o.node("nd-content").bounds.expect("content laid out").size.width;
         assert!(open_width < 800., "the sidebar takes its share at rest: {open_width}");
@@ -2276,6 +2328,102 @@ mod gate_m6 {
                 "the content is never laid out between its two widths: {seen:?}"
             );
             assert_eq!(seen.last().map(|s| s.1), Some(width), "rests {to} at its own width");
+        }
+    }
+
+    /// The left and right edge of each header control, by test id, where it shows.
+    fn header_edges(o: &Opened) -> std::collections::BTreeMap<&'static str, (f32, f32)> {
+        let edges = |id| {
+            let b = o.node(id).bounds?;
+            Some((id, (b.origin.x, b.origin.x + b.size.width)))
+        };
+        let mut all: std::collections::BTreeMap<_, _> =
+            ["back", "path", "view", "page", "details"].into_iter().filter_map(edges).collect();
+        let toggle = sidebar_button(o).bounds.expect("the toggle always shows");
+        all.insert("toggle", (toggle.origin.x, toggle.origin.x + toggle.size.width));
+        all
+    }
+
+    /// The header bars slide with their panes, as an `AdwOverlaySplitView`'s do: from the first
+    /// frame to the last no control jumps, the toggle stays where it is, and the content's bar
+    /// ends at the window's edge (or the inspector's) the whole way.
+    pub fn gpui_headers_slide_with_the_sidebar() {
+        let _slow = SlowMotion::start();
+        for (width, inspector) in [(1000., false), (1000., true), (700., false)] {
+            let kind = Kind::Headers { collapsed: false, inspector };
+            let mut o = open_hooked(kind, Preset::Adwaita, Scheme::Light, true, width);
+            let window = o.window;
+            let open = header_edges(&o);
+            assert_eq!(open["page"].0, 240.);
+            for (to, page) in [("shut", 0.), ("open", 240.)] {
+                let case = format!("{width} wide, inspector {inspector}, {to}");
+                let mut last = header_edges(&o);
+                o.cx.update(|cx| o.host.update(cx, |app| app.window_command(window, WindowCommand::ToggleSidebar)));
+                let mut moved = 0;
+                for frame in 0..80 {
+                    o.cx.advance_clock(std::time::Duration::from_millis(16));
+                    settle(&mut o.cx, &o.host);
+                    let now = header_edges(&o);
+                    assert_eq!(now["toggle"], open["toggle"], "{case}: the toggle stays, frame {frame}");
+                    for (id, at) in &now {
+                        let was = last.get(id).unwrap_or_else(|| panic!("{case}: {id} comes and goes"));
+                        // The page is held wide while it slides.
+                        let far = if *id == "page" { 0. } else { (at.1 - was.1).abs() };
+                        let step = (at.0 - was.0).abs().max(far);
+                        assert!(step <= 13., "{case}: {id} jumps from {was:?} to {at:?} on frame {frame}");
+                    }
+                    let end = if inspector { width - 260. } else { width - 80. };
+                    assert!(now["view"].1 <= end, "{case}: the last button stays clear of the end, {now:?}");
+                    moved += usize::from(now["page"].0 != last["page"].0);
+                    last = now;
+                }
+                assert!(moved > 20, "{case}: it slides, {moved} frames");
+                assert_eq!(last["page"].0, page, "{case}");
+                let menu = o.node("menu");
+                assert!(menu.visible, "{case}: the menu shows");
+                let menu = menu.bounds.expect("menu laid out");
+                match to {
+                    "shut" => assert!(menu.origin.x > last["view"].1, "{case}: the menu ends the header, {menu:?}"),
+                    _ => assert_eq!(last, open, "{case}: back where it was"),
+                }
+                assert_eq!(o.node("heading").visible, to == "open", "{case}: the heading goes with the sidebar");
+            }
+        }
+    }
+
+    /// An inspector slides in under the window's controls, and the content's header gives way to
+    /// it without a jump.
+    pub fn gpui_headers_slide_with_the_inspector() {
+        let _slow = SlowMotion::start();
+        for collapsed in [false, true] {
+            let kind = Kind::Headers { collapsed, inspector: false };
+            let mut o = open_hooked(kind, Preset::Adwaita, Scheme::Light, true, 1000.);
+            for shown in [true, false] {
+                let mut last = header_edges(&o);
+                let view = o.view.clone();
+                o.cx.update(|cx| {
+                    o.host.update(cx, |app| {
+                        view.update(app, |v, cx| {
+                            v.kind = Kind::Headers { collapsed, inspector: shown };
+                            cx.notify();
+                        })
+                    })
+                });
+                for frame in 0..80 {
+                    o.cx.advance_clock(std::time::Duration::from_millis(16));
+                    settle(&mut o.cx, &o.host);
+                    let now = header_edges(&o);
+                    for id in ["toggle", "back", "path", "view"] {
+                        let (was, at) = (last[id], now[id]);
+                        let step = (at.0 - was.0).abs().max((at.1 - was.1).abs());
+                        assert!(step <= 13., "{shown}: {id} jumps from {was:?} to {at:?} on frame {frame}");
+                    }
+                    last = now;
+                }
+                let end = if shown { 740. } else { 920. };
+                let last_item = if collapsed { o.node("menu").bounds.expect("menu").origin.x } else { last["view"].0 };
+                assert!(last_item < end && last_item > end - 90., "the header ends at {end}: {last_item}");
+            }
         }
     }
 
@@ -2378,7 +2526,7 @@ mod gate_m6 {
             (Ground::Sidebar, true, false, [side, side, side, side]),
         ] {
             let inks = ControlInks::default();
-            let kind = Kind::Headers { on, sidebar, inspector };
+            let kind = Kind::HeaderColors { on, sidebar, inspector };
             let mut o = open_under(inks.clone(), kind, Preset::Adwaita, Scheme::Dark, 1000.);
             let mut registry = registry(Scheme::Dark);
             let mut os = registry.os().clone();
@@ -2666,6 +2814,8 @@ fn main() {
             "gate_m6::gpui_toolbar_splits_into_a_header_bar_per_pane",
             gate_m6::gpui_toolbar_splits_into_a_header_bar_per_pane,
         ),
+        ("gate_m6::gpui_headers_slide_with_the_sidebar", gate_m6::gpui_headers_slide_with_the_sidebar),
+        ("gate_m6::gpui_headers_slide_with_the_inspector", gate_m6::gpui_headers_slide_with_the_inspector),
         (
             "gate_m6::gpui_controlled_sidebar_toggles_and_reopens_from_the_app",
             gate_m6::gpui_controlled_sidebar_toggles_and_reopens_from_the_app,

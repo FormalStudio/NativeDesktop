@@ -48,6 +48,36 @@ impl<P: AnyProps> ContainerElement<P> {
         self
     }
 
+    /// The widget takes no drop of the item on the slot, nor springs open there: a drag's own rows.
+    pub fn refuses_drops(mut self, f: impl Fn(&crate::DragItem, Option<&crate::DropSlot>) -> bool + 'static) -> Self {
+        self.drag.refuses = Some(Rc::new(f));
+        self
+    }
+
+    /// Outlined while a drag would land on none of its items; see
+    /// [`Div::outline_drops`](crate::Div::outline_drops).
+    pub fn outline_drops(mut self) -> Self {
+        self.drag.outline = true;
+        self
+    }
+
+    /// A drag it takes was dropped on it; see [`Div::on_drop_files`](crate::Div::on_drop_files).
+    pub fn on_drop_files(
+        self,
+        f: impl Fn(&crate::Dropped, &crate::DropFiles, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let f = Rc::new(f);
+        let held = f.clone();
+        self.on(move |e: &crate::Dropped, window, cx| crate::drag::hear_files(e, &*f, window, cx))
+            .on(move |e: &crate::DropHeld, window, cx| held(&e.drop, &e.files, window, cx))
+    }
+
+    /// A drag it takes stayed over one place in it; see [`Div::on_spring_load`](crate::Div::on_spring_load).
+    pub fn on_spring_load(mut self, handler: impl Fn(&crate::SpringLoaded, &mut Window, &mut App) + 'static) -> Self {
+        self.drag.springs = true;
+        self.on(handler)
+    }
+
     /// A container whose props `P` describe it to the semantic tree and answer semantic
     /// actions, as [`NativeElement::described`](crate::NativeElement::described) does for leaves.
     pub fn described<W: 'static>(key: impl Into<Key>, props: P) -> Self

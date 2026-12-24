@@ -33,6 +33,13 @@ use crate::backend::{GpuiBackend, Node, Wake, is_button};
 use crate::forms::glyph::Glyph;
 use crate::os::{ChromeContext, OsHooks};
 
+/// Round what a drag would drop on.
+pub(crate) fn drop_ring(bounds: Bounds<Pixels>, color: Hsla, radius: Pixels) -> gpui::PaintQuad {
+    let mut ring = gpui::outline(bounds, color, gpui::BorderStyle::Solid).corner_radii(radius);
+    ring.border_widths = px(2.).into();
+    ring
+}
+
 /// Records the bounds GPUI laid an element out at, and its frame in its parent's.
 pub(crate) struct Tracked {
     node: NodeId,
@@ -44,6 +51,8 @@ pub(crate) struct Tracked {
     parent: Option<NodeId>,
     /// Glides when layout moves it (`DivProps::glides`).
     glides: bool,
+    /// Outlined as what a drag would drop on, in this color.
+    ring: Option<Hsla>,
 }
 
 /// Where GPUI laid each node out, before the offsets, scales and scrolling that move what is
@@ -61,6 +70,12 @@ pub(crate) struct Layouts {
     /// asked for. Splits, panes, header rows and scroll extents are built from the last frame's
     /// layout, so a frame that changes the layout still shows them where they were.
     pub settling: bool,
+    /// The element a drag would drop on as a whole.
+    pub outlined: Option<NodeId>,
+    /// A drag runs in the app.
+    pub dragging: bool,
+    /// A list painted other rows than the drag last looked at.
+    pub drag_stale: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -86,7 +101,15 @@ impl Layouts {
 impl Tracked {
     /// Content drawn apart from its parent, which never glides.
     pub(crate) fn new(node: NodeId, inner: AnyElement, backend: &GpuiBackend) -> Self {
-        Self { node, inner, bounds: backend.bounds.clone(), laid: backend.laid.clone(), parent: None, glides: false }
+        Self {
+            node,
+            inner,
+            bounds: backend.bounds.clone(),
+            laid: backend.laid.clone(),
+            parent: None,
+            glides: false,
+            ring: None,
+        }
     }
 }
 
@@ -174,13 +197,16 @@ impl gpui::Element for Tracked {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         _: &mut (),
         window: &mut gpui::Window,
         cx: &mut App,
     ) {
         self.inner.paint(window, cx);
+        if let Some(color) = self.ring {
+            window.paint_quad(drop_ring(bounds, color, px(6.)));
+        }
     }
 }
 
@@ -454,6 +480,8 @@ pub(crate) struct Build<'a> {
     pub(crate) ends: Cell<(Option<Look>, Option<Look>)>,
     /// The header bars of the scaffold being built when its toolbar splits over its panes.
     pub(crate) split: RefCell<Option<crate::drawn::SplitHeaders>>,
+    /// When this frame has its panes sliding.
+    pub(crate) pane_time: Cell<Option<nd_core::time::Instant>>,
     /// The toolbar search field being built to fill its title bar slot (WinUI's TitleBar
     /// content), whatever width the app gave it.
     pub(crate) fill_field: Cell<Option<NodeId>>,
@@ -515,6 +543,7 @@ impl<'a> Build<'a> {
             placed_controls: Cell::default(),
             ends: Cell::default(),
             split: RefCell::default(),
+            pane_time: Cell::default(),
             fill_field: Cell::default(),
             ghost: false,
             picture: false,
@@ -723,6 +752,7 @@ impl<'a> Build<'a> {
             return element;
         }
         let glides = !self.ghost && node.props.downcast_ref::<DivProps>().is_some_and(|d| d.glides);
+        let ring = (self.backend.laid.borrow().outlined == Some(id)).then(|| self.top().theme.accent);
         let tracked = Tracked {
             node: id,
             inner: element,
@@ -730,6 +760,7 @@ impl<'a> Build<'a> {
             laid: self.backend.laid.clone(),
             parent: node.parent,
             glides,
+            ring,
         }
         .into_any_element();
         let title_row = crate::window_tabs::is_title_row(node) && !self.in_panel.get();
@@ -1174,6 +1205,7 @@ impl<'a> Build<'a> {
             scrollbar: crate::scrollbar::ScrollbarLook::of(&theme),
             window_id: self.window_id,
             selection_color: selection,
+            card: crate::row_picture::CardLook { fill: theme.surface.base.into(), border: theme.accent.into() },
             selection_radius,
             target,
             time: self.time,

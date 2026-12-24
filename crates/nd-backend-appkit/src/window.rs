@@ -49,6 +49,10 @@ pub trait KeyRouter {
     fn window_updated(&self, _window: &NdWindow) {}
     /// A primary press anywhere in the window: focus rings hide until the keyboard moves focus.
     fn pointer_down(&self) {}
+    /// Files from another app entered the window. [`drag_over`](Self::drag_over) follows them.
+    fn files_entered(&self, _paths: Vec<std::path::PathBuf>, _at: (f32, f32)) {}
+    /// They left it again.
+    fn files_left(&self) {}
     /// Files dropped onto the window, at `at` in window points from the top left.
     fn files_dropped(&self, _paths: Vec<std::path::PathBuf>, _at: (f32, f32)) {}
     /// An nd drag is over the window at `at` (window points from the top left), or left it.
@@ -148,20 +152,37 @@ define_class!(
 
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-            if nd_drag(sender) { self.nd_drag_over(sender) } else { drag_operation(sender) }
+            if nd_drag(sender) {
+                return self.nd_drag_over(sender);
+            }
+            let files = dropped_files(sender);
+            if files.is_empty() {
+                return NSDragOperation::None;
+            }
+            if let Some(router) = self.router() {
+                router.files_entered(files, self.drag_point(sender));
+            }
+            NSDragOperation::Copy
         }
 
         #[unsafe(method(draggingUpdated:))]
         fn dragging_updated(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-            if nd_drag(sender) { self.nd_drag_over(sender) } else { drag_operation(sender) }
+            if nd_drag(sender) {
+                return self.nd_drag_over(sender);
+            }
+            if let Some(router) = self.router() {
+                router.drag_over(Some(self.drag_point(sender)));
+            }
+            drag_operation(sender)
         }
 
         #[unsafe(method(draggingExited:))]
         fn dragging_exited(&self, sender: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
-            if sender.is_some_and(nd_drag)
-                && let Some(router) = self.router()
-            {
+            let Some(router) = self.router() else { return };
+            if sender.is_some_and(nd_drag) {
                 router.drag_over(None);
+            } else {
+                router.files_left();
             }
         }
 

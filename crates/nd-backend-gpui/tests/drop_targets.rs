@@ -8,21 +8,23 @@ mod common;
 #[path = "common/golden.rs"]
 mod golden;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use nd_backend_gpui::{GpuiBackend, GpuiHost};
-use nd_components::{TabStyle, TileMoved, source_item, source_list, tab_strip, tile, tile_grid};
+use nd_components::{
+    FilesDropped, TabStyle, TileMoved, source_item, source_list, tab_strip, text_area, tile, tile_grid,
+};
 use nd_gpui::gpui::{
     ExternalPaths, FileDropEvent, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PlatformInput, point,
 };
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
 use nd_ui::prelude::*;
-use nd_ui::{DragItem, DragOver, Dropped, WindowId};
+use nd_ui::{DragItem, DragOver, DropSlot, Dropped, WindowId};
 use nd_virtual::{ListState, RowDropped, Selection, column, list, table};
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -30,11 +32,11 @@ type Log = Rc<RefCell<Vec<String>>>;
 struct Targets {
     list: ListState<u32>,
     log: Log,
-    /// The source list item a drag over it would land on.
+    /// Where in the source list a drag over it would land.
     over: Over,
 }
 
-type Over = Rc<RefCell<Option<SharedString>>>;
+type Over = Rc<RefCell<Option<DropSlot>>>;
 
 impl Render for Targets {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -62,7 +64,7 @@ impl Render for Targets {
                                 .drops_onto_rows()
                                 .accepts_drops([DragItem::FILES])
                                 .on_drag_over(move |e: &DragOver, _, _| {
-                                    *over.borrow_mut() = e.slot.as_ref().and_then(|s| s.on.clone());
+                                    over.borrow_mut().clone_from(&e.slot);
                                 })
                                 .on_drop(move |e: &Dropped, _, _| {
                                     places.borrow_mut().push(format!("place {}", dropped(e)))
@@ -99,6 +101,14 @@ fn frames(cx: &mut HeadlessAppContext, host: &GpuiHost, n: usize) {
             host.draw(cx);
         });
         std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+/// Longer than a drag rests on a folder before it opens.
+fn rest(cx: &mut HeadlessAppContext, host: &GpuiHost) {
+    let since = std::time::Instant::now();
+    while since.elapsed().as_secs_f64() < nd_ui::SPRING_LOAD_DELAY + 0.1 {
+        frames(cx, host, 1);
     }
 }
 
@@ -205,14 +215,17 @@ fn files_land_on_rows_items_and_tabs() {
         position: point(px(x), px(places.origin.y)),
         paths,
     })]);
-    let mut band = Vec::new();
-    for step in 0..60 {
-        let y = places.origin.y + 2. * step as f32;
+    let (mut band, mut slots) = (Vec::new(), Vec::new());
+    for step in 0..120 {
+        let y = places.origin.y + step as f32;
         r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Pending { position: point(px(x), px(y)) })]);
-        if r.over.borrow().as_deref() == Some("disk") {
+        let Some(slot) = r.over.borrow().clone() else { continue };
+        if slot.on.as_deref() == Some("disk") {
             band.push(y);
         }
+        slots.push(slot.index);
     }
+    assert!(slots.is_sorted() && slots.contains(&2), "the way down passes the slots in order: {slots:?}");
     r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Exited)]);
     let (first, last) = (*band.first().expect("a band lands on Disk"), *band.last().expect("band"));
     assert!(last - first < 24., "only the row's middle lands on it: {band:?}");
@@ -475,6 +488,503 @@ fn drag_over_a_list_marks_the_slot() {
     }
 }
 
+/// A file manager's window: a folder's rows, wider than the window with what is beside them.
+struct Browser {
+    folder: SharedString,
+    list: ListState<u32>,
+    second: ListState<u32>,
+    log: Log,
+}
+
+impl Render for Browser {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (log, plain, text) = (self.log.clone(), self.log.clone(), self.log.clone());
+        let (folder, me) = (self.folder.clone(), cx.weak_entity());
+        let rows = list("rows", &self.list, |row: u32, _, _| div().h(px(24.)).child(format!("Row {row}")))
+            .selection(Selection::Multiple)
+            .drag_rows("row", |row| Some(row.to_string().into()))
+            .drag_out_files(|row| Some(format!("/rows/{row}").into()))
+            .drop_on(|row| row % 2 == 0)
+            .size_full()
+            .empty(div().child("No rows"))
+            .accepts_drops(["row", DragItem::FILES])
+            .on_drop_files(move |e, files, window, cx| {
+                let onto = format!("{folder}/{:?} copy {}", e.key, e.modifiers.control);
+                let log = log.clone();
+                files.then(window, cx, move |item, answer, _, _| {
+                    log.borrow_mut().push(format!("{:?} into {onto}", item.ids));
+                    answer.taken();
+                });
+            })
+            .on_spring_load(move |row, _, cx| {
+                let _ = me.update(cx, |this, cx| {
+                    this.log.borrow_mut().push(format!("opens {row}"));
+                    cx.notify();
+                });
+            });
+        let plain = list("plain", &self.second, |row: u32, _, _| div().h(px(24.)).child(format!("Row {row}")))
+            .drop_on(|row| row % 2 == 0)
+            .size_full()
+            .empty(div().child("No rows"))
+            .accepts_drops([DragItem::FILES])
+            .on_drop(move |e: &RowDropped<u32>, _, _| plain.borrow_mut().push(format!("plain {:?}", e.key)));
+        let area = text_area("message").accepts_media().on_files(move |e: &FilesDropped, _, _| {
+            text.borrow_mut().push(format!("text {:?}", e.paths));
+        });
+        let column = |child: AnyElement| div().flex_shrink_0().w(px(200.)).h_full().child(child);
+        h_flex()
+            .id("columns")
+            .size_full()
+            .overflow_x_scroll()
+            .child(column(rows.into_any_element()))
+            .child(column(plain.into_any_element()))
+            .child(column(area.into_any_element()))
+    }
+}
+
+fn open_browser() -> (Rig, Entity<Browser>) {
+    let mut cx = headless();
+    let log: Log = Rc::default();
+    let l = log.clone();
+    let mut opened = None;
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+            let options = WindowOptions::main("browser").size(size(px(450.), px(200.)));
+            let handle = app.open_window(options, |_, cx| {
+                cx.new(|cx| {
+                    let mut lists = [ListState::new(cx), ListState::new(cx)];
+                    lists.iter_mut().for_each(|list| {
+                        list.set_items(0..40, cx);
+                    });
+                    let [list, second] = lists;
+                    Browser { folder: "alpha".into(), list, second, log: l }
+                })
+            });
+            opened = Some((handle.id(), handle.root().clone()));
+        })
+    });
+    let (window, view) = opened.expect("window");
+    let fallback: Fallback = Rc::default();
+    let f = fallback.clone();
+    host.backend().on_file_drop(move |_, paths, _| f.borrow_mut().push(paths));
+    frames(&mut cx, &host, 6);
+    let list = host.read(|app| view.read(app).list.clone());
+    (Rig { cx, host, window, list, log, fallback, over: Rc::default() }, view)
+}
+
+impl Rig {
+    /// The mouse takes what is at `from`, away and then to `to`, and lets go there at once.
+    fn drag_row(&mut self, from: (f32, f32), to: (f32, f32)) {
+        let at = |p: (f32, f32)| point(px(p.0), px(p.1));
+        let modifiers = Modifiers::none();
+        let button = MouseButton::Left;
+        let moved =
+            |p| PlatformInput::MouseMove(MouseMoveEvent { position: at(p), pressed_button: Some(button), modifiers });
+        self.dispatch(vec![
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: at(from),
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            moved((from.0 + 12., from.1)),
+            moved((from.0 + 30., from.1 + 72.)),
+            moved(to),
+            moved((to.0 + 1., to.1)),
+            PlatformInput::MouseUp(MouseUpEvent { button, position: at(to), modifiers, click_count: 1 }),
+        ]);
+    }
+
+    fn hold(&mut self, to: (f32, f32), modifiers: Modifiers) {
+        let position = point(px(to.0), px(to.1));
+        self.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Held { position, modifiers })]);
+    }
+
+    fn arrive(&mut self) {
+        let paths = ExternalPaths(vec![PathBuf::from("/tmp/a.txt")].into());
+        self.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Arrived(Some(paths)))]);
+    }
+
+    fn show(&mut self, view: &Entity<Browser>, folder: &'static str, rows: Vec<u32>) {
+        let view = view.clone();
+        let host = &self.host;
+        self.cx.update(|cx| {
+            host.update(cx, |app| {
+                view.update(app, |this, cx| {
+                    this.folder = folder.into();
+                    this.list.set_items(rows.clone(), cx);
+                    this.second.set_items(rows, cx);
+                    cx.notify();
+                });
+            });
+        });
+        frames(&mut self.cx, &self.host, 3);
+    }
+
+    fn drag_over(&mut self, to: (f32, f32)) {
+        let paths = ExternalPaths(vec![PathBuf::from("/tmp/a.txt")].into());
+        let position = point(px(to.0), px(to.1));
+        self.dispatch(vec![
+            PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
+            PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+        ]);
+    }
+
+    /// Runs frames until `done`, for at most five seconds.
+    fn until(&mut self, what: &str, done: impl Fn(&Rig) -> bool) {
+        let started = std::time::Instant::now();
+        while !done(self) {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{what}: {}",
+                self.list.handle().0.borrow().scroll_top()
+            );
+            frames(&mut self.cx, &self.host, 1);
+        }
+    }
+}
+
+/// Files let go before they are known land on the row that was under the pointer then: not on the
+/// one that took its place, and not at all once it has gone.
+fn a_waiting_drop_keeps_its_target() {
+    let (mut r, view) = open_browser();
+    let rows = r.bounds("rows", None);
+    let row = |n: u32| rows.origin.y + 24. * n as f32 + 12.;
+    let (x, beside) = (rows.origin.x + 40., rows.origin.x + 240.);
+    let copy = Modifiers { control: true, ..Modifiers::none() };
+
+    r.hold((x, row(2)), copy);
+    r.show(&view, "beta", (100..140).collect());
+    assert!(r.take().is_empty());
+    r.arrive();
+    assert_eq!(r.take(), [r#"["/tmp/a.txt"] into alpha/Some(2) copy true"#], "the folder shown at the release");
+
+    r.show(&view, "alpha", (0..40).collect());
+    r.hold((beside, row(2)), Modifiers::none());
+    r.show(&view, "alpha", (0..40).rev().collect());
+    r.arrive();
+    assert_eq!(r.take(), ["plain Some(2)"], "another row is under the pointer after the sort");
+
+    r.show(&view, "alpha", (0..40).collect());
+    r.hold((beside, row(2)), Modifiers::none());
+    r.show(&view, "beta", (100..140).collect());
+    r.arrive();
+    assert!(r.take().is_empty(), "the row has gone, and with it the drop");
+    assert!(r.fallback.borrow().is_empty());
+
+    r.hold((beside, row(2)), Modifiers::none());
+    r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Arrived(None))]);
+    r.arrive();
+    assert!(r.take().is_empty(), "the files never came");
+
+    // The area starts past the second column, where the window still shows it.
+    let message = r.bounds("message", None);
+    r.hold((message.origin.x + 10., message.origin.y + 10.), Modifiers::none());
+    r.arrive();
+    assert_eq!(r.take(), [r#"text ["/tmp/a.txt"]"#]);
+}
+
+/// What the platform settled with the source comes with a drop.
+fn a_drop_says_whether_it_copies() {
+    let (mut r, _) = open_browser();
+    let rows = r.bounds("rows", None);
+    let to = (rows.origin.x + 40., rows.origin.y + 12.);
+    let copy = Modifiers { control: true, ..Modifiers::none() };
+    for (modifiers, copies) in [(copy, true), (Modifiers::none(), false)] {
+        r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Modifiers(modifiers))]);
+        r.files(&["/tmp/a.txt"], to);
+        assert_eq!(r.take(), [format!(r#"["/tmp/a.txt"] into alpha/Some(0) copy {copies}"#)]);
+    }
+}
+
+/// What a list shows while it has no rows takes the drops its rows would, held ones too.
+fn an_empty_list_takes_files() {
+    let (mut r, view) = open_browser();
+    let rows = r.bounds("rows", None);
+    let to = (rows.origin.x + 40., rows.origin.y + 60.);
+    r.show(&view, "empty", Vec::new());
+    r.files(&["/tmp/a.txt"], to);
+    assert_eq!(r.take(), [r#"["/tmp/a.txt"] into empty/None copy false"#]);
+    r.hold(to, Modifiers::none());
+    r.arrive();
+    assert_eq!(r.take(), [r#"["/tmp/a.txt"] into empty/None copy false"#]);
+    r.files(&["/tmp/a.txt"], (to.0 + 200., to.1));
+    assert_eq!(r.take(), ["plain None"]);
+}
+
+/// A drag held near an edge scrolls what is under it, and one that rests on a folder opens it.
+fn a_resting_drag_scrolls_and_opens() {
+    let (mut r, _) = open_browser();
+    let rows = r.bounds("rows", None);
+    let x = rows.origin.x + 40.;
+    let top = |r: &Rig| r.list.handle().0.borrow().scroll_top();
+    r.drag_over((x, rows.origin.y + 100.));
+    frames(&mut r.cx, &r.host, 10);
+    assert_eq!(top(&r), 0., "away from the edges nothing scrolls");
+
+    r.drag_over((x, rows.origin.y + rows.size.height - 4.));
+    r.until("the list scrolls down", |r| top(r) > 100.);
+    r.drag_over((x, rows.origin.y + 4.));
+    r.until("and back up to its start", |r| top(r) < 0.5);
+    r.take();
+
+    let shift = |r: &Rig| rows.origin.x - r.bounds("rows", None).origin.x;
+    r.drag_over((440., rows.origin.y + 100.));
+    r.until("the columns scroll sideways", |r| shift(r) >= 150.);
+    r.drag_over((4., rows.origin.y + 100.));
+    r.until("and back", |r| shift(r) < 0.5);
+    r.take();
+
+    r.drag_over((x, rows.origin.y + 24. * 3. + 12.));
+    rest(&mut r.cx, &r.host);
+    assert!(r.take().is_empty(), "row 3 is no folder");
+    r.drag_over((x, rows.origin.y + 24. * 4. + 12.));
+    r.until("row 4 opens", |r| !r.log.borrow().is_empty());
+    assert_eq!(r.take(), ["opens 4"]);
+    r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Exited)]);
+}
+
+/// A folder does not go into itself nor into another of the folders dragged with it, whether the
+/// drag is the list's own or comes back as files.
+fn a_dragged_folder_neither_opens_nor_takes_the_drag() {
+    let (mut r, _) = open_browser();
+    let rows = r.bounds("rows", None);
+    let at = |n: f32| (rows.origin.x + 40., rows.origin.y + 24. * n + 12.);
+    let files = |r: &mut Rig, to: (f32, f32), end| {
+        let position = point(px(to.0), px(to.1));
+        let paths = ExternalPaths(vec![PathBuf::from("/rows/2"), PathBuf::from("/rows/4")].into());
+        r.dispatch(vec![
+            PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
+            PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+        ]);
+        rest(&mut r.cx, &r.host);
+        r.dispatch(vec![PlatformInput::FileDrop(end)]);
+    };
+    let drop = |to: (f32, f32)| FileDropEvent::Submit { position: point(px(to.0), px(to.1)) };
+    files(&mut r, at(2.), FileDropEvent::Exited);
+    files(&mut r, at(4.), drop(at(4.)));
+    assert!(r.take().is_empty(), "both are part of the drag");
+    assert!(r.fallback.borrow().is_empty(), "nor does the window get what a row refused");
+    r.hold(at(4.), Modifiers::none());
+    let paths = ExternalPaths(vec![PathBuf::from("/rows/2"), PathBuf::from("/rows/4")].into());
+    r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Arrived(Some(paths)))]);
+    assert!(r.take().is_empty(), "nor when the files are named after the release");
+    files(&mut r, at(0.), drop(at(0.)));
+    assert_eq!(r.take(), ["opens 0", r#"["/rows/2", "/rows/4"] into alpha/Some(0) copy false"#]);
+
+    for (to, heard) in [
+        (4., Some(r#"["2"] into alpha/Some(4) copy false"#)),
+        (2., None),
+        (4., Some(r#"["2"] into alpha/Some(4) copy false"#)),
+    ] {
+        r.drag_row(at(2.), at(to));
+        assert_eq!(r.take(), Vec::from_iter(heard));
+    }
+}
+
+/// A folder's rows, taking files for the folder as a whole or for the folders in it.
+struct Folder {
+    list: ListState<u32>,
+    log: Log,
+    /// The space beside the rows takes nothing.
+    rows_only: Rc<Cell<bool>>,
+}
+
+impl Render for Folder {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let (log, rows_only) = (self.log.clone(), self.rows_only.clone());
+        list("folder", &self.list, |row: u32, _, _| div().h(px(24.)).child(format!("Row {row}")))
+            .size_full()
+            .empty(div().child("No rows"))
+            .drop_on(|row| row % 2 == 0)
+            .accepts_drops([DragItem::FILES])
+            .drops_into_list()
+            .refuses_drops(move |item, row| {
+                row.is_none() && rows_only.get() || row.is_some_and(|r| item.ids.contains(&format!("/rows/{r}").into()))
+            })
+            .on_drop(move |e: &RowDropped<u32>, _, _| {
+                log.borrow_mut().push(format!("{:?} at {} without {}", e.key, e.index, e.item.left_out));
+            })
+    }
+}
+
+fn open_folder() -> (Rig, Rc<Cell<bool>>) {
+    let mut cx = headless();
+    let (log, rows_only) = (Log::default(), Rc::<Cell<bool>>::default());
+    let (l, only) = (log.clone(), rows_only.clone());
+    let mut opened = None;
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+            let options = WindowOptions::main("folder").size(size(px(240.), px(200.)));
+            let handle = app.open_window(options, |_, cx| {
+                cx.new(|cx| {
+                    let mut list = ListState::new(cx);
+                    list.set_items(0..5, cx);
+                    Folder { list, log: l, rows_only: only }
+                })
+            });
+            opened = Some((handle.id(), handle.root().clone()));
+        })
+    });
+    let (window, view) = opened.expect("window");
+    let fallback: Fallback = Rc::default();
+    let f = fallback.clone();
+    host.backend().on_file_drop(move |_, paths, _| f.borrow_mut().push(paths));
+    frames(&mut cx, &host, 6);
+    let list = host.read(|app| view.read(app).list.clone());
+    (Rig { cx, host, window, list, log, fallback, over: Rc::default() }, rows_only)
+}
+
+impl Rig {
+    /// What a drag is marked to drop on: the list as a whole, or one of its rows.
+    fn marked(&self) -> (bool, Option<u32>) {
+        let mark = self.host.backend().drop_mark();
+        (mark.is_some_and(|(_, row)| row.is_none()), mark.and_then(|(_, row)| self.list.items().get(row?).copied()))
+    }
+
+    fn set_rows(&mut self, rows: Vec<u32>) {
+        let (host, mut list) = (&self.host, self.list.clone());
+        self.cx.update(|cx| {
+            host.update(cx, |app| {
+                list.set_items(rows, app);
+            })
+        });
+    }
+
+    /// Lets go with no frame before it.
+    fn let_go(&mut self, to: (f32, f32)) {
+        let handle = self.host.window_handle(self.window).expect("gpui window");
+        let event = PlatformInput::FileDrop(FileDropEvent::Submit { position: point(px(to.0), px(to.1)) });
+        self.cx.update(|cx| {
+            let _ = handle.update(cx, |_, window, cx| window.dispatch_event(event, cx));
+        });
+        frames(&mut self.cx, &self.host, 2);
+    }
+}
+
+/// The folder in a list that a drop would go to is outlined, else the list the rows are in, and
+/// where neither is, nothing takes the drop.
+fn a_drop_goes_where_the_outline_is() {
+    let (mut r, rows_only) = open_folder();
+    let at = |n: f32| (40., 24. * n + 12.);
+    for (to, marked, heard) in [
+        (at(2.), (false, Some(2)), "Some(2) at 2 without 0"),
+        (at(3.), (true, None), "None at 0 without 0"),
+        (at(6.), (true, None), "None at 0 without 0"),
+    ] {
+        r.drag_over(to);
+        assert_eq!(r.marked(), marked);
+        r.let_go(to);
+        assert_eq!(r.take(), [heard]);
+        assert_eq!(r.marked(), (false, None), "the outline goes with the drag");
+    }
+
+    rows_only.set(true);
+    for to in [at(3.), at(6.)] {
+        r.drag_over(to);
+        assert_eq!(r.marked(), (false, None));
+        r.let_go(to);
+        assert!(r.take().is_empty());
+    }
+    let (position, paths) = (point(px(40.), px(60.)), ExternalPaths(vec![PathBuf::from("/rows/2")].into()));
+    r.dispatch(vec![
+        PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
+        PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+    ]);
+    assert_eq!(r.marked(), (false, None), "the folder dragged");
+    r.let_go((40., 60.));
+    assert!(r.take().is_empty());
+    assert!(r.fallback.borrow().is_empty(), "nor does the window get what the list refused");
+
+    rows_only.set(false);
+    r.set_rows(Vec::new());
+    frames(&mut r.cx, &r.host, 4);
+    r.drag_over(at(1.));
+    assert_eq!(r.marked(), (true, None), "an empty folder");
+    r.let_go(at(1.));
+    assert_eq!(r.take(), ["None at 0 without 0"]);
+}
+
+/// Rows that come and go under a pointer at rest take the outline along. A drop goes to the row
+/// outlined on screen or nowhere, whichever frame it falls in.
+fn rows_that_change_under_a_drag_move_its_outline() {
+    let to = (40., 60.);
+    let mut refused = 0;
+    for (wait, shake) in (0..6).flat_map(|wait| [(wait, 0.), (wait, 1.)]) {
+        let (mut r, _) = open_folder();
+        r.drag_over(to);
+        assert_eq!(r.marked(), (false, Some(2)));
+        r.set_rows(vec![10, 11, 0, 1, 2]);
+        frames(&mut r.cx, &r.host, wait);
+        let marked = r.marked().1.expect("a row is outlined");
+        r.let_go((to.0 + shake, to.1));
+        match r.take().as_slice() {
+            [] => refused += 1,
+            [heard] => assert!(heard.starts_with(&format!("Some({marked}) ")), "{heard} with {marked} outlined"),
+            more => panic!("{more:?}"),
+        }
+        if wait == 5 {
+            assert_eq!(marked, 0, "the row now under the pointer");
+            assert!(refused > 0, "one frame shows the new rows and the old outline");
+        }
+    }
+}
+
+/// While a drag at the edge scrolls the list, a drop goes to the folder outlined or nowhere, and
+/// mostly to the folder.
+fn a_drop_while_the_list_scrolls_goes_to_the_outlined_folder() {
+    let mut landed = 0;
+    for wait in 0..16 {
+        let (mut r, _) = open_folder();
+        r.set_rows((0..200).map(|row| row * 2).collect());
+        frames(&mut r.cx, &r.host, 4);
+        r.drag_over((40., 190.));
+        frames(&mut r.cx, &r.host, 20 + wait);
+        assert!(r.list.handle().0.borrow().scroll_top() > 0.);
+        let marked = r.marked().1.expect("a row is outlined");
+        r.let_go((40. + (wait % 2) as f32, 190.));
+        match r.take().as_slice() {
+            [] => {}
+            [heard] => {
+                assert!(heard.starts_with(&format!("Some({marked}) ")), "{heard} with {marked} outlined");
+                landed += 1;
+            }
+            more => panic!("{more:?}"),
+        }
+    }
+    assert!(landed >= 10, "{landed} of 16 landed");
+}
+
+/// Files whose names are still to come show where they would land. The ones the other app could not
+/// give are counted.
+fn files_without_names_are_outlined_and_the_missing_counted() {
+    let (mut r, _) = open_folder();
+    let to = (40., 60.);
+    let position = point(px(to.0), px(to.1));
+    let modifiers = Modifiers::none();
+    r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Awaited(Some((position, modifiers))))]);
+    assert_eq!(r.marked(), (false, Some(2)));
+    r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Awaited(None))]);
+    assert_eq!(r.marked(), (false, None));
+
+    r.dispatch(vec![
+        PlatformInput::FileDrop(FileDropEvent::Awaited(Some((position, modifiers)))),
+        PlatformInput::FileDrop(FileDropEvent::LeftOut(3)),
+    ]);
+    r.files(&["/tmp/a.txt"], to);
+    assert_eq!(r.take(), ["Some(2) at 2 without 3"]);
+    r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::LeftOut(0))]);
+    r.files(&["/tmp/a.txt"], to);
+    assert_eq!(r.take(), ["Some(2) at 2 without 0"]);
+
+    r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Awaited(Some((position, modifiers))))]);
+    r.hold(to, modifiers);
+    r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::LeftOut(1))]);
+    r.arrive();
+    assert_eq!(r.take(), ["Some(2) at 2 without 1"]);
+}
+
 struct Pins {
     order: Vec<&'static str>,
 }
@@ -589,6 +1099,24 @@ fn main() {
         ("gpui_drops::rows_drag_out_with_the_selection", rows_drag_out_with_the_selection),
         ("gpui_drops::rows_carry_files_out_of_the_window", rows_carry_files_out_of_the_window),
         ("gpui_drops::drag_over_a_list_marks_the_slot", drag_over_a_list_marks_the_slot),
+        ("gpui_drops::a_waiting_drop_keeps_its_target", a_waiting_drop_keeps_its_target),
+        ("gpui_drops::a_drop_says_whether_it_copies", a_drop_says_whether_it_copies),
+        ("gpui_drops::an_empty_list_takes_files", an_empty_list_takes_files),
+        ("gpui_drops::a_resting_drag_scrolls_and_opens", a_resting_drag_scrolls_and_opens),
+        (
+            "gpui_drops::a_dragged_folder_neither_opens_nor_takes_the_drag",
+            a_dragged_folder_neither_opens_nor_takes_the_drag,
+        ),
+        ("gpui_drops::a_drop_goes_where_the_outline_is", a_drop_goes_where_the_outline_is),
+        ("gpui_drops::rows_that_change_under_a_drag_move_its_outline", rows_that_change_under_a_drag_move_its_outline),
+        (
+            "gpui_drops::a_drop_while_the_list_scrolls_goes_to_the_outlined_folder",
+            a_drop_while_the_list_scrolls_goes_to_the_outlined_folder,
+        ),
+        (
+            "gpui_drops::files_without_names_are_outlined_and_the_missing_counted",
+            files_without_names_are_outlined_and_the_missing_counted,
+        ),
         ("gpui_drops::a_tile_lifts_again_where_it_was_dropped", a_tile_lifts_again_where_it_was_dropped),
     ];
     let has = |flag: &str| args.iter().any(|a| a == flag);

@@ -1457,6 +1457,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn start_external_drag(&self, _payload: &ExternalDragPayload) -> bool {
         false
     }
+    fn set_takes_file_moves(&self, _takes: bool) {}
+    fn settle_file_drop(&self, _taken: bool) {}
     fn start_window_resize(&self, _edge: ResizeEdge) {}
     fn set_exclusive_zone(&self, _zone: Pixels) {}
     #[cfg(all(target_os = "linux", feature = "wayland"))]
@@ -1553,6 +1555,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     #[cfg(any(test, feature = "test-support"))]
     fn render_to_image(&self, _scene: &Scene) -> Result<RgbaImage> {
         anyhow::bail!("render_to_image not implemented for this platform")
+    }
+
+    /// Draws `scene` offscreen and returns the drawing's size and its RGBA rows.
+    fn read_pixels(&self, _scene: &Scene) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        anyhow::bail!("reading a window's pixels is not implemented for this platform")
     }
 }
 

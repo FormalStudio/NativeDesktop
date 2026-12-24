@@ -358,6 +358,34 @@ pub trait Backend: Any {
         None
     }
 
+    /// Outlines `node`, which a drag would drop on as a whole, and nothing else.
+    fn drop_outline(&mut self, _node: Option<NodeId>) {}
+
+    /// Whether the last paint of `node` outlined the item `slot` is on.
+    fn drop_shown(&self, _node: NodeId, _slot: &crate::DropSlot) -> bool {
+        false
+    }
+
+    /// Whether what is under a drag changed on screen since the last call, by a paint alone.
+    fn take_drag_stale(&mut self) -> bool {
+        false
+    }
+
+    /// A drag is held at `at` in `window`: scrolls the innermost scroll view that has `at` near an
+    /// edge and room past it, by as much as `seconds` take. Returns whether there is one.
+    fn drag_scroll(&mut self, _window: WindowId, _at: nd_core::Point, _seconds: f64) -> bool {
+        false
+    }
+
+    /// How long a drag stays over a spring-loaded target before it opens, in seconds.
+    fn spring_load_delay(&self) -> f64 {
+        crate::SPRING_LOAD_DELAY
+    }
+
+    /// The files another app dropped on `window` were `taken`, or nothing there took them: that app
+    /// hears a move as done only when they were.
+    fn settle_file_drop(&mut self, _window: WindowId, _taken: bool) {}
+
     /// Shows, moves, lands or takes away the picture of `node` of `window` that a drag carries
     /// (see [`DragPreview`](crate::DragPreview)). Under `reduce` motion nothing scales or
     /// travels: the picture fades in and out where it is.
