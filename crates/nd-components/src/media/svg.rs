@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use resvg::usvg::roxmltree::{Document, Node, ParsingOptions};
-use resvg::usvg::{ImageHrefResolver, ImageKind, Options, Tree};
+use resvg::usvg::{ImageHrefResolver, ImageKind, Options, Size, Tree};
 
 /// Pixels one embedded picture may have.
 const EMBEDDED: u64 = 16 << 20;
@@ -70,10 +70,6 @@ pub(super) fn size(bytes: &[u8]) -> Option<(u32, u32)> {
             }
         }
     };
-    size_of(value)
-}
-
-fn size_of<'a>(value: impl Fn(&str) -> Option<&'a str>) -> Option<(u32, u32)> {
     let number = |text: &str| text.trim().trim_end_matches("px").parse::<f32>().ok().filter(|n| *n > 0.);
     let side = |name: &str| value(name).filter(|v| *v != "100%" && *v != "auto").map(number);
     let view = value("viewBox").and_then(|v| {
@@ -121,11 +117,11 @@ fn embedded(data: Arc<Vec<u8>>) -> Option<ImageKind> {
     }
 }
 
-/// Whether drawing it, with `pixels` for its own size, is little enough work. Only for shapes, gradients, clips and
-/// masks, where a part is drawn once, or once for each reference. What can multiply itself (`use`,
+/// Whether drawing it is little enough work, with `pixels` for how many its size comes to. Only for
+/// shapes, gradients, clips and masks, where a part is drawn once, or once for each reference. What can multiply itself (`use`,
 /// patterns, style sheets) or costs what its numbers say (filters) is not followed but goes to
 /// the helper: a reader that follows it in another way than the renderer has a hole there.
-pub(super) fn light(bytes: &[u8], pixels: impl Fn(u32, u32) -> f32) -> bool {
+pub(super) fn light(bytes: &[u8], pixels: impl Fn(Size) -> f32) -> bool {
     if bytes.len() > LIGHT_BYTES {
         return false;
     }
@@ -133,19 +129,19 @@ pub(super) fn light(bytes: &[u8], pixels: impl Fn(u32, u32) -> f32) -> bool {
     let options = ParsingOptions { nodes_limit: NODES, ..ParsingOptions::default() };
     // A document type definition, which can make text out of text, is an error by default.
     let Ok(doc) = Document::parse_with_options(text, options) else { return false };
-    let root = doc.root_element();
-    // The size of what is drawn, and not of what looks like a root in a comment.
-    let Some((w, h)) = size_of(|name| root.attribute(name)) else { return false };
     let mut found = Found::default();
-    if !found.add(root, 1, 0., false) {
+    if !found.add(doc.root_element(), 1, 0., false) {
         return false;
     }
-    let pixels = f64::from(pixels(w, h));
     // Each pixel of a gradient goes through its stops, and any part may have any gradient.
     let parts = (found.parts + found.references * found.held) * (1. + found.stops / 8.);
-    parts <= LIGHT_PARTS
-        && parts * pixels <= LIGHT
-        && (found.layers + found.held_layers) * LAYER * pixels <= LIGHT_LAYERS
+    if parts > LIGHT_PARTS {
+        return false;
+    }
+    // The size the renderer has for it: another reading of the attributes could be another size.
+    let Ok(tree) = tree(bytes) else { return false };
+    let pixels = f64::from(pixels(tree.size()));
+    parts * pixels <= LIGHT && (found.layers + found.held_layers) * LAYER * pixels <= LIGHT_LAYERS
 }
 
 #[derive(Default)]
@@ -222,7 +218,7 @@ mod tests {
 
     fn is_light(inner: &str, pixels: f32) -> bool {
         let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">{inner}</svg>"#);
-        light(svg.as_bytes(), |_, _| pixels)
+        light(svg.as_bytes(), |_| pixels)
     }
 
     #[test]
@@ -260,18 +256,24 @@ mod tests {
     }
 
     #[test]
-    fn the_size_is_that_of_the_root_and_not_of_a_comment() {
+    fn the_size_is_the_one_it_is_drawn_at() {
         let ask = |svg: &str| {
-            let seen = std::cell::Cell::new(None);
-            let light = light(svg.as_bytes(), |w, h| {
-                seen.set(Some((w, h)));
+            let seen = std::cell::Cell::new((0., 0.));
+            let light = light(svg.as_bytes(), |size| {
+                seen.set((size.width(), size.height()));
                 1.
             });
-            light.then(|| seen.get()).flatten()
+            light.then(|| seen.get())
         };
-        let comment = r#"<!--<svg width="1" height="1">--><svg xmlns="http://www.w3.org/2000/svg" "#;
-        assert_eq!(ask(&format!(r#"{comment} width="900" height="800"/>"#)), Some((900, 800)));
-        assert_eq!(ask(&format!(r#"{comment} width="9in" height="8in"/>"#)), None);
+        let root = r#"<!--<svg width="1" height="1">--><svg xmlns="http://www.w3.org/2000/svg" xmlns:x="x" "#;
+        for (attributes, size) in [
+            (r#"width="900" height="800""#, (900., 800.)),
+            (r#"x:width="1" x:height="1" width="900" height="800""#, (900., 800.)),
+            (r#"width="9in" height="8in""#, (864., 768.)),
+            (r#"width=".001" height="2""#, (0.001, 2.)),
+        ] {
+            assert_eq!(ask(&format!("{root}{attributes}/>")), Some(size), "{attributes}");
+        }
     }
 
     #[test]
@@ -301,7 +303,7 @@ mod tests {
         }
         let entity =
             r#"<!DOCTYPE svg [<!ENTITY a "aa">]><svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#;
-        assert!(!light(entity.as_bytes(), |_, _| 1.));
+        assert!(!light(entity.as_bytes(), |_| 1.));
     }
 
     #[test]
