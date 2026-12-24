@@ -67,7 +67,8 @@ and the one it moves to.
   the bar had been used in the last two seconds.
 
 - A drag held near the edge of a scroll view or a list scrolls it. This is in the GPUI backend, so
-  Windows and macOS apps on it scroll too, not only Linux ones.
+  Windows and macOS apps on it scroll too, not only Linux ones. A source list with the macOS look
+  scrolls as well.
 
 - `list(..).on_spring_load` opens the folder a drag rests on, on every platform; Trove uses it on
   Linux, macOS and Windows. As in Files, a drag at rest opens one folder: the next needs the pointer

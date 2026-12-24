@@ -24,6 +24,7 @@ use nd_gpui::gpui::{
     MouseUpEvent, PlatformInput, point,
 };
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
+use nd_ui::backend::WindowCommand;
 use nd_ui::prelude::*;
 use nd_ui::{DragItem, DragOver, DropSlot, Dropped, WindowId};
 use nd_virtual::{ListState, RowDropped, Selection, column, grid, list, table};
@@ -642,7 +643,7 @@ impl Rig {
         while !done(self) {
             assert!(
                 started.elapsed() < Duration::from_secs(5),
-                "{what}: {}",
+                "{what}, the list at {}",
                 self.list.handle().0.borrow().scroll_top()
             );
             frames(&mut self.cx, &self.host, 1);
@@ -742,8 +743,10 @@ fn a_resting_drag_scrolls_and_opens() {
     r.take();
 
     r.drag_over((x, rows.origin.y + 24. * 3. + 12.));
+    // The folder it left may have been due.
+    r.take();
     rest(&mut r.cx, &r.host);
-    assert!(r.take().is_empty(), "row 3 is no folder");
+    assert_eq!(r.take(), [""; 0], "row 3 is no folder");
     r.drag_over((x, rows.origin.y + 24. * 4. + 12.));
     r.until("row 4 opens", |r| !r.log.borrow().is_empty());
     assert_eq!(r.take(), ["opens 4"]);
@@ -1055,6 +1058,23 @@ impl Rig {
         outlined_in(&self.host, &self.list, kind)
     }
 
+    /// The middle of the folder at or below `y`, and the folder. How tall rows are, and how much of
+    /// one takes a drop, is the look's.
+    fn folder_below(&mut self, kind: &str, y: f32) -> (f32, String) {
+        let mut found: Option<(String, f32, f32)> = None;
+        for y in (0..70).map(|step| y + step as f32) {
+            self.drag_over((40., y));
+            match (&mut found, self.outlined(kind)) {
+                (None, Some(folder)) => found = Some((folder, y, y)),
+                (Some((folder, _, end)), Some(on)) if *folder == on => *end = y,
+                (Some(_), _) => break,
+                (None, None) => {}
+            }
+        }
+        let (folder, start, end) = found.unwrap_or_else(|| panic!("{kind}: a folder is outlined"));
+        ((start + end) / 2., folder)
+    }
+
     /// What was dropped on. On a slow machine the drag rests long enough to open folders too.
     fn landed(&mut self) -> Vec<String> {
         self.take().into_iter().filter(|heard| !heard.starts_with("opens")).collect()
@@ -1086,13 +1106,44 @@ fn a_release_while_a_view_scrolls_keeps_its_folder() {
         let first = r.outlined(kind);
         frames(&mut r.cx, &r.host, 40);
         // The space between the cells of a grid comes by too.
-        r.until("a folder is outlined", |r| r.outlined(kind).is_some());
+        r.until(&format!("{kind}: a folder is outlined"), |r| r.outlined(kind).is_some());
         let marked = r.outlined(kind).expect("a folder is outlined");
         assert_ne!(first.as_ref(), Some(&marked), "{kind} scrolls");
         r.drawn_first(vec![FileDropEvent::Submit { position: point(px(to.0), px(to.1)) }], draws);
         assert_eq!(r.take(), [marked], "{kind}, {draws} draws");
         assert!(r.fallback.borrow().is_empty());
     }
+}
+
+/// A drag held near the edge scrolls a source list in every look, the ones that draw no scroll bar too.
+fn a_drag_scrolls_a_source_list_in_every_look() {
+    for preset in [Preset::Adwaita, Preset::MacOs, Preset::Fluent] {
+        let mut r = open_views("source list");
+        r.cx.update(|_| r.host.backend().set_theme(ThemeRegistry::new(preset)));
+        frames(&mut r.cx, &r.host, 6);
+        let at = |r: &Rig| r.outlined("source list").map_or(0, |row| row.parse::<u32>().expect("a number"));
+        r.drag_over((40., 190.));
+        r.until(&format!("{preset:?} scrolls down"), |r| at(r) > 16);
+        r.drag_over((40., 10.));
+        r.until(&format!("{preset:?} scrolls back up"), |r| at(r) == 2);
+    }
+}
+
+/// WinUI's icon rail leaves the section heading out. Every row in it takes a drop, also where the heading
+/// was before the pane closed.
+fn a_rail_without_its_heading_takes_drops_on_every_row() {
+    let (mut r, _, _) = open_shuts("source list", false);
+    r.cx.update(|_| r.host.backend().set_theme(ThemeRegistry::new(Preset::Fluent)));
+    frames(&mut r.cx, &r.host, 6);
+    r.cx.update(|cx| r.host.update(cx, |app| app.window_command(r.window, WindowCommand::ToggleSidebar)));
+    rest(&mut r.cx, &r.host);
+    let mut rows = Vec::new();
+    for y in (0..130).step_by(3) {
+        r.drag_over((20., y as f32));
+        rows.extend(r.host.backend().drop_mark().and_then(|(_, row)| row));
+    }
+    let height = |row: usize| rows.iter().filter(|on| **on == row).count();
+    assert!(height(2) > 3 && height(1).abs_diff(height(2)) < 2, "the heading is 0, row 1 is under it: {rows:?}");
 }
 
 /// A folder due to open under a drag that is let go on it takes the drop and stays shut.
@@ -1114,12 +1165,11 @@ const SETTLED: Duration = Duration::from_millis(200);
 fn a_quick_drop_lands_on_the_folder_under_the_pointer() {
     for (kind, draws) in VIEWS.into_iter().flat_map(|kind| [(kind, 0), (kind, 1), (kind, 6)]) {
         let mut r = open_views(kind);
-        r.drag_over((40., 130.));
-        let folder = r.outlined(kind).unwrap_or_else(|| panic!("{kind}: a folder is outlined"));
+        let (y, folder) = r.folder_below(kind, 100.);
         r.drag_over((40., 60.));
         assert_ne!(r.outlined(kind).as_ref(), Some(&folder), "{kind}");
         std::thread::sleep(SETTLED);
-        let position = point(px(40.), px(130.));
+        let position = point(px(40.), px(y));
         r.drawn_first(vec![FileDropEvent::Pending { position }, FileDropEvent::Submit { position }], draws);
         assert_eq!(r.landed(), [folder], "{kind}, {draws} draws");
         assert!(r.fallback.borrow().is_empty());
@@ -1150,7 +1200,7 @@ fn a_quick_drop_on_what_moves_needs_the_outline() {
         if !changes {
             // Far from the end, where the view would come to rest.
             let first = r.outlined(kind);
-            r.until("the view scrolls", |r| r.outlined(kind).is_some_and(|row| Some(row) != first));
+            r.until(&format!("{kind} scrolls"), |r| r.outlined(kind).is_some_and(|row| Some(row) != first));
         }
         r.take();
         if late {
@@ -1523,6 +1573,11 @@ fn main() {
         (
             "gpui_drops::a_drop_while_the_list_scrolls_goes_to_the_outlined_folder",
             a_drop_while_the_list_scrolls_goes_to_the_outlined_folder,
+        ),
+        ("gpui_drops::a_drag_scrolls_a_source_list_in_every_look", a_drag_scrolls_a_source_list_in_every_look),
+        (
+            "gpui_drops::a_rail_without_its_heading_takes_drops_on_every_row",
+            a_rail_without_its_heading_takes_drops_on_every_row,
         ),
         (
             "gpui_drops::a_release_while_a_view_scrolls_keeps_its_folder",

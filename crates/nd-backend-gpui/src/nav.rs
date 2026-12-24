@@ -758,7 +758,9 @@ pub fn source_tree_view(
                     .px(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text.secondary)
+                    .relative()
                     .child(node.title.clone())
+                    .children(report(&node.id))
                     .into_any_element(),
             );
             continue;
@@ -2464,12 +2466,17 @@ impl Build<'_> {
                 ),
                 _ => (None, None, TreeMotion::default(), None),
             };
+            let compact = self.in_hidden_sidebar(node);
             let scrolls = !props.fit_rows && pointer.is_some_and(|y| self.backend.scrollbars.autoscroll(id, px(y)));
             if scrolls {
                 window.request_animation_frame();
             }
             if let Drawn::Tree(t) = &mut *drawn.borrow_mut() {
                 t.scrolls = scrolls;
+                if compact {
+                    // A rail draws no section headings: a drag must not find them where they were.
+                    t.rows.retain(|id, _| !props.nodes.iter().any(|n| n.section && n.id == *id));
+                }
             }
             let reduce = self.backend.platform_reduce_motion() == Some(true);
             let frame = motion.frame(&props.nodes, props.selected.as_ref(), self.time, reduce);
@@ -2565,7 +2572,7 @@ impl Build<'_> {
                 props,
                 hovered.as_ref(),
                 Some(&frame),
-                self.in_hidden_sidebar(node),
+                compact,
                 Some(on_input),
                 &art,
                 editor,
