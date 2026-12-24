@@ -240,7 +240,7 @@ pub(super) fn seek_bar(
                         .when(trailing, |l| l.justify_start())
                         .when(!trailing, |l| l.justify_end())
                         .text_size(size)
-                        .line_height(line)
+                        .natural_line_height(line)
                         .text_color(ink)
                         .child(text);
                     l.style().text.font_features = Some(tabular());
@@ -254,7 +254,7 @@ pub(super) fn seek_bar(
                     .justify_between()
                     .mt(px(SEEK.label_gap))
                     .text_size(size)
-                    .line_height(line)
+                    .natural_line_height(line)
                     .text_color(ink)
                     .child(elapsed)
                     .child(end);

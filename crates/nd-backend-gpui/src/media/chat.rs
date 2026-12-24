@@ -128,7 +128,7 @@ pub(super) fn bubble(
                 .rounded_bl(px(bl))
                 .bg(fill)
                 .text_size(size)
-                .line_height(line)
+                .natural_line_height(line)
                 .text_color(ink)
                 .child(body),
         );

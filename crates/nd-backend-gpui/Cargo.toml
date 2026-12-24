@@ -84,6 +84,11 @@ harness = false
 name = "system_font"
 harness = false
 
+# Glyph positions of Linux text next to Pango's.
+[[test]]
+name = "gnome_text"
+harness = false
+
 [[test]]
 name = "nav"
 harness = false

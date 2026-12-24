@@ -121,6 +121,23 @@ face. GPUI's Linux text system shapes and draws a variable face at the requested
 (`nd-gpui/vendor/gpui-*-wgpu/src/cosmic_text_system.rs` `weighted`); without it bold labels
 render at 400.
 
+Text is drawn as GTK 4 draws it: the system's FreeType rasterises the glyphs with the flags cairo
+gives it (`freetype.rs` in the same directory), and their coverage is blended in sRGB without a
+gamma or contrast curve. `libfreetype.so.6` is opened at run time, so nd draws with the library GTK
+draws with, and neither a development package nor a bundled copy is involved. Before 2.14 its
+auto-hinter lets a dot touch the letter under it at small sizes; nd then logs one warning and draws
+with swash, as it does without the library. swash follows `font-antialiasing` `none` and
+`font-hinting` `none`, and hints `full` as `slight`. A face with an `opsz` axis is shaped and drawn
+at the text's point size before the text scaling factor (`optical_size.rs`). Under `font-rendering`
+`automatic`, GNOME's default,
+GTK ignores the other font keys: grayscale, light hinting (vertical only), unrounded advances.
+Under `manual` it follows `font-antialiasing` (`rgba` is grayscale) and `font-hinting`, and rounds
+advances to whole pixels, ascent and descent up. nd follows the keys live (`nd-os-linux/src/desktop.rs`
+`font_rendering`). A line at its font's own height grows for a taller fallback face, every line of
+a wrapped label by as much (`gpui-*/src/text_system.rs` `fit_line_height`). nd marks the line
+heights it takes from the theme with `natural_line_height`; one set with `line_height` holds.
+Measured next to GTK in `docs/parity/linux-hig/text/README.md`.
+
 Links are the standalone accent (`#0461be` light, `#81d0ff` dark), underlined at rest.
 `forms/display.rs` `link`.
 

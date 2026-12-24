@@ -90,6 +90,12 @@ pub(crate) fn hides_hover(window: &Window) -> bool {
     window.last_input_was_keyboard() || (!window.invalidator.not_drawing() && frozen(window))
 }
 
+/// Whether a hover listener that was told of `hitbox` is not told otherwise yet: hover reads as
+/// nothing only because it is held still, and the pointer is still over the hitbox.
+pub(crate) fn keeps_hover(hitbox: crate::HitboxId, window: &Window) -> bool {
+    frozen(window) && !window.last_input_was_keyboard() && hitbox.hit_test(window)
+}
+
 impl Window {
     /// Turns holding hover still while a wheel scrolls on or off for this
     /// window, for the crate's tests.

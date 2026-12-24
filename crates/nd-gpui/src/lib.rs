@@ -50,6 +50,9 @@ pub mod layout {
 pub mod backdrop {
     use crate::gpui::{Hsla, Pixels, Styled};
 
+    /// Whether this GPUI blurs at all; without it every backdrop is its fallback.
+    pub const BLURS: bool = cfg!(not(feature = "fast"));
+
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct Backdrop {
         pub blur: Pixels,

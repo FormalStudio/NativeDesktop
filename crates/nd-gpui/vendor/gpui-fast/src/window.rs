@@ -5372,7 +5372,10 @@ impl Window {
         let scale_factor = self.scale_factor();
         let glyph_origin = origin.scale(scale_factor);
 
-        let (integer_origin, subpixel_variant) = crate::fast::glyphs::quantize_origin(glyph_origin);
+        let (integer_origin, subpixel_variant) = crate::fast::glyphs::quantize_origin(
+            glyph_origin,
+            self.text_system().glyph_variants_y(),
+        );
         let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
         let dilation = self.text_system().glyph_dilation_for_color(color);
         let params = RenderGlyphParams {

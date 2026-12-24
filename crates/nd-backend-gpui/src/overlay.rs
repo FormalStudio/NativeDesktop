@@ -80,7 +80,8 @@ struct AdwaitaTip {
 }
 
 impl gpui::Render for AdwaitaTip {
-    fn render(&mut self, window: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        crate::occlusion::follow_frames(cx);
         let owner = self.owner;
         let viewport = window.viewport_size();
         let margin = window.client_inset().unwrap_or_default() + px(6.);
@@ -93,7 +94,7 @@ impl gpui::Render for AdwaitaTip {
             .apply(div())
             .font_family(self.family.clone())
             .text_size(self.size)
-            .line_height(px(18.))
+            .natural_line_height(px(18.))
             .max_w((ch * 50. + px(22.)).min(room.width.max(px(0.))))
             .max_h(room.height.max(px(0.)))
             .overflow_hidden()
@@ -1100,7 +1101,7 @@ impl Build<'_> {
                     .py(px(2.))
                     .text_size(body)
                     // Segoe UI's natural line at 14 px, which a MenuFlyoutItem's TextBlock keeps.
-                    .line_height(px(19.))
+                    .natural_line_height(px(19.))
                     .rounded(theme.radius.lg)
                     .border_color(look.popover_stroke)
                     .shadow(vec![gpui::BoxShadow {
@@ -1306,14 +1307,13 @@ impl Build<'_> {
                                 let (backend, wake) = (self.backend.clone(), self.wake.clone());
                                 let mut target = path.clone();
                                 target.push(i);
-                                let mut row =
-                                    row(i, columns, cell).aria_expanded(shown).relative().when(live, |r| {
-                                        r.on_mouse_move(hover(Some(i))).on_click(move |_, _, cx| {
-                                            if backend.open_submenu(window_id, target.clone()) {
-                                                wake(cx);
-                                            }
-                                        })
-                                    });
+                                let mut row = row(i, columns, cell).aria_expanded(shown).relative().when(live, |r| {
+                                    r.on_mouse_move(hover(Some(i))).on_click(move |_, _, cx| {
+                                        if backend.open_submenu(window_id, target.clone()) {
+                                            wake(cx);
+                                        }
+                                    })
+                                });
                                 if shown && let Some(sub) = child.take() {
                                     // From the row to the menu's outer edge: the row's inset and
                                     // the border.

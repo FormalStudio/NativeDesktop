@@ -565,6 +565,10 @@ pub struct TextStyle {
     /// The line height to use, in pixels or fractions
     pub line_height: DefiniteLength,
 
+    /// Whether `line_height` is the font's own rather than a chosen one. Linux then draws a line
+    /// taller when a fallback face in it is, as GTK does.
+    pub natural_line_height: bool,
+
     /// The font weight, e.g. bold
     pub font_weight: FontWeight,
 
@@ -603,6 +607,7 @@ impl Default for TextStyle {
             font_fallbacks: None,
             font_size: rems(1.).into(),
             line_height: phi(),
+            natural_line_height: false,
             font_weight: FontWeight::default(),
             font_style: FontStyle::default(),
             background_color: None,

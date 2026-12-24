@@ -131,6 +131,17 @@ pub(crate) fn round_half_toward_zero(value: f32) -> f32 {
     (value.abs() - 0.5).ceil().copysign(value)
 }
 
+/// Rounds a glyph's origin to the grid it is drawn on. GTK 4 rounds ties up, and a baseline at
+/// 2x often is one.
+#[inline]
+pub(crate) fn round_glyph_origin(value: f32) -> f32 {
+    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        (value + 0.5).floor()
+    } else {
+        round_half_toward_zero(value)
+    }
+}
+
 #[inline]
 pub(crate) fn round_half_toward_zero_f64(value: f64) -> f64 {
     (value.abs() - 0.5).ceil().copysign(value)
@@ -165,6 +176,26 @@ mod tests {
     use crate::TestAppContext;
 
     use super::*;
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn linux_baselines_round_as_gtk_rounds_them() {
+        assert_eq!(round_glyph_origin(32.5), 33.0);
+        assert_eq!(round_glyph_origin(33.5), 34.0);
+        assert_eq!(round_glyph_origin(32.4999), 32.0);
+
+        let top = |line_height| {
+            crate::text_system::line_padding_top(
+                crate::px(line_height),
+                crate::px(12.),
+                crate::px(4.),
+            )
+        };
+        assert_eq!(top(19.), crate::px(1.));
+        assert_eq!(top(16.), crate::px(0.));
+        assert_eq!(top(15.6), crate::px(0.));
+        assert_eq!(top(13.), crate::px(-1.5));
+    }
 
     #[test]
     fn test_round_half_toward_zero() {

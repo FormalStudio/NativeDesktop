@@ -521,7 +521,8 @@ fn adwaita_scrollbars_follow_the_view() {
         let position = |x: f32, y: f32| if horizontal { point(px(y), px(x - 20.)) } else { point(px(x), px(y)) };
         let y = if kind == "table" { 50 } else { 20 };
         let draw = |cx: &mut HeadlessAppContext, time| {
-            clock.set(time);
+            // The bar's fade is also a timer, on the executor's clock.
+            cx.advance_clock(std::time::Duration::from_secs_f64((time - clock.replace(time)).max(0.)));
             frames(cx, &host, 3);
             let image = cx.capture_screenshot(handle).unwrap();
             let scale = image.width() / 320;

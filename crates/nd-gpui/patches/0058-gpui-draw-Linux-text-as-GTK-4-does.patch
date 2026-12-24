@@ -1,0 +1,1579 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Thu, 24 Dec 2026 01:35:23 +0000
+Subject: [PATCH] gpui: draw Linux text as GTK 4 does
+
+Coverage goes to the blend uncorrected, the system's FreeType rasterises glyphs with cairo's
+flags, a face with an optical size axis is shaped and drawn at the text's point size, lines
+and glyph origins round as GTK rounds them, a line grows for a taller fallback face, which
+takes the run's weight, and an app can hand the desktop's font rendering settings to the
+text system.
+---
+diff --git a/crates/gpui_wgpu/Cargo.toml b/crates/gpui_wgpu/Cargo.toml
+index 600d0083..5601ec1f 100644
+--- a/crates/gpui_wgpu/Cargo.toml
++++ b/crates/gpui_wgpu/Cargo.toml
+@@ -42,6 +42,8 @@ gpui_util.workspace = true
+ font-kit = { workspace = true, optional = true }
+ 
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
++harfrust = "0.5"
++libloading = "0.8"
+ wgpu = { workspace = true, features = ["std", "metal", "gles", "vulkan", "wgsl", "webgpu"] }
+ 
+ [target.'cfg(not(any(target_os = "linux", target_os = "freebsd")))'.dependencies]
+diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
+index a3aa49c3..0d897195 100644
+--- a/crates/gpui_wgpu/src/cosmic_text_system.rs
++++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
+@@ -1,14 +1,17 @@
+ use anyhow::{Context as _, Ok, Result};
+ use collections::HashMap;
++#[cfg(any(target_os = "linux", target_os = "freebsd"))]
++use collections::HashSet;
+ use cosmic_text::{
+     Attrs, AttrsList, Ellipsize, Family, Font as CosmicTextFont,
+     FontFeatures as CosmicFontFeatures, FontSystem, ShapeBuffer, ShapeLine, Stretch, Style, Weight,
+ };
+ use gpui::{
+-    Bounds, DevicePixels, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontId,
+-    FontMetrics, FontRun, GlyphId, IsZero as _, LineLayout, MissingGlyph, MissingGlyphSink, Pixels,
+-    PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ShapedGlyph,
+-    ShapedRun, SharedString, Size, TextRenderingMode, point, size,
++    Bounds, DevicePixels, FallbackFontClass, Font, FontFallbacks, FontFeatures, FontHinting,
++    FontId, FontMetrics, FontRendering, FontRun, GlyphId, IsZero as _, LineLayout, MissingGlyph,
++    MissingGlyphSink, Pixels, PlatformTextSystem, RenderGlyphParams, SUBPIXEL_VARIANTS_X,
++    SUBPIXEL_VARIANTS_Y, ShapedGlyph, ShapedRun, SharedString, Size, TextRenderingMode, point,
++    size,
+ };
+ 
+ use itertools::Itertools;
+@@ -23,6 +26,9 @@ use unicode_segmentation::UnicodeSegmentation;
+ 
+ pub struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
+ 
++const WGHT: swash::Tag = swash::tag_from_bytes(b"wght");
++const OPSZ: swash::Tag = swash::tag_from_bytes(b"opsz");
++
+ #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+ struct FontKey {
+     family: SharedString,
+@@ -46,13 +52,21 @@ struct LoadedFontKey {
+     font: FontKey,
+ }
+ 
+-struct CosmicTextSystemState {
+-    font_system: FontSystem,
++pub(crate) struct CosmicTextSystemState {
++    pub(crate) font_system: FontSystem,
++    pub(crate) font_rendering: FontRendering,
+     scratch: ShapeBuffer,
+     swash_scale_context: ScaleContext,
++    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++    freetype: crate::freetype::FreeType,
++    /// The faces a FreeType failure was logged for.
++    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++    freetype_failures: HashSet<cosmic_text::fontdb::ID>,
++    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++    pub(crate) shapers: crate::optical_size::Shapers,
+     pending_glyph_images: HashMap<RenderGlyphParams, swash::scale::image::Image>,
+     /// Contains all already loaded fonts, including all faces. Indexed by `FontId`.
+-    loaded_fonts: Vec<LoadedFont>,
++    pub(crate) loaded_fonts: Vec<LoadedFont>,
+     loaded_font_ids_by_key: HashMap<LoadedFontKey, FontId>,
+     /// A variable face at a weight other than its default instance, keyed by that face's
+     /// `FontId` and the weight.
+@@ -68,15 +82,18 @@ struct CosmicTextSystemState {
+     color_emoji: Option<Option<(FontId, SharedString)>>,
+ }
+ 
+-struct LoadedFont {
+-    font: Arc<CosmicTextFont>,
+-    features: CosmicFontFeatures,
++pub(crate) struct LoadedFont {
++    pub(crate) font: Arc<CosmicTextFont>,
++    pub(crate) features: CosmicFontFeatures,
+     is_known_emoji_font: bool,
+     /// resolved at load time so `layout_line` shares one chain across faces.
+     /// `Arc` keeps clone cheap on the per-run hot path.
+     user_fallback_chain: Arc<[(FontId, SharedString)]>,
+     /// The `wght` a variable face is shaped and drawn at; `None` is its default instance.
+     weight: Option<Weight>,
++    /// The desktop settings this id draws under. Others get ids of their own, so that no cache
++    /// keyed by id outlives a change.
++    rendering: FontRendering,
+ }
+ 
+ struct FontMatchProperties {
+@@ -144,6 +161,13 @@ impl CosmicTextSystem {
+             font_system,
+             scratch: ShapeBuffer::default(),
+             swash_scale_context: ScaleContext::new(),
++            font_rendering: FontRendering::default(),
++            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++            freetype: Default::default(),
++            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++            freetype_failures: Default::default(),
++            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++            shapers: Default::default(),
+             pending_glyph_images: HashMap::default(),
+             loaded_fonts: Vec::new(),
+             loaded_font_ids_by_key: HashMap::default(),
+@@ -165,6 +189,13 @@ impl CosmicTextSystem {
+             font_system,
+             scratch: ShapeBuffer::default(),
+             swash_scale_context: ScaleContext::new(),
++            font_rendering: FontRendering::default(),
++            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++            freetype: Default::default(),
++            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++            freetype_failures: Default::default(),
++            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++            shapers: Default::default(),
+             pending_glyph_images: HashMap::default(),
+             loaded_fonts: Vec::new(),
+             loaded_font_ids_by_key: HashMap::default(),
+@@ -186,6 +217,10 @@ impl PlatformTextSystem for CosmicTextSystem {
+         self.0.write().missing_glyph_sink = sink;
+     }
+ 
++    fn set_font_rendering(&self, rendering: FontRendering) {
++        self.0.write().set_font_rendering(rendering);
++    }
++
+     fn all_font_names(&self) -> Vec<String> {
+         let mut result = self
+             .0
+@@ -267,6 +302,16 @@ impl PlatformTextSystem for CosmicTextSystem {
+         self.0.read().advance(font_id, glyph_id)
+     }
+ 
++    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++    fn advance_at_size(
++        &self,
++        font_id: FontId,
++        glyph_id: GlyphId,
++        font_size: Pixels,
++    ) -> Result<Size<f32>> {
++        self.0.read().advance_at_size(font_id, glyph_id, font_size)
++    }
++
+     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
+         self.0.read().glyph_for_char(font_id, ch)
+     }
+@@ -292,12 +337,25 @@ impl PlatformTextSystem for CosmicTextSystem {
+         _font_id: FontId,
+         _font_size: Pixels,
+     ) -> TextRenderingMode {
+-        TextRenderingMode::Subpixel
++        // GTK 4 has no subpixel antialiasing.
++        if cfg!(any(target_os = "linux", target_os = "freebsd")) {
++            TextRenderingMode::Grayscale
++        } else {
++            TextRenderingMode::Subpixel
++        }
+     }
+ }
+ 
+ impl CosmicTextSystemState {
+-    fn loaded_font(&self, font_id: FontId) -> &LoadedFont {
++    fn set_font_rendering(&mut self, rendering: FontRendering) {
++        self.font_rendering = rendering;
++        self.font_ids_by_family_cache.clear();
++        self.loaded_font_ids_by_key.clear();
++        self.weighted_font_ids.clear();
++        self.color_emoji = None;
++    }
++
++    pub(crate) fn loaded_font(&self, font_id: FontId) -> &LoadedFont {
+         &self.loaded_fonts[font_id.0]
+     }
+ 
+@@ -306,12 +364,7 @@ impl CosmicTextSystemState {
+     /// every weight would shape and draw as that instance.
+     fn weighted(&mut self, font_id: FontId, weight: gpui::FontWeight) -> FontId {
+         let loaded = &self.loaded_fonts[font_id.0];
+-        let Some(axis) = loaded
+-            .font
+-            .as_swash()
+-            .variations()
+-            .find_by_tag(swash::Tag::from_be_bytes(*b"wght"))
+-        else {
++        let Some(axis) = loaded.font.as_swash().variations().find_by_tag(WGHT) else {
+             return font_id;
+         };
+         let wght = weight.0.clamp(axis.min_value(), axis.max_value()).round() as u16;
+@@ -321,7 +374,7 @@ impl CosmicTextSystemState {
+             .db()
+             .face(database_id)
+             .is_some_and(|face| face.weight.0 == wght);
+-        if at_default {
++        if at_default || loaded.weight == Some(Weight(wght)) {
+             return font_id;
+         }
+         if let Some(&id) = self.weighted_font_ids.get(&(font_id, wght)) {
+@@ -337,6 +390,7 @@ impl CosmicTextSystemState {
+             is_known_emoji_font: loaded.is_known_emoji_font,
+             user_fallback_chain: Arc::clone(&loaded.user_fallback_chain),
+             weight: Some(Weight(wght)),
++            rendering: loaded.rendering,
+         };
+         let id = FontId(self.loaded_fonts.len());
+         self.loaded_fonts.push(weighted);
+@@ -499,6 +553,7 @@ impl CosmicTextSystemState {
+                 is_known_emoji_font,
+                 user_fallback_chain: Arc::clone(&user_fallback_chain),
+                 weight: None,
++                rendering: self.font_rendering,
+             });
+             self.loaded_font_ids_by_key.insert(key, font_id);
+         }
+@@ -514,6 +569,26 @@ impl CosmicTextSystemState {
+         })
+     }
+ 
++    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++    fn advance_at_size(
++        &self,
++        font_id: FontId,
++        glyph_id: GlyphId,
++        font_size: Pixels,
++    ) -> Result<Size<f32>> {
++        let loaded_font = self.loaded_font(font_id);
++        let font = loaded_font.font.as_swash();
++        let coords = coords_at(loaded_font, Some(font_size));
++        let metrics = font.glyph_metrics(&coords);
++        let glyph_id = glyph_id.0 as u16;
++        let mut width = metrics.advance_width(glyph_id);
++        if loaded_font.rendering.hint_metrics {
++            let scale = f32::from(font_size) / f32::from(font.metrics(&[]).units_per_em);
++            width = (width * scale + 0.5).floor() / scale;
++        }
++        Ok(size(width, metrics.advance_height(glyph_id)))
++    }
++
+     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
+         let glyph_id = self.loaded_font(font_id).font.as_swash().charmap().map(ch);
+         if glyph_id == 0 {
+@@ -585,18 +660,42 @@ impl CosmicTextSystemState {
+ 
+         // Always set the coordinates: the scale context keeps the last glyph's otherwise, so a
+         // default-instance glyph drawn after a bold one would come out bold.
+-        let coords: SmallVec<[swash::NormalizedCoord; 4]> = match loaded_font.weight {
+-            Some(weight) => font_ref
+-                .variations()
+-                .normalized_coords([(swash::Tag::from_be_bytes(*b"wght"), f32::from(weight.0))])
+-                .collect(),
+-            None => SmallVec::new(),
+-        };
++        let coords = coords_at(loaded_font, Some(params.font_size));
++        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++        if !params.is_emoji
++            && !params.subpixel_rendering
++            && font_ref.alpha_strikes().next().is_none()
++            && let Some(face) = self.font_system.db().face(loaded_font.font.id())
++        {
++            let quarter = |variant: u8| i64::from(variant) * 16;
++            match self.freetype.render(
++                &loaded_font.font,
++                face.index,
++                &design_coords_at(loaded_font, params.font_size),
++                pixel_size * params.scale_factor,
++                params.glyph_id.0.try_into()?,
++                (
++                    quarter(params.subpixel_variant.x) as _,
++                    quarter(params.subpixel_variant.y) as _,
++                ),
++                loaded_font.rendering,
++            ) {
++                std::result::Result::Ok(Some(image)) => return Ok(image),
++                std::result::Result::Ok(None) => {}
++                Err(error) => {
++                    if self.freetype_failures.insert(face.id) {
++                        let name = &face.post_script_name;
++                        log::warn!("{name} is not drawn as GTK draws it: {error:#}");
++                    }
++                }
++            }
++        }
++
+         let mut scaler = self
+             .swash_scale_context
+             .builder(font_ref)
+             .size(pixel_size * params.scale_factor)
+-            .hint(true)
++            .hint(loaded_font.rendering.hinting != FontHinting::None)
+             .normalized_coords(&coords)
+             .build();
+ 
+@@ -621,9 +720,17 @@ impl CosmicTextSystemState {
+         }
+ 
+         let glyph_id: u16 = params.glyph_id.0.try_into()?;
+-        renderer
++        let mut image = renderer
+             .render(&mut scaler, glyph_id)
+-            .with_context(|| format!("unable to render glyph via swash for {params:?}"))
++            .with_context(|| format!("unable to render glyph via swash for {params:?}"))?;
++        if !loaded_font.rendering.antialias
++            && matches!(image.content, swash::scale::image::Content::Mask)
++        {
++            for alpha in &mut image.data {
++                *alpha = if *alpha < 128 { 0 } else { 255 };
++            }
++        }
++        Ok(image)
+     }
+ 
+     /// This is used when cosmic_text has chosen a fallback font instead of using the requested
+@@ -635,11 +742,11 @@ impl CosmicTextSystemState {
+     /// current use of this field is for the *input* of `layout_line`, and so it's fine to use
+     /// `font_id_for_cosmic_id` when computing the *output* of `layout_line`.
+     fn font_id_for_cosmic_id(&mut self, id: cosmic_text::fontdb::ID) -> Result<FontId> {
+-        if let Some(ix) = self
+-            .loaded_fonts
+-            .iter()
+-            .position(|loaded_font| loaded_font.font.id() == id)
+-        {
++        if let Some(ix) = self.loaded_fonts.iter().position(|loaded_font| {
++            loaded_font.font.id() == id
++                && loaded_font.weight.is_none()
++                && loaded_font.rendering == self.font_rendering
++        }) {
+             Ok(FontId(ix))
+         } else {
+             let font = self
+@@ -661,12 +768,29 @@ impl CosmicTextSystemState {
+                 is_known_emoji_font,
+                 user_fallback_chain: Arc::from(Vec::new()),
+                 weight: None,
++                rendering: self.font_rendering,
+             });
+ 
+             Ok(font_id)
+         }
+     }
+ 
++    /// The id that draws a glyph cosmic-text set in the face `id`: the run's own, or a fallback
++    /// face's, listed by the app or found by cosmic-text, at the weight of the text.
++    pub(crate) fn drawn_font_id(
++        &mut self,
++        run_font: usize,
++        id: cosmic_text::fontdb::ID,
++        weight: Weight,
++    ) -> Result<FontId> {
++        let font_id = if self.loaded_fonts[run_font].font.id() == id {
++            FontId(run_font)
++        } else {
++            self.font_id_for_cosmic_id(id)?
++        };
++        Ok(self.weighted(font_id, gpui::FontWeight(weight.0.into())))
++    }
++
+     /// The system's colour emoji face: a face of a family named as an emoji font that carries
+     /// colour glyphs, Noto Color Emoji first.
+     fn color_emoji_font(&mut self) -> Option<(FontId, SharedString)> {
+@@ -867,13 +991,19 @@ impl CosmicTextSystemState {
+             offs = run_end;
+         }
+ 
+-        let line = ShapeLine::new(
++        #[cfg_attr(
++            not(any(target_os = "linux", target_os = "freebsd")),
++            expect(unused_mut)
++        )]
++        let mut line = ShapeLine::new(
+             &mut self.font_system,
+             text,
+             &attrs_list,
+             cosmic_text::Shaping::Advanced,
+             4,
+         );
++        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++        self.fit_line_to_size(text, &mut line, font_size);
+         let mut layout_lines = Vec::with_capacity(1);
+         line.layout_to_buffer(
+             &mut self.scratch,
+@@ -912,24 +1042,18 @@ impl CosmicTextSystemState {
+ 
+         let mut runs: Vec<ShapedRun> = Vec::new();
+         for glyph in &layout.glyphs {
+-            let mut font_id = FontId(glyph.metadata);
+-            let mut loaded_font = self.loaded_font(font_id);
+-            if loaded_font.font.id() != glyph.font_id {
+-                match self.font_id_for_cosmic_id(glyph.font_id) {
+-                    std::result::Result::Ok(resolved_id) => {
+-                        font_id = resolved_id;
+-                        loaded_font = self.loaded_font(font_id);
+-                    }
+-                    Err(error) => {
+-                        log::warn!(
+-                            "failed to resolve cosmic font id {:?}: {error:#}",
+-                            glyph.font_id
+-                        );
+-                        continue;
+-                    }
++            let font_id = match self.drawn_font_id(glyph.metadata, glyph.font_id, glyph.font_weight)
++            {
++                std::result::Result::Ok(font_id) => font_id,
++                Err(error) => {
++                    log::warn!(
++                        "failed to resolve cosmic font id {:?}: {error:#}",
++                        glyph.font_id
++                    );
++                    continue;
+                 }
+-            }
+-            let is_emoji = loaded_font.is_known_emoji_font;
++            };
++            let is_emoji = self.loaded_font(font_id).is_known_emoji_font;
+ 
+             // HACK: Prevent crash caused by variation selectors.
+             if glyph.glyph_id == 3 && is_emoji {
+@@ -963,8 +1087,8 @@ impl CosmicTextSystemState {
+         LineLayout {
+             font_size,
+             width: layout.w.into(),
+-            ascent: layout.max_ascent.into(),
+-            descent: layout.max_descent.into(),
++            ascent: self.font_rendering.line_metric(layout.max_ascent.into()),
++            descent: self.font_rendering.line_metric(layout.max_descent.into()),
+             runs,
+             len: text.len(),
+         }
+@@ -1392,6 +1516,56 @@ fn is_emoji_presentation(grapheme: &str) -> bool {
+     }
+ }
+ 
++/// The normalized axes `font` is shaped and drawn at: its weight and, on Linux at a known size, the
++/// optical size. fontconfig sets that to the text's point size, before the desktop scales the text.
++/// Empty at the face's default instance.
++pub(crate) fn coords_at(
++    font: &LoadedFont,
++    size: Option<Pixels>,
++) -> SmallVec<[swash::NormalizedCoord; 4]> {
++    let optical_size = optical_size(font, size);
++    if font.weight.is_none() && optical_size.is_none() {
++        return SmallVec::new();
++    }
++    let weight = font.weight.map(|weight| (WGHT, f32::from(weight.0)));
++    font.font
++        .as_swash()
++        .variations()
++        .normalized_coords(
++            weight
++                .into_iter()
++                .chain(optical_size.map(|size| (OPSZ, size))),
++        )
++        .collect()
++}
++
++/// [`coords_at`] in design units, every axis of the face named.
++#[cfg(any(target_os = "linux", target_os = "freebsd"))]
++fn design_coords_at(font: &LoadedFont, size: Pixels) -> crate::freetype::DesignCoords {
++    let optical_size = optical_size(font, Some(size));
++    let axes = font.font.as_swash().variations();
++    axes.map(|axis| {
++        match axis.tag() {
++            WGHT => font.weight.map(|weight| f32::from(weight.0)),
++            OPSZ => optical_size,
++            _ => None,
++        }
++        .unwrap_or(axis.default_value())
++    })
++    .collect()
++}
++
++/// `None` where it is the face's default, or the face has none.
++fn optical_size(font: &LoadedFont, size: Option<Pixels>) -> Option<f32> {
++    if cfg!(not(any(target_os = "linux", target_os = "freebsd"))) {
++        return None;
++    }
++    let axis = font.font.as_swash().variations().find_by_tag(OPSZ)?;
++    let points = f32::from(size?) * 72. / 96. / font.rendering.text_scale;
++    let size = points.clamp(axis.min_value(), axis.max_value());
++    (size != axis.default_value()).then_some(size)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/gpui_wgpu/src/freetype.rs b/crates/gpui_wgpu/src/freetype.rs
+new file mode 100644
+index 00000000..94b961c1
+--- /dev/null
++++ b/crates/gpui_wgpu/src/freetype.rs
+@@ -0,0 +1,422 @@
++//! Glyph masks from the system's FreeType, loaded and rendered as cairo does it for GTK 4. The
++//! same library on the same outline gives the same pixels, so it is opened at run time and never
++//! bundled. A library older than `MIN_VERSION` is refused.
++
++use anyhow::{Context as _, Result};
++use collections::HashMap;
++use cosmic_text::{Font, fontdb};
++use gpui::{FontHinting, FontRendering};
++use libloading::Library;
++use smallvec::SmallVec;
++use std::{
++    ffi::{c_int, c_long, c_uint, c_void},
++    ptr,
++    sync::{Arc, OnceLock},
++};
++use swash::{
++    scale::image::{Content, Image},
++    zeno::Placement,
++};
++
++/// The first version whose auto-hinter keeps a dot or an accent apart from the letter under it.
++const MIN_VERSION: (c_int, c_int) = (2, 14);
++
++/// A face for every weight and optical size on screen, with room for a few windows' worth.
++const MAX_FACES: usize = 32;
++
++/// A face's axes in the order of its `fvar` table, in design units.
++pub(crate) type DesignCoords = SmallVec<[f32; 4]>;
++
++#[derive(Default)]
++pub(crate) struct FreeType {
++    library: Option<(&'static Api, FtLibrary)>,
++    faces: HashMap<FaceKey, Face>,
++    /// Counts glyphs, to tell which face went unused longest.
++    clock: u64,
++}
++
++/// The auto-hinter measures a face anew whenever its axes move, so every instance has its own.
++#[derive(Clone, PartialEq, Eq, Hash)]
++struct FaceKey {
++    font: fontdb::ID,
++    /// 16.16 fixed point.
++    coords: SmallVec<[c_long; 4]>,
++}
++
++struct Face {
++    face: *mut FaceRec,
++    size: c_long,
++    used: u64,
++    /// `face` reads the font's bytes for as long as it lives.
++    _font: Arc<Font>,
++}
++
++// SAFETY: a FreeType library and its faces may move between threads and need one user at a time.
++// Every method that touches them takes `&mut self`.
++unsafe impl Send for FreeType {}
++unsafe impl Sync for FreeType {}
++
++impl Drop for FreeType {
++    fn drop(&mut self) {
++        if let Some((api, library)) = self.library {
++            // SAFETY: the library is live, and its faces go with it before their bytes do.
++            unsafe { (api.done_library)(library) };
++        }
++    }
++}
++
++impl FreeType {
++    /// The mask of `glyph_id` at `size` device pixels, moved right and down by `offset` 64ths of a
++    /// pixel. `None` where the system has no FreeType to draw it as GTK does.
++    pub(crate) fn render(
++        &mut self,
++        font: &Arc<Font>,
++        face_index: u32,
++        coords: &DesignCoords,
++        size: f32,
++        glyph_id: u16,
++        offset: (c_long, c_long),
++        rendering: FontRendering,
++    ) -> Result<Option<Image>> {
++        let Some(api) = Api::get() else {
++            return Ok(None);
++        };
++        let face = self.face(api, font, face_index, coords, size)?;
++        let (load_flags, render_mode) = modes(rendering);
++        // SAFETY: `face` is live, its slot holds the glyph loaded last, and the bitmap is read
++        // before the next load replaces it.
++        unsafe {
++            check(
++                (api.load_glyph)(face, glyph_id.into(), load_flags),
++                "load a glyph",
++            )?;
++            let slot = (*face).glyph;
++            (api.outline_translate)(&raw mut (*slot).outline, offset.0, -offset.1);
++            check((api.render_glyph)(slot, render_mode), "render a glyph")?;
++            let slot = &*slot;
++            let bitmap = &slot.bitmap;
++            let (width, height) = (bitmap.width as usize, bitmap.rows as usize);
++            let mut data = Vec::with_capacity(width * height);
++            for row in 0..height {
++                let row = bitmap.buffer.offset(row as isize * bitmap.pitch as isize);
++                data.extend((0..width).map(|x| {
++                    if render_mode == RENDER_MODE_MONO {
++                        if *row.add(x / 8) & (0x80 >> (x % 8)) == 0 {
++                            0
++                        } else {
++                            255
++                        }
++                    } else {
++                        *row.add(x)
++                    }
++                }));
++            }
++            let mut image = Image::new();
++            image.content = Content::Mask;
++            image.placement = Placement {
++                left: slot.bitmap_left,
++                top: slot.bitmap_top,
++                width: width as u32,
++                height: height as u32,
++            };
++            image.data = data;
++            Ok(Some(image))
++        }
++    }
++
++    fn face(
++        &mut self,
++        api: &'static Api,
++        font: &Arc<Font>,
++        face_index: u32,
++        coords: &DesignCoords,
++        size: f32,
++    ) -> Result<*mut FaceRec> {
++        let library = match self.library {
++            Some((_, library)) => library,
++            None => self.library.insert((api, api.start()?)).1,
++        };
++        self.clock += 1;
++        let key = FaceKey {
++            font: font.id(),
++            coords: coords
++                .iter()
++                .map(|value| (value * 65536.).round() as c_long)
++                .collect(),
++        };
++        if !self.faces.contains_key(&key) {
++            if self.faces.len() >= MAX_FACES
++                && let Some(oldest) = self
++                    .faces
++                    .iter()
++                    .min_by_key(|(_, face)| face.used)
++                    .map(|(key, _)| key.clone())
++                && let Some(oldest) = self.faces.remove(&oldest)
++            {
++                // SAFETY: the face is live, and nothing refers to it once it is out of the map.
++                unsafe { (api.done_face)(oldest.face) };
++            }
++            let face = open(api, library, font, face_index, &key.coords)?;
++            self.faces.insert(key.clone(), face);
++        }
++        let face = self.faces.get_mut(&key).context("no face")?;
++        face.used = self.clock;
++        let size = (size * 64.).round() as c_long;
++        if face.size != size {
++            // SAFETY: `face` is live.
++            check(
++                unsafe { (api.set_char_size)(face.face, size, size, 0, 0) },
++                "set the size",
++            )?;
++            face.size = size;
++        }
++        Ok(face.face)
++    }
++}
++
++fn open(
++    api: &Api,
++    library: FtLibrary,
++    font: &Arc<Font>,
++    face_index: u32,
++    coords: &[c_long],
++) -> Result<Face> {
++    let data = font.data();
++    let mut face = ptr::null_mut();
++    // SAFETY: the bytes outlive the face, which is kept next to the font that owns them.
++    let error = unsafe {
++        (api.new_memory_face)(
++            library,
++            data.as_ptr(),
++            data.len() as c_long,
++            face_index as c_long,
++            &mut face,
++        )
++    };
++    check(error, "open the font")?;
++    if !coords.is_empty() {
++        // SAFETY: `face` is live and `coords` holds as many values as it says.
++        let error = unsafe {
++            (api.set_var_design_coordinates)(face, coords.len() as c_uint, coords.as_ptr())
++        };
++        if let Err(error) = check(error, "set the axes") {
++            // SAFETY: `face` is live and goes no further.
++            unsafe { (api.done_face)(face) };
++            return Err(error);
++        }
++    }
++    Ok(Face {
++        face,
++        size: 0,
++        used: 0,
++        _font: Arc::clone(font),
++    })
++}
++
++/// cairo's flags for a grayscale or an unsmoothed glyph (`_cairo_ft_options_merge`).
++fn modes(rendering: FontRendering) -> (i32, c_int) {
++    let hinting = match (rendering.hinting, rendering.antialias) {
++        (FontHinting::None, _) => LOAD_NO_HINTING,
++        (_, false) => LOAD_TARGET_MONO,
++        (FontHinting::Slight, true) => LOAD_TARGET_LIGHT,
++        (FontHinting::Full, true) => LOAD_TARGET_NORMAL,
++    };
++    let flags = hinting | LOAD_NO_BITMAP | LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH;
++    if rendering.antialias {
++        (flags, RENDER_MODE_NORMAL)
++    } else {
++        (flags | LOAD_MONOCHROME, RENDER_MODE_MONO)
++    }
++}
++
++fn check(error: c_int, what: &str) -> Result<()> {
++    anyhow::ensure!(error == 0, "FreeType could not {what}: error {error}");
++    Ok(())
++}
++
++const LOAD_NO_HINTING: i32 = 0x2;
++const LOAD_NO_BITMAP: i32 = 0x8;
++const LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH: i32 = 0x200;
++const LOAD_MONOCHROME: i32 = 0x1000;
++const LOAD_TARGET_NORMAL: i32 = 0;
++const LOAD_TARGET_LIGHT: i32 = 1 << 16;
++const LOAD_TARGET_MONO: i32 = 2 << 16;
++const RENDER_MODE_NORMAL: c_int = 0;
++const RENDER_MODE_MONO: c_int = 2;
++
++type FtLibrary = *mut c_void;
++
++/// `FT_FaceRec` up to its glyph slot.
++#[repr(C)]
++struct FaceRec {
++    _counts_and_flags: [c_long; 5],
++    _names: [*mut c_void; 2],
++    _num_fixed_sizes: c_int,
++    _available_sizes: *mut c_void,
++    _num_charmaps: c_int,
++    _charmaps: *mut c_void,
++    _generic: [*mut c_void; 2],
++    _bbox: [c_long; 4],
++    _metrics: [i16; 8],
++    glyph: *mut GlyphSlotRec,
++}
++
++/// `FT_GlyphSlotRec` up to its outline.
++#[repr(C)]
++struct GlyphSlotRec {
++    _owners: [*mut c_void; 3],
++    _glyph_index: c_uint,
++    _generic: [*mut c_void; 2],
++    _metrics: [c_long; 8],
++    _linear_advances: [c_long; 2],
++    _advance: [c_long; 2],
++    _format: c_uint,
++    bitmap: Bitmap,
++    bitmap_left: c_int,
++    bitmap_top: c_int,
++    outline: Outline,
++}
++
++#[repr(C)]
++struct Bitmap {
++    rows: c_uint,
++    width: c_uint,
++    pitch: c_int,
++    buffer: *mut u8,
++    _num_grays: u16,
++    _pixel_mode: u8,
++    _palette_mode: u8,
++    _palette: *mut c_void,
++}
++
++#[repr(C)]
++struct Outline {
++    _counts: [u16; 2],
++    _arrays: [*mut c_void; 3],
++    _flags: c_int,
++}
++
++#[cfg(target_pointer_width = "64")]
++const _: () = {
++    use std::mem::offset_of;
++    assert!(offset_of!(FaceRec, glyph) == 152);
++    assert!(offset_of!(GlyphSlotRec, bitmap) == 152 && offset_of!(GlyphSlotRec, outline) == 200);
++};
++
++struct Api {
++    init_library: unsafe extern "C" fn(*mut FtLibrary) -> c_int,
++    done_library: unsafe extern "C" fn(FtLibrary) -> c_int,
++    library_version: unsafe extern "C" fn(FtLibrary, *mut c_int, *mut c_int, *mut c_int),
++    new_memory_face:
++        unsafe extern "C" fn(FtLibrary, *const u8, c_long, c_long, *mut *mut FaceRec) -> c_int,
++    done_face: unsafe extern "C" fn(*mut FaceRec) -> c_int,
++    set_var_design_coordinates: unsafe extern "C" fn(*mut FaceRec, c_uint, *const c_long) -> c_int,
++    set_char_size: unsafe extern "C" fn(*mut FaceRec, c_long, c_long, c_uint, c_uint) -> c_int,
++    load_glyph: unsafe extern "C" fn(*mut FaceRec, c_uint, i32) -> c_int,
++    outline_translate: unsafe extern "C" fn(*const Outline, c_long, c_long),
++    render_glyph: unsafe extern "C" fn(*mut GlyphSlotRec, c_int) -> c_int,
++    _library: Library,
++}
++
++impl Api {
++    /// The system's FreeType, or `None` with one warning where it is missing or too old.
++    fn get() -> Option<&'static Self> {
++        static API: OnceLock<Option<Api>> = OnceLock::new();
++        API.get_or_init(|| {
++            Self::load()
++                .inspect_err(|error| log::warn!("text is not drawn as GTK draws it: {error:#}"))
++                .ok()
++        })
++        .as_ref()
++    }
++
++    fn load() -> Result<Self> {
++        // SAFETY: FreeType's initialisers have no preconditions. fontconfig links the same
++        // library, so this is mostly a second reference to a loaded one.
++        let library = unsafe { Library::new("libfreetype.so.6") }?;
++        fn symbol<T: Copy>(library: &Library, name: &str) -> Result<T> {
++            // SAFETY: each field's type is the C signature of the symbol it is loaded from.
++            Ok(*unsafe { library.get::<T>(name.as_bytes()) }?)
++        }
++        let api = Self {
++            init_library: symbol(&library, "FT_Init_FreeType")?,
++            done_library: symbol(&library, "FT_Done_FreeType")?,
++            library_version: symbol(&library, "FT_Library_Version")?,
++            new_memory_face: symbol(&library, "FT_New_Memory_Face")?,
++            done_face: symbol(&library, "FT_Done_Face")?,
++            set_var_design_coordinates: symbol(&library, "FT_Set_Var_Design_Coordinates")?,
++            set_char_size: symbol(&library, "FT_Set_Char_Size")?,
++            load_glyph: symbol(&library, "FT_Load_Glyph")?,
++            outline_translate: symbol(&library, "FT_Outline_Translate")?,
++            render_glyph: symbol(&library, "FT_Render_Glyph")?,
++            _library: library,
++        };
++        let library = api.start()?;
++        let (mut major, mut minor, mut patch) = (0, 0, 0);
++        // SAFETY: `library` is live until the second call.
++        unsafe {
++            (api.library_version)(library, &mut major, &mut minor, &mut patch);
++            (api.done_library)(library);
++        }
++        anyhow::ensure!(
++            (major, minor) >= MIN_VERSION,
++            "FreeType {major}.{minor}.{patch} is older than {}.{}",
++            MIN_VERSION.0,
++            MIN_VERSION.1
++        );
++        Ok(api)
++    }
++
++    fn start(&self) -> Result<FtLibrary> {
++        let mut library = ptr::null_mut();
++        // SAFETY: `library` is a valid place for the handle.
++        check(unsafe { (self.init_library)(&mut library) }, "start")?;
++        Ok(library)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use crate::CosmicTextSystem;
++    use gpui::{
++        FontWeight, PlatformTextSystem as _, Point, RenderGlyphParams, TextRenderingMode, px,
++    };
++    use std::borrow::Cow;
++
++    const IBM_PLEX: &[u8] =
++        include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
++
++    /// IBM Plex Sans has a 7.6 px x-height here, which FreeType scales to 8, and with it the
++    /// 10.2 px capitals to 11 rows.
++    #[test]
++    fn capitals_fill_whole_pixel_rows() -> anyhow::Result<()> {
++        let text_system = CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
++        text_system.add_fonts(vec![Cow::Borrowed(IBM_PLEX)])?;
++        let mut font = gpui::font("IBM Plex Sans");
++        font.weight = FontWeight::NORMAL;
++        let font_id = text_system.font_id(&font)?;
++        assert_eq!(
++            text_system.recommended_rendering_mode(font_id, px(14.6667)),
++            TextRenderingMode::Grayscale
++        );
++        for subpixel_x in 0..4 {
++            let params = RenderGlyphParams {
++                font_id,
++                glyph_id: text_system.glyph_for_char(font_id, 'H').unwrap(),
++                font_size: px(14.6667),
++                subpixel_variant: Point::new(subpixel_x, 0),
++                scale_factor: 1.,
++                is_emoji: false,
++                subpixel_rendering: false,
++                dilation: 0,
++            };
++            let bounds = text_system.glyph_raster_bounds(&params)?;
++            assert_eq!((bounds.origin.y.0, bounds.size.height.0), (-11, 11));
++            let (size, mask) = text_system.rasterize_glyph(&params, bounds)?;
++            let rows: Vec<_> = mask.chunks_exact(size.width.0 as usize).collect();
++            assert_eq!(rows[0], rows[1]);
++            assert_eq!(rows[0], rows[rows.len() - 1]);
++        }
++        Ok(())
++    }
++}
+diff --git a/crates/gpui_wgpu/src/gpui_wgpu.rs b/crates/gpui_wgpu/src/gpui_wgpu.rs
+index 4e5384ef..ab69fb63 100644
+--- a/crates/gpui_wgpu/src/gpui_wgpu.rs
++++ b/crates/gpui_wgpu/src/gpui_wgpu.rs
+@@ -1,5 +1,9 @@
+ mod backdrop;
+ mod cosmic_text_system;
++#[cfg(any(target_os = "linux", target_os = "freebsd"))]
++mod freetype;
++#[cfg(any(target_os = "linux", target_os = "freebsd"))]
++mod optical_size;
+ mod wgpu_atlas;
+ mod wgpu_context;
+ mod wgpu_renderer;
+diff --git a/crates/gpui_wgpu/src/optical_size.rs b/crates/gpui_wgpu/src/optical_size.rs
+new file mode 100644
+index 00000000..2fc5f0f4
+--- /dev/null
++++ b/crates/gpui_wgpu/src/optical_size.rs
+@@ -0,0 +1,175 @@
++//! Shapes text at the optical size it is drawn at. cosmic-text passes its shaper the weight axis
++//! and no other, while kerning and advances follow the optical size too.
++
++use crate::cosmic_text_system::{CosmicTextSystemState, coords_at};
++use collections::HashMap;
++use cosmic_text::{
++    ShapeGlyph, ShapeLine, fontdb,
++    skrifa::{FontRef, instance::NormalizedCoord},
++};
++use gpui::Pixels;
++use harfrust::{
++    Direction, Feature, ShapePlan, ShapePlanKey, ShaperData, ShaperInstance, Tag, UnicodeBuffer,
++};
++use std::{collections::VecDeque, sync::Arc};
++
++/// A plan is per face, script, direction and features, not per size or weight.
++const MAX_PLANS: usize = 16;
++
++#[derive(Default)]
++pub(crate) struct Shapers {
++    data: HashMap<fontdb::ID, ShaperData>,
++    /// Compiling one takes several times as long as shaping a line with it.
++    plans: VecDeque<(fontdb::ID, ShapePlan)>,
++}
++
++impl CosmicTextSystemState {
++    /// Shapes the words of `line` again where a face has an optical size other than its default,
++    /// and rounds advances where the desktop asks for it.
++    pub(crate) fn fit_line_to_size(&mut self, text: &str, line: &mut ShapeLine, size: Pixels) {
++        let line_rtl = line.rtl;
++        for span in &mut line.spans {
++            let rtl = span.level.is_rtl();
++            for word in &mut span.words {
++                let mut start = 0;
++                while start < word.glyphs.len() {
++                    let run = same_face(&word.glyphs[start..]);
++                    let count = run.len();
++                    let Some(mut shaped) = self.shape_run(text, run, rtl, size) else {
++                        start += count;
++                        continue;
++                    };
++                    // cosmic-text keeps the glyphs of a right-to-left line in reading order.
++                    if line_rtl {
++                        shaped.reverse();
++                    }
++                    let end = start + count;
++                    start += shaped.len();
++                    word.glyphs.splice(end - count..end, shaped);
++                }
++                if self.font_rendering.hint_metrics {
++                    let size = f32::from(size);
++                    for glyph in &mut word.glyphs {
++                        glyph.x_advance = (glyph.x_advance * size + 0.5).floor() / size;
++                    }
++                }
++            }
++        }
++    }
++
++    /// `run` shaped at `size`, in the order the shaper gives, or `None` where cosmic-text's own
++    /// glyphs are right.
++    fn shape_run(
++        &mut self,
++        text: &str,
++        run: &[ShapeGlyph],
++        rtl: bool,
++        size: Pixels,
++    ) -> Option<Vec<ShapeGlyph>> {
++        let first = run.first()?;
++        let id = self
++            .drawn_font_id(first.metadata, first.font_id, first.font_weight)
++            .ok()?;
++        let loaded = self.loaded_font(id);
++        let coords = coords_at(loaded, Some(size));
++        if coords == coords_at(loaded, None) {
++            return None;
++        }
++        let index = self.font_system.db().face(first.font_id)?.index;
++        let face = Arc::clone(&loaded.font);
++        let font = FontRef::from_index(face.data(), index).ok()?;
++        let features: Vec<_> = self
++            .loaded_fonts
++            .get(first.metadata)?
++            .features
++            .features
++            .iter()
++            .map(|feature| Feature::new(Tag::new(feature.tag.as_bytes()), feature.value, ..))
++            .collect();
++
++        let start = run.iter().map(|glyph| glyph.start).min()?;
++        let end = run.iter().map(|glyph| glyph.end).max()?;
++        let mut buffer = UnicodeBuffer::new();
++        buffer.set_direction(if rtl {
++            Direction::RightToLeft
++        } else {
++            Direction::LeftToRight
++        });
++        buffer.push_str(&text[start..end].replace('\t', " "));
++        buffer.guess_segment_properties();
++
++        let instance = ShaperInstance::from_coords(
++            &font,
++            coords
++                .iter()
++                .map(|&coord| NormalizedCoord::from_bits(coord)),
++        );
++        let shaper = self
++            .shapers
++            .data
++            .entry(first.font_id)
++            .or_insert_with(|| ShaperData::new(&font))
++            .shaper(&font)
++            .instance(Some(&instance))
++            .build();
++        let scale = shaper.units_per_em() as f32;
++        let language = buffer.language();
++        let (script, direction) = (Some(buffer.script()), buffer.direction());
++        let key = ShapePlanKey::new(script, direction)
++            .features(&features)
++            .instance(Some(&instance))
++            .language(language.as_ref());
++        let plans = &mut self.shapers.plans;
++        let cached = plans
++            .iter()
++            .position(|(id, plan)| *id == first.font_id && key.matches(plan));
++        let ix = cached.unwrap_or_else(|| {
++            plans.truncate(MAX_PLANS - 1);
++            let plan = ShapePlan::new(&shaper, direction, script, language.as_ref(), &features);
++            plans.push_front((first.font_id, plan));
++            0
++        });
++        let shaped = shaper.shape_with_plan(&plans[ix].1, buffer, &features);
++
++        // A cluster ends where the next one in the text starts, and that one is to its left when
++        // the text runs right to left.
++        let infos = shaped.glyph_infos();
++        let mut ends = vec![end; infos.len()];
++        let mut next = (end, end);
++        let mut set_end = |ix: usize| {
++            let start = start + infos[ix].cluster as usize;
++            if start != next.0 {
++                next = (start, next.0);
++            }
++            ends[ix] = next.1;
++        };
++        if rtl {
++            (0..infos.len()).for_each(&mut set_end);
++        } else {
++            (0..infos.len()).rev().for_each(&mut set_end);
++        }
++
++        let glyphs = infos.iter().zip(shaped.glyph_positions()).zip(ends);
++        let glyphs = glyphs.map(|((info, position), end)| ShapeGlyph {
++            start: start + info.cluster as usize,
++            end,
++            x_advance: position.x_advance as f32 / scale,
++            y_advance: position.y_advance as f32 / scale,
++            x_offset: position.x_offset as f32 / scale,
++            y_offset: position.y_offset as f32 / scale,
++            glyph_id: info.glyph_id as u16,
++            ..first.clone()
++        });
++        Some(glyphs.collect())
++    }
++}
++
++/// The glyphs at the start of `glyphs` that share the first one's face and attributes.
++fn same_face(glyphs: &[ShapeGlyph]) -> &[ShapeGlyph] {
++    let face = |glyph: &ShapeGlyph| (glyph.font_id, glyph.font_weight, glyph.metadata);
++    let count = glyphs
++        .iter()
++        .take_while(|glyph| face(glyph) == face(&glyphs[0]))
++        .count();
++    &glyphs[..count]
++}
+diff --git a/crates/gpui_wgpu/src/wgpu_renderer.rs b/crates/gpui_wgpu/src/wgpu_renderer.rs
+index 4096b905..4f130e21 100644
+--- a/crates/gpui_wgpu/src/wgpu_renderer.rs
++++ b/crates/gpui_wgpu/src/wgpu_renderer.rs
+@@ -3165,6 +3165,17 @@ struct RenderingParameters {
+     subpixel_enhanced_contrast: f32,
+ }
+ 
++/// Gamma and contrast for grayscale text. GTK 4 multiplies the text colour by the glyph's coverage
++/// as it is. The correction is DirectWrite's: next to GTK text it comes out bolder on dark and
++/// thinner on light.
++fn default_text_correction() -> (f32, f32) {
++    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
++        (1.0, 0.0)
++    } else {
++        (1.8, 1.0)
++    }
++}
++
+ impl RenderingParameters {
+     fn new(adapter: &wgpu::Adapter, surface_format: wgpu::TextureFormat) -> Self {
+         use std::env;
+@@ -3175,17 +3186,19 @@ impl RenderingParameters {
+             .find(|&n| format_features.flags.sample_count_supported(n))
+             .unwrap_or(1);
+ 
++        let (gamma, grayscale_contrast) = default_text_correction();
++
+         let gamma = env::var("ZED_FONTS_GAMMA")
+             .ok()
+             .and_then(|v| v.parse().ok())
+-            .unwrap_or(1.8_f32)
++            .unwrap_or(gamma)
+             .clamp(1.0, 2.2);
+         let gamma_ratios = get_gamma_correction_ratios(gamma);
+ 
+         let grayscale_enhanced_contrast = env::var("ZED_FONTS_GRAYSCALE_ENHANCED_CONTRAST")
+             .ok()
+             .and_then(|v| v.parse().ok())
+-            .unwrap_or(1.0_f32)
++            .unwrap_or(grayscale_contrast)
+             .max(0.0);
+ 
+         let subpixel_enhanced_contrast = env::var("ZED_FONTS_SUBPIXEL_ENHANCED_CONTRAST")
+@@ -3207,6 +3220,12 @@ impl RenderingParameters {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++    fn linux_text_blends_by_plain_coverage() {
++        assert_eq!(default_text_correction(), (1.0, 0.0));
++    }
++
+     #[test]
+     fn live_resize_keeps_the_surface_while_the_drawable_fits() {
+         let size = |w, h| Size { width: DevicePixels(w), height: DevicePixels(h) };
+diff --git a/crates/gpui/src/elements/text.rs b/crates/gpui/src/elements/text.rs
+index ed643841..07610a2a 100644
+--- a/crates/gpui/src/elements/text.rs
++++ b/crates/gpui/src/elements/text.rs
+@@ -764,6 +764,11 @@ impl TextLayout {
+                     });
+                     return Size::default();
+                 };
++                let line_height = if text_style.natural_line_height {
++                    window.pixel_snap(window.text_system().fit_line_height(line_height, &lines))
++                } else {
++                    line_height
++                };
+ 
+                 let mut size: Size<Pixels> = Size::default();
+                 for line in &lines {
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 4d4fb9b3..ace9c524 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -39,7 +39,7 @@ pub(crate) type PlatformScreenCaptureFrame =
+ use crate::{
+     Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds, BoxShadow, Corners,
+     DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult, Edges, ExternalDragPayload, Font,
+-    FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId, GpuSpecs, Hsla, ImageSource, Keymap,
++    FontId, FontMetrics, FontRendering, FontRun, ForegroundExecutor, GlyphId, GpuSpecs, Hsla, ImageSource, Keymap,
+     LineLayout, MissingGlyphSink, Pixels, PlatformGestures, PlatformInput, Point, Priority,
+     RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Scene, ShapedGlyph,
+     ShapedRun, SharedString, Size, SvgRenderer, SystemWindowTab, Task, Window, WindowControlArea,
+@@ -1645,6 +1645,8 @@ pub trait PlatformTextSystem: Send + Sync {
+     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>;
+     /// Installs a nonblocking sink for unresolved grapheme clusters.
+     fn set_missing_glyph_sink(&self, _sink: Option<Arc<dyn MissingGlyphSink>>) {}
++    /// Follows the desktop's text rendering settings. Font ids resolved before stay as they were.
++    fn set_font_rendering(&self, _rendering: FontRendering) {}
+     /// Get all available font names.
+     fn all_font_names(&self) -> Vec<String>;
+     /// Get the font ID for a font descriptor.
+@@ -1657,6 +1659,15 @@ pub trait PlatformTextSystem: Send + Sync {
+     fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>>;
+     /// Get the advance width for a glyph.
+     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>>;
++    /// [`Self::advance`] for a face whose advances change with the size of the text.
++    fn advance_at_size(
++        &self,
++        font_id: FontId,
++        glyph_id: GlyphId,
++        _font_size: Pixels,
++    ) -> Result<Size<f32>> {
++        self.advance(font_id, glyph_id)
++    }
+     /// Get the glyph ID for a character.
+     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId>;
+     /// Get raster bounds for a glyph.
+diff --git a/crates/gpui/src/style.rs b/crates/gpui/src/style.rs
+index 2e5d0f21..0d9bdfad 100644
+--- a/crates/gpui/src/style.rs
++++ b/crates/gpui/src/style.rs
+@@ -565,6 +565,10 @@ pub struct TextStyle {
+     /// The line height to use, in pixels or fractions
+     pub line_height: DefiniteLength,
+ 
++    /// Whether `line_height` is the font's own rather than a chosen one. Linux then draws a line
++    /// taller when a fallback face in it is, as GTK does.
++    pub natural_line_height: bool,
++
+     /// The font weight, e.g. bold
+     pub font_weight: FontWeight,
+ 
+@@ -603,6 +607,7 @@ impl Default for TextStyle {
+             font_fallbacks: None,
+             font_size: rems(1.).into(),
+             line_height: phi(),
++            natural_line_height: false,
+             font_weight: FontWeight::default(),
+             font_style: FontStyle::default(),
+             background_color: None,
+diff --git a/crates/gpui/src/styled.rs b/crates/gpui/src/styled.rs
+index 281269b7..b1141d8a 100644
+--- a/crates/gpui/src/styled.rs
++++ b/crates/gpui/src/styled.rs
+@@ -738,7 +738,18 @@ pub trait Styled: Sized {
+ 
+     /// Sets the line height of this element and its children.
+     fn line_height(mut self, line_height: impl Into<DefiniteLength>) -> Self {
+-        self.text_style().line_height = Some(line_height.into());
++        let text_style = self.text_style();
++        text_style.line_height = Some(line_height.into());
++        text_style.natural_line_height = Some(false);
++        self
++    }
++
++    /// Sets the line height of this element and its children to their font's own, which on Linux
++    /// makes room for a taller fallback face.
++    fn natural_line_height(mut self, line_height: impl Into<DefiniteLength>) -> Self {
++        let text_style = self.text_style();
++        text_style.line_height = Some(line_height.into());
++        text_style.natural_line_height = Some(true);
+         self
+     }
+ 
+diff --git a/crates/gpui/src/text_system.rs b/crates/gpui/src/text_system.rs
+index 1eea420b..3758340e 100644
+--- a/crates/gpui/src/text_system.rs
++++ b/crates/gpui/src/text_system.rs
+@@ -55,9 +55,71 @@ pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
+ // Leave enough room below the underline for its stroke while keeping it below the baseline.
+ const UNDERLINE_DESCENT_OFFSET_FACTOR: f32 = 0.618;
+ 
++/// How far glyphs are moved to fit the pixel grid.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum FontHinting {
++    /// Not at all.
++    None,
++    /// Vertically.
++    #[default]
++    Slight,
++    /// As the font's own instructions say.
++    Full,
++}
++
++/// The desktop's text rendering settings, which the Linux text system follows. The default is
++/// what GTK 4 does under `font-rendering` `automatic`.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct FontRendering {
++    /// Whether glyph edges are smoothed.
++    pub antialias: bool,
++    /// How glyphs are fitted to the pixel grid.
++    pub hinting: FontHinting,
++    /// Whether advances and line metrics are whole pixels.
++    pub hint_metrics: bool,
++    /// What the desktop multiplies text sizes by. An optical size is the size before it.
++    pub text_scale: f32,
++}
++
++impl Default for FontRendering {
++    fn default() -> Self {
++        Self {
++            antialias: true,
++            hinting: FontHinting::default(),
++            hint_metrics: false,
++            text_scale: 1.,
++        }
++    }
++}
++
++impl FontRendering {
++    /// An ascent or a descent as lines are spaced by it. Hinted ones are FreeType's, which counts
++    /// in 64ths of a pixel and rounds away from the baseline.
++    pub fn line_metric(&self, metric: Pixels) -> Pixels {
++        if self.hint_metrics {
++            let pixels = (f32::from(metric.abs()) * 64.).round() / 64.;
++            px(pixels.ceil().copysign(f32::from(metric)))
++        } else {
++            metric
++        }
++    }
++}
++
++/// The space above the text in a line taller than it. GTK centres text on whole logical pixels,
++/// so on Linux a fraction left over goes below the text. A line height snapped to device pixels
++/// falls short of the font's by up to half of one, a quarter on either side, and counts as equal.
++pub(crate) fn line_padding_top(line_height: Pixels, ascent: Pixels, descent: Pixels) -> Pixels {
++    let padding = (line_height - ascent - descent) / 2.;
++    if cfg!(any(target_os = "linux", target_os = "freebsd")) && padding >= px(-0.25) {
++        px(f32::from(padding).trunc())
++    } else {
++        padding
++    }
++}
++
+ /// Returns the vertical offset used to paint an underline within a line.
+ pub fn underline_y_offset(line_height: Pixels, ascent: Pixels, descent: Pixels) -> Pixels {
+-    let padding_top = (line_height - ascent - descent) / 2.;
++    let padding_top = line_padding_top(line_height, ascent, descent);
+     padding_top + ascent + descent * UNDERLINE_DESCENT_OFFSET_FACTOR
+ }
+ 
+@@ -235,6 +297,7 @@ pub struct TextSystem {
+     raster_bounds: RwLock<FxHashMap<RenderGlyphParams, Bounds<DevicePixels>>>,
+     wrapper_pool: Mutex<FxHashMap<FontIdWithSize, Vec<CharWidthCache>>>,
+     fallback_font_stack: SmallVec<[Font; 2]>,
++    font_rendering: RwLock<FontRendering>,
+     font_generation: Arc<AtomicUsize>,
+     missing_glyph_reporter: Arc<MissingGlyphReporter>,
+     missing_glyph_receiver: Mutex<Option<MissingGlyphReceiver>>,
+@@ -271,6 +334,7 @@ impl TextSystem {
+                 font("DejaVu Sans"),
+                 font("Arial"), // macOS, Windows
+             ],
++            font_rendering: RwLock::default(),
+             font_generation: Arc::default(),
+             missing_glyph_reporter: Arc::new(MissingGlyphReporter {
+                 generation: missing_glyph_generation.clone(),
+@@ -306,6 +370,27 @@ impl TextSystem {
+         Ok(())
+     }
+ 
++    /// Follows the desktop's text rendering settings. Fonts resolve anew, so text drawn from here
++    /// on has them; refresh the windows to draw it.
++    pub fn set_font_rendering(&self, rendering: FontRendering) {
++        if std::mem::replace(&mut *self.font_rendering.write(), rendering) == rendering {
++            return;
++        }
++        self.platform_text_system.set_font_rendering(rendering);
++        self.font_ids_by_font.write().clear();
++        self.font_generation.fetch_add(1, Ordering::Release);
++    }
++
++    /// How many steps a glyph's baseline has within a pixel. GTK 4 gives unhinted text as many as
++    /// it has along the line.
++    pub(crate) fn glyph_variants_y(&self) -> u8 {
++        if self.font_rendering.read().hinting == FontHinting::None {
++            SUBPIXEL_VARIANTS_X
++        } else {
++            SUBPIXEL_VARIANTS_Y
++        }
++    }
++
+     /// Takes the receiver for missing-glyph reports.
+     ///
+     /// Only one receiver is available for each text system. Returns `None` when
+@@ -405,7 +490,9 @@ impl TextSystem {
+             .platform_text_system
+             .glyph_for_char(font_id, ch)
+             .with_context(|| format!("glyph not found for character '{ch}'"))?;
+-        let result = self.platform_text_system.advance(font_id, glyph_id)?
++        let result = self
++            .platform_text_system
++            .advance_at_size(font_id, glyph_id, font_size)?
+             / self.units_per_em(font_id) as f32;
+ 
+         Ok(result * font_size)
+@@ -475,13 +562,15 @@ impl TextSystem {
+ 
+     /// Get the recommended distance from the baseline for the given font
+     pub fn ascent(&self, font_id: FontId, font_size: Pixels) -> Pixels {
+-        self.read_metrics(font_id, |metrics| metrics.ascent(font_size))
++        let ascent = self.read_metrics(font_id, |metrics| metrics.ascent(font_size));
++        self.font_rendering.read().line_metric(ascent)
+     }
+ 
+     /// Get the recommended distance below the baseline for the given font,
+     /// in single spaced text.
+     pub fn descent(&self, font_id: FontId, font_size: Pixels) -> Pixels {
+-        self.read_metrics(font_id, |metrics| metrics.descent(font_size))
++        let descent = self.read_metrics(font_id, |metrics| metrics.descent(font_size));
++        self.font_rendering.read().line_metric(descent)
+     }
+ 
+     /// Get the recommended baseline offset for the given font and line height.
+@@ -493,10 +582,30 @@ impl TextSystem {
+     ) -> Pixels {
+         let ascent = self.ascent(font_id, font_size);
+         let descent = self.descent(font_id, font_size);
+-        let padding_top = (line_height - ascent - descent) / 2.;
++        let padding_top = line_padding_top(line_height, ascent, descent);
+         padding_top + ascent
+     }
+ 
++    /// The line height text laid out as `lines` is drawn at when `line_height` is its font's own.
++    /// A GTK label is as tall as the tallest face in it, so a line makes room for a taller fallback
++    /// face and for ascents and descents hinting rounded up. Every line of wrapped text has the
++    /// tallest one's.
++    pub(crate) fn fit_line_height(&self, line_height: Pixels, lines: &[WrappedLine]) -> Pixels {
++        if cfg!(not(any(target_os = "linux", target_os = "freebsd"))) {
++            return line_height;
++        }
++        let content = lines
++            .iter()
++            .map(|line| line.ascent() + line.descent())
++            .fold(Pixels::ZERO, Pixels::max);
++        // Theme line heights are whole pixels, so the font's own may be a fraction taller.
++        if content <= line_height + px(0.5) {
++            line_height
++        } else {
++            content.ceil()
++        }
++    }
++
+     fn read_metrics<T>(&self, font_id: FontId, read: impl FnOnce(&FontMetrics) -> T) -> T {
+         let lock = self.font_metrics.upgradable_read();
+ 
+diff --git a/crates/gpui/src/text_system/line.rs b/crates/gpui/src/text_system/line.rs
+index 56917821..8957a6aa 100644
+--- a/crates/gpui/src/text_system/line.rs
++++ b/crates/gpui/src/text_system/line.rs
+@@ -545,7 +545,7 @@ fn paint_line(
+         wrap_boundaries,
+     );
+     window.paint_layer(line_bounds, |window| {
+-        let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
++        let padding_top = super::line_padding_top(line_height, layout.ascent, layout.descent);
+         let baseline_offset = point(px(0.), padding_top + layout.ascent);
+         let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
+         let mut decoration_runs = decoration_runs.iter();
+diff --git a/crates/gpui/src/util.rs b/crates/gpui/src/util.rs
+index 13ee752d..4a000f0b 100644
+--- a/crates/gpui/src/util.rs
++++ b/crates/gpui/src/util.rs
+@@ -131,6 +131,17 @@ pub(crate) fn round_half_toward_zero(value: f32) -> f32 {
+     (value.abs() - 0.5).ceil().copysign(value)
+ }
+ 
++/// Rounds a glyph's origin to the grid it is drawn on. GTK 4 rounds ties up, and a baseline at
++/// 2x often is one.
++#[inline]
++pub(crate) fn round_glyph_origin(value: f32) -> f32 {
++    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
++        (value + 0.5).floor()
++    } else {
++        round_half_toward_zero(value)
++    }
++}
++
+ #[inline]
+ pub(crate) fn round_half_toward_zero_f64(value: f64) -> f64 {
+     (value.abs() - 0.5).ceil().copysign(value)
+@@ -166,6 +177,26 @@ mod tests {
+ 
+     use super::*;
+ 
++    #[test]
++    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
++    fn linux_baselines_round_as_gtk_rounds_them() {
++        assert_eq!(round_glyph_origin(32.5), 33.0);
++        assert_eq!(round_glyph_origin(33.5), 34.0);
++        assert_eq!(round_glyph_origin(32.4999), 32.0);
++
++        let top = |line_height| {
++            crate::text_system::line_padding_top(
++                crate::px(line_height),
++                crate::px(12.),
++                crate::px(4.),
++            )
++        };
++        assert_eq!(top(19.), crate::px(1.));
++        assert_eq!(top(16.), crate::px(0.));
++        assert_eq!(top(15.6), crate::px(0.));
++        assert_eq!(top(13.), crate::px(-1.5));
++    }
++
+     #[test]
+     fn test_round_half_toward_zero() {
+         // Midpoint ties go toward zero
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index d30849f6..a930305d 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -19,7 +19,7 @@ use crate::{
+     PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+     PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams,
+     RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
+-    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
++    SUBPIXEL_VARIANTS_X, ScaledPixels, Scene, Shadow, SharedString, Size,
+     StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
+     SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
+     TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, Tiling, TransformationMatrix,
+@@ -77,8 +77,9 @@ use self::a11y::A11y;
+ #[cfg(not(target_family = "wasm"))]
+ use self::a11y::ROOT_NODE_ID;
+ use crate::util::{
+-    atomic_incr_if_not_zero, ceil_to_device_pixel, floor_to_device_pixel, round_half_toward_zero,
+-    round_half_toward_zero_f64, round_stroke_to_device_pixel, round_to_device_pixel,
++    atomic_incr_if_not_zero, ceil_to_device_pixel, floor_to_device_pixel, round_glyph_origin,
++    round_half_toward_zero, round_half_toward_zero_f64, round_stroke_to_device_pixel,
++    round_to_device_pixel,
+ };
+ pub use prompts::*;
+ 
+@@ -5398,15 +5399,15 @@ impl Window {
+         let scale_factor = self.scale_factor();
+         let glyph_origin = origin.scale(scale_factor);
+ 
++        let variants_y = self.text_system().glyph_variants_y();
+         let quantized_origin = Point::new(
+-            round_half_toward_zero(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
++            round_glyph_origin(glyph_origin.x.0 * SUBPIXEL_VARIANTS_X as f32)
+                 / SUBPIXEL_VARIANTS_X as f32,
+-            round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
+-                / SUBPIXEL_VARIANTS_Y as f32,
++            round_glyph_origin(glyph_origin.y.0 * variants_y as f32) / variants_y as f32,
+         );
+         let subpixel_variant = Point::new(
+             (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
+-            (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
++            (quantized_origin.y.fract() * variants_y as f32) as u8,
+         );
+         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
+         let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);
+@@ -5500,7 +5501,7 @@ impl Window {
+ 
+         let scale_factor = self.scale_factor();
+         let glyph_origin = origin.scale(scale_factor);
+-        let integer_origin = glyph_origin.map(|c| ScaledPixels(round_half_toward_zero(c.0)));
++        let integer_origin = glyph_origin.map(|c| ScaledPixels(round_glyph_origin(c.0)));
+         let params = RenderGlyphParams {
+             font_id,
+             glyph_id,

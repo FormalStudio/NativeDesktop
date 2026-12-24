@@ -107,7 +107,7 @@ pub(crate) fn element(id: ElementId, rich: &RichText, base: &Base<'_>, on_link: 
         let runs: Vec<_> = rich.ranges().map(|(r, s)| (r, &s.style)).collect();
         return div()
             .text_size(size)
-            .line_height(size * base.leading)
+            .natural_line_height(size * base.leading)
             .text_color(base.color)
             .child(styled(id, rich.text().clone(), &runs, base, on_link.as_ref()))
             .into_any_element();
@@ -127,10 +127,9 @@ pub(crate) fn element(id: ElementId, rich: &RichText, base: &Base<'_>, on_link: 
                 let piece =
                     styled(ElementId::NamedInteger("word".into(), word as u64), text, &runs, base, on_link.as_ref());
                 word += 1;
-                lines
-                    .last_mut()
-                    .expect("a line")
-                    .push(div().text_size(size).line_height(size * base.leading).child(piece).into_any_element());
+                lines.last_mut().expect("a line").push(
+                    div().text_size(size).natural_line_height(size * base.leading).child(piece).into_any_element(),
+                );
             }
         }
     }

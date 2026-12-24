@@ -55,9 +55,71 @@ pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
 // Leave enough room below the underline for its stroke while keeping it below the baseline.
 const UNDERLINE_DESCENT_OFFSET_FACTOR: f32 = 0.618;
 
+/// How far glyphs are moved to fit the pixel grid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontHinting {
+    /// Not at all.
+    None,
+    /// Vertically.
+    #[default]
+    Slight,
+    /// As the font's own instructions say.
+    Full,
+}
+
+/// The desktop's text rendering settings, which the Linux text system follows. The default is
+/// what GTK 4 does under `font-rendering` `automatic`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontRendering {
+    /// Whether glyph edges are smoothed.
+    pub antialias: bool,
+    /// How glyphs are fitted to the pixel grid.
+    pub hinting: FontHinting,
+    /// Whether advances and line metrics are whole pixels.
+    pub hint_metrics: bool,
+    /// What the desktop multiplies text sizes by. An optical size is the size before it.
+    pub text_scale: f32,
+}
+
+impl Default for FontRendering {
+    fn default() -> Self {
+        Self {
+            antialias: true,
+            hinting: FontHinting::default(),
+            hint_metrics: false,
+            text_scale: 1.,
+        }
+    }
+}
+
+impl FontRendering {
+    /// An ascent or a descent as lines are spaced by it. Hinted ones are FreeType's, which counts
+    /// in 64ths of a pixel and rounds away from the baseline.
+    pub fn line_metric(&self, metric: Pixels) -> Pixels {
+        if self.hint_metrics {
+            let pixels = (f32::from(metric.abs()) * 64.).round() / 64.;
+            px(pixels.ceil().copysign(f32::from(metric)))
+        } else {
+            metric
+        }
+    }
+}
+
+/// The space above the text in a line taller than it. GTK centres text on whole logical pixels,
+/// so on Linux a fraction left over goes below the text. A line height snapped to device pixels
+/// falls short of the font's by up to half of one, a quarter on either side, and counts as equal.
+pub(crate) fn line_padding_top(line_height: Pixels, ascent: Pixels, descent: Pixels) -> Pixels {
+    let padding = (line_height - ascent - descent) / 2.;
+    if cfg!(any(target_os = "linux", target_os = "freebsd")) && padding >= px(-0.25) {
+        px(f32::from(padding).trunc())
+    } else {
+        padding
+    }
+}
+
 /// Returns the vertical offset used to paint an underline within a line.
 pub fn underline_y_offset(line_height: Pixels, ascent: Pixels, descent: Pixels) -> Pixels {
-    let padding_top = (line_height - ascent - descent) / 2.;
+    let padding_top = line_padding_top(line_height, ascent, descent);
     padding_top + ascent + descent * UNDERLINE_DESCENT_OFFSET_FACTOR
 }
 
@@ -235,6 +297,7 @@ pub struct TextSystem {
     raster_bounds: RwLock<FxHashMap<RenderGlyphParams, Bounds<DevicePixels>>>,
     wrapper_pool: Mutex<FxHashMap<FontIdWithSize, Vec<CharWidthCache>>>,
     fallback_font_stack: SmallVec<[Font; 2]>,
+    font_rendering: RwLock<FontRendering>,
     font_generation: Arc<AtomicUsize>,
     missing_glyph_reporter: Arc<MissingGlyphReporter>,
     missing_glyph_receiver: Mutex<Option<MissingGlyphReceiver>>,
@@ -271,6 +334,7 @@ impl TextSystem {
                 font("DejaVu Sans"),
                 font("Arial"), // macOS, Windows
             ],
+            font_rendering: RwLock::default(),
             font_generation: Arc::default(),
             missing_glyph_reporter: Arc::new(MissingGlyphReporter {
                 generation: missing_glyph_generation.clone(),
@@ -304,6 +368,27 @@ impl TextSystem {
         self.missing_glyph_reporter.reset();
         self.font_generation.fetch_add(1, Ordering::Release);
         Ok(())
+    }
+
+    /// Follows the desktop's text rendering settings. Fonts resolve anew, so text drawn from here
+    /// on has them; refresh the windows to draw it.
+    pub fn set_font_rendering(&self, rendering: FontRendering) {
+        if std::mem::replace(&mut *self.font_rendering.write(), rendering) == rendering {
+            return;
+        }
+        self.platform_text_system.set_font_rendering(rendering);
+        self.font_ids_by_font.write().clear();
+        self.font_generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// How many steps a glyph's baseline has within a pixel. GTK 4 gives unhinted text as many as
+    /// it has along the line.
+    pub(crate) fn glyph_variants_y(&self) -> u8 {
+        if self.font_rendering.read().hinting == FontHinting::None {
+            SUBPIXEL_VARIANTS_X
+        } else {
+            SUBPIXEL_VARIANTS_Y
+        }
     }
 
     /// Takes the receiver for missing-glyph reports.
@@ -405,7 +490,9 @@ impl TextSystem {
             .platform_text_system
             .glyph_for_char(font_id, ch)
             .with_context(|| format!("glyph not found for character '{ch}'"))?;
-        let result = self.platform_text_system.advance(font_id, glyph_id)?
+        let result = self
+            .platform_text_system
+            .advance_at_size(font_id, glyph_id, font_size)?
             / self.units_per_em(font_id) as f32;
 
         Ok(result * font_size)
@@ -475,13 +562,15 @@ impl TextSystem {
 
     /// Get the recommended distance from the baseline for the given font
     pub fn ascent(&self, font_id: FontId, font_size: Pixels) -> Pixels {
-        self.read_metrics(font_id, |metrics| metrics.ascent(font_size))
+        let ascent = self.read_metrics(font_id, |metrics| metrics.ascent(font_size));
+        self.font_rendering.read().line_metric(ascent)
     }
 
     /// Get the recommended distance below the baseline for the given font,
     /// in single spaced text.
     pub fn descent(&self, font_id: FontId, font_size: Pixels) -> Pixels {
-        self.read_metrics(font_id, |metrics| metrics.descent(font_size))
+        let descent = self.read_metrics(font_id, |metrics| metrics.descent(font_size));
+        self.font_rendering.read().line_metric(descent)
     }
 
     /// Get the recommended baseline offset for the given font and line height.
@@ -493,8 +582,28 @@ impl TextSystem {
     ) -> Pixels {
         let ascent = self.ascent(font_id, font_size);
         let descent = self.descent(font_id, font_size);
-        let padding_top = (line_height - ascent - descent) / 2.;
+        let padding_top = line_padding_top(line_height, ascent, descent);
         padding_top + ascent
+    }
+
+    /// The line height text laid out as `lines` is drawn at when `line_height` is its font's own.
+    /// A GTK label is as tall as the tallest face in it, so a line makes room for a taller fallback
+    /// face and for ascents and descents hinting rounded up. Every line of wrapped text has the
+    /// tallest one's.
+    pub(crate) fn fit_line_height(&self, line_height: Pixels, lines: &[WrappedLine]) -> Pixels {
+        if cfg!(not(any(target_os = "linux", target_os = "freebsd"))) {
+            return line_height;
+        }
+        let content = lines
+            .iter()
+            .map(|line| line.ascent() + line.descent())
+            .fold(Pixels::ZERO, Pixels::max);
+        // Theme line heights are whole pixels, so the font's own may be a fraction taller.
+        if content <= line_height + px(0.5) {
+            line_height
+        } else {
+            content.ceil()
+        }
     }
 
     fn read_metrics<T>(&self, font_id: FontId, read: impl FnOnce(&FontMetrics) -> T) -> T {

@@ -193,3 +193,9 @@ priority = 0
 [dev-dependencies.naga]
 version = "30"
 features = ["wgsl-in"]
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.harfrust]
+version = "0.5"
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.libloading]
+version = "0.8"

@@ -334,7 +334,13 @@ impl GpuiHost {
             }
         }
         for handle in handles {
-            let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+            let _ = handle.update(cx, |_, window, cx| {
+                // Headless windows have no frame loop to run what animations left for this frame,
+                // and gpui-fast draws a view again only once that has notified it.
+                #[cfg(feature = "capture")]
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx)
+            });
         }
     }
 }
@@ -1395,6 +1401,8 @@ impl Inner {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> AnyElement {
+        self.backend.laid.borrow_mut().settling = false;
+        let had_focus = window.focused(cx);
         let started = Instant::now();
         let animating = self.budget.borrow_mut().animating(started);
         let mut frame_time = None;
@@ -1612,6 +1620,11 @@ impl Inner {
         if self.backend.focus_requests.borrow_mut().remove(&id).is_some() {
             window.blur(cx);
         }
+        // What was built before focus moved shows it where it was, and moving it redraws nothing
+        // while a frame is being drawn.
+        if window.focused(cx) != had_focus {
+            window.request_animation_frame();
+        }
         let origin = self.origin;
         let (down, up, moved, wheel, pinch, pressure) = (
             Rc::downgrade(self),
@@ -1637,7 +1650,8 @@ impl Inner {
             .font(body_font)
             // Relative, so text sized smaller below keeps the body's leading, not its 20 px.
             .when_some(body, |d, body| {
-                d.text_size(body.size).line_height(gpui::relative(body.line_height.as_f32() / body.size.as_f32()))
+                d.text_size(body.size)
+                    .natural_line_height(gpui::relative(body.line_height.as_f32() / body.size.as_f32()))
             })
             // A new press starts clean: a release owed to an earlier consumed press that never
             // arrived (the compositor dropped it) must not eat this press's release.

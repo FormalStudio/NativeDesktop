@@ -3165,6 +3165,17 @@ struct RenderingParameters {
     subpixel_enhanced_contrast: f32,
 }
 
+/// Gamma and contrast for grayscale text. GTK 4 multiplies the text colour by the glyph's coverage
+/// as it is. The correction is DirectWrite's: next to GTK text it comes out bolder on dark and
+/// thinner on light.
+fn default_text_correction() -> (f32, f32) {
+    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        (1.0, 0.0)
+    } else {
+        (1.8, 1.0)
+    }
+}
+
 impl RenderingParameters {
     fn new(adapter: &wgpu::Adapter, surface_format: wgpu::TextureFormat) -> Self {
         use std::env;
@@ -3175,17 +3186,19 @@ impl RenderingParameters {
             .find(|&n| format_features.flags.sample_count_supported(n))
             .unwrap_or(1);
 
+        let (gamma, grayscale_contrast) = default_text_correction();
+
         let gamma = env::var("ZED_FONTS_GAMMA")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(1.8_f32)
+            .unwrap_or(gamma)
             .clamp(1.0, 2.2);
         let gamma_ratios = get_gamma_correction_ratios(gamma);
 
         let grayscale_enhanced_contrast = env::var("ZED_FONTS_GRAYSCALE_ENHANCED_CONTRAST")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(1.0_f32)
+            .unwrap_or(grayscale_contrast)
             .max(0.0);
 
         let subpixel_enhanced_contrast = env::var("ZED_FONTS_SUBPIXEL_ENHANCED_CONTRAST")
@@ -3206,6 +3219,12 @@ impl RenderingParameters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn linux_text_blends_by_plain_coverage() {
+        assert_eq!(default_text_correction(), (1.0, 0.0));
+    }
 
     #[test]
     fn live_resize_keeps_the_surface_while_the_drawable_fits() {

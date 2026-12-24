@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::{StreamExt, channel::mpsc};
 use nd_backend_gpui::os::{TitlebarAction, TitlebarSettings};
-use nd_gpui::gpui::{self, Hsla, Rgba};
+use nd_gpui::gpui::{self, FontHinting, FontRendering, Hsla, Rgba};
 use nd_theme::color::{over, parse_hex, with_alpha};
 use nd_theme::{OsTheme, PaletteRefinement, Preset, Scheme, SchemePalettes, SystemMetrics};
 use notify::Watcher;
@@ -25,6 +25,13 @@ const GROUPS: [&str; 5] = [INTERFACE, APPEARANCE, WM, A11Y, MOUSE];
 type Settings = HashMap<String, HashMap<String, OwnedValue>>;
 
 #[derive(Clone, Default, PartialEq)]
+struct TextSettings {
+    manual: bool,
+    aliased: bool,
+    hinting: FontHinting,
+}
+
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Desktop {
     pub layout: ButtonLayout,
     pub titlebar: TitlebarSettings,
@@ -32,6 +39,7 @@ pub(crate) struct Desktop {
     body: Option<String>,
     mono: Option<String>,
     scale: Option<f32>,
+    text: TextSettings,
     scheme: Option<Scheme>,
     accent: Option<Hsla>,
     high_contrast: bool,
@@ -65,6 +73,15 @@ impl Desktop {
             (INTERFACE, "font-name") => self.body = Some(value.into()),
             (INTERFACE, "monospace-font-name") => self.mono = Some(value.into()),
             (INTERFACE, "text-scaling-factor") => self.scale = value.parse().ok(),
+            (INTERFACE, "font-rendering") => self.text.manual = value == "manual",
+            (INTERFACE, "font-antialiasing") => self.text.aliased = value == "none",
+            (INTERFACE, "font-hinting") => {
+                self.text.hinting = match value {
+                    "none" => FontHinting::None,
+                    "medium" | "full" => FontHinting::Full,
+                    _ => FontHinting::Slight,
+                }
+            }
             (INTERFACE, "accent-color") => self.accent = named_accent(value),
             (INTERFACE, "color-scheme") => {
                 self.scheme = match value {
@@ -129,7 +146,18 @@ impl Desktop {
 
     pub fn apply(&self, cx: &mut gpui::App) {
         nd_icons::set_desktop_theme(&self.icons);
+        cx.text_system().set_font_rendering(self.font_rendering(Preset::current() == Preset::Adwaita));
         cx.set_global(nd_backend_gpui::os::PrimaryPaste(self.primary_paste.unwrap_or(true)));
+    }
+
+    /// GTK reads the hinting and antialiasing keys only under `manual`, and then also puts advances
+    /// on whole pixels. `rgba` antialiasing is grayscale in GTK 4.
+    fn font_rendering(&self, scales_text: bool) -> FontRendering {
+        let text_scale = if scales_text { self.scale.unwrap_or(1.) } else { 1. };
+        if !self.text.manual {
+            return FontRendering { text_scale, ..Default::default() };
+        }
+        FontRendering { antialias: !self.text.aliased, hinting: self.text.hinting, hint_metrics: true, text_scale }
     }
 
     pub fn theme(&self) -> OsTheme {
@@ -532,6 +560,29 @@ mod tests {
         std::fs::write(&file, BLUE).unwrap();
         watch.turns("#112233", "the file in that one changed");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn font_keys_count_only_under_manual_rendering() {
+        let mut desktop = Desktop::default();
+        desktop.setting(INTERFACE, "font-antialiasing", "none");
+        desktop.setting(INTERFACE, "font-hinting", "full");
+        desktop.setting(INTERFACE, "text-scaling-factor", "1.5");
+        let automatic = FontRendering { text_scale: 1.5, ..Default::default() };
+        assert_eq!(desktop.font_rendering(true), automatic);
+        assert_eq!(desktop.font_rendering(false).text_scale, 1.);
+
+        desktop.setting(INTERFACE, "font-rendering", "manual");
+        let manual =
+            FontRendering { antialias: false, hinting: FontHinting::Full, hint_metrics: true, text_scale: 1.5 };
+        assert_eq!(desktop.font_rendering(true), manual);
+
+        desktop.setting(INTERFACE, "font-antialiasing", "rgba");
+        desktop.setting(INTERFACE, "font-hinting", "slight");
+        assert_eq!(
+            desktop.font_rendering(true),
+            FontRendering { antialias: true, hinting: FontHinting::Slight, ..manual }
+        );
     }
 
     #[test]

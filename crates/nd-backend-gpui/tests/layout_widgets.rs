@@ -4,6 +4,7 @@
 //! and inactive; and their goldens, light and dark, captured from the host's own window.
 //!
 //! `ND_UPDATE_GOLDENS=1` rewrites the goldens: `tests/goldens/<os>/layout-<view>-<scheme>.png`.
+//! Glass has a second pair, `layout-glass-fast-<scheme>.png`: gpui-fast paints its flat fallback.
 
 // The header bar's window drags and titlebar actions are tested on Linux only.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -52,7 +53,7 @@ fn find<'a>(node: &'a SemanticNode, f: &impl Fn(&SemanticNode) -> bool) -> Optio
     node.children.iter().find_map(|c| find(c, f))
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Split,
     /// A resizable sidebar and inspector, their widths the app's.
@@ -2224,6 +2225,20 @@ mod gate_m6 {
         assert!(o.log.borrow().clicks.is_empty(), "and goes no further");
     }
 
+    /// A changed layout asks for one more frame, and a window at rest for none.
+    pub fn gpui_a_settled_layout_asks_for_no_frame() {
+        for kind in [Kind::Split, Kind::Resizable, Kind::Chrome, Kind::Glass, Kind::Status] {
+            let name = format!("{kind:?}");
+            let mut o = open(kind);
+            for _ in 0..3 {
+                settle(&mut o.cx, &o.host);
+            }
+            let handle = o.host.window_handle(o.window).unwrap();
+            let asked = o.cx.update(|cx| handle.update(cx, |_, w, cx| w.simulate_next_frame(cx)).unwrap());
+            assert_eq!(asked, 0, "{name}");
+        }
+    }
+
     /// A sidebar sliding shut or open never narrows the content frame by frame: the content keeps
     /// the width it has with the sidebar shut while its leading edge follows the sidebar, so a
     /// page in it is laid out once per slide and shows no strip it has not painted.
@@ -2433,6 +2448,7 @@ mod gate_m6 {
 
 fn golden_path(view: &str, scheme: Scheme) -> PathBuf {
     let scheme = if scheme.is_dark() { "dark" } else { "light" };
+    let view = if view == "glass" && !nd_gpui::backdrop::BLURS { "glass-fast" } else { view };
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("tests/goldens/{}/layout-{view}-{scheme}.png", std::env::consts::OS))
 }
@@ -2530,6 +2546,7 @@ fn main() {
             gate_m6::gpui_split_drag_reports_ratio_within_min_sizes,
         ),
         ("gate_m6::gpui_split_echo_and_refusal", gate_m6::gpui_split_echo_and_refusal),
+        ("gate_m6::gpui_a_settled_layout_asks_for_no_frame", gate_m6::gpui_a_settled_layout_asks_for_no_frame),
         ("gate_m6::gpui_side_panes_resize_by_their_edges", gate_m6::gpui_side_panes_resize_by_their_edges),
         ("gate_m6::gpui_footer_list_fits_its_rows", gate_m6::gpui_footer_list_fits_its_rows),
         ("gate_m6::gpui_fitting_list_does_not_scroll", gate_m6::gpui_fitting_list_does_not_scroll),

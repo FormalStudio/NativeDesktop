@@ -81,6 +81,12 @@ an `LD_PRELOAD` library) out to the user's data directory first. `formats` accep
 schema, but the packager fails on them. An app with web views also gets the Chromium runtime
 beside its executable; see [webview](webview.md#linux) for the system libraries it needs.
 
+Text is drawn with the host's FreeType, loaded when the app starts to draw. A package made another
+way should depend on it: `libfreetype.so.6`, version 2.14 or newer (`freetype2` on Arch, `freetype`
+on Fedora, `libfreetype6` on Debian and openSUSE). Without it the app logs a warning and draws
+nearly the same text: the dot of an `i` or `j` touches the stem at some small sizes, and GNOME's
+`font-hinting` `full` looks like `slight`.
+
 ## Windows
 
 `Setup.exe` takes its name, icon, splash, publisher, accent, and shortcuts from `[windows]`, and

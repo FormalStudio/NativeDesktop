@@ -5,6 +5,24 @@ and the one it moves to.
 
 ## Unreleased
 
+- Text on Linux is drawn as GTK 4 draws it: the same weight on dark and light, the same grid
+  fitting and baseline, and narrower Adwaita Sans above 14 pt. Symbolic icons lose the same
+  correction, so they are lighter on dark too.
+  GNOME's font rendering, hinting, antialiasing and text scaling settings are followed live.
+  The system's FreeType draws it, loaded at run time: apps need `libfreetype.so.6` 2.14 or newer
+  for this. Without it they log a warning and draw the same shapes, no row of a glyph more than 7
+  of 255 gray levels off at its darkest, except that the dot of an `i` or `j` touches the stem at
+  some sizes (12, 13 and 18 px in Adwaita Sans) and `font-hinting` `full` looks like `slight`.
+- A fallback font takes the weight of the text around it, on Linux and the web, whether the app
+  lists it or the system picks it. A variable one such as Noto Sans CJK drew at its thinnest before.
+- On Linux a label at its font's own line height grows for a taller fallback font, as in GTK, so a
+  label with Chinese or Japanese in it is a few pixels taller. A line height the app sets holds.
+
+- On GPUI backends a split's drag handle, the window controls' row and a scroll view's range follow
+  a layout change right away. Before, they waited for the next redraw. With the `fast` feature a
+  text field also ends its edit when it loses focus, and a scroll bar stays wide while the wheel
+  turns over it.
+
 - On GNOME an nd app has the surface colors of a libadwaita app under the same theme. nd reads
   every named color that libadwaita honors from the user's `gtk.css` and the files it imports, in
   GTK's color syntax, and each region has a token: `surface.view`, `surface.sidebar_backdrop`,
