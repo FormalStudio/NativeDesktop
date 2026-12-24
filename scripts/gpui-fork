@@ -88,9 +88,9 @@ scratch_fork() {
 # The queue as gpui-fast <version> takes it, applied in a throwaway clone like scratch_fork's; prints
 # the clone's parent directory. gpui-fast rewrites some of what the queue changes, so a patch across
 # crates reaches the fast crates whole or not at all: one whose change to some fast crate does not
-# apply is left out of all of them. A fast crate that a patch of its own does not reach stays
-# unpatched, as gpui-fast-windows 0.1.13 does with the vsync loop 0006 changes; its directory is
-# listed in <dir>/unpatched. nd-gpui/fast is opt-in and no app ships it.
+# apply is left out of all of them. A fast crate that a patch of its own does not reach gets no
+# patch but its ports, as gpui-fast-windows 0.1.13 does with the vsync loop 0006 changes; its
+# directory is listed in <dir>/unpatched. nd-gpui/fast is opt-in and no app ships it.
 fast_fork() {
   local version=$1 rev tmp patch tree dirs dir pkg src
   rev=$(get zed_rev)
@@ -175,6 +175,15 @@ $pkg = { path = \"crates/nd-gpui/vendor/$pkg\" }"
       cp -R "$src" "$out/crates/nd-gpui/vendor/$pkg"
       git -C "$fast/zed" diff --cached "$(get zed_rev)" -- "crates/$dir" ":!crates/$dir/Cargo.toml" |
         patch -s -p3 --no-backup-if-mismatch -d "$out/crates/nd-gpui/vendor/$pkg" || die "the queue's change to crates/$dir does not apply to $pkg $fast_version"
+      block="$block
+$pkg = { path = \"crates/nd-gpui/vendor/$pkg\" }"
+    done
+    # A port can reach a fast crate that the queue leaves unpatched.
+    for pkg in $(sed -n 's#^diff --git a/crates/nd-gpui/vendor/\([^/]*\)/.*#\1#p' "$fork_dir"/patches/fast/*.patch | sort -u); do
+      [ ! -d "$out/crates/nd-gpui/vendor/$pkg" ] || continue
+      src=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$pkg-$fast_version" 2>/dev/null | head -1)
+      [ -n "$src" ] || die "a fast port changes $pkg, which is not published as $fast_version"
+      cp -R "$src" "$out/crates/nd-gpui/vendor/$pkg"
       block="$block
 $pkg = { path = \"crates/nd-gpui/vendor/$pkg\" }"
     done

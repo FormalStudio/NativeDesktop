@@ -370,6 +370,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
+        let entered = !self.state.hovered.get();
         self.start_tracking_mouse(handle, TME_LEAVE);
         self.restore_cursor_after_hide();
 
@@ -395,7 +396,8 @@ impl WindowsWindowInner {
         // repaints under the cursor (e.g. command palette opening). These are not
         // real mouse movements and should not move the editor cursor or clobber
         // selections. A real move always has a different position OR a button held.
-        if pressed_button.is_none() && new_position == self.state.mouse_position.get() {
+        let last_position = self.state.mouse_position.get();
+        if is_synthetic_move(entered, pressed_button, new_position, last_position) {
             return Some(1);
         }
         self.state.mouse_position.set(new_position);
@@ -415,7 +417,14 @@ impl WindowsWindowInner {
     }
 
     fn handle_mouse_leave_msg(&self) -> Option<isize> {
-        self.state.hovered.set(false);
+        let was_inside = self.state.hovered.replace(false);
+        if was_inside && let Some(mut func) = self.state.callbacks.input.take() {
+            func(pointer_exit(
+                self.state.mouse_position.get(),
+                current_modifiers(),
+            ));
+            self.state.callbacks.input.set(Some(func));
+        }
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
         self.state.cursor_visible.store(true, Ordering::Relaxed);
@@ -1871,6 +1880,50 @@ fn client_size_for(proposed: RECT, window: RECT, client: RECT) -> Size<DevicePix
     let width = (proposed.right - proposed.left) - frame_x;
     let height = (proposed.bottom - proposed.top) - frame_y;
     size(DevicePixels(width.max(1)), DevicePixels(height.max(1)))
+}
+
+/// Whether a `WM_MOUSEMOVE` only repeats where the pointer is. One that brings the pointer back into
+/// the window counts wherever it is, since the window hovers nothing until it hears of one.
+fn is_synthetic_move(
+    entered: bool,
+    pressed_button: Option<MouseButton>,
+    position: Point<Pixels>,
+    last_position: Point<Pixels>,
+) -> bool {
+    !entered && pressed_button.is_none() && position == last_position
+}
+
+/// `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` carry neither a position nor the buttons.
+fn pointer_exit(last_position: Point<Pixels>, modifiers: Modifiers) -> PlatformInput {
+    PlatformInput::MouseExited(MouseExitEvent {
+        position: last_position,
+        pressed_button: None,
+        modifiers,
+    })
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    // Not `super::*`: gpui's glob brings its own `test` attribute.
+    use super::{is_synthetic_move, logical_point, pointer_exit};
+    use gpui::{Modifiers, MouseButton, PlatformInput};
+
+    #[test]
+    fn a_leave_exits_where_the_pointer_was_and_the_same_place_enters_again() {
+        let last = logical_point(20., 30., 1.);
+        let PlatformInput::MouseExited(exit) = pointer_exit(last, Modifiers::default()) else {
+            panic!("the window hears that the pointer left");
+        };
+        assert_eq!(exit.position, last);
+        assert!(is_synthetic_move(false, None, last, last));
+        assert!(!is_synthetic_move(true, None, last, last));
+        assert!(!is_synthetic_move(
+            false,
+            Some(MouseButton::Left),
+            last,
+            last
+        ));
+    }
 }
 
 #[cfg(test)]
