@@ -46,6 +46,7 @@ use crate::backend::{GpuiBackend, Node};
 use crate::forms::glyph::{Glyph, glyph};
 use crate::occlusion::Occluding;
 use crate::render::{Build, Tracked};
+use crate::ties::Tie;
 
 #[derive(Clone, Copy)]
 struct TipStyle {
@@ -190,8 +191,8 @@ type Placed = Rc<RefCell<std::collections::BTreeMap<usize, Bounds<Pixels>>>>;
 pub(crate) struct MenuOverlay {
     /// The node that asked for it, which its paints are recorded under.
     pub node: NodeId,
-    /// It closes when `node` goes away.
-    pub tied: bool,
+    /// What it closes with.
+    pub tie: Option<Tie>,
     pub at: Point,
     /// `at` is the menu's bottom left corner rather than its top left.
     pub above: bool,
@@ -276,7 +277,7 @@ impl MenuOverlay {
     pub(crate) fn new(node: NodeId, at: Point, above: bool, content: MenuContent) -> Self {
         Self {
             node,
-            tied: false,
+            tie: None,
             at,
             above,
             content,
@@ -1521,25 +1522,13 @@ impl GpuiBackend {
 
     fn note(&self, window: WindowId, menu: Option<&MenuOverlay>) {
         if let Some((menu, shown)) = menu.and_then(|m| Some((m, m.shown.get()?))) {
-            self.note_menu(window, shown, menu.above, menu.tied.then_some(menu.node));
+            self.note_menu(window, shown, menu.above, menu.tie.clone());
         }
     }
 
-    /// Closes the window's menu, if one is open, and remembers where it was.
-    pub(crate) fn close_noted_menu(&self, window: WindowId) {
+    /// Remembers where the open menu is, for an action that leaves it open.
+    pub(crate) fn note_open_menu(&self, window: WindowId) {
         self.note(window, self.state.borrow().menus.get(&window));
-        self.close_menu(window);
-    }
-
-    /// `node` left its window: what was opened for it goes too.
-    pub(crate) fn close_menus_of(&self, node: NodeId) {
-        let menus = self.state.borrow();
-        let menu = menus.menus.iter().find(|(_, m)| m.tied && m.node == node).map(|(window, _)| *window);
-        drop(menus);
-        if let Some(window) = menu {
-            self.close_menu(window);
-        }
-        self.close_picker_of(node);
     }
 
     pub(crate) fn close_menu(&self, window: WindowId) -> bool {
@@ -1585,6 +1574,8 @@ impl GpuiBackend {
     }
 
     fn put_menu(&self, window: WindowId, mut menu: MenuOverlay) {
+        // A picker asked for from here on in place of a menu that is gone must not take this one's.
+        self.forget_menu(window);
         menu.paged = self.adwaita(window);
         let replaced = {
             let mut state = self.state.borrow_mut();
@@ -1941,7 +1932,7 @@ impl ChromeServices for GpuiChrome {
         let at = Point { x: origin.x + x, y: origin.y + y };
         let gtk = self.0.adwaita(window);
         let mut overlay = MenuOverlay::new(node, at, menu.above, MenuContent::Actions(menu.items));
-        overlay.tied = menu.tied;
+        overlay.tie = menu.tied.map(|to| self.0.tie(node, to));
         overlay.shortcuts = cx
             .key_bindings()
             .iter()
@@ -1966,9 +1957,7 @@ impl ChromeServices for GpuiChrome {
 
     fn dismiss_menus(&self, _cx: &mut nd_ui::App, window: WindowId) {
         self.0.close_menu(window);
-        // After the picker an earlier call in this update opens.
-        let backend = self.0.clone();
-        self.0.defer(move |_| backend.close_picker(window));
+        self.0.cancel_pickers(window);
     }
 
     fn alert(&self, _cx: &mut nd_ui::App, window: WindowId, alert: Alert, done: AlertCallback) {

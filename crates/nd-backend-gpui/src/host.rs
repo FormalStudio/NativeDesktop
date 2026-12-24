@@ -438,7 +438,10 @@ impl Inner {
                     ..InputRecord::default()
                 });
             }
-            if !event.is_held {
+            // GPUI reports a modifier tapped on its own as a key too.
+            let modifier =
+                matches!(event.keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "function");
+            if !event.is_held && !modifier {
                 // Before the menu takes the key: a menu it closes is remembered for its action.
                 inner.backend.invoker.borrow_mut().remove(&id);
                 inner.backend.forget_menu(id);

@@ -31,7 +31,7 @@ use objc2_app_kit::{
     NSAccessibility, NSActionCell, NSAppearanceCustomization, NSApplication, NSAttributedStringNSExtendedStringDrawing,
     NSAttributedStringNSStringDrawing, NSBitmapImageFileType, NSBitmapImageRep, NSBorderType, NSButton, NSCell,
     NSCellImagePosition, NSColor, NSComboBox, NSComboBoxDelegate, NSControl, NSControlSize,
-    NSControlTextEditingDelegate, NSEventModifierFlags, NSFocusRingType, NSFont, NSFontAttributeName,
+    NSControlTextEditingDelegate, NSEventModifierFlags, NSEventType, NSFocusRingType, NSFont, NSFontAttributeName,
     NSForegroundColorAttributeName, NSPasteboard, NSPasteboardType, NSPasteboardTypeFileURL, NSPasteboardTypePNG,
     NSPasteboardTypeTIFF, NSResponder, NSScrollView, NSScroller, NSSearchField, NSSearchFieldCell,
     NSSearchFieldDelegate, NSSecureTextField, NSSecureTextFieldCell, NSStandardKeyBindingResponding, NSText,
@@ -400,7 +400,12 @@ impl Core {
         });
     }
 
+    /// A submit can be a send, so a Return held down submits once.
     fn submitted(&self) {
+        let event = MainThreadMarker::new().and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent());
+        if event.is_some_and(|e| e.r#type() == NSEventType::KeyDown && e.isARepeat()) {
+            return;
+        }
         self.cx.send(TextSubmitted { text: self.current().into() });
     }
 

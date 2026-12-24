@@ -554,6 +554,13 @@ impl Editor {
         }
     }
 
+    /// Whether `ks` submits the field instead of breaking the line.
+    fn submits(&self, ks: &Keystroke) -> bool {
+        let m = ks.modifiers;
+        let shortcut = if cfg!(target_os = "macos") { m.platform } else { m.control };
+        ks.key == "enter" && (!self.multiline || shortcut || self.submit_on_return && !m.shift && !m.alt)
+    }
+
     /// A key no binding took. Returns whether the field used it.
     fn key(&mut self, ks: &Keystroke, cx: &mut App) -> bool {
         if self.marked.is_some() {
@@ -613,9 +620,9 @@ impl Editor {
                 }
                 self.replace(range, "", cx);
             }
-            "enter" if self.multiline && self.submit_on_return && !m.shift && !m.alt && !shortcut => self.submit(cx),
-            "enter" if self.multiline && !shortcut && !m.shift && !m.alt && self.styled_edit(EditKey::Return, cx) => {}
-            "enter" if self.multiline && !shortcut => self.replace(self.selected.clone(), "\n", cx),
+            "enter" if self.submits(ks) => self.submit(cx),
+            "enter" if !m.shift && !m.alt && self.styled_edit(EditKey::Return, cx) => {}
+            "enter" => self.replace(self.selected.clone(), "\n", cx),
             // nd lets Tab through only to a styled area, which keeps it as a text view does.
             "tab" if !shortcut && !m.alt => {
                 let key = if m.shift { EditKey::Backtab } else { EditKey::Tab };
@@ -633,7 +640,6 @@ impl Editor {
             }
             "z" if shortcut && !m.alt => return self.step(!m.shift, cx),
             "y" if shortcut && !m.alt && !cfg!(target_os = "macos") => return self.step(false, cx),
-            "enter" => self.submit(cx),
             // The app abandons its inline edit; Escape still goes on to close a sheet or popover.
             "escape" if !self.multiline && self.editing => {
                 self.editing = false;
@@ -1318,6 +1324,11 @@ pub(crate) fn on_key(
                     .ok();
                 })
                 .detach();
+            cx.stop_propagation();
+            return;
+        }
+        // A submit can be a send, so a Return held down submits once.
+        if event.is_held && editor.borrow().submits(&event.keystroke) {
             cx.stop_propagation();
             return;
         }

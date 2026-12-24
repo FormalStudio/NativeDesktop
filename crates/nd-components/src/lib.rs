@@ -50,7 +50,7 @@ pub use markdown::{Markdown, markdown_editor};
 pub use media::*;
 pub use menu::{
     ContextMenu, ContextMenuRequested, Menu, MenuButton, MenuButtonFace, MenuImage, MenuItem, MenuKind, MenuRole,
-    primary_menu_items,
+    MenuTie, primary_menu_items,
 };
 pub use overrides::{HasScope, OnPlatform, Pattern, Patterns, ScopedContainer, SubtreeOverrides, SubtreeScope};
 pub use palette::{

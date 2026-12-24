@@ -722,7 +722,6 @@ impl Backend for GpuiBackend {
             }
         }
         drop(state);
-        self.close_menus_of(node);
         self.bounds.borrow_mut().remove(&node);
         self.laid.borrow_mut().forget(node);
         self.fades.forget(node);
@@ -740,6 +739,8 @@ impl Backend for GpuiBackend {
         assert_eq!(state.open, Some(window), "commit closes the open transaction");
         state.open = None;
         state.dirty.insert(window);
+        drop(state);
+        self.close_untied(window);
     }
 
     /// Never asked: GPUI lays out with its own Taffy (`retains_frames` is false).

@@ -10,14 +10,15 @@ impl GpuiBackend {
     /// Whether `key`, just pressed or repeating while it is `held`, goes no further.
     pub(crate) fn holds_key(&self, window: WindowId, key: &str, held: bool) -> bool {
         let answers = self.answers(window, key);
-        if !held {
-            *self.taken_key.borrow_mut() = answers.then(|| key.to_owned());
-            return false;
-        }
         if answers {
             self.take_key(key);
         }
-        self.taken_key.borrow().as_deref() == Some(key)
+        let mut taken = self.taken_key.borrow_mut();
+        if !held && !answers {
+            // Another key, or a modifier tapped meanwhile, does not let go of the one taken.
+            taken.take_if(|taken| taken == key);
+        }
+        held && taken.as_deref() == Some(key)
     }
 
     /// `key` answered a surface that takes its keys itself, or repeated into it.

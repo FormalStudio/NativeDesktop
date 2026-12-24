@@ -59,6 +59,8 @@ fn settle(cx: &mut HeadlessAppContext, host: &GpuiHost) {
 struct Log {
     queries: Vec<String>,
     activated: Vec<String>,
+    /// Rows the app took out.
+    gone: Vec<&'static str>,
     cancels: u32,
     dismissed: Vec<(String, DismissReason)>,
 }
@@ -393,6 +395,21 @@ mod gate_m6 {
         let escape = Keystroke::parse("escape").expect("escape");
         cx.update(|cx| host.update(cx, |app| app.synthesize(window, &SyntheticInput::Key(escape)))).expect("posted");
         settle(&mut cx, &host);
+
+        for (gone, stays) in [("c", true), ("b", false)] {
+            click(&mut cx, MouseButton::Right, row(1.));
+            assert!(host.backend().menu_open(window));
+            log.borrow_mut().gone.push(gone);
+            cx.update(|cx| host.update(cx, |app| app.refresh_window(window)));
+            settle(&mut cx, &host);
+            assert_eq!(host.backend().menu_open(window), stays, "b's menu once {gone} is gone");
+            log.borrow_mut().gone.clear();
+            let escape = Keystroke::parse("escape").expect("escape");
+            cx.update(|cx| host.update(cx, |app| app.synthesize(window, &SyntheticInput::Key(escape))))
+                .expect("posted");
+            cx.update(|cx| host.update(cx, |app| app.refresh_window(window)));
+            settle(&mut cx, &host);
+        }
 
         log.borrow_mut().activated.clear();
         click(&mut cx, MouseButton::Middle, row(2.));
@@ -1025,8 +1042,9 @@ struct Sources {
 impl Render for Sources {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (menu_log, middle_log, action_log) = (self.log.clone(), self.log.clone(), self.log.clone());
+        let rows = [source_node("a", "Alpha"), source_node("b", "Beta").actions(["add"]), source_node("c", "Gamma")];
         source_tree("sources")
-            .nodes([source_node("a", "Alpha"), source_node("b", "Beta").actions(["add"]), source_node("c", "Gamma")])
+            .nodes(rows.into_iter().filter(|n| !self.log.borrow().gone.iter().any(|gone| n.id == *gone)))
             .actions([source_action("add", Icon::Plus).tooltip("Add Here")])
             .action_visibility(self.visibility)
             .selected(self.selected.clone())

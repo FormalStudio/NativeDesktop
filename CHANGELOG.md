@@ -53,8 +53,9 @@ and the one it moves to.
 - `Alert::confirm`, `window.confirm(..)` and any alert whose only other button is destructive now have
   Cancel as the button Return presses, on every platform. Before, Return ran the destructive action.
   `.default_button(index)` chooses the button, and is the only way to give Return to a destructive
-  one. `Alert` has a `default` field for it, and `alert.default_index()` tells which one it is. On
-  Adwaita, a Cancel that Return presses is no longer drawn as a suggested button.
+  one. `Alert` has a `default` field for it, and `alert.default_index()` tells which one it is, or
+  `None` when every button is destructive. On Adwaita, a Cancel that Return presses is no longer drawn
+  as a suggested button.
 
 - In drawn alerts, menus, the emoji picker and the command palette, a key that repeats because it is
   held down chooses nothing. Enter held on a menu item no longer confirms the alert the item opens,
@@ -63,8 +64,17 @@ and the one it moves to.
 
 - `window.dismiss_menus(cx)`, or `nd::chrome::dismiss_menus(cx, window_id)`, closes the context menu
   and the emoji picker open in a window. A drawn menu from `.context_menu(..)`, and a picker opened in
-  its place, close by themselves when their element leaves the window. `ContextMenu` has a `tied`
-  field for that, so code that builds one without `..Default::default()` needs it.
+  its place, close by themselves when their element leaves the window. So do the
+  menus of source list rows and tabs. `ContextMenu` has a `tied` field for that, so code that
+  builds one without `..Default::default()` needs it.
+
+- Return held down in a text field, text area or composer submits once, on every platform.
+
+- On the web, alerts and the about panel are the ones Linux and Windows draw. Return and Escape work
+  in them.
+
+- With no chrome installed, an alert answers with its cancel button. Before, it answered 0, which
+  `Alert::confirm` takes for yes.
 
 - `emoji_picker(..).selected(emoji)` marks the emoji the app has now and opens the picker on it.
   Choosing it again reports the same text, so an app can take it off. `.recents(list)`

@@ -123,12 +123,14 @@ A dialog, palette, or overlay that opens while the picker is up closes it, with 
 To close an open context menu or emoji picker from code, call `window.dismiss_menus(cx)`, or
 `nd::chrome::dismiss_menus(cx, window_id)` where you have only the window's ID. Use it when the
 thing they were opened for is no longer valid. No menu item runs, and the picker's callback gets
-`None`. On macOS, the Character Viewer itself stays open, because only the
+`None`. Tooltips, popovers and the lists of selects and combo boxes stay open. On macOS, the
+Character Viewer itself stays open, because only the
 user can close it. It doesn't cover the picker a text area opens at its caret.
 
 On Linux, Windows, and the web, a menu from `.context_menu(..)` closes by itself when its element
-leaves the window, such as a message that was deleted. So does a picker that opened in place of that
-menu. A picker opened at an element with `emoji_picker(id)` stays, because the element can be a
+leaves the window, such as a message that was deleted. So do the menus of source list rows and tabs,
+and a picker that opened in place of any of them. A list row that only scrolled out of view still
+counts as there. A picker opened at an element with `emoji_picker(id)` stays, because the element can be a
 button that shows only on hover.
 
 A text area opens the picker at its caret with `text_area(..).emoji_picker(..)`.
@@ -152,7 +154,10 @@ It works the other way too. The Return, Space, or Escape that closes a menu, ale
 palette doesn't reach the field under it until the user lets go and presses it again.
 
 In an alert, Return presses the first plain button, or Cancel when the only other choice is
-destructive. To give Return to a destructive button, name it with `.default_button(index)`.
+destructive. When every button is destructive, it presses nothing. To give Return to a destructive
+button, name it with `.default_button(index)`.
+
+Return held down in a text field or composer submits once.
 
 ## Input never leaks
 

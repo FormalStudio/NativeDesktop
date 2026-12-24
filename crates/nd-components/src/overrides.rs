@@ -5,7 +5,7 @@ use nd_theme::{Preset, ThemeRefinement};
 use nd_ui::prelude::*;
 use nd_ui::{ContainerElement, Scope};
 
-use crate::menu::{ContextMenu, ContextMenuRequested};
+use crate::menu::{ContextMenu, ContextMenuRequested, MenuTie};
 use crate::services;
 
 /// How a structural pattern is presented: the OS's own, or drawn by nd.
@@ -86,7 +86,7 @@ pub trait SubtreeOverrides: ScopedContainer {
     fn context_menu(self, build: impl Fn(ContextMenu, &mut Window, &mut App) -> ContextMenu + 'static) -> Self {
         self.update_scope(|s| s.context_menu = true).on_native(move |e: &ContextMenuRequested, window, cx| {
             let mut menu = build(ContextMenu::default(), window, cx);
-            menu.tied = true;
+            menu.tied = Some(MenuTie::Element);
             services::show_context_menu(cx, window.id(), e.node, e.x, e.y, menu);
         })
     }

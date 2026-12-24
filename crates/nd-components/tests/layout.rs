@@ -309,11 +309,21 @@ fn alerts_wait_their_turn_per_window_and_each_answer_reaches_its_own_callback() 
 
     let confirm = Alert::confirm("Delete?", "Delete");
     assert_eq!(confirm.buttons[0].role, ButtonRole::Destructive);
-    assert_eq!((confirm.default_index(), confirm.cancel_index()), (1, 1), "Return is safe");
-    assert_eq!(confirm.default_button(0).default_index(), 0, "unless the app says so");
+    assert_eq!((confirm.default_index(), confirm.cancel_index()), (Some(1), 1), "Return is safe");
+    assert_eq!(confirm.default_button(0).default_index(), Some(0), "unless the app says so");
     let close = Alert::new("Save?").destructive("Discard").cancel("Cancel").button("Save");
-    assert_eq!((close.default_index(), close.cancel_index()), (2, 1));
-    assert_eq!(Alert::new("Done").default_button(3).default_index(), 0);
+    assert_eq!((close.default_index(), close.cancel_index()), (Some(2), 1));
+    assert_eq!(Alert::new("Done").default_button(3).default_index(), Some(0));
+    let erase = Alert::new("Erase?").destructive("Erase").destructive("Erase All");
+    assert_eq!(erase.default_index(), None, "Return erases nothing");
+    let no_chrome = Rc::new(RefCell::new(None));
+    let answer = no_chrome.clone();
+    let mut bare = TestApp::new();
+    let window = bare.open_window(WINDOW, |_, cx| cx.new(|_| Empty)).id();
+    services::alert(&mut bare, window, Alert::confirm("Delete?", "Delete"), move |r, _| {
+        *answer.borrow_mut() = Some(r.0);
+    });
+    assert_eq!(*no_chrome.borrow(), Some(1), "with nothing to ask on, the answer is Cancel");
 
     services::about(&mut cx, Some(a), AboutPanel::new().name("Notes").version("1.0"));
     assert_eq!(chrome.abouts.borrow()[0].name.as_deref(), Some("Notes"));

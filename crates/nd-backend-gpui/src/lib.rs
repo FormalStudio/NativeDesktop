@@ -43,6 +43,7 @@ mod split;
 pub mod status;
 mod strip_keys;
 pub mod tab_bar;
+mod ties;
 mod tree_motion;
 mod virtual_list;
 mod window_handle;

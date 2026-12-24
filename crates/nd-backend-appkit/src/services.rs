@@ -568,7 +568,7 @@ impl ChromeServices for AppKitChrome {
                 button.setHasDestructiveAction(true);
             }
             // NSAlert gives Return to the first button and Esc to one titled Cancel.
-            if i == default {
+            if Some(i) == default {
                 button.setKeyEquivalent(&NSString::from_str("\r"));
                 if b.role == ButtonRole::Cancel {
                     default_cancel = Some(button);

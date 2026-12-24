@@ -390,8 +390,16 @@ mod windows {
         );
 
         // Cancel listed before a destructive action is the default: Return and Esc both cancel.
-        for (key, code, name) in [("\r", 0x24, "return"), ("\u{1b}", 0x35, "escape")] {
-            let alert = Alert::new("Delete?").cancel("Cancel").destructive("Delete");
+        // So they do in `Alert::confirm`, which lists the action first.
+        let cancel_first = || (Alert::new("Delete?").cancel("Cancel").destructive("Delete"), 0);
+        let action_first = || (Alert::confirm("Delete?", "Delete"), 1);
+        let (enter, esc) = (("\r", 0x24), ("\u{1b}", 0x35));
+        for ((key, code), name, (alert, cancel)) in [
+            (enter, "return", cancel_first()),
+            (esc, "escape", cancel_first()),
+            (enter, "return on confirm", action_first()),
+            (esc, "escape on confirm", action_first()),
+        ] {
             host.update(|app| services::alert(app, a.id(), alert, record(name)));
             pump_until(&host, 3., |_| ns_a.attachedSheet().is_some_and(|s| s.isKeyWindow()));
             if let Some(sheet) = ns_a.attachedSheet() {
@@ -403,10 +411,7 @@ mod windows {
                 pump_until(&host, 2., |_| answers.borrow().iter().any(|(n, _)| *n == name));
             }
             let answer = answers.borrow().iter().find(|(n, _)| *n == name).map(|(_, i)| *i);
-            c.check(
-                answered && answer == Some(0),
-                &format!("{name} on a cancel-first alert answers Cancel: {answer:?}"),
-            );
+            c.check(answered && answer == Some(cancel), &format!("{name} answers Cancel: {answer:?}"));
         }
 
         // The about panel.

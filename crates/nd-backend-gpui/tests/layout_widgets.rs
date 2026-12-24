@@ -2177,6 +2177,13 @@ mod gate_m6 {
                     failed.push(e);
                 }
             }
+            if cfg!(target_os = "linux") {
+                for view in ["alert-cancel", "alert-cancel-fluent"] {
+                    if let Err(e) = golden(view, scheme) {
+                        failed.push(e);
+                    }
+                }
+            }
             // The Fluent look as `ND_PRESET=fluent` draws it off Windows.
             {
                 for view in [
@@ -2229,6 +2236,9 @@ fn golden(view: &str, scheme: Scheme) -> Result<(), String> {
             Alert::confirm("Delete the note?", "Delete")
                 .message("The note and its attachments are removed for good.")
                 .default_button(0),
+        ),
+        "alert-cancel" => o.alert(
+            Alert::confirm("Delete the note?", "Delete").message("The note and its attachments are removed for good."),
         ),
         "about" => o.about(
             AboutPanel::new()

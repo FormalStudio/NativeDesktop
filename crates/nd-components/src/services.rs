@@ -69,7 +69,8 @@ pub fn show_context_menu(cx: &mut App, window: WindowId, node: NodeId, x: f32, y
 }
 
 /// Closes the context menu and the [`crate::emoji_picker`] open in `window`, as Escape does: when
-/// what they were opened for is gone. No item runs, and the picker's callback hears `None`.
+/// what they were opened for is gone. No item runs, and the picker's callback hears `None`. Tooltips,
+/// popovers and the lists of selects and combo boxes stay open.
 pub fn dismiss_menus(cx: &mut App, window: WindowId) {
     if let Some(s) = services(cx) {
         s.dismiss_menus(cx, window);
@@ -104,7 +105,7 @@ fn alerts(cx: &mut App) -> Rc<RefCell<AlertQueue>> {
 /// Shows `alert` on `window`. While another alert shows there (or, for a modal alert, anywhere in
 /// the app) it waits its turn; `done` runs with the button the user picked.
 pub fn alert(cx: &mut App, window: WindowId, alert: Alert, done: impl FnOnce(AlertResponse, &mut App) + 'static) {
-    let Some(s) = services(cx) else { return done(AlertResponse(0), cx) };
+    let Some(s) = services(cx) else { return done(AlertResponse(alert.cancel_index()), cx) };
     let slot = match alert.presentation {
         AlertPresentation::Sheet => Some(window),
         AlertPresentation::Modal => None,

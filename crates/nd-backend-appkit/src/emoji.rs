@@ -34,19 +34,16 @@ unsafe extern "C" {
 }
 
 /// Whether the Character Viewer is up. Nothing reports that it closed, but it shows in one of two
-/// ways: as a popover, which is a window of this process, or in its own window, while its input
-/// source counts as selected.
+/// ways: as CharacterPicker.framework's panel or popover in this process, or in the input method's
+/// own window, while its input source counts as selected.
 struct Viewer {
-    before: Vec<isize>,
-    popover: Cell<Option<isize>>,
     source: Option<Retained<AnyObject>>,
     seen: Cell<bool>,
     gone: Cell<u32>,
 }
 
 impl Viewer {
-    /// Taken before the viewer opens.
-    fn new(mtm: MainThreadMarker) -> Self {
+    fn new() -> Self {
         // SAFETY: Core Foundation's dictionary, array and string are toll-free bridged to these,
         // and a "Create" function hands over its reference.
         let source = unsafe {
@@ -54,8 +51,7 @@ impl Viewer {
             let only = NSDictionary::from_slices(&[kTISPropertyInputSourceID], &[&*id]);
             Retained::from_raw(TISCreateInputSourceList(&*only, 1)).and_then(|list| list.firstObject())
         };
-        let before = visible_windows(mtm);
-        Self { before, popover: Cell::default(), source, seen: Cell::default(), gone: Cell::default() }
+        Self { source, seen: Cell::default(), gone: Cell::default() }
     }
 
     fn showing(&self, mtm: MainThreadMarker) -> bool {
@@ -65,11 +61,8 @@ impl Viewer {
                 .as_ref()
                 .is_some_and(|selected| selected.boolValue())
         });
-        let windows = visible_windows(mtm);
-        if self.popover.get().is_none() {
-            self.popover.set(windows.iter().find(|w| !self.before.contains(w)).copied());
-        }
-        selected || self.popover.get().is_some_and(|w| windows.contains(&w))
+        let windows = NSApplication::sharedApplication(mtm).windows();
+        selected || windows.iter().any(|w| w.isVisible() && is_viewer(&w))
     }
 
     /// Whether it was up and has closed. Two looks have to agree, so that a character it sends as
@@ -85,9 +78,16 @@ impl Viewer {
     }
 }
 
-fn visible_windows(mtm: MainThreadMarker) -> Vec<isize> {
-    let windows = NSApplication::sharedApplication(mtm).windows();
-    windows.iter().filter(|w| w.isVisible()).map(|w| w.windowNumber()).collect()
+/// Whether `window` is the viewer's `CPKWindow`, or a popover around one of its `CPK` views.
+fn is_viewer(window: &NSWindow) -> bool {
+    fn draws(view: &NSView) -> bool {
+        view.class().name().to_bytes().starts_with(b"CPK") || view.subviews().iter().any(|v| draws(&v))
+    }
+    match window.class().name().to_bytes() {
+        b"CPKWindow" => true,
+        b"_NSPopoverWindow" => window.contentView().is_some_and(|v| draws(&v)),
+        _ => false,
+    }
 }
 
 /// What had first responder. The window's field editor leaves with it, so for a text field this
@@ -245,7 +245,7 @@ pub(crate) fn open(mtm: MainThreadMarker, window: &NSWindow, anchor: NSRect, don
     let Some(content) = window.contentView() else { return view.finish(None, false, None) };
     content.addSubview(&view);
     window.makeFirstResponder(Some(&view));
-    let viewer = Viewer::new(mtm);
+    let viewer = Viewer::new();
     NSApplication::sharedApplication(mtm).orderFrontCharacterPalette(None);
     let catcher = Weak::from_retained(&view);
     view.ivars().watch.start(4., move || {

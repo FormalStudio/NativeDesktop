@@ -260,7 +260,7 @@ pub fn alert_view(
     for (i, (label, role)) in labels.iter().enumerate() {
         let (fill, text, what) = match role {
             ButtonRole::Destructive => (theme.danger, theme.text_on(theme.danger), "destructive button"),
-            _ if i == default => (theme.accent, theme.text.on_accent, "suggested button"),
+            _ if Some(i) == default => (theme.accent, theme.text.on_accent, "suggested button"),
             // libadwaita's plain button: a tint of the card, which `surface.raised` is not on
             // a light overlay.
             _ => (theme.hover(surface), theme.text.primary, "button"),
@@ -347,7 +347,7 @@ fn adw_alert(
     for (i, (label, role)) in labels.iter().enumerate() {
         let (kind, what) = match role {
             ButtonRole::Destructive => (AdwButton::Destructive, "destructive button"),
-            ButtonRole::Default if i == default => (AdwButton::Suggested, "suggested button"),
+            ButtonRole::Default if Some(i) == default => (AdwButton::Suggested, "suggested button"),
             _ => (AdwButton::Regular, "button"),
         };
         let fills = kind.fills(theme);
@@ -694,7 +694,7 @@ fn content_dialog_alert(
     row = if stacked { row.flex_col() } else { row.flex_row() };
     for (i, (label, _)) in labels.iter().enumerate() {
         let id = ElementId::NamedInteger("nd-alert-button".into(), i as u64);
-        let mut button = dialog.button(theme, &look, id, label, i == default, focused == Some(i), stacked, marks);
+        let mut button = dialog.button(theme, &look, id, label, Some(i) == default, focused == Some(i), stacked, marks);
         if let Some(on_input) = on_input.clone() {
             button = button.on_click(move |_, window, cx| on_input(DialogInput::Press(i), window, cx));
         }
@@ -795,7 +795,7 @@ enum Content {
     Alert {
         alert: Alert,
         done: Option<AlertCallback>,
-        focused: usize,
+        focused: Option<usize>,
         /// Tab moved the focus, so the ring shows.
         keyboard: bool,
     },
@@ -1039,16 +1039,16 @@ impl GpuiBackend {
                     let count = buttons(alert).len();
                     match key {
                         DialogKey::Next => {
-                            *focused = (*focused + 1) % count;
+                            *focused = Some(focused.map_or(0, |at| (at + 1) % count));
                             *keyboard = true;
                             Then::Nothing
                         }
                         DialogKey::Previous => {
-                            *focused = (*focused + count - 1) % count;
+                            *focused = Some((focused.unwrap_or(0) + count - 1) % count);
                             *keyboard = true;
                             Then::Nothing
                         }
-                        DialogKey::Activate => Then::Answer(*focused),
+                        DialogKey::Activate => focused.map_or(Then::Nothing, Then::Answer),
                         DialogKey::Cancel => Then::Answer(alert.cancel_index()),
                     }
                 }
@@ -1092,7 +1092,7 @@ impl Build<'_> {
         let marks = Marks::default();
         let element = match d.top(window_id).map(|s| &s.content) {
             Some(Content::Alert { alert, focused, keyboard, .. }) => {
-                let ring = keyboard.then_some(*focused);
+                let ring = focused.filter(|_| *keyboard);
                 alert_view(alert, ring, &theme, viewport, focus, Some(on_input), &marks)
             }
             Some(Content::About(about)) => about_view(about, &theme, viewport, focus, Some(on_input), &marks),

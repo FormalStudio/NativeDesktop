@@ -17,6 +17,7 @@ use nd_ui::{Modality, OverlayProps, Placement};
 use crate::backend::GpuiBackend;
 use crate::forms::{FormLook, emoji};
 use crate::render::Build;
+use crate::ties::Tie;
 
 /// The gap between the anchor and the picker.
 const GAP: f32 = 4.;
@@ -25,8 +26,8 @@ struct Open {
     picker: emoji::Picker,
     /// The element it opened at, which it follows; a menu's place stays put.
     node: Option<NodeId>,
-    /// The element whose menu it took the place of: it closes when that goes away.
-    owner: Option<NodeId>,
+    /// What the menu it took the place of was opened for.
+    owner: Option<Tie>,
     /// The anchor in window coordinates as last seen: an element can leave while the picker is up.
     at: Cell<Rect>,
     placement: Placement,
@@ -40,8 +41,10 @@ struct Open {
 pub(crate) struct Pickers {
     open: HashMap<WindowId, Open>,
     /// Where each window's last menu was, for [`EmojiAnchor::Menu`]: a point at the corner it
-    /// hung from, the side it hung on, and the element it was tied to.
-    menus: HashMap<WindowId, (Rect, Placement, Option<NodeId>)>,
+    /// hung from, the side it hung on, and what it was opened for.
+    menus: HashMap<WindowId, (Rect, Placement, Option<Tie>)>,
+    /// How often the app closed each window's picker: one asked for before that does not open.
+    cancelled: HashMap<WindowId, u64>,
     focus: HashMap<WindowId, gpui::FocusHandle>,
     /// What had GPUI focus before the picker took it.
     previous: HashMap<WindowId, Option<gpui::FocusHandle>>,
@@ -75,7 +78,7 @@ fn corner(placement: Placement, a: Rect) -> ((f32, f32), Anchor) {
 
 impl GpuiBackend {
     /// Remembers where the menu that just closed on a pick was.
-    pub(crate) fn note_menu(&self, window: WindowId, shown: Rect, above: bool, owner: Option<NodeId>) {
+    pub(crate) fn note_menu(&self, window: WindowId, shown: Rect, above: bool, owner: Option<Tie>) {
         let (y, placement) = if above {
             (shown.origin.y + shown.size.height + GAP, Placement::Above)
         } else {
@@ -100,16 +103,22 @@ impl GpuiBackend {
         match anchor {
             EmojiAnchor::Element(id) => {
                 let backend = self.clone();
+                let asked = self.cancelled(window);
                 self.defer(move |cx| {
+                    if backend.cancelled(window) != asked {
+                        return done(None, cx);
+                    }
                     let node = cx.node_with_id(window, &id).map(|(node, _)| node);
                     let at = node.and_then(|n| backend.bounds(n));
                     backend.show_picker(window, picker, (node, None), (at, placement), done);
                 });
             }
             EmojiAnchor::Menu => {
-                // Space on a toggle runs its action and leaves the menu open.
-                self.close_noted_menu(window);
-                let menu = self.pickers.borrow().menus.get(&window).copied();
+                let menu = self.pickers.borrow().menus.get(&window).cloned();
+                if menu.is_some() {
+                    // Space on a toggle runs its action and leaves the menu open.
+                    self.close_menu(window);
+                }
                 let (at, side, owner) = menu.map_or((None, placement, None), |(at, side, of)| (Some(at), side, of));
                 self.show_picker(window, picker, (None, owner), (at, side), done);
             }
@@ -120,7 +129,7 @@ impl GpuiBackend {
         &self,
         window: WindowId,
         picker: emoji::Picker,
-        (node, owner): (Option<NodeId>, Option<NodeId>),
+        (node, owner): (Option<NodeId>, Option<Tie>),
         (at, placement): (Option<Rect>, Placement),
         done: EmojiCallback,
     ) {
@@ -182,10 +191,24 @@ impl GpuiBackend {
         self.answer_picker(window, None);
     }
 
-    pub(crate) fn close_picker_of(&self, node: NodeId) {
-        let owned = self.pickers.borrow().open.iter().find(|(_, o)| o.owner == Some(node)).map(|(window, _)| *window);
-        if let Some(window) = owned {
-            self.close_picker(window);
+    fn cancelled(&self, window: WindowId) -> u64 {
+        self.pickers.borrow().cancelled.get(&window).copied().unwrap_or_default()
+    }
+
+    /// Closes the window's picker, and the one an earlier call in this update is about to open.
+    pub(crate) fn cancel_pickers(&self, window: WindowId) {
+        *self.pickers.borrow_mut().cancelled.entry(window).or_default() += 1;
+        self.close_picker(window);
+    }
+
+    pub(crate) fn picker_owner_is(&self, window: WindowId, gone: &dyn Fn(&Tie) -> bool) -> bool {
+        self.pickers.borrow().open.get(&window).and_then(|o| o.owner.as_ref()).is_some_and(gone)
+    }
+
+    pub(crate) fn forget_menu_if(&self, window: WindowId, gone: &dyn Fn(&Tie) -> bool) {
+        let mut pickers = self.pickers.borrow_mut();
+        if pickers.menus.get(&window).and_then(|(.., owner)| owner.as_ref()).is_some_and(gone) {
+            pickers.menus.remove(&window);
         }
     }
 
@@ -198,6 +221,7 @@ impl GpuiBackend {
         self.close_picker(window);
         let mut p = self.pickers.borrow_mut();
         p.menus.remove(&window);
+        p.cancelled.remove(&window);
         p.focus.remove(&window);
         p.previous.remove(&window);
     }

@@ -877,6 +877,7 @@ impl crate::backend::GpuiBackend {
     pub(crate) fn activate_row(&self, window: WindowId, at: usize, column: Option<usize>, keep: bool) {
         enum Then {
             Nothing,
+            Stay,
             Choose(Box<dyn gpui::Action>),
             Respond,
         }
@@ -902,7 +903,7 @@ impl crate::backend::GpuiBackend {
                 match menu.action_at(at) {
                     Some(action) if keep && menu.toggle(at) => {
                         state.actions.push((window, action));
-                        Then::Nothing
+                        Then::Stay
                     }
                     Some(action) => Then::Choose(action),
                     None => Then::Nothing,
@@ -913,6 +914,7 @@ impl crate::backend::GpuiBackend {
         };
         match then {
             Then::Nothing => {}
+            Then::Stay => self.note_open_menu(window),
             Then::Choose(action) => self.choose(window, action),
             Then::Respond => self.respond(window, Some(at)),
         }

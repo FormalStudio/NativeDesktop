@@ -104,13 +104,17 @@ impl Alert {
 
     /// The index of the button Return presses: the one the app chose with
     /// [`Alert::default_button`], else the first plain one, else the first that is not destructive.
-    pub fn default_index(&self) -> usize {
+    /// `None` when every button is destructive: then Return presses nothing until the user moves
+    /// to one.
+    pub fn default_index(&self) -> Option<usize> {
         let first = |wanted: fn(ButtonRole) -> bool| self.buttons.iter().position(|b| wanted(b.role));
+        if self.buttons.is_empty() {
+            return Some(0);
+        }
         self.default
             .filter(|&i| i < self.buttons.len())
             .or_else(|| first(|role| role == ButtonRole::Default))
             .or_else(|| first(|role| role != ButtonRole::Destructive))
-            .unwrap_or(0)
     }
 
     /// The index the platform reports when the user dismisses the alert (Esc, a click on the
