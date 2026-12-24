@@ -10,11 +10,12 @@ use std::process::Command;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use compositor::Compositor;
+use compositor::{Compositor, Finger};
+use nd_gpui::gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions};
 use nd_gpui::gpui::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, IntoElement, Pixels, QuitMode, Render, Rgba,
-    Size, Styled as _, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, WindowVisibility, div, px, rgb,
-    size,
+    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, InteractiveElement as _, IntoElement, Pixels,
+    QuitMode, Render, Rgba, ScrollEvent, Size, StatefulInteractiveElement as _, Styled as _, Window, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, WindowVisibility, div, px, rgb, size,
 };
 use nd_gpui::gpui_linux::{SurfaceRoleEvents, SurfaceRoleObject, surface_role};
 use wayland_client::Proxy as _;
@@ -309,6 +310,80 @@ fn a_prewarmed_toplevel_catches_up_with_the_next_frame_callback() {
 
         compositor.withhold_frames(false);
         until(cx, "its latest picture", || shows(&compositor, surface, (300, 200), GREEN)).await;
+    });
+}
+
+/// Counts taps, and how far a finger scrolled it.
+#[derive(Clone, Default)]
+struct Touched(Rc<Cell<(usize, Pixels)>>);
+
+impl Render for Touched {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("touched")
+            .size_full()
+            .bg(rgb(0xff0000))
+            .on_click(cx.listener(|this, _, window, _| {
+                let (taps, scrolled) = this.0.get();
+                this.0.set((taps + 1, scrolled));
+                window.start_window_move();
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, _| {
+                let (taps, scrolled) = this.0.get();
+                this.0.set((taps, scrolled + event.delta.pixel_delta(px(16.)).y));
+            }))
+    }
+}
+
+#[test]
+fn a_finger_taps_scrolls_and_gives_its_serial_to_a_grab() {
+    app("a_finger_taps_scrolls_and_gives_its_serial_to_a_grab", async |compositor, cx| {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Default::default(),
+                size: size(px(300.), px(200.)),
+            })),
+            titlebar: None,
+            ..Default::default()
+        };
+        let touched = Touched::default();
+        let seen = touched.0.clone();
+        let window = cx.update(|cx| cx.open_window(options, |_, cx| cx.new(|_| touched))).expect("a window");
+        until(cx, "the first picture", || toplevel(&compositor, (300, 200)) != 0).await;
+
+        compositor.finger(Finger::Down(500, 20., 20.));
+        compositor.finger(Finger::Up(501));
+        until(cx, "a tap clicks and its press moves the window", || compositor.grabs() == [500]).await;
+        assert_eq!(seen.get(), (1, px(0.)));
+
+        // Taken by the compositor, as for a swipe of its own. The next has its id and is another touch.
+        compositor.finger(Finger::Down(510, 20., 20.));
+        compositor.finger(Finger::Cancel);
+        compositor.finger(Finger::Down(520, 20., 150.));
+        for y in [130., 100., 60.] {
+            compositor.finger(Finger::Motion(20., y));
+        }
+        until(cx, "a drag scrolls", || seen.get().1 < px(-40.)).await;
+        // At rest when it is lifted, or it would go on scrolling and the next touch would only stop that.
+        sleep(cx, Duration::from_millis(300)).await;
+        compositor.finger(Finger::Up(521));
+        sleep(cx, Duration::from_millis(500)).await;
+        assert_eq!((seen.get().0, compositor.grabs()), (1, vec![500]), "a cancelled touch or a drag clicked");
+
+        compositor.finger(Finger::Down(530, 250., 20.));
+        compositor.finger(Finger::Up(531));
+        until(cx, "it taps again", || compositor.grabs() == [500, 530]).await;
+        let popup = PopupOptions {
+            parent: window.into(),
+            anchor_rect: Bounds { origin: Default::default(), size: size(px(10.), px(10.)) },
+            anchor: PopupAnchor::Bottom,
+            gravity: PopupGravity::Bottom,
+            constraint_adjustment: PopupConstraintAdjustment::empty(),
+            offset: Default::default(),
+            grab: true,
+        };
+        open(cx, WindowKind::AnchoredPopup(popup), size(px(50.), px(50.)));
+        until(cx, "a popup grabs with it", || compositor.grabs() == [500, 530, 530]).await;
     });
 }
 

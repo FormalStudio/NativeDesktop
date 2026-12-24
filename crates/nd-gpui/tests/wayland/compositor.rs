@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use wayland_protocols::xdg::shell::server::{
-    xdg_popup::XdgPopup,
+    xdg_popup::{self, XdgPopup},
     xdg_positioner::XdgPositioner,
     xdg_surface::{self, XdgSurface},
     xdg_toplevel::{self, XdgToplevel},
@@ -60,6 +60,7 @@ struct Log {
     surfaces: HashMap<u32, Surface>,
     /// The size of each buffer the client holds now.
     buffers: HashMap<ObjectId, (u32, u32)>,
+    grabs: Vec<u32>,
 }
 
 type Command = Box<dyn FnOnce(&mut State) + Send>;
@@ -78,6 +79,7 @@ struct State {
     /// Whether the newest toplevel still waits for the configure its first commit asks for.
     unconfigured: bool,
     pointers: Vec<WlPointer>,
+    touches: Vec<WlTouch>,
     withheld: Vec<WlCallback>,
     withhold: bool,
     serial: u32,
@@ -161,6 +163,36 @@ impl Compositor {
             }
         });
     }
+
+    /// Does something with a finger on the newest toplevel. Its id is that of the finger before.
+    pub fn finger(&self, does: Finger) {
+        self.command(move |state| {
+            let surface =
+                state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface").clone();
+            for touch in &state.touches {
+                match does {
+                    Finger::Down(serial, x, y) => touch.down(serial, 0, &surface, 0, x, y),
+                    Finger::Motion(x, y) => touch.motion(0, 0, x, y),
+                    Finger::Up(serial) => touch.up(serial, 0, 0),
+                    Finger::Cancel => touch.cancel(),
+                }
+                touch.frame();
+            }
+        });
+    }
+
+    /// The serials the client gave to move a window or have a popup take the input.
+    pub fn grabs(&self) -> Vec<u32> {
+        self.log.lock().expect("log").grabs.clone()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Finger {
+    Down(u32, f64, f64),
+    Motion(f64, f64),
+    Up(u32),
+    Cancel,
 }
 
 impl State {
@@ -240,7 +272,7 @@ global! {
         shm.format(wl_shm::Format::Argb8888);
         shm.format(wl_shm::Format::Xrgb8888);
     };
-    WlSeat => |seat| seat.capabilities(wl_seat::Capability::Pointer);
+    WlSeat => |seat| seat.capabilities(wl_seat::Capability::Pointer | wl_seat::Capability::Touch);
     XdgWmBase => |_base| {};
 }
 
@@ -294,7 +326,7 @@ requests! {
     WlSeat, () => |state, _seat, request, _data, init| match request {
         wl_seat::Request::GetPointer { id } => state.pointers.push(init.init(id, ())),
         wl_seat::Request::GetKeyboard { id } => drop(init.init(id, ())),
-        wl_seat::Request::GetTouch { id } => drop(init.init(id, ())),
+        wl_seat::Request::GetTouch { id } => state.touches.push(init.init(id, ())),
         _ => {}
     };
     XdgWmBase, () => |_state, _base, request, _data, init| match request {
@@ -340,7 +372,11 @@ requests! {
     WlPointer, () => |_state, _pointer, _request, _data, _init| {};
     WlKeyboard, () => |_state, _keyboard, _request, _data, _init| {};
     WlTouch, () => |_state, _touch, _request, _data, _init| {};
-    XdgToplevel, () => |_state, _toplevel, _request, _data, _init| {};
-    XdgPopup, () => |_state, _popup, _request, _data, _init| {};
+    XdgToplevel, () => |state, _toplevel, request, _data, _init| if let xdg_toplevel::Request::Move { serial, .. } = request {
+        state.log.lock().expect("log").grabs.push(serial);
+    };
+    XdgPopup, () => |state, _popup, request, _data, _init| if let xdg_popup::Request::Grab { serial, .. } = request {
+        state.log.lock().expect("log").grabs.push(serial);
+    };
     XdgPositioner, () => |_state, _positioner, _request, _data, _init| {};
 }
