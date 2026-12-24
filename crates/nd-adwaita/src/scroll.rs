@@ -112,8 +112,17 @@ pub fn paint_edges(window: &mut Window, view: Bounds<Pixels>, (raised, shade): (
 /// How far a page in a popover fades out at an edge it continues past.
 pub const PAGE_FADE: Pixels = px(16.);
 
-/// The fade over a popover page's top or bottom edge, in its surface's colour and corners.
-pub fn page_fade(surface: Hsla, radius: Pixels, top: bool) -> Div {
-    let strip = div().absolute().left_0().right_0().h(PAGE_FADE).bg(fade(surface, top));
-    if top { strip.top_0().rounded_t(radius) } else { strip.bottom_0().rounded_b(radius) }
+/// The fade over the top or bottom edge of a popover's page, in its surface's colour and corners.
+/// `height` is the popover's, and `hidden` how far the page goes on past that edge: over the last of
+/// it the fade goes too.
+pub fn page_fade(surface: Hsla, radius: Pixels, height: Pixels, hidden: Pixels, top: bool) -> Option<Div> {
+    let share = (hidden / PAGE_FADE).clamp(0., 1.);
+    let shade = gpui::linear_gradient(
+        if top { 180. } else { 0. },
+        gpui::linear_color_stop(surface, 0.),
+        gpui::linear_color_stop(with_alpha(surface, 0.), (PAGE_FADE / height).min(1.)),
+    );
+    // As high as the popover: a lower box cannot have its corners, a radius is at most half a height.
+    let over = || div().absolute().top_0().left_0().right_0().h(height).rounded(radius).bg(shade).opacity(share);
+    (share > 0.).then(over)
 }

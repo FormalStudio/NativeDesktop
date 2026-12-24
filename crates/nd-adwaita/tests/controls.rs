@@ -17,7 +17,7 @@ use std::sync::Arc;
 use image::RgbaImage;
 use nd_adwaita::check::{Mark, check, radio, switch};
 use nd_adwaita::shell::Shell;
-use nd_adwaita::{Glyph, Grid, Look, Pointer, State, group, list, menu, range, ring, surface};
+use nd_adwaita::{Glyph, Grid, Look, Pointer, State, group, list, menu, range, ring, scroll, surface};
 use nd_gpui::gpui::{
     self, AnyElement, AnyWindowHandle, AppContext as _, Bounds, Context, HeadlessAppContext, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, Styled, TestAppContext, Window, black, div, hsla, px, size, white,
@@ -610,6 +610,44 @@ fn panel(studio: &mut Studio, problems: &mut Problems) {
     }
 }
 
+/// A popover whose page goes on past both ends: the fades over them stay inside its corners.
+fn scrolled(studio: &mut Studio, problems: &mut Problems) {
+    const RADIUS: Pixels = px(15.);
+    let popover = |theme: &Theme, fades: bool| {
+        let (surface, text) = (theme.surface.overlay, theme.text.primary);
+        move |_: Grid| {
+            let rows = (0..9).map(|_| div().flex_none().w(px(60.)).h(px(6.)).bg(text));
+            let page = div().absolute().left(px(10.)).top(px(-9.)).flex().flex_col().gap(px(5.)).children(rows);
+            let fade = |hidden: f32, top| {
+                fades.then(|| scroll::page_fade(surface, RADIUS, px(70.), px(hidden), top)).flatten()
+            };
+            let clip = div().absolute().size_full().overflow_hidden().child(page);
+            let clip = clip.children(fade(40., true)).children(fade(8., false));
+            let popover = div().relative().w(px(80.)).h(px(70.)).rounded(RADIUS).bg(surface);
+            popover.child(clip).into_any_element()
+        }
+    };
+    let ground = hsla(0.6, 0.6, 0.5, 1.);
+    for scheme in SCHEMES {
+        let theme = theme(scheme, None);
+        for scale in SCALES {
+            let plain = studio.alone(scale, (15., 10.), ground, popover(&theme, false));
+            let faded = studio.alone(scale, (15., 10.), ground, popover(&theme, true));
+            let outside = plain.image.enumerate_pixels().filter(|(x, y, _)| apart(plain.at(*x, *y), rgb(ground)) < 1.);
+            let out = outside.filter(|(x, y, _)| apart(faded.at(*x, *y), rgb(ground)) >= 1.).count();
+            if out > 0 {
+                problems.push(format!("{scheme:?} at {scale}: {out} pixels of a fade outside the popover"));
+            }
+            let name = format!("popover-scrolled-{}-{}", scheme.name(), (scale * 100.) as u32);
+            if cfg!(target_os = "linux")
+                && let Err(e) = shots::golden(&faded.image, &name)
+            {
+                problems.push(e);
+            }
+        }
+    }
+}
+
 /// Every pair of icons that change into each other, a frame of a 60 Hz screen each,
 /// and at rest. The strips begin
 /// and end on the still icons themselves, whatever the parts of a morph make of them.
@@ -750,7 +788,7 @@ type Check = fn(&mut Studio, &mut Problems);
 
 fn main() {
     let filter = std::env::args().skip(1).find(|a| !a.starts_with('-'));
-    let checks: [(&str, Check); 11] = [
+    let checks: [(&str, Check); 12] = [
         ("rings", rings),
         ("no_pixel_twice", no_pixel_twice),
         ("no_fill_outside", no_fill_outside),
@@ -760,6 +798,7 @@ fn main() {
         ("pictures", pictures),
         ("morphs", morphs),
         ("panel", panel),
+        ("scrolled", scrolled),
         ("selected", selected),
         ("legible", legible),
     ];

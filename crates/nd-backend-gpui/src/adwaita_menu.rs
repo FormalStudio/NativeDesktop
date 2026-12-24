@@ -445,10 +445,8 @@ impl Build<'_> {
                             .track_scroll(&scroll),
                     );
                     if alone && max > px(0.) {
-                        let fade = |up: bool| nd_adwaita::scroll::page_fade(surface, radius, up);
-                        slide = slide
-                            .when(offset > px(0.5), |d| d.child(fade(true)))
-                            .when(offset < max - px(0.5), |d| d.child(fade(false)));
+                        let fade = |hidden, up| nd_adwaita::scroll::page_fade(surface, radius, size.height, hidden, up);
+                        slide = slide.children(fade(offset, true)).children(fade(max - offset, false));
                     }
                 }
                 popover = popover.child(slide).children(bar).child(edge);
