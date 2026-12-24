@@ -158,8 +158,7 @@ pub struct GpuiBackend {
     pub(crate) fades: crate::fade::Fades,
     /// Drawn scroll bars' state, by scroll view.
     pub(crate) scrollbars: crate::scrollbar::Scrollbars,
-    /// Windows with a timed redraw pending, so a frame's timers do not pile up.
-    /// When each window redraws next for drawn state that changes on a timer.
+    /// When each window redraws next for drawn state that changes on a timer: one timer each.
     refresh_timers: Rc<RefCell<HashMap<WindowId, nd_core::time::Instant>>>,
     /// Each open overlay's subtree as last drawn, and the closed ones still animating out.
     pub(crate) overlay_exits: crate::overlay::Exits,
