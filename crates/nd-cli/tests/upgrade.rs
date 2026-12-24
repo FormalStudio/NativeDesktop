@@ -31,12 +31,39 @@ fn commit(stream: &mut String, mark: usize, tag: &str, files: &[(String, String)
     stream.push_str(&format!("reset refs/tags/{tag}\nfrom :{mark}\n\n"));
 }
 
-fn release(version: &str, changelog: &str) -> Vec<(String, String)> {
+/// A crates.io stand-in in `cargo_home`: `pool-user` takes any `pool` 1, of which there are two.
+fn registry(cargo_home: &Path) {
+    let dir = cargo_home.join("registry-stand-in");
+    let sha = "0".repeat(64);
+    for (name, version, dependencies) in
+        [("pool", "1.0.0", ""), ("pool", "1.1.0", ""), ("pool-user", "1.0.0", "\n[dependencies]\npool = \"1\"\n")]
+    {
+        let krate = dir.join(format!("{name}-{version}"));
+        std::fs::create_dir_all(krate.join("src")).expect("crate dir");
+        std::fs::write(krate.join("Cargo.toml"), package(name, version, dependencies)).expect("Cargo.toml");
+        std::fs::write(krate.join("src/lib.rs"), "").expect("lib.rs");
+        let checksum = format!("{{\"files\":{{}},\"package\":\"{sha}\"}}");
+        std::fs::write(krate.join(".cargo-checksum.json"), checksum).expect("checksum");
+    }
+    let config = format!(
+        "[source.crates-io]\nreplace-with = \"stand-in\"\n\n[source.stand-in]\ndirectory = {:?}\n",
+        dir.to_str().expect("utf-8 path")
+    );
+    std::fs::write(cargo_home.join("config.toml"), config).expect("cargo config");
+}
+
+fn release(version: &str, changelog: &str, dependencies: &str) -> Vec<(String, String)> {
     let mut files = vec![
         ("CHANGELOG.md".to_string(), changelog.to_string()),
         (
             "crates/nd/Cargo.toml".to_string(),
-            package("nd", version, "default = [\"runtime\"]\nruntime = []\nbuild = []\ntest = []\naudit = []\n"),
+            package(
+                "nd",
+                version,
+                &format!(
+                    "default = [\"runtime\"]\nruntime = []\nbuild = []\ntest = []\naudit = []\n\n[dependencies]\n{dependencies}"
+                ),
+            ),
         ),
         ("crates/nd/src/lib.rs".to_string(), String::new()),
     ];
@@ -69,8 +96,10 @@ fn nd_new_depends_on_the_release_tag_and_nd_upgrade_moves_it() {
     let first = format!("# Changelog\n\n## {from}\n\n- first\n");
     let second = format!("# Changelog\n\n## {to}\n\n- second\n\n## {from}\n\n- first\n");
     let mut stream = String::new();
-    commit(&mut stream, 1, &from, &release(current, &first));
-    commit(&mut stream, 2, &to, &release(&next, &second));
+    commit(&mut stream, 1, &from, &release(current, &first, "pool-user = \"1\"\n"));
+    // The next release holds back a crate that `pool-user` has locked at its newest version.
+    commit(&mut stream, 2, &to, &release(&next, &second, "pool-user = \"1\"\npool = \"=1.0.0\"\n"));
+    registry(&cargo_home);
     check(Command::new("git").args(["init", "-q", "--bare"]).arg(&remote).output().expect("git init"), "git init");
     let mut import = Command::new("git")
         .args(["fast-import", "--quiet"])
@@ -104,6 +133,7 @@ fn nd_new_depends_on_the_release_tag_and_nd_upgrade_moves_it() {
     check(resolved, "cargo metadata on the new app");
     let lock = std::fs::read_to_string(app.join("Cargo.lock")).expect("Cargo.lock");
     assert!(lock.contains(&format!("?tag={from}#")), "{lock}");
+    assert!(lock.contains("name = \"pool\"\nversion = \"1.1.0\""), "{lock}");
 
     let out = nd_cmd(&["upgrade", "--path", "app"]);
     assert!(out.contains(&format!("nd {from} -> {to}")), "{out}");
@@ -113,6 +143,7 @@ fn nd_new_depends_on_the_release_tag_and_nd_upgrade_moves_it() {
     assert_eq!(manifest.matches(&format!("tag = \"{to}\"")).count(), 3 + patches, "{manifest}");
     let lock = std::fs::read_to_string(app.join("Cargo.lock")).expect("Cargo.lock");
     assert!(lock.contains(&format!("?tag={to}#")) && !lock.contains(&format!("?tag={from}#")), "{lock}");
+    assert!(lock.contains("name = \"pool\"\nversion = \"1.0.0\""), "{lock}");
 
     let out = nd_cmd(&["upgrade", "--path", "app"]);
     assert!(out.contains(&format!("already at {to}")), "{out}");

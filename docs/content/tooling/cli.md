@@ -42,9 +42,9 @@ nd new notes --id es.canarycoders.notes && cd notes && nd check && nd test
 ## upgrade
 
 Moves every `nd` dependency and the GPUI `[patch.crates-io]` entries from their current tag to a
-newer one. It then re-resolves `Cargo.lock` (other locked versions stay) and prints the
-`CHANGELOG.md` entries between the two versions. If cargo can't resolve the new tag, `nd upgrade`
-restores `Cargo.toml`.
+newer one. It then re-resolves `Cargo.lock` (other locked versions stay, unless nd needs a
+different one) and prints the `CHANGELOG.md` entries between the two versions. If cargo can't
+resolve the new tag, `nd upgrade` restores `Cargo.toml`.
 
 - `--to <tag>`: the tag to move to. The default is the newest `vX.Y.Z` tag on the remote.
 - `--path <dir>`: the app's directory. The default is the current directory.
