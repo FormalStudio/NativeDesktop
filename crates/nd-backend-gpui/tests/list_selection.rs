@@ -602,10 +602,13 @@ fn selection_moves_between_measured_rows(preset: nd_theme::Preset) {
         dispatch(&mut cx, &host, window, vec![hover(200.)]);
         assert_eq!(thumb(&shot(&mut cx, 1.1, "thin")), 2);
         dispatch(&mut cx, &host, window, vec![hover(295.)]);
-        // A window has one timer for its bars, and the one pending ends the bar's two second linger.
+        // The bar widens 0.4 seconds after the pointer came to it, also while the timer that ends its
+        // two second linger is pending. Nothing but its own timer draws the window here.
         time.set(1001.8);
-        cx.advance_clock(std::time::Duration::from_secs(3));
-        assert_eq!(thumb(&shot(&mut cx, 1.8, "expanded")), 6);
+        cx.advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+        let widened = cx.capture_screenshot(host.window_handle(window).unwrap()).unwrap();
+        assert_eq!(thumb(&widened), 6);
         let mut os = theme.os().clone();
         os.metrics.reduce_motion = Some(true);
         let mut theme = theme;

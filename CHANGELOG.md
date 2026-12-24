@@ -54,6 +54,9 @@ and the one it moves to.
   delete them, only once `answer.taken()` was called. A drop whose target is gone, or whose files
   come too late, is given back, and so is one that only `FileDrop` or a text area heard of.
 
+- The Windows scroll bar widens 0.4 seconds after the pointer reaches it. Before, it stayed thin when
+  the bar had been used in the last two seconds.
+
 - A drag held near the edge of a scroll view or a list scrolls it. This is in the GPUI backend, so
   Windows and macOS apps on it scroll too, not only Linux ones.
 

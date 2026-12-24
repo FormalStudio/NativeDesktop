@@ -156,7 +156,8 @@ pub struct GpuiBackend {
     /// Drawn scroll bars' state, by scroll view.
     pub(crate) scrollbars: crate::scrollbar::Scrollbars,
     /// Windows with a timed redraw pending, so a frame's timers do not pile up.
-    refresh_timers: Rc<RefCell<std::collections::HashSet<WindowId>>>,
+    /// When each window redraws next for drawn state that changes on a timer.
+    refresh_timers: Rc<RefCell<HashMap<WindowId, nd_core::time::Instant>>>,
     /// Each open overlay's subtree as last drawn, and the closed ones still animating out.
     pub(crate) overlay_exits: crate::overlay::Exits,
     pub(crate) menu_icons: crate::menu_pictures::Found,
@@ -279,15 +280,20 @@ impl GpuiBackend {
     }
 
     /// Redraws `window` once `after` has passed, for drawn state that changes on a timer (a
-    /// scroll bar fading out). One timer per window at a time; a later frame asks again.
+    /// scroll bar fading out). The soonest one asked for counts; that frame asks again for the rest.
     pub(crate) fn refresh_after(&self, window: WindowId, after: std::time::Duration) {
         let Some(app) = self.state.borrow().app.clone() else { return };
-        if !self.refresh_timers.borrow_mut().insert(window) {
+        let due = app.background_executor().now() + after;
+        if self.refresh_timers.borrow().get(&window).is_some_and(|at| *at <= due) {
             return;
         }
+        self.refresh_timers.borrow_mut().insert(window, due);
         let (timers, handle) = (self.refresh_timers.clone(), self.window_handle(window));
         app.spawn(async move |cx| {
             cx.background_executor().timer(after).await;
+            if timers.borrow().get(&window) != Some(&due) {
+                return;
+            }
             timers.borrow_mut().remove(&window);
             if let Some(handle) = handle {
                 let _ = handle.update(cx, |_, window, _| window.refresh());
