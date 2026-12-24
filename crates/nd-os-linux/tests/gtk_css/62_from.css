@@ -1,0 +1,7 @@
+@define-color view_bg_color rgb(from #336699 r g b);
+@define-color sidebar_bg_color rgb(from #336699 calc(r + 40) g b / 0.5);
+@define-color sidebar_backdrop_color hsl(from #336699 calc(h + 30) s calc(l - 10));
+@define-color card_bg_color oklch(from #336699 calc(l + 0.1) c h);
+@define-color popover_bg_color oklab(from #336699 l b a);
+@define-color dialog_bg_color rgb(from #33669980 b g r);
+@define-color thumbnail_bg_color color(from #336699 srgb r 0.5 b);

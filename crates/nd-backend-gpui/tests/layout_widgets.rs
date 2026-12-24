@@ -77,6 +77,17 @@ enum Kind {
     Views,
     /// A window's chrome: a titled toolbar over a sidebar with a source list and the content.
     Chrome,
+    /// A sidebar, a content pane on the view's ground and an inspector.
+    Regions,
+    /// What each region holds that has a colour of its own: a banner, a themed subtree, a popover,
+    /// a card and a list.
+    RegionContents,
+    /// Header bars with a button over the sidebar and one over the content, which sits on `on`.
+    Headers {
+        on: nd_theme::Ground,
+        sidebar: bool,
+        inspector: bool,
+    },
     SidebarHeading(bool),
     Sidebar {
         collapsed: bool,
@@ -371,6 +382,61 @@ impl Render for Scene {
                     .content(text("Body"))
                     .into_any_element();
             }
+            Kind::Regions => {
+                return scaffold()
+                    .toolbar(toolbar().title("Files"))
+                    .sidebar(sidebar().min_w(px(200.)).child(text("Places")))
+                    .content(text("Body"))
+                    .content_on_view_ground()
+                    .inspector(inspector().min_w(px(200.)).child(text("Details")))
+                    .into_any_element();
+            }
+            Kind::Headers { on, sidebar: shown, inspector: details } => {
+                let scaffold = scaffold()
+                    .toolbar(
+                        toolbar()
+                            .leading(button("add", "Add"))
+                            .title("Files")
+                            .flexible_space()
+                            .item(button("go", "Go")),
+                    )
+                    .sidebar(sidebar().min_w(px(200.)).collapsed(!shown).child(text("Places")))
+                    .content(text("Body"))
+                    .when(details, |s| s.inspector(inspector().min_w(px(200.)).child(text("Details"))));
+                return match on {
+                    nd_theme::Ground::View => scaffold.content_on_view_ground(),
+                    nd_theme::Ground::Sidebar => scaffold.content_on_sidebar_ground(),
+                    _ => scaffold,
+                }
+                .into_any_element();
+            }
+            Kind::RegionContents => {
+                let opener = |id: &'static str, says: &'static str| div().child(popover(id).child(text(says)));
+                return scaffold()
+                    .toolbar(toolbar().title("Files"))
+                    .sidebar(
+                        sidebar()
+                            .min_w(px(240.))
+                            .child(text("Places"))
+                            .child(banner("note", "Side banner").revealed(true))
+                            .child(div().theme(|t| t.radius_scale(2.)).child(text("Themed")))
+                            .child(opener("side", "From the sidebar")),
+                    )
+                    .content(
+                        v_flex()
+                            .child(form_section().child(form_row("Card")))
+                            .child(
+                                form_section().child(form_section().child(form_row("Inner card"))).child(
+                                    div()
+                                        .theme(|t| t.radius_scale(2.))
+                                        .child(form_section().child(form_row("Themed inner card"))),
+                                ),
+                            )
+                            .child(opener("main", "From the content")),
+                    )
+                    .content_on_view_ground()
+                    .into_any_element();
+            }
             Kind::Chrome => {
                 let folders = source_list("folders")
                     .section(
@@ -557,6 +623,25 @@ impl OsHooks for ControlRow {
         );
         let place = place.absolute().top_0().left_0().right_0();
         Some(if cx.fills_title_row { place.bottom(px(1.)) } else { place.h(px(46.)) }.into_any_element())
+    }
+}
+
+/// The text colours the host gives each window's leading and trailing controls.
+#[derive(Clone, Default)]
+struct ControlInks(Rc<RefCell<std::collections::HashMap<WindowId, [Hsla; 2]>>>);
+
+impl OsHooks for ControlInks {
+    fn titlebar_insets(&self, _: WindowId, _: &gpui::Window) -> Option<TitlebarInsets> {
+        Some(TitlebarInsets { leading: 40., trailing: 40., height: 46. })
+    }
+
+    fn title_bar(&self, _: WindowId, _: &gpui::Window) -> Option<f32> {
+        Some(47.)
+    }
+
+    fn window_controls(&self, cx: &ChromeContext, _: &mut gpui::Window) -> Option<gpui::AnyElement> {
+        self.0.borrow_mut().insert(cx.window, [cx.leading.text, cx.look.text]);
+        None
     }
 }
 
@@ -2145,9 +2230,123 @@ mod gate_m6 {
         assert_eq!(o.pane_fill(), theme.surface.sidebar, "active: the sidebar colour");
         o.deactivate();
         assert!(!o.is_active());
-        assert_eq!(o.pane_fill(), theme.sidebar_backdrop(), "inactive: the backdrop sidebar");
+        assert_eq!(o.pane_fill(), theme.surface.sidebar_backdrop, "inactive: the backdrop sidebar");
         o.activate();
         assert_eq!(o.pane_fill(), theme.surface.sidebar, "active again");
+    }
+
+    /// The content pane takes the view's colour and the pane past it the second sidebar's, as in
+    /// libadwaita's nested split views. The other looks keep one colour for each kind of pane.
+    pub fn gpui_each_region_takes_its_own_colour() {
+        let fills = |o: &Opened, label: &str| -> Vec<Hsla> {
+            let paints = o.host.backend().paints(o.window).expect("paints");
+            paints.iter().filter(|p| p.label == label && p.kind == PaintKind::Fill).map(|p| p.color).collect()
+        };
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            let mut o = open_in(Kind::Regions, Preset::Adwaita, scheme);
+            o.activate();
+            let s = registry(scheme).app_theme().surface.clone();
+            assert_eq!(fills(&o, "view"), [s.view]);
+            assert_eq!(fills(&o, "pane"), [s.sidebar, s.secondary_sidebar]);
+            o.deactivate();
+            assert_eq!(fills(&o, "view"), [s.view], "a view has no backdrop colour");
+            assert_eq!(fills(&o, "pane"), [s.sidebar_backdrop, s.secondary_sidebar_backdrop]);
+            for preset in [Preset::Fluent, Preset::MacOs] {
+                let o = open_in(Kind::Regions, preset, scheme);
+                assert!(fills(&o, "view").is_empty(), "{preset:?}");
+                let panes = fills(&o, "pane");
+                assert!(panes.len() == 2 && panes[0] == panes[1], "{preset:?} {panes:?}");
+            }
+        }
+    }
+
+    /// Text takes the colour the source gives its region, whatever opened it.
+    pub fn gpui_region_contents_take_the_regions_colours() {
+        use nd_theme::color::{contrast, over, parse_hex, to_hex};
+        let mut o = open_in(Kind::RegionContents, Preset::Adwaita, Scheme::Dark);
+        let mut registry = registry(Scheme::Dark);
+        let mut os = registry.os().clone();
+        for (key, color) in [
+            ("surface.base", "#101010"),
+            ("surface.view", "#181818"),
+            ("surface.sidebar", "#303030"),
+            ("surface.raised", "#ffffff14"),
+            ("surface.overlay", "#404040"),
+            ("text.primary", "#eeeeee"),
+            ("text.on_view", "#eeeeee"),
+            ("text.on_sidebar", "#ffcc00"),
+            ("text.on_raised", "#ccffcc"),
+            ("text.on_overlay", "#00ffcc"),
+        ] {
+            assert!(os.palettes.dark.set(key, parse_hex(color).unwrap()), "{key}");
+        }
+        registry.set_os(os);
+        o.host.backend().set_theme(registry);
+        o.activate();
+        settle(&mut o.cx, &o.host);
+        let paints = o.host.backend().paints(o.window).expect("paints");
+        for (label, color, ground) in [
+            ("Places", "#ffcc00", "#303030"),
+            ("Side banner", "#ffcc00", "#474749"),
+            ("Themed", "#ffcc00", "#303030"),
+            ("From the sidebar", "#00ffcc", "#404040"),
+            ("Card", "#ccffcc", "#2a2a2a"),
+            ("From the content", "#00ffcc", "#404040"),
+        ] {
+            let p = paints.iter().find(|p| p.label == label && matches!(p.kind, PaintKind::Text { .. }));
+            let p = p.unwrap_or_else(|| panic!("{label} is painted"));
+            assert_eq!((to_hex(p.color).as_str(), to_hex(p.background).as_str()), (color, ground), "{label}");
+            assert!(contrast(over(p.color, p.background), p.background) >= 4.5, "{label}");
+        }
+        let under = |label: &str| paints.iter().find(|p| p.label == label).expect("painted").background;
+        assert_eq!(to_hex(under("Themed inner card")), to_hex(under("Inner card")), "one card under both");
+    }
+
+    /// What lies on a header bar has the text colour of the pane under it, as in libadwaita's flat
+    /// header bars, and the window's own controls do too.
+    pub fn gpui_header_controls_take_the_colour_of_their_pane() {
+        use nd_theme::Ground;
+        use nd_theme::color::{parse_hex, to_hex};
+        let (window, view, side, second) = ("#eeeeee", "#ff00ff", "#ffcc00", "#00ffcc");
+        // What the content sits on, whether the sidebar and the inspector show, then the colours
+        // of the leading controls, "Add", "Go" and the trailing controls.
+        for (on, sidebar, inspector, want) in [
+            (Ground::View, true, false, [side, side, view, view]),
+            (Ground::View, true, true, [side, side, view, second]),
+            (Ground::View, false, false, [view, view, view, view]),
+            (Ground::Window, true, false, [side, side, window, window]),
+            (Ground::Window, false, false, [window, window, window, window]),
+            (Ground::Sidebar, true, false, [side, side, side, side]),
+        ] {
+            let inks = ControlInks::default();
+            let kind = Kind::Headers { on, sidebar, inspector };
+            let mut o = open_under(inks.clone(), kind, Preset::Adwaita, Scheme::Dark, 1000.);
+            let mut registry = registry(Scheme::Dark);
+            let mut os = registry.os().clone();
+            for (key, color) in [
+                ("text.primary", window),
+                ("text.on_view", view),
+                ("text.on_sidebar", side),
+                ("text.on_secondary_sidebar", second),
+            ] {
+                assert!(os.palettes.dark.set(key, parse_hex(color).unwrap()), "{key}");
+            }
+            registry.set_os(os);
+            o.host.backend().set_theme(registry);
+            o.activate();
+            for state in ["active", "backdrop"] {
+                let paints = o.host.backend().paints(o.window).expect("paints");
+                let label = |name: &str| paints.iter().find(|p| p.label == name).expect("painted").color;
+                let [leading, trailing] = inks.0.borrow()[&o.window];
+                let got = [leading, label("Add"), label("Go"), trailing].map(to_hex);
+                assert_eq!(got, want, "{on:?} sidebar {sidebar} inspector {inspector} {state}");
+                let title = if on == Ground::Window { window } else { want[2] };
+                assert_eq!(to_hex(label("Files")), title, "{on:?} {state}");
+                if state == "active" {
+                    o.deactivate();
+                }
+            }
+        }
     }
 
     pub fn gpui_layout_goldens() {
@@ -2437,6 +2636,15 @@ fn main() {
         (
             "gate_m6::gpui_an_inactive_window_takes_the_backdrop_look",
             gate_m6::gpui_an_inactive_window_takes_the_backdrop_look,
+        ),
+        ("gate_m6::gpui_each_region_takes_its_own_colour", gate_m6::gpui_each_region_takes_its_own_colour),
+        (
+            "gate_m6::gpui_region_contents_take_the_regions_colours",
+            gate_m6::gpui_region_contents_take_the_regions_colours,
+        ),
+        (
+            "gate_m6::gpui_header_controls_take_the_colour_of_their_pane",
+            gate_m6::gpui_header_controls_take_the_colour_of_their_pane,
         ),
         ("gate_m6::gpui_layout_goldens", gate_m6::gpui_layout_goldens),
     ];

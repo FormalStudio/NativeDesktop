@@ -1,0 +1,7 @@
+@define-color view_bg_color rgb(calc(100 / 2 * 5) 20 30);
+@define-color sidebar_bg_color rgb(min(300, 90, 120) max(10, 20) clamp(5, 200, 70));
+@define-color sidebar_backdrop_color rgb(calc(10% + 20) calc(50% - 10) calc(2 * (3 + 4)));
+@define-color card_bg_color rgb(clamp(none, 300, 150) clamp(40, 2, none) 0);
+@define-color popover_bg_color hsl(calc(90deg + 0.25turn) calc(20% + 30%) 40%);
+@define-color dialog_bg_color rgb(calc(-1 * -80) calc(5 - -5) 1e2);
+@define-color thumbnail_bg_color rgb(calc(pi * 10) calc(e * 10) 3);

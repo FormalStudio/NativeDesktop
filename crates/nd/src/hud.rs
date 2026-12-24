@@ -105,7 +105,7 @@ impl Render for FrameHud {
         self.refresh_later(cx);
         let frames = nd_diag::global().map(|d| d.window_frames(window.id().0)).unwrap_or_default();
         let lines = hud_lines(self.mode, &FrameSummary::of(&frames));
-        let theme = cx.theme().clone();
+        let theme = cx.theme().on(nd_theme::Ground::Overlay);
         div()
             .id("nd-frame-hud")
             .absolute()

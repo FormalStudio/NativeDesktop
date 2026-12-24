@@ -910,7 +910,7 @@ impl gpui::Render for Golden {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(banner_view(NodeId(2), &banner, &theme, None, &Marks::default()))
+                    .child(banner_view(NodeId(2), &banner, &theme, 0., None, &Marks::default()))
                     .child(gpui::div().p(gpui::px(24.)).child("Q3 planning")),
             )
             .child(toast_view(Some(&toast), &theme, viewport, false, None, &Marks::default()));

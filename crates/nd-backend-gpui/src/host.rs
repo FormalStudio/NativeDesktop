@@ -1514,7 +1514,7 @@ impl Inner {
                     .size_full()
                     .flex()
                     .flex_col()
-                    .child(place(true))
+                    .child(place(true, state.theme.window_theme(id)))
                     .child(div().flex_1().min_h_0().w_full().child(element))
                     .into_any_element();
                 (element, crate::tab_bar::TabLook::of(state.theme.window_theme(id)).bar_height())
@@ -1556,7 +1556,7 @@ impl Inner {
         } else {
             div().size_full().child(element).children(ghosts).into_any_element()
         };
-        let menu = state.menus.get(&id).map(|m| build.menu(m, window));
+        let menu = state.menus.get(&id).map(|m| build.grounded(nd_theme::Ground::Overlay, || build.menu(m, window)));
         let picker = build.emoji_picker(window);
         let key_tips = self.backend.key_tip_layer(id, window.viewport_size().height.as_f32());
         let body_font = state.theme.window_theme(id).fonts.body.clone();
@@ -1574,12 +1574,13 @@ impl Inner {
             let controls = if build.placed_controls.get() {
                 None
             } else {
-                let row = if above > 0. { above } else { header_row };
+                let (row, ends) = if above > 0. { (above, (None, None)) } else { (header_row, build.ends.get()) };
                 let cx = crate::os::ChromeContext {
                     window: id,
                     at: None,
                     embedded: false,
-                    look,
+                    look: ends.1.unwrap_or(look),
+                    leading: ends.0.unwrap_or(look),
                     in_title_row: false,
                     fills_title_row: row > 0.,
                 };

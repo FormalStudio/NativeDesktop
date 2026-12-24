@@ -1,0 +1,1 @@
+:root { --a: var(--b); --b: var(--a); --sidebar-bg-color: var(--a, #112233); }

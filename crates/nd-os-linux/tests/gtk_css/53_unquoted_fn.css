@@ -1,0 +1,1 @@
+:root { --a: #102030; --b: var(--a); --sidebar-bg-color: alpha(var(--b), .5); --card-bg-color: shade(var(--b), 2); --popover-bg-color: mix(var(--b), @green_3, 0.3); }

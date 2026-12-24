@@ -55,6 +55,7 @@ fn palette() -> PaletteRefinement {
         danger: hsla(NSColor::systemRedColor()),
         success: hsla(NSColor::systemGreenColor()),
         warning: hsla(NSColor::systemOrangeColor()),
+        ..PaletteRefinement::default()
     }
 }
 

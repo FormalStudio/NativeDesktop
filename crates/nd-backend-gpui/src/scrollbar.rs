@@ -54,9 +54,7 @@ impl ScrollbarLook {
         if theme.preset == Preset::Adwaita {
             let ink = theme.text.primary;
             return Some(Self {
-                style: ScrollbarStyle::Adwaita {
-                    outline: if theme.is_dark() { with_alpha(gpui::rgb(0x00000c).into(), 0.95) } else { gpui::white() },
-                },
+                style: ScrollbarStyle::Adwaita { outline: theme.scrollbar_outline },
                 size: 24.,
                 thin: 3.,
                 thick: 8.,
@@ -284,10 +282,8 @@ pub(crate) fn adwaita_edge_colors(theme: &Theme) -> Option<(Hsla, Hsla)> {
     if theme.preset != Preset::Adwaita {
         return None;
     }
-    let dark = theme.is_dark();
-    // --headerbar-shade-color and --shade-color: RGB(0 0 6) at 12% and 7% light, 36% and 25% dark.
-    let tint = |alpha: f32| -> Hsla { with_alpha(gpui::rgb(0x000006).into(), alpha) };
-    Some((tint(if dark { 0.36 } else { 0.12 } * 0.5), tint(if dark { 0.25 } else { 0.07 } * 0.75)))
+    let share = |c: Hsla, share: f32| with_alpha(c, c.a * share);
+    Some((share(theme.shade_header, 0.5), share(theme.shade, 0.75)))
 }
 
 /// [`adwaita_edges`] painted straight into `view`, for an element that scrolls itself (a

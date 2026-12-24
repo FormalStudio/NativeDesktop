@@ -178,6 +178,7 @@ fn popup(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
         .on_click(toggle);
     let mut root = div().flex().flex_col().child(with_style(button, &p.style));
     if open {
+        let look = b.popover_look();
         let highlight = menu.borrow().highlight;
         let close = {
             let menu = menu.clone();

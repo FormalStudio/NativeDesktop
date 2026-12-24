@@ -18,7 +18,8 @@ rendered, with that window's override applied. It has these fields:
 | Group | Tokens |
 | --- | --- |
 | Surfaces | `surface.base`, `surface.sidebar`, `surface.raised`, `surface.raised_hover`, `surface.overlay`, `surface.layer` (the opaque content layer beside a Mica sidebar) |
-| Lines | `border.subtle`, `border.strong`, `separator` |
+| Regions | `surface.view` (lists and documents), `surface.header`, `surface.header_backdrop`, `surface.sidebar_backdrop`, `surface.secondary_sidebar`, `surface.secondary_sidebar_backdrop`, `surface.dialog`, `surface.thumbnail`, `surface.banner`, `surface.banner_backdrop` (`backdrop` is an inactive window) |
+| Lines | `border.subtle`, `border.strong`, `border.sidebar`, `border.secondary_sidebar`, `separator`, `scrollbar_outline` |
 | Text | `text.primary`, `text.secondary`, `text.tertiary`, `text.on_accent`, `text.danger` |
 | Accent and state | `accent`, `accent_container.{bg, fg}`, `selection`, `danger`, `success`, `warning`, `focus_ring`, `scrim` |
 | Metrics | `spacing` (`xs` to `xl`, `content_margin`, `content_width`), `radius` (`sm` to `xl`), `control` heights, `type_scale` (`caption` to `large_title`), `fonts`, `motion`, `materials` |
@@ -110,7 +111,16 @@ accent = "#3d6bff"
 The 16 color keys are `surface.base`, `surface.sidebar`, `surface.raised`,
 `surface.overlay`, `text.primary`, `text.secondary`, `text.tertiary`, `accent`, `text.on_accent`,
 `accent.container`, `accent.on_container`, `separator`, `selection`, `danger`, `success`, and
-`warning`. `accent.text` is optional: it sets link text outright, and left unset, links take the
+`warning`.
+
+The keys for single regions are optional, and each one left unset derives from the 16:
+`surface.view`, `surface.header`, `surface.header_backdrop`, `surface.sidebar_backdrop`,
+`surface.secondary_sidebar`, `surface.secondary_sidebar_backdrop`, `surface.dialog`,
+`surface.thumbnail`, `border.sidebar`, `border.secondary_sidebar`, `scrollbar.outline`, and for text
+and shadows on one, `text.on_view`, `text.on_sidebar`, `text.on_secondary_sidebar`, `text.on_raised`,
+`text.on_overlay`, `text.on_dialog` and `shade.base`, `shade.header`, `shade.sidebar`,
+`shade.secondary_sidebar`, `shade.raised`, `shade.overlay`.
+`accent.text` is optional too: it sets link text outright, and left unset, links take the
 accent moved far enough from body text to read as a link. On Windows it comes from the system
 accent (WinUI's AccentTextFillColorPrimary). An unknown key, a value that isn't hex, or an unknown `appearance` rejects the whole
 file, so you notice a typo instead of having it ignored. After a rejected edit, the app keeps the
@@ -136,12 +146,34 @@ disables motion. The compositor controls which window buttons are available. On 
 GPUI follows the portal's cursor theme and size. Text fields respect GTK's middle-click paste
 preference.
 
-The OS palette also picks up direct hexadecimal `@define-color` entries in
-`$XDG_CONFIG_HOME/gtk-4.0/gtk.css` (normally `~/.config/gtk-4.0/gtk.css`). These include the
-window background and foreground, sidebar, card, popover, accent and status fills. A file with
-a dark window background applies to the dark scheme, and likewise for light. The app's
-`theme.toml` and matugen colors still take precedence. nd draws its own widgets and doesn't
-load GTK widget styles or evaluate CSS expressions.
+The OS palette also picks up libadwaita's named colors from `$XDG_CONFIG_HOME/gtk-4.0/gtk.css`
+(normally `~/.config/gtk-4.0/gtk.css`), so an nd app gets the same surfaces as a libadwaita app:
+window, view, sidebar, second sidebar, card, popover, dialog, and thumbnail with their text, border,
+shade, and inactive-window colors, plus the accent and status fills. nd reads `@define-color name
+value` and `--name: value` on `:root`, `window` or `*`, in the file and in what it imports with `@import`, and
+inside media queries for the color scheme. A value can be any color GTK takes, relative colors and
+`calc()` included, and it can name libadwaita's own colors, such as `@purple_3`. As in GTK, the last
+valid definition of a name wins, and a background whose color doesn't resolve isn't painted. A file
+with a dark window background applies to the dark scheme, and likewise for light. The app's
+`theme.toml` and matugen colors still take precedence. nd draws its own widgets and doesn't load GTK
+widget styles. Open windows follow a change to the file, to a file it imports, or to a directory or
+symbolic link on the way to either.
+
+A few things that GTK reads leave the region with libadwaita's own color in nd:
+
+- the color spaces `display-p3`, `xyz`, `rec2020` and `rec2100-pq`, in `color()` and `color-mix()`
+- math functions other than `calc()`, `min()`, `max()` and `clamp()`, and the constants `infinity`
+  and `nan`
+
+nd's header bars lie flat on their pane and take its color, as libadwaita's do by default. The colors
+of a raised header bar are in `surface.header` and `surface.header_backdrop` for an app that draws
+one of its own.
+
+A content pane sits on the window color, and so does a list in it. An app whose content is a list or
+a document, such as a file manager, calls `scaffold().content_on_view_ground()` to put the pane and
+its header bar on `surface.view`, as GNOME Files does. A dark card is translucent in libadwaita, so
+`surface.raised` in a pane is the card's color over that pane. For text in your own fill of a
+region, take the colors from `theme.on(Ground::View)`, or the ground that you filled.
 
 ## Matugen on Linux
 

@@ -26,8 +26,8 @@ use nd_gpui::gpui::{
     self, AnyElement, BoxShadow, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, Keystroke,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, anchored, deferred, div, point, px,
 };
-use nd_theme::Theme;
 use nd_theme::color::with_alpha;
+use nd_theme::{Ground, Theme};
 use nd_ui::semantics::part_id;
 
 use crate::backend::GpuiBackend;
@@ -158,7 +158,8 @@ fn layer(
         .into_any_element()
 }
 
-/// A dialog's card: the overlay surface, rounded, over the scrim.
+/// A dialog's card: the overlay surface (libadwaita's dialogs other than alerts are the window's
+/// colour), rounded, over the scrim.
 fn card(
     theme: &Theme,
     width: f32,
@@ -175,7 +176,7 @@ fn card(
         .w(px(width.min(viewport.width.as_f32() - 2. * theme.spacing.md.as_f32()).max(0.)))
         .map(|card| {
             if theme.preset == nd_theme::Preset::Adwaita {
-                adw_sheet(card, theme).rounded(theme.radius.xl)
+                adw_sheet(card, theme, theme.surface.base).rounded(theme.radius.xl)
             } else {
                 card.bg(theme.surface.overlay)
                     .border_1()
@@ -189,14 +190,9 @@ fn card(
         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
 }
 
-/// `--dialog-bg-color`: the window colour in light, the popover colour in dark.
-fn adw_dialog_bg(theme: &Theme) -> Hsla {
-    if theme.is_dark() { theme.surface.overlay } else { theme.surface.base }
-}
-
-/// `floating-sheet > sheet`: the dialog colour under three tight shadows, with the window
+/// `floating-sheet > sheet`: `fill` under three tight shadows, with the window
 /// outline (7% white, inside the edge) only showing in dark.
-fn adw_sheet<E: Styled + FluentBuilder>(card: E, theme: &Theme) -> E {
+fn adw_sheet<E: Styled + FluentBuilder>(card: E, theme: &Theme, fill: Hsla) -> E {
     let shade = |a: f32| gpui::hsla(240. / 360., 1., 0.012, a);
     let layer = |color: Hsla, blur: f32, spread: f32| BoxShadow {
         color,
@@ -205,7 +201,7 @@ fn adw_sheet<E: Styled + FluentBuilder>(card: E, theme: &Theme) -> E {
         spread_radius: px(spread),
         inset: false,
     };
-    card.bg(adw_dialog_bg(theme))
+    card.bg(fill)
         .shadow(vec![
             layer(shade(0.03), 14., 2.),
             layer(shade(0.1), 5., 2.),
@@ -326,8 +322,9 @@ fn adw_alert(
     marks: &Marks,
 ) -> AnyElement {
     use crate::forms::look::AdwButton;
+    let theme = &theme.on(Ground::Dialog);
     let look = FormLook::of(theme);
-    let surface = adw_dialog_bg(theme);
+    let surface = theme.surface.dialog;
     let under = [theme.scrim, surface];
     marks.fill("alert", surface, &[theme.scrim]);
     let (title_size, title_weight, _) = look.type_of(TextStyle::Title1);
@@ -401,7 +398,7 @@ fn adw_alert(
         .flex_col()
         .w(px(ALERT_WIDTH.min(viewport.width.as_f32() - 2. * theme.spacing.md.as_f32()).max(0.)))
         .rounded(px(18.))
-        .map(|card| adw_sheet(card, theme))
+        .map(|card| adw_sheet(card, theme, surface))
         .text_color(theme.text.primary)
         .occlude()
         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
@@ -429,7 +426,7 @@ pub fn about_view(
     let look = FormLook::of(theme);
     let s = &theme.spacing;
     let adwaita = theme.preset == nd_theme::Preset::Adwaita;
-    let surface = if adwaita { adw_dialog_bg(theme) } else { theme.surface.overlay };
+    let surface = if adwaita { theme.surface.base } else { theme.surface.overlay };
     let under = [theme.scrim, surface];
     marks.fill("about", surface, &[theme.scrim]);
     let mut column = div().flex().flex_col().items_center().gap(s.md).px(s.xl).pt(s.xl + s.md).pb(s.xl);

@@ -577,6 +577,22 @@ impl Build<'_> {
         cx: &mut gpui::App,
     ) -> AnyElement {
         let props = node.props.downcast_ref::<OverlayProps>().expect("Overlay node needs OverlayProps");
+        let ground = match props.kind {
+            OverlayKind::Cover | OverlayKind::Tooltip => nd_theme::Ground::Window,
+            _ => nd_theme::Ground::Overlay,
+        };
+        self.grounded(ground, || self.overlay_panel(id, node, props, exit, window, cx))
+    }
+
+    fn overlay_panel(
+        &self,
+        id: NodeId,
+        node: &Node,
+        props: &OverlayProps,
+        exit: Option<(f32, Option<Rect>)>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> AnyElement {
         let theme = self.theme();
         let passive = props.modality == Modality::Passive || exit.is_some();
         // GTK 4's popovers close at once, so libadwaita's look leaves no ghost to animate out.

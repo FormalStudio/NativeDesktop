@@ -186,7 +186,7 @@ const MONTHS: [&str; 12] = [
 
 fn calendar(b: &Build, id: NodeId, p: &DatePickerProps, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
     let (ctl, month) = b.ctl(id, p.enabled, window, cx, Month::default);
-    let look = ctl.look;
+    let look = if p.enabled { b.popover_look() } else { ctl.look };
     let (year, m) = {
         let mut s = month.borrow_mut();
         if s.value != Some(p.value) {
@@ -457,7 +457,8 @@ pub(crate) fn color_well(
     swatch = pressable(swatch, &ctl).hover(move |s| s.bg(look.fill_hover)).on_click(toggle);
     let mut root = div().flex().flex_col().child(with_style(swatch, &p.style));
     if open {
-        let part = ctl.part(hex_focus, window);
+        let look = b.popover_look();
+        let part = super::Ctl { look, ..ctl.part(hex_focus, window) };
         let f = Field {
             multiline: false,
             secure: false,

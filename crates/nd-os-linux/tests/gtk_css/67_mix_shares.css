@@ -1,0 +1,7 @@
+@define-color view_bg_color color-mix(in srgb, 30% red, blue);
+@define-color sidebar_bg_color color-mix(in srgb, red 30%, blue 30%);
+@define-color sidebar_backdrop_color color-mix(in srgb, red 90%, blue 60%);
+@define-color card_bg_color color-mix(in oklab, #33669980, transparent 40%);
+@define-color popover_bg_color color-mix(in srgb, rgb(1 2 3) 20%, hwb(120 0% 50%));
+@define-color dialog_bg_color color-mix(in hwb, @blue_3, @red_3);
+@define-color thumbnail_bg_color mix(alpha(red, 0.2), blue, 0.5);

@@ -1,0 +1,7 @@
+@define-color view_bg_color rgb(10%, 20, 30);
+@define-color sidebar_bg_color rgb(20deg 3 4);
+@define-color sidebar_backdrop_color color(red 1 2 3);
+@define-color card_bg_color color-mix(in srgb longer hue, red, blue);
+@define-color popover_bg_color color-mix(in srgb, red 120%, blue);
+@define-color dialog_bg_color var(--blue-3);
+@define-color thumbnail_bg_color alpha(red, 50%);

@@ -1,0 +1,1 @@
+@media (prefers-color-scheme: light) { :root { --sidebar-bg-color: #abcdef; } } @media not (prefers-color-scheme: light) { :root { --sidebar-bg-color: #123123; } }

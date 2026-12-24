@@ -62,6 +62,8 @@ pub struct PaneProps {
     /// for content drawn as a card inset from the window's edges. Set on the sidebar and the
     /// content alike, so the sidebar drops the divider between them.
     pub sidebar_ground: bool,
+    /// The content and the header bar over it are one view, as a file manager's are.
+    pub view_ground: bool,
     pub style: StyleRefinement,
 }
 
@@ -108,6 +110,7 @@ pub struct Scaffold {
     content_bottom_bar: f32,
     content_min_width: f32,
     sidebar_ground: bool,
+    view_ground: bool,
 }
 
 #[track_caller]
@@ -126,6 +129,7 @@ pub fn scaffold() -> Scaffold {
         content_bottom_bar: 0.,
         content_min_width: 0.,
         sidebar_ground: false,
+        view_ground: false,
     }
 }
 
@@ -193,6 +197,14 @@ impl Scaffold {
         self
     }
 
+    /// The whole content pane is one list, grid or document, its header bar included: on Adwaita
+    /// both take `surface.view`, as in GNOME Files. A list in a content pane takes that colour by
+    /// itself and leaves the header bar and what is around it on the window's.
+    pub fn content_on_view_ground(mut self) -> Self {
+        self.view_ground = true;
+        self
+    }
+
     /// Floats over the content: palettes, sheets drawn in-window.
     pub fn overlay(mut self, overlay: impl IntoElement) -> Self {
         self.overlay = Some(overlay.into_any_element());
@@ -228,6 +240,7 @@ impl IntoElement for Scaffold {
         let bottom_bar = self.content_bottom_bar;
         let min_width = self.content_min_width;
         let ground = self.sidebar_ground;
+        let view_ground = self.view_ground;
         let sidebar = self.sidebar.map(|mut s| {
             s.0.props_mut().sidebar_ground = ground;
             s
@@ -239,6 +252,7 @@ impl IntoElement for Scaffold {
             pane.0.props_mut().edge_on_hover = edge_on_hover;
             pane.0.props_mut().bottom_bar = bottom_bar;
             pane.0.props_mut().sidebar_ground = ground;
+            pane.0.props_mut().view_ground = view_ground;
             pane.flex_1().min_w(px(min_width)).h_full().child(c)
         });
         let overlay = self.overlay.map(|o| {

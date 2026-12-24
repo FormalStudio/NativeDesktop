@@ -19,7 +19,7 @@ use nd_gpui::gpui::{
     Pixels, Refineable, StatefulInteractiveElement, StyleRefinement, Styled, WindowControlArea, div, px,
 };
 use nd_theme::color::{over, with_alpha};
-use nd_theme::{Preset, Theme, ThemeRefinement, ThemeRegistry};
+use nd_theme::{Ground, Preset, Theme, ThemeRefinement, ThemeRegistry};
 use nd_ui::backend::NodeKind;
 use nd_ui::overlay::Overlay;
 use nd_ui::semantics::{Paint, PaintKind};
@@ -350,6 +350,11 @@ impl Look {
 #[derive(Clone)]
 struct Ink {
     theme: Rc<Theme>,
+    /// The theme without the ground's colours, which the next ground starts from.
+    plain: Rc<Theme>,
+    ground: Ground,
+    /// The surface beneath the ground.
+    under: Hsla,
     /// The subtree refinements so far, composed, for the next nested scope to stack on.
     refinement: Option<ThemeRefinement>,
     scopes: Vec<Scope>,
@@ -437,6 +442,9 @@ pub(crate) struct Build<'a> {
     /// Bottom edge of the title rows (toolbar or titlebar) as last laid out, 0 without one.
     pub(crate) title_bottom: Cell<f32>,
     pub(crate) placed_controls: Cell<bool>,
+    /// The looks where the first title row leaves room for the window's leading and trailing
+    /// controls.
+    pub(crate) ends: Cell<(Option<Look>, Option<Look>)>,
     /// The header bars of the scaffold being built when its toolbar splits over its panes.
     pub(crate) split: RefCell<Option<crate::drawn::SplitHeaders>>,
     /// The toolbar search field being built to fill its title bar slot (WinUI's TitleBar
@@ -466,10 +474,14 @@ impl<'a> Build<'a> {
         #[cfg(target_os = "linux")]
         backend.gestures.set_adwaita(window_id, theme.preset == Preset::Adwaita);
         crate::forms::glyph::set_icon_font(&theme);
+        let theme = Rc::new(theme);
         let ink = Ink {
             text: theme.text.primary,
             background: theme.surface.base,
-            theme: Rc::new(theme),
+            under: theme.surface.base,
+            plain: theme.clone(),
+            theme,
+            ground: Ground::Window,
             refinement: None,
             scopes: Vec::new(),
             surface: None,
@@ -494,6 +506,7 @@ impl<'a> Build<'a> {
             in_panel: Cell::default(),
             title_bottom: Cell::default(),
             placed_controls: Cell::default(),
+            ends: Cell::default(),
             split: RefCell::default(),
             fill_field: Cell::default(),
             ghost: false,
@@ -530,6 +543,16 @@ impl<'a> Build<'a> {
         Look::of(&self.top().theme)
     }
 
+    /// The window's controls lie over what is being built, at the ends where `insets` keep clear.
+    pub(crate) fn leaves_room(&self, insets: TitlebarInsets) {
+        if self.in_panel.get() {
+            return;
+        }
+        let (leading, trailing) = self.ends.get();
+        let look = |room: f32| (room > 0.).then(|| self.look());
+        self.ends.set((leading.or_else(|| look(insets.leading)), trailing.or_else(|| look(insets.trailing))));
+    }
+
     /// How far the window is into its inactive look: 0 while it is the active window, 1 once
     /// it is not. libadwaita's backdrop state eases in over its 200 ms state change, WinUI's
     /// deactivated title bar switches at once, and the other looks keep no inactive state.
@@ -547,6 +570,33 @@ impl<'a> Build<'a> {
             window.request_animation_frame();
         }
         shown.a
+    }
+
+    /// Builds what `inside` returns with the colours of `ground`, a region of libadwaita's palette.
+    /// The other looks have one set for the whole window.
+    pub(crate) fn grounded<R>(&self, ground: Ground, inside: impl FnOnce() -> R) -> R {
+        let mut ink = self.top();
+        if ink.theme.preset != Preset::Adwaita {
+            return inside();
+        }
+        ink.under = ink.theme.surface.base;
+        let theme = Rc::new(ink.plain.on_over(ground, ink.under));
+        if ink.text == ink.theme.text.primary {
+            ink.text = theme.text.primary;
+        }
+        (ink.theme, ink.ground) = (theme, ground);
+        self.ink.borrow_mut().push(ink);
+        let out = inside();
+        self.ink.borrow_mut().pop();
+        out
+    }
+
+    /// [`Build::grounded`] on `ground`, or `inside` as it is without one.
+    pub(crate) fn over_ground<R>(&self, ground: Option<Ground>, inside: impl FnOnce() -> R) -> R {
+        match ground {
+            Some(ground) => self.grounded(ground, inside),
+            None => inside(),
+        }
     }
 
     /// Records a fill under `node` and builds what `inside` returns over it, with `text` as
@@ -637,11 +687,18 @@ impl<'a> Build<'a> {
         let theme = self.registry.resolve_subtree(Some(self.window_id), &composed);
         let mut scopes = outer.scopes.clone();
         scopes.push(Scope::new(scope.clone()));
-        let surface = (theme.scheme != outer.theme.scheme).then_some(theme.surface.base);
+        let plain = Rc::new(theme);
+        let flips = plain.scheme != outer.theme.scheme;
+        let under = if flips { plain.surface.base } else { outer.under };
+        let theme = Rc::new(plain.on_over(outer.ground, under));
+        let surface = flips.then_some(theme.surface.base);
         self.ink.borrow_mut().push(Ink {
             text: theme.text.primary,
             background: outer.background,
-            theme: Rc::new(theme),
+            plain,
+            theme,
+            ground: outer.ground,
+            under,
             refinement: Some(composed),
             scopes,
             surface,
@@ -682,7 +739,13 @@ impl<'a> Build<'a> {
     /// inactive window, as libadwaita's tab bar does.
     pub(crate) fn take_tab_bar(&self, id: NodeId, window: &mut gpui::Window) -> Option<AnyElement> {
         let place = if self.in_panel.get() { None } else { self.under_title.take() }?;
-        Some(div().w_full().opacity(1. - 0.5 * self.inactive(id, window)).child(place(false)).into_any_element())
+        Some(
+            div()
+                .w_full()
+                .opacity(1. - 0.5 * self.inactive(id, window))
+                .child(place(false, &self.theme()))
+                .into_any_element(),
+        )
     }
 
     /// The children of a panel over the window's content.
@@ -949,6 +1012,7 @@ impl<'a> Build<'a> {
         node.children.iter().find_map(|&child| self.selection_target(child))
     }
 
+    /// A list shows the ground it is on: libadwaita's view colour comes from its pane.
     fn virtual_list(&self, id: NodeId, node: &Node, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
         let props = node.props.downcast_ref::<nd_virtual::ListProps>().expect("ListProps").clone();
         let emit = self.backend.state.borrow().events.emitter(id);
@@ -1114,6 +1178,9 @@ impl<'a> Build<'a> {
         children: Vec<AnyElement>,
         window: &mut gpui::Window,
     ) -> AnyElement {
+        if props.titlebar_insets {
+            self.leaves_room(self.insets);
+        }
         let mut style =
             if props.titlebar_insets { with_titlebar_insets(&props.style, self.insets) } else { props.style.clone() };
         if self.inset_cells.get()
@@ -1612,6 +1679,7 @@ impl<'a> Build<'a> {
             at: props.at,
             embedded: props.embedded,
             look: self.look(),
+            leading: self.look(),
             in_title_row,
             fills_title_row: parent(node).is_some_and(crate::window_tabs::is_title_row),
         };

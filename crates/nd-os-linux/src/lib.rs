@@ -7,6 +7,7 @@ pub mod chrome;
 #[cfg(target_os = "linux")]
 mod desktop;
 #[cfg(target_os = "linux")]
+mod gtk_css;
 mod hooks;
 pub mod window;
 

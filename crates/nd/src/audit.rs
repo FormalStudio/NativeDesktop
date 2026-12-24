@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use nd_components::SubtreeScope;
 use nd_theme::color::{close, contrast, over, to_hex};
-use nd_theme::{Appearance, MatugenTheme, OsTheme, Scheme, Theme, ThemeRefinement, ThemeRegistry};
+use nd_theme::{Appearance, Ground, MatugenTheme, OsTheme, Scheme, Theme, ThemeRefinement, ThemeRegistry};
 use nd_ui::semantics::{Paint, PaintKind};
 use nd_ui::{App, WindowId};
 
@@ -457,26 +457,20 @@ fn theme_for(registry: &ThemeRegistry, window: WindowId, paint: &Paint) -> Theme
 /// each.
 fn tokens(theme: &Theme) -> Vec<nd_ui::prelude::Hsla> {
     let t = theme;
-    let base = [
-        t.surface.base,
+    let mut base = vec![
+        t.surface.view,
+        t.surface.header,
+        t.surface.header_backdrop,
         t.surface.sidebar,
-        t.sidebar_backdrop(),
-        t.surface.raised,
-        t.surface.raised_hover,
+        t.surface.sidebar_backdrop,
+        t.surface.secondary_sidebar,
+        t.surface.secondary_sidebar_backdrop,
         t.surface.overlay,
+        t.surface.dialog,
+        t.surface.thumbnail,
         t.surface.osd,
-        t.border.subtle,
-        t.border.strong,
-        t.separator,
-        t.text.primary,
-        t.text.secondary,
-        t.text.tertiary,
         t.text.on_accent,
         t.text.on_osd,
-        t.text.danger,
-        t.text.accent,
-        t.text.success,
-        t.text.warning,
         t.accent,
         t.accent_fill,
         t.role_fills.success,
@@ -490,6 +484,33 @@ fn tokens(theme: &Theme) -> Vec<nd_ui::prelude::Hsla> {
         t.warning,
         t.focus_ring,
         t.scrim,
+        // What a presentation dims its background with on every look.
+        nd_ui::prelude::hsla(0., 0., 0., 1.),
     ];
+    // A translucent card, popover or dialog has another colour on each ground.
+    let grounds: Vec<Theme> = Ground::ALL.map(|ground| t.on(ground)).into();
+    let over = |t: &Theme| [Ground::Raised, Ground::Overlay, Ground::Dialog].map(|g| t.on_over(g, t.surface.base));
+    let stacked: Vec<Theme> = grounds.iter().flat_map(over).collect();
+    for t in grounds.iter().chain(&stacked) {
+        base.extend([
+            t.surface.base,
+            t.surface.raised,
+            t.surface.raised_hover,
+            t.surface.banner,
+            t.surface.banner_backdrop,
+            t.border.subtle,
+            t.border.strong,
+            t.border.sidebar,
+            t.border.secondary_sidebar,
+            t.separator,
+            t.text.primary,
+            t.text.secondary,
+            t.text.tertiary,
+            t.text.danger,
+            t.text.accent,
+            t.text.success,
+            t.text.warning,
+        ]);
+    }
     base.iter().chain(t.terminal.ansi.iter()).flat_map(|c| [*c, t.hover(*c), t.pressed(*c), t.disabled(*c)]).collect()
 }

@@ -1,7 +1,7 @@
 # Linux look: the libadwaita rules nd follows
 
 On Linux nd draws its controls with GPUI under `Preset::Adwaita`. The target is libadwaita 1.9
-(GNOME 49) as it renders, not only as the HIG describes it. Values below come from libadwaita's
+(GNOME 49), and 1.10 for the colours, as it renders, not only as the HIG describes it. Values below come from libadwaita's
 compiled stylesheet (`/org/gnome/Adwaita/styles/gtk.css` inside `libadwaita-1.so`) and were checked
 against captures of real widgets. The gap tracker is `docs/parity/linux-hig.md`.
 
@@ -15,14 +15,26 @@ Sources: [GNOME HIG](https://developer.gnome.org/hig/),
 | Role | Light | Dark | nd |
 | --- | --- | --- | --- |
 | Window | `#fafafb` | `#222226` | `surface.base`, `palette.rs` (`baked_for`, Adwaita arms) |
-| View, card | `#ffffff` | `#1d1d20` / card `#343438` | `surface.raised` |
-| Sidebar | `#ebebed` | `#2e2e32` | `surface.sidebar` |
-| Popover, dialog | `#ffffff`, dialog `#fafafb` | `#36363a` | `surface.overlay` |
+| View (lists, text, a content pane like Files') | `#ffffff` | `#1d1d20` | `surface.view` |
+| Header bar, raised | `#ffffff` | `#2e2e32` | `surface.header`, inactive `surface.header_backdrop` (the window colour); nd draws only flat bars |
+| Card | `#ffffff` | 8% white over its pane (`#333337` on the window) | `surface.raised` |
+| Sidebar | `#ebebed`, inactive `#f2f2f4` | `#2e2e32`, inactive `#28282c` | `surface.sidebar`, `surface.sidebar_backdrop` |
+| Second sidebar (inspector) | `#f3f3f5`, inactive `#f6f6fa` | `#28282c`, inactive `#252529` | `surface.secondary_sidebar`, `surface.secondary_sidebar_backdrop` |
+| Popover | `#ffffff` | `#36363a` | `surface.overlay` |
+| Alert dialog | `#fafafb` | `#36363a` | `surface.dialog`; other dialogs take the window colour |
+| Tab overview card | `#ffffff` | `#39393d` | `surface.thumbnail` |
+| Sidebar edge line | `rgb(0 0 6 / 7%)` | `rgb(0 0 6 / 36%)` | `border.sidebar`, `border.secondary_sidebar` |
+| Scrollbar outline | white | `rgb(0 0 12 / 95%)` | `scrollbar_outline` |
 | Text | `rgb(0 0 6 / 80%)` | `#ffffff` | `text.primary`; dim is 55% |
 | Accent | `#3584e4`, or the GNOME accent setting | same | `accent`; `nd-os-linux/src/hooks.rs` `accent_palettes` |
 | Coloured text | OKLab lightness of the bg colour capped at 0.5 (light) or raised to 0.85 (dark) | | `nd_theme::color::standalone`, used for `text.accent/danger/success/warning` |
 | Toast, OSD | `#505053`, white text | same | `surface.osd`, `text.on_osd` |
-| Dialog dimming | black 15% | black 50% | `scrim` |
+| Dialog dimming | black 15% | black 50% | `scrim`, twice `shade` |
+
+Every region has a text colour of its own too: `theme.on(Ground::Sidebar)` is the theme for content
+drawn on the sidebar. A user's `gtk.css` can set each of these by libadwaita's name, and
+`nd-os-linux/src/gtk_css.rs` holds the table from name to token. A name the file leaves out keeps
+libadwaita's own value. `tests/gtk_css` there holds files with what GTK computes for them.
 
 GNOME's nine accent names map to `blue #3584e4, teal #2190a4, green #3a944a, yellow #c88800,
 orange #ed5b00, red #e62d42, pink #d56199, purple #9141ac, slate #6f8396`, read from
@@ -70,9 +82,8 @@ Fills are the text colour (`currentColor`) at a share, so they work on any surfa
 - Toast: pill, 46 px, padding 6 (12 leading), bold title, regular action button, flat circular
   close, 12 px from the sides and 24 px from the bottom, shadow `0 1px 3px 1px rgb(0 0 6/7%),
   0 2px 6px 2px rgb(0 0 6/3%)`. `nav.rs` `adw_toast`.
-- Banner: `mix(#7d7d83 30%, window)`, 46 px, bold centred title, regular button. nd draws it
-  as the text colour at 19% (light) or 12% (dark), which lands within 1 of it and stays a
-  token. `nav.rs` `adw_banner`.
+- Banner: `mix(#7d7d83 30%, window)`, 46 px, bold centred title, regular button. 15% of the grey in
+  backdrop: `surface.banner`, `surface.banner_backdrop`. `nav.rs` `adw_banner`.
 - Alert dialog: 372 px wide, heading `title-2` 32 px from the top, body 10 px below it, 24 px
   sides, responses 44 px high (padding 10x20), radius 12, 12 px apart, 24 px bottom.
   `dialogs.rs` `adw_alert`.
@@ -121,7 +132,7 @@ do tab bars, search bars, action bars and banners; a sidebar pane goes to
 `--sidebar-backdrop-color` (`#f2f2f4` light, `#28282c` dark, halfway between sidebar and window).
 Labels, icons and selections outside those bars keep their colours: 1.9 has no `:selected:backdrop`
 or `label:backdrop` rule. nd: `Build::inactive` drives the title row's opacity and a group window's
-tab bar (`drawn.rs`, `render.rs`), `Theme::sidebar_backdrop` the sidebar (`drawn.rs` Pane).
+tab bar (`drawn.rs`, `render.rs`), `surface.sidebar_backdrop` the sidebar (`drawn.rs` Pane).
 
 ## Focus
 

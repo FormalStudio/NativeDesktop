@@ -1,0 +1,3 @@
+@define-color sidebar_bg_color var(--red-3);
+@define-color card_bg_color #336699;
+:root { --thumbnail-bg-color: var(--card-bg-color); }

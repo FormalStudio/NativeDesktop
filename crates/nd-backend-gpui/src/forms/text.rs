@@ -1742,7 +1742,7 @@ fn emoji_popover(
         host,
         at,
         corner,
-        ctl.look,
+        b.popover_look(),
         b.theme().preset == nd_theme::Preset::Fluent,
         crate::overlay::PANEL_PRIORITY + 1 + b.overlay_depth(id),
         move |_| backend.swallow_release(window_id),
@@ -1863,6 +1863,7 @@ pub(crate) fn combo_box(
     field = field.child(button);
     let mut root = div().flex().flex_col().child(with_style(field, &p.style));
     if open && !p.options.is_empty() {
+        let look = b.popover_look();
         let highlight = editor.borrow().highlight;
         let close = {
             let editor = editor.clone();

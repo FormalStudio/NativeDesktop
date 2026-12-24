@@ -1,0 +1,1 @@
+@define-color my_color #112233; :root { --sidebar-bg-color: var(--my-color, #445566); }

@@ -1,0 +1,7 @@
+@define-color view_bg_color oklab(50% 40% 60%);
+@define-color sidebar_bg_color oklab(0.5 none 0.05);
+@define-color sidebar_backdrop_color oklch(60% 25% 200);
+@define-color card_bg_color oklch(0.6 0.1 1rad / none);
+@define-color popover_bg_color color(srgb 0.2 0.4 60%);
+@define-color dialog_bg_color color(srgb-linear 0.2 0.4 0.6 / 0.5);
+@define-color thumbnail_bg_color hsl(200grad 50 40);

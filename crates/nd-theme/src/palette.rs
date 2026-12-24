@@ -29,7 +29,7 @@ impl Scheme {
 }
 
 macro_rules! palette {
-    ($($field:ident = $key:literal),* ; optional $($opt:ident = $okey:literal),* $(,)?) => {
+    ($($field:ident = $key:literal),* ; optional $($opt:ident = $okey:literal $(of $parent:ident)?),* $(,)?) => {
         /// One scheme's base colours. An optional key left unset derives its token from the
         /// required keys.
         #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,6 +44,12 @@ macro_rules! palette {
             $(pub $field: Option<Hsla>,)*
             $(pub $opt: Option<Hsla>,)*
         }
+
+        /// The rest of a baked palette, which names every required key itself.
+        const REST: Palette = {
+            const CLEAR: Hsla = Hsla { h: 0., s: 0., l: 0., a: 0. };
+            Palette { $($field: CLEAR,)* $($opt: None,)* }
+        };
 
         /// The token name of every key, as `theme.toml` spells it.
         pub const KEYS: &[&str] = &[$($key,)* $($okey,)*];
@@ -71,11 +77,20 @@ macro_rules! palette {
                 true
             }
 
-            /// Keys set here win over `below`.
+            pub fn get(&self, key: &str) -> Option<Hsla> {
+                match key {
+                    $($key => self.$field,)*
+                    $($okey => self.$opt,)*
+                    _ => None,
+                }
+            }
+
+            /// Keys set here win over `below`. A key `of` another belongs to that one's colour, so a
+            /// source that replaces the one without the other leaves the other to be derived.
             pub fn over(self, below: PaletteRefinement) -> PaletteRefinement {
                 PaletteRefinement {
                     $($field: self.$field.or(below.$field),)*
-                    $($opt: self.$opt.or(below.$opt),)*
+                    $($opt: self.$opt.or($(if self.$parent.is_some() { None } else)? { below.$opt }),)*
                 }
             }
 
@@ -83,7 +98,7 @@ macro_rules! palette {
             pub fn complete(self, base: &Palette) -> Palette {
                 Palette {
                     $($field: self.$field.unwrap_or(base.$field),)*
-                    $($opt: self.$opt.or(base.$opt),)*
+                    $($opt: self.$opt.or($(if self.$parent.is_some() { None } else)? { base.$opt }),)*
                 }
             }
         }
@@ -116,6 +131,30 @@ palette! {
     optional
     // Link text, where the system names its own shade instead of the derived one.
     accent_text = "accent.text",
+    // libadwaita's named colours for each region of a window.
+    surface_view = "surface.view" of surface,
+    surface_header = "surface.header" of surface,
+    surface_header_backdrop = "surface.header_backdrop" of surface,
+    surface_sidebar_backdrop = "surface.sidebar_backdrop" of surface_sidebar,
+    surface_secondary_sidebar = "surface.secondary_sidebar" of surface_sidebar,
+    surface_secondary_sidebar_backdrop = "surface.secondary_sidebar_backdrop" of surface_sidebar,
+    surface_dialog = "surface.dialog" of surface_overlay,
+    surface_thumbnail = "surface.thumbnail" of surface_raised,
+    text_on_view = "text.on_view" of text_primary,
+    text_on_sidebar = "text.on_sidebar" of text_primary,
+    text_on_secondary_sidebar = "text.on_secondary_sidebar" of text_primary,
+    text_on_raised = "text.on_raised" of text_primary,
+    text_on_overlay = "text.on_overlay" of text_primary,
+    text_on_dialog = "text.on_dialog" of text_primary,
+    border_sidebar = "border.sidebar" of surface_sidebar,
+    border_secondary_sidebar = "border.secondary_sidebar" of surface_sidebar,
+    shade = "shade.base",
+    shade_header = "shade.header",
+    shade_sidebar = "shade.sidebar",
+    shade_secondary_sidebar = "shade.secondary_sidebar",
+    shade_raised = "shade.raised",
+    shade_overlay = "shade.overlay",
+    scrollbar_outline = "scrollbar.outline",
 }
 
 fn hex(text: &str) -> Hsla {
@@ -151,6 +190,7 @@ impl Palette {
                 danger: hex("#c42b1c"),
                 success: hex("#0f7b0f"),
                 warning: hex("#9d5d00"),
+                ..REST
             },
             (crate::Preset::Fluent, Scheme::Dark) => Palette {
                 surface: hex("#272727"),
@@ -172,10 +212,12 @@ impl Palette {
                 danger: hex("#ff99a4"),
                 success: hex("#6ccb5f"),
                 warning: hex("#fce100"),
+                ..REST
             },
             // libadwaita's own named colours (`_colors.scss`): window, sidebar, card and popover
             // backgrounds, the window foreground and its 55% dimmed label, the default blue
             // accent, the selection's 25% of it, and the destructive, success and warning fills.
+            // The header bar's backdrop is the window colour, whichever source sets that.
             (crate::Preset::Adwaita, Scheme::Light) => Palette {
                 surface: hex("#fafafb"),
                 surface_sidebar: hex("#ebebed"),
@@ -188,18 +230,33 @@ impl Palette {
                 on_accent: hex("#ffffff"),
                 accent_container: hex("#cce0f8"),
                 on_accent_container: hex("#000006cc"),
-                accent_text: None,
                 separator: hex("#00000626"),
                 selection: hex("#3584e440"),
                 danger: hex("#e01b24"),
                 success: hex("#2ec27e"),
                 warning: hex("#e5a50a"),
+                surface_view: Some(hex("#ffffff")),
+                surface_header: Some(hex("#ffffff")),
+                surface_sidebar_backdrop: Some(hex("#f2f2f4")),
+                surface_secondary_sidebar: Some(hex("#f3f3f5")),
+                surface_secondary_sidebar_backdrop: Some(hex("#f6f6fa")),
+                surface_dialog: Some(hex("#fafafb")),
+                surface_thumbnail: Some(hex("#ffffff")),
+                border_sidebar: Some(hex("#00000612")),
+                border_secondary_sidebar: Some(hex("#00000612")),
+                shade: Some(hex("#00000612")),
+                shade_header: Some(hex("#0000061f")),
+                shade_sidebar: Some(hex("#00000612")),
+                shade_secondary_sidebar: Some(hex("#00000612")),
+                shade_raised: Some(hex("#00000612")),
+                shade_overlay: Some(hex("#00000612")),
+                scrollbar_outline: Some(hex("#ffffff")),
+                ..REST
             },
             (crate::Preset::Adwaita, Scheme::Dark) => Palette {
                 surface: hex("#222226"),
                 surface_sidebar: hex("#2e2e32"),
-                // A card is 8% white over the window.
-                surface_raised: hex("#343438"),
+                surface_raised: hex("#ffffff14"),
                 surface_overlay: hex("#36363a"),
                 text_primary: hex("#ffffff"),
                 text_secondary: hex("#ffffff8c"),
@@ -208,12 +265,28 @@ impl Palette {
                 on_accent: hex("#ffffff"),
                 accent_container: hex("#233751"),
                 on_accent_container: hex("#ffffff"),
-                accent_text: None,
                 separator: hex("#ffffff26"),
                 selection: hex("#3584e466"),
                 danger: hex("#c01c28"),
                 success: hex("#26a269"),
                 warning: hex("#cd9309"),
+                surface_view: Some(hex("#1d1d20")),
+                surface_header: Some(hex("#2e2e32")),
+                surface_sidebar_backdrop: Some(hex("#28282c")),
+                surface_secondary_sidebar: Some(hex("#28282c")),
+                surface_secondary_sidebar_backdrop: Some(hex("#252529")),
+                surface_dialog: Some(hex("#36363a")),
+                surface_thumbnail: Some(hex("#39393d")),
+                border_sidebar: Some(hex("#0000065c")),
+                border_secondary_sidebar: Some(hex("#0000065c")),
+                shade: Some(hex("#00000640")),
+                shade_header: Some(hex("#0000065c")),
+                shade_sidebar: Some(hex("#00000640")),
+                shade_secondary_sidebar: Some(hex("#00000640")),
+                shade_raised: Some(hex("#0000065c")),
+                shade_overlay: Some(hex("#00000640")),
+                scrollbar_outline: Some(hex("#00000cf2")),
+                ..REST
             },
             _ => Palette::baked(scheme),
         }
@@ -234,12 +307,12 @@ impl Palette {
                 on_accent: hex("#ffffff"),
                 accent_container: hex("#d9e5ff"),
                 on_accent_container: hex("#0b2a66"),
-                accent_text: None,
                 separator: hex("#0000001a"),
                 selection: hex("#cfdfff"),
                 danger: hex("#d93025"),
                 success: hex("#1e8e3e"),
                 warning: hex("#c98a00"),
+                ..REST
             },
             Scheme::Dark => Palette {
                 surface: hex("#1e1e20"),
@@ -255,12 +328,12 @@ impl Palette {
                 on_accent: hex("#0b1a33"),
                 accent_container: hex("#1f3a6e"),
                 on_accent_container: hex("#d9e5ff"),
-                accent_text: None,
                 separator: hex("#ffffff1f"),
                 selection: hex("#2c4a80"),
                 danger: hex("#ff6b5e"),
                 success: hex("#4cc46a"),
                 warning: hex("#ffbf3c"),
+                ..REST
             },
         }
     }
@@ -308,6 +381,48 @@ mod tests {
         assert_eq!(merged.accent, hex("#ff0000"));
         assert_eq!(merged.danger, hex("#0000ff"));
         assert_eq!(merged.surface, Palette::baked(Scheme::Light).surface);
+    }
+
+    #[test]
+    fn a_replaced_surface_drops_the_colours_that_belonged_to_the_old_one() {
+        let stock = Palette::baked_for(crate::Preset::Adwaita, Scheme::Dark);
+        let mut source = PaletteRefinement::default();
+        source.set("surface.base", hex("#101014"));
+        let palette = source.complete(&stock);
+        assert_eq!(palette.surface_view, None, "libadwaita's view is not the source's");
+        assert_eq!(palette.surface_sidebar_backdrop, stock.surface_sidebar_backdrop, "its sidebar still stands");
+        source.set("surface.view", hex("#1c1b1a"));
+        assert_eq!(source.complete(&stock).surface_view, Some(hex("#1c1b1a")));
+        assert_eq!(PaletteRefinement::default().over(source).surface_view, Some(hex("#1c1b1a")));
+    }
+
+    #[test]
+    fn baked_palettes_name_every_required_key() {
+        for preset in [crate::Preset::Adwaita, crate::Preset::Fluent, crate::Preset::MacOs] {
+            for scheme in [Scheme::Light, Scheme::Dark] {
+                let p = Palette::baked_for(preset, scheme);
+                for color in [
+                    p.surface,
+                    p.surface_sidebar,
+                    p.surface_raised,
+                    p.surface_overlay,
+                    p.text_primary,
+                    p.text_secondary,
+                    p.text_tertiary,
+                    p.accent,
+                    p.on_accent,
+                    p.accent_container,
+                    p.on_accent_container,
+                    p.separator,
+                    p.selection,
+                    p.danger,
+                    p.success,
+                    p.warning,
+                ] {
+                    assert!(color.a > 0., "{preset:?} {scheme:?}");
+                }
+            }
+        }
     }
 
     #[test]

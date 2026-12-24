@@ -15,7 +15,7 @@ use nd_ui::semantics::part_id;
 use nd_ui::{Modality, OverlayProps, Placement};
 
 use crate::backend::GpuiBackend;
-use crate::forms::{FormLook, emoji};
+use crate::forms::emoji;
 use crate::render::Build;
 
 /// The gap between the anchor and the picker.
@@ -266,7 +266,7 @@ impl Build<'_> {
             open.at.set(now);
         }
         let theme = self.theme();
-        let look = FormLook::of(&theme);
+        let look = self.popover_look();
         let at = open.at.get();
         let placement = side(open.placement, at, emoji::height(look), window.viewport_size().height.as_f32());
         let ((x, y), anchor) = corner(placement, at);

@@ -90,8 +90,7 @@ impl LinuxHooks {
 
     /// libadwaita's window buttons: a circle of the text colour at 10% (15% hovered, 30%
     /// pressed) behind a symbolic icon, close included, at half opacity in an inactive window.
-    fn controls(&self, controls: &[Control], cx: &ChromeContext, gpui_window: &gpui::Window) -> gpui::Div {
-        let look = cx.look;
+    fn controls(&self, controls: &[Control], look: Look, cx: &ChromeContext, gpui_window: &gpui::Window) -> gpui::Div {
         let m = self.metrics;
         let maximized = gpui_window.is_maximized();
         let tint = |share: f32| with_alpha(look.text, look.text.a * share);
@@ -218,21 +217,21 @@ impl OsHooks for LinuxHooks {
         if plan.is_empty() {
             return Some(div().absolute().into_any_element());
         }
-        let row = |controls: &[Control]| self.controls(controls, cx, gpui_window);
+        let row = |controls: &[Control], look: Look| self.controls(controls, look, cx, gpui_window);
         let element = match cx.at {
             None if cx.embedded => {
                 let all: Vec<Control> = plan.controls().collect();
-                row(&all).flex_none().into_any_element()
+                row(&all, cx.look).flex_none().into_any_element()
             }
             Some(at) => {
                 let all: Vec<Control> = plan.controls().collect();
-                row(&all).absolute().left(px(at.x)).top(px(at.y)).h(px(TITLEBAR_HEIGHT)).into_any_element()
+                row(&all, cx.look).absolute().left(px(at.x)).top(px(at.y)).h(px(TITLEBAR_HEIGHT)).into_any_element()
             }
             None => {
                 let leading = (!plan.leading.is_empty())
-                    .then(|| Occluding::chrome(row(&plan.leading).absolute().top_0().bottom_0().left_0()));
+                    .then(|| Occluding::chrome(row(&plan.leading, cx.leading).absolute().top_0().bottom_0().left_0()));
                 let trailing = (!plan.trailing.is_empty())
-                    .then(|| Occluding::chrome(row(&plan.trailing).absolute().top_0().bottom_0().right_0()));
+                    .then(|| Occluding::chrome(row(&plan.trailing, cx.look).absolute().top_0().bottom_0().right_0()));
                 div()
                     .absolute()
                     .top_0()

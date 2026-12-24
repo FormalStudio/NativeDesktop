@@ -26,6 +26,8 @@ pub struct ChromeContext {
     /// An embedded control group occupies its own slot in the layout.
     pub embedded: bool,
     pub look: Look,
+    /// The look of the controls at the leading end, which can lie over another pane.
+    pub leading: Look,
     /// The enclosing title row already dims its children when inactive.
     pub in_title_row: bool,
     /// The controls' parent has the bounds of the whole title row, so they centre in its height.

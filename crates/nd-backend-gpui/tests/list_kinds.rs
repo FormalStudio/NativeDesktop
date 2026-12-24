@@ -133,6 +133,41 @@ pub fn table_columns_and_sort() {
     assert_eq!(sorted.borrow().last().map(|e| e.direction), Some(SortDirection::Descending));
 }
 
+struct Grounds(ListState<u32>, bool);
+
+impl Render for Grounds {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = list("rows", &self.0, |row: u32, _, _| div().h(px(24.)).child(format!("row {row}"))).size_full();
+        let window = nd_components::scaffold().content(rows);
+        if self.1 { window.content_on_view_ground() } else { window }
+    }
+}
+
+/// A list has its pane's colour: the window's, or libadwaita's view colour where the app puts the
+/// pane on that ground.
+fn a_list_shows_the_ground_of_its_pane() {
+    use nd_theme::{Preset, ThemeRegistry};
+    use nd_ui::backend::Backend;
+
+    for view_ground in [false, true] {
+        let (mut cx, host, window, _) = open(400., move |cx| {
+            let mut list = ListState::new(cx);
+            list.set_items(vec![1], cx);
+            Grounds(list, view_ground)
+        });
+        for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+            let registry = ThemeRegistry::new(preset);
+            let surface = registry.app_theme().surface.clone();
+            host.backend().set_theme(registry);
+            frames(&mut cx, &host, 4);
+            let paints = host.backend().paints(window).unwrap();
+            let row = paints.iter().find(|p| p.label == "row 1").unwrap();
+            let want = if view_ground && preset == Preset::Adwaita { surface.view } else { surface.base };
+            assert_eq!(row.background, want, "{preset:?} {view_ground}");
+        }
+    }
+}
+
 fn table_header_follows_the_preset() {
     use nd_theme::{Preset, ThemeRegistry};
     use nd_ui::backend::Backend;
@@ -1053,7 +1088,7 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
 }
 
 fn main() {
-    let tests: [(&str, fn()); 15] = [
+    let tests: [(&str, fn()); 16] = [
         (
             "gate_m5::gpui_kinds::a_column_scrolls_into_view_in_the_frame_that_adds_it",
             a_column_scrolls_into_view_in_the_frame_that_adds_it,
@@ -1076,6 +1111,7 @@ fn main() {
             scroll_into_view_reaches_a_row_below_the_fold,
         ),
         ("gate_m5::gpui_kinds::table_columns_and_sort", table_columns_and_sort),
+        ("gate_m5::gpui_kinds::a_list_shows_the_ground_of_its_pane", a_list_shows_the_ground_of_its_pane),
         ("gate_m5::gpui_kinds::tree_disclosure_expands_children", tree_disclosure_expands_children),
         ("gate_m5::gpui_kinds::grid_fills_lanes_and_reaches_the_end", grid_fills_lanes_and_reaches_the_end),
     ];

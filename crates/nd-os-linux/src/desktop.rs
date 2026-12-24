@@ -1,17 +1,20 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::{StreamExt, channel::mpsc};
 use nd_backend_gpui::os::{TitlebarAction, TitlebarSettings};
 use nd_gpui::gpui::{self, Hsla, Rgba};
-use nd_theme::color::{is_dark, over, parse_hex, with_alpha};
+use nd_theme::color::{over, parse_hex, with_alpha};
 use nd_theme::{OsTheme, PaletteRefinement, Preset, Scheme, SchemePalettes, SystemMetrics};
 use notify::Watcher;
 use zbus::zvariant::OwnedValue;
 
 use crate::chrome::ButtonLayout;
+use crate::gtk_css;
 
 const INTERFACE: &str = "org.gnome.desktop.interface";
 const APPEARANCE: &str = "org.freedesktop.appearance";
@@ -34,7 +37,7 @@ pub(crate) struct Desktop {
     high_contrast: bool,
     reduced: Option<bool>,
     primary_paste: Option<bool>,
-    css: PaletteRefinement,
+    css: SchemePalettes,
 }
 
 impl Desktop {
@@ -50,7 +53,7 @@ impl Desktop {
                 }
             }
         }
-        desktop.css = gtk_colors();
+        desktop.css = gtk_colors().0;
         desktop
     }
 
@@ -151,10 +154,7 @@ impl Desktop {
 
     fn palette(&self, scheme: Scheme) -> PaletteRefinement {
         let dark = scheme.is_dark();
-        let mut p = self.css;
-        if p.surface.is_some_and(|c| is_dark(c) != dark) || self.high_contrast {
-            p = PaletteRefinement::default();
-        }
+        let mut p = if self.high_contrast { PaletteRefinement::default() } else { *self.css.get(scheme) };
         if let Some(accent) = p.accent.or(self.accent) {
             let tint = with_alpha(accent, if dark { 0.4 } else { 0.25 });
             p.accent = Some(accent);
@@ -170,19 +170,24 @@ impl Desktop {
             p.text_secondary = Some(ink);
             p.text_tertiary = Some(ink);
             p.separator = Some(with_alpha(ink, 0.75));
+            p.border_sidebar = p.separator;
+            p.border_secondary_sidebar = p.separator;
         }
         p
     }
 
     pub fn listen(desktop: Rc<RefCell<Self>>, cx: &gpui::App, changed: Rc<dyn Fn(&mut gpui::App)>) -> gpui::Task<()> {
         let (tx, mut rx) = mpsc::unbounded();
-        let watcher = watch_css(tx.clone());
+        // The first look at the file finds what there is to watch.
+        let _ = tx.unbounded_send(None);
+        let css_tx = tx.clone();
         let fallback = desktop.borrow().clone();
         let portal = cx.background_executor().spawn(async move {
             let _ = listen_portal(tx, fallback).await;
         });
         cx.spawn(async move |cx| {
-            let _keep_alive = (watcher, portal);
+            let _keep_alive = portal;
+            let mut watch = CssWatch::default();
             while let Some(next) = rx.next().await {
                 let mut current = desktop.borrow_mut();
                 let dirty = if let Some(mut next) = next {
@@ -193,7 +198,11 @@ impl Desktop {
                     *current = next;
                     true
                 } else {
-                    let colors = gtk_colors();
+                    let (colors, files) = gtk_colors();
+                    if watch.follow(files, &css_tx) {
+                        // What changed before the watch began is only seen by looking again.
+                        let _ = css_tx.unbounded_send(None);
+                    }
                     let dirty = colors != current.css;
                     current.css = colors;
                     dirty
@@ -259,78 +268,75 @@ fn css_file() -> Option<PathBuf> {
     Some(config.join("gtk-4.0/gtk.css"))
 }
 
-fn watch_css(tx: mpsc::UnboundedSender<Option<Desktop>>) -> Option<notify::RecommendedWatcher> {
-    let file = css_file()?;
-    let dir = file.parent()?.to_owned();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-        if let Ok(event) = event
-            && !event.kind.is_access()
-            && event.paths.contains(&file)
-        {
-            let _ = tx.unbounded_send(None);
+/// What the colours of `files` hang on: the files, the directories that lead to them, and every
+/// symbolic link on the way, each in the real directory that holds it. What is not there counts by
+/// the nearest directory that is. Dotfile managers link the file or its directory, point the link
+/// elsewhere to change it, and take it away and put it back.
+fn with_links(files: Vec<PathBuf>) -> BTreeSet<PathBuf> {
+    /// As many as the kernel follows.
+    const LINKS: usize = 40;
+    let (mut found, mut seen) = (BTreeSet::new(), HashSet::new());
+    let mut next: Vec<_> = files.into_iter().map(|path| (path, 0)).collect();
+    while let Some((path, links)) = next.pop() {
+        if links > LINKS || !seen.insert(path.clone()) {
+            continue;
         }
-    })
-    .ok()?;
-    watcher.watch(&dir, notify::RecursiveMode::NonRecursive).ok()?;
-    Some(watcher)
-}
-
-fn gtk_colors() -> PaletteRefinement {
-    css_file().and_then(|path| std::fs::read_to_string(path).ok()).map(|s| colors(&s)).unwrap_or_default()
-}
-
-fn css_hex(value: &str) -> Option<Hsla> {
-    let hex = value.trim().strip_prefix('#')?;
-    if hex.len() == 3 {
-        return parse_hex(&hex.chars().flat_map(|c| [c, c]).collect::<String>());
-    }
-    parse_hex(hex)
-}
-
-fn colors(mut css: &str) -> PaletteRefinement {
-    let mut source = String::new();
-    while let Some((before, comment)) = css.split_once("/*") {
-        source.push_str(before);
-        source.push(' ');
-        css = comment.split_once("*/").map_or("", |(_, after)| after);
-    }
-    source.push_str(css);
-
-    let mut p = PaletteRefinement::default();
-    let mut unknown_accent = false;
-    for statement in source.split([';', '}']) {
-        let mut words = statement.split_whitespace();
-        let (Some("@define-color"), Some(key)) = (words.next(), words.next()) else { continue };
-        let color = words.next().and_then(css_hex);
-        match key {
-            "window_bg_color" => p.surface = color,
-            "sidebar_bg_color" => p.surface_sidebar = color,
-            "card_bg_color" => p.surface_raised = color,
-            "popover_bg_color" => p.surface_overlay = color,
-            "window_fg_color" => p.text_primary = color,
-            "accent_bg_color" => {
-                unknown_accent = color.is_none();
-                p.accent = color;
+        for step in path.ancestors() {
+            if let (Some(Ok(dir)), Some(name)) = (step.parent().map(std::fs::canonicalize), step.file_name()) {
+                found.insert(dir.join(name));
             }
-            "accent_fg_color" => p.on_accent = color,
-            "destructive_bg_color" => p.danger = color,
-            "success_bg_color" => p.success = color,
-            "warning_bg_color" => p.warning = color,
-            _ => {}
+            let Ok(target) = std::fs::read_link(step) else { continue };
+            let target = step.parent().unwrap_or(step).join(target);
+            next.push((path.strip_prefix(step).map_or(target.clone(), |rest| target.join(rest)), links + 1));
         }
     }
-    if p.surface.is_none() {
-        p.surface_sidebar = None;
-        p.surface_raised = None;
-        p.surface_overlay = None;
-        p.text_primary = None;
+    found
+}
+
+/// Says when the files behind the colours change.
+#[derive(Default)]
+struct CssWatch {
+    paths: BTreeSet<PathBuf>,
+    /// Whether a watched directory came or went. A watch stays with the directory it was made
+    /// for, not with its name.
+    stale: Arc<AtomicBool>,
+    watcher: Option<notify::RecommendedWatcher>,
+}
+
+impl CssWatch {
+    /// Watches `files`, and whether that took a new watcher.
+    fn follow(&mut self, files: Vec<PathBuf>, tx: &mpsc::UnboundedSender<Option<Desktop>>) -> bool {
+        let paths = with_links(files);
+        if paths == self.paths && !self.stale.load(Ordering::Acquire) {
+            return false;
+        }
+        let dirs: BTreeSet<PathBuf> = paths.iter().filter_map(|path| path.parent()).map(PathBuf::from).collect();
+        let stale = Arc::new(AtomicBool::new(false));
+        let (files, inside, gone, tx) = (paths.clone(), dirs.clone(), stale.clone(), tx.clone());
+        self.watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if let Ok(event) = event
+                && !event.kind.is_access()
+                && event.paths.iter().any(|path| files.contains(path))
+            {
+                if event.paths.iter().any(|path| inside.contains(path)) {
+                    gone.store(true, Ordering::Release);
+                }
+                let _ = tx.unbounded_send(None);
+            }
+        })
+        .ok();
+        if let Some(watcher) = &mut self.watcher {
+            for dir in &dirs {
+                let _ = watcher.watch(dir, notify::RecursiveMode::NonRecursive);
+            }
+        }
+        (self.paths, self.stale) = (paths, stale);
+        true
     }
-    if unknown_accent {
-        p.on_accent = None;
-    }
-    p.text_secondary = p.text_primary.map(|c| with_alpha(c, 0.7));
-    p.text_tertiary = p.text_primary.map(|c| with_alpha(c, 0.5));
-    p
+}
+
+fn gtk_colors() -> (SchemePalettes, Vec<PathBuf>) {
+    css_file().map(|path| gtk_css::read(&path)).unwrap_or_default()
 }
 
 fn named_accent(name: &str) -> Option<Hsla> {
@@ -351,6 +357,8 @@ fn named_accent(name: &str) -> Option<Hsla> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use zbus::zvariant::Str;
 
@@ -361,60 +369,13 @@ mod tests {
     }
 
     #[test]
-    fn gtk_definitions_ignore_comments_and_share_lines() {
-        let p = colors(
-            "/* old theme
-            @define-color accent_bg_color #123456;
-            */ @define-color window_bg_color #abc; @define-color window_fg_color /* ink */ #123;",
-        );
-        assert_eq!(p.accent, None);
-        assert_eq!(p.surface, parse_hex("#aabbcc"));
-        assert_eq!(p.text_primary, parse_hex("#112233"));
-    }
-
-    #[test]
-    fn unknown_background_never_exports_its_foreground_to_both_schemes() {
-        for bg in ["rgba(0, 0, 0, 1)", "black", "@dark"] {
-            let p = colors(&format!(
-                "@define-color window_fg_color #ffffff;
-                @define-color window_bg_color {bg}; @define-color accent_bg_color {bg};
-                @define-color accent_fg_color #fff;"
-            ));
-            assert_eq!(p.text_primary, None);
-            assert_eq!(p.text_secondary, None);
-            assert_eq!(p.text_tertiary, None);
-            assert_eq!(p.on_accent, None);
-        }
-    }
-
-    #[test]
-    fn missing_or_unreadable_window_background_drops_scheme_specific_colours() {
-        for bg in ["", "@define-color window_bg_color rgba(0, 0, 0, 1);"] {
-            let p = colors(&format!(
-                "{bg}
-                @define-color window_fg_color #fff;
-                @define-color sidebar_bg_color #111;
-                @define-color card_bg_color #222;
-                @define-color popover_bg_color #333;
-                @define-color accent_bg_color #4385be;"
-            ));
-            assert_eq!(p.surface_sidebar, None);
-            assert_eq!(p.surface_raised, None);
-            assert_eq!(p.surface_overlay, None);
-            assert_eq!(p.text_primary, None);
-            assert_eq!(p.text_secondary, None);
-            assert_eq!(p.text_tertiary, None);
-            assert_eq!(p.accent, parse_hex("#4385be"));
-        }
-    }
-
-    #[test]
     fn gtk_colors_win_in_the_matching_scheme() {
         let desktop = Desktop {
-            css: colors(
+            css: gtk_css::parse(
                 "@define-color window_bg_color #100f0f;
                 @define-color window_fg_color #cecdc3;
                 @define-color sidebar_bg_color #282726;
+                @define-color view_bg_color #1c1b1a;
                 @define-color accent_bg_color #4385be;
                 @define-color accent_fg_color #100f0f;",
             ),
@@ -424,13 +385,153 @@ mod tests {
         let dark = desktop.palette(Scheme::Dark);
         assert_eq!(dark.surface, parse_hex("#100f0f"));
         assert_eq!(dark.surface_sidebar, parse_hex("#282726"));
+        assert_eq!(dark.surface_view, parse_hex("#1c1b1a"));
         assert_eq!(dark.text_primary, parse_hex("#cecdc3"));
         assert_eq!(dark.accent, parse_hex("#4385be"));
         assert_eq!(dark.on_accent, dark.surface);
         assert!(dark.accent_container.is_some_and(|c| c.a > 0.99));
         let light = desktop.palette(Scheme::Light);
         assert_eq!(light.surface_sidebar, None);
-        assert_eq!(light.accent, named_accent("blue"));
+        assert_eq!(light.accent, parse_hex("#4385be"));
+    }
+
+    #[test]
+    fn a_linked_or_imported_file_that_changes_is_seen() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("nd-gtk-css-{}", std::process::id()));
+        let at = |name: &str| root.join(name);
+        for dir in ["store-a", "store-b", "config"] {
+            std::fs::create_dir_all(at(dir)).unwrap();
+        }
+        std::fs::write(at("store-a/gtk.css"), "@import url(\"colors.css\");").unwrap();
+        std::fs::write(at("store-a/colors.css"), "@define-color sidebar_bg_color #112233;").unwrap();
+        std::fs::write(at("store-b/gtk.css"), "@define-color sidebar_bg_color #445566;").unwrap();
+        symlink("../store-a", at("config/gtk-4.0")).unwrap();
+        let file = at("config/gtk-4.0/gtk.css");
+        let mut watch = Watched::new(&file);
+        std::fs::write(at("store-a/colors.css"), "@define-color sidebar_bg_color #778899;").unwrap();
+        watch.turns("#778899", "the imported file changed");
+        symlink("../store-b", at("config/next")).unwrap();
+        std::fs::rename(at("config/next"), at("config/gtk-4.0")).unwrap();
+        watch.turns("#445566", "the link points elsewhere");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Follows a file as `Desktop::listen` does.
+    struct Watched<'a> {
+        file: &'a Path,
+        watch: CssWatch,
+        tx: mpsc::UnboundedSender<Option<Desktop>>,
+        rx: mpsc::UnboundedReceiver<Option<Desktop>>,
+        sidebar: Option<Hsla>,
+    }
+
+    impl<'a> Watched<'a> {
+        fn new(file: &'a Path) -> Self {
+            let (tx, rx) = mpsc::unbounded();
+            let mut watched = Self { file, watch: CssWatch::default(), tx, rx, sidebar: None };
+            watched.look();
+            watched
+        }
+
+        fn look(&mut self) {
+            loop {
+                let (colors, files) = gtk_css::read(self.file);
+                self.sidebar = colors.dark.surface_sidebar;
+                if !self.watch.follow(files, &self.tx) {
+                    break;
+                }
+            }
+        }
+
+        /// Waits until the sidebar has the colour `want`, or stock for "", looking only when told
+        /// of a change, and then until no more changes are told of.
+        #[track_caller]
+        fn turns(&mut self, want: &str, what: &str) {
+            let want = (!want.is_empty()).then(|| parse_hex(want).unwrap());
+            let start = std::time::Instant::now();
+            let mut quiet = 0;
+            while (self.sidebar != want || quiet < 10) && start.elapsed().as_secs() < 20 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                quiet += 1;
+                while matches!(self.rx.try_recv(), Ok(None)) {
+                    quiet = 0;
+                }
+                if quiet == 0 {
+                    self.look();
+                }
+            }
+            assert_eq!(self.sidebar, want, "{what}");
+        }
+    }
+
+    const BLUE: &str = "@define-color sidebar_bg_color #112233;";
+    const GREEN: &str = "@define-color sidebar_bg_color #113322;";
+
+    #[test]
+    fn a_directory_that_goes_away_and_comes_back_is_seen() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("nd-gtk-css-stow-{}", std::process::id()));
+        let at = |name: &str| root.join(name);
+        std::fs::create_dir_all(at("dots/gtk-4.0")).unwrap();
+        std::fs::create_dir_all(at("home/.config")).unwrap();
+        std::fs::write(at("dots/gtk-4.0/gtk.css"), BLUE).unwrap();
+        let link = || symlink("../../dots/gtk-4.0", at("home/.config/gtk-4.0")).unwrap();
+        link();
+        let file = at("home/.config/gtk-4.0/gtk.css");
+        let mut watch = Watched::new(&file);
+        assert_eq!(watch.sidebar, parse_hex("#112233"));
+
+        std::fs::remove_file(at("home/.config/gtk-4.0")).unwrap();
+        watch.turns("", "the link is gone");
+        link();
+        watch.turns("#112233", "the link is back");
+        std::fs::write(at("dots/gtk-4.0/gtk.css"), GREEN).unwrap();
+        watch.turns("#113322", "the file changed after that");
+
+        std::fs::remove_dir_all(at("home/.config")).unwrap();
+        watch.turns("", "the directory above it is gone");
+        std::fs::create_dir(at("home/.config")).unwrap();
+        std::fs::create_dir(at("home/.config/gtk-4.0")).unwrap();
+        std::fs::write(&file, BLUE).unwrap();
+        watch.turns("#112233", "real directories are there instead");
+
+        std::fs::remove_dir_all(at("home/.config/gtk-4.0")).unwrap();
+        link();
+        watch.turns("#113322", "a link is there instead");
+        std::fs::remove_dir_all(at("dots")).unwrap();
+        watch.turns("", "what the link points to is gone");
+        std::fs::create_dir_all(at("dots/gtk-4.0")).unwrap();
+        std::fs::write(at("dots/gtk-4.0/gtk.css"), BLUE).unwrap();
+        watch.turns("#112233", "what the link points to is back");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_edit_in_a_directory_that_was_replaced_is_seen() {
+        let root = std::env::temp_dir().join(format!("nd-gtk-css-swap-{}", std::process::id()));
+        let at = |name: &str| root.join(name);
+        for dir in ["gtk-4.0", "next"] {
+            std::fs::create_dir_all(at(dir)).unwrap();
+            std::fs::write(at(dir).join("gtk.css"), BLUE).unwrap();
+        }
+        let file = at("gtk-4.0/gtk.css");
+        let mut watch = Watched::new(&file);
+        std::fs::rename(at("gtk-4.0"), at("old")).unwrap();
+        std::fs::rename(at("next"), at("gtk-4.0")).unwrap();
+        watch.turns("#112233", "the same colours are there");
+        std::fs::write(&file, GREEN).unwrap();
+        watch.turns("#113322", "the file in the new directory changed");
+
+        std::fs::remove_dir_all(at("gtk-4.0")).unwrap();
+        std::fs::create_dir(at("gtk-4.0")).unwrap();
+        std::fs::write(&file, GREEN).unwrap();
+        watch.turns("#113322", "the directory was made again");
+        std::fs::write(&file, BLUE).unwrap();
+        watch.turns("#112233", "the file in that one changed");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
