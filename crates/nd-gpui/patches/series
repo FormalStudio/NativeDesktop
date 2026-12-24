@@ -57,3 +57,4 @@
 0055-gpui-say-whether-a-trackpad-reports-the-lift.patch
 0056-gpui-open-a-window-whose-Wayland-surface-role-is-the.patch
 0057-gpui_wgpu-allocate-the-path-textures-with-the-first-.patch
+0058-gpui_wgpu-one-atlas-and-one-set-of-pipelines-for-a-d.patch

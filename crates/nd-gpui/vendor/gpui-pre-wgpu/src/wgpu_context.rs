@@ -5,6 +5,7 @@ use crate::{WgpuRenderer, WgpuSurfaceConfig};
 use anyhow::Context as _;
 #[cfg(not(target_family = "wasm"))]
 use gpui_util::ResultExt;
+use crate::{wgpu_atlas::SharedAtlas, wgpu_renderer::SharedPipelines};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,8 @@ pub struct WgpuContext {
     dual_source_blending: bool,
     color_texture_format: wgpu::TextureFormat,
     errors: Arc<DeviceErrorState>,
+    pub(crate) atlas: Arc<SharedAtlas>,
+    pub(crate) pipelines: Arc<SharedPipelines>,
 }
 
 /// Errors reported by wgpu's device-wide callbacks.
@@ -358,16 +361,20 @@ impl WgpuContext {
             adapter.get_info().backend
         );
         let backend = WgpuBackend::Native(adapter.get_info().backend);
+        let (device, queue) = (Arc::new(device), Arc::new(queue));
+        let atlas = SharedAtlas::new(device.clone(), queue.clone(), color_texture_format);
 
         Self {
             instance,
             adapter,
-            device: Arc::new(device),
-            queue: Arc::new(queue),
+            device,
+            queue,
             backend,
             dual_source_blending,
             color_texture_format,
             errors,
+            atlas: Arc::new(atlas),
+            pipelines: Arc::default(),
         }
     }
 
@@ -458,15 +465,19 @@ impl WgpuContext {
             device.limits(),
         );
 
+        let (device, queue) = (Arc::new(device), Arc::new(queue));
+        let atlas = SharedAtlas::new(device.clone(), queue.clone(), color_texture_format);
         let context = Self {
             instance,
             adapter,
-            device: Arc::new(device),
-            queue: Arc::new(queue),
+            device,
+            queue,
             backend,
             dual_source_blending,
             color_texture_format,
             errors,
+            atlas: Arc::new(atlas),
+            pipelines: Arc::default(),
         };
         Ok(PreparedWebGraphics { context, surface })
     }

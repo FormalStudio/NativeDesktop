@@ -1,12 +1,20 @@
 // Modified for gpui-pre (snapshot of zed@f816e1f): adapt device queues and sRGB detection to wgpu 30.0.1.
 use anyhow::{Context as _, Result};
+use collections::FxHashMap;
 use etagere::{BucketedAtlasAllocator, size2};
 use gpui::{
-    AtlasBackend, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind, AtlasTextureList,
+    AtlasBackend, AtlasKey, AtlasTextureId, AtlasTextureKind, AtlasTextureList,
     AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size,
 };
 use parking_lot::Mutex;
-use std::{borrow::Cow, ops, sync::Arc};
+use std::{
+    borrow::Cow,
+    ops,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use crate::WgpuContext;
 
@@ -21,7 +29,34 @@ fn etagere_point_to_device(point: etagere::Point) -> Point<DevicePixels> {
     }
 }
 
-pub struct WgpuAtlas(Mutex<AtlasState<WgpuAtlasTextures>>);
+/// A window's view of the atlas its device's windows share. It holds the tiles the window has
+/// used, so a tile goes once no window holds it: when each has removed it or closed.
+pub struct WgpuAtlas {
+    shared: Arc<SharedAtlas>,
+    tiles: Mutex<WindowTiles>,
+}
+
+/// The glyphs and images of every window that renders with one device.
+pub(crate) struct SharedAtlas {
+    state: Mutex<SharedAtlasState>,
+    /// Changes when the atlas is cleared, which leaves every window with tiles that are gone.
+    generation: AtomicU64,
+}
+
+struct SharedAtlasState {
+    tiles_by_key: FxHashMap<AtlasKey, SharedTile>,
+    textures: WgpuAtlasTextures,
+}
+
+struct SharedTile {
+    tile: AtlasTile,
+    windows: usize,
+}
+
+struct WindowTiles {
+    generation: u64,
+    by_key: FxHashMap<AtlasKey, AtlasTile>,
+}
 
 struct PendingUpload {
     id: AtlasTextureId,
@@ -45,35 +80,110 @@ pub struct WgpuTextureInfo {
     pub generation: u64,
 }
 
-impl WgpuAtlas {
-    pub fn new(
+impl SharedAtlas {
+    pub(crate) fn new(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
         color_texture_format: wgpu::TextureFormat,
     ) -> Self {
         let max_texture_size = device.limits().max_texture_dimension_2d;
-        WgpuAtlas(Mutex::new(AtlasState::new(WgpuAtlasTextures {
-            device,
-            queue,
-            max_texture_size,
-            color_texture_format,
-            storage: WgpuAtlasStorage::default(),
-            pending_uploads: Vec::new(),
-            next_texture_generation: 0,
-        })))
+        Self {
+            state: Mutex::new(SharedAtlasState {
+                tiles_by_key: FxHashMap::default(),
+                textures: WgpuAtlasTextures {
+                    device,
+                    queue,
+                    max_texture_size,
+                    color_texture_format,
+                    storage: WgpuAtlasStorage::default(),
+                    pending_uploads: Vec::new(),
+                    next_texture_generation: 0,
+                },
+            }),
+            generation: AtomicU64::new(0),
+        }
     }
 
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    fn clear(&self, reset: impl FnOnce(&mut WgpuAtlasTextures)) {
+        let mut state = self.state.lock();
+        state.tiles_by_key.clear();
+        state.textures.storage = WgpuAtlasStorage::default();
+        state.textures.pending_uploads.clear();
+        reset(&mut state.textures);
+        self.generation.fetch_add(1, Ordering::Release);
+    }
+}
+
+impl SharedAtlasState {
+    fn release(&mut self, key: &AtlasKey) {
+        let Some(shared) = self.tiles_by_key.get_mut(key) else {
+            return;
+        };
+        shared.windows -= 1;
+        if shared.windows == 0
+            && let Some(shared) = self.tiles_by_key.remove(key)
+        {
+            self.textures.remove(shared.tile);
+        }
+    }
+}
+
+impl WindowTiles {
+    /// Forgets the tiles of an atlas that was cleared since.
+    fn sync(&mut self, generation: u64) {
+        if self.generation != generation {
+            self.generation = generation;
+            self.by_key.clear();
+        }
+    }
+}
+
+impl WgpuAtlas {
+    /// An atlas that no other window shares.
+    pub fn new(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        color_texture_format: wgpu::TextureFormat,
+    ) -> Self {
+        Self::from_shared(Arc::new(SharedAtlas::new(
+            device,
+            queue,
+            color_texture_format,
+        )))
+    }
+
+    /// One window's view of the atlas of `context`'s device.
     pub fn from_context(context: &WgpuContext) -> Self {
-        Self::new(
-            context.device.clone(),
-            context.queue.clone(),
-            context.color_texture_format(),
-        )
+        Self::from_shared(Arc::clone(&context.atlas))
+    }
+
+    fn from_shared(shared: Arc<SharedAtlas>) -> Self {
+        let generation = shared.generation();
+        Self {
+            shared,
+            tiles: Mutex::new(WindowTiles {
+                generation,
+                by_key: FxHashMap::default(),
+            }),
+        }
+    }
+
+    pub(crate) fn shared(&self) -> &Arc<SharedAtlas> {
+        &self.shared
+    }
+
+    /// Differs from an earlier call's once the atlas was cleared in between: a scene painted
+    /// before that names tiles that are gone.
+    pub(crate) fn generation(&self) -> u64 {
+        self.shared.generation()
     }
 
     pub fn before_frame(&self) {
-        let mut lock = self.0.lock();
-        lock.backend.flush_uploads();
+        self.shared.state.lock().textures.flush_uploads();
     }
 
     /// Returns the view backing `id`, or `None` once every tile in it has been
@@ -81,8 +191,8 @@ impl WgpuAtlas {
     /// replays a paint from before the image was dropped, so callers must skip
     /// those sprites rather than assume the texture exists.
     pub fn get_texture_info(&self, id: AtlasTextureId) -> Option<WgpuTextureInfo> {
-        let lock = self.0.lock();
-        let texture = lock.backend.storage.get(id)?;
+        let state = self.shared.state.lock();
+        let texture = state.textures.storage.get(id)?;
         Some(WgpuTextureInfo {
             view: texture.view.clone(),
             generation: texture.generation,
@@ -92,21 +202,16 @@ impl WgpuAtlas {
     /// Clears all cached textures and tiles, forcing them to be recreated.
     /// Use this for incremental recovery when the device is still valid.
     pub fn clear(&self) {
-        self.0.lock().clear(|textures| {
-            textures.storage = WgpuAtlasStorage::default();
-            textures.pending_uploads.clear();
-        });
+        self.shared.clear(|_| {});
     }
 
-    /// Handles device lost by clearing all textures and cached tiles.
-    /// The atlas will lazily recreate textures as needed on subsequent frames.
+    /// Handles device lost by clearing all textures and cached tiles, for every window that
+    /// shares them. The atlas will lazily recreate textures as needed on subsequent frames.
     pub fn handle_device_lost(&self, context: &WgpuContext) {
-        self.0.lock().clear(|textures| {
+        self.shared.clear(|textures| {
             textures.device = context.device.clone();
             textures.queue = context.queue.clone();
             textures.color_texture_format = context.color_texture_format();
-            textures.storage = WgpuAtlasStorage::default();
-            textures.pending_uploads.clear();
         });
     }
 }
@@ -117,11 +222,47 @@ impl PlatformAtlas for WgpuAtlas {
         key: AtlasKey,
         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>> {
-        self.0.lock().get_or_insert_with(key, build)
+        let mut tiles = self.tiles.lock();
+        tiles.sync(self.shared.generation());
+        if let Some(tile) = tiles.by_key.get(&key) {
+            return Ok(Some(*tile));
+        }
+        let mut state = self.shared.state.lock();
+        let tile = if let Some(shared) = state.tiles_by_key.get_mut(&key) {
+            shared.windows += 1;
+            shared.tile
+        } else {
+            let Some((size, bytes)) = build()? else {
+                return Ok(None);
+            };
+            let tile = state.textures.insert(key.texture_kind(), size, &bytes)?;
+            state
+                .tiles_by_key
+                .insert(key.clone(), SharedTile { tile, windows: 1 });
+            tile
+        };
+        drop(state);
+        tiles.by_key.insert(key, tile);
+        Ok(Some(tile))
     }
 
     fn remove(&self, key: &AtlasKey) {
-        self.0.lock().remove(key);
+        let mut tiles = self.tiles.lock();
+        tiles.sync(self.shared.generation());
+        if tiles.by_key.remove(key).is_some() {
+            self.shared.state.lock().release(key);
+        }
+    }
+}
+
+impl Drop for WgpuAtlas {
+    fn drop(&mut self) {
+        let tiles = self.tiles.get_mut();
+        tiles.sync(self.shared.generation());
+        let mut state = self.shared.state.lock();
+        for key in tiles.by_key.keys() {
+            state.release(key);
+        }
     }
 }
 
@@ -499,6 +640,55 @@ mod tests {
         atlas.remove(&big_key_a);
         let tile_b = insert(big_key_b, big);
         assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
+        Ok(())
+    }
+
+    #[test]
+    fn a_shared_tile_stays_until_every_window_lets_go() -> anyhow::Result<()> {
+        let (device, queue) = test_device_and_queue()?;
+        let first = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
+        let second = WgpuAtlas::from_shared(Arc::clone(first.shared()));
+        let third = WgpuAtlas::from_shared(Arc::clone(first.shared()));
+        let key = AtlasKey::Image(RenderImageParams {
+            image_id: ImageId(1),
+            frame_index: 0,
+        });
+        let built = std::cell::Cell::new(0);
+        let insert = |atlas: &WgpuAtlas| {
+            atlas
+                .get_or_insert_with(key.clone(), &mut || {
+                    built.set(built.get() + 1);
+                    let size = Size {
+                        width: DevicePixels(1),
+                        height: DevicePixels(1),
+                    };
+                    Ok(Some((size, Cow::Owned(vec![0; 4]))))
+                })
+                .expect("allocation should succeed")
+                .expect("callback returns Some")
+        };
+
+        let texture = insert(&first).texture_id;
+        insert(&second);
+        insert(&second);
+        assert_eq!(built.get(), 1, "the windows share the tile");
+
+        third.remove(&key);
+        first.remove(&key);
+        first.remove(&key);
+        assert!(second.get_texture_info(texture).is_some(), "the second window uses it");
+        drop(second);
+        assert!(first.get_texture_info(texture).is_none(), "nobody does");
+
+        insert(&first);
+        insert(&third);
+        third.clear();
+        assert!(first.get_texture_info(texture).is_none());
+        drop(third);
+        insert(&first);
+        assert_eq!(built.get(), 3, "a cleared tile is built again");
+        first.remove(&key);
+        assert!(first.get_texture_info(texture).is_none());
         Ok(())
     }
 

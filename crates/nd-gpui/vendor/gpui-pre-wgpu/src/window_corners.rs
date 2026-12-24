@@ -2,7 +2,9 @@
 //! embedder textures and backdrops included, which no element's own radius can.
 
 use gpui::{DevicePixels, Size};
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, sync::Arc};
+
+use crate::wgpu_renderer::SharedPipelines;
 
 pub(crate) const SHADER: &str = r#"
 struct Params {
@@ -38,14 +40,19 @@ fn fs(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 
 const PARAMS_SIZE: u64 = 32;
 
-pub(crate) struct WindowCorners {
+pub(crate) struct CornersPipeline {
+    layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+}
+
+pub(crate) struct WindowCorners {
+    pipeline: Arc<CornersPipeline>,
     params: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
 }
 
-impl WindowCorners {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+impl CornersPipeline {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("window_corners_layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -102,6 +109,13 @@ impl WindowCorners {
             multiview_mask: None,
             cache: None,
         });
+        Self { layout, pipeline }
+    }
+}
+
+impl WindowCorners {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, shared: &SharedPipelines) -> Self {
+        let pipeline = shared.window_corners.get(format, || CornersPipeline::new(device, format));
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("window_corners_params"),
             size: PARAMS_SIZE,
@@ -110,7 +124,7 @@ impl WindowCorners {
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("window_corners_bind_group"),
-            layout: &layout,
+            layout: &pipeline.layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: params.as_entire_binding(),
@@ -137,7 +151,7 @@ impl WindowCorners {
         let ([fw, fh], [dw, dh]) = (pair(frame), pair(drawable));
         let params = [fw, fh, dw, dh, radius.min(dw / 2.).min(dh / 2.), 0., 0., 0.];
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(&self.pipeline.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.draw(0..24, 0..1);
     }
