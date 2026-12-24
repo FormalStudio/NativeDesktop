@@ -629,6 +629,11 @@ impl Inner {
             app.drain_events();
             (app.needs_frame(), feedback)
         };
+        for (id, taken) in self.backend.settled_drops.take() {
+            if let Some(handle) = self.backend.window_handle(id) {
+                let _ = handle.update(cx, |_, window, _| window.settle_file_drop(taken));
+            }
+        }
         self.sync_windows(cx);
         // Those sent to the windows it just opened.
         self.window_commands(cx);
@@ -1692,8 +1697,7 @@ impl Inner {
                 let mut external = entering.external_drag.borrow_mut();
                 let entered = (!std::mem::replace(&mut external.active, true)).then(|| {
                     external.paths = event.drag(cx).paths().to_vec();
-                    let ids = external.paths.iter().map(|p| p.to_string_lossy().into_owned());
-                    nd_ui::DragItem::many(nd_ui::DragItem::FILES, ids)
+                    nd_ui::DragItem::many(nd_ui::DragItem::FILES, file_ids(&external.paths))
                 });
                 external.over = Some(id);
                 if external.moved.replace((id, at, modifiers)).is_some() {
@@ -1995,6 +1999,12 @@ struct HostGlobal(#[allow(dead_code)] GpuiHost);
 
 impl gpui::Global for HostGlobal {}
 
+/// Files as a drag carries them, as text. A path that is not is left out: made text, it could name
+/// another file.
+fn file_ids(paths: &[std::path::PathBuf]) -> impl Iterator<Item = String> {
+    paths.iter().filter_map(|p| p.to_str().map(str::to_owned))
+}
+
 /// Ends an outside file drag on its release, and brings the files of one released before they were
 /// known. Window-wide listeners, since GPUI's own drop and release listeners on the root never fire
 /// under an occluding part (the tab bar).
@@ -2022,14 +2032,12 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                     gpui::FileDropEvent::Arrived(paths) => {
                         let Some((window, at)) = held.held_at.take() else { return };
                         let paths = paths.as_ref().map(|p| p.paths().to_vec());
-                        let files = paths
-                            .as_ref()
-                            .map(|paths| paths.iter().map(|p| p.to_string_lossy().into_owned().into()).collect());
+                        let files = paths.as_deref().map(|paths| file_ids(paths).map(Into::into).collect());
                         let listener = held.state.borrow().file_drop_listener.clone();
                         held.defer(move |app| {
                             app.held_files(files, move |_| {
-                                if let (Some(listener), Some(paths)) = (listener, paths) {
-                                    listener(window, paths, (at.x, at.y));
+                                if let Some((f, paths)) = listener.zip(paths) {
+                                    f(window, paths, (at.x, at.y));
                                 }
                             });
                         });
@@ -2048,16 +2056,20 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                 let window = external.over.unwrap_or(id);
                 let at = point_of(event.position);
                 let listener = backend.state.borrow().file_drop_listener.clone();
+                let settled = backend.settled_drops.clone();
                 backend.defer(move |app| {
                     if let Some((w, p, _)) = external.moved {
                         app.drag_moved(w, p);
                     }
-                    if app.drag_released(window, at) {
+                    app.drag_moved(window, at);
+                    let refused = app.drag_refused();
+                    if app.drag_released(window, at) || refused {
                         return;
                     }
                     if let Some(listener) = listener {
                         listener(window, external.paths, (at.x, at.y));
                     }
+                    settled.borrow_mut().push((window, false));
                 });
             });
         },

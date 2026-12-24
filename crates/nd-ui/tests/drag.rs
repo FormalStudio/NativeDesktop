@@ -473,19 +473,29 @@ struct Browser {
     log: Log,
     folder: Rc<std::cell::Cell<&'static str>>,
     trash: Rc<std::cell::Cell<bool>>,
+    /// What the folder "later" has yet to answer.
+    answer: Rc<RefCell<Option<DropAnswer>>>,
 }
 
 impl Render for Browser {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let (page, trash, folder) = (self.log.clone(), self.log.clone(), self.folder.clone());
+        let kept = self.answer.clone();
         v_flex()
             .size_full()
             .child(div().id("page").w_full().h(px(100.)).accepts_drops([DragItem::FILES]).on_drop_files(
                 move |e, files, window, cx| {
                     let (page, folder) = (page.clone(), folder.get());
                     let (at, control) = (e.local.y, e.modifiers.control);
-                    files.then(window, cx, move |item, _, _| {
+                    let (lost, kept) = (page.clone(), kept.clone());
+                    files.if_lost(move |_, _| lost.borrow_mut().push(format!("{folder} got nothing")));
+                    files.then(window, cx, move |item, answer, _, _| {
                         page.borrow_mut().push(format!("{:?} into {folder} at {at} copy {control}", item.ids));
+                        match folder {
+                            "full" => {}
+                            "later" => *kept.borrow_mut() = Some(answer),
+                            _ => answer.taken(),
+                        }
                     });
                 },
             ))
@@ -510,7 +520,9 @@ fn a_drop_that_waits_for_its_files_stays_where_it_was_let_go() {
     let (folder, trash) = (Rc::new(std::cell::Cell::new("alpha")), Rc::new(std::cell::Cell::new(true)));
     let (l, f, t) = (log.clone(), folder.clone(), trash.clone());
     let mut cx = TestApp::new();
-    let w = cx.open_window(SIZE, move |_, cx| cx.new(|_| Browser { log: l, folder: f, trash: t })).id();
+    let w = cx
+        .open_window(SIZE, move |_, cx| cx.new(|_| Browser { log: l, folder: f, trash: t, answer: Rc::default() }))
+        .id();
     cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
     let nowhere = |log: &Log| {
         let log = log.clone();
@@ -570,5 +582,175 @@ fn a_drop_that_waits_for_its_files_stays_where_it_was_let_go() {
     cx.drain_events();
     cx.held_files(files(), nowhere(&log));
     cx.drain_events();
-    assert!(take(&log).is_empty(), "files that never came end the drop");
+    assert_eq!(take(&log), ["beta got nothing"], "files that never came end the drop");
+}
+
+/// The app files come from can delete the ones it hears were moved, so it hears so only of files
+/// something took.
+#[test]
+fn the_source_of_a_drop_hears_whether_its_files_were_taken() {
+    let log: Log = Rc::default();
+    let (folder, trash) = (Rc::new(std::cell::Cell::new("alpha")), Rc::new(std::cell::Cell::new(true)));
+    let answer: Rc<RefCell<Option<DropAnswer>>> = Rc::default();
+    let (l, f, t, a) = (log.clone(), folder.clone(), trash.clone(), answer.clone());
+    let mut cx = TestApp::new();
+    let w = cx.open_window(SIZE, move |_, cx| cx.new(|_| Browser { log: l, folder: f, trash: t, answer: a })).id();
+    cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
+    let files = || Some(vec!["/a".into()]);
+    let (page, onto_trash, below) = (Point { x: 5., y: 60. }, Point { x: 5., y: 150. }, Point { x: 5., y: 250. });
+
+    for (into, at, taken) in [("alpha", page, true), ("full", page, false), ("alpha", onto_trash, true)] {
+        folder.set(into);
+        cx.refresh_window(w);
+        cx.run_until_idle();
+        cx.begin_external_drag(w, DragItem::many(DragItem::FILES, ["/a"]));
+        assert!(cx.drag_released(w, at));
+        assert!(cx.backend_mut().take_settled().is_empty(), "not before the target has heard of them");
+        cx.drain_events();
+        assert_eq!(cx.backend_mut().take_settled(), [taken], "known, into {into} at {at:?}");
+
+        cx.hold_drop(w, at, KeyModifiers::default());
+        cx.drain_events();
+        assert!(cx.backend_mut().take_settled().is_empty());
+        cx.held_files(files(), |_| ());
+        cx.drain_events();
+        assert_eq!(cx.backend_mut().take_settled(), [taken], "awaited, into {into} at {at:?}");
+    }
+    folder.set("later");
+    cx.refresh_window(w);
+    cx.run_until_idle();
+    for taken in [true, false] {
+        cx.begin_external_drag(w, DragItem::many(DragItem::FILES, ["/a"]));
+        assert!(cx.drag_released(w, page));
+        cx.drain_events();
+        assert!(cx.backend_mut().take_settled().is_empty(), "the folder has yet to say");
+        let answer = answer.take().unwrap();
+        if taken {
+            answer.taken();
+        }
+        drop(answer);
+        cx.drain_events();
+        assert_eq!(cx.backend_mut().take_settled(), [taken]);
+    }
+    let heard = Rc::new(std::cell::Cell::new(false));
+    let h = heard.clone();
+    cx.hold_drop(w, below, KeyModifiers::default());
+    cx.held_files(files(), move |_| h.set(true));
+    cx.drain_events();
+    assert!(heard.get());
+    assert_eq!(cx.backend_mut().take_settled(), [false], "no target there to take them");
+
+    cx.hold_drop(w, onto_trash, KeyModifiers::default());
+    cx.drain_events();
+    trash.set(false);
+    cx.refresh_window(w);
+    cx.run_until_idle();
+    cx.held_files(files(), |_| ());
+    cx.drain_events();
+    assert_eq!(cx.backend_mut().take_settled(), [false], "the target went before the files came");
+}
+
+/// Targets that fill one another, as a list fills the view around it.
+struct Shells(Log);
+
+impl Render for Shells {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        (0..8).rev().fold(div().size_full(), |inside, n| {
+            let log = self.0.clone();
+            div()
+                .id(format!("shell-{n}"))
+                .size_full()
+                .accepts_drops([DragItem::FILES])
+                .on_drop(move |_: &Dropped, _, _| log.borrow_mut().push(format!("shell {n}")))
+                .child(inside)
+        })
+    }
+}
+
+#[test]
+fn the_innermost_of_targets_of_one_size_takes_the_drop() {
+    let log: Log = Rc::default();
+    let l = log.clone();
+    let mut cx = TestApp::new();
+    let w = cx.open_window(SIZE, move |_, cx| cx.new(|_| Shells(l))).id();
+    cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
+    cx.begin_external_drag(w, DragItem::many(DragItem::FILES, ["/a"]));
+    assert!(cx.drag_released(w, Point { x: 5., y: 60. }));
+    cx.drain_events();
+    assert_eq!(take(&log), ["shell 7"]);
+}
+
+/// Folders in folders, each shown where the last one was.
+struct Nested {
+    depth: usize,
+    log: Log,
+}
+
+impl Render for Nested {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (depth, log) = (self.depth, self.log.clone());
+        div().size_full().child(
+            div()
+                .id(format!("folder-{depth}"))
+                .size_full()
+                .accepts_drops([DragItem::FILES])
+                .on_drop(move |_: &Dropped, _, _| log.borrow_mut().push(format!("into {depth}")))
+                .on_spring_load(cx.listener(|this, _: &SpringLoaded, _, cx| {
+                    this.log.borrow_mut().push(format!("opens {}", this.depth));
+                    this.depth += 1;
+                    cx.notify();
+                })),
+        )
+    }
+}
+
+fn open_nested() -> (TestApp, Log, WindowId) {
+    let log: Log = Rc::default();
+    let l = log.clone();
+    let mut cx = TestApp::new();
+    let w = cx.open_window(SIZE, move |_, cx| cx.new(|_| Nested { depth: 0, log: l })).id();
+    cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
+    cx.begin_external_drag(w, DragItem::new(DragItem::FILES, "/a"));
+    cx.drag_moved(w, Point { x: 50., y: 50. });
+    cx.drain_events();
+    (cx, log, w)
+}
+
+#[test]
+fn a_folder_that_opened_under_a_still_pointer_opens_no_other() {
+    let (mut cx, log, w) = open_nested();
+    frames(&mut cx, 4.);
+    assert_eq!(take(&log), ["opens 0"]);
+    assert!(!cx.needs_frame(), "no clock runs for the folder that came under the pointer");
+    // A window reports the pointer again after each layout.
+    for _ in 0..3 {
+        cx.drag_moved(w, Point { x: 50., y: 50. });
+        cx.drain_events();
+        frames(&mut cx, 1.);
+    }
+    assert!(take(&log).is_empty());
+    assert!(cx.drag_released(w, Point { x: 50., y: 50. }));
+    cx.drain_events();
+    assert_eq!(take(&log), ["into 1"], "the drop is on what is under the pointer, as in Files");
+}
+
+#[test]
+fn the_next_folder_opens_once_the_pointer_has_really_moved() {
+    let (mut cx, log, w) = open_nested();
+    frames(&mut cx, 1.);
+    assert_eq!(take(&log), ["opens 0"]);
+    for (x, y) in [(53., 50.), (58., 58.)] {
+        cx.drag_moved(w, Point { x, y });
+        cx.drain_events();
+        frames(&mut cx, 2.);
+        assert!(take(&log).is_empty(), "a hand that shakes is no move");
+    }
+    cx.drag_moved(w, Point { x: 59., y: 50. });
+    cx.drain_events();
+    frames(&mut cx, SPRING_LOAD_DELAY - 0.2);
+    assert!(take(&log).is_empty(), "the time starts over");
+    frames(&mut cx, 0.4);
+    assert_eq!(take(&log), ["opens 1"]);
+    frames(&mut cx, 3.);
+    assert!(take(&log).is_empty());
 }

@@ -32,9 +32,14 @@ for _ in {1..100}; do
     sleep .05
 done
 test -S "$XDG_RUNTIME_DIR/nd-test"
-WAYLAND_DEBUG=client timeout 60 dbus-run-session -- "$target/debug/examples/drag_out" 2>"$run/protocol.log"
-cat "$run/compositor.log"
+WAYLAND_DEBUG=client timeout 60 dbus-run-session -- "$target/debug/examples/drag_out" 2>"$run/protocol.log" >"$run/app.log"
+cat "$run/compositor.log" "$run/app.log"
 # A press the compositor took over drags nothing once the pointer is back.
-test "$(grep -c '^drag ' "$run/compositor.log")" = 1
+test "$(grep -c '^drag ' "$run/compositor.log")" = 3
 grep -q '^drag after press 2: .*text/uri-list.*text/plain' "$run/compositor.log"
+# The right button does not end what the left one holds past the window's edge.
+grep -Eq '^first Ended at 4[89][0-9]' "$run/app.log"
+# A drag that ends while another window's runs is over: the next click selects.
+grep -q '^first selects \[2\]' "$run/app.log"
+grep -q '^second selects \[4\]' "$run/app.log"
 echo ND_DRAG_OUT_OK

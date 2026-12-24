@@ -2657,6 +2657,11 @@ impl PlatformWindow for WaylandWindow {
         self.borrow_mut().takes_file_moves = takes;
     }
 
+    fn settle_file_drop(&self, taken: bool) {
+        let client = self.borrow().client.clone();
+        client.settle_file_drop(&self.0, taken);
+    }
+
     fn start_window_resize(&self, edge: gpui::ResizeEdge) {
         let state = self.borrow();
         if let Some(toplevel) = state.surface_state.toplevel() {

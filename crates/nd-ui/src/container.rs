@@ -48,6 +48,12 @@ impl<P: AnyProps> ContainerElement<P> {
         self
     }
 
+    /// The widget takes no drop of the item on the slot, nor springs open there: a drag's own rows.
+    pub fn refuses_drops(mut self, f: impl Fn(&crate::DragItem, &crate::DropSlot) -> bool + 'static) -> Self {
+        self.drag.refuses = Some(Rc::new(f));
+        self
+    }
+
     /// A drag it takes was dropped on it; see [`Div::on_drop_files`](crate::Div::on_drop_files).
     pub fn on_drop_files(
         self,
@@ -55,7 +61,7 @@ impl<P: AnyProps> ContainerElement<P> {
     ) -> Self {
         let f = Rc::new(f);
         let held = f.clone();
-        self.on(move |e: &crate::Dropped, window, cx| f(e, &crate::DropFiles::known(e.item.clone()), window, cx))
+        self.on(move |e: &crate::Dropped, window, cx| crate::drag::hear_files(e, &*f, window, cx))
             .on(move |e: &crate::DropHeld, window, cx| held(&e.drop, &e.files, window, cx))
     }
 

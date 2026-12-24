@@ -3414,9 +3414,16 @@ impl Window {
     }
 
     /// Files dropped on this window may be moved, not only copied: the drop's modifiers say which
-    /// the source and the keys ask for (Wayland).
+    /// the source and the keys ask for (Wayland). Each drop then waits for
+    /// [`Window::settle_file_drop`].
     pub fn set_takes_file_moves(&self, takes: bool) {
         self.platform_window.set_takes_file_moves(takes);
+    }
+
+    /// Whether the files last dropped on this window were `taken`. The app they come from can
+    /// delete what it hears was moved, and hears it only of files that were.
+    pub fn settle_file_drop(&self, taken: bool) {
+        self.platform_window.settle_file_drop(taken);
     }
 
     /// Called once per compositor configure, in order, as it arrives (Wayland and X11). A later
@@ -6355,6 +6362,11 @@ impl Window {
                 }
                 FileDropEvent::Submit { position } => {
                     cx.activate(true);
+                    // A drag of our own back in its window says nothing of files.
+                    let drag = cx.active_drag.as_ref();
+                    if !drag.is_some_and(|drag| drag.value.is::<crate::ExternalPaths>()) {
+                        self.platform_window.settle_file_drop(drag.is_some());
+                    }
                     self.mouse_position = position;
                     PlatformInput::MouseUp(MouseUpEvent {
                         button: MouseButton::Left,

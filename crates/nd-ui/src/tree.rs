@@ -562,6 +562,10 @@ impl Tree {
         self.nodes.get(&node).is_some_and(|n| n.drag.springs)
     }
 
+    pub(crate) fn refuses(&self, node: NodeId, item: &crate::DragItem, slot: &crate::DropSlot) -> bool {
+        self.nodes.get(&node).and_then(|n| n.drag.refuses.as_ref()).is_some_and(|refuses| refuses(item, slot))
+    }
+
     /// Whether `node` is `ancestor` or inside it.
     pub(crate) fn within(&self, node: NodeId, ancestor: NodeId) -> bool {
         let mut at = Some(node);

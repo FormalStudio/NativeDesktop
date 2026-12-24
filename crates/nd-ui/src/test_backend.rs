@@ -50,6 +50,7 @@ pub struct TestBackend {
     commands: Vec<(WindowId, crate::backend::WindowCommand)>,
     windows: HashMap<WindowId, Rect>,
     previews: Vec<(NodeId, crate::DragPreview)>,
+    settled: Vec<bool>,
     /// The windows opened so far, when the test opens them itself.
     hosted: Option<HashSet<WindowId>>,
 }
@@ -78,6 +79,7 @@ impl TestBackend {
             commands: Vec::new(),
             windows: HashMap::new(),
             previews: Vec::new(),
+            settled: Vec::new(),
             hosted: None,
         }
     }
@@ -90,6 +92,11 @@ impl TestBackend {
     /// Drag previews asked for so far: the source and what its picture does.
     pub fn previews(&self) -> &[(NodeId, crate::DragPreview)] {
         &self.previews
+    }
+
+    /// Whether the files of each drop from outside were taken, since the last call.
+    pub fn take_settled(&mut self) -> Vec<bool> {
+        std::mem::take(&mut self.settled)
     }
 
     /// The node's frame from the window's top-left, from the frames layout gave it and its
@@ -467,6 +474,10 @@ impl Backend for TestBackend {
 
     fn drag_preview(&mut self, _window: WindowId, node: NodeId, preview: crate::DragPreview, _reduce: bool) {
         self.previews.push((node, preview));
+    }
+
+    fn settle_file_drop(&mut self, _window: WindowId, taken: bool) {
+        self.settled.push(taken);
     }
 
     /// A button answers clicks the way its native control would, by emitting [`ClickEvent`].

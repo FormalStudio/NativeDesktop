@@ -72,12 +72,17 @@ before it has. The drop belongs to what was under the pointer at the release: `D
 there once the files are known, or nowhere when that element, row or window has gone by then.
 Where the drop goes can depend on what the window shows (the folder a list is on), so an app
 that navigates uses `.on_drop_files(|e, files, ..| ..)` instead. It runs at the release; read the
-destination there and leave the rest to `files.then(window, cx, |item, ..| ..)`.
+destination there and leave the rest to `files.then(window, cx, |item, answer, ..| ..)`. The files
+have ten seconds from the release to arrive; `files.if_lost(|window, cx| ..)` runs when they do not.
 
 `WindowOptions::takes_file_moves()` tells the other app that its files may be moved. The drop's
-`modifiers` then say what was asked for: `control` for a copy, which is also what a source that
-only lets its files be copied gives. Without it a drop on Wayland is always a copy to the other
-app, and its `modifiers` are empty.
+`modifiers` then say what was asked for: `control` for a copy, which is also what a source that only
+lets its files be copied gives. The other app may delete files it hears were moved, so it hears that
+only once `answer.taken()` is called: call it when your move is done, and drop the answer when the
+files stay or you copied them on your own account. No answer within ten seconds counts as files that
+stayed, and so does a drop that only `FileDrop` or a text area heard of. A plain `.on_drop` handler
+takes the files by running. Without `takes_file_moves()` a drop on Wayland is always a copy to the
+other app, and its `modifiers` are empty.
 
 Lists, source lists and tab strips take drops on their parts. A list's drop names the row under
 the pointer (see [virtualization](virtualization.md)). `source_list(..).drops_onto_rows()` lands
@@ -95,12 +100,14 @@ the element. `tile_grid(..).fixed_order()` uses it: a sorted grid's tiles drag o
 tiles and sidebar rows without reordering.
 
 `.on_spring_load(|e: &SpringLoaded, ..| ..)` on a target, a source list or a list opens it when a
-drag rests over it for `SPRING_LOAD_DELAY` (0.7 s, half a second on Adwaita): navigate into a folder tile, expand a
-sidebar folder. It fires once per stay, and again only after the drag leaves and comes back; on
-a source list each row is its own stay, named in `e.slot`. A list's handler gets the row's key. A target never hears a drag of
-itself or of an element inside it. When the folder replaces the page the drag came from, the
-drag carries on from the window's pointer and still drops. On the GPUI backend a drag held
-within 30 points of the edge of a scroll view, a list or a source list scrolls it that way,
+drag rests over it for `SPRING_LOAD_DELAY` (0.7 s, half a second on Adwaita): navigate into a folder
+tile, expand a sidebar folder. It fires once per stay, and again only after the drag leaves and
+comes back. What comes under a pointer at rest, because the folder opened or the list was sorted,
+does not open until the pointer has moved over eight points, though a drop does land on it. On a
+source list each row is its own stay, named in `e.slot`. A list's handler gets the row's key. A target
+never hears a drag of itself or of an element inside it. When the folder replaces the page the drag
+came from, the drag carries on from the window's pointer and still drops. On the GPUI backend a drag
+held within 30 points of the edge of a scroll view, a list or a source list scrolls it that way,
 sideways too.
 
 Rows of a list drag files out of the app with `.drag_out_files(..)` (see

@@ -369,6 +369,10 @@ pub trait Backend: Any {
         crate::SPRING_LOAD_DELAY
     }
 
+    /// The files another app dropped on `window` were `taken`, or nothing there took them: that app
+    /// hears a move as done only when they were.
+    fn settle_file_drop(&mut self, _window: WindowId, _taken: bool) {}
+
     /// Shows, moves, lands or takes away the picture of `node` of `window` that a drag carries
     /// (see [`DragPreview`](crate::DragPreview)). Under `reduce` motion nothing scales or
     /// travels: the picture fades in and out where it is.

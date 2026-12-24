@@ -14,21 +14,35 @@ and the one it moves to.
 
 - Files dropped on a Wayland window land where they are let go. When the pointer came to rest before
   nd had read which files were dragged, they went to where the drag had entered the window. A
-  drop let go before that read was over did nothing. It now waits up to ten seconds for it and
-  stays with the element or row it was let go on; `.on_drop_files` lets an app settle the
-  destination at the release.
+  drop let go before that read was over did nothing. It now waits for it, up to ten seconds from the
+  release, and stays with the element or row it was let go on; `.on_drop_files` lets an app settle
+  the destination at the release, and its `files.if_lost` runs when the files never came.
 
 - `WindowOptions::takes_file_moves()` offers other Wayland apps to move their files as well as copy
   them. The drop's modifiers then hold Control when the user, or the other app, asked for a copy.
+  `files.then` hands the app a `DropAnswer`: the other app hears that its files were moved, and can
+  delete them, only once `answer.taken()` was called. A drop whose target is gone, or whose files
+  come too late, is given back, and so is one that only `FileDrop` or a text area heard of.
 
-- A drag held near the edge of a scroll view or a list scrolls it (GPUI backend), and
-  `list(..).on_spring_load` opens the folder a drag rests on. The delay is half a second on Adwaita,
-  as in Files.
+- A drag held near the edge of a scroll view or a list scrolls it. This is in the GPUI backend, so
+  Windows and macOS apps on it scroll too, not only Linux ones.
+
+- `list(..).on_spring_load` opens the folder a drag rests on, on every platform; Trove uses it on
+  Linux, macOS and Windows. As in Files, a drag at rest opens one folder: the next needs the pointer
+  to move over eight points first, and a drop lands on the row that came under the pointer. The
+  delay is half a second on Adwaita. Spring-loaded `div`s and source lists follow the same rule.
+
+- A list with `.drop_on` takes no drop on a row the drag carries, and does not open it. A file
+  manager's folder dropped on itself, or on another folder dragged with it, stays where it is.
+
+- Of drop targets that fill one another the innermost takes the drop. Files dropped where a target
+  refuses them no longer reach `FileDrop`.
 
 - What a list shows while it is empty (`.empty(..)`) takes the drops the list does.
 
 - `trash:///` and other URLs that are no local files are left out of a drop. nd took their path for
-  one on the disk.
+  one on the disk. So are a `file:` URL with an unescaped `#` or `?`, which was cut there, and a
+  name that is not UTF-8, which could have named another file.
 
 - Files dragged to another app on Wayland are also offered as text (their paths) and through the
   document portal, which Flatpak apps need. Files dragged in from a sandboxed app come through the

@@ -874,7 +874,7 @@ impl Div {
     ) -> Self {
         let f = Rc::new(f);
         let held = f.clone();
-        self.on(move |e: &crate::Dropped, window, cx| f(e, &crate::DropFiles::known(e.item.clone()), window, cx))
+        self.on(move |e: &crate::Dropped, window, cx| crate::drag::hear_files(e, &*f, window, cx))
             .on(move |e: &crate::DropHeld, window, cx| held(&e.drop, &e.files, window, cx))
     }
 
@@ -1119,7 +1119,7 @@ impl<P: AnyProps> NativeElement<P> {
     ) -> Self {
         let f = Rc::new(f);
         let held = f.clone();
-        self.on(move |e: &crate::Dropped, window, cx| f(e, &crate::DropFiles::known(e.item.clone()), window, cx))
+        self.on(move |e: &crate::Dropped, window, cx| crate::drag::hear_files(e, &*f, window, cx))
             .on(move |e: &crate::DropHeld, window, cx| held(&e.drop, &e.files, window, cx))
     }
 

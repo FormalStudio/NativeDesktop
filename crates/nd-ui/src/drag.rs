@@ -24,6 +24,7 @@ use nd_core::{NodeId, Point, Rect, Size, WindowId};
 use nd_gesture::{GesturePhase, KeyModifiers};
 use nd_gpui::gpui::SharedString;
 
+use crate::events::EventQueue;
 use crate::{App, Window};
 
 /// What is dragged: an app-defined kind targets filter on, and the dragged things' ids. `id` is
@@ -103,11 +104,57 @@ pub struct Dropped {
     pub modifiers: KeyModifiers,
 }
 
-type TakeFiles = Box<dyn FnOnce(&DragItem, &mut Window, &mut App)>;
+/// What the app that dropped files hears of them: that they were taken, or, once every copy of this
+/// is gone without [`taken`](Self::taken), that they were not. That app can delete files it hears
+/// were moved, so a target that moves them itself answers when it has. An answer that takes over
+/// ten seconds is one that they were not. Nothing hears it of a drag of the app's own.
+#[derive(Clone)]
+pub struct DropAnswer(Rc<Unanswered>);
+
+struct Unanswered(RefCell<Option<(EventQueue, WindowId)>>);
+
+impl DropAnswer {
+    fn new(asks: Option<(EventQueue, WindowId)>) -> Self {
+        Self(Rc::new(Unanswered(RefCell::new(asks))))
+    }
+
+    pub fn taken(&self) {
+        self.0.answer(true);
+    }
+}
+
+impl Unanswered {
+    fn answer(&self, taken: bool) {
+        if let Some((events, window)) = self.0.take() {
+            events.push_call(window, Box::new(move |_, cx| cx.backend.settle_file_drop(window, taken)));
+        }
+    }
+}
+
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        self.answer(false);
+    }
+}
+
+impl std::fmt::Debug for DropAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DropAnswer").field("open", &self.0.0.borrow().is_some()).finish()
+    }
+}
+
+impl PartialEq for DropAnswer {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+type TakeFiles = Box<dyn FnOnce(&DragItem, DropAnswer, &mut Window, &mut App)>;
+type LostFiles = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 enum Files {
-    Known(DragItem),
-    Awaited(Option<TakeFiles>),
+    Known(DragItem, DropAnswer),
+    Awaited { take: Option<TakeFiles>, lost: Option<LostFiles> },
 }
 
 /// What a drop brought, which the app it comes from may not have named yet. Settle at once what
@@ -117,23 +164,50 @@ enum Files {
 pub struct DropFiles(Rc<RefCell<Files>>);
 
 impl DropFiles {
-    /// Files known already.
-    pub fn known(item: DragItem) -> Self {
-        Self(Rc::new(RefCell::new(Files::Known(item))))
+    fn known(item: DragItem, answer: DropAnswer) -> Self {
+        Self(Rc::new(RefCell::new(Files::Known(item, answer))))
+    }
+
+    fn awaited() -> Self {
+        Self(Rc::new(RefCell::new(Files::Awaited { take: None, lost: None })))
     }
 
     /// Runs `f` with what was dropped: now, or once it is known. Never, when the files do not come
-    /// or the window closes first.
-    pub fn then(&self, window: &mut Window, cx: &mut App, f: impl FnOnce(&DragItem, &mut Window, &mut App) + 'static) {
-        let item = match &mut *self.0.borrow_mut() {
-            Files::Known(item) => item.clone(),
-            Files::Awaited(take) => {
+    /// or the window closes first. Call it while the drop is handled.
+    pub fn then(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+        f: impl FnOnce(&DragItem, DropAnswer, &mut Window, &mut App) + 'static,
+    ) {
+        let (item, answer) = match &mut *self.0.borrow_mut() {
+            Files::Known(item, answer) => (item.clone(), answer.clone()),
+            Files::Awaited { take, .. } => {
                 *take = Some(Box::new(f));
                 return;
             }
         };
-        f(&item, window, cx);
+        f(&item, answer, window, cx);
     }
+
+    /// Runs `f` if the files are never known: the app they come from failed to name them, or did
+    /// not in time.
+    pub fn if_lost(&self, f: impl FnOnce(&mut Window, &mut App) + 'static) {
+        if let Files::Awaited { lost, .. } = &mut *self.0.borrow_mut() {
+            *lost = Some(Box::new(f));
+        }
+    }
+}
+
+/// Hands a drop whose files are known to a handler that answers itself whether it took them.
+pub(crate) fn hear_files(
+    drop: &Dropped,
+    f: &dyn Fn(&Dropped, &DropFiles, &mut Window, &mut App),
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let answer = cx.drop_answer.take().unwrap_or_else(|| DropAnswer::new(None));
+    f(drop, &DropFiles::known(drop.item.clone(), answer), window, cx);
 }
 
 /// Files were let go over the target before they were known. `drop` is where; its item has no
@@ -172,6 +246,10 @@ pub struct SpringLoaded {
 /// How long a drag stays over a spring-loaded target before it opens, in seconds. GNOME opens it
 /// after half a second, as Files does.
 pub const SPRING_LOAD_DELAY: f64 = 0.7;
+
+/// How far the pointer moves, along either axis, without a target that came under it by itself
+/// getting to open: GTK's drag threshold, which Files asks for.
+const SPRING_LOAD_SLACK: f32 = 8.;
 
 /// What the picture a drag carries does, for [`Backend::drag_preview`](crate::backend::Backend::drag_preview).
 /// Frames are in global screen points, top-left origin, at the source's own size.
@@ -218,8 +296,11 @@ pub struct DragSource {
     pub modifiers: KeyModifiers,
 }
 
+/// Whether an item stays off a slot of the target.
+pub(crate) type Refuses = Rc<dyn Fn(&DragItem, &DropSlot) -> bool>;
+
 /// What a node does in drags: the item it drags as, and the kinds it takes.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub(crate) struct DragSpec {
     pub item: Option<DragItem>,
     pub accepts: Vec<SharedString>,
@@ -227,6 +308,7 @@ pub(crate) struct DragSpec {
     pub lift: bool,
     /// It hears [`SpringLoaded`].
     pub springs: bool,
+    pub refuses: Option<Refuses>,
 }
 
 /// Where a lifted source was grabbed, from its top-left, and its size.
@@ -252,7 +334,11 @@ pub(crate) struct Session {
     source_window: WindowId,
     source: NodeId,
     native: bool,
+    /// Another app's, which hears whether its files were taken.
+    external: bool,
     over: Option<(WindowId, NodeId)>,
+    /// What is under the pointer takes drops, but not this one here.
+    refused: bool,
     /// Where the target over said the drop would land.
     slot: Option<DropSlot>,
     /// Where the pointer last was, in screen points.
@@ -262,6 +348,9 @@ pub(crate) struct Session {
     modifiers: KeyModifiers,
     lift: Option<Lift>,
     dwell: Option<Dwell>,
+    /// Where the pointer was, in screen points, as what is under it changed by itself (a folder
+    /// opened, a list was sorted). Nothing opens until the pointer has moved from there.
+    unmoved: Option<Point>,
     /// Where the pointer last was over a target, in that target window's coordinates: the
     /// frames of a drag over a target that springs look again from there, since what is under
     /// a still pointer changes when a folder opens.
@@ -286,13 +375,16 @@ impl App {
             source_window: window,
             source,
             native,
+            external: false,
             over: None,
+            refused: false,
             slot: None,
             screen: None,
             previewing: false,
             modifiers: KeyModifiers::default(),
             lift: None,
             dwell: None,
+            unmoved: None,
             last: None,
             scrolling: None,
         });
@@ -312,7 +404,9 @@ impl App {
     /// Whether a drag's frames have work: a spring-loaded target waiting out its delay, or a
     /// scroll view under its edge.
     pub(crate) fn drag_needs_frame(&self) -> bool {
-        self.drag.as_ref().is_some_and(|s| s.scrolling.is_some() || s.dwell.as_ref().is_some_and(|d| !d.sprung))
+        self.drag.as_ref().is_some_and(|s| {
+            s.scrolling.is_some() || s.unmoved.is_none() && s.dwell.as_ref().is_some_and(|d| !d.sprung)
+        })
     }
 
     /// Scrolls what the drag is held at the edge of, by as much as `seconds` take.
@@ -339,16 +433,17 @@ impl App {
         if let Some((window, at)) = session.last {
             let hit = self.target_at(window, at).map(|(n, local)| (window, n, at, local));
             if scrolled || hit.map(|h| h.1) != self.drag.as_ref().and_then(|s| s.over).map(|o| o.1) {
-                self.hover(hit);
+                self.hover(hit, false);
             }
         }
         let delay = self.backend.spring_load_delay();
-        let Some(session) = self.drag.as_mut() else { return };
+        let Some(session) = self.drag.as_mut().filter(|s| s.unmoved.is_none()) else { return };
         let Some(dwell) = session.dwell.as_mut().filter(|d| !d.sprung) else { return };
         if now - *dwell.since.get_or_insert(now) < delay {
             return;
         }
         dwell.sprung = true;
+        session.unmoved = session.screen;
         let node = dwell.node;
         let sprung = SpringLoaded { item: session.item.clone(), slot: session.slot.clone() };
         self.events().push(node, Box::new(sprung));
@@ -368,6 +463,9 @@ impl App {
             return;
         };
         self.begin_drag(window, root, item, false);
+        if let Some(session) = self.drag.as_mut() {
+            session.external = true;
+        }
     }
 
     pub fn is_dragging(&self) -> bool {
@@ -377,6 +475,11 @@ impl App {
     /// Whether the running drag is over a target that takes it.
     pub fn drag_has_target(&self) -> bool {
         self.drag.as_ref().is_some_and(|s| s.over.is_some())
+    }
+
+    /// Whether the running drag is over a target that takes its kind, but refused it there.
+    pub fn drag_refused(&self) -> bool {
+        self.drag.as_ref().is_some_and(|s| s.refused)
     }
 
     /// Escape ends the running drag, unless the backend owns it (its session takes the key).
@@ -391,13 +494,20 @@ impl App {
             return;
         };
         let Some(session) = self.drag.as_mut() else { return };
-        session.screen = Some(screen);
+        // A window reports the pointer again where it is when what is under it changes.
+        let moved = session.screen.replace(screen) != Some(screen);
+        if session
+            .unmoved
+            .is_some_and(|from| (screen.x - from.x).abs().max((screen.y - from.y).abs()) > SPRING_LOAD_SLACK)
+        {
+            session.unmoved = None;
+        }
         let target = if session.native { Some((window, at)) } else { self.window_at(screen, window) };
         let hit = target.and_then(|(w, p)| self.target_at(w, p).map(|(n, local)| (w, n, p, local)));
         if let Some(session) = self.drag.as_mut() {
             session.last = target;
         }
-        self.hover(hit);
+        self.hover(hit, moved);
         let now = self.now();
         let scrolls = self.drag_scroll(0.);
         if let Some(session) = self.drag.as_mut() {
@@ -426,7 +536,7 @@ impl App {
 
     /// The pointer of a drag the backend owns left every window.
     pub fn drag_exited(&mut self) {
-        self.hover(None);
+        self.hover(None, true);
         if let Some(session) = self.drag.as_mut() {
             session.last = None;
             session.scrolling = None;
@@ -441,7 +551,7 @@ impl App {
             let slot = self.backend.drop_slot(node, Some(at), &item);
             let _ = self.backend.drop_slot(node, None, &item);
             let drop = Dropped { item, position: at, local, source_window: window, slot, modifiers };
-            let held = DropHeld { drop, files: DropFiles(Rc::new(RefCell::new(Files::Awaited(None)))) };
+            let held = DropHeld { drop, files: DropFiles::awaited() };
             self.events().push(node, Box::new(held.clone()));
             (node, held)
         });
@@ -449,26 +559,65 @@ impl App {
     }
 
     /// The files of the last [`App::hold_drop`], or `None` when they never came. They go to what
-    /// they were let go on, or nowhere if it has left the window; `unclaimed` runs when nothing
+    /// they were let go on, or nowhere if it has left the window. `unclaimed` runs when nothing
     /// there takes files.
     pub fn held_files(&mut self, files: Option<Vec<SharedString>>, unclaimed: impl FnOnce(&mut App) + 'static) {
-        let Some((held, files)) = self.held_drop.take().zip(files) else { return };
-        let item = DragItem::many(DragItem::FILES, files);
+        let Some(held) = self.held_drop.take() else { return };
+        let window = held.window;
         // Behind the target's `DropHeld`, which can still be in the queue.
         self.events().push_call(
-            held.window,
-            Box::new(move |window, cx| {
-                let Some((node, DropHeld { drop, files })) = held.on else { return unclaimed(cx) };
-                let take = match &mut *files.0.borrow_mut() {
-                    Files::Awaited(take) => take.take(),
-                    Files::Known(_) => None,
+            window,
+            Box::new(move |handle, cx| {
+                let Some(files) = files else {
+                    let lost = held.on.and_then(|(_, held)| match &mut *held.files.0.borrow_mut() {
+                        Files::Awaited { lost, .. } => lost.take(),
+                        Files::Known(..) => None,
+                    });
+                    if let Some(lost) = lost {
+                        lost(handle, cx);
+                    }
+                    return;
                 };
-                if let Some(take) = take {
-                    return take(&item, window, cx);
+                let item = DragItem::many(DragItem::FILES, files);
+                let answer = DropAnswer::new(Some((cx.events().clone(), window)));
+                let Some((node, DropHeld { drop, files })) = held.on else {
+                    unclaimed(cx);
+                    return;
+                };
+                let take = match &mut *files.0.borrow_mut() {
+                    Files::Awaited { take, .. } => take.take(),
+                    Files::Known(..) => None,
+                };
+                match take {
+                    Some(take) => take(&item, answer, handle, cx),
+                    None => cx.deliver_files(answer, window, node, Dropped { item, ..drop }),
                 }
-                let tree = cx.windows.get(&held.window).and_then(|w| w.tree.as_ref());
-                if tree.is_some_and(|t| !t.gone(node)) {
-                    cx.events().push(node, Box::new(Dropped { item, ..drop }));
+            }),
+        );
+    }
+
+    /// The drop a handler is hearing of did nothing: another app it came from keeps its files.
+    pub fn decline_drop(&mut self) {
+        self.drop_answer = None;
+    }
+
+    /// Another app's files dropped on `node`. A handler that leaves `answer` alone takes them by
+    /// hearing of them.
+    fn deliver_files(&mut self, answer: DropAnswer, window: WindowId, node: NodeId, dropped: Dropped) {
+        let events = self.events();
+        events.push_call(
+            window,
+            Box::new(move |_, cx| {
+                let tree = cx.windows.get(&window).and_then(|w| w.tree.as_ref());
+                cx.drop_answer = tree.is_some_and(|t| !t.gone(node)).then_some(answer);
+            }),
+        );
+        events.push(node, Box::new(dropped));
+        events.push_call(
+            window,
+            Box::new(move |_, cx| {
+                if let Some(answer) = cx.drop_answer.take() {
+                    answer.taken();
                 }
             }),
         );
@@ -494,7 +643,12 @@ impl App {
                 slot: session.slot.clone(),
                 modifiers: session.modifiers,
             };
-            self.events().push(node, Box::new(dropped));
+            if session.external {
+                let answer = DropAnswer::new(Some((self.events().clone(), w)));
+                self.deliver_files(answer, w, node, dropped);
+            } else {
+                self.events().push(node, Box::new(dropped));
+            }
             self.end(session, DragOutcome::Dropped { window: w });
             return true;
         }
@@ -504,6 +658,9 @@ impl App {
         } else {
             DragOutcome::Outside { screen }
         };
+        if session.refused && session.external {
+            self.backend.settle_file_drop(window, false);
+        }
         self.end(session, outcome);
         false
     }
@@ -523,7 +680,7 @@ impl App {
 
     /// Escape: the drag ends where it started.
     pub fn cancel_drag(&mut self) {
-        self.hover(None);
+        self.hover(None, true);
         let Some(session) = self.drag.take() else { return };
         let screen = session.screen.unwrap_or_default();
         self.land(&session, None, screen);
@@ -569,14 +726,27 @@ impl App {
     }
 
     /// Moves the hover to `hit` (window, target, position, local), reporting the exit from the
-    /// old target and the entry or move over the new one.
-    fn hover(&mut self, hit: Option<(WindowId, NodeId, Point, Point)>) {
+    /// old target and the entry or move over the new one. Not `moved`: the pointer is where it was,
+    /// and what is under it may have changed.
+    fn hover(&mut self, hit: Option<(WindowId, NodeId, Point, Point)>, moved: bool) {
+        let Some(item) = self.drag.as_ref().map(|s| s.item.clone()) else { return };
+        let mut slot = None;
+        let mut refused = false;
+        let hit = hit.filter(|(w, node, position, _)| {
+            slot = self.backend.drop_slot(*node, Some(*position), &item);
+            let tree = self.windows.get(w).and_then(|s| s.tree.as_ref());
+            refused = slot.as_ref().is_some_and(|slot| tree.is_some_and(|t| t.refuses(*node, &item, slot)));
+            if refused {
+                let _ = self.backend.drop_slot(*node, None, &item);
+            }
+            !refused
+        });
         let Some(session) = self.drag.as_mut() else { return };
-        let item = session.item.clone();
         let source_window = session.source_window;
         let modifiers = session.modifiers;
         let old = session.over;
         session.over = hit.map(|(w, n, _, _)| (w, n));
+        session.refused = refused;
         session.slot = None;
         if hit.is_none() {
             session.dwell = None;
@@ -603,14 +773,17 @@ impl App {
         });
         if let Some((w, node, position, local)) = hit {
             let phase = if old == Some((w, node)) { DragOverPhase::Moved } else { DragOverPhase::Entered };
-            let slot = self.backend.drop_slot(node, Some(position), &item);
             if let Some(session) = self.drag.as_mut() {
                 session.slot = slot.clone();
                 let on = slot.as_ref().and_then(|s| s.on.clone());
                 let same = session.dwell.as_ref().is_some_and(|d| d.node == node && d.on == on);
-                if !springs {
+                // Between the rows of a widget there is nothing to open.
+                if !springs || slot.is_some() && on.is_none() {
                     session.dwell = None;
                 } else if !same {
+                    if !moved && session.unmoved.is_none() {
+                        session.unmoved = session.screen;
+                    }
                     session.dwell = Some(Dwell { node, on, since: None, sprung: false });
                 }
             }
@@ -699,7 +872,8 @@ impl App {
             })
             .min_by(|a, b| {
                 let area = |r: &Rect| r.size.width * r.size.height;
-                area(&a.1).total_cmp(&area(&b.1))
+                let nested = tree.within(b.0, a.0).cmp(&tree.within(a.0, b.0));
+                area(&a.1).total_cmp(&area(&b.1)).then(nested)
             })
             .map(|(n, b)| (n, Point { x: at.x - b.origin.x, y: at.y - b.origin.y }))
     }

@@ -152,7 +152,8 @@ release, so `on_select` never fires for the start of a drag (an app that plays a
 does not play the one being dragged). The GPUI presenter draws a picture of the row under the
 pointer with a count badge when there are several; on AppKit the rows ride AppKit's own dragging session.
 `.accepts_drops([kind])` makes the list a target, with the row under the pointer outlined, and
-`.drop_on(|key| ..)` limits which rows take a drop on themselves, as a file manager's folders do.
+`.drop_on(|key| ..)` limits which rows take a drop on themselves, as a file manager's folders do;
+a row the drag itself carries never does.
 `.on_drop` reports `RowDropped { key, item, modifiers, local }`, where `key` is the row it landed
 on or `None` for empty space. Pass `DragItem::FILES` to take files from outside the app.
 `.on_drop_files` also runs for files let go before they were known, and `.on_spring_load(|key, ..|

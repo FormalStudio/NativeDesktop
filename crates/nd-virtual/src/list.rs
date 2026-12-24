@@ -1381,7 +1381,7 @@ impl<K: RowKey> List<K> {
     }
 
     /// Only these rows take a drop on themselves (a file manager's folders); a drop over any other
-    /// lands on no row.
+    /// lands on no row. A row the drag carries takes nothing, wherever the drag came from.
     pub fn drop_on(mut self, f: impl Fn(&K) -> bool + 'static) -> Self {
         self.drop_on = Some(Rc::new(f));
         self
@@ -1447,11 +1447,12 @@ impl<K: RowKey> IntoElement for List<K> {
                 d = d.accepts_drops(self.accepts);
             }
             d = match self.on_drop {
-                Some(DropHandler::Known(f)) => d.on(move |e: &nd_ui::Dropped, window, cx| {
-                    if let Some(e) = row_dropped(&state, e) {
-                        f(&e, window, cx);
-                    }
-                }),
+                Some(DropHandler::Known(f)) => {
+                    d.on(move |e: &nd_ui::Dropped, window, cx| match row_dropped(&state, e) {
+                        Some(e) => f(&e, window, cx),
+                        None => cx.decline_drop(),
+                    })
+                }
                 Some(DropHandler::Files(f)) => d.on_drop_files(move |e, files, window, cx| {
                     if let Some(e) = row_dropped(&state, e) {
                         f(&e, files, window, cx);
@@ -1492,6 +1493,20 @@ impl<K: RowKey> IntoElement for List<K> {
         }
         if !self.accepts.is_empty() {
             el = el.accepts_drops(self.accepts);
+        }
+        if let Some((kind, id)) = self.drag.filter(|_| self.drop_on.is_some()) {
+            let (s, files) = (state.clone(), self.drag_files);
+            el = el.refuses_drops(move |item, slot| {
+                let Some(key) = s.key_on(slot) else { return false };
+                let own = if item.kind == kind {
+                    id(&key)
+                } else if item.kind.as_ref() == nd_ui::DragItem::FILES {
+                    files.as_ref().and_then(|path| path(&key)?.into_os_string().into_string().ok()).map(Into::into)
+                } else {
+                    None
+                };
+                own.is_some_and(|own| item.ids.contains(&own))
+            });
         }
         *el.style() = self.style;
         let s = state.clone();
@@ -1550,10 +1565,9 @@ impl<K: RowKey> IntoElement for List<K> {
         });
         let s = state.clone();
         let el = match self.on_drop {
-            Some(DropHandler::Known(f)) => el.on(move |e: &nd_ui::Dropped, window, cx| {
-                if let Some(e) = row_dropped(&s, e) {
-                    f(&e, window, cx);
-                }
+            Some(DropHandler::Known(f)) => el.on(move |e: &nd_ui::Dropped, window, cx| match row_dropped(&s, e) {
+                Some(e) => f(&e, window, cx),
+                None => cx.decline_drop(),
             }),
             Some(DropHandler::Files(f)) => el.on_drop_files(move |e, files, window, cx| {
                 if let Some(e) = row_dropped(&s, e) {

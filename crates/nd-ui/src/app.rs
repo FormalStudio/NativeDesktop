@@ -261,6 +261,8 @@ pub struct App {
     /// The drag and drop running now.
     pub(crate) drag: Option<crate::drag::Session>,
     pub(crate) held_drop: Option<crate::drag::HeldDrop>,
+    /// The answer to another app's drop, for the target that hears of it now.
+    pub(crate) drop_answer: Option<crate::DropAnswer>,
 }
 
 type QuitHandler = Box<dyn FnOnce(&mut App)>;
@@ -306,6 +308,7 @@ impl App {
             motion: crate::animation::MotionTokens::default(),
             drag: None,
             held_drop: None,
+            drop_answer: None,
         }
     }
 
