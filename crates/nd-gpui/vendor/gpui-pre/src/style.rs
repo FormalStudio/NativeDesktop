@@ -502,13 +502,13 @@ impl BoxShadow {
         self
     }
 
-    /// The corners of a drop shadow whose element has `corner_radii`. A spread grows a round corner
-    /// with the box, as CSS has it, so the shadow keeps one width around it. A square corner stays
-    /// square.
+    /// The corners of a drop shadow whose element has `corner_radii`. A spread that grows the box
+    /// grows a round corner with it, as CSS has it, so the shadow keeps one width around it. A
+    /// square corner stays square, and a negative spread, as the `shadow_*` presets have, keeps the
+    /// element's corners.
     pub(crate) fn drop_corner_radii(&self, corner_radii: Corners<Pixels>) -> Corners<Pixels> {
-        corner_radii.map(|radius| {
-            if *radius > px(0.) { (*radius + self.spread_radius).max(px(0.)) } else { px(0.) }
-        })
+        let grow = self.spread_radius.max(px(0.));
+        corner_radii.map(|radius| if *radius > px(0.) { *radius + grow } else { *radius })
     }
 }
 
@@ -1478,10 +1478,7 @@ mod tests {
             shadow(2.).drop_corner_radii(corners),
             Corners { top_left: px(0.), top_right: px(6.), bottom_right: px(14.), bottom_left: px(14.) }
         );
-        assert_eq!(
-            shadow(-6.).drop_corner_radii(corners),
-            Corners { top_left: px(0.), top_right: px(0.), bottom_right: px(6.), bottom_left: px(6.) }
-        );
+        assert_eq!(shadow(-6.).drop_corner_radii(corners), corners);
     }
 
     #[perf]

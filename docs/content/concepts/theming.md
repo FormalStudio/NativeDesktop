@@ -79,9 +79,7 @@ For each of the 16 base colors, the first source that sets it wins:
 
 The app, window, and subtree overrides from [Overrides](overrides.md#theme) go on top of the
 resolved result. A switch between light and dark, an accent change, or a file edit resolves the
-tokens again and redraws once. With the Adwaita look the colors of an open window fade to the new
-ones in 200 ms, without a new layout; with reduced motion, and in a Dwerg session, whose compositor
-fades the whole screen, they change at once.
+tokens again and redraws once.
 
 On macOS, native controls draw with system colors and ignore the palette unless you override a
 token. An overridden accent becomes the control's `bezelColor` or `contentTintColor`. The tokens

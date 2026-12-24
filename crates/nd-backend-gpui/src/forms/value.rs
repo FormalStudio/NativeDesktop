@@ -394,7 +394,14 @@ pub(crate) fn thumb(look: super::FormLook, pointer: &Pointer, focused: bool) -> 
     let Some([rest, hover, pressed]) = look.thumb_dot else {
         let inset = look.thumb_inset;
         let disc = nd_adwaita::Look { slider_knob: look.slider_knob - inset * 2., ..look.base };
-        return div().size(look.slider_knob).p(inset).child(range::thumb(&disc, pointer, focused));
+        let ring =
+            || nd_adwaita::ring::focus(look.grid, look.focus_ring, look.slider_knob / 2., px(0.), look.ring_settles);
+        return div()
+            .relative()
+            .size(look.slider_knob)
+            .p(inset)
+            .child(range::thumb(&disc, pointer, false))
+            .children(focused.then(ring));
     };
     // A solid disc in an elevation border around an accent dot that grows under the pointer and
     // shrinks while pressed, in the accent's hover and pressed shades.

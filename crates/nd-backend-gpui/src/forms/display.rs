@@ -3,6 +3,8 @@
 //! `link` (accent text, underlined at rest on Adwaita and under the pointer elsewhere, a
 //! HyperlinkButton on Fluent, reporting [`LinkActivated`]).
 
+use std::f32::consts::PI;
+
 use nd_adwaita::{Grid, range};
 use nd_components::forms::*;
 use nd_core::NodeId;
@@ -13,6 +15,7 @@ use nd_gpui::gpui::{
 
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 
+use super::glyph::arc;
 use super::toggle::{pressable, ring};
 use super::{FormLook, with_style};
 use crate::render::Build;
@@ -24,6 +27,7 @@ fn phase(time: f64, seconds: f64) -> f32 {
 
 pub(crate) fn progress(b: &Build, id: NodeId, p: &ProgressProps, window: &mut Window) -> gpui::AnyElement {
     let look = FormLook::of(&b.theme()).on_grid(Grid::of(window));
+    let adwaita = look.preset == nd_theme::Preset::Adwaita;
     let value = p.value.map(|v| v.clamp(0., 1.));
     let animated = value.is_none() || p.presentation == ProgressStyle::Spinner;
     if animated && p.enabled {
@@ -34,7 +38,12 @@ pub(crate) fn progress(b: &Build, id: NodeId, p: &ProgressProps, window: &mut Wi
             let at = phase(b.time, look.indeterminate_seconds);
             match look.progress_rail {
                 Some(thickness) => fluent_bar(&look, thickness, value, at).into_any_element(),
-                None => range::progress_bar(&look, value, at).into_any_element(),
+                None if adwaita => range::progress_bar(&look, value, at).into_any_element(),
+                None => bar(&look, look.progress_thickness)
+                    .rounded_full()
+                    .bg(look.track)
+                    .child(bar_fill(&look, value, at))
+                    .into_any_element(),
             }
         }
         ProgressStyle::Spinner => {
@@ -44,7 +53,13 @@ pub(crate) fn progress(b: &Build, id: NodeId, p: &ProgressProps, window: &mut Wi
         }
         ProgressStyle::Circular => {
             let turn = phase(b.time, look.spinner_seconds);
-            range::circular(&look, value, turn, look.spinner_track).into_any_element()
+            let circle = range::circular(&look, value, turn, look.spinner_track && adwaita);
+            if look.spinner_track && !adwaita {
+                let track = arc(look.spinner_size, 0., 2. * PI, look.track, look.spinner_stroke);
+                div().relative().child(div().absolute().child(track)).child(circle).into_any_element()
+            } else {
+                circle.into_any_element()
+            }
         }
     };
     let name = p.label.clone().or_else(|| p.tooltip.clone()).unwrap_or_default();
@@ -65,26 +80,31 @@ pub(crate) fn progress(b: &Build, id: NodeId, p: &ProgressProps, window: &mut Wi
     with_style(element, &p.style).into_any_element()
 }
 
-/// WinUI's progress bar: a thin rail centred under a thicker bar; an indeterminate bar runs with no
-/// rail.
-fn fluent_bar(look: &FormLook, (rail, bar): (Pixels, Pixels), value: Option<f32>, at: f32) -> gpui::Div {
+/// The box of a progress bar `thickness` high.
+fn bar(look: &FormLook, thickness: Pixels) -> gpui::Div {
+    div().relative().overflow_hidden().h(thickness).min_w(look.slider_min_length)
+}
+
+/// The part of a [`bar`] that is done, or the segment `at` of the way through its pass.
+fn bar_fill(look: &FormLook, value: Option<f32>, at: f32) -> gpui::Div {
     let fill = div().absolute().top_0().bottom_0().rounded_full().bg(look.accent);
-    let fill = match value {
+    match value {
         Some(v) => fill.left_0().w(relative(v)),
         None => {
             let segment = look.indeterminate_segment;
             fill.left(relative(at * (1. + segment) - segment)).w(relative(segment))
         }
-    };
-    div()
-        .relative()
-        .overflow_hidden()
-        .h(bar)
-        .min_w(look.slider_min_length)
+    }
+}
+
+/// WinUI's progress bar: a thin rail centred under a thicker bar; an indeterminate bar runs with no
+/// rail.
+fn fluent_bar(look: &FormLook, (rail, thick): (Pixels, Pixels), value: Option<f32>, at: f32) -> gpui::Div {
+    bar(look, thick)
         .when(value.is_some(), |d| {
-            d.child(div().absolute().left_0().right_0().top((bar - rail) / 2.).h(rail).bg(look.track))
+            d.child(div().absolute().left_0().right_0().top((thick - rail) / 2.).h(rail).bg(look.track))
         })
-        .child(fill)
+        .child(bar_fill(look, value, at))
 }
 
 pub(crate) fn label(b: &Build, id: NodeId, p: &LabelProps) -> gpui::AnyElement {

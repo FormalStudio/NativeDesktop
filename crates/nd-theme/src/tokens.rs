@@ -209,8 +209,6 @@ pub struct Theme {
     pub terminal: TerminalTokens,
     /// The base colours this theme was derived from.
     pub palette: Palette,
-    /// The themes this one is between while a change of colours arrives.
-    pub(crate) fading: Option<std::sync::Arc<crate::fade::Between>>,
 }
 
 impl Theme {
@@ -308,7 +306,6 @@ impl Theme {
             materials: metrics.materials,
             terminal,
             palette,
-            fading: None,
         }
     }
 
@@ -337,10 +334,6 @@ impl Theme {
     /// [`Theme::on`] where `ground` lies over the colour `under`, which a translucent card,
     /// popover or dialog shows.
     pub fn on_over(&self, ground: Ground, under: Hsla) -> Theme {
-        if let Some(between) = self.fading.as_deref().filter(|_| ground != Ground::Window) {
-            let (from, to) = (between.from.on_over(ground, under), between.to.on_over(ground, under));
-            return Theme::between(from, to, between.t);
-        }
         let adwaita = self.preset == Preset::Adwaita;
         let (card, s) = (self.palette.surface_raised, &self.surface);
         let p = &if adwaita { solid(self.palette, self.scheme) } else { self.palette };
@@ -486,7 +479,8 @@ fn widgets(preset: Preset, scheme: Scheme, p: &Palette, ground: Hsla, text: Hsla
     // libadwaita's outline is half of its standalone accent, the one links have.
     let ring =
         if adwaita { crate::color::standalone_tint(p.accent, scheme.is_dark(), 0.5) } else { with_alpha(on, 0.5) };
-    let shadow = p.shadow.unwrap_or_else(|| nd_gpui::gpui::rgb(0x000006).into());
+    // libadwaita's `--shade-color`.
+    let shadow = p.shadow.unwrap_or_else(|| if adwaita { nd_gpui::gpui::rgb(0x000006).into() } else { black });
     let widget = WidgetTokens {
         on,
         on_ink: mark(p.on_accent),

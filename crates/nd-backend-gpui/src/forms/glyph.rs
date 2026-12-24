@@ -46,7 +46,8 @@ thread_local! {
     static ICON_FONT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-pub(crate) fn set_icon_font(theme: &nd_theme::Theme) {
-    nd_adwaita::icon::use_symbolic(theme.preset == nd_theme::Preset::Adwaita);
+/// `symbolic` is the app's choice for the windows in the Adwaita look.
+pub(crate) fn set_icon_font(theme: &nd_theme::Theme, symbolic: bool) {
+    nd_adwaita::icon::use_symbolic(symbolic && theme.preset == nd_theme::Preset::Adwaita);
     ICON_FONT.set(cfg!(target_os = "windows") && theme.preset == nd_theme::Preset::Fluent);
 }

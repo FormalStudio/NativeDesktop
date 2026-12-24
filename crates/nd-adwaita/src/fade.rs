@@ -1,7 +1,7 @@
 //! A control's fill easing between its rest, hover and pressed colours: libadwaita takes 200 ms on
 //! its ease-out-quad. The caller keeps one [`Fades`] and samples it on every frame.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::rc::Rc;
@@ -34,18 +34,13 @@ struct Fade {
     from: Hsla,
     to: Hsla,
     start: f64,
-    held: Held,
-    epoch: u64,
 }
 
-/// Every faded control's state, by key.
-pub struct Fades<K>(Rc<Shared<K>>);
+/// A control's pointer state and, once it is drawn, its colour.
+type Kept = (Held, Option<Fade>);
 
-struct Shared<K> {
-    fades: RefCell<HashMap<K, Fade>>,
-    /// Counts the changes of theme.
-    epoch: Cell<u64>,
-}
+/// What every faded control keeps, by key.
+pub struct Fades<K>(Rc<RefCell<HashMap<K, Kept>>>);
 
 impl<K> Clone for Fades<K> {
     fn clone(&self) -> Self {
@@ -55,49 +50,46 @@ impl<K> Clone for Fades<K> {
 
 impl<K> Default for Fades<K> {
     fn default() -> Self {
-        Fades(Rc::new(Shared { fades: RefCell::default(), epoch: Cell::new(0) }))
+        Fades(Rc::default())
     }
 }
 
 impl<K: Eq + Hash + Copy> Fades<K> {
     pub fn pointer(&self, key: K) -> Held {
-        self.0.fades.borrow().get(&key).map(|f| f.held).unwrap_or_default()
+        self.0.borrow().get(&key).map(|(held, _)| *held).unwrap_or_default()
     }
 
     pub fn set_pointer(&self, key: K, f: impl FnOnce(&mut Held)) {
-        if let Some(fade) = self.0.fades.borrow_mut().get_mut(&key) {
-            f(&mut fade.held);
+        if let Some((held, _)) = self.0.borrow_mut().get_mut(&key) {
+            f(held);
         }
     }
 
     pub fn forget(&self, key: K) {
-        self.0.fades.borrow_mut().remove(&key);
+        self.0.borrow_mut().remove(&key);
     }
 
     /// The colour `key` shows at `now` while heading for `target` over `duration` seconds on
     /// `curve`, and whether it is still on its way.
     pub fn sample(&self, key: K, target: Hsla, now: f64, duration: f64, curve: [f32; 4]) -> (Hsla, bool) {
-        let mut fades = self.0.fades.borrow_mut();
-        let epoch = self.0.epoch.get();
-        let fade =
-            fades.entry(key).or_insert(Fade { from: target, to: target, start: now, held: Held::default(), epoch });
-        if fade.epoch != epoch {
-            (fade.from, fade.to, fade.epoch) = (target, target, epoch);
-        }
+        let mut fades = self.0.borrow_mut();
+        let (_, fade) = fades.entry(key).or_default();
+        let fade = fade.get_or_insert(Fade { from: target, to: target, start: now });
         if fade.to != target {
             // Retargeted mid-fade: start from what is on screen, so nothing jumps.
             let shown = at(fade, now, duration, curve);
-            *fade = Fade { from: shown, to: target, start: now, ..*fade };
+            *fade = Fade { from: shown, to: target, start: now };
         }
         let t = progress(fade.start, now, duration);
         (at(fade, now, duration, curve), t < 1. && fade.from != fade.to)
     }
 
-    /// The theme's colours changed. Every control is at its new colour the next time it is sampled:
-    /// what changed is the theme and not where the pointer is. Call it for each step of a theme
-    /// that fades, the last one too.
-    pub fn recolour(&self) {
-        self.0.epoch.set(self.0.epoch.get() + 1);
+    /// Every control is at its colour the next time it is sampled, wherever the pointer is. For a
+    /// new theme, whose colours are no state of a control's.
+    pub fn settle(&self) {
+        for (_, fade) in self.0.borrow_mut().values_mut() {
+            *fade = None;
+        }
     }
 }
 
@@ -130,8 +122,10 @@ mod tests {
         assert_eq!(back, mid, "heading back starts from the halfway colour");
         assert_eq!(fades.sample(id, white(), 2., 0.083, LINEAR), (white(), false));
         assert_eq!(fades.sample(id, black(), 3., 0., LINEAR), (black(), false), "no duration: at once");
-        fades.recolour();
+        fades.set_pointer(id, |held| held.hovered = true);
+        fades.settle();
         assert_eq!(fades.sample(id, white(), 3.01, 0.083, LINEAR), (white(), false), "a new theme is not a state");
-        assert!(fades.sample(id, black(), 3.02, 0.083, LINEAR).1, "and the pointer still is one after it");
+        assert!(fades.pointer(id).hovered, "the pointer is where it was");
+        assert!(fades.sample(id, black(), 3.02, 0.083, LINEAR).1, "and its next move fades");
     }
 }

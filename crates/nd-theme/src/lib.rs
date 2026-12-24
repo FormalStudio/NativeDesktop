@@ -10,7 +10,6 @@
 //! for native controls.
 
 pub mod color;
-mod fade;
 pub mod fonts;
 pub mod matugen;
 pub mod palette;
@@ -95,12 +94,6 @@ fn from_env(name: &str) -> Option<Option<PathBuf>> {
     std::env::var_os(name).map(|v| (!v.is_empty()).then(|| PathBuf::from(v)))
 }
 
-/// Whether the app runs in a Dwerg session. Its compositor fades the whole screen from the old
-/// colours to the new ones, so an app there has nothing to fade itself.
-pub fn dwerg_session() -> bool {
-    in_dwerg(std::env::var_os("XDG_CURRENT_DESKTOP"))
-}
-
 impl ThemeFiles {
     /// The default locations for app `name`: `<config>/<name>/theme.toml` everywhere, and
     /// `~/.config/<name>/theme.json` on Linux, falling back to the shell's own palette file.
@@ -112,7 +105,8 @@ impl ThemeFiles {
         let matugen = from_env("ND_THEME_JSON").unwrap_or_else(|| {
             ((cfg!(target_os = "linux") || cfg!(target_os = "freebsd")) && Preset::current() == Preset::Adwaita).then(
                 || {
-                    let dwerg = dwerg_session().then(|| shell_theme_json("dwerg")).flatten();
+                    let dwerg =
+                        in_dwerg(std::env::var_os("XDG_CURRENT_DESKTOP")).then(|| shell_theme_json("dwerg")).flatten();
                     dwerg.unwrap_or_else(|| discover(dir.join("theme.json"), shell_theme_json("formalshell")))
                 },
             )

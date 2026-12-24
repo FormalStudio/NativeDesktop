@@ -87,7 +87,10 @@ pub fn thumb(look: &Look, pointer: &Pointer, focused: bool) -> Div {
             px(0.),
             hair,
         )),
-        None => face.children(look.knob_edge.map(|c| outline(look.grid, c, knob / 2., -hair, hair))),
+        None => match look.knob_edge {
+            Some(edge) => face.border(hair).border_color(edge),
+            None => face,
+        },
     };
     let face = if look.states { pointer.style(face, move |s| s.bg(lit), |s| s) } else { face };
     div()

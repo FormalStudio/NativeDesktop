@@ -47,6 +47,8 @@ pub struct Shell {
     pub control: [Hsla; 3],
     pub text: Hsla,
     pub text_second: Hsla,
+    /// The line between two groups of a menu's rows.
+    pub separator: Hsla,
     pub track: Hsla,
     pub knob: Hsla,
     /// Tiles that are on and the filled part of a level: at rest, hovered and pressed.
@@ -83,6 +85,7 @@ impl Shell {
             text,
             // On a card and on a button too.
             text_second: legible(theme.text.secondary, &[surface, card, control[0]], 4.5),
+            separator: with_alpha(text, text.a * if dark { 0.1 } else { 0.15 }),
             track: with_alpha(text, text.a * 0.1),
             knob: if dark { mix(surface, text, 0.886) } else { text },
             accent: [accent, tone::hovered(accent, ink, keeps), tone::pressed(accent, keeps)],
@@ -196,8 +199,9 @@ impl Shell {
         div().rounded(radius).bg(with_alpha(ink, ink.a * 0.07))
     }
 
+    /// A line with a row's padding round it.
     pub fn menu_separator(&self) -> Div {
-        div().flex_none().h(px(1.)).mx(px(12.)).my(px(6.)).bg(with_alpha(self.text, self.text.a * 0.1))
+        div().flex_none().h(px(1.)).mx(px(12.)).my(px(9.)).bg(self.separator)
     }
 
     /// A quick settings tile's main part: `element` carries its click. `joined` when

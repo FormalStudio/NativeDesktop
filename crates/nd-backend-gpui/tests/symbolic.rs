@@ -153,9 +153,9 @@ impl nd_backend_gpui::OsHooks for Display {
 }
 
 /// In an app a button's icon and an icon alone go over into their other state; one that means
-/// something else is there at once.
+/// something else is there at once. The app can turn both the desktop's icons and this off.
 #[test]
-fn icons_go_over_into_their_other_state() {
+fn icons_go_over_into_their_other_state_unless_the_app_turns_it_off() {
     if common::no_captures() || nd_icons::themed("media-playback-start-symbolic", 16, 1).is_none() {
         return;
     }
@@ -207,4 +207,19 @@ fn icons_go_over_into_their_other_state() {
     }
     assert!(changed[2] != paused[2] && changed[2] == playing[2], "a folder is no state of a trash can");
     assert!(shot(&mut cx, 3.) == playing);
+
+    // An app that wants neither: Lucide's icons, there at once, whatever its windows build next.
+    host.backend().set_symbolic_icons(false);
+    let lucide = shot(&mut cx, 4.);
+    for i in 0..3 {
+        assert!(lucide[i] != playing[i]);
+    }
+    host.backend().set_theme(ThemeRegistry::new(Preset::Adwaita));
+    assert!(shot(&mut cx, 5.) == lucide, "a new theme keeps the app's choice");
+    time.set(1006.);
+    cx.update(|cx| host.update(cx, |app| view.update(app, |player, cx| (player.playing = false, cx.notify()).1)));
+    let changed = shot(&mut cx, 6.);
+    assert!(changed[0] != lucide[0] && changed == shot(&mut cx, 6.05) && changed == shot(&mut cx, 7.));
+    host.backend().set_symbolic_icons(true);
+    assert!(shot(&mut cx, 8.) == paused);
 }

@@ -103,15 +103,6 @@ macro_rules! palette {
             }
         }
 
-        impl Palette {
-            /// Calls `f` with every colour of `a` and the same one of `b`. An optional key only one
-            /// of them sets is left alone.
-            pub(crate) fn each_color(a: &mut Palette, b: &mut Palette, f: &mut impl FnMut(&mut Hsla, &mut Hsla)) {
-                $(f(&mut a.$field, &mut b.$field);)*
-                $(if let (Some(a), Some(b)) = (&mut a.$opt, &mut b.$opt) { f(a, b); })*
-            }
-        }
-
         impl From<Palette> for PaletteRefinement {
             fn from(p: Palette) -> Self {
                 PaletteRefinement { $($field: Some(p.$field),)* $($opt: p.$opt,)* }

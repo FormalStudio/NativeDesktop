@@ -74,7 +74,7 @@ impl Build<'_> {
             equalizer::equalizer(self, props.downcast_ref()?, window)
         } else if is::<IconKind>(kind) {
             let props: &IconProps = props.downcast_ref()?;
-            let color = props.style.text.color.map_or(self.theme().text.secondary, |c| self.ink_now(c, None));
+            let color = props.style.text.color.unwrap_or(self.theme().text.secondary);
             let size = gpui::px(props.size);
             let stroke = gpui::px((props.size / 24. * nd_icons::STROKE).max(1.));
             let glyph = crate::forms::glyph::Glyph::of(props.icon);

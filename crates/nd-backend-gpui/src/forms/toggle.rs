@@ -107,7 +107,8 @@ pub(crate) fn checkbox(
             (false, true) => Mark::On,
             (false, false) => Mark::Off,
         };
-        check::check(&look, mark, &pointer(p.enabled, CHECK_GROUP))
+        let indicator = check::check(&look, mark, &pointer(p.enabled, CHECK_GROUP));
+        if mark == Mark::Off { indicator } else { look.ticked(indicator) }
     };
     let toggled = if p.mixed {
         gpui::Toggled::Mixed

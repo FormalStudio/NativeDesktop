@@ -395,7 +395,8 @@ fn radio(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
         let pointer = if p.enabled { Pointer::over(hover_group.clone()) } else { Pointer::REST };
         let dot = match look.radio_mark {
             Some(sizes) => fluent_radio(&look, selected, sizes, ink, &pointer),
-            None => check::radio(&look, selected, &pointer),
+            None if selected => look.ticked(check::radio(&look, true, &pointer)),
+            None => check::radio(&look, false, &pointer),
         };
         let mut item = div()
             .id(ElementId::Integer(index as u64))

@@ -9,14 +9,16 @@ The crate depends on `nd-gpui`, `nd-theme`, `nd-icons` and `nd-gesture`, and nev
 or a backend. It draws and nothing else: the caller hands it a `Look` (the theme's colours and the
 control sizes, `Look::of(theme).on_grid(grid)`), what the control shows and where the pointer is, and
 adds the role, the clicks and the keys to the element it gets back. What it keeps between frames is
-kept for the caller, in values the caller owns (`Fades`, `selection`). When the theme changes, and on
-every frame of a theme that fades, the caller tells its `Fades` with `recolour`: a control's own fade is
-for the pointer.
+kept for the caller, in values the caller owns (`Fades`, `selection`). A control's own fade is for the
+pointer, so when the theme changes the caller settles its `Fades` and the next frame has the new
+colours everywhere.
 
 On Linux the icons are the desktop's: each comes from the icon theme in GNOME's settings by its symbolic
 name, and nd's own is drawn where the theme has none. There is nothing to set up. `nd_icons::theme_name()`
 reads the setting ahead of the first frame, and `icon::use_symbolic(false)` turns the icon theme off for
-the thread, as `nd-backend-gpui` does for a window in another platform's look.
+the thread, as `nd-backend-gpui` does for a window in another platform's look. An app turns it off for
+all its windows with `Application::symbolic_icons(false)`, and the icons that change into each other
+with it.
 
 `cargo run -p nd-adwaita --example gallery` shows every control in every state (`d` for dark, `s` for
 the shell's, `p` for palettes that are hard to read). `m` there plays the icons that change into each
@@ -117,7 +119,6 @@ These are our own, on purpose:
 - The label and icon of a toggle that is on take the accent, beside the darker fill GNOME has.
 - The focus ring is strong enough for 3:1 on any ground. GNOME's is 2.1:1 on its light buttons.
 - A suggested button darkens under the pointer, so its white label keeps 4.5:1. GNOME's lightens.
-- A new theme or accent fades in over 200 ms. GNOME fades only its shell.
 - Colors can come from a wallpaper, on any control. GNOME apps take one of nine accents.
 
 ## Colours
@@ -127,9 +128,9 @@ colours with an accent, a palette made from a wallpaper and a fixed theme all re
 colours that fall short of the ratios above are moved in lightness until they pass, never replaced
 ([tone.rs](../../crates/nd-adwaita/src/tone.rs), `nd_theme::color::legible`).
 
-When the theme changes in an open window its colours fade to the new ones in 200 ms, without a layout,
-and at once with reduced motion. In a Dwerg session the compositor fades the whole screen, so an app
-there changes at once. Where the palette comes from is in
+When the theme changes, an open window is in the new colours in its next frame. A fade is the desktop's:
+GNOME Shell and Dwerg's compositor lay the old picture over the whole screen and fade that. Where the
+palette comes from is in
 [theming](../content/concepts/theming.md#where-the-colors-come-from).
 
 ## Licences

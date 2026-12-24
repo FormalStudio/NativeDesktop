@@ -549,8 +549,6 @@ struct Ink {
     text: Hsla,
     /// Opaque.
     background: Hsla,
-    /// The opaque fill an app put under it last, as the app wrote it.
-    fill: Option<Hsla>,
     /// The surface a scope that flipped the scheme leaves for its node to paint.
     surface: Option<Hsla>,
     /// The node whose fill this is.
@@ -575,9 +573,6 @@ impl Run {
         Run { weight: weight.0, ..self }
     }
 }
-
-/// How opaque a fill is that text is meant for, rather than for what shows through it.
-const GROUND: f32 = 0.5;
 
 /// GPUI's default rem, which text with no size of its own is drawn at.
 const REM: f32 = 16.;
@@ -668,7 +663,7 @@ impl<'a> Build<'a> {
         let theme = registry.window_theme(window_id).clone();
         #[cfg(target_os = "linux")]
         backend.gestures.set_adwaita(window_id, theme.preset == Preset::Adwaita);
-        crate::forms::glyph::set_icon_font(&theme);
+        crate::forms::glyph::set_icon_font(&theme, backend.state.borrow().symbolic_icons);
         let theme = Rc::new(theme);
         let ink = Ink {
             text: theme.text.primary,
@@ -679,7 +674,6 @@ impl<'a> Build<'a> {
             ground: Ground::Window,
             refinement: None,
             scopes: Vec::new(),
-            fill: None,
             surface: None,
             owner: None,
         };
@@ -748,40 +742,6 @@ impl<'a> Build<'a> {
         let (leading, trailing) = self.ends.get();
         let look = |room: f32| (room > 0.).then(|| self.look());
         self.ends.set((leading.or_else(|| look(insets.leading)), trailing.or_else(|| look(insets.trailing))));
-    }
-
-    /// Puts the theme colours an app wrote into `style` where a change of palette has them now.
-    fn fade_colours(&self, style: &mut gpui::StyleRefinement) {
-        if !self.top().theme.is_fading() {
-            return;
-        }
-        let fill = solid(style);
-        if let Some(color) = &mut style.text.color {
-            *color = self.ink_now(*color, fill);
-        }
-        if let Some(fill) = fill {
-            style.background = Some(self.fill_now(fill).into());
-        }
-        if let Some(color) = &mut style.border_color {
-            *color = self.fill_now(*color);
-        }
-    }
-
-    /// The fill or line `color` of an app, where a change of palette has it now.
-    fn fill_now(&self, color: Hsla) -> Hsla {
-        if color.a == 0. {
-            return color;
-        }
-        let ink = self.top();
-        ink.theme.shown_fill(color).or_else(|| ink.plain.shown_fill(color)).unwrap_or(color)
-    }
-
-    /// The colour an app gave a text or an icon, where a change of palette has it now. `fill` is
-    /// what it has under it of its own.
-    pub(crate) fn ink_now(&self, color: Hsla, fill: Option<Hsla>) -> Hsla {
-        let ink = self.top();
-        let over = fill.filter(|f| f.a >= GROUND).or(ink.fill);
-        ink.theme.shown_ink(color, over).or_else(|| ink.plain.shown_ink(color, over)).unwrap_or(color)
     }
 
     /// The clock of the moving selection, `None` when the OS has motion reduced: it jumps.
@@ -876,9 +836,6 @@ impl<'a> Build<'a> {
                 label: what.into(),
             });
             ink.background = over(fill, ink.background);
-            if fill.a >= GROUND {
-                ink.fill = None;
-            }
         }
         if let Some(text) = text {
             ink.text = text;
@@ -956,7 +913,6 @@ impl<'a> Build<'a> {
         self.ink.borrow_mut().push(Ink {
             text: theme.text.primary,
             background: outer.background,
-            fill: outer.fill.filter(|_| !flips),
             plain,
             theme,
             ground: outer.ground,
@@ -1094,13 +1050,7 @@ impl<'a> Build<'a> {
                 // a flipped scope paints, as on AppKit.
                 let surface = props.style.background.is_none().then(|| self.top().surface).flatten();
                 let painted = self.paints.borrow().len();
-                let text = props.style.text.color.map(|color| self.ink_now(color, solid(&props.style)));
-                let element = self.painted(id, own.or(surface), text, "view", || {
-                    if let Some(fill) = solid(&props.style).filter(|fill| fill.a >= GROUND)
-                        && let Some(ink) = self.ink.borrow_mut().last_mut()
-                    {
-                        ink.fill = Some(fill);
-                    }
+                let element = self.painted(id, own.or(surface), props.style.text.color, "view", || {
                     match self.headed_by_toolbar(node, props, children(window, cx)) {
                         Ok((headed, children)) => self.view(id, &headed, surface, children, window),
                         Err(children) => self.view(id, props, surface, children, window),
@@ -1136,14 +1086,13 @@ impl<'a> Build<'a> {
                 }
                 let mut d = div();
                 d.style().refine(&props.style);
-                self.fade_colours(d.style());
                 if props.tabular_nums {
                     d.style().text.font_features = Some(FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
                 }
                 let opacity = props.style.opacity.unwrap_or(1.);
                 // Never left to GPUI's default (black): every run carries the colour it is audited at.
+                let color = props.style.text.color.unwrap_or(self.top().text);
                 let fill = solid(&props.style);
-                let color = props.style.text.color.map_or(self.top().text, |color| self.ink_now(color, fill));
                 self.text_run(id, &props.text, run_of(&props.style), Some(with_alpha(color, color.a * opacity)), fill);
                 d.style().text.color = Some(color);
                 d.child(props.text.clone()).into_any_element()
@@ -1229,7 +1178,7 @@ impl<'a> Build<'a> {
             run.size = self.inherited_text_size(node);
         }
         let opacity = props.style.opacity.unwrap_or(1.);
-        let color = props.style.text.color.map_or(self.top().text, |c| self.ink_now(c, solid(&props.style)));
+        let color = props.style.text.color.unwrap_or(self.top().text);
         let base = crate::rich::Base {
             theme: &theme,
             size: px(run.size),
@@ -1242,7 +1191,6 @@ impl<'a> Build<'a> {
         let on_link = rich.has_links().then(|| self.link_handler(id, props.opens_links));
         let mut d = div();
         d.style().refine(&props.style);
-        self.fade_colours(d.style());
         d.child(crate::rich::element(ElementId::Integer(id.0), rich, &base, on_link)).into_any_element()
     }
 
@@ -1478,7 +1426,6 @@ impl<'a> Build<'a> {
             style.padding.left = Some(crate::virtual_list::cell_leading(cell.0).into());
             style.padding.right = Some(px(6.).into());
         }
-        self.fade_colours(&mut style);
         if let Some(surface) = surface {
             style.background = Some(surface.into());
         }
@@ -1740,11 +1687,7 @@ impl<'a> Build<'a> {
             props.label.clone()
         };
         let (fill, ink) = match explicit {
-            Some(fill) => {
-                let ink = props.style.text.color.map(|color| self.ink_now(color, Some(fill)));
-                let fill = self.fill_now(fill);
-                (fill, ink.unwrap_or_else(|| readable_ink(fill)))
-            }
+            Some(fill) => (fill, props.style.text.color.unwrap_or_else(|| readable_ink(fill))),
             None if accent => (theme.accent, theme.text.on_accent),
             None => (look.control, look.text),
         };
@@ -1865,7 +1808,6 @@ impl<'a> Build<'a> {
             button = button.rounded_full();
         }
         let mut button = crate::forms::with_style(button, &props.style);
-        self.fade_colours(button.style());
         if matches!(theme.preset, Preset::Adwaita | Preset::Fluent)
             && let Some(text) = props.tooltip.clone()
         {

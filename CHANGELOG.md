@@ -21,7 +21,7 @@ and the one it moves to.
 - On the Adwaita look the icon of a button and an `icon()` go over into their other state: play into
   pause, a volume into the next, copy into done. Only two states of one thing do, and with reduced
   motion they change at once (`docs/dev/adwaita.md` has the list).
-- On the Adwaita look a new theme or accent fades in over 200 ms in open windows.
+  `Application::symbolic_icons(false)` turns this and the desktop's icons off.
 - On the Fluent look the count on a dragged stack of items is black on the light accent of the dark
   scheme, not white. On the look GPUI draws for macOS and the web a slider's knob is centred on its
   trough, not 1 px up and to the left of it.

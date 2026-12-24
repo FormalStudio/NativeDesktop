@@ -8,7 +8,6 @@ use nd_gpui::gpui::{
 use crate::icon::{Glyph, glyph};
 use crate::look::Look;
 use crate::pointer::Pointer;
-use crate::ring::outline;
 use crate::shadow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,11 +75,11 @@ pub fn switch(look: &Look, at: f32, on: bool, pointer: &Pointer) -> Stateful<Div
         Some(color) => handle.shadow(shadow::knob(color)),
         None => handle,
     };
-    let edge = look.knob_edge.map(|color| {
-        let hair = look.grid.hair();
-        outline(look.grid, color, knob / 2., -hair, hair)
-    });
-    let handle = pointer.style(handle.children(edge), move |s| s.bg(lit), |s| s);
+    let handle = match look.knob_edge {
+        Some(edge) => handle.border(look.grid.hair()).border_color(edge),
+        None => handle,
+    };
+    let handle = pointer.style(handle, move |s| s.bg(lit), |s| s);
     let (rest, hover, active) = if on {
         (look.accent, look.accent_hover, look.accent_active)
     } else {

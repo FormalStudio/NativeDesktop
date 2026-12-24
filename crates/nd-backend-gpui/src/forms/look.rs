@@ -5,7 +5,7 @@
 use nd_adwaita::pixel::Grid;
 use nd_adwaita::{Look, ease};
 use nd_components::forms::TextStyle;
-use nd_gpui::gpui::{self, FontWeight, Hsla, Pixels, px};
+use nd_gpui::gpui::{self, Div, FontWeight, Hsla, Pixels, Stateful, Styled as _, px};
 use nd_theme::Theme;
 use nd_theme::color::with_alpha;
 
@@ -99,11 +99,20 @@ pub struct FormLook {
 
 impl FormLook {
     /// How a control that cannot be used is drawn on `ground`: in this look, and at that opacity.
-    /// WinUI's disabled colours are the look's own already.
+    /// Only libadwaita's controls mix their colours; WinUI's disabled ones are the look's own already.
     pub(crate) fn faint(self, ground: Hsla) -> (Self, f32) {
         match self.preset {
-            nd_theme::Preset::Fluent => (self, self.disabled_opacity),
-            _ => (Self { base: self.base.faint(ground), ..self }, 1.),
+            nd_theme::Preset::Adwaita => (Self { base: self.base.faint(ground), ..self }, 1.),
+            _ => (self, self.disabled_opacity),
+        }
+    }
+
+    /// A ticked box or a chosen radio button from the shared crate as this look has it: the drawn
+    /// macOS look keeps the ring of an unticked one round it, in the accent.
+    pub(crate) fn ticked(&self, indicator: Stateful<Div>) -> Stateful<Div> {
+        match self.preset {
+            nd_theme::Preset::Adwaita => indicator,
+            _ => indicator.border(self.check_stroke_width).border_color(self.accent),
         }
     }
 }

@@ -228,6 +228,21 @@ impl Application {
         self
     }
 
+    /// Whether the app's icons on GNOME's look are the desktop's symbolic ones, which go over into
+    /// each other where they are states of one thing. They are unless this turns them off: then
+    /// they are Lucide's, as on the other drawn looks, and change at once.
+    pub fn symbolic_icons(mut self, on: bool) -> Self {
+        self.setup.push(Box::new(move |_cx| {
+            #[cfg(any(not(target_os = "macos"), feature = "gpui"))]
+            if let Some(backend) = _cx.backend_as::<crate::gpui_backend::GpuiBackend>() {
+                backend.set_symbolic_icons(on);
+            }
+            #[cfg(not(any(not(target_os = "macos"), feature = "gpui")))]
+            let _ = on;
+        }));
+        self
+    }
+
     /// Loads `T` from the app's config files (`config.toml` in the config directory, Nix-managed
     /// and drop-in layers, `<APP>_*` environment variables) when the app starts. `settings_form`
     /// edits it and `cx.settings::<T>()` reads it; a file that does not parse falls back to the
@@ -359,9 +374,6 @@ impl Application {
                 }
                 init(cx);
                 crate::theme::sync(cx);
-                if let Some(backend) = cx.backend_as::<crate::gpui_backend::GpuiBackend>() {
-                    backend.set_theme_fades(!nd_theme::dwerg_session());
-                }
             },
             move |sender| {
                 let jobs = sender.clone();

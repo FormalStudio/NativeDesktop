@@ -779,6 +779,11 @@ pub(crate) fn popover(
         .child(name);
 
     let header = div().flex().flex_row().items_center().gap(look.gap).child(search).child(tone_button);
+    let (edge, shadow) = if look.preset == nd_theme::Preset::Adwaita {
+        (look.popover_stroke, look.popover_shadows())
+    } else {
+        (look.border, vec![nd_adwaita::shadow::layer(gpui::black(), 0.18, 4., 24., 0.)])
+    };
     // GTK's chooser keeps its sections along the bottom; Windows' panel puts them over the grid.
     let mut card = div()
         .id("nd-emoji-picker")
@@ -792,8 +797,8 @@ pub(crate) fn popover(
         .rounded(look.popover_radius)
         .bg(look.popover)
         .border_1()
-        .border_color(look.popover_stroke)
-        .shadow(look.popover_shadows())
+        .border_color(edge)
+        .shadow(shadow)
         .text_size(look.text_size)
         .text_color(look.text)
         .child(header)
