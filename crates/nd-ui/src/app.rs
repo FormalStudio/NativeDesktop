@@ -263,6 +263,8 @@ pub struct App {
     pub(crate) held_drop: Option<crate::drag::HeldDrop>,
     /// The answer to another app's drop, for the target that hears of it now.
     pub(crate) drop_answer: Option<crate::DropAnswer>,
+    /// Counts the drags that came from other apps, so a late answer goes to no drag but its own.
+    pub(crate) external_drags: u64,
 }
 
 type QuitHandler = Box<dyn FnOnce(&mut App)>;
@@ -309,6 +311,7 @@ impl App {
             drag: None,
             held_drop: None,
             drop_answer: None,
+            external_drags: 0,
         }
     }
 

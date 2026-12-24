@@ -763,6 +763,10 @@ fn a_dragged_folder_neither_opens_nor_takes_the_drag() {
     files(&mut r, at(4.), drop(at(4.)));
     assert!(r.take().is_empty(), "both are part of the drag");
     assert!(r.fallback.borrow().is_empty(), "nor does the window get what a row refused");
+    r.hold(at(4.), Modifiers::none());
+    let paths = ExternalPaths(vec![PathBuf::from("/rows/2"), PathBuf::from("/rows/4")].into());
+    r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Arrived(Some(paths)))]);
+    assert!(r.take().is_empty(), "nor when the files are named after the release");
     files(&mut r, at(0.), drop(at(0.)));
     assert_eq!(r.take(), ["opens 0", r#"["/rows/2", "/rows/4"] into alpha/Some(0) copy false"#]);
 

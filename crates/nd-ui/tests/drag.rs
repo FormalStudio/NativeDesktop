@@ -632,6 +632,21 @@ fn the_source_of_a_drop_hears_whether_its_files_were_taken() {
         cx.drain_events();
         assert_eq!(cx.backend_mut().take_settled(), [taken]);
     }
+    cx.begin_external_drag(w, DragItem::many(DragItem::FILES, ["/a"]));
+    assert!(cx.drag_released(w, page));
+    cx.drain_events();
+    let first = answer.take().unwrap();
+    cx.hold_drop(w, page, KeyModifiers::default());
+    cx.held_files(files(), |_| ());
+    cx.drain_events();
+    let second = answer.take().unwrap();
+    first.taken();
+    cx.drain_events();
+    assert!(cx.backend_mut().take_settled().is_empty(), "an answer to the drop before");
+    second.taken();
+    cx.drain_events();
+    assert_eq!(cx.backend_mut().take_settled(), [true]);
+
     let heard = Rc::new(std::cell::Cell::new(false));
     let h = heard.clone();
     cx.hold_drop(w, below, KeyModifiers::default());

@@ -111,10 +111,11 @@ pub struct Dropped {
 #[derive(Clone)]
 pub struct DropAnswer(Rc<Unanswered>);
 
-struct Unanswered(RefCell<Option<(EventQueue, WindowId)>>);
+/// Where the answer goes, and which of [`App::external_drags`] it is for.
+struct Unanswered(RefCell<Option<(EventQueue, WindowId, u64)>>);
 
 impl DropAnswer {
-    fn new(asks: Option<(EventQueue, WindowId)>) -> Self {
+    fn new(asks: Option<(EventQueue, WindowId, u64)>) -> Self {
         Self(Rc::new(Unanswered(RefCell::new(asks))))
     }
 
@@ -125,8 +126,13 @@ impl DropAnswer {
 
 impl Unanswered {
     fn answer(&self, taken: bool) {
-        if let Some((events, window)) = self.0.take() {
-            events.push_call(window, Box::new(move |_, cx| cx.backend.settle_file_drop(window, taken)));
+        if let Some((events, window, drag)) = self.0.take() {
+            let settle = move |_: &mut Window, cx: &mut App| {
+                if cx.external_drags == drag {
+                    cx.backend.settle_file_drop(window, taken);
+                }
+            };
+            events.push_call(window, Box::new(settle));
         }
     }
 }
@@ -463,6 +469,7 @@ impl App {
             return;
         };
         self.begin_drag(window, root, item, false);
+        self.external_drags += 1;
         if let Some(session) = self.drag.as_mut() {
             session.external = true;
         }
@@ -555,6 +562,7 @@ impl App {
             self.events().push(node, Box::new(held.clone()));
             (node, held)
         });
+        self.external_drags += 1;
         self.held_drop = Some(HeldDrop { window, on });
     }
 
@@ -563,7 +571,7 @@ impl App {
     /// there takes files.
     pub fn held_files(&mut self, files: Option<Vec<SharedString>>, unclaimed: impl FnOnce(&mut App) + 'static) {
         let Some(held) = self.held_drop.take() else { return };
-        let window = held.window;
+        let (window, drag) = (held.window, self.external_drags);
         // Behind the target's `DropHeld`, which can still be in the queue.
         self.events().push_call(
             window,
@@ -579,11 +587,15 @@ impl App {
                     return;
                 };
                 let item = DragItem::many(DragItem::FILES, files);
-                let answer = DropAnswer::new(Some((cx.events().clone(), window)));
+                let answer = DropAnswer::new(Some((cx.events().clone(), window, drag)));
                 let Some((node, DropHeld { drop, files })) = held.on else {
                     unclaimed(cx);
                     return;
                 };
+                let tree = cx.windows.get(&window).and_then(|w| w.tree.as_ref());
+                if drop.slot.as_ref().is_some_and(|slot| tree.is_some_and(|t| t.refuses(node, &item, slot))) {
+                    return;
+                }
                 let take = match &mut *files.0.borrow_mut() {
                     Files::Awaited { take, .. } => take.take(),
                     Files::Known(..) => None,
@@ -644,7 +656,7 @@ impl App {
                 modifiers: session.modifiers,
             };
             if session.external {
-                let answer = DropAnswer::new(Some((self.events().clone(), w)));
+                let answer = DropAnswer::new(Some((self.events().clone(), w, self.external_drags)));
                 self.deliver_files(answer, w, node, dropped);
             } else {
                 self.events().push(node, Box::new(dropped));
