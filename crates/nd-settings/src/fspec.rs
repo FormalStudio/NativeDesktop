@@ -15,7 +15,8 @@ use crate::schema::{Prop, Ty, root_props};
 const ZIG: &str = "0.16.0";
 
 /// The build image and the openSUSE packages every nd app needs to compile on Linux: GPUI links
-/// xkbcommon and freetype and dlopens the rest, cpal needs ALSA, nd-system D-Bus.
+/// xkbcommon and fontconfig, whose pkg-config module asks for freetype's, and dlopens the rest,
+/// cpal needs ALSA, nd-system D-Bus.
 const TUMBLEWEED: &str = "registry.opensuse.org/opensuse/tumbleweed";
 const TUMBLEWEED_DEPS: &[&str] = &[
     "rustup",

@@ -5,7 +5,9 @@ mod linux {
     use std::sync::Arc;
 
     use nd_gpui::gpui::{
-        self, Font, FontRendering, FontWeight, LineLayout, Pixels, TextRun, TextSystem, WindowTextSystem, px,
+        self, AppContext as _, Font, FontFallbacks, FontRendering, FontWeight, HeadlessAppContext, IntoElement,
+        LineLayout, ParentElement as _, Pixels, PlatformTextSystem, RenderGlyphParams, Styled as _, StyledText,
+        TextLayout, TextRun, TextSystem, WindowTextSystem, div, px, relative, size,
     };
 
     const FONT: &str = "Adwaita Sans";
@@ -16,9 +18,12 @@ mod linux {
     /// harfrust rounds a varied advance to a font unit, HarfBuzz under Pango to a 1024th of a pixel.
     const TOLERANCE: f32 = 0.06;
 
+    fn platform_text() -> Arc<dyn PlatformTextSystem> {
+        nd_gpui::gpui_platform::current_platform(true).text_system()
+    }
+
     fn text_system(rendering: FontRendering) -> Arc<TextSystem> {
-        let platform = nd_gpui::gpui_platform::current_platform(true).text_system();
-        let text = Arc::new(TextSystem::new(platform));
+        let text = Arc::new(TextSystem::new(platform_text()));
         text.set_font_rendering(rendering);
         text
     }
@@ -28,9 +33,13 @@ mod linux {
     }
 
     fn layout_at(text: &Arc<TextSystem>, line: &str, size: f32, weight: FontWeight) -> Arc<LineLayout> {
+        layout_in(text, line, size, Font { weight, ..gpui::font(FONT) })
+    }
+
+    fn layout_in(text: &Arc<TextSystem>, line: &str, size: f32, font: Font) -> Arc<LineLayout> {
         let run = TextRun {
             len: line.len(),
-            font: Font { weight, ..gpui::font(FONT) },
+            font,
             color: gpui::black(),
             background_color: None,
             underline: None,
@@ -45,7 +54,64 @@ mod linux {
         assert!((got - pango).abs() < TOLERANCE, "{what}: {got}, Pango has {pango}");
     }
 
+    /// The most any pixel of each row of a glyph is covered, from the top, at 1x.
+    fn rows(glyph: char, font_size: f32) -> Vec<u8> {
+        let text = platform_text();
+        let font_id = text.font_id(&gpui::font(FONT)).unwrap();
+        let params = RenderGlyphParams {
+            font_id,
+            glyph_id: text.glyph_for_char(font_id, glyph).unwrap(),
+            font_size: px(font_size),
+            subpixel_variant: Default::default(),
+            scale_factor: 1.,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: 0,
+        };
+        let bounds = text.glyph_raster_bounds(&params).unwrap();
+        let (size, mask) = text.rasterize_glyph(&params, bounds).unwrap();
+        mask.chunks_exact(size.width.0 as usize).map(|row| *row.iter().max().unwrap()).collect()
+    }
+
+    struct Label(StyledText, f32, f32);
+
+    impl gpui::Render for Label {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let Label(text, size, leading) = self;
+            let text = std::mem::replace(text, StyledText::new(""));
+            div().font_family(FONT).text_size(px(*size)).line_height(relative(*leading)).child(text)
+        }
+    }
+
+    /// The line height a label in Adwaita Sans gets at 2x, the scale of a headless window.
+    fn line_height(text: &'static str, font_size: f32, leading: f32, rendering: FontRendering) -> f32 {
+        let mut cx = HeadlessAppContext::with_platform(platform_text(), Arc::new(()), || Ok(None));
+        let text = StyledText::new(text);
+        let layout: TextLayout = text.layout().clone();
+        cx.update(|cx| cx.text_system().set_font_rendering(rendering));
+        cx.open_window(size(px(600.), px(200.)), |_, cx| cx.new(|_| Label(text, font_size, leading))).unwrap();
+        cx.run_until_parked();
+        layout.line_height().as_f32()
+    }
+
     pub fn main() {
+        // FreeType moves a dot that would touch its letter up a row. The system's own is opened for
+        // this, so an old one fails here.
+        let dotted = rows('i', 12.);
+        let gap = dotted.iter().skip(1).position(|row| *row == 0);
+        assert!(gap.is_some_and(|row| row + 2 < dotted.len()), "the dot of a 12 px i touches it: {dotted:?}");
+
+        // Pango's line heights: the CJK face's own, and hinted ascents and descents rounded up.
+        let (automatic, hinted) =
+            (FontRendering::default(), FontRendering { hint_metrics: true, ..Default::default() });
+        const BODY: f32 = 18. / 14.6667;
+        assert_eq!(line_height("Settings", 14.6667, BODY, automatic), 18.);
+        assert_eq!(line_height("\u{8a2d}\u{5b9a} Settings", 14.6667, BODY, automatic), 22.);
+        assert_eq!(line_height("\u{8a2d}\u{5b9a} Settings", 14.6667, 1.6, automatic), 23.5);
+        assert_eq!(line_height("\u{8a2d}\u{5b9a} Settings", 14.6667, 1., automatic), 14.5);
+        assert_eq!(line_height("Settings", 14.6667, BODY, hinted), 19.);
+        assert_eq!(line_height("Settings", 32., BODY, hinted), 39.5);
+
         let text = text_system(FontRendering::default());
 
         near("kerned width at 11 pt", layout(&text, KERNED, 14.6667).width, 149.412);
@@ -76,6 +142,14 @@ mod linux {
         // A face found for a missing character is drawn at the weight of the text around it.
         let cjk = |weight| layout_at(&text, "\u{8a2d}", 14.6667, weight).runs[0].font_id;
         assert_ne!(cjk(FontWeight::NORMAL), cjk(FontWeight::BOLD));
+        // So is one the app names.
+        let named = |weight| {
+            let fallbacks = Some(FontFallbacks::from_fonts(vec!["Noto Sans CJK SC".into()]));
+            layout_in(&text, "\u{8a2d}", 14.6667, Font { weight, fallbacks, ..gpui::font(FONT) }).runs[0].font_id
+        };
+        assert_ne!(named(FontWeight::NORMAL), named(FontWeight::BOLD));
+        let bold = Font { weight: FontWeight::BOLD, ..gpui::font(FONT) };
+        assert_eq!(layout_in(&text, "A", 14.6667, bold.clone()).runs[0].font_id, text.resolve_font(&bold));
 
         let scaled = text_system(FontRendering { text_scale: 1.5, ..Default::default() });
         near("width at 16 pt scaled by 1.5", layout(&scaled, "Settings 2026", 32.).width, 209.566);

@@ -172,7 +172,6 @@ impl Desktop {
                 self.body.as_deref(),
                 self.mono.as_deref(),
                 adwaita.then_some(self.scale.unwrap_or(1.)),
-                self.text.manual,
             ),
             metrics: SystemMetrics { reduce_motion: self.reduced, ..Default::default() },
         }

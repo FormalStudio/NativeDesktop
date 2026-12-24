@@ -9,8 +9,12 @@ and the one it moves to.
   fitting and baseline, and narrower Adwaita Sans above 14 pt. Symbolic icons lose the same
   correction, so they are lighter on dark too.
   GNOME's font rendering, hinting, antialiasing and text scaling settings are followed live.
-- A fallback font takes the weight of the text around it, on Linux and the web. A variable one
-  such as Noto Sans CJK drew at its thinnest before.
+  The system's FreeType draws it, loaded at run time: apps need `libfreetype.so.6` 2.14 or newer
+  for this, and log a warning and draw text less sharply without it.
+- A fallback font takes the weight of the text around it, on Linux and the web, whether the app
+  lists it or the system picks it. A variable one such as Noto Sans CJK drew at its thinnest before.
+- On Linux a label at its font's own line height grows for a taller fallback font, as in GTK, so a
+  label with Chinese or Japanese in it is a few pixels taller.
 
 - On Linux and Windows the Menu key and Shift+F10 open the context menu of the focused element or
   list row, under it and with its first item highlighted.

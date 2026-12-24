@@ -140,12 +140,11 @@ mod desktop {
     use super::SystemFonts;
 
     pub fn resolve() -> SystemFonts {
-        desktop_fonts(None, None, None, false)
+        desktop_fonts(None, None, None)
     }
 
     /// The portal's Pango descriptions, with the local desktop as fallback.
-    /// `whole` counts ascent and descent in whole pixels, as GTK does under `font-rendering=manual`.
-    pub fn desktop_fonts(body: Option<&str>, mono: Option<&str>, scale: Option<f32>, whole: bool) -> SystemFonts {
+    pub fn desktop_fonts(body: Option<&str>, mono: Option<&str>, scale: Option<f32>) -> SystemFonts {
         use std::sync::LazyLock;
         static BODY: LazyLock<Option<String>> = LazyLock::new(|| {
             dconf("font-name").or_else(|| settings_ini("gtk-font-name")).or_else(|| gsettings("font-name"))
@@ -155,15 +154,7 @@ mod desktop {
         let body = body.or_else(|| BODY.as_deref());
         let mono = mono.or_else(|| MONO.as_deref());
         let matched = fontconfig::resolve(body.and_then(pango_family), "sans-serif");
-        let metrics = matched.line_metrics();
-        let text_styles = scale.map(|s| {
-            let mut styles = scaled_styles(body, s, metrics.map(|[ascent, descent]| ascent + descent));
-            if whole && let Some(metrics) = metrics {
-                let body = &mut styles[crate::TextStyle::Body];
-                body.line_height = metrics.map(|metric| (body.size * metric).ceil()).into_iter().sum();
-            }
-            styles
-        });
+        let text_styles = scale.map(|s| scaled_styles(body, s, matched.line_height()));
         SystemFonts {
             body: matched.family.map(Into::into),
             rounded: None,
@@ -314,12 +305,11 @@ mod desktop {
         }
 
         impl Match {
-            /// The face's ascent and descent as shares of the text size.
-            pub fn line_metrics(&self) -> Option<[f32; 2]> {
+            pub fn line_height(&self) -> Option<f32> {
                 let data = std::fs::read(self.file.as_ref()?).ok()?;
                 let face = ttf_parser::Face::parse(&data, self.index).ok()?;
-                let metrics = [face.ascender(), -face.descender()].map(f32::from);
-                (metrics.iter().sum::<f32>() > 0.).then(|| metrics.map(|m| m / f32::from(face.units_per_em())))
+                let height = f32::from(face.ascender()) - f32::from(face.descender());
+                (height > 0.).then(|| height / f32::from(face.units_per_em()))
             }
         }
 
@@ -412,16 +402,11 @@ mod tests {
         use crate::TextStyle::Body;
         for (family, lines) in [("Adwaita Sans", [18., 23., 27.]), ("Geist", [20., 24., 29.])] {
             for (scale, line) in [1., 1.25, 1.5].into_iter().zip(lines) {
-                let fonts =
-                    super::desktop_fonts(Some(&format!("{family} 11")), Some("Monospace 11"), Some(scale), false);
+                let fonts = super::desktop_fonts(Some(&format!("{family} 11")), Some("Monospace 11"), Some(scale));
                 if fonts.body.as_deref() == Some(family) {
                     assert_eq!(fonts.text_styles.unwrap()[Body].line_height.as_f32(), line, "{family} at {scale}");
                 }
             }
-        }
-        let whole = super::desktop_fonts(Some("Adwaita Sans 11"), Some("Monospace 11"), Some(1.), true);
-        if whole.body.as_deref() == Some("Adwaita Sans") {
-            assert_eq!(whole.text_styles.unwrap()[Body].line_height.as_f32(), 19.);
         }
     }
 
@@ -430,10 +415,10 @@ mod tests {
         use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
 
         if let Some(log) = env::var_os("ND_FONT_QUERY_LOG") {
-            super::desktop_fonts(None, None, Some(1.), false);
+            super::desktop_fonts(None, None, Some(1.));
             let first = fs::read_to_string(&log).unwrap();
             assert!(first.contains("font-name") && first.contains("monospace-font-name"));
-            super::desktop_fonts(None, None, Some(1.25), false);
+            super::desktop_fonts(None, None, Some(1.25));
             assert_eq!(fs::read_to_string(log).unwrap(), first);
             return;
         }

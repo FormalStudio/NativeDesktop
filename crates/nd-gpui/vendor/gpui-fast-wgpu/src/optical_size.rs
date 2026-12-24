@@ -8,11 +8,20 @@ use cosmic_text::{
     skrifa::{FontRef, instance::NormalizedCoord},
 };
 use gpui::Pixels;
-use harfrust::{Direction, Feature, ShaperData, ShaperInstance, Tag, UnicodeBuffer};
-use std::sync::Arc;
+use harfrust::{
+    Direction, Feature, ShapePlan, ShapePlanKey, ShaperData, ShaperInstance, Tag, UnicodeBuffer,
+};
+use std::{collections::VecDeque, sync::Arc};
+
+/// A plan is per face, script, direction and features, not per size or weight.
+const MAX_PLANS: usize = 16;
 
 #[derive(Default)]
-pub(crate) struct Shapers(HashMap<fontdb::ID, ShaperData>);
+pub(crate) struct Shapers {
+    data: HashMap<fontdb::ID, ShaperData>,
+    /// Compiling one takes several times as long as shaping a line with it.
+    plans: VecDeque<(fontdb::ID, ShapePlan)>,
+}
 
 impl CosmicTextSystemState {
     /// Shapes the words of `line` again where a face has an optical size other than its default,
@@ -97,14 +106,30 @@ impl CosmicTextSystemState {
         );
         let shaper = self
             .shapers
-            .0
+            .data
             .entry(first.font_id)
             .or_insert_with(|| ShaperData::new(&font))
             .shaper(&font)
             .instance(Some(&instance))
             .build();
         let scale = shaper.units_per_em() as f32;
-        let shaped = shaper.shape(buffer, &features);
+        let language = buffer.language();
+        let (script, direction) = (Some(buffer.script()), buffer.direction());
+        let key = ShapePlanKey::new(script, direction)
+            .features(&features)
+            .instance(Some(&instance))
+            .language(language.as_ref());
+        let plans = &mut self.shapers.plans;
+        let cached = plans
+            .iter()
+            .position(|(id, plan)| *id == first.font_id && key.matches(plan));
+        let ix = cached.unwrap_or_else(|| {
+            plans.truncate(MAX_PLANS - 1);
+            let plan = ShapePlan::new(&shaper, direction, script, language.as_ref(), &features);
+            plans.push_front((first.font_id, plan));
+            0
+        });
+        let shaped = shaper.shape_with_plan(&plans[ix].1, buffer, &features);
 
         // A cluster ends where the next one in the text starts, and that one is to its left when
         // the text runs right to left.

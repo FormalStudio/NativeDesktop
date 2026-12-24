@@ -764,6 +764,12 @@ impl TextLayout {
                     });
                     return Size::default();
                 };
+                let line_height = window.pixel_snap(window.text_system().fit_line_height(
+                    line_height,
+                    font_size,
+                    &runs,
+                    &lines,
+                ));
 
                 let mut size: Size<Pixels> = Size::default();
                 for line in &lines {

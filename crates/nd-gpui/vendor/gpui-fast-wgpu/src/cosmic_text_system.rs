@@ -1,5 +1,7 @@
 use anyhow::{Context as _, Ok, Result};
 use collections::HashMap;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use collections::HashSet;
 use cosmic_text::{
     Attrs, AttrsList, Ellipsize, Family, Font as CosmicTextFont,
     FontFeatures as CosmicFontFeatures, FontSystem, ShapeBuffer, ShapeLine, Stretch, Style, Weight,
@@ -57,6 +59,9 @@ pub(crate) struct CosmicTextSystemState {
     swash_scale_context: ScaleContext,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     freetype: crate::freetype::FreeType,
+    /// The faces a FreeType failure was logged for.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    freetype_failures: HashSet<cosmic_text::fontdb::ID>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub(crate) shapers: crate::optical_size::Shapers,
     pending_glyph_images: HashMap<RenderGlyphParams, swash::scale::image::Image>,
@@ -160,6 +165,8 @@ impl CosmicTextSystem {
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             freetype: Default::default(),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            freetype_failures: Default::default(),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             shapers: Default::default(),
             pending_glyph_images: HashMap::default(),
             loaded_fonts: Vec::new(),
@@ -185,6 +192,8 @@ impl CosmicTextSystem {
             font_rendering: FontRendering::default(),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             freetype: Default::default(),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            freetype_failures: Default::default(),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             shapers: Default::default(),
             pending_glyph_images: HashMap::default(),
@@ -365,7 +374,7 @@ impl CosmicTextSystemState {
             .db()
             .face(database_id)
             .is_some_and(|face| face.weight.0 == wght);
-        if at_default {
+        if at_default || loaded.weight == Some(Weight(wght)) {
             return font_id;
         }
         if let Some(&id) = self.weighted_font_ids.get(&(font_id, wght)) {
@@ -671,8 +680,14 @@ impl CosmicTextSystemState {
                 ),
                 loaded_font.rendering,
             ) {
-                std::result::Result::Ok(image) => return Ok(image),
-                Err(error) => log::debug!("{error:#} for {params:?}, drawn by swash"),
+                std::result::Result::Ok(Some(image)) => return Ok(image),
+                std::result::Result::Ok(None) => {}
+                Err(error) => {
+                    if self.freetype_failures.insert(face.id) {
+                        let name = &face.post_script_name;
+                        log::warn!("{name} is not drawn as GTK draws it: {error:#}");
+                    }
+                }
             }
         }
 
@@ -752,18 +767,19 @@ impl CosmicTextSystemState {
         }
     }
 
-    /// The id that draws a glyph cosmic-text set in the face `id`: the run's own, or the fallback
-    /// face's at the run's weight.
+    /// The id that draws a glyph cosmic-text set in the face `id`: the run's own, or a fallback
+    /// face's, listed by the app or found by cosmic-text, at the weight of the text.
     pub(crate) fn drawn_font_id(
         &mut self,
         run_font: usize,
         id: cosmic_text::fontdb::ID,
         weight: Weight,
     ) -> Result<FontId> {
-        if self.loaded_fonts[run_font].font.id() == id {
-            return Ok(FontId(run_font));
-        }
-        let font_id = self.font_id_for_cosmic_id(id)?;
+        let font_id = if self.loaded_fonts[run_font].font.id() == id {
+            FontId(run_font)
+        } else {
+            self.font_id_for_cosmic_id(id)?
+        };
         Ok(self.weighted(font_id, gpui::FontWeight(weight.0.into())))
     }
 

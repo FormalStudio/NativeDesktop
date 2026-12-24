@@ -187,7 +187,7 @@ $pkg = { path = \"crates/nd-gpui/vendor/$pkg\" }"
     for pkg in gpui-pre-wgpu gpui-fast-wgpu; do
       [ -d "$out/crates/nd-gpui/vendor/$pkg" ] || continue
       printf '\n[dev-dependencies.naga]\nversion = "30"\nfeatures = ["wgsl-in"]\n' >>"$out/crates/nd-gpui/vendor/$pkg/Cargo.toml"
-      for dep in "freetype-sys 0.20" "harfrust 0.5"; do
+      for dep in "harfrust 0.5" "libloading 0.8"; do
         printf "\n[target.'cfg(any(target_os = \"linux\", target_os = \"freebsd\"))'.dependencies.%s]\nversion = \"%s\"\n" $dep >>"$out/crates/nd-gpui/vendor/$pkg/Cargo.toml"
       done
     done

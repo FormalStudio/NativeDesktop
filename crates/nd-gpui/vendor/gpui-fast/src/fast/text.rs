@@ -43,6 +43,8 @@ pub(crate) struct TextMeasureInputs {
     text_style: Rc<TextStyle>,
     font_size: Pixels,
     line_height: Pixels,
+    /// The fonts the text is measured with: a measurement does not outlive a change of them.
+    font_generation: usize,
     /// The layout of the element whose inputs these are, or of a later one
     /// that took the measurement over while leaving the node with these.
     layout: RefCell<TextLayout>,
@@ -136,6 +138,7 @@ impl TextMeasureInputs {
         if !(self.text == other.text
             && self.font_size == other.font_size
             && self.line_height == other.line_height
+            && self.font_generation == other.font_generation
             && style.white_space == other_style.white_space
             && style.line_clamp == other_style.line_clamp
             && style.text_overflow == other_style.text_overflow
@@ -230,6 +233,7 @@ fn measure_inputs(
         text_style,
         font_size,
         line_height,
+        font_generation: window.text_system().font_generation(),
         layout: RefCell::new(layout.clone()),
     }
 }
@@ -379,6 +383,7 @@ fn measure_text(
     let TextMeasureInputs {
         text,
         runs: _,
+        font_generation: _,
         text_style,
         font_size,
         line_height,
@@ -491,6 +496,12 @@ fn measure_text(
         });
         return Size::default();
     };
+    let line_height = window.pixel_snap(window.text_system().fit_line_height(
+        line_height,
+        font_size,
+        &runs,
+        &lines,
+    ));
 
     let mut size: Size<Pixels> = Size::default();
     for line in &lines {
