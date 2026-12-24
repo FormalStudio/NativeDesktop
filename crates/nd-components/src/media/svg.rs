@@ -11,10 +11,12 @@ const EMBEDDED: u64 = 16 << 20;
 /// Pixels touched by an SVG that is drawn in the app's own process: a second's work at the most.
 const LIGHT: f64 = 2e9;
 const LIGHT_PARTS: f64 = 50_000.;
-const LIGHT_BYTES: usize = 1 << 20;
-const NODES: u32 = 100_000;
-/// Pixels of the layers a drawing may have open at once, each group within a group being one.
+const LIGHT_BYTES: usize = 64 << 10;
+const NODES: u32 = 20_000;
+/// Pixels of the layers a drawing may have open at once.
 const LIGHT_LAYERS: f64 = (64 << 20) as f64;
+/// A layer for a group of its own reaches two sizes of the picture past each edge.
+const LAYER: f64 = 25.;
 const SVG: &str = "http://www.w3.org/2000/svg";
 const DRAWN_ONCE: [&str; 17] = [
     "svg",
@@ -128,12 +130,13 @@ pub(super) fn light(bytes: &[u8], pixels: f32) -> bool {
     // A document type definition, which can make text out of text, is an error by default.
     let Ok(doc) = Document::parse_with_options(text, options) else { return false };
     let mut found = Found::default();
-    if !found.add(doc.root_element(), 1, false) {
+    if !found.add(doc.root_element(), 1, 0., false) {
         return false;
     }
     let pixels = f64::from(pixels);
-    let parts = found.parts + found.references * found.held;
-    parts <= LIGHT_PARTS && parts * pixels <= LIGHT && found.depth as f64 * pixels <= LIGHT_LAYERS
+    // Each pixel of a gradient goes through its stops, and any part may have any gradient.
+    let parts = (found.parts + found.references * found.held) * (1. + found.stops / 8.);
+    parts <= LIGHT_PARTS && parts * pixels <= LIGHT && found.layers * LAYER * pixels <= LIGHT_LAYERS
 }
 
 #[derive(Default)]
@@ -142,20 +145,29 @@ struct Found {
     /// Those of them in a clip or a mask, which are drawn for each reference to it.
     held: f64,
     references: f64,
-    depth: usize,
+    stops: f64,
+    /// The most that are open at once.
+    layers: f64,
 }
 
 impl Found {
     /// Counts `node` and what it holds. False once there is something that has no bound here.
-    fn add(&mut self, node: Node, depth: usize, held: bool) -> bool {
+    fn add(&mut self, node: Node, depth: usize, layers: f64, held: bool) -> bool {
         let tag = node.tag_name();
         let holds = matches!(tag.name(), "clipPath" | "mask");
-        if depth > 128 || tag.namespace().is_none_or(|n| n == SVG) && !holds && !DRAWN_ONCE.contains(&tag.name()) {
+        // Of another namespace's elements only style sheets are read.
+        let known = match tag.namespace() {
+            Some(other) if other != SVG => tag.name() != "style",
+            _ => holds || DRAWN_ONCE.contains(&tag.name()),
+        };
+        if depth > 128 || !known {
             return false;
         }
         let held = held || holds;
-        self.depth = self.depth.max(depth);
+        self.stops += f64::from(u8::from(tag.name() == "stop"));
         let mut parts = 1.;
+        // A clip or a mask takes two more to draw it in.
+        let mut own: f64 = if holds { 3. } else { f64::from(u8::from(depth > 1 && tag.name() == "svg")) };
         for attribute in node.attributes() {
             let value = attribute.value();
             let plain = value.to_ascii_lowercase();
@@ -170,6 +182,13 @@ impl Found {
             if matches!(attribute.name(), "d" | "points") {
                 parts += value.len() as f64 / 256.;
             }
+            own = own.max(match attribute.name() {
+                "clip-path" | "mask" => 3.,
+                "opacity" | "mix-blend-mode" | "isolation" => 1.,
+                "style" if ["clip", "mask"].iter().any(|p| plain.contains(p)) => 3.,
+                "style" if ["opacity", "blend", "isolat"].iter().any(|p| plain.contains(p)) => 1.,
+                _ => 0.,
+            });
             let references = plain.matches("url").count() + plain.matches("inherit").count();
             // A reference within what is itself referred to could go round or multiply.
             if held && references > 0 {
@@ -177,9 +196,12 @@ impl Found {
             }
             self.references += references as f64;
         }
+        parts += own * LAYER;
+        let layers = layers + own;
+        self.layers = self.layers.max(layers);
         self.parts += parts;
         self.held += if held { parts } else { 0. };
-        node.children().filter(Node::is_element).all(|child| self.add(child, depth + 1, held))
+        node.children().filter(Node::is_element).all(|child| self.add(child, depth + 1, layers, held))
     }
 }
 
@@ -196,7 +218,7 @@ mod tests {
         let drawing = r##"<title>A</title><defs><linearGradient id="g"><stop stop-color="#fff"/></linearGradient>
             <clipPath id="c"><rect width="9" height="9"/></clipPath></defs>
             <g clip-path="url(#c)" style="stroke-dasharray:none;fill:url('#g')"><path fill="#fff" d="M0 0h9"/></g>"##;
-        assert!(is_light(drawing, 1e6) && !is_light(drawing, 1e9));
+        assert!(is_light(drawing, 2.5e5) && !is_light(drawing, 1e9));
     }
 
     #[test]
@@ -205,8 +227,20 @@ mod tests {
         assert!(is_light(&format!(r#"{clip}{}"#, r##"<g clip-path="url(#c)"/>"##.repeat(10)), 4096.));
         assert!(!is_light(&format!(r#"{clip}{}"#, r##"<g clip-path="url( '#c' )"/>"##.repeat(100)), 4096.));
         assert!(!is_light(&format!(r#"<path d="{}"/>"#, "h1v1".repeat(200_000)), 1e6));
-        let groups = |n: usize| "<g opacity=\".5\">".repeat(n) + &"</g>".repeat(n);
-        assert!(is_light(&groups(10), 1e6) && !is_light(&groups(100), 1e6));
+        let stops = format!("<linearGradient>{}</linearGradient>{}", "<stop/>".repeat(500), "<rect/>".repeat(1000));
+        assert!(is_light(&"<rect/>".repeat(1500), 4096.) && !is_light(&stops, 4096.));
+    }
+
+    #[test]
+    fn layers_within_layers_are_counted_at_their_full_size() {
+        let nested = |group: &str| {
+            let groups = |n: usize| format!("<g {group}>").repeat(n) + &"</g>".repeat(n);
+            (is_light(&groups(2), 2e5), is_light(&groups(20), 2e5))
+        };
+        for group in [r#"opacity=".5""#, r#"style="mix-blend-mode:multiply""#, r##"mask="url(#a)""##] {
+            assert_eq!(nested(group), (true, false), "{group}");
+        }
+        assert_eq!(nested(r#"fill="red""#), (true, true), "no layer of its own");
     }
 
     #[test]
@@ -222,6 +256,7 @@ mod tests {
             ("a marker", r#"<marker id="m"><rect/></marker>"#),
             ("a style sheet", r#"<style>rect{fill:red}</style>"#),
             ("a style sheet in a gradient", r#"<linearGradient><style>rect{fill:red}</style></linearGradient>"#),
+            ("a style sheet of another namespace", r#"<x:style xmlns:x="x">rect{filter:blur(9px)}</x:style>"#),
             ("a drawing in something unknown", r#"<x:a xmlns:x="x"><use/></x:a>"#),
             ("dashes", r#"<path stroke-dasharray="0.001" d="M0 0h9"/>"#),
             ("dashes in a style", r#"<path style="stroke-dasharray: .001" d="M0 0h9"/>"#),
