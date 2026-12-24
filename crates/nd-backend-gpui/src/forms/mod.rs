@@ -27,6 +27,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use nd_adwaita::Grid;
 use nd_components::forms::*;
 use nd_core::{NodeId, Rect, WindowId};
 use nd_gpui::gpui::{self, AnyElement, FocusHandle, Refineable, StyleRefinement, Styled};
@@ -35,7 +36,6 @@ use nd_ui::events::Emit;
 
 pub(crate) use choice::selector_item;
 pub use look::{Elevation, FormLook};
-pub(crate) use toggle::focus_outline;
 
 use crate::backend::{Node, PlatformFocus, Wake};
 use crate::render::Build;
@@ -234,7 +234,9 @@ impl Build<'_> {
                 let theme = self.theme();
                 let look = FormLook::of(&theme);
                 let look = if enabled { look } else { look.disabled(&theme) };
-                FormLook { ring_settles: look.ring_settles && !cx.reduce_motion(), ..look }
+                let mut look = look.on_grid(Grid::of(window));
+                look.base.ring_settles &= !cx.reduce_motion();
+                look
             },
             focused: focus.is_focused(window),
             sink,

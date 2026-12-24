@@ -16,6 +16,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use nd_adwaita::Grid;
 use nd_components::forms::TextStyle;
 use nd_components::services::AlertCallback;
 use nd_components::{AboutPanel, Alert, AlertPresentation, AlertResponse, ButtonRole};
@@ -133,13 +134,13 @@ impl DialogFrame {
 
     fn opening(elapsed: f64, scrim_age: f64) -> Self {
         let t = (elapsed / 0.250).clamp(0., 1.) as f32;
-        let progress = crate::forms::look::cubic_bezier([0., 0., 0., 1.], t);
+        let progress = nd_adwaita::ease::bezier([0., 0., 0., 1.], t);
         Self { scale: 1. + 0.05 * (1. - progress), opacity: (scrim_age / 0.083).clamp(0., 1.) as f32, leaving: false }
     }
 
     fn closing(self, elapsed: f64) -> Self {
         let t = (elapsed / 0.167).clamp(0., 1.) as f32;
-        let progress = crate::forms::look::cubic_bezier([0., 0., 0., 1.], t);
+        let progress = nd_adwaita::ease::bezier([0., 0., 0., 1.], t);
         Self {
             scale: self.scale + (1.05 - self.scale) * progress,
             opacity: self.opacity * (1. - (elapsed / 0.083).clamp(0., 1.) as f32),
@@ -204,6 +205,7 @@ impl DialogFrame {
 /// colour), rounded, over the scrim.
 fn card(
     theme: &Theme,
+    grid: Grid,
     width: f32,
     viewport: gpui::Size<gpui::Pixels>,
     label: SharedString,
@@ -218,7 +220,7 @@ fn card(
         .w(px(width.min(viewport.width.as_f32() - 2. * theme.spacing.md.as_f32()).max(0.)))
         .map(|card| {
             if theme.preset == nd_theme::Preset::Adwaita {
-                adw_sheet(card, theme, theme.surface.base).rounded(theme.radius.xl)
+                nd_adwaita::surface::sheet(card, theme, theme.surface.base, theme.radius.xl, grid)
             } else {
                 card.bg(theme.surface.overlay)
                     .border_1()
@@ -230,26 +232,6 @@ fn card(
         .text_color(theme.text.primary)
         .occlude()
         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-}
-
-/// `floating-sheet > sheet`: `fill` under three tight shadows, with the window
-/// outline (7% white, inside the edge) only showing in dark.
-fn adw_sheet<E: Styled + FluentBuilder>(card: E, theme: &Theme, fill: Hsla) -> E {
-    let shade = |a: f32| gpui::hsla(240. / 360., 1., 0.012, a);
-    let layer = |color: Hsla, blur: f32, spread: f32| BoxShadow {
-        color,
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(blur),
-        spread_radius: px(spread),
-        inset: false,
-    };
-    card.bg(fill)
-        .shadow(vec![
-            layer(shade(0.03), 14., 2.),
-            layer(shade(0.1), 5., 2.),
-            layer(gpui::black().opacity(0.05), 0., 1.),
-        ])
-        .when(theme.is_dark(), |card| card.border_1().border_color(with_alpha(gpui::white(), 0.07)))
 }
 
 /// A centred, wrapping line of text in `style`.
@@ -267,10 +249,12 @@ fn line(text: SharedString, style: TextStyle, color: Hsla, look: &FormLook) -> g
 
 /// The alert: heading, message, and its buttons, the first trailing in a row of two, or
 /// stacked first on top when there are more. `focused` is the button showing the keyboard ring.
+#[allow(clippy::too_many_arguments)]
 pub fn alert_view(
     alert: &Alert,
     focused: Option<usize>,
     theme: &Theme,
+    grid: Grid,
     viewport: gpui::Size<gpui::Pixels>,
     focus: Option<&FocusHandle>,
     on_input: Option<OnInput<DialogInput>>,
@@ -281,7 +265,7 @@ pub fn alert_view(
         return layer(theme, viewport, focus, on_input, Some(card), marks);
     }
     if theme.preset == nd_theme::Preset::Adwaita {
-        return adw_alert(alert, focused, theme, viewport, focus, on_input, marks);
+        return adw_alert(alert, focused, theme, grid, viewport, focus, on_input, marks);
     }
     let look = FormLook::of(theme);
     let s = &theme.spacing;
@@ -353,7 +337,7 @@ pub fn alert_view(
         order.reverse();
     }
     let row = marks.button_row(row, order);
-    let card = card(theme, ALERT_WIDTH, viewport, alert.title.clone()).child(message).child(row.children(items));
+    let card = card(theme, grid, ALERT_WIDTH, viewport, alert.title.clone()).child(message).child(row.children(items));
     layer(theme, viewport, focus, on_input, Some(card.into_any_element()), marks)
 }
 
@@ -362,16 +346,18 @@ pub fn alert_view(
 /// sides, 9 px under the message and 12 px over the responses, and 44 px responses at radius 12,
 /// 12 px apart: plain responses as regular buttons, the default one of them as suggested,
 /// destructive ones as red text on a red tint. A Cancel that Return presses stays regular.
+#[allow(clippy::too_many_arguments)]
 fn adw_alert(
     alert: &Alert,
     focused: Option<usize>,
     theme: &Theme,
+    grid: Grid,
     viewport: gpui::Size<gpui::Pixels>,
     focus: Option<&FocusHandle>,
     on_input: Option<OnInput<DialogInput>>,
     marks: &Marks,
 ) -> AnyElement {
-    use crate::forms::look::AdwButton;
+    use nd_adwaita::Button;
     let theme = &theme.on(Ground::Dialog);
     let look = FormLook::of(theme);
     let surface = theme.surface.dialog;
@@ -390,6 +376,7 @@ fn adw_alert(
         marks.text(text, theme.text.primary, &under, size, weight);
         message = message.child(line(text.clone(), TextStyle::Body, theme.text.primary, &look));
     }
+    let ring = nd_adwaita::Look { ring_settles: false, ..look.base.on_grid(grid) };
     let default = alert.default_index();
     let labels = buttons(alert);
     let stacked = labels.len() > 2;
@@ -398,9 +385,9 @@ fn adw_alert(
     let mut items: Vec<AnyElement> = Vec::new();
     for (i, (label, role)) in labels.iter().enumerate() {
         let (kind, what) = match role {
-            ButtonRole::Destructive => (AdwButton::Destructive, "destructive button"),
-            ButtonRole::Default if Some(i) == default => (AdwButton::Suggested, "suggested button"),
-            _ => (AdwButton::Regular, "button"),
+            ButtonRole::Destructive => (Button::Destructive, "destructive button"),
+            ButtonRole::Default if Some(i) == default => (Button::Suggested, "suggested button"),
+            _ => (Button::Regular, "button"),
         };
         let fills = kind.fills(theme);
         marks.fill(what, fills.rest, &under);
@@ -429,7 +416,7 @@ fn adw_alert(
             button = button.on_click(move |_, window, cx| on_input(DialogInput::Press(i), window, cx));
         }
         if focused == Some(i) {
-            button = button.child(crate::forms::focus_outline(theme.focus_ring, px(12.), px(0.), false));
+            button = button.child(nd_adwaita::button::focus_ring(&ring, kind, px(12.)));
         }
         items.push(button.into_any_element());
     }
@@ -447,8 +434,7 @@ fn adw_alert(
         .flex()
         .flex_col()
         .w(px(ALERT_WIDTH.min(viewport.width.as_f32() - 2. * theme.spacing.md.as_f32()).max(0.)))
-        .rounded(px(18.))
-        .map(|card| adw_sheet(card, theme, surface))
+        .map(|card| nd_adwaita::surface::sheet(card, theme, surface, nd_adwaita::surface::DIALOG_RADIUS, grid))
         .text_color(theme.text.primary)
         .occlude()
         .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
@@ -465,6 +451,7 @@ fn about_close_size(theme: &Theme) -> gpui::Pixels {
 pub fn about_view(
     about: &AboutPanel,
     theme: &Theme,
+    grid: Grid,
     viewport: gpui::Size<gpui::Pixels>,
     focus: Option<&FocusHandle>,
     on_input: Option<OnInput<DialogInput>>,
@@ -494,7 +481,7 @@ pub fn about_view(
         };
         // AdwAboutDialog's `.app-version`: a regular pill button, accent text, 3 px by 18 px.
         let (bg, fg, weight, (px_x, px_y)) = if adwaita {
-            let fills = crate::forms::look::AdwButton::Regular.fills(theme);
+            let fills = nd_adwaita::Button::Regular.fills(theme);
             (fills.rest, theme.text.accent, FontWeight::BOLD, (px(18.), px(3.)))
         } else {
             (theme.accent_container.bg, theme.accent_container.fg, FontWeight::SEMIBOLD, (s.md, s.xs))
@@ -563,7 +550,7 @@ pub fn about_view(
     close = if adwaita {
         // The dialog header bar's close button: a 24 px circle of the regular button fills,
         // 34 px wide, centred in a 47 px header bar 6 px in from the edge.
-        let fills = crate::forms::look::AdwButton::Regular.fills(theme);
+        let fills = nd_adwaita::Button::Regular.fills(theme);
         let (hover, active) = (fills.hover, fills.active);
         close.top(px(6.5)).right(px(6.)).group("nd-about-close").child(
             div()
@@ -592,7 +579,7 @@ pub fn about_view(
         close = close.on_click(move |_, window, cx| on_input(DialogInput::Close, window, cx));
     }
     let label: SharedString = if name.is_empty() { "About".into() } else { format!("About {name}").into() };
-    let card = card(theme, ABOUT_WIDTH, viewport, label).role(gpui::Role::Dialog).child(column).child(close);
+    let card = card(theme, grid, ABOUT_WIDTH, viewport, label).role(gpui::Role::Dialog).child(column).child(close);
     layer(theme, viewport, focus, on_input, Some(card.into_any_element()), marks)
 }
 
@@ -1212,9 +1199,11 @@ impl Build<'_> {
             match d.top(window_id).map(|s| &s.content) {
                 Some(Content::Alert { alert, focused, keyboard, .. }) => {
                     let ring = focused.filter(|_| *keyboard);
-                    alert_view(alert, ring, &theme, viewport, focus, Some(on_input), &marks)
+                    alert_view(alert, ring, &theme, Grid::of(window), viewport, focus, Some(on_input), &marks)
                 }
-                Some(Content::About(about)) => about_view(about, &theme, viewport, focus, Some(on_input), &marks),
+                Some(Content::About(about)) => {
+                    about_view(about, &theme, Grid::of(window), viewport, focus, Some(on_input), &marks)
+                }
                 None => modal_scrim_view(&theme, viewport, focus, Some(on_input), &marks),
             }
         };

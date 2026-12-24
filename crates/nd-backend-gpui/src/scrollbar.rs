@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
+use nd_adwaita::ease::bezier;
+use nd_adwaita::{Grid, scroll};
 use nd_core::time::Instant;
 use nd_core::{NodeId, Point, WindowId};
 use nd_gpui::gpui::{
@@ -17,7 +19,6 @@ use nd_theme::color::with_alpha;
 use nd_theme::{Preset, Theme};
 
 use crate::backend::GpuiBackend;
-use crate::forms::look::cubic_bezier;
 
 #[derive(Clone, Copy, Debug)]
 enum ScrollbarStyle {
@@ -55,10 +56,10 @@ impl ScrollbarLook {
             let ink = theme.text.primary;
             return Some(Self {
                 style: ScrollbarStyle::Adwaita { outline: theme.scrollbar_outline },
-                size: 24.,
-                thin: 3.,
-                thick: 8.,
-                min_thumb: 40.,
+                size: scroll::REACH_WIDE,
+                thin: scroll::THIN,
+                thick: scroll::THICK,
+                min_thumb: scroll::MIN_THUMB,
                 thumb: ink,
                 track: ink.opacity(0.1),
                 linger: 2.,
@@ -136,7 +137,7 @@ impl Bar {
     fn expansion(&self, look: &ScrollbarLook, now: f64) -> f32 {
         let (target, delay) = if self.expanded { (1., look.expand_delay) } else { (0., look.contract_delay) };
         let t = ((now - self.flipped_at - delay) / look.expand).clamp(0., 1.) as f32;
-        self.from + (target - self.from) * if look.adwaita() { t } else { cubic_bezier([0., 0., 0., 1.], t) }
+        self.from + (target - self.from) * if look.adwaita() { t } else { bezier([0., 0., 0., 1.], t) }
     }
 }
 
@@ -252,68 +253,12 @@ pub(crate) struct Frame<'a> {
 /// (`toolbarview > .top-bar.raised`), and the undershoot shade along the bottom while more
 /// content waits below (`undershoot.bottom`). Nothing on other looks.
 pub(crate) fn adwaita_edges(theme: &Theme, offset: f32, max: f32) -> Vec<AnyElement> {
-    let Some((raised, shade)) = adwaita_edge_colors(theme) else { return Vec::new() };
-    if max <= 0. {
-        return Vec::new();
-    }
-    let edge = |color: Hsla, top: bool| {
-        let line = div().h(px(1.)).w_full().bg(color);
-        let fade = div().h(px(4.)).w_full().bg(gpui::linear_gradient(
-            if top { 180. } else { 0. },
-            gpui::linear_color_stop(color, 0.),
-            gpui::linear_color_stop(with_alpha(color, 0.), 1.),
-        ));
-        let strip = div().absolute().left_0().right_0().flex().flex_col();
-        if top { strip.top_0().child(line).child(fade) } else { strip.bottom_0().child(fade).child(line) }
-            .into_any_element()
-    };
-    let mut edges = Vec::new();
-    if offset > 0.5 {
-        edges.push(edge(raised, true));
-    }
-    if offset < max - 0.5 {
-        edges.push(edge(shade, false));
-    }
-    edges
+    if theme.preset == Preset::Adwaita { scroll::edges(theme, offset, max) } else { Vec::new() }
 }
 
 /// The raised header bar's shadow and the undershoot shade, under the Adwaita preset only.
 pub(crate) fn adwaita_edge_colors(theme: &Theme) -> Option<(Hsla, Hsla)> {
-    if theme.preset != Preset::Adwaita {
-        return None;
-    }
-    let share = |c: Hsla, share: f32| with_alpha(c, c.a * share);
-    Some((share(theme.shade_header, 0.5), share(theme.shade, 0.75)))
-}
-
-/// [`adwaita_edges`] painted straight into `view`, for an element that scrolls itself (a
-/// virtualized list) and is not rebuilt as it scrolls.
-pub(crate) fn paint_adwaita_edges(
-    window: &mut Window,
-    view: gpui::Bounds<gpui::Pixels>,
-    (raised, shade): (Hsla, Hsla),
-    offset: f32,
-    max: f32,
-) {
-    if max <= 0. {
-        return;
-    }
-    let band =
-        |y: gpui::Pixels, h: f32| gpui::Bounds::new(gpui::point(view.origin.x, y), gpui::size(view.size.width, px(h)));
-    let fade = |color: Hsla, angle: f32| {
-        let clear = with_alpha(color, 0.);
-        gpui::linear_gradient(angle, gpui::linear_color_stop(color, 0.), gpui::linear_color_stop(clear, 1.))
-    };
-    if offset > 0.5 {
-        let top = view.origin.y;
-        window.paint_quad(gpui::fill(band(top, 1.), raised));
-        window.paint_quad(gpui::fill(band(top + px(1.), 4.), fade(raised, 180.)));
-    }
-    if offset < max - 0.5 {
-        let bottom = view.origin.y + view.size.height;
-        window.paint_quad(gpui::fill(band(bottom - px(1.), 1.), shade));
-        window.paint_quad(gpui::fill(band(bottom - px(5.), 4.), fade(shade, 0.)));
-    }
+    (theme.preset == Preset::Adwaita).then(|| scroll::edge_colors(theme))
 }
 
 /// The overlay for one scroll axis, or `None` while the indicator is hidden.
@@ -331,7 +276,7 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
         Axis::Horizontal => (BarId::Horizontal(f.node), offset.x, max.x, "nd-horizontal-scrollbar"),
     };
     let bars = f.backend.scrollbars.clone();
-    let end = if look.adwaita() { 9. } else { look.size };
+    let end = if look.adwaita() { scroll::END } else { look.size };
     // Leave room for one 34 px Adwaita button beside the expanded track.
     if range <= 0. || f.length < end * 2. + look.min_thumb || (look.adwaita() && f.cross < 34. + look.size) {
         bars.bars.borrow_mut().remove(&key);
@@ -407,7 +352,7 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
         return None;
     }
 
-    let size = if look.adwaita() && !hot { 11. } else { look.size };
+    let size = if look.adwaita() && !hot { scroll::REACH } else { look.size };
     let track_len = f.length - end * 2.;
     let viewport = f.length;
     let thumb_len = (track_len * viewport / (viewport + range)).clamp(look.min_thumb.min(track_len), track_len);
@@ -432,38 +377,28 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
         }
     };
 
-    let inset = if look.adwaita() { 4. + 4. * e } else { 4. };
-    let strip = |start, length| {
-        let strip = div().absolute().rounded(px(width / 2.));
-        match axis {
-            Axis::Vertical => strip.top(px(start)).right(px(inset)).w(px(width)).h(px(length)),
-            Axis::Horizontal => strip.left(px(start)).bottom(px(inset)).h(px(width)).w(px(length)),
-        }
-    };
-    let track = look.adwaita().then(|| strip(end, track_len).bg(look.track.opacity(e)));
-    let thumb = strip(thumb_start, thumb_len);
-    let thumb = if let ScrollbarStyle::Adwaita { outline } = look.style {
-        let over_thumb = bar.over_bar
+    let marks: Vec<gpui::Div> = if let ScrollbarStyle::Adwaita { outline } = look.style {
+        let over = bar.over_bar
             && bar.origin.is_some_and(|origin| {
                 let at = window.mouse_position().along(axis).as_f32() - origin;
                 thumb_hit.contains(&at)
             });
-        let alpha = if bar.grab.is_some() {
-            0.6
-        } else if over_thumb {
-            0.2 + 0.2 * e
-        } else {
-            0.2
+        let shown = scroll::Bar {
+            axis,
+            view: f.length,
+            thumb: thumb_start,
+            length: thumb_len,
+            wide: e,
+            over,
+            held: bar.grab.is_some(),
         };
-        thumb.bg(look.thumb.opacity(alpha)).shadow(vec![gpui::BoxShadow {
-            color: outline.opacity(0.35 + 0.25 * e),
-            offset: gpui::point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(1.),
-            inset: false,
-        }])
+        scroll::bar(look.thumb, outline, Grid::of(window), shown).into()
     } else {
-        thumb.bg(look.thumb)
+        let thumb = div().absolute().rounded(px(width / 2.)).bg(look.thumb);
+        vec![match axis {
+            Axis::Vertical => thumb.top(px(thumb_start)).right(px(4.)).w(px(width)).h(px(thumb_len)),
+            Axis::Horizontal => thumb.left(px(thumb_start)).bottom(px(4.)).h(px(width)).w(px(thumb_len)),
+        }]
     };
     let caret_to = scroll_to.clone();
     let caret = move |name: &'static str, up: bool| {
@@ -564,9 +499,8 @@ pub(crate) fn indicator(look: ScrollbarLook, f: Frame<'_>, window: &mut Window) 
             })
             .on_mouse_down(MouseButton::Left, press)
             .child(follow)
-            .children(track)
             .children(caret("nd-scrollbar-up", true))
-            .child(thumb)
+            .children(marks)
             .children(caret("nd-scrollbar-down", false))
             .into_any_element(),
     )

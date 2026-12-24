@@ -26,7 +26,7 @@ Sans 11). Stylesheet sources: [libadwaita 1.9.4 `src/stylesheet`](https://gitlab
 - [x] Menus and dropdown popovers: radius 15, 14% black edge and libadwaita's two shadows, 32 px rows, 10% hover and keyboard highlight (forms-menu golden next to the popover reference)
 - [x] Context menus against GTK 4.24 and libadwaita 1.10: rows, marks, shortcuts, headings, inline buttons, and submenus as pages that slide in (`menu-adwaita` and `menu-page-adwaita` goldens; [measurements and captures](linux-hig/menus/README.md))
 - [x] Overlay popovers open and close at once (GTK 4 has no popover animation); tooltips are 80% near-black with white text, radius 9 (`gpui_a_closed_popover_animates_out_then_is_gone`)
-- [x] Focus: buttons are tab stops with a 2 px accent-50% outline right outside; rings on every control settle in over 200 ms; a click leaves keyboard focus alone (forms-menu golden shows the dropdown ring; settling is off in goldens, which run with reduced motion)
+- [x] Focus: buttons are tab stops with a 2 px ring, inside their edge as libadwaita 1.10 draws it (outside on suggested buttons), at 3:1; rings on every control settle in over 200 ms; a click leaves keyboard focus alone (forms-menu golden shows the dropdown ring; settling is off in goldens, which run with reduced motion)
 - [x] Text weights: bold and heavy text from a variable font (Adwaita Sans) draws at its weight instead of the 400 default instance (forms, nav and layout goldens: bold labels and headings, Fluent body text unchanged)
 - [x] Glyphs, kerning, optical size and baselines against GTK 4.24, at 1x to 2x and under every font setting ([measurements and captures](linux-hig/text/README.md))
 - [x] Links: standalone accent, underlined at rest (forms golden next to controls reference)

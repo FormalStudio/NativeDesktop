@@ -27,11 +27,11 @@ use nd_ui::semantics::{Paint, PaintKind};
 
 use crate::host::{Inner, NdView};
 use crate::nav::{Marks, OnInput};
-use crate::selection::Kept;
 use crate::tab_bar::{
     Bar, BarInput, BarLayout, BarTab, LayoutSink, Motion, OverviewInput, TabLook, contains, drag_preview,
     overview_view, tab_bar_at,
 };
+use nd_adwaita::selection::Kept;
 
 /// Builds a group window's tab bar once its place is known: the window's top row (`true`), or
 /// under a title row.

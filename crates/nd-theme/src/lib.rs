@@ -33,13 +33,15 @@ pub use refinement::{Appearance, ThemeOverride, ThemeRefinement};
 pub use registry::{NativeTheme, OsTheme, ThemeRegistry};
 pub use tokens::{
     AccentContainer, BorderTokens, FillRole, FontTokens, Ground, RoleFills, SurfaceTokens, TerminalTokens, TextTokens,
-    Theme,
+    Theme, WidgetTokens,
 };
 pub use watcher::ThemeFileWatcher;
 
 /// Where an app's theme files live. `ND_THEME_JSON` / `ND_THEME_TOML` override each path (an
 /// empty value turns the source off). matugen's `theme.json` is read by default on Linux
-/// only; elsewhere it is opt-in through `ND_THEME_JSON` or [`ThemeFiles::matugen`]. On Linux
+/// only; elsewhere it is opt-in through `ND_THEME_JSON` or [`ThemeFiles::matugen`]. In a Dwerg
+/// session that is Dwerg's `$XDG_STATE_HOME/dwerg/theme.json`, there or not: without it the desktop
+/// has GNOME's colours, and it is watched for the moment it appears. On any other Linux desktop
 /// the first existing file wins: `<config>/<app>/theme.json`, then FormalShell's
 /// `$XDG_STATE_HOME/formalshell/theme.json`; with neither present the app path is watched.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -62,12 +64,17 @@ fn config_dir(app: &str) -> PathBuf {
     }
 }
 
-/// The palette FormalShell publishes on every wallpaper change.
-fn shell_theme_json() -> Option<PathBuf> {
+/// The palette `shell` publishes on every change of its colours.
+fn shell_theme_json(shell: &str) -> Option<PathBuf> {
     let state = std::env::var_os("XDG_STATE_HOME").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(|| {
         std::env::var_os("HOME").filter(|d| !d.is_empty()).map(|h| PathBuf::from(h).join(".local/state"))
     })?;
-    Some(state.join("formalshell/theme.json"))
+    Some(state.join(shell).join("theme.json"))
+}
+
+/// Whether `XDG_CURRENT_DESKTOP`, a list with colons, names Dwerg.
+fn in_dwerg(desktop: Option<std::ffi::OsString>) -> bool {
+    desktop.is_some_and(|d| d.to_string_lossy().split(':').any(|name| name.eq_ignore_ascii_case("dwerg")))
 }
 
 /// The app's own file when it holds colours nd reads, else the shell's. An app's config dir can
@@ -96,8 +103,13 @@ impl ThemeFiles {
         // A Linux build drawing another platform's look (`ND_PRESET`) leaves matugen out, as
         // that platform would.
         let matugen = from_env("ND_THEME_JSON").unwrap_or_else(|| {
-            ((cfg!(target_os = "linux") || cfg!(target_os = "freebsd")) && Preset::current() == Preset::Adwaita)
-                .then(|| discover(dir.join("theme.json"), shell_theme_json()))
+            ((cfg!(target_os = "linux") || cfg!(target_os = "freebsd")) && Preset::current() == Preset::Adwaita).then(
+                || {
+                    let dwerg =
+                        in_dwerg(std::env::var_os("XDG_CURRENT_DESKTOP")).then(|| shell_theme_json("dwerg")).flatten();
+                    dwerg.unwrap_or_else(|| discover(dir.join("theme.json"), shell_theme_json("formalshell")))
+                },
+            )
         });
         ThemeFiles { toml, matugen }
     }
@@ -112,6 +124,13 @@ impl ThemeFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dwerg_is_one_name_in_the_desktops_list() {
+        let named = |d: &str| in_dwerg(Some(d.into()));
+        assert!(named("Dwerg") && named("dwerg:GNOME"));
+        assert!(!named("GNOME") && !named("dwergish") && !in_dwerg(None));
+    }
 
     #[test]
     fn discovery_prefers_the_app_file_then_the_shell_file() {

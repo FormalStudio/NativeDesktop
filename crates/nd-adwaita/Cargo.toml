@@ -1,0 +1,22 @@
+[package]
+name = "nd-adwaita"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nd-gesture.workspace = true
+nd-gpui.workspace = true
+nd-icons.workspace = true
+nd-theme.workspace = true
+
+[dev-dependencies]
+nd-gpui = { workspace = true, features = ["platform", "test-support"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+# Every control in every state at four scales: pictures, and what is measured on them.
+[[test]]
+name = "controls"
+harness = false

@@ -602,7 +602,7 @@ struct TileInk {
     parent: NodeId,
     fill: Hsla,
     text: Option<Hsla>,
-    coverage: crate::selection::Coverage,
+    coverage: nd_adwaita::selection::Coverage,
 }
 
 pub(crate) struct Build<'a> {
@@ -663,7 +663,7 @@ impl<'a> Build<'a> {
         let theme = registry.window_theme(window_id).clone();
         #[cfg(target_os = "linux")]
         backend.gestures.set_adwaita(window_id, theme.preset == Preset::Adwaita);
-        crate::forms::glyph::set_icon_font(&theme);
+        crate::forms::glyph::set_icon_font(&theme, backend.state.borrow().symbolic_icons);
         let theme = Rc::new(theme);
         let ink = Ink {
             text: theme.text.primary,
@@ -744,6 +744,11 @@ impl<'a> Build<'a> {
         self.ends.set((leading.or_else(|| look(insets.leading)), trailing.or_else(|| look(insets.trailing))));
     }
 
+    /// The clock of the moving selection, `None` when the OS has motion reduced: it jumps.
+    pub(crate) fn selection_time(&self) -> Option<f64> {
+        (self.backend.platform_reduce_motion() != Some(true)).then_some(self.time)
+    }
+
     /// How far the window is into its inactive look: 0 while it is the active window, 1 once
     /// it is not. libadwaita's backdrop state eases in over its 200 ms state change, WinUI's
     /// deactivated title bar switches at once, and the other looks keep no inactive state.
@@ -756,7 +761,7 @@ impl<'a> Build<'a> {
             _ => return 0.,
         };
         let target = with_alpha(gpui::black(), if window.is_window_active() { 0. } else { 1. });
-        let (shown, moving) = self.backend.fades.sample(key, target, self.time, duration, crate::fade::EASE_OUT);
+        let (shown, moving) = self.backend.fades.sample(key, target, self.time, duration, nd_adwaita::ease::OUT);
         if moving {
             window.request_animation_frame();
         }
@@ -1293,7 +1298,7 @@ impl<'a> Build<'a> {
                     && let Some((id, style)) = self.selection_target(*c)
                     && let Some(tile) = self.nodes[&id].parent
                 {
-                    let coverage = crate::selection::Coverage::default();
+                    let coverage = nd_adwaita::selection::Coverage::default();
                     selection = solid(style).unwrap_or(selection);
                     ink = Some(TileInk {
                         parent: tile,
@@ -1394,6 +1399,7 @@ impl<'a> Build<'a> {
             dark: theme.is_dark(),
             focus,
             accent: theme.accent,
+            on_accent: theme.text.on_accent,
             ring_color: control.look.focus_ring,
             ring_inner: control.look.focus_inner.filter(|_| fluent_rows),
             ring_radius: theme.radius.sm,
@@ -1687,26 +1693,23 @@ impl<'a> Build<'a> {
         };
         // libadwaita's buttons: a tint of the text colour (nothing on a flat one), the accent for
         // the suggested action, the destructive colour over a tint of itself; no outline.
-        let adwaita = (theme.preset == nd_theme::Preset::Adwaita && explicit.is_none()).then(|| {
-            use crate::forms::look::AdwButton;
-            let kind = match props.variant {
-                ButtonVariant::Accent | ButtonVariant::Primary => AdwButton::Suggested,
-                ButtonVariant::Destructive => AdwButton::Destructive,
-                _ if matches!(props.bezel, Bezel::Borderless | Bezel::Plain) => AdwButton::Flat,
-                _ => AdwButton::Regular,
-            };
-            kind.fills(&theme)
-        });
-        let (fill, ink) = adwaita.map_or((fill, ink), |a| (a.rest, a.ink));
-        // A toggle that is on sits pressed in with an accent glyph, as libadwaita's flat
-        // toggle buttons and WinUI's toggle states draw it; libadwaita's checked fill is the
-        // pressed 30%.
         let checked = props.checked == Some(true) && !accent;
-        let (fill, ink) = match (checked, adwaita) {
-            (true, Some(a)) => (a.active, theme.accent),
-            (true, None) => (theme.pressed(fill), theme.accent),
-            (false, _) => (fill, ink),
+        let kind = {
+            use nd_adwaita::Button;
+            let flat = matches!(props.bezel, Bezel::Borderless | Bezel::Plain);
+            match props.variant {
+                _ if checked && flat => Button::FlatChecked,
+                _ if checked => Button::Checked,
+                ButtonVariant::Accent | ButtonVariant::Primary => Button::Suggested,
+                ButtonVariant::Destructive => Button::Destructive,
+                _ if flat => Button::Flat,
+                _ => Button::Regular,
+            }
         };
+        let adwaita = (theme.preset == nd_theme::Preset::Adwaita && explicit.is_none()).then(|| kind.fills(&theme));
+        let (fill, ink) = adwaita.map_or((fill, ink), |a| (a.rest, a.ink));
+        // A toggle that is on sits pressed in with an accent glyph, as WinUI's toggle states draw it.
+        let (fill, ink) = if checked && adwaita.is_none() { (theme.pressed(fill), theme.accent) } else { (fill, ink) };
         let (fill, ink) = if props.enabled { (fill, ink) } else { (theme.disabled(fill), theme.text.tertiary) };
         // WinUI's Button: ControlFillColorDefault, Secondary and Tertiary inside an elevation
         // border, its accent button AccentFillColorDefault at 100, 90 and 80%.
@@ -1764,8 +1767,13 @@ impl<'a> Build<'a> {
         // A labelled button with an icon leads with it, as libadwaita's button content does.
         let leading = button_icon.filter(|_| !props.label.is_empty()).map(Glyph::of);
         button = match (glyph, leading) {
-            (Some(g), _) if adwaita.is_some() => {
-                button.size(px(34.)).child(crate::forms::glyph::glyph(g, icon, ink, px(1.75)))
+            (glyph, leading) if adwaita.is_some() => {
+                let face = match (glyph, leading) {
+                    (Some(g), _) => nd_adwaita::button::Face::Icon(g, icon),
+                    (None, Some(g)) => nd_adwaita::button::Face::Leading(g, label),
+                    (None, None) => nd_adwaita::button::Face::Label(label),
+                };
+                nd_adwaita::button::face(button, face, ink, theme.control.regular, self.selection_time())
             }
             (Some(g), _) if fluent.is_some() => {
                 button.size(theme.control.regular).child(crate::forms::glyph::glyph(g, icon, ink, px(1.5)))
@@ -1776,18 +1784,9 @@ impl<'a> Build<'a> {
                 .pl(px(10.))
                 .pr(px(12.))
                 .py(px(4.))
-                .min_h(if fluent.is_some() {
-                    px(32.)
-                } else if adwaita.is_some() {
-                    theme.control.regular
-                } else {
-                    px(0.)
-                })
+                .min_h(if fluent.is_some() { px(32.) } else { px(0.) })
                 .child(crate::forms::glyph::glyph(g, px(16.), ink, px(1.75)))
                 .child(label),
-            (None, None) if adwaita.is_some() => {
-                button.min_h(theme.control.regular).px(px(17.)).font_weight(gpui::FontWeight::BOLD).child(label)
-            }
             // WinUI's ButtonPadding (11, 5, 11, 6) inside a 1 px border, 32 px tall.
             (None, None) if fluent.is_some() => button.px(px(11.)).min_h(px(32.)).child(label),
             (None, None) => button.px(px(12.)).py(px(4.)).child(label),
@@ -1829,19 +1828,14 @@ impl<'a> Build<'a> {
         if !props.enabled {
             return crate::a11y::disabled(button, true).into_any_element();
         }
-        // libadwaita's buttons are tab stops with a 2 px outline right outside them. A click
+        // libadwaita's buttons are tab stops with a 2 px outline. A click
         // leaves the keyboard focus where it was, so pressing a toolbar button never pulls it
         // out of a text field.
         if adwaita.is_some() {
             let (ctl, _) = self.ctl(id, true, window, cx, || ());
             if ctl.focused {
                 let radius = if circle { px(17.) } else { theme.radius.md };
-                button = button.child(crate::forms::focus_outline(
-                    ctl.look.focus_ring,
-                    radius,
-                    px(0.),
-                    ctl.look.ring_settles,
-                ));
+                button = button.child(nd_adwaita::button::focus_ring(&ctl.look, kind, radius));
             }
             button = button.track_focus(ctl.focus()).capture_any_mouse_down(|_, window, _| window.prevent_default());
         }
@@ -1852,17 +1846,12 @@ impl<'a> Build<'a> {
             // SubtleButton: SubtleFillColorSecondary and Tertiary.
             (Some(f), _) if explicit.is_none() && !bezel => (f.subtle_hover, f.subtle_active),
             (Some(f), _) if explicit.is_none() => (f.fill_hover, f.fill_active),
-            // A checked libadwaita toggle: 30% at rest, 35% hovered, 40% pressed.
-            (_, Some(_)) if checked => {
-                let t = theme.text.primary;
-                (with_alpha(t, t.a * 0.35), with_alpha(t, t.a * 0.4))
-            }
             (_, Some(a)) => (a.hover, a.active),
             _ => (theme.hover(fill), theme.pressed(fill)),
         };
         let duration =
             if self.backend.platform_reduce_motion() == Some(true) { 0. } else { theme.motion.fast.as_secs_f64() };
-        let curve = if adwaita.is_some() { crate::forms::look::EASE_OUT_QUAD } else { crate::fade::LINEAR };
+        let curve = if adwaita.is_some() { nd_adwaita::ease::OUT_QUAD } else { nd_adwaita::ease::LINEAR };
         let fades = self.backend.fades.clone();
         let pointer = fades.pointer(id);
         let rest = if bezel || checked { fill } else { with_alpha(fill, 0.) };
@@ -2041,7 +2030,10 @@ pub(crate) fn fluent_bezel(
     // GPUI draws a div's own border over its children, so the ring is a child, open at the
     // bottom for the row.
     let shade = with_alpha(gpui::black(), if dark { 0.137 } else { 0.4 });
-    let row = crate::forms::Elevation { stroke: shade, top: false };
+    let mut edged = *f;
+    edged.elevation = Some(crate::forms::Elevation { stroke: shade, top: false });
+    // Nothing under the row: the button's own border is clear.
+    edged.base.border = gpui::transparent_black();
     let ring = div()
         .absolute()
         .top(px(-1.))
@@ -2053,11 +2045,7 @@ pub(crate) fn fluent_bezel(
         .border_l_1()
         .border_r_1()
         .border_color(with_alpha(gpui::white(), 0.078));
-    button.child(ring).children(crate::forms::toggle::elevation_edge(
-        // Nothing under the row: the button's own border is clear.
-        crate::forms::FormLook { elevation: Some(row), border: gpui::transparent_black(), ..*f },
-        radius,
-    ))
+    button.child(ring).children(crate::forms::toggle::elevation_edge(edged, radius))
 }
 
 /// WinUI's ToolTip (ToolTip_themeresources.xaml): Caption text in 9,6,9,8 of padding, at most

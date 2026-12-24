@@ -236,10 +236,10 @@ fn calendar(b: &Build, id: NodeId, p: &DatePickerProps, window: &mut Window, cx:
     let first = days(year, m, 1);
     let lead = (first + 3).rem_euclid(7);
     let count = i64::from(days_in_month(year, m));
-    let circle = crate::selection::Coverage::default();
+    let circle = nd_adwaita::selection::Coverage::default();
     let grid = if (p.value.year, p.value.month) == (year, m) {
         let slot = (lead + i64::from(p.value.day) - 1) as usize;
-        crate::selection::track_at(
+        nd_adwaita::selection::track_at(
             (year, m, p.value.day),
             div().rounded_full().bg(look.accent),
             b.selection_time(),
@@ -437,7 +437,7 @@ pub(crate) fn color_well(
                 .rounded(look.radius - px(2.))
                 .bg(p.color)
                 .border_1()
-                .border_color(look.knob_edge),
+                .border_color(look.knob_edge.unwrap_or(gpui::transparent_black())),
         );
     if !p.enabled {
         return with_style(swatch.opacity(look.disabled_opacity), &p.style).into_any_element();
@@ -501,7 +501,12 @@ pub(crate) fn color_well(
                     look,
                     current,
                     look.swatch_size / 2.,
-                    div().size(look.swatch_size).rounded_full().bg(color).border_1().border_color(look.knob_edge),
+                    div()
+                        .size(look.swatch_size)
+                        .rounded_full()
+                        .bg(color)
+                        .border_1()
+                        .border_color(look.knob_edge.unwrap_or(gpui::transparent_black())),
                 ))
                 .cursor(look.cursor)
                 .on_click(move |_, window, cx| {

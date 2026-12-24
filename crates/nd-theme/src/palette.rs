@@ -155,6 +155,11 @@ palette! {
     shade_raised = "shade.raised",
     shade_overlay = "shade.overlay",
     scrollbar_outline = "scrollbar.outline",
+    // Toasts and other panels that float over any window.
+    surface_osd = "surface.osd",
+    text_on_osd = "text.on_osd",
+    // Drop shadows. Each control takes a share of it.
+    shadow = "shadow.base",
 }
 
 fn hex(text: &str) -> Hsla {

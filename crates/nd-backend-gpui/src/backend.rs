@@ -77,6 +77,8 @@ pub(crate) struct State {
     /// over, until then one following the platform's scheme.
     pub theme: ThemeRegistry,
     pub platform_scheme: Option<Scheme>,
+    /// Whether the Adwaita look takes the icon theme's icons.
+    pub symbolic_icons: bool,
     pub theme_listener: Option<ThemeListener>,
     pub file_drop_listener: Option<FileDropListener>,
     pub activation_listener: Option<ActivationListener>,
@@ -155,7 +157,7 @@ pub struct GpuiBackend {
     /// Gesture recognition and scroll physics per window.
     pub(crate) gestures: crate::gestures::Gestures,
     /// Controls' fills fading between rest, hover and pressed.
-    pub(crate) fades: crate::fade::Fades,
+    pub(crate) fades: nd_adwaita::Fades<NodeId>,
     /// Drawn scroll bars' state, by scroll view.
     pub(crate) scrollbars: crate::scrollbar::Scrollbars,
     /// When each window redraws next for drawn state that changes on a timer: one timer each.
@@ -230,6 +232,7 @@ impl GpuiBackend {
                 keyed_menus: Default::default(),
                 theme: ThemeRegistry::new(Preset::current()),
                 platform_scheme: None,
+                symbolic_icons: true,
                 theme_listener: None,
                 file_drop_listener: None,
                 activation_listener: None,
@@ -259,7 +262,7 @@ impl GpuiBackend {
             menu_bar: Rc::default(),
             lists: Rc::default(),
             gestures: crate::gestures::Gestures::default(),
-            fades: crate::fade::Fades::default(),
+            fades: nd_adwaita::Fades::default(),
             scrollbars: crate::scrollbar::Scrollbars::default(),
             refresh_timers: Rc::default(),
             overlay_exits: crate::overlay::Exits::default(),
@@ -392,6 +395,16 @@ impl GpuiBackend {
     pub fn set_theme(&self, registry: ThemeRegistry) {
         let mut state = self.state.borrow_mut();
         state.theme = registry;
+        self.fades.settle();
+        let windows: Vec<WindowId> = state.windows.keys().copied().collect();
+        state.dirty.extend(windows);
+    }
+
+    /// Whether windows in the Adwaita look take the desktop's symbolic icons, and with them the
+    /// icons that go over into each other. On from the start; off, they have Lucide's.
+    pub fn set_symbolic_icons(&self, on: bool) {
+        let mut state = self.state.borrow_mut();
+        state.symbolic_icons = on;
         let windows: Vec<WindowId> = state.windows.keys().copied().collect();
         state.dirty.extend(windows);
     }
@@ -426,6 +439,13 @@ impl GpuiBackend {
         self.state.borrow().theme.os().metrics.reduce_motion
     }
 
+    fn set_os(&self, state: &mut State, os: OsTheme) {
+        if state.theme.os() != &os {
+            state.theme.set_os(os);
+            self.fades.settle();
+        }
+    }
+
     pub(crate) fn set_os_theme(&self, mut os: OsTheme, fallback: Scheme) -> bool {
         os.metrics.reduce_motion = nd_theme::reduce_motion_or_env(os.metrics.reduce_motion);
         let mut state = self.state.borrow_mut();
@@ -436,7 +456,7 @@ impl GpuiBackend {
         }
         self.gestures.set_reduce_motion(os.metrics.reduce_motion == Some(true));
         state.platform_scheme = os.scheme;
-        state.theme.set_os(os);
+        self.set_os(&mut state, os);
         let windows: Vec<WindowId> = state.windows.keys().copied().collect();
         state.dirty.extend(windows);
         true
@@ -450,7 +470,7 @@ impl GpuiBackend {
         }
         state.platform_scheme = Some(scheme);
         let os = OsTheme { scheme: Some(scheme), ..state.theme.os().clone() };
-        state.theme.set_os(os);
+        self.set_os(&mut state, os);
         let windows: Vec<WindowId> = state.windows.keys().copied().collect();
         state.dirty.extend(windows);
         true

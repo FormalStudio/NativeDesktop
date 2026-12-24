@@ -4849,6 +4849,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nd-adwaita"
+version = "0.6.1"
+dependencies = [
+ "image",
+ "nd-gesture",
+ "nd-gpui",
+ "nd-icons",
+ "nd-theme",
+]
+
+[[package]]
 name = "nd-automation"
 version = "0.6.1"
 dependencies = [
@@ -4899,6 +4910,7 @@ dependencies = [
  "futures",
  "image",
  "libloading 0.8.9",
+ "nd-adwaita",
  "nd-backend-gpui",
  "nd-components",
  "nd-core",
