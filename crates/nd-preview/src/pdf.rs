@@ -7,33 +7,28 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
 use nd_components::ImageSource;
 
-use crate::data::Data;
+use crate::input::Input;
+use crate::reader::{self, Opened};
 
 /// The pages of a PDF, each drawn at the size it is shown.
 #[derive(Clone)]
 pub struct Pages {
     key: String,
-    pdf: Arc<Pdf>,
+    document: Opened,
     sizes: Arc<[(f32, f32)]>,
 }
 
-const MAX_BYTES: usize = 256 << 20;
 /// Pixels to a point at 100%: a PDF measures in 1/72 inch, a screen in 1/96.
 const PIXELS: f32 = 96. / 72.;
-/// `RenderContext` counts pixels in a `u16`.
-const MAX_SIDE: f32 = 16_000.;
+const MAX_PAGES: usize = 20_000;
+/// Points; the format's own limit is 14,400.
+const MAX_SIDE: f32 = 20_000.;
 
 impl Pages {
-    pub(crate) fn open(data: &Data) -> Result<Self, String> {
-        let pdf = Pdf::new(data.whole(MAX_BYTES)?.to_vec()).map_err(|e| match e {
-            hayro::hayro_syntax::LoadPdfError::Decryption(_) => "locked with a password".to_owned(),
-            _ => "not a readable PDF".to_owned(),
-        })?;
-        let sizes: Arc<[_]> = pdf.pages().iter().map(|p| p.render_dimensions()).collect();
-        if sizes.is_empty() {
-            return Err("no pages".to_owned());
-        }
-        Ok(Self { key: data.key(), pdf: Arc::new(pdf), sizes })
+    pub(crate) fn open(input: Input<'_>) -> Result<Self, String> {
+        let key = input.data.key();
+        let (document, sizes) = Opened::open::<Vec<(f32, f32)>>(reader::PDF, input.data, input.cancel)?;
+        Ok(Self { key, document, sizes: sizes.into() })
     }
 
     pub fn len(&self) -> usize {
@@ -51,31 +46,42 @@ impl Pages {
 
     pub fn page(&self, i: usize) -> Option<ImageSource> {
         let (w, h) = self.size(i)?;
-        let pdf = self.pdf.clone();
-        let key = format!("pdf:{}#{i}", self.key);
-        Some(ImageSource::drawn(key, (w.round() as u32, h.round() as u32), move |width, height| {
-            let page = pdf.pages().get(i).ok_or("no such page")?;
-            let (pw, ph) = page.render_dimensions();
-            if width as f32 > MAX_SIDE || height as f32 > MAX_SIDE {
-                return Err("too large to draw".to_owned());
-            }
-            // A hair over, since the pixmap rounds its size down.
-            let settings = PixmapSettings {
-                x_scale: (width as f32 + 0.01) / pw.max(1e-3),
-                y_scale: (height as f32 + 0.01) / ph.max(1e-3),
-                bg_color: WHITE,
-            };
-            let drawn = render(
-                page,
-                &RenderCache::new(),
-                &InterpreterSettings::default(),
-                &RenderSettings::default(),
-                &settings,
-            );
-            // Opaque from the white under it, so straight and premultiplied are the same.
-            let (dw, dh) = (usize::from(drawn.width()), usize::from(drawn.height()));
-            Ok(fitted(drawn.data_as_u8_slice(), dw, dh, width as usize, height as usize))
-        }))
+        Some(self.document.picture(format!("pdf:{}#{i}", self.key), (w.round() as u32, h.round() as u32), i))
+    }
+}
+
+/// A PDF in the helper.
+pub(crate) struct Document(Pdf);
+
+impl Document {
+    pub fn open(bytes: Vec<u8>) -> Result<(Self, Vec<(f32, f32)>), String> {
+        let pdf = Pdf::new(bytes).map_err(|e| match e {
+            hayro::hayro_syntax::LoadPdfError::Decryption(_) => "locked with a password".to_owned(),
+            _ => "not a readable PDF".to_owned(),
+        })?;
+        let side = |v: f32| if v.is_finite() { v.clamp(1., MAX_SIDE) } else { 1. };
+        let pages = pdf.pages().iter().take(MAX_PAGES);
+        let sizes: Vec<_> = pages.map(|p| p.render_dimensions()).map(|(w, h)| (side(w), side(h))).collect();
+        if sizes.is_empty() {
+            return Err("no pages".to_owned());
+        }
+        Ok((Self(pdf), sizes))
+    }
+
+    pub fn draw(&mut self, page: usize, width: u32, height: u32) -> Result<Vec<u8>, String> {
+        let page = self.0.pages().get(page).ok_or("no such page")?;
+        let (pw, ph) = page.render_dimensions();
+        // A hair over, since the pixmap rounds its size down.
+        let settings = PixmapSettings {
+            x_scale: (width as f32 + 0.01) / pw.max(1e-3),
+            y_scale: (height as f32 + 0.01) / ph.max(1e-3),
+            bg_color: WHITE,
+        };
+        let (cache, interpreter) = (RenderCache::new(), InterpreterSettings::default());
+        let drawn = render(page, &cache, &interpreter, &RenderSettings::default(), &settings);
+        // Opaque from the white under it, so straight and premultiplied are the same.
+        let (dw, dh) = (usize::from(drawn.width()), usize::from(drawn.height()));
+        Ok(fitted(drawn.data_as_u8_slice(), dw, dh, width as usize, height as usize))
     }
 }
 

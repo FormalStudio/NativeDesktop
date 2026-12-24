@@ -13,6 +13,7 @@ capture = ["nd-gpui/test-support"]
 
 [dependencies]
 nd-core.workspace = true
+nd-media.workspace = true
 nd-gesture.workspace = true
 nd-ui.workspace = true
 nd-diag.workspace = true
@@ -55,6 +56,7 @@ nd-backend-gpui = { path = ".", features = ["capture"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 nd-virtual = { workspace = true, features = ["conformance"] }
 serde_json.workspace = true
+tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = "0.6.5"

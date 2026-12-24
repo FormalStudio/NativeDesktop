@@ -5147,6 +5147,7 @@ dependencies = [
  "nd-core",
  "nd-diag",
  "nd-gpui",
+ "nd-helper",
  "nd-icons",
  "nd-macros",
  "nd-os-linux",
@@ -5194,6 +5195,7 @@ dependencies = [
  "nd-gesture",
  "nd-gpui",
  "nd-icons",
+ "nd-media",
  "nd-theme",
  "nd-ui",
  "nd-virtual",
@@ -5227,6 +5229,7 @@ dependencies = [
  "nd-gesture",
  "nd-gpui",
  "nd-icons",
+ "nd-media",
  "nd-theme",
  "nd-ui",
  "nd-virtual",
@@ -5234,6 +5237,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "serde_json",
+ "tempfile",
  "unicode-segmentation",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -5311,12 +5315,14 @@ version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "emojis",
+ "flate2",
  "heic-rs",
  "image",
  "js-sys",
  "moxcms",
  "nd-core",
  "nd-gpui",
+ "nd-helper",
  "nd-icons",
  "nd-macros",
  "nd-settings",
@@ -5452,6 +5458,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nd-helper"
+version = "0.6.1"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "nd-icons"
 version = "0.6.1"
 dependencies = [
@@ -5490,6 +5506,16 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "nd-media"
+version = "0.6.1"
+dependencies = [
+ "libloading 0.8.9",
+ "objc2 0.6.5",
+ "objc2-av-foundation",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -5567,9 +5593,12 @@ dependencies = [
  "mime_guess",
  "nd-components",
  "nd-core",
+ "nd-helper",
+ "nd-media",
  "nd-ui",
  "pulldown-cmark",
  "resvg",
+ "serde",
  "syntect",
  "tar",
  "tempfile",
@@ -5624,6 +5653,7 @@ dependencies = [
  "mpris-server",
  "nd-core",
  "nd-icons",
+ "nd-media",
  "ndshell",
  "notify-rust",
  "objc2 0.6.5",

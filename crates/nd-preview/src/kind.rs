@@ -53,8 +53,19 @@ const ARCHIVES: &[&str] = &[
 ];
 
 /// How to show a file of this name and MIME type. An empty `mime` leaves it to the name and the
-/// first bytes.
+/// first bytes, `head`. A video or a sound has to start like one ([`nd_media::is_media`]), or a
+/// playlist by such a name would have the player fetch what it lists; without a `head` the name
+/// and type are taken at their word, for an icon.
 pub fn kind_of(name: &str, mime: &str, head: &[u8]) -> Kind {
+    match claimed(name, mime, head) {
+        Kind::Video | Kind::Audio if !head.is_empty() && !nd_media::is_media(head) => {
+            if text::decode(head, true).is_some() { Kind::Text } else { Kind::Other }
+        }
+        kind => kind,
+    }
+}
+
+fn claimed(name: &str, mime: &str, head: &[u8]) -> Kind {
     let by_name = extension(name);
     let extension = by_name.as_str();
     match extension {
@@ -106,8 +117,9 @@ mod tests {
         assert_eq!(of("IMG_1.HEIC"), Kind::Image);
         assert_eq!(of("a.nef"), Kind::Image);
         assert_eq!(of("a.jxl"), Kind::Image);
-        assert_eq!(of("clip.MOV"), Kind::Video);
-        assert_eq!(of("song.flac"), Kind::Audio);
+        assert_eq!(kind_of("clip.MOV", "", b""), Kind::Video);
+        assert_eq!(kind_of("clip.MOV", "", b"\0\0\0\x14ftypqt  "), Kind::Video);
+        assert_eq!(kind_of("song.flac", "", b"fLaC\0"), Kind::Audio);
         assert_eq!(of("main.ts"), Kind::Text);
         assert_eq!(of("Makefile"), Kind::Text);
         assert_eq!(of("data.json"), Kind::Text);
@@ -118,5 +130,14 @@ mod tests {
         assert_eq!(kind_of("noext", "", b"\x89PNG\r\n\x1a\n\0\0\0\0"), Kind::Image);
         assert_eq!(kind_of("noext", "", b"\0\x01\x02\xff\xfe"), Kind::Other);
         assert_eq!(kind_of("a.html", "", b"<p>"), Kind::Text);
+    }
+
+    #[test]
+    fn a_playlist_is_text_whatever_it_is_called() {
+        let list = b"#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1/a.ts\n";
+        assert_eq!(kind_of("clip.mp4", "", list), Kind::Text);
+        assert_eq!(kind_of("clip.mp4", "video/mp4", list), Kind::Text);
+        assert_eq!(kind_of("clip", "audio/mpeg", list), Kind::Text);
+        assert_eq!(kind_of("clip.mp4", "video/mp4", b"\0\x01\x02\x03junk\xff"), Kind::Other);
     }
 }

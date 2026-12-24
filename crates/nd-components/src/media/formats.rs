@@ -16,8 +16,9 @@ pub struct SystemImage {
     pub rgba: Vec<u8>,
 }
 
-/// Decodes a whole image file, or says why not. It runs on the pipeline's worker threads.
-pub type SystemDecoder = fn(&[u8]) -> Result<SystemImage, String>;
+/// Decodes a whole image file of at most so many pixels, or says why not. A file that claims more
+/// is refused before memory is taken for it. It runs in the helper process.
+pub type SystemDecoder = fn(&[u8], u64) -> Result<SystemImage, String>;
 
 static SYSTEM: OnceLock<SystemDecoder> = OnceLock::new();
 
@@ -26,15 +27,18 @@ pub fn set_system_decoder(decoder: SystemDecoder) {
     let _ = SYSTEM.set(decoder);
 }
 
-pub(super) fn system_decode(bytes: &[u8]) -> Option<Result<SystemImage, String>> {
-    let decoder = SYSTEM.get()?;
-    Some(guarded(|| decoder(bytes)).and_then(|image| {
-        let pixels = image.width as usize * image.height as usize * 4;
-        if pixels == 0 || image.rgba.len() != pixels {
-            return Err("the system's decoder returned no picture".to_owned());
-        }
-        Ok(image)
-    }))
+pub(super) fn has_system_decoder() -> bool {
+    SYSTEM.get().is_some()
+}
+
+pub(super) fn system_decode(bytes: &[u8], most: u64) -> Result<SystemImage, String> {
+    let decoder = SYSTEM.get().ok_or("not a picture")?;
+    let image = guarded(|| decoder(bytes, most))?;
+    let pixels = image.width as usize * image.height as usize * 4;
+    if pixels == 0 || image.rgba.len() != pixels {
+        return Err("the system's decoder returned no picture".to_owned());
+    }
+    Ok(image)
 }
 
 /// Runs a decoder on bytes nobody vouches for: a panic in it is an error like any other.

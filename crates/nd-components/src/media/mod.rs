@@ -10,6 +10,7 @@
 mod chat;
 mod clock;
 mod composer;
+mod decode;
 mod equalizer;
 mod formats;
 mod hover;
@@ -19,6 +20,7 @@ mod lyrics;
 pub mod pipeline;
 mod player_layout;
 mod shelf;
+mod svg;
 mod transport;
 mod video;
 
@@ -31,6 +33,7 @@ pub use clock::{PlaybackClock, format_clock, parse_clock};
 pub use composer::{
     ATTACHMENT_THUMB, Attachment, COMPOSER_LINES, COMPOSER_ROW, Composer, ComposerEvent, Draft, Outgoing, composer,
 };
+pub use decode::serve_pictures;
 pub use equalizer::{
     EQUALIZER, Equalizer, EqualizerKind, EqualizerMetrics, EqualizerProps, bar_frames as equalizer_bars, equalizer,
     level as equalizer_level,
@@ -48,7 +51,7 @@ pub use lyrics::{
     RowKind as LyricRowKind, RowWord as LyricRowWord, SCROLL, SCROLL_CURVE, UNLIT_SCALE, anchor_y, bezier, depth_blur,
     depth_opacity, follow_offset, interlude_fill, lit_at, lyrics_view, row_depth, rows as lyric_rows, word_fill,
 };
-pub use pipeline::{DecodeRequest, Decoded, ImageFit, ImagePipeline, ImageSource, data_url_bytes};
+pub use pipeline::{DecodeRequest, Decoded, ImageFit, ImagePipeline, ImageSource, data_url_bytes, file_stamp};
 pub use player_layout::{HEADER_ART, PlayerLayout, PlayerLayoutState, WIDE_FROM, player_layout};
 pub use shelf::{
     Shelf, ShelfArrows, ShelfHandle, ShelfKind, ShelfProps, ShelfScroll, ShelfScrolled, scroll_target, shelf,

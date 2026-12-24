@@ -16,6 +16,7 @@
 mod document;
 mod item;
 mod keys;
+mod look;
 mod sound;
 mod transport;
 mod zoom;
@@ -25,7 +26,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use nd_core::WindowId;
-use nd_preview::{Content as Loaded, Tags};
+use nd_preview::{Cancel, Content as Loaded, Tags};
 pub use nd_preview::{Data, Kind, kind_of, mime_of};
 
 pub use self::item::{COPY, Content, Event, Item, ItemAction, ItemIcon, OPEN, SAVE};
@@ -36,7 +37,6 @@ use self::transport::{Ask, Loudness, Transport};
 use crate::components::media::{ImageZoomed, VideoEnded, VideoFailed, VideoProgress, VideoReady, ZoomTo, image_view};
 use crate::components::video;
 use crate::prelude::*;
-use crate::theme::Preset;
 use nd_ui::Resized;
 
 /// How long the controls stay after the pointer rests, as in Sushi.
@@ -88,10 +88,20 @@ fn remember(cx: &mut App, change: impl FnOnce(&mut Session)) {
 
 type Handler = Rc<dyn Fn(&Event, &mut App)>;
 
+/// A read under way, given up once nothing holds this.
+struct Reading(Cancel);
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// An item's content as far as it is read, kept while the item is the current one or next to it.
 struct Page {
     data: Data,
     load: u64,
+    reading: Option<Reading>,
     state: State,
     document: Option<Entity<Document>>,
     /// The source of Markdown or a table.
@@ -120,6 +130,8 @@ pub struct Preview {
     loads: u64,
     actions: Vec<ItemAction>,
     confirmed: Option<(SharedString, SharedString, u64)>,
+    /// The action that failed last, and what the user is told of it.
+    failed: Option<(SharedString, SharedString)>,
     on_event: Option<Handler>,
     window: Option<WindowId>,
     space_closes: bool,
@@ -157,6 +169,7 @@ impl Preview {
             loads: 0,
             actions: Vec::new(),
             confirmed: None,
+            failed: None,
             on_event: None,
             window: None,
             space_closes: form == Form::Window,
@@ -243,11 +256,13 @@ impl Preview {
         to < self.items.len()
     }
 
-    /// Reads the current item again: its file changed.
+    /// Reads the current item again: its file changed. What it held stays until the new content
+    /// is there.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.current().map(|i| i.id.clone()) {
-            self.pages.remove(&id);
-            self.sound = None;
+        let Some(item) = self.current().cloned() else { return };
+        if self.pages.contains_key(&item.id) {
+            self.start(&item, cx);
+        } else {
             self.read(cx);
         }
     }
@@ -256,6 +271,7 @@ impl Preview {
     pub fn confirm(&mut self, action: &str, label: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.loads += 1;
         let turn = self.loads;
+        self.failed = None;
         self.confirmed = Some((action.to_owned().into(), label.into(), turn));
         later(CONFIRMED, cx, move |this, cx| {
             if this.confirmed.as_ref().is_some_and(|c| c.2 == turn) {
@@ -263,6 +279,14 @@ impl Preview {
                 cx.notify();
             }
         });
+        cx.notify();
+    }
+
+    /// Says over the content that `action` failed, `message` telling the user how. It stays until
+    /// it is dismissed, an action works or another item comes.
+    pub fn fail(&mut self, action: &str, message: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.confirmed = self.confirmed.take().filter(|c| c.0 != action);
+        self.failed = Some((action.to_owned().into(), message.into()));
         cx.notify();
     }
 
@@ -311,6 +335,7 @@ impl Preview {
             self.glides = true;
             self.turned = 0.;
             self.slow = false;
+            self.failed = None;
             let duration = self.current().and_then(|i| i.duration);
             self.transport = Transport::new(self.autoplay, duration);
             self.reveal(cx);
@@ -345,13 +370,12 @@ impl Preview {
             .retain(|id, page| near.iter().any(|i| i.id == *id && i.data().is_some_and(|data| same(data, &page.data))));
         for item in near {
             let Some(data) = item.data().cloned().filter(|_| !self.pages.contains_key(&item.id)) else { continue };
-            self.loads += 1;
-            let load = self.loads;
             self.pages.insert(
                 item.id.clone(),
                 Page {
-                    data: data.clone(),
-                    load,
+                    data,
+                    load: 0,
+                    reading: None,
                     state: State::Reading,
                     document: None,
                     source: None,
@@ -361,21 +385,29 @@ impl Preview {
                     shown: false,
                 },
             );
-            let id = item.id.clone();
-            let start = move |this: &mut Self, cx: &mut Context<Self>| {
-                if this.pages.get(&id).is_some_and(|p| p.load == load) {
-                    let me = cx.weak_entity();
-                    let (name, mime) = (item.name.to_string(), item.mime.to_string());
-                    off_the_ui(
-                        move || nd_preview::load(&data, &name, &mime),
-                        move |loaded, cx| {
-                            let _ = me.update(cx, |this, cx| this.loaded(&id, load, loaded, cx));
-                        },
-                    );
-                }
-            };
-            later(SETTLE, cx, start);
+            self.start(&item, cx);
         }
+    }
+
+    /// Reads `item` once the list has settled on it. A read of it under way is given up.
+    fn start(&mut self, item: &Item, cx: &mut Context<Self>) {
+        self.loads += 1;
+        let (load, id) = (self.loads, item.id.clone());
+        let Some(page) = self.pages.get_mut(&id) else { return };
+        let cancel = Cancel::default();
+        (page.load, page.reading) = (load, Some(Reading(cancel.clone())));
+        let (data, name, mime) = (page.data.clone(), item.name.to_string(), item.mime.to_string());
+        later(SETTLE, cx, move |this, cx| {
+            if this.pages.get(&id).is_some_and(|p| p.load == load) {
+                let me = cx.weak_entity();
+                off_the_ui(
+                    move || nd_preview::load(&data, &name, &mime, &cancel),
+                    move |loaded, cx| {
+                        let _ = me.update(cx, |this, cx| this.loaded(&id, load, loaded, cx));
+                    },
+                );
+            }
+        });
     }
 
     /// Reads what is waiting to be read on this thread, for a test with no host to do it.
@@ -383,15 +415,19 @@ impl Preview {
     pub fn read_now(&mut self, cx: &mut Context<Self>) {
         let near: Vec<Item> = self.items[self.near()].to_vec();
         for item in near {
-            let waiting = self.pages.get(&item.id).filter(|p| matches!(p.state, State::Reading));
+            let waiting = self.pages.get(&item.id).filter(|p| p.reading.is_some());
             if let Some((load, data)) = waiting.map(|p| (p.load, p.data.clone())) {
-                self.loaded(&item.id, load, nd_preview::load(&data, &item.name, &item.mime), cx);
+                self.loaded(&item.id, load, nd_preview::load(&data, &item.name, &item.mime, &Cancel::default()), cx);
             }
         }
     }
 
     fn loaded(&mut self, id: &SharedString, load: u64, loaded: Result<Loaded, String>, cx: &mut Context<Self>) {
         let Some(page) = self.pages.get_mut(id).filter(|p| p.load == load) else { return };
+        page.reading = None;
+        (page.document, page.source) = (None, None);
+        // The picture on screen stays until the new one is decoded.
+        page.shown &= matches!(loaded, Ok(Loaded::Image(_) | Loaded::Font(_)));
         let folder = match &page.data {
             Data::Path(path) => path.parent().map(std::path::Path::to_path_buf),
             Data::Bytes { .. } => None,
@@ -428,6 +464,7 @@ impl Preview {
             Err(_) => State::Failed,
         };
         if self.current().is_some_and(|i| i.id == *id) {
+            self.sound = None;
             self.begin(cx);
         }
         cx.notify();
@@ -970,7 +1007,7 @@ impl Preview {
                     Some(part) => crate::prelude::progress(Some(part)).circular(),
                     None => spinner(),
                 };
-                bar(theme).p(theme.spacing.sm).child(ring.label("Loading"))
+                look::bar(theme).p(theme.spacing.sm).child(ring.label("Loading"))
             }))
             .into_any_element()
     }
@@ -1142,17 +1179,36 @@ impl Preview {
             )
             .when(current, |d| {
                 let controls = transport::controls(&self.transport, session(cx).loud, None, pane, cx);
-                d.child(
-                    h_flex()
-                        .id("nd-preview-controls")
-                        .w_full()
-                        .max_w(px(480.))
-                        .items_center()
-                        .gap(theme.spacing.xs)
-                        .children(controls),
-                )
+                d.child(div().id("nd-preview-controls").w_full().max_w(px(480.)).child(controls))
             })
             .into_any_element()
+    }
+
+    /// The buttons that turn a picture.
+    fn turns(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let turn = |id: &'static str, glyph, name: &'static str, by: i32| {
+            let button = icon_button(id, glyph).bezel(Bezel::Borderless).tooltip(name);
+            control(button, true, cx, move |this, _, cx| this.turn(by, cx)).into_any_element()
+        };
+        vec![
+            turn("nd-preview-left", Icon::RotateCcw, "Rotate left", -1),
+            turn("nd-preview-right", Icon::RotateCw, "Rotate right", 1),
+        ]
+    }
+
+    /// Turning a picture from the header, as in Quick Look, which has no controls over one.
+    fn turns_above(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        if look::is_quick_look() && self.pictured() { self.turns(cx) } else { Vec::new() }
+    }
+
+    /// What went wrong with an action.
+    fn failure(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let (_, message) = self.failed.as_ref()?;
+        let dismiss = cx.listener(|this, _: &crate::components::BannerActionClicked, _, cx| {
+            this.failed = None;
+            cx.notify();
+        });
+        Some(banner("nd-preview-failed", message.clone()).action("Dismiss").on_action(dismiss).into_any_element())
     }
 
     /// The controls over a video or a picture, that fade once the pointer rests.
@@ -1162,21 +1218,17 @@ impl Preview {
             Loaded::Video(_) => {
                 let fullscreen = (self.form == Form::Window).then_some(fullscreen);
                 let narrow = self.width < 480.;
-                transport::controls(&self.transport, session(cx).loud, fullscreen, narrow, cx)
+                vec![transport::controls(&self.transport, session(cx).loud, fullscreen, narrow, cx)]
             }
-            Loaded::Image(_) | Loaded::Font(_) if self.form != Form::Pane => {
+            Loaded::Image(_) | Loaded::Font(_) if self.form != Form::Pane && !look::is_quick_look() => {
                 let zoom = |id: &'static str, glyph, name: &'static str, to: ZoomTo| {
                     let button = icon_button(id, glyph).bezel(Bezel::Borderless).tooltip(name);
                     control(button, true, cx, move |this, window, cx| this.zoom_to(to, window, cx)).into_any_element()
                 };
-                let turn = |id: &'static str, glyph, name: &'static str, by: i32| {
-                    let button = icon_button(id, glyph).bezel(Bezel::Borderless).tooltip(name);
-                    control(button, true, cx, move |this, _, cx| this.turn(by, cx)).into_any_element()
-                };
                 let percent = self.page().and_then(|p| p.zoomed).map_or(1., |z| z.zoom) * 100.;
-                vec![
-                    turn("nd-preview-left", Icon::RotateCcw, "Rotate left", -1),
-                    turn("nd-preview-right", Icon::RotateCw, "Rotate right", 1),
+                let mut row = self.turns(cx);
+                row.extend(look::divider(theme));
+                row.extend([
                     zoom("nd-preview-zoom-out", Icon::Minus, "Zoom out", ZoomTo::Out),
                     label(format!("{percent:.0}%"))
                         .id("nd-preview-zoom")
@@ -1185,7 +1237,8 @@ impl Preview {
                         .w(theme.control.large * 1.5)
                         .into_any_element(),
                     zoom("nd-preview-zoom-in", Icon::Plus, "Zoom in", ZoomTo::In),
-                ]
+                ]);
+                row
             }
             _ => return None,
         };
@@ -1196,15 +1249,14 @@ impl Preview {
                 .left_0()
                 .right_0()
                 .bottom_0()
-                .p(theme.spacing.md)
+                .when(!(wide && look::is_docked()), |d| d.p(theme.spacing.md))
                 .flex()
                 .justify_center()
                 .opacity(if self.controls { 1. } else { 0. })
                 .when(!cx.reduce_motion(), |d| d.animate(Animation::normal()))
                 .child(
-                    bar(theme)
+                    look::controls(theme, wide)
                         .id("nd-preview-controls")
-                        .when(wide, |d| d.w_full().max_w(px(720.)))
                         .on_hover(cx.listener(|this, over: &bool, _, cx| {
                             this.over_controls = *over;
                             this.reveal(cx);
@@ -1312,9 +1364,16 @@ impl Preview {
                 let id = format!("nd-preview-{}", a.id);
                 let run = a.id.clone();
                 let button = match a.icon {
+                    Some(glyph) if look::is_docked() && self.form == Form::Window => {
+                        let glyph = if done.is_some() { Icon::Check } else { glyph };
+                        button(id, label).icon(glyph).bezel(Bezel::Borderless)
+                    }
                     Some(glyph) => icon_button(id, if done.is_some() { Icon::Check } else { glyph })
                         .bezel(Bezel::Borderless)
                         .tooltip(label),
+                    None if look::is_docked() && self.form == Form::Window => {
+                        button(id, label).bezel(Bezel::Borderless)
+                    }
                     None => button(id, label),
                 };
                 control(button, ready || a.any_state, cx, move |this, _, cx| {
@@ -1361,7 +1420,7 @@ impl Preview {
             header = header.navigation(step);
         }
         header = header.flexible_space();
-        for end in self.modes(cx).into_iter().chain(self.buttons(cx)) {
+        for end in self.modes(cx).into_iter().chain(self.turns_above(cx)).chain(self.buttons(cx)) {
             header = header.item(end);
         }
         let content = v_flex()
@@ -1372,6 +1431,7 @@ impl Preview {
                 let dark = matches!(self.content(), Some(Loaded::Video(_) | Loaded::Image(_)));
                 d.bg(if dark { nd_gpui::gpui::black() } else { cx.theme().surface.base })
             })
+            .children(self.failure(cx))
             .child(div().flex_1().min_h_0().w_full().child(self.pager(fullscreen, cx)))
             .when(!fullscreen, |d| d.children(self.footer(item, cx)));
         let shell = scaffold().when(!fullscreen, |s| s.toolbar(header)).content(content);
@@ -1386,6 +1446,7 @@ impl Preview {
             .focusable()
             .size_full()
             .children(self.modes(cx).map(|modes| h_flex().w_full().justify_center().p(inset).child(modes)))
+            .children(self.failure(cx))
             .child(div().flex_1().min_h_0().w_full().child(self.pager(false, cx)));
         keyed(root, cx).into_any_element()
     }
@@ -1404,6 +1465,7 @@ impl Preview {
                 text(item.name.clone()).font_weight(FontWeight::SEMIBOLD).text_color(nd_gpui::gpui::white()).truncate(),
             ))
             .children(self.modes(cx))
+            .children(self.turns_above(cx))
             .children(self.buttons(cx))
             .child(
                 icon_button("nd-preview-close", Icon::X)
@@ -1417,22 +1479,10 @@ impl Preview {
             .focusable()
             .size_full()
             .child(header)
+            .children(self.failure(cx))
             .child(div().flex_1().min_h_0().w_full().pb(theme.spacing.md).child(self.pager(false, cx)));
         keyed(root, cx).into_any_element()
     }
-}
-
-/// The floating bar controls sit on: libadwaita's dark one, the platform's own elsewhere.
-fn bar(theme: &Theme) -> Div {
-    h_flex()
-        .items_center()
-        .gap(theme.spacing.xs)
-        .px(theme.spacing.sm)
-        .py(theme.spacing.xs)
-        .rounded(theme.radius.lg)
-        .bg(theme.surface.osd)
-        .text_color(theme.text.on_osd)
-        .when(Preset::current() == Preset::Adwaita, |d| d.theme(|t| t.appearance(Appearance::Dark)))
 }
 
 impl Render for Preview {
@@ -1446,5 +1496,36 @@ impl Render for Preview {
             Form::Pane => self.paned(cx),
             Form::Overlay => self.overlaid(&item, cx),
         }
+    }
+}
+
+#[cfg(all(test, feature = "test"))]
+mod tests {
+    use super::*;
+    use crate::test::TestApp;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_read_is_given_up_once_its_item_goes_or_is_read_again() {
+        let mut cx = TestApp::new();
+        let p = cx.new(|cx| Preview::new(Form::Pane, cx));
+        let item = |id: &'static str| {
+            Item::new(id, id, Content::Ready(Data::Bytes { key: id.into(), bytes: Arc::from(&b"text"[..]) }))
+        };
+        let reading = |p: &Entity<Preview>, cx: &TestApp, id: &str| {
+            p.read(cx).pages.get(id).and_then(|p| p.reading.as_ref()).map(|r| r.0.clone()).expect("a read")
+        };
+        p.update(&mut cx, |p, cx| p.set_items([item("a.txt")], cx));
+        let first = reading(&p, &cx, "a.txt");
+        assert!(!first.is_cancelled());
+        p.update(&mut cx, |p, cx| p.reload(cx));
+        let second = reading(&p, &cx, "a.txt");
+        assert!(first.is_cancelled() && !second.is_cancelled());
+        p.update(&mut cx, |p, cx| p.set_items([item("b.txt")], cx));
+        assert!(second.is_cancelled());
+        let third = reading(&p, &cx, "b.txt");
+        drop(p);
+        cx.run_until_idle();
+        assert!(third.is_cancelled());
     }
 }

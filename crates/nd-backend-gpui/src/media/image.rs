@@ -194,12 +194,19 @@ impl Picture {
             return;
         }
         let (tx, rx) = oneshot::channel();
-        pipeline.load(request.clone(), move |result| {
-            let _ = tx.send(result);
-        });
+        let waiting = Arc::new(());
+        let wanted = Arc::downgrade(&waiting);
+        pipeline.load_while(
+            request.clone(),
+            move || wanted.strong_count() > 0,
+            move |result| {
+                let _ = tx.send(result);
+            },
+        );
         let weak: Weak<RefCell<Picture>> = Rc::downgrade(this);
         let handle = window.window_handle();
         p.loading = Some(cx.spawn(async move |cx| {
+            let _waiting = waiting;
             let Ok(result) = rx.await else { return };
             let _ = handle.update(cx, |_, window, cx| {
                 let Some(this) = weak.upgrade() else { return };

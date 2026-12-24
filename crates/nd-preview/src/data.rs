@@ -1,9 +1,9 @@
-use std::fs::File;
-use std::io::{self, BufReader, Cursor, Read, Seek, Write};
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use nd_components::ImageSource;
+use nd_components::media::file_stamp;
 
 /// A file's contents: on disk, or already in memory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,38 +16,11 @@ pub enum Data {
     },
 }
 
-pub(crate) trait Source: Read + Seek + Send {}
-impl<T: Read + Seek + Send> Source for T {}
-
 impl Data {
-    pub(crate) fn open(&self) -> io::Result<Box<dyn Source>> {
-        Ok(match self {
-            Data::Path(path) => Box::new(BufReader::new(File::open(path)?)),
-            Data::Bytes { bytes, .. } => Box::new(Cursor::new(bytes.clone())),
-        })
-    }
-
-    /// Up to `max` bytes from the start, and whether there are more.
-    pub(crate) fn head(&self, max: usize) -> io::Result<(Vec<u8>, bool)> {
-        let mut out = Vec::new();
-        self.open()?.take(max as u64 + 1).read_to_end(&mut out)?;
-        let more = out.len() > max;
-        out.truncate(max);
-        Ok((out, more))
-    }
-
-    /// The whole file, refused past `max` bytes.
-    pub(crate) fn whole(&self, max: usize) -> Result<Arc<[u8]>, String> {
-        if let Data::Bytes { bytes, .. } = self {
-            return Ok(bytes.clone());
-        }
-        let (bytes, more) = self.head(max).map_err(|e| e.to_string())?;
-        if more { Err("too large to show".to_owned()) } else { Ok(Arc::from(bytes)) }
-    }
-
+    /// Names the contents as they are now: a file that is written again has another key.
     pub(crate) fn key(&self) -> String {
         match self {
-            Data::Path(path) => path.display().to_string(),
+            Data::Path(path) => format!("{:016x}:{}", file_stamp(path), path.display()),
             Data::Bytes { key, .. } => key.clone(),
         }
     }
@@ -67,9 +40,10 @@ impl Data {
         Ok(OnDisk { path: copy.to_path_buf(), _copy: Some(Arc::new(copy)) })
     }
 
+    /// The picture as the file is now.
     pub fn image(&self) -> ImageSource {
         match self {
-            Data::Path(path) => ImageSource::path(path),
+            Data::Path(path) => ImageSource::file(path),
             Data::Bytes { key, bytes } => ImageSource::bytes(key.clone(), bytes.clone()),
         }
     }

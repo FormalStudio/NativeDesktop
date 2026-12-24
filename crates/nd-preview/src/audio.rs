@@ -5,7 +5,7 @@ use lofty::probe::Probe;
 use lofty::tag::Accessor;
 use nd_components::ImageSource;
 
-use crate::data::Data;
+use crate::input::Input;
 
 /// What a song says of itself.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -21,8 +21,8 @@ pub struct Tags {
 /// A cover larger than this is left out.
 const MAX_COVER: usize = 32 << 20;
 
-pub(crate) fn read(data: &Data) -> Option<Tags> {
-    let probe = Probe::new(data.open().ok()?).guess_file_type().ok()?;
+pub(crate) fn read(input: Input<'_>) -> Option<Tags> {
+    let probe = Probe::new(input.open().ok()?).guess_file_type().ok()?;
     let file = probe.options(ParseOptions::new()).read().ok()?;
     let tag = file.primary_tag().or_else(|| file.first_tag());
     let duration = file.properties().duration().as_secs_f64();
@@ -31,7 +31,7 @@ pub(crate) fn read(data: &Data) -> Option<Tags> {
         let pictures = tag.pictures();
         let front = pictures.iter().find(|p| p.pic_type() == PictureType::CoverFront).or_else(|| pictures.first())?;
         let bytes = front.data();
-        (bytes.len() <= MAX_COVER).then(|| ImageSource::bytes(format!("cover:{}", data.key()), bytes))
+        (bytes.len() <= MAX_COVER).then(|| ImageSource::bytes(format!("cover:{}", input.data.key()), bytes))
     });
     Some(Tags {
         title: text(tag.and_then(|t| t.title())),

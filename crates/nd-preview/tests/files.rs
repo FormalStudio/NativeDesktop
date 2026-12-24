@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use nd_preview::{Block, Content, Data, load};
+use nd_preview::{Cancel, Content, Data, Leaf, load};
 
 /// A one page PDF, 200 by 100 points, with a line across it.
 fn pdf() -> Vec<u8> {
@@ -86,7 +86,7 @@ fn files() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 fn read(name: &str, bytes: Vec<u8>) -> Result<Content, String> {
-    load(&Data::Bytes { key: format!("{name}:{}", bytes.len()), bytes: Arc::from(bytes) }, name, "")
+    load(&Data::Bytes { key: format!("{name}:{}", bytes.len()), bytes: Arc::from(bytes) }, name, "", &Cancel::default())
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn each_kind_reads_as_what_it_is() {
             (Content::Font(f), "letters.ttf") => f.family.contains("Noto") && f.glyphs > 100,
             (Content::Markdown(md, source), "notes.md") => {
                 md.front == [("title".to_owned(), "Notes".to_owned())]
-                    && matches!(md.blocks[0], Block::Heading { level: 1, .. })
+                    && matches!(md.rows[0].leaf, Leaf::Heading { level: 1, .. })
                     && source.lines.len() >= 14
             }
             (Content::Table(t, _), "numbers.csv") => t.rows == [["name", "count"], ["a;b", "2"]],
@@ -132,12 +132,14 @@ fn a_file_on_disk_is_played_from_where_it_is() {
     let dir = tempfile::tempdir().expect("a folder");
     let path = dir.path().join("quiet.wav");
     std::fs::write(&path, wav()).expect("written");
-    let Ok(Content::Audio(_, file)) = load(&Data::Path(path.clone()), "quiet.wav", "") else { panic!("audio") };
+    let Ok(Content::Audio(_, file)) = load(&Data::Path(path.clone()), "quiet.wav", "", &Cancel::default()) else {
+        panic!("audio")
+    };
     assert_eq!(file.path, path);
     drop(file);
     assert!(path.exists());
-    assert!(matches!(load(&Data::Path(dir.path().into()), "folder", ""), Ok(Content::Nothing)));
-    assert!(load(&Data::Path(dir.path().join("gone")), "gone", "").is_err());
+    assert!(matches!(load(&Data::Path(dir.path().into()), "folder", "", &Cancel::default()), Ok(Content::Nothing)));
+    assert!(load(&Data::Path(dir.path().join("gone")), "gone", "", &Cancel::default()).is_err());
 }
 
 /// What a page or a specimen draws must hold up as well as the reading.

@@ -4,7 +4,7 @@ use nd_components::{PlaybackClock, VideoProgress, volume_icon};
 use nd_core::time::Duration;
 use nd_ui::Bezel;
 
-use super::{Preview, control};
+use super::{Preview, control, look};
 use crate::prelude::*;
 
 /// How far a key moves playback, as in Quick Look.
@@ -115,38 +115,37 @@ pub(super) enum Ask {
     Fullscreen(bool),
 }
 
-/// The row of controls: play, the seek bar with the times beside it, volume, and fullscreen where
-/// `fullscreen` says whether it is on.
+/// The controls: play, the seek bar with the times beside it, volume, and fullscreen where
+/// `fullscreen` says whether it is on. In a row; on Windows the seek bar over the buttons, play in
+/// the middle, as its media transport has them.
 pub(super) fn controls(
     t: &Transport,
     loud: Loudness,
     fullscreen: Option<bool>,
     narrow: bool,
     cx: &Context<Preview>,
-) -> Vec<AnyElement> {
+) -> AnyElement {
     let press = |id: &'static str, glyph: Icon, name: &'static str, what: Ask| {
         let button = icon_button(id, glyph).bezel(Bezel::Borderless).tooltip(name);
         control(button, true, cx, move |this, _, cx| this.ask(what, cx)).into_any_element()
     };
     let (glyph, name) = if t.playing { (Icon::Pause, "Pause") } else { (Icon::Play, "Play") };
-    let mut row = vec![
-        press("nd-preview-play", glyph, name, Ask::Play(!t.playing)),
-        div()
-            .flex_1()
-            .min_w_0()
-            .child(seek_bar("nd-preview-seek", t.clock).times_beside().duration(t.duration).step(SEEK).on_seek(
-                cx.listener(|this, s: &Seeked, _, cx| {
-                    if s.phase == SeekPhase::Committed {
-                        this.ask(Ask::Seek(s.position), cx);
-                    }
-                }),
-            ))
-            .into_any_element(),
-    ];
+    let play = press("nd-preview-play", glyph, name, Ask::Play(!t.playing));
+    let seek = div()
+        .flex_1()
+        .min_w_0()
+        .child(seek_bar("nd-preview-seek", t.clock).times_beside().duration(t.duration).step(SEEK).on_seek(
+            cx.listener(|this, s: &Seeked, _, cx| {
+                if s.phase == SeekPhase::Committed {
+                    this.ask(Ask::Seek(s.position), cx);
+                }
+            }),
+        ))
+        .into_any_element();
     let mute = if loud.heard() == 0. { "Unmute" } else { "Mute" };
-    row.push(press("nd-preview-mute", volume_icon(loud.volume, loud.muted), mute, Ask::Mute(!loud.muted)));
+    let mut sound = vec![press("nd-preview-mute", volume_icon(loud.volume, loud.muted), mute, Ask::Mute(!loud.muted))];
     if !narrow {
-        row.push(
+        sound.push(
             div()
                 .min_w(cx.theme().control.large * 2.)
                 .flex_none()
@@ -159,11 +158,18 @@ pub(super) fn controls(
                 .into_any_element(),
         );
     }
-    if let Some(on) = fullscreen {
+    let fullscreen = fullscreen.map(|on| {
         let (glyph, name) = if on { (Icon::Minimize, "Leave fullscreen") } else { (Icon::Maximize, "Fullscreen") };
-        row.push(press("nd-preview-fullscreen", glyph, name, Ask::Fullscreen(!on)));
+        press("nd-preview-fullscreen", glyph, name, Ask::Fullscreen(!on))
+    });
+    let gap = cx.theme().spacing.xs;
+    let row = || h_flex().w_full().items_center().gap(gap);
+    if look::is_docked() {
+        let side = || h_flex().flex_1().items_center().gap(gap);
+        let buttons = row().child(side().children(sound)).child(play).child(side().justify_end().children(fullscreen));
+        return v_flex().w_full().gap(gap).child(row().child(seek)).child(buttons).into_any_element();
     }
-    row
+    row().child(play).child(seek).children(sound).children(fullscreen).into_any_element()
 }
 
 #[cfg(test)]

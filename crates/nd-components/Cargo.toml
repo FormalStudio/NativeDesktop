@@ -14,6 +14,7 @@ settings = ["dep:nd-settings", "dep:serde_json"]
 nd-settings = { path = "../nd-settings", optional = true }
 serde_json = { workspace = true, optional = true }
 nd-core.workspace = true
+nd-helper.workspace = true
 nd-icons.workspace = true
 nd-gpui.workspace = true
 nd-ui.workspace = true
@@ -48,3 +49,4 @@ nd-ui = { workspace = true, features = ["test-support"] }
 schemars = "1.2.3"
 serde_json.workspace = true
 tempfile = "3"
+flate2 = "1.1"

@@ -1,22 +1,24 @@
-use std::sync::Arc;
+use std::fmt;
 
 use nd_components::ImageSource;
 use resvg::tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 use ttf_parser::{Face, OutlineBuilder, name_id};
 
-use crate::data::Data;
+use crate::input::Input;
+use crate::reader::{self, Opened};
 
 /// A font shown by its letters.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Specimen {
     key: String,
-    bytes: Arc<[u8]>,
+    document: Opened,
     pub family: String,
     pub style: String,
     pub glyphs: usize,
 }
 
 const MAX_BYTES: usize = 64 << 20;
+const MAX_NAME: usize = 200;
 const WIDTH: f32 = 960.;
 const MARGIN: f32 = 24.;
 const LETTERS: [(&str, f32); 9] = [
@@ -32,29 +34,46 @@ const LETTERS: [(&str, f32); 9] = [
 ];
 
 impl Specimen {
-    pub(crate) fn open(data: &Data) -> Result<Self, String> {
-        let bytes = data.whole(MAX_BYTES)?;
-        let face = Face::parse(&bytes, 0).map_err(|e| e.to_string())?;
-        let name = |ids: [u16; 2]| {
-            let names = || face.names().into_iter().filter(|n| n.is_unicode());
-            ids.iter().find_map(|id| names().find(|n| n.name_id == *id).and_then(|n| n.to_string()))
-        };
-        Ok(Self {
-            key: data.key(),
-            family: name([name_id::TYPOGRAPHIC_FAMILY, name_id::FAMILY]).unwrap_or_default(),
-            style: name([name_id::TYPOGRAPHIC_SUBFAMILY, name_id::SUBFAMILY]).unwrap_or_default(),
-            glyphs: usize::from(face.number_of_glyphs()),
-            bytes: bytes.clone(),
-        })
+    pub(crate) fn open(input: Input<'_>) -> Result<Self, String> {
+        let key = input.data.key();
+        let (document, (family, style, glyphs)) = Opened::open(reader::FONT, input.data, input.cancel)?;
+        Ok(Self { key, document, family, style, glyphs })
     }
 
     /// The specimen in `ink`, straight sRGB, on nothing.
     pub fn picture(&self, ink: [u8; 4]) -> ImageSource {
-        let bytes = self.bytes.clone();
-        let size = (WIDTH as u32, height() as u32);
-        ImageSource::drawn(format!("font:{}:{ink:?}", self.key), size, move |width, height| {
-            draw(&bytes, ink, width, height)
-        })
+        self.document.picture(format!("font:{}:{ink:?}", self.key), (WIDTH as u32, height() as u32), ink)
+    }
+}
+
+impl fmt::Debug for Specimen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Specimen({}, {} {})", self.key, self.family, self.style)
+    }
+}
+
+/// A font in the helper.
+pub(crate) struct Document(Vec<u8>);
+
+impl Document {
+    pub fn open(bytes: Vec<u8>) -> Result<(Self, (String, String, usize)), String> {
+        if bytes.len() > MAX_BYTES {
+            return Err("too large to show".to_owned());
+        }
+        let face = Face::parse(&bytes, 0).map_err(|e| e.to_string())?;
+        let name = |ids: [u16; 2]| {
+            let names = || face.names().into_iter().filter(|n| n.is_unicode());
+            let found = ids.iter().find_map(|id| names().find(|n| n.name_id == *id).and_then(|n| n.to_string()));
+            found.unwrap_or_default().chars().take(MAX_NAME).collect::<String>()
+        };
+        let family = name([name_id::TYPOGRAPHIC_FAMILY, name_id::FAMILY]);
+        let style = name([name_id::TYPOGRAPHIC_SUBFAMILY, name_id::SUBFAMILY]);
+        let glyphs = usize::from(face.number_of_glyphs());
+        Ok((Self(bytes), (family, style, glyphs)))
+    }
+
+    pub fn draw(&mut self, ink: [u8; 4], width: u32, height: u32) -> Result<Vec<u8>, String> {
+        draw(&self.0, ink, width, height)
     }
 }
 

@@ -1,49 +1,108 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use nd_components::ImageSource;
+use nd_components::media::ImagePipeline;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::highlight::{Line, highlight};
+use crate::input::Cancel;
 
-/// A Markdown document as blocks to lay out.
+/// A Markdown document as rows to lay out one by one, for a long list or table to cost what is
+/// on screen.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Markdown {
     /// The metadata a file opens with between `---` lines, as keys and values.
     pub front: Vec<(String, String)>,
-    pub blocks: Vec<Block>,
+    pub rows: Vec<Row>,
+    /// The document goes on past the rows.
+    pub cut: bool,
+}
+
+/// One row: a paragraph, a line of a table, a part of some code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// The quotes and list items around it, the outermost first.
+    pub inside: Vec<Within>,
+    pub leaf: Leaf,
+    pub after: After,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Block {
+pub enum Within {
+    /// `marker` is on the item's first row.
+    Item {
+        id: u32,
+        list: u32,
+        marker: Option<Marker>,
+    },
+    Quote {
+        id: u32,
+        first: bool,
+        last: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Marker {
+    Bullet,
+    Number(u64),
+    /// A task list's box, ticked or not.
+    Task(bool),
+}
+
+/// The room under a row, inside its `depth` outermost containers: the ones the next row is in
+/// as well.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct After {
+    pub depth: usize,
+    pub space: Space,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Space {
+    /// The next row goes on with this one.
+    None,
+    /// Between items.
+    Item,
+    /// Between the parts of a quote.
+    Quote,
+    #[default]
+    Block,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Leaf {
     Heading {
         level: u8,
         words: Vec<Words>,
     },
     Paragraph(Vec<Words>),
-    /// `start` is the first number of an ordered list.
-    List {
-        start: Option<u64>,
-        items: Vec<(Option<Task>, Vec<Block>)>,
-    },
-    Quote(Vec<Block>),
+    /// Long code comes in parts.
     Code {
         lines: Vec<Line>,
+        first: bool,
+        last: bool,
     },
-    Table {
-        align: Vec<Align>,
-        head: Vec<Vec<Words>>,
-        rows: Vec<Vec<Vec<Words>>>,
+    Cells {
+        cells: Vec<Vec<Words>>,
+        align: Arc<[Align]>,
+        /// The row of titles, which is the first.
+        head: bool,
+        last: bool,
     },
-    /// `target` is as written: a path beside the file, a `data:` URL, or a remote one.
-    Image {
-        target: String,
-        alt: String,
-    },
+    Image(Picture),
     Rule,
 }
 
-/// A task list's box.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Task {
-    Open,
-    Done,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    /// As written: a path beside the file, a `data:` URL, or a remote one.
+    pub target: String,
+    pub alt: String,
+    /// The picture, when it is in the document or in its folder.
+    pub source: Option<ImageSource>,
+    pub size: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,10 +131,22 @@ pub struct Words {
 
 /// Lists and quotes nested past this are dropped, before their layout runs out of stack.
 const MAX_DEPTH: usize = 24;
-const MAX_BLOCKS: usize = 20_000;
+const MAX_ROWS: usize = 20_000;
+const MAX_EVENTS: usize = 400_000;
+const MAX_COLUMNS: usize = 64;
+/// Shaping one row holds up a frame, so text and code longer than this go on in a row of their
+/// own.
+const ROW_LETTERS: usize = 4000;
+const ROW_RUNS: usize = 300;
+const ROW_LINES: usize = 60;
+const LINE_LETTERS: usize = 2000;
+const CELL_LETTERS: usize = 500;
+const MAX_FRONT: usize = 100;
 
 impl Markdown {
-    pub fn parse(source: &str) -> Self {
+    /// `folder` is the one the document is in: its pictures are looked for there and in the
+    /// folders below, and nowhere else.
+    pub(crate) fn parse(source: &str, folder: Option<&Path>, cancel: &Cancel) -> Self {
         let options = Options::ENABLE_TABLES
             | Options::ENABLE_STRIKETHROUGH
             | Options::ENABLE_TASKLISTS
@@ -83,16 +154,61 @@ impl Markdown {
             | Options::ENABLE_GFM
             | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
             | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
-        let mut reader = Reader { events: Parser::new_ext(source, options), front: Vec::new(), made: 0 };
-        let blocks = reader.blocks(0);
-        Self { front: reader.front, blocks }
+        let mut reader = Reader {
+            events: Parser::new_ext(source, options),
+            folder: folder.and_then(|f| f.canonicalize().ok()),
+            cancel,
+            front: Vec::new(),
+            rows: Vec::new(),
+            around: Vec::new(),
+            ids: 0,
+            seen: 0,
+            cut: false,
+        };
+        reader.blocks(0);
+        let mut rows = reader.rows;
+        for i in 0..rows.len() {
+            rows[i].after = rows.get(i + 1).map_or(After::default(), |next| after(&rows[i], next));
+        }
+        Self { front: reader.front, rows, cut: reader.cut }
     }
+}
+
+fn after(row: &Row, next: &Row) -> After {
+    let same = |(a, b): &(&Within, &Within)| match (a, b) {
+        (Within::Item { id: a, .. }, Within::Item { id: b, .. }) => a == b,
+        (Within::Quote { id: a, .. }, Within::Quote { id: b, .. }) => a == b,
+        _ => false,
+    };
+    let depth = row.inside.iter().zip(&next.inside).take_while(same).count();
+    let goes_on = match (&row.leaf, &next.leaf) {
+        (Leaf::Code { last, .. }, _) | (Leaf::Cells { last, .. }, _) => !last,
+        _ => false,
+    };
+    let list = |row: &Row| match row.inside.get(depth) {
+        Some(Within::Item { list, .. }) => Some(*list),
+        _ => None,
+    };
+    let space = match row.inside[..depth].last() {
+        _ if goes_on => Space::None,
+        _ if list(row).is_some() && list(row) == list(next) => Space::Item,
+        Some(Within::Item { .. }) => Space::Item,
+        Some(Within::Quote { .. }) => Space::Quote,
+        None => Space::Block,
+    };
+    After { depth, space }
 }
 
 struct Reader<'a> {
     events: Parser<'a>,
+    folder: Option<PathBuf>,
+    cancel: &'a Cancel,
     front: Vec<(String, String)>,
-    made: usize,
+    rows: Vec<Row>,
+    around: Vec<Within>,
+    ids: u32,
+    seen: usize,
+    cut: bool,
 }
 
 /// The inline content of one block, with the pictures found in it.
@@ -101,7 +217,7 @@ struct Inline {
     words: Vec<Words>,
     style: Style,
     link: Option<String>,
-    images: Vec<Block>,
+    images: Vec<(String, String)>,
 }
 
 impl Inline {
@@ -112,12 +228,8 @@ impl Inline {
         }
     }
 
-    /// The paragraph, or the blocks it and its pictures make.
-    fn finish(self, out: &mut Vec<Block>) {
-        if self.words.iter().any(|w| !w.text.trim().is_empty()) {
-            out.push(Block::Paragraph(trimmed(self.words)));
-        }
-        out.extend(self.images);
+    fn has_words(&self) -> bool {
+        self.words.iter().any(|w| !w.text.trim().is_empty())
     }
 }
 
@@ -128,43 +240,144 @@ fn trimmed(mut words: Vec<Words>) -> Vec<Words> {
     words
 }
 
-impl Reader<'_> {
-    /// The blocks up to the end of the container the last event opened.
-    fn blocks(&mut self, depth: usize) -> Vec<Block> {
-        let mut out = Vec::new();
-        let mut inline = Inline::default();
-        while let Some(event) = self.events.next() {
-            self.made += 1;
-            if self.made > MAX_BLOCKS * 20 || out.len() > MAX_BLOCKS {
+/// `words` in parts of at most [`ROW_LETTERS`] letters and [`ROW_RUNS`] runs.
+fn parts(words: Vec<Words>) -> Vec<Vec<Words>> {
+    let (mut out, mut part, mut letters) = (Vec::new(), Vec::new(), 0);
+    for run in words {
+        let mut rest = run.text.as_str();
+        loop {
+            let left = ROW_LETTERS - letters;
+            let end = rest.char_indices().nth(left).map_or(rest.len(), |(i, _)| i);
+            // At a space, where there is one.
+            let end = if end < rest.len() { rest[..end].rfind(' ').map_or(end, |i| i + 1) } else { end };
+            let (now, later) = rest.split_at(end);
+            letters += now.chars().count();
+            part.push(Words { text: now.to_owned(), style: run.style, link: run.link.clone() });
+            if !later.is_empty() || part.len() >= ROW_RUNS {
+                out.push(std::mem::take(&mut part));
+                letters = 0;
+            }
+            rest = later;
+            if rest.is_empty() {
                 break;
             }
+        }
+    }
+    if !part.is_empty() {
+        out.push(part);
+    }
+    out
+}
+
+/// The start of a table's cell.
+fn clipped(words: Vec<Words>) -> Vec<Words> {
+    let mut left = CELL_LETTERS;
+    let mut out = Vec::new();
+    for mut run in trimmed(words) {
+        if left == 0 || out.len() == ROW_RUNS {
+            break;
+        }
+        if let Some((end, _)) = run.text.char_indices().nth(left) {
+            run.text.truncate(end);
+            run.text.push('\u{2026}');
+            left = 0;
+        } else {
+            left -= run.text.chars().count();
+        }
+        out.push(run);
+    }
+    out
+}
+
+impl<'a> Reader<'a> {
+    /// The next event, `None` at the end and once the document has all it may.
+    fn next(&mut self) -> Option<Event<'a>> {
+        self.seen += 1;
+        if self.rows.len() >= MAX_ROWS || self.seen > MAX_EVENTS || self.cancel.is_cancelled() {
+            self.cut = true;
+            return None;
+        }
+        self.events.next()
+    }
+
+    fn id(&mut self) -> u32 {
+        self.ids += 1;
+        self.ids
+    }
+
+    fn push(&mut self, leaf: Leaf) {
+        self.rows.push(Row { inside: self.around.clone(), leaf, after: After::default() });
+        // The next row is not the first of anything around this one.
+        for within in &mut self.around {
+            match within {
+                Within::Item { marker, .. } => *marker = None,
+                Within::Quote { first, .. } => *first = false,
+            }
+        }
+    }
+
+    /// The paragraph and the pictures in it, each a row or more.
+    fn finish(&mut self, inline: Inline) {
+        if inline.has_words() {
+            for part in parts(trimmed(inline.words)) {
+                self.push(Leaf::Paragraph(part));
+            }
+        }
+        self.pictures(inline.images);
+    }
+
+    fn pictures(&mut self, images: Vec<(String, String)>) {
+        for (target, alt) in images {
+            let source = match beside(&target, self.folder.as_deref()) {
+                Some(path) => self.within_folder(&path).map(ImageSource::file),
+                None => target.starts_with("data:").then(|| ImageSource::from(target.as_str())),
+            };
+            let size = source.as_ref().and_then(|s| ImagePipeline::global().intrinsic_size(s));
+            self.push(Leaf::Image(Picture { target, alt, source, size }));
+        }
+    }
+
+    /// The file `path` leads to, links followed, when that is in the document's folder.
+    fn within_folder(&self, path: &Path) -> Option<PathBuf> {
+        let found = path.canonicalize().ok()?;
+        found.starts_with(self.folder.as_ref()?).then_some(found)
+    }
+
+    /// Reads the blocks up to the end of the container the last event opened.
+    fn blocks(&mut self, depth: usize) {
+        let mut inline = Inline::default();
+        while let Some(event) = self.next() {
             // The text of a tight list's item comes with no paragraph around it.
             match event {
                 Event::Start(tag) if is_block(&tag) => {
-                    std::mem::take(&mut inline).finish(&mut out);
-                    self.block(tag, depth, &mut out);
+                    self.finish(std::mem::take(&mut inline));
+                    self.block(tag, depth);
                 }
                 Event::Rule => {
-                    std::mem::take(&mut inline).finish(&mut out);
-                    out.push(Block::Rule);
+                    self.finish(std::mem::take(&mut inline));
+                    self.push(Leaf::Rule);
                 }
                 Event::End(end) if !is_inline(end) => break,
                 other => self.inline(other, &mut inline),
             }
         }
-        inline.finish(&mut out);
-        out
+        self.finish(inline);
     }
 
-    fn block(&mut self, tag: Tag<'_>, depth: usize, out: &mut Vec<Block>) {
+    fn block(&mut self, tag: Tag<'_>, depth: usize) {
         match tag {
-            Tag::Paragraph => self.words(TagEnd::Paragraph).finish(out),
+            Tag::Paragraph => {
+                let inline = self.words(TagEnd::Paragraph);
+                self.finish(inline);
+            }
             Tag::Heading { level, .. } => {
                 let inline = self.words(TagEnd::Heading(level));
-                if !inline.words.is_empty() {
-                    out.push(Block::Heading { level: level as u8, words: trimmed(inline.words) });
+                if inline.has_words() {
+                    for words in parts(trimmed(inline.words)) {
+                        self.push(Leaf::Heading { level: level as u8, words });
+                    }
                 }
-                out.extend(inline.images);
+                self.pictures(inline.images);
             }
             Tag::CodeBlock(kind) => {
                 let language = match &kind {
@@ -172,82 +385,132 @@ impl Reader<'_> {
                     CodeBlockKind::Indented => String::new(),
                 };
                 let code = self.text(TagEnd::CodeBlock);
-                out.push(Block::Code { lines: highlight(code.trim_end_matches('\n'), &language) });
+                self.code(&code, &language);
             }
             Tag::MetadataBlock(kind) => {
                 let text = self.text(TagEnd::MetadataBlock(kind));
                 self.front = front(&text);
             }
-            Tag::HtmlBlock => html(&self.text(TagEnd::HtmlBlock), out),
-            Tag::BlockQuote(_) => {
-                let inner = self.nested(depth);
-                out.push(Block::Quote(inner));
+            Tag::HtmlBlock => {
+                let text = self.text(TagEnd::HtmlBlock);
+                let mut inline = Inline::default();
+                let words = html(&text, &mut inline.images);
+                self.pictures(std::mem::take(&mut inline.images));
+                inline.push(&words);
+                self.finish(inline);
             }
-            Tag::List(start) => out.push(self.list(start, depth)),
-            Tag::Table(align) => out.push(self.table(align)),
+            Tag::BlockQuote(_) => {
+                let (id, from) = (self.id(), self.rows.len());
+                self.around.push(Within::Quote { id, first: true, last: false });
+                self.nested(depth);
+                let at = self.around.len() - 1;
+                self.around.pop();
+                if let Some(Within::Quote { last, .. }) =
+                    self.rows[from..].last_mut().and_then(|row| row.inside.get_mut(at))
+                {
+                    *last = true;
+                }
+            }
+            Tag::List(start) => self.list(start, depth),
+            Tag::Table(align) => self.table(&align),
             // A footnote's text, where the document has it.
-            _ => out.extend(self.nested(depth)),
+            _ => self.nested(depth),
         }
     }
 
-    fn nested(&mut self, depth: usize) -> Vec<Block> {
+    fn code(&mut self, code: &str, language: &str) {
+        let mut short = String::with_capacity(code.len());
+        for line in code.trim_end_matches('\n').lines() {
+            let end = line.char_indices().nth(LINE_LETTERS).map_or(line.len(), |(i, _)| i);
+            short.push_str(&line[..end]);
+            short.push('\n');
+        }
+        let lines = highlight(&short, language);
+        let count = lines.len().div_ceil(ROW_LINES).max(1);
+        let mut lines = lines.into_iter();
+        for i in 0..count {
+            let part = lines.by_ref().take(ROW_LINES).collect();
+            self.push(Leaf::Code { lines: part, first: i == 0, last: i + 1 == count });
+        }
+    }
+
+    fn nested(&mut self, depth: usize) {
         if depth < MAX_DEPTH {
             return self.blocks(depth + 1);
         }
         // The events are still read, or the containers around lose count.
         let mut open = 1;
         while open > 0 {
-            match self.events.next() {
+            match self.next() {
                 Some(Event::Start(_)) => open += 1,
                 Some(Event::End(_)) => open -= 1,
                 Some(_) => {}
                 None => break,
             }
         }
-        Vec::new()
     }
 
-    fn list(&mut self, start: Option<u64>, depth: usize) -> Block {
-        let mut items = Vec::new();
-        while let Some(event) = self.events.next() {
+    fn list(&mut self, start: Option<u64>, depth: usize) {
+        let list = self.id();
+        let mut number = start;
+        while let Some(event) = self.next() {
             match event {
                 Event::Start(Tag::Item) => {
-                    let mut inner = self.nested(depth);
-                    items.push((task(&mut inner), inner));
+                    let id = self.id();
+                    let marker = Some(number.map_or(Marker::Bullet, Marker::Number));
+                    number = number.map(|n| n.saturating_add(1));
+                    self.around.push(Within::Item { id, list, marker });
+                    let from = self.rows.len();
+                    self.nested(depth);
+                    if self.rows.len() == from {
+                        // Its marker stands alone.
+                        self.push(Leaf::Paragraph(Vec::new()));
+                    }
+                    self.around.pop();
                 }
                 Event::End(TagEnd::List(_)) => break,
                 _ => {}
             }
         }
-        Block::List { start, items }
     }
 
-    fn table(&mut self, align: Vec<Alignment>) -> Block {
-        let align = align
-            .into_iter()
+    fn table(&mut self, align: &[Alignment]) {
+        let align: Arc<[Align]> = align
+            .iter()
+            .take(MAX_COLUMNS)
             .map(|a| match a {
                 Alignment::Center => Align::Center,
                 Alignment::Right => Align::End,
                 _ => Align::Start,
             })
             .collect();
-        let (mut head, mut rows, mut row) = (Vec::new(), Vec::new(), Vec::new());
-        while let Some(event) = self.events.next() {
-            match event {
-                Event::Start(Tag::TableCell) => row.push(trimmed(self.words(TagEnd::TableCell).words)),
-                Event::End(TagEnd::TableHead) => head = std::mem::take(&mut row),
-                Event::End(TagEnd::TableRow) => rows.push(std::mem::take(&mut row)),
+        let from = self.rows.len();
+        let mut cells = Vec::new();
+        while let Some(event) = self.next() {
+            let head = match event {
+                Event::Start(Tag::TableCell) => {
+                    let words = self.words(TagEnd::TableCell).words;
+                    if cells.len() < MAX_COLUMNS {
+                        cells.push(clipped(words));
+                    }
+                    continue;
+                }
+                Event::End(TagEnd::TableHead) => true,
+                Event::End(TagEnd::TableRow) => false,
                 Event::End(TagEnd::Table) => break,
-                _ => {}
-            }
+                _ => continue,
+            };
+            self.push(Leaf::Cells { cells: std::mem::take(&mut cells), align: align.clone(), head, last: false });
         }
-        Block::Table { align, head, rows }
+        if let Some(Row { leaf: Leaf::Cells { last, .. }, .. }) = self.rows[from..].last_mut() {
+            *last = true;
+        }
     }
 
     /// The inline content up to `end`.
     fn words(&mut self, end: TagEnd) -> Inline {
         let mut inline = Inline::default();
-        while let Some(event) = self.events.next() {
+        while let Some(event) = self.next() {
             if event == Event::End(end) {
                 break;
             }
@@ -266,10 +529,14 @@ impl Reader<'_> {
             }
             Event::SoftBreak => to.push(" "),
             Event::HardBreak => to.push("\n"),
-            Event::TaskListMarker(done) => to.push(if done { TASK_DONE } else { TASK_OPEN }),
+            Event::TaskListMarker(done) => {
+                if let Some(Within::Item { marker: Some(marker), .. }) = self.around.last_mut() {
+                    *marker = Marker::Task(done);
+                }
+            }
             Event::FootnoteReference(name) => to.push(&format!("[{name}]")),
             Event::InlineHtml(tag) | Event::Html(tag) => {
-                if tag.to_ascii_lowercase().starts_with("<br") {
+                if tag.get(..3).is_some_and(|t| t.eq_ignore_ascii_case("<br")) {
                     to.push("\n");
                 }
                 html(&tag, &mut to.images);
@@ -284,7 +551,7 @@ impl Reader<'_> {
             Event::End(TagEnd::Link) => to.link = None,
             Event::Start(Tag::Image { dest_url, .. }) => {
                 let alt = self.text(TagEnd::Image);
-                to.images.push(Block::Image { target: dest_url.into_string(), alt });
+                to.images.push((dest_url.into_string(), alt));
             }
             _ => {}
         }
@@ -292,7 +559,7 @@ impl Reader<'_> {
 
     fn text(&mut self, end: TagEnd) -> String {
         let mut out = String::new();
-        for event in self.events.by_ref() {
+        while let Some(event) = self.next() {
             match event {
                 Event::End(e) if e == end => break,
                 Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => out.push_str(&t),
@@ -304,21 +571,21 @@ impl Reader<'_> {
     }
 }
 
-// Private use, so no document's own text is taken for a marker.
-const TASK_OPEN: &str = "\u{e000}";
-const TASK_DONE: &str = "\u{e001}";
-
-/// Takes the task marker off the front of an item.
-fn task(blocks: &mut [Block]) -> Option<Task> {
-    let Some(Block::Paragraph(words)) = blocks.first_mut() else { return None };
-    let first = &mut words.first_mut()?.text;
-    for (mark, task) in [(TASK_OPEN, Task::Open), (TASK_DONE, Task::Done)] {
-        if let Some(rest) = first.strip_prefix(mark) {
-            *first = rest.to_owned();
-            return Some(task);
-        }
+/// The path `target` names, from `folder` where it is relative. `None` for anything but a path.
+pub fn beside(target: &str, folder: Option<&Path>) -> Option<PathBuf> {
+    let target = target.strip_prefix("file://").unwrap_or(target);
+    let target = target.split(['#', '?']).next().filter(|t| !t.is_empty())?;
+    let scheme = target.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.chars().all(|c| c.is_ascii_alphabetic()));
+    if scheme {
+        return None;
     }
-    None
+    let decoded = String::from_utf8(nd_components::media::data_url_bytes(&format!("data:,{target}"))?).ok()?;
+    // `//host/a.png`, and the share `\\host\a.png` that Windows would sign in to.
+    if decoded.bytes().take(2).filter(|b| matches!(b, b'/' | b'\\')).count() == 2 {
+        return None;
+    }
+    let path = Path::new(&decoded);
+    if path.is_absolute() { Some(path.to_path_buf()) } else { Some(folder?.join(path)) }
 }
 
 fn is_block(tag: &Tag<'_>) -> bool {
@@ -347,42 +614,41 @@ fn is_inline(end: TagEnd) -> bool {
     )
 }
 
-/// What a scrap of HTML shows without a browser: its pictures and its words. Scripts and styles
-/// are neither.
-fn html(source: &str, out: &mut Vec<Block>) {
+/// What a scrap of HTML shows without a browser: its words, and in `images` its pictures. Scripts
+/// and styles are neither.
+fn html(source: &str, images: &mut Vec<(String, String)>) -> String {
+    // The same bytes in the same places, once for the whole scrap.
+    let lower = source.to_ascii_lowercase();
     let mut words = String::new();
-    let mut rest = source;
-    while let Some(open) = rest.find('<') {
-        words.push_str(&rest[..open]);
-        let Some(close) = rest[open..].find('>') else {
-            rest = "";
+    let mut at = 0;
+    while let Some(open) = source[at..].find('<').map(|i| at + i) {
+        words.push_str(&source[at..open]);
+        let Some(close) = source[open..].find('>').map(|i| open + i) else {
+            at = source.len();
             break;
         };
-        let tag = &rest[open + 1..open + close];
-        rest = &rest[open + close + 1..];
+        let tag = &source[open + 1..close];
+        at = close + 1;
         if tag.starts_with("!--") && !tag.ends_with("--") {
-            rest = rest.split_once("-->").map_or("", |(_, after)| after);
+            at = source[at..].find("-->").map_or(source.len(), |i| at + i + 3);
             continue;
         }
-        let name = tag.split([' ', '\n', '/']).next().unwrap_or_default().to_ascii_lowercase();
-        match name.as_str() {
+        let name = lower[open + 1..close].split([' ', '\n', '/']).next().unwrap_or_default();
+        match name {
             "img" => {
                 if let Some(target) = attribute(tag, "src") {
-                    out.push(Block::Image { target, alt: attribute(tag, "alt").unwrap_or_default() });
+                    images.push((target, attribute(tag, "alt").unwrap_or_default()));
                 }
             }
             "script" | "style" => {
                 let end = format!("</{name}");
-                rest = rest.to_ascii_lowercase().find(&end).map_or("", |at| &rest[at..]);
+                at = lower[at..].find(&end).map_or(source.len(), |i| at + i);
             }
             _ => {}
         }
     }
-    words.push_str(rest);
-    let text = words.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !text.is_empty() {
-        out.push(Block::Paragraph(vec![Words { text, ..Words::default() }]));
-    }
+    words.push_str(&source[at..]);
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn attribute(tag: &str, name: &str) -> Option<String> {
@@ -399,16 +665,19 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 /// The top level keys of YAML or TOML. A value over several lines is one, its lines joined.
 fn front(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    for line in text.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
+    for line in text.lines().take(MAX_FRONT * 10).filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
         let own = !line.starts_with([' ', '\t', '-']);
         let pair = line.split_once(':').or_else(|| line.split_once('='));
         match (pair, out.last_mut()) {
             (Some((key, value)), _) if own => {
                 let value = value.trim().trim_matches(['"', '\'']);
                 let value = if matches!(value, "|" | ">" | "|-" | ">-") { "" } else { value };
-                out.push((key.trim().to_owned(), value.to_owned()));
+                if out.len() == MAX_FRONT {
+                    break;
+                }
+                out.push((key.trim().to_owned(), value.chars().take(LINE_LETTERS).collect()));
             }
-            (_, Some((_, value))) => {
+            (_, Some((_, value))) if value.len() < LINE_LETTERS => {
                 let more = line.trim();
                 let (join, more) = match more.strip_prefix("- ") {
                     Some(item) => (", ", item),
@@ -417,7 +686,7 @@ fn front(text: &str) -> Vec<(String, String)> {
                 if !value.is_empty() {
                     value.push_str(join);
                 }
-                value.push_str(more.trim_matches(['"', '\'']));
+                value.extend(more.trim_matches(['"', '\'']).chars().take(LINE_LETTERS));
             }
             _ => {}
         }
@@ -427,27 +696,47 @@ fn front(text: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
+
+    fn parse(source: &str) -> Markdown {
+        Markdown::parse(source, None, &Cancel::default())
+    }
 
     fn text(words: &[Words]) -> String {
         words.iter().map(|w| w.text.as_str()).collect()
     }
 
+    fn paragraph(row: &Row) -> String {
+        let Leaf::Paragraph(words) = &row.leaf else { panic!("{row:?}") };
+        text(words)
+    }
+
+    fn markers(row: &Row) -> Vec<Option<Marker>> {
+        let marker = |w: &Within| if let Within::Item { marker, .. } = w { Some(*marker) } else { None };
+        row.inside.iter().filter_map(marker).collect()
+    }
+
+    fn image(target: &str, alt: &str) -> Leaf {
+        Leaf::Image(Picture { target: target.into(), alt: alt.into(), source: None, size: None })
+    }
+
     #[test]
     fn front_matter_is_metadata_and_not_a_heading() {
-        let doc = Markdown::parse(
+        let doc = parse(
             "---\nname: poke\ndescription: >\n  Use when a\n  prompt\ntags:\n  - a\n  - b\n---\n\n# Title\n\nBody",
         );
         let front: Vec<_> = doc.front.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         assert_eq!(front, [("name", "poke"), ("description", "Use when a prompt"), ("tags", "a, b")]);
-        assert!(matches!(&doc.blocks[0], Block::Heading { level: 1, words } if text(words) == "Title"));
-        assert_eq!(doc.blocks.len(), 2);
+        assert!(matches!(&doc.rows[0].leaf, Leaf::Heading { level: 1, words } if text(words) == "Title"));
+        assert_eq!(doc.rows.len(), 2);
     }
 
     #[test]
     fn words_carry_their_style_and_link() {
-        let doc = Markdown::parse("a **b _c_** `d` ~~e~~ [f](https://x.example)");
-        let Block::Paragraph(words) = &doc.blocks[0] else { panic!() };
+        let doc = parse("a **b _c_** `d` ~~e~~ [f](https://x.example)");
+        let Leaf::Paragraph(words) = &doc.rows[0].leaf else { panic!() };
         let of = |t: &str| words.iter().find(|w| w.text == t).unwrap_or_else(|| panic!("{t} in {words:?}"));
         assert!(of("b ").style.bold && !of("b ").style.italic);
         assert!(of("c").style.bold && of("c").style.italic);
@@ -457,42 +746,139 @@ mod tests {
 
     #[test]
     fn lists_nest_and_tasks_have_a_box() {
-        let doc = Markdown::parse("3. one\n4. two\n   - [x] done\n   - [ ] open\n\nafter");
-        let Block::List { start: Some(3), items } = &doc.blocks[0] else { panic!("{doc:?}") };
-        assert_eq!(items.len(), 2);
-        let Block::List { start: None, items: inner } = &items[1].1[1] else { panic!("{items:?}") };
-        assert_eq!((inner[0].0, inner[1].0), (Some(Task::Done), Some(Task::Open)));
-        assert!(matches!(&inner[0].1[0], Block::Paragraph(w) if text(w).trim() == "done"));
-        assert!(matches!(&doc.blocks[1], Block::Paragraph(w) if text(w) == "after"));
+        let doc = parse("3. one\n4. two\n   - [x] done\n   - [ ] open\n5.\n\nafter");
+        let rows: Vec<_> = doc.rows.iter().map(|r| (paragraph(r), markers(r))).collect();
+        assert_eq!(rows[0], ("one".into(), vec![Some(Marker::Number(3))]));
+        assert_eq!(rows[1], ("two".into(), vec![Some(Marker::Number(4))]));
+        assert_eq!(rows[2], ("done".into(), vec![None, Some(Marker::Task(true))]));
+        assert_eq!(rows[3], ("open".into(), vec![None, Some(Marker::Task(false))]));
+        assert_eq!(rows[4], (String::new(), vec![Some(Marker::Number(5))]));
+        assert_eq!(rows[5], ("after".into(), vec![]));
+        let spaces: Vec<_> = doc.rows.iter().map(|r| (r.after.depth, r.after.space)).collect();
+        assert_eq!(spaces[..2], [(0, Space::Item), (1, Space::Item)]);
+        assert_eq!(spaces[4], (0, Space::Block));
     }
 
     #[test]
     fn tables_code_quotes_and_pictures() {
-        let doc = Markdown::parse(
-            "| a | b |\n|:-:|--:|\n| 1 | **2** |\n\n```rust\nfn x() {}\n```\n\n> quoted\n\nsee ![alt](img/a.png)\n\n---",
+        let doc = parse(
+            "| a | b |\n|:-:|--:|\n| 1 | **2** |\n\n```rust\nfn x() {}\n```\n\n> quoted\n>\n> more\n\nsee ![alt](img/a.png)\n\n---",
         );
-        let Block::Table { align, head, rows } = &doc.blocks[0] else { panic!() };
-        assert_eq!((align.as_slice(), head.len(), rows.len()), ([Align::Center, Align::End].as_slice(), 2, 1));
-        assert!(matches!(&doc.blocks[1], Block::Code { lines } if lines.len() == 1 && lines[0].len() > 1));
-        assert!(matches!(&doc.blocks[2], Block::Quote(b) if b.len() == 1));
-        assert!(matches!(&doc.blocks[3], Block::Paragraph(_)));
-        assert_eq!(doc.blocks[4], Block::Image { target: "img/a.png".into(), alt: "alt".into() });
-        assert_eq!(doc.blocks[5], Block::Rule);
+        let rows: Vec<_> = doc.rows.iter().map(|r| &r.leaf).collect();
+        let Leaf::Cells { align, cells, head: true, last: false } = rows[0] else { panic!("{:?}", rows[0]) };
+        assert_eq!((&align[..], cells.len()), (&[Align::Center, Align::End][..], 2));
+        assert!(matches!(rows[1], Leaf::Cells { head: false, last: true, .. }));
+        assert_eq!((doc.rows[0].after.space, doc.rows[1].after.space), (Space::None, Space::Block));
+        assert!(
+            matches!(rows[2], Leaf::Code { lines, first: true, last: true } if lines.len() == 1 && lines[0].len() > 1)
+        );
+        assert!(matches!(doc.rows[3].inside[..], [Within::Quote { first: true, last: false, .. }]));
+        assert!(matches!(doc.rows[4].inside[..], [Within::Quote { first: false, last: true, .. }]));
+        assert_eq!(doc.rows[3].after, After { depth: 1, space: Space::Quote });
+        assert!(matches!(rows[5], Leaf::Paragraph(_)));
+        assert_eq!(rows[6], &image("img/a.png", "alt"));
+        assert_eq!(rows[7], &Leaf::Rule);
     }
 
     #[test]
     fn html_gives_its_words_and_pictures_and_runs_nothing() {
-        let doc = Markdown::parse(
-            "<p align=\"center\">\n<img src=\"logo.png\" alt=\"Logo\"/>\n<b>Hi</b> there\n</p>\n<script>alert(1)</script>\n",
+        let doc = parse(
+            "<p align=\"center\">\n<img src=\"logo.png\" alt=\"Logo\"/>\n<b>Hi</b> there\n</p>\n<SCRIPT>alert(1)</script>\n",
         );
-        assert_eq!(doc.blocks[0], Block::Image { target: "logo.png".into(), alt: "Logo".into() });
-        assert!(matches!(&doc.blocks[1], Block::Paragraph(w) if text(w) == "Hi there"), "{doc:?}");
+        assert_eq!(doc.rows[0].leaf, image("logo.png", "Logo"));
+        assert_eq!(paragraph(&doc.rows[1]), "Hi there");
         assert!(!format!("{doc:?}").contains("alert"));
     }
 
     #[test]
+    fn many_scripts_take_no_longer_each_than_one() {
+        let source = "<script></script>".repeat(30_000);
+        let started = Instant::now();
+        assert_eq!(html(&source, &mut Vec::new()), "");
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
     fn deep_nesting_ends_and_keeps_what_follows() {
-        let doc = Markdown::parse(&format!("{} deep\n\nafter", ">".repeat(500)));
-        assert!(matches!(doc.blocks.last(), Some(Block::Paragraph(w)) if text(w) == "after"));
+        let doc = parse(&format!("{} deep\n\nafter", ">".repeat(500)));
+        assert_eq!(paragraph(doc.rows.last().unwrap()), "after");
+        assert!(doc.rows.iter().all(|r| r.inside.len() <= MAX_DEPTH));
+        let doc = parse(&format!("{} deep\n\nafter", ">".repeat(20)));
+        assert_eq!((doc.rows[0].inside.len(), paragraph(&doc.rows[0])), (20, "deep".into()));
+    }
+
+    #[test]
+    fn items_and_table_rows_count_and_each_is_a_row() {
+        let doc = parse(&"- item\n".repeat(16_000));
+        assert_eq!((doc.rows.len(), doc.cut), (16_000, false));
+        let doc = parse(&"- item\n".repeat(MAX_ROWS + 500));
+        assert_eq!((doc.rows.len(), doc.cut), (MAX_ROWS, true));
+        let doc = parse(&format!("|a|b|\n|-|-|\n{}", "|1|2|\n".repeat(MAX_ROWS + 500)));
+        assert_eq!((doc.rows.len(), doc.cut), (MAX_ROWS, true));
+        assert!(matches!(doc.rows.last().unwrap().leaf, Leaf::Cells { last: true, .. }));
+    }
+
+    #[test]
+    fn long_text_and_code_go_on_in_the_next_row() {
+        let long = "word ".repeat(3000);
+        let doc = parse(&long);
+        assert_eq!(doc.rows.len(), 4);
+        assert_eq!(doc.rows.iter().map(paragraph).collect::<String>(), long.trim_end());
+        let doc = parse(&format!("```\n{}```\n", "line\n".repeat(150)));
+        let ends: Vec<_> = doc
+            .rows
+            .iter()
+            .map(|r| match &r.leaf {
+                Leaf::Code { lines, first, last } => (lines.len(), *first, *last),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(ends, [(60, true, false), (60, false, false), (30, false, true)]);
+        assert_eq!(doc.rows[0].after.space, Space::None);
+    }
+
+    #[test]
+    fn links_beside_the_file_resolve_and_others_do_not() {
+        let folder = Some(Path::new("/notes"));
+        assert_eq!(beside("a%20b.png", folder), Some(PathBuf::from("/notes/a b.png")));
+        assert_eq!(beside("../x.md#part", folder), Some(PathBuf::from("/notes/../x.md")));
+        for other in [
+            "https://example.com/a.png",
+            "//example.com/a.png",
+            r"\\host\a.png",
+            "%5c%5chost/a.png",
+            "javascript:alert(1)",
+            "#part",
+            "",
+        ] {
+            assert_eq!(beside(other, folder), None, "{other}");
+        }
+        assert_eq!(beside("a.png", None), None, "bytes have nothing beside them");
+    }
+
+    #[test]
+    fn only_pictures_in_the_documents_folder_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("notes");
+        std::fs::create_dir_all(folder.join("img")).unwrap();
+        for name in ["secret.svg", "notes/a.svg", "notes/img/b.svg"] {
+            std::fs::write(dir.path().join(name), r#"<svg xmlns="http://www.w3.org/2000/svg" width="7" height="5"/>"#)
+                .unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join("secret.svg"), folder.join("link.svg")).unwrap();
+        let absolute = |name: &str| dir.path().join(name).display().to_string().replace('\\', "/");
+        let size = |target: &str| {
+            let doc = Markdown::parse(&format!("![]({target})"), Some(&folder), &Cancel::default());
+            let Leaf::Image(picture) = &doc.rows[0].leaf else { panic!("{doc:?}") };
+            picture.source.as_ref().map(|_| picture.size)
+        };
+        assert_eq!(size("a.svg"), Some(Some((7, 5))));
+        assert_eq!(size("img/b.svg"), Some(Some((7, 5))));
+        assert_eq!(size("img/../a.svg"), Some(Some((7, 5))));
+        assert_eq!(size(&absolute("notes/a.svg")), Some(Some((7, 5))));
+        for outside in ["../secret.svg", "link.svg", "gone.svg", &absolute("secret.svg")] {
+            assert_eq!(size(outside), None, "{outside}");
+        }
     }
 }

@@ -16,7 +16,7 @@ use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::NSView;
 use objc2_av_foundation::{
     AVLayerVideoGravityResizeAspect, AVLayerVideoGravityResizeAspectFill, AVPlayer, AVPlayerActionAtItemEnd,
-    AVPlayerItem, AVPlayerItemDidPlayToEndTimeNotification, AVPlayerItemStatus, AVPlayerLayer,
+    AVPlayerItem, AVPlayerItemDidPlayToEndTimeNotification, AVPlayerItemStatus, AVPlayerLayer, AVURLAsset,
 };
 use objc2_core_media::{CMTime, CMTimeFlags, kCMTimeZero};
 use objc2_foundation::{MainThreadMarker, NSNotification, NSNotificationCenter, NSOperationQueue, NSString, NSURL};
@@ -142,11 +142,18 @@ impl VideoInner {
         self.playback.replace(None);
         unsafe { self.layer.setPlayer(None) };
         let Some(source) = source else { return };
+        if let Err(error) = nd_media::check(source) {
+            self.report(VideoFailed { error });
+            return;
+        }
         let Some(url) = url_of(source) else {
             self.report(VideoFailed { error: format!("not a path or URL: {source}") });
             return;
         };
-        let item = unsafe { AVPlayerItem::playerItemWithURL(&url, self.mtm) };
+        let options = nd_media::local(source).is_some().then(nd_media::options_for_file);
+        // SAFETY: the options are for this class.
+        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, options.as_deref()) };
+        let item = unsafe { AVPlayerItem::playerItemWithAsset(&asset, self.mtm) };
         let player = unsafe { AVPlayer::playerWithPlayerItem(Some(&item), self.mtm) };
         unsafe { player.setActionAtItemEnd(AVPlayerActionAtItemEnd::Pause) };
         let me = Rc::downgrade(self);

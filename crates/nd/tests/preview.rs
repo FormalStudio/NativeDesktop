@@ -280,3 +280,76 @@ fn shift_and_up_or_down_change_the_volume() {
     press(&mut cx, id, "shift-up");
     assert_eq!(player(&cx).volume, 1.);
 }
+
+#[test]
+fn a_changed_file_is_read_again_and_its_old_content_stays_until_then() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let (doc, pic) = (dir.path().join("a.md"), dir.path().join("b.png"));
+    std::fs::write(&doc, "# First\n").expect("a file");
+    std::fs::write(&pic, b"\x89PNG\r\n\x1a\n").expect("a file");
+    let item = |path: &std::path::Path| {
+        let name = path.file_name().expect("a name").to_string_lossy().into_owned();
+        Item::new(name.clone(), name, Content::Ready(Data::Path(path.to_path_buf())))
+    };
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, vec![item(&doc), item(&pic)]);
+    assert!(text(&mut cx, id).contains("First"));
+    std::fs::write(&doc, "# Second\n").expect("a file");
+    p.update(&mut cx, |p, cx| p.reload(cx));
+    cx.run_until_idle();
+    assert!(text(&mut cx, id).contains("First"), "no blank view while the file is read");
+    p.update(&mut cx, |p, cx| p.read_now(cx));
+    cx.run_until_idle();
+    let now = text(&mut cx, id);
+    assert!(now.contains("Second") && !now.contains("First"), "{now}");
+
+    press(&mut cx, id, "right");
+    let source = |cx: &TestApp| {
+        let found = cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some());
+        cx.backend().props(found[0]).and_then(|p| p.downcast_ref::<ImageViewProps>()).map(|p| p.source.clone())
+    };
+    let was = source(&cx);
+    std::fs::write(&pic, b"\x89PNG\r\n\x1a\nmore").expect("a file");
+    p.update(&mut cx, |p, cx| p.reload(cx));
+    cx.run_until_idle();
+    assert_eq!(source(&cx), was, "the old picture stays");
+    p.update(&mut cx, |p, cx| p.read_now(cx));
+    cx.run_until_idle();
+    assert_ne!(source(&cx), was, "the same path with new bytes is another picture");
+}
+
+#[test]
+fn a_failed_action_says_so_until_it_is_dismissed_or_works() {
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, vec![notes("a.md"), notes("b.md")]);
+    let shown = |cx: &mut TestApp| text(cx, id).contains("The disk is full");
+    let fail = |cx: &mut TestApp| {
+        p.update(cx, |p, cx| p.fail("copy", "The disk is full", cx));
+        cx.run_until_idle();
+    };
+    p.update(&mut cx, |p, cx| p.confirm("copy", "Copied", cx));
+    fail(&mut cx);
+    assert!(shown(&mut cx));
+    let button = by_test_id(&mut cx, id, "nd-preview-copy").expect("the button");
+    assert_eq!(button.name, "Copy", "it does not say that it worked too");
+    let banner = by_test_id(&mut cx, id, "nd-preview-failed").expect("a banner").id;
+    cx.emit(banner, nd::components::BannerActionClicked);
+    cx.run_until_idle();
+    assert!(!shown(&mut cx));
+    fail(&mut cx);
+    p.update(&mut cx, |p, cx| p.confirm("copy", "Copied", cx));
+    cx.run_until_idle();
+    assert!(!shown(&mut cx));
+    fail(&mut cx);
+    press(&mut cx, id, "right");
+    assert!(!shown(&mut cx), "another item has not failed");
+}
+
+#[test]
+fn a_long_list_draws_only_the_rows_in_view() {
+    let mut cx = TestApp::new();
+    let long: String = (0..16_000).map(|i| format!("- entry {i}\n")).collect();
+    let (_, id, _) = window(&mut cx, vec![bytes("a.md", long.as_bytes())]);
+    let drawn = text(&mut cx, id).matches("entry ").count();
+    assert!((1..400).contains(&drawn), "{drawn}");
+}

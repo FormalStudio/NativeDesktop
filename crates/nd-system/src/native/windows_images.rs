@@ -10,10 +10,8 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 
 use crate::DecodedImage;
 
-/// More pixels than this are not worth the memory for a picture on a screen.
-const MAX_PIXELS: usize = 100_000_000;
-
-pub fn decode(bytes: &[u8]) -> Result<DecodedImage, String> {
+/// Decodes a picture of at most `most` pixels.
+pub fn decode(bytes: &[u8], most: u64) -> Result<DecodedImage, String> {
     let read = || -> windows::core::Result<Option<DecodedImage>> {
         unsafe {
             // Fails harmlessly on a thread that already chose an apartment.
@@ -32,7 +30,7 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedImage, String> {
             )?;
             let (mut width, mut height) = (0, 0);
             converter.GetSize(&mut width, &mut height)?;
-            if width as usize * height as usize > MAX_PIXELS {
+            if u64::from(width) * u64::from(height) > most {
                 return Ok(None);
             }
             let mut rgba = vec![0; width as usize * height as usize * 4];

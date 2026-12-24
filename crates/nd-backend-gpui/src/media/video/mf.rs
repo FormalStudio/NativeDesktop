@@ -148,6 +148,7 @@ unsafe fn create(source: &str, events: Sender<u32>) -> Result<Engine, String> {
 
 fn run(source: &str, commands: &Receiver<Command>, shared: &Shared) -> Result<(), String> {
     let (tx, events) = channel();
+    nd_media::check(source)?;
     // SAFETY: COM and Media Foundation are started on this thread (`open`).
     let mut engine = unsafe { create(source, tx)? };
     loop {

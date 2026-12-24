@@ -7,7 +7,8 @@ use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, kCGColorSpaceSRGB,
 };
 use objc2_image_io::{
-    CGImageSource, kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
+    CGImageSource, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
+    kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
     kCGImageSourceThumbnailMaxPixelSize,
 };
 
@@ -16,7 +17,19 @@ use crate::DecodedImage;
 /// The longest side it decodes to, more than any screen shows.
 const MAX_SIDE: i32 = 8192;
 
-pub fn decode(bytes: &[u8]) -> Result<DecodedImage, String> {
+/// The pixels the header claims.
+fn pixels(source: &CGImageSource) -> Option<u64> {
+    // SAFETY: ImageIO's dictionary has string keys, and these two hold numbers.
+    unsafe {
+        let about = source.properties_at_index(0, None)?;
+        let about: &CFDictionary<CFString, CFType> = about.cast_unchecked();
+        let side = |key: &CFString| about.get(key)?.downcast::<CFNumber>().ok()?.as_i64();
+        Some(side(kCGImagePropertyPixelWidth)?.max(0) as u64 * side(kCGImagePropertyPixelHeight)?.max(0) as u64)
+    }
+}
+
+/// Decodes a picture that claims at most `most` pixels.
+pub fn decode(bytes: &[u8], most: u64) -> Result<DecodedImage, String> {
     let data = CFData::from_bytes(bytes);
     let yes: &CFBoolean = unsafe { kCFBooleanTrue }.ok_or("no CFBoolean")?;
     let side = CFNumber::new_i32(MAX_SIDE);
@@ -33,6 +46,9 @@ pub fn decode(bytes: &[u8]) -> Result<DecodedImage, String> {
     };
     let image = unsafe {
         let source = CGImageSource::with_data(&data, None).ok_or("not an image")?;
+        if pixels(&source).is_some_and(|pixels| pixels > most) {
+            return Err("too large to show".to_owned());
+        }
         source.thumbnail_at_index(0, Some(options.as_opaque())).ok_or("no decoder for this image")?
     };
     let (width, height) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));

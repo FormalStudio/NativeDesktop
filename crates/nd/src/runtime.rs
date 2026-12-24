@@ -274,13 +274,18 @@ impl Application {
     /// Runs the app on the platform host and returns when it quits. Where no host is linked
     /// yet (everything but macOS until M2) this returns [`Error::NoBackend`] without calling
     /// `init`. Diagnostics (logs, incident bundles, crash and hang capture) start first; in the
-    /// copy of the executable launched as the crash helper this never returns.
+    /// copies of the executable launched as the crash helper, or as one that reads a file
+    /// ([`nd_helper`]), this never returns.
     pub fn run<R>(self, init: impl FnOnce(&mut nd_ui::App) -> R + 'static) -> Result {
-        install_webview(&self.manifest);
-        nd_components::set_system_decoder(|bytes| {
-            let nd_system::DecodedImage { width, height, rgba } = nd_system::decode_image(bytes)?;
+        nd_components::set_system_decoder(|bytes, most| {
+            let nd_system::DecodedImage { width, height, rgba } = nd_system::decode_image(bytes, most)?;
             Ok(nd_components::SystemImage { width, height, rgba })
         });
+        nd_components::media::serve_pictures();
+        #[cfg(feature = "preview")]
+        nd_preview::serve();
+        nd_helper::enter();
+        install_webview(&self.manifest);
         #[cfg(all(target_os = "macos", feature = "gpui"))]
         if std::env::var_os("ND_BACKEND").is_some_and(|v| v == "gpui") {
             return self.run_gpui(init);

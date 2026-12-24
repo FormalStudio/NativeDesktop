@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use nd_core::Point;
-use nd_preview::{Block, Line, Listing, Markdown, Pages, Style, Table, Task, TextFile, Token, Words};
+use nd_preview::{
+    After, Leaf, Line, Listing, Markdown, Marker, Pages, Picture, Row, Space, Style, Table, TextFile, Token, Within,
+    Words, beside,
+};
 
 use super::zoom::{Zoom, anchored};
 use crate::components::media::ZoomTo;
@@ -221,18 +224,18 @@ impl Document {
             Body::Markdown(md) => {
                 let front = usize::from(!md.front.is_empty());
                 let look = Look { theme, zoom, folder: self.folder.as_deref() };
-                let inner = match md.blocks.get(i.wrapping_sub(front)) {
-                    _ if i < front => look.front(&md.front),
-                    Some(block) => look.block(block, &format!("b{i}"), i == front),
-                    None => div().into_any_element(),
+                let (inner, after) = match md.rows.get(i.wrapping_sub(front)) {
+                    _ if i < front => (look.front(&md.front), theme.spacing.md),
+                    Some(row) => (look.row(row, &format!("b{i}"), i == front), look.space(row.after)),
+                    None => (label("\u{2026}").secondary().into_any_element(), theme.spacing.md),
                 };
-                let last = i + 1 == front + md.blocks.len();
+                let last = i + 1 == count(&body);
                 h_flex()
                     .w_full()
                     .justify_center()
                     .px(theme.spacing.content_margin)
                     .when(i == 0, |d| d.pt(theme.spacing.lg))
-                    .pb(if last { theme.spacing.xl } else { theme.spacing.md })
+                    .pb(if last { theme.spacing.xl } else { after })
                     .child(div().w_full().max_w(theme.spacing.content_width * zoom).child(inner))
                     .into_any_element()
             }
@@ -330,7 +333,7 @@ fn widest(pages: &Pages) -> f32 {
 fn count(body: &Body) -> usize {
     match body {
         Body::Text(file) => file.lines.len() + usize::from(file.cut),
-        Body::Markdown(md) => md.blocks.len() + usize::from(!md.front.is_empty()),
+        Body::Markdown(md) => md.rows.len() + usize::from(!md.front.is_empty()) + usize::from(md.cut),
         Body::Names(l) => l.names.len() + usize::from(l.total > l.names.len()),
         // The first row is the columns' titles.
         Body::Table(t) => t.rows.len().saturating_sub(1),
@@ -457,17 +460,74 @@ impl Look<'_> {
                 )
                 .into_any_element()
         });
-        self.well().gap(theme.spacing.xs).children(rows).into_any_element()
+        self.ground(true, true).gap(theme.spacing.xs).children(rows).into_any_element()
     }
 
-    fn well(&self) -> Div {
-        v_flex().w_full().p(self.theme.spacing.md).rounded(self.theme.radius.md).bg(self.theme.surface.raised)
+    /// The room under a row that its containers do not hold.
+    fn space(&self, after: After) -> Pixels {
+        if after.depth > 0 { px(0.) } else { self.room(after.space) }
     }
 
-    fn block(&self, block: &Block, key: &str, first: bool) -> AnyElement {
+    fn room(&self, space: Space) -> Pixels {
+        match space {
+            Space::None => px(0.),
+            Space::Item => self.theme.spacing.xs,
+            Space::Quote => self.theme.spacing.sm,
+            Space::Block => self.theme.spacing.md,
+        }
+    }
+
+    /// One row in what is around it. The room to the next row is inside the containers both are
+    /// in, for a quote's ground to go on.
+    fn row(&self, row: &Row, key: &str, first: bool) -> AnyElement {
+        let mut inner = self.leaf(&row.leaf, key, first);
+        for (i, within) in row.inside.iter().enumerate().rev() {
+            if row.after.depth == i + 1 {
+                inner = div().w_full().pb(self.room(row.after.space)).child(inner).into_any_element();
+            }
+            inner = match within {
+                Within::Item { marker, .. } => self.item(*marker, inner),
+                Within::Quote { first, last, .. } => self.ground(*first, *last).child(inner).into_any_element(),
+            };
+        }
+        inner
+    }
+
+    /// A part of a well that goes on over several rows.
+    fn ground(&self, first: bool, last: bool) -> Div {
+        let (pad, round) = (self.theme.spacing.md, self.theme.radius.md);
+        v_flex()
+            .w_full()
+            .px(pad)
+            .bg(self.theme.surface.raised)
+            .when(first, |d| d.pt(pad).rounded_t(round))
+            .when(last, |d| d.pb(pad).rounded_b(round))
+    }
+
+    fn item(&self, marker: Option<Marker>, inner: AnyElement) -> AnyElement {
         let theme = self.theme;
-        match block {
-            Block::Heading { level, words } => {
+        let size = theme.type_scale.body * self.zoom;
+        let marker = marker.map(|marker| match marker {
+            Marker::Task(true) => icon(Icon::CircleCheck, size.as_f32()).label("Done").into_any_element(),
+            Marker::Task(false) => {
+                icon(Icon::Circle, size.as_f32()).label("Not done").text_color(theme.text.secondary).into_any_element()
+            }
+            Marker::Number(n) => label(format!("{n}.")).secondary().text_size(size).into_any_element(),
+            Marker::Bullet => label("\u{2022}").secondary().text_size(size).into_any_element(),
+        });
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap(theme.spacing.sm)
+            .child(h_flex().min_w(size * 1.5).justify_end().flex_none().children(marker))
+            .child(div().flex_1().min_w_0().child(inner))
+            .into_any_element()
+    }
+
+    fn leaf(&self, leaf: &Leaf, key: &str, first: bool) -> AnyElement {
+        let theme = self.theme;
+        match leaf {
+            Leaf::Heading { level, words } => {
                 let scale = &theme.type_scale;
                 let (size, weight) = match level {
                     1 => (scale.large_title, FontWeight::BOLD),
@@ -481,8 +541,8 @@ impl Look<'_> {
                     .child(self.words(words, format!("{key}-text"), size, weight))
                     .into_any_element()
             }
-            Block::Paragraph(words) => self.body(words, format!("{key}-text")).into_any_element(),
-            Block::Code { lines } => {
+            Leaf::Paragraph(words) => self.body(words, format!("{key}-text")).into_any_element(),
+            Leaf::Code { lines, first, last } => {
                 let mut runs = Vec::new();
                 for (i, line) in lines.iter().enumerate() {
                     if i > 0 {
@@ -490,7 +550,7 @@ impl Look<'_> {
                     }
                     runs.extend(coloured(line, theme));
                 }
-                self.well()
+                self.ground(*first, *last)
                     .child(
                         label("")
                             .rich(RichText::new(runs))
@@ -502,95 +562,47 @@ impl Look<'_> {
                     )
                     .into_any_element()
             }
-            Block::List { start, items } => {
-                let rows = items.iter().enumerate().map(|(i, (task, blocks))| {
-                    let size = theme.type_scale.body * self.zoom;
-                    let marker = match (task, start) {
-                        (Some(Task::Done), _) => {
-                            icon(Icon::CircleCheck, size.as_f32()).label("Done").into_any_element()
-                        }
-                        (Some(Task::Open), _) => icon(Icon::Circle, size.as_f32())
-                            .label("Not done")
-                            .text_color(theme.text.secondary)
-                            .into_any_element(),
-                        (None, Some(first)) => {
-                            label(format!("{}.", first + i as u64)).secondary().text_size(size).into_any_element()
-                        }
-                        (None, None) => label("\u{2022}").secondary().text_size(size).into_any_element(),
+            Leaf::Cells { cells, align, head, last } => {
+                let cells = cells.iter().enumerate().map(|(i, cell)| {
+                    let weight = if *head { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+                    let text = self.words(cell, format!("{key}-{i}"), theme.type_scale.body, weight);
+                    let text = match align.get(i) {
+                        Some(nd_preview::Align::Center) => text.text_center(),
+                        Some(nd_preview::Align::End) => text.text_right(),
+                        _ => text,
                     };
-                    h_flex()
-                        .w_full()
-                        .items_start()
-                        .gap(theme.spacing.sm)
-                        .child(h_flex().min_w(size * 1.5).justify_end().flex_none().child(marker))
-                        .child(self.blocks(blocks, &format!("{key}-{i}"), theme.spacing.xs))
-                        .into_any_element()
+                    let (x, y) = (theme.spacing.sm, theme.spacing.xs);
+                    div().flex_1().min_w_0().px(x).py(y).child(text).into_any_element()
                 });
-                v_flex().w_full().gap(theme.spacing.xs).children(rows).into_any_element()
-            }
-            Block::Quote(blocks) => self.well().child(self.blocks(blocks, key, theme.spacing.sm)).into_any_element(),
-            Block::Table { align, head, rows } => {
-                let row = |cells: &[Vec<Words>], at: usize| {
-                    h_flex().w_full().items_start().children(cells.iter().enumerate().map(|(i, cell)| {
-                        let text = if at == 0 {
-                            self.words(cell, format!("{key}-{at}-{i}"), theme.type_scale.body, FontWeight::SEMIBOLD)
-                        } else {
-                            self.body(cell, format!("{key}-{at}-{i}"))
-                        };
-                        let text = match align.get(i) {
-                            Some(nd_preview::Align::Center) => text.text_center(),
-                            Some(nd_preview::Align::End) => text.text_right(),
-                            _ => text,
-                        };
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px(theme.spacing.sm)
-                            .py(theme.spacing.xs)
-                            .child(text)
-                            .into_any_element()
-                    }))
-                };
-                let mut out = v_flex()
+                let round = theme.radius.md;
+                v_flex()
                     .w_full()
-                    .rounded(theme.radius.md)
-                    .border_1()
                     .border_color(theme.border.subtle)
-                    .child(row(head, 0));
-                for (i, cells) in rows.iter().enumerate() {
-                    out = out.child(separator()).child(row(cells, i + 1));
-                }
-                out.into_any_element()
+                    .border_l_1()
+                    .border_r_1()
+                    .when(*head, |d| d.border_t_1().rounded_t(round))
+                    .when(*last, |d| d.border_b_1().rounded_b(round))
+                    .when(!*head, |d| d.child(separator()))
+                    .child(h_flex().w_full().items_start().children(cells))
+                    .into_any_element()
             }
-            Block::Image { target, alt } => self.picture(target, alt, key),
-            Block::Rule => separator().into_any_element(),
+            Leaf::Image(picture) => self.picture(picture, key),
+            Leaf::Rule => separator().into_any_element(),
         }
     }
 
-    fn blocks(&self, blocks: &[Block], key: &str, gap: Pixels) -> Div {
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(gap)
-            .children(blocks.iter().enumerate().map(|(i, b)| self.block(b, &format!("{key}-{i}"), i == 0)))
-    }
-
-    /// A picture beside the file. A remote one stays the link it is: opening a file reaches for
-    /// nothing on the network.
-    fn picture(&self, target: &str, alt: &str, key: &str) -> AnyElement {
-        let source = match local(target, self.folder) {
-            Some(path) => ImageSource::path(path),
-            None if target.starts_with("data:") => ImageSource::from(target),
-            None => {
-                let text = if alt.is_empty() { target } else { alt };
-                let words = Words { text: text.to_owned(), style: Style::default(), link: Some(target.to_owned()) };
-                return self.body(&[words], format!("{key}-image")).into_any_element();
-            }
+    /// A picture in the document or beside it. Any other stays the link it is: opening a file
+    /// reaches for nothing on the network and for no other file.
+    fn picture(&self, picture: &Picture, key: &str) -> AnyElement {
+        let Picture { target, alt, source, size } = picture;
+        let Some(source) = source else {
+            let text = if alt.is_empty() { target } else { alt };
+            let words = Words { text: text.clone(), style: Style::default(), link: Some(target.clone()) };
+            return self.body(&[words], format!("{key}-image")).into_any_element();
         };
-        let natural = crate::components::media::ImagePipeline::global().intrinsic_size(&source);
-        let img = image(source).id(format!("{key}-image")).alt(alt.to_owned()).max_w_full();
-        match natural {
-            Some((w, _)) => img.w(px(w as f32 * self.zoom)).into_any_element(),
+        let img = image(source.clone()).id(format!("{key}-image")).alt(alt.clone()).max_w_full();
+        match size {
+            Some((w, _)) => img.w(px(*w as f32 * self.zoom)).into_any_element(),
             None => img.into_any_element(),
         }
     }
@@ -616,30 +628,28 @@ fn run(words: &Words) -> Span {
     }
 }
 
-/// The file `target` names beside a document in `folder`, `None` for anything but a path.
-fn local(target: &str, folder: Option<&Path>) -> Option<PathBuf> {
-    let target = target.strip_prefix("file://").unwrap_or(target);
-    let target = target.split(['#', '?']).next().filter(|t| !t.is_empty())?;
-    let scheme = target.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.chars().all(|c| c.is_ascii_alphabetic()));
-    if scheme {
-        return None;
-    }
-    let decoded = String::from_utf8(crate::components::media::data_url_bytes(&format!("data:,{target}"))?).ok()?;
-    // `//host/a.png`, and the share `\\host\a.png` that Windows would sign in to.
-    if decoded.bytes().take(2).filter(|b| matches!(b, b'/' | b'\\')).count() == 2 {
-        return None;
-    }
-    let path = Path::new(&decoded);
-    if path.is_absolute() { Some(path.to_path_buf()) } else { Some(folder?.join(path)) }
+/// What a click on a link does.
+#[derive(Debug, PartialEq, Eq)]
+enum Follow {
+    Browse,
+    /// Shows a file where it is. It is never opened: a document from a stranger must not start a
+    /// program with a click.
+    Reveal(PathBuf),
+    Nothing,
 }
 
-/// Opens a link of the web in the browser. A path beside the file is shown where it is and not
-/// opened: a document from a stranger must not start a program with a click.
-fn follow(target: &str, folder: Option<&Path>) {
+fn follows(target: &str, folder: Option<&Path>) -> Follow {
     if ["https://", "http://", "mailto:"].iter().any(|s| target.starts_with(s)) {
-        let _ = crate::system::open_url(target);
-    } else if let Some(path) = local(target, folder) {
-        let _ = crate::system::reveal_path(path);
+        return Follow::Browse;
+    }
+    beside(target, folder).map_or(Follow::Nothing, Follow::Reveal)
+}
+
+fn follow(target: &str, folder: Option<&Path>) {
+    match follows(target, folder) {
+        Follow::Browse => drop(crate::system::open_url(target)),
+        Follow::Reveal(path) => drop(crate::system::reveal_path(path)),
+        Follow::Nothing => {}
     }
 }
 
@@ -648,22 +658,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn links_beside_the_file_resolve_and_others_do_not() {
+    fn a_link_to_a_file_shows_it_and_never_opens_it() {
         let folder = Some(Path::new("/notes"));
-        assert_eq!(local("a%20b.png", folder), Some(PathBuf::from("/notes/a b.png")));
-        assert_eq!(local("../x.md#part", folder), Some(PathBuf::from("/notes/../x.md")));
-        assert_eq!(local("/etc/hosts", None), Some(PathBuf::from("/etc/hosts")));
-        for other in [
-            "https://example.com/a.png",
-            "//example.com/a.png",
-            r"\\host\a.png",
-            "%5c%5chost/a.png",
-            "javascript:alert(1)",
-            "#part",
-            "",
-        ] {
-            assert_eq!(local(other, folder), None, "{other}");
+        assert_eq!(follows("run.sh", folder), Follow::Reveal("/notes/run.sh".into()));
+        assert_eq!(follows("file:///usr/bin/true", folder), Follow::Reveal("/usr/bin/true".into()));
+        assert_eq!(follows("https://example.com/", folder), Follow::Browse);
+        for other in ["javascript:alert(1)", "smb://host/share", r"\\host\share\a.exe", "#part"] {
+            assert_eq!(follows(other, folder), Follow::Nothing, "{other}");
         }
-        assert_eq!(local("a.png", None), None, "bytes have nothing beside them");
     }
 }

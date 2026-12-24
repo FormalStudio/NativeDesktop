@@ -70,7 +70,11 @@ the preview.
 `set_actions` gives the header its buttons and the content its context menu. `ItemAction::copy()`,
 `save()` and `open(app)` also answer to their keys. An action is disabled until the item's content is
 ready, unless it is `any_state()`. `confirm(action, "Copied", cx)` shows on the button that it
-worked.
+worked. `fail(action, "The disk is full", cx)` says over the content that it did not. The message
+stays until the user dismisses it, the action works, or another item comes.
+
+`reload` reads the current item's file again after it changed. The old content stays until the new
+content is ready.
 
 ## Keys and gestures
 
@@ -106,8 +110,7 @@ With reduced motion, items change without sliding, and zoom steps don't animate.
 
 ## Formats
 
-The preview reads a file on a thread of its own. It reads text up to a size limit and refuses very
-large PDF files. A damaged file shows its icon and facts.
+A damaged file shows its icon and facts.
 
 | Kind | Built in | From the system |
 | --- | --- | --- |
@@ -125,6 +128,21 @@ Colors follow the profile in a picture, and pictures are turned the way their EX
 Animated AVIF shows its first frame. Office documents and EPUB have no preview. See
 [packaging](packaging.md#linux) for what a Linux package should depend on.
 
-Pictures in Markdown load from paths beside the file. A picture on the web shows as a link, and
-nothing is fetched. A web link opens in the browser. A link to a file shows it in the file manager
-and does not open it.
+## Files from strangers
+
+The preview is safe to point at a file that came from someone else, such as an attachment:
+
+- A second process, the helper, reads PDF files, fonts, archives, camera RAW files, heavy SVG,
+  very large pictures, and what the system's own decoders handle. It has a memory limit and a
+  deadline, and it ends when the item changes. If it crashes, the preview shows the file's icon.
+  The helper is the app's own executable, started again. `Application::run` handles that, so do the
+  work of `main` that must happen once inside `run`. On the web everything runs in the page.
+- Every other picture is checked against its header before it is decoded. One over 256 megapixels
+  is refused. The frames of an
+  animation are read one at a time and kept within the budget all animations have.
+- A file plays only if it starts as a recording does. A playlist with the name of a video does
+  not, and a local recording can't make the player fetch anything from the network.
+- Pictures in Markdown load from the file's folder and the folders in it. A picture on the web shows
+  as a link, and nothing is fetched. A web link opens in the browser. A link to a file shows it in
+  the file manager and does not open it.
+- Text, tables, Markdown and archive listings are read up to a size limit.

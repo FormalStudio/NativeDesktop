@@ -122,7 +122,29 @@ mod real {
         let missing = block_on(system.audio().play(PlayOptions::path(dir.path().join("missing.wav"))).1);
         assert!(matches!(missing, Err(Error::Invalid(_))), "missing file: {:?}", missing.err());
 
+        a_playlist_asks_for_nothing(&system, &mut events, dir.path());
+
         println!("audio_playback: ok");
+    }
+
+    /// Plain, and behind an ID3 tag, which a player takes off before it finds the list.
+    fn a_playlist_asks_for_nothing(system: &System, events: &mut Events, dir: &Path) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let port = listener.local_addr().expect("an address").port();
+        let list =
+            format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nhttp://127.0.0.1:{port}/a.ts\n#EXT-X-ENDLIST\n");
+        for head in [&b""[..], b"ID3\x04\0\0\0\0\0\0"] {
+            let path = dir.join("song.mp3");
+            std::fs::write(&path, [head, list.as_bytes()].concat()).expect("write the list");
+            let (player, started) = system.audio().play(PlayOptions::path(&path).volume(0.));
+            if block_on(started).is_ok() {
+                assert_eq!(wait_state(events, player.id(), PATIENCE).0, AudioState::Error);
+                pump(Duration::from_millis(300));
+                block_on(player.stop()).expect("stop the refused player");
+            }
+            assert!(listener.accept().is_err(), "it asked the network, behind {} bytes", head.len());
+        }
     }
 
     /// Spins the main run loop (macOS) or sleeps (Linux, where a bus thread delivers).

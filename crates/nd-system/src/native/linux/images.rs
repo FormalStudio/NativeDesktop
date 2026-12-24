@@ -33,6 +33,36 @@ struct Pixbuf {
     pixels: unsafe extern "C" fn(Object) -> *const u8,
     unref: unsafe extern "C" fn(Object),
     error_free: unsafe extern "C" fn(*mut GError),
+    set_size: unsafe extern "C" fn(Object, c_int, c_int),
+    connect: Connect,
+}
+
+type SizePrepared = unsafe extern "C" fn(Object, c_int, c_int, *mut c_void);
+/// `g_signal_connect_data`, for the one signal this needs.
+type Connect = unsafe extern "C" fn(
+    Object,
+    *const c_char,
+    SizePrepared,
+    *mut c_void,
+    Option<unsafe extern "C" fn()>,
+    c_int,
+) -> u64;
+
+/// What a file claims to be, once its header is read.
+struct Claim {
+    most: u64,
+    refused: bool,
+}
+
+unsafe extern "C" fn size_prepared(loader: Object, width: c_int, height: c_int, claim: *mut c_void) {
+    let claim = unsafe { &mut *claim.cast::<Claim>() };
+    if width.max(0) as u64 * height.max(0) as u64 > claim.most {
+        claim.refused = true;
+        if let Some(lib) = PIXBUF.as_ref() {
+            // No size at all is how a loader's module is told to stop.
+            unsafe { (lib.set_size)(loader, 0, 0) };
+        }
+    }
 }
 
 // Its GTypes and loader modules stay registered for the process.
@@ -51,6 +81,8 @@ static PIXBUF: LazyLock<Option<Pixbuf>> = LazyLock::new(|| unsafe {
         pixels: *lib.get(b"gdk_pixbuf_read_pixels").ok()?,
         unref: *lib.get(b"g_object_unref").ok()?,
         error_free: *lib.get(b"g_error_free").ok()?,
+        set_size: *lib.get(b"gdk_pixbuf_loader_set_size").ok()?,
+        connect: *lib.get(b"g_signal_connect_data").ok()?,
         _lib: lib,
     })
 });
@@ -88,16 +120,24 @@ impl Pixbuf {
     }
 }
 
-pub fn decode(bytes: &[u8]) -> Result<DecodedImage, String> {
+/// Decodes a picture of at most `most` pixels.
+pub fn decode(bytes: &[u8], most: u64) -> Result<DecodedImage, String> {
     let lib = PIXBUF.as_ref().ok_or("gdk-pixbuf is not installed")?;
     unsafe {
         let loader = (lib.loader)();
+        let mut claim = Claim { most, refused: false };
+        (lib.connect)(loader, c"size-prepared".as_ptr(), size_prepared, (&raw mut claim).cast(), None, 0);
         let mut error = null_mut();
         let written = (lib.write)(loader, bytes.as_ptr(), bytes.len(), &mut error) != 0;
         // It has to be closed even after a failed write, and only the first error counts.
         let mut closing = null_mut();
         let closed = (lib.close)(loader, if written { &mut closing } else { null_mut() }) != 0;
-        let result = if written && closed {
+        let result = if claim.refused {
+            for error in [error, closing].into_iter().filter(|e| !e.is_null()) {
+                (lib.error_free)(error);
+            }
+            Err("too large to show".to_owned())
+        } else if written && closed {
             let pixbuf = (lib.pixbuf)(loader);
             if pixbuf.is_null() {
                 Err("not an image".to_owned())

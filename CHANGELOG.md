@@ -8,6 +8,12 @@ and the one it moves to.
 - `nd::preview`, behind the `preview` feature, shows a file in a window, a pane or over a window's
   content: pictures with zoom and pan, video and audio with their controls, PDF, Markdown, source,
   tables, archives and fonts. See the File preview guide and `examples/preview`.
+- Files from strangers can't take an app down through its pictures or `nd::preview`. Sizes are checked
+  before a picture is decoded, and PDF, fonts, archives, RAW and the system's decoders run in a
+  helper process with a memory limit and a deadline. The helper is the app's own executable, run
+  again through `Application::run`.
+- Local video and audio plays only from a real recording, and never makes the player open a
+  network connection.
 - `image_view(source)` shows a picture whole and zooms it about the pointer, with pinch, Ctrl and the
   wheel, a double click, and pan.
 - Pictures: animated PNG, BMP, ICO, TIFF, QOI, PNM, HDR, DDS and the JPEG inside a RAW file decode,
