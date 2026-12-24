@@ -1311,9 +1311,13 @@ impl Build<'_> {
         };
         self.record_marks(id, marks.take());
         let (seam, ids) = (self.backend.tab_seam.clone(), props.tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
-        let (accent, radius) = (theme.accent, theme.radius.md);
+        let (accent, radius, laid) = (theme.accent, theme.radius.md, self.backend.laid.clone());
         let ring = crate::render::over_all(move |window, _| {
+            let shown = laid.borrow_mut().shown(window);
             let mut seam = seam.borrow_mut();
+            let tabs = seam.strips.get(&id).map(|layout| layout.borrow().tabs.clone()).unwrap_or_default();
+            let (moved, rest) = seam.rests.get(&id).map_or((true, None), |(was, rest)| (*was != tabs, Some(*rest)));
+            seam.rests.insert(id, (tabs, crate::render::Rest::new(shown, moved, rest)));
             let Some(mark) = seam.drop_on.get(&id).cloned() else {
                 seam.drop_shown.remove(&id);
                 return;
@@ -1330,7 +1334,7 @@ impl Build<'_> {
                 window.paint_quad(crate::render::drop_ring(b, accent, radius));
             }
             if tab.is_some() || mark.slot.on.is_none() {
-                seam.drop_shown.insert(id, mark);
+                seam.drop_shown.insert(id, (mark, shown));
             } else {
                 seam.drop_shown.remove(&id);
             }

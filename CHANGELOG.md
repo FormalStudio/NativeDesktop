@@ -55,8 +55,10 @@ and the one it moves to.
   come too late, is given back, and so is one that only `FileDrop` or a text area heard of.
 
 - On GPUI backends a drop goes to the row, tab or element outlined when the button goes up, also when
-  the list scrolls or changes at that moment. A release where nothing was outlined yet drops nothing
-  on a list, a source list or a tab strip, and is not passed to `on_file_drop`.
+  the list scrolls or changes at that moment. A quick drop, let go before the outline shows, goes to
+  what is under the pointer while nothing there moves or is about to change. Any other release where
+  nothing was outlined drops nothing on a list, a source list or a tab strip, and is not passed to
+  `on_file_drop`.
 
 - The Windows scroll bar widens 0.4 seconds after the pointer reaches it. Before, it stayed thin when
   the bar had been used in the last two seconds.
@@ -76,8 +78,7 @@ and the one it moves to.
   `list(..).drops_into_list()` does so for a list as a whole. `refuses_drops` on both, and on source
   lists and tab strips, turns a drag away: no outline, no spring-loading, no drop.
 
-- The outline under a drag at rest follows the rows that come and go there. A release before the new
-  outline is on screen drops nothing.
+- The outline under a drag at rest follows the rows that come and go there.
 
 - A drag between two rows of a source list marks the slot there. In the gap the rows leave between
   them it marked the end of the list.

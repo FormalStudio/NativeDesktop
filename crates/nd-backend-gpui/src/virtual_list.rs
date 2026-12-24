@@ -32,7 +32,7 @@ use nd_virtual::{
 
 use crate::backend::Wake;
 use crate::forms::glyph::{Glyph, glyph};
-use crate::render::DropMark;
+use crate::render::{DropMark, Rest, Shown};
 use crate::row_picture::{CardLook, RowPicture};
 
 /// Points of indentation per tree level; the disclosure triangle sits in the last one.
@@ -80,7 +80,9 @@ pub struct Presenter {
     /// Where a drag over the list would drop.
     pub(crate) drop: Option<ListDrop>,
     /// What the last paint marked for a drag.
-    pub(crate) drop_shown: Option<ListDrop>,
+    pub(crate) drop_shown: Option<(ListDrop, Shown)>,
+    /// How [`painted`](Self::painted) stands, and the model's generation it is of.
+    pub(crate) rest: Option<(Rest, u64)>,
     /// The row a menu key scrolled to, whose menu opens once a frame has painted it.
     pub(crate) menu_due: Option<(WindowId, RowId)>,
 }
@@ -682,6 +684,9 @@ impl gpui::Element for VirtualList {
             self.backend.laid.borrow_mut().drag_stale = true;
             window.request_animation_frame();
         }
+        let moves = state.painted != painted || state.viewport != rect(view) || handle.0.borrow().animating();
+        let shown = self.backend.laid.borrow_mut().shown(window);
+        state.rest = Some((Rest::new(shown, moves, state.rest.map(|(rest, _)| rest)), handle.0.borrow().generation()));
         state.painted = painted;
         state.viewport = rect(view);
         if state.menu_due.is_some_and(|(_, row)| crate::menu_keys::shown(state, row).is_some()) {
@@ -1173,7 +1178,8 @@ impl gpui::Element for VirtualList {
                 window.paint_quad(row_ring(*b, Ring::Drop));
             }
             if let Some(p) = self.presenters.borrow_mut().get_mut(&self.node) {
-                p.drop_shown = drop.filter(|drop| !drop.outlined || target.is_some());
+                let shown = self.backend.laid.borrow_mut().shown(window);
+                p.drop_shown = drop.filter(|drop| !drop.outlined || target.is_some()).map(|drop| (drop, shown));
             }
             // Finder lets the selection stand in for focus. WinUI always outlines the keyboard row.
             let cursor = self.presenters.borrow().get(&self.node).and_then(|p| p.cursor);

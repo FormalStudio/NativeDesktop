@@ -195,13 +195,15 @@ pub struct BoundaryInsets {
     pub left: f32,
 }
 
-/// What the last paint before a release showed the drag would drop on.
-#[derive(Clone, Debug, PartialEq)]
-pub enum DropRelease {
-    /// This node, or this place in it. The drop goes there whatever is under the pointer by now.
-    Marked(NodeId, Option<crate::DropSlot>),
-    /// Nothing under the pointer was marked: a target that marks what it takes gets no drop.
-    Unmarked,
+/// What the screen showed under the pointer as the button of a drag went up. A target that marks
+/// what it takes gets no drop that neither of the two covers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DropRelease {
+    /// Nodes there that were at rest and painted as they are, each with the place in it. The one the
+    /// drag is over takes the drop at that place, marked by then or not.
+    pub seen: Vec<(NodeId, Option<crate::DropSlot>)>,
+    /// Else the drop goes to this node, or this place in it: it was marked.
+    pub marked: Option<(NodeId, Option<crate::DropSlot>)>,
 }
 
 /// A window-level request from the app, outside any transaction.

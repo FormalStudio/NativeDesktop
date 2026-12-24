@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use nd_backend_gpui::{GpuiBackend, GpuiHost};
 use nd_components::{
-    FilesDropped, TabStyle, TileMoved, source_item, source_list, tab_strip, text_area, tile, tile_grid,
+    FilesDropped, TabStyle, TileMoved, scaffold, sidebar, source_item, source_list, tab_strip, text_area, tile,
+    tile_grid,
 };
 use nd_gpui::gpui::{
     ExternalPaths, FileDropEvent, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -911,7 +912,7 @@ fn a_drop_goes_where_the_outline_is() {
 }
 
 /// Rows that come and go under a pointer at rest take the outline along. A drop goes to the row
-/// outlined on screen, whichever frame it falls in.
+/// outlined on screen or to the new one painted under the pointer, whichever frame it falls in.
 fn rows_that_change_under_a_drag_move_its_outline() {
     let to = (40., 60.);
     for (wait, shake) in (0..6).flat_map(|wait| [(wait, 0.), (wait, 1.)]) {
@@ -923,7 +924,11 @@ fn rows_that_change_under_a_drag_move_its_outline() {
         let marked = r.marked().1.expect("a row is outlined");
         r.let_go((to.0 + shake, to.1));
         match r.take().as_slice() {
-            [heard] => assert!(heard.starts_with(&format!("Some({marked}) ")), "{heard} with {marked} outlined"),
+            // Row 0 is under the pointer once the new rows are painted, before the outline follows.
+            [heard] => assert!(
+                heard.starts_with(&format!("Some({marked}) ")) || heard.starts_with("Some(0) "),
+                "{heard} with {marked} outlined"
+            ),
             other => panic!("{other:?} with {marked} outlined"),
         }
         if wait == 5 {
@@ -948,6 +953,20 @@ fn a_drop_while_the_list_scrolls_goes_to_the_outlined_folder() {
             other => panic!("{other:?} with {marked} outlined"),
         }
     }
+}
+
+/// Runs `run` inside one GPUI update: in test mode GPUI draws every dirty window as the outermost
+/// update ends, which an app does not.
+fn undrawn<R>(cx: &mut HeadlessAppContext, run: impl FnOnce(&mut nd_gpui::gpui::App) -> R) -> R {
+    use nd_gpui::gpui::AppContext as _;
+    cx.update(|cx| cx.new(|_| ()).update(cx, |_, cx| run(cx)))
+}
+
+/// The row `host` outlines among those of `list`, drawn as a `kind`.
+fn outlined_in(host: &GpuiHost, list: &ListState<u32>, kind: &str) -> Option<String> {
+    let (_, row) = host.backend().drop_mark()?;
+    // The header of the section is the first item of a source list.
+    Some(list.items().get(row? - usize::from(kind == "source list"))?.to_string())
 }
 
 /// Folders in each of the views that take drops, all taller than the window.
@@ -1033,15 +1052,18 @@ fn open_views(kind: &'static str) -> Rig {
 impl Rig {
     /// The folder outlined in the view.
     fn outlined(&self, kind: &str) -> Option<String> {
-        let (_, row) = self.host.backend().drop_mark()?;
-        // The header of the section is the first item of a source list.
-        Some(self.list.items().get(row? - usize::from(kind == "source list"))?.to_string())
+        outlined_in(&self.host, &self.list, kind)
+    }
+
+    /// What was dropped on. On a slow machine the drag rests long enough to open folders too.
+    fn landed(&mut self) -> Vec<String> {
+        self.take().into_iter().filter(|heard| !heard.starts_with("opens")).collect()
     }
 
     /// Sends `events` with the screen drawn `draws` times before nd hears of them.
     fn drawn_first(&mut self, events: Vec<FileDropEvent>, draws: usize) {
         let handle = self.host.window_handle(self.window).expect("gpui window");
-        self.cx.update(|cx| {
+        undrawn(&mut self.cx, |cx| {
             for event in events {
                 let _ = handle.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::FileDrop(event), cx));
             }
@@ -1081,30 +1103,268 @@ fn a_release_on_a_folder_about_to_open_drops_on_it() {
     let marked = r.outlined("list").expect("a folder is outlined");
     std::thread::sleep(Duration::from_secs_f64(nd_ui::SPRING_LOAD_DELAY + 0.1));
     r.drawn_first(vec![FileDropEvent::Submit { position: point(px(to.0), px(to.1)) }], 3);
-    assert_eq!(r.take(), [marked]);
+    assert_eq!(r.landed(), [marked]);
 }
 
-/// A folder the pointer came to with no frame to outline it gets nothing, nor does the window.
-fn a_release_on_a_folder_never_outlined_drops_nothing() {
-    for kind in VIEWS {
+/// Longer than a view that moved counts as moving.
+const SETTLED: Duration = Duration::from_millis(200);
+
+/// A folder the pointer came to just before the button went up gets the files, though no frame came to
+/// outline it, however many are drawn before nd hears of the release.
+fn a_quick_drop_lands_on_the_folder_under_the_pointer() {
+    for (kind, draws) in VIEWS.into_iter().flat_map(|kind| [(kind, 0), (kind, 1), (kind, 6)]) {
         let mut r = open_views(kind);
+        r.drag_over((40., 130.));
+        let folder = r.outlined(kind).unwrap_or_else(|| panic!("{kind}: a folder is outlined"));
         r.drag_over((40., 60.));
-        assert!(r.outlined(kind).is_some());
-        let position = point(px(40.), px(140.));
-        r.drawn_first(vec![FileDropEvent::Pending { position }, FileDropEvent::Submit { position }], 2);
-        assert!(r.take().is_empty(), "{kind}");
+        assert_ne!(r.outlined(kind).as_ref(), Some(&folder), "{kind}");
+        std::thread::sleep(SETTLED);
+        let position = point(px(40.), px(130.));
+        r.drawn_first(vec![FileDropEvent::Pending { position }, FileDropEvent::Submit { position }], draws);
+        assert_eq!(r.landed(), [folder], "{kind}, {draws} draws");
         assert!(r.fallback.borrow().is_empty());
         assert_eq!(r.outlined(kind), None, "{kind}: the drag is over");
-        r.files(&["/tmp/a.txt"], (40., 140.));
-        assert_eq!(r.take().len(), 1, "{kind}: the next drag drops as ever");
     }
 
     let mut r = open_views("column");
     r.drag_over((40., 60.));
-    assert!(r.outlined("column").is_some());
+    std::thread::sleep(SETTLED);
     let position = point(px(5.), px(60.));
     r.drawn_first(vec![FileDropEvent::Pending { position }, FileDropEvent::Submit { position }], 2);
-    assert!(r.take().is_empty(), "the column beside it, at the height of the folder outlined");
+    assert!(r.landed().is_empty(), "the column beside it, at the height of the folder outlined");
+}
+
+/// While a view scrolls, or has rows it has not painted yet, only a folder that is outlined gets a
+/// drop. New rows it has painted take one at once.
+fn a_quick_drop_on_what_moves_needs_the_outline() {
+    let position = point(px(40.), px(20.));
+    let events = || [FileDropEvent::Pending { position }, FileDropEvent::Submit { position }];
+    let cases = |kind| [(kind, false, false), (kind, false, true), (kind, true, false)];
+    for (kind, changes, late) in VIEWS.into_iter().flat_map(cases) {
+        if changes && kind == "source list" {
+            // Its rows are props: they change with a frame, which paints them too.
+            continue;
+        }
+        let mut r = open_views(kind);
+        r.drag_over((40., if changes { 100. } else { 190. }));
+        if !changes {
+            // Far from the end, where the view would come to rest.
+            let first = r.outlined(kind);
+            r.until("the view scrolls", |r| r.outlined(kind).is_some_and(|row| Some(row) != first));
+        }
+        r.take();
+        if late {
+            // The next frame of the scroll is overdue.
+            r.cx.update(|cx| r.host.draw(cx));
+            std::thread::sleep(Duration::from_millis(1100));
+        }
+        let handle = r.host.window_handle(r.window).expect("gpui window");
+        let mut list = r.list.clone();
+        let outlined = undrawn(&mut r.cx, |cx| {
+            if changes {
+                r.host.update(cx, |app| list.set_items(reversed(), app));
+            }
+            for event in events() {
+                let _ = handle.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::FileDrop(event), cx));
+            }
+            let outlined = outlined_in(&r.host, &r.list, kind);
+            r.host.draw(cx);
+            outlined
+        });
+        frames(&mut r.cx, &r.host, 3);
+        let heard = r.landed();
+        let fair = heard.is_empty() || heard.first() == outlined.as_ref();
+        assert!(fair, "{kind}, rows change: {changes}, late: {late}: {heard:?} with {outlined:?} outlined");
+        assert!(r.fallback.borrow().is_empty());
+
+        if changes {
+            let mut r = open_views(kind);
+            r.drag_over((40., 130.));
+            let folder = r.outlined(kind).unwrap_or_else(|| panic!("{kind}: a folder is outlined"));
+            r.drag_over((40., 60.));
+            std::thread::sleep(SETTLED);
+            r.set_rows(reversed());
+            r.take();
+            let position = point(px(40.), px(130.));
+            r.drawn_first(vec![FileDropEvent::Pending { position }, FileDropEvent::Submit { position }], 0);
+            let there = 798 - folder.parse::<u32>().expect("a number");
+            assert_eq!(r.landed(), [there.to_string()], "{kind}, new rows on screen");
+        }
+    }
+}
+
+fn reversed() -> Vec<u32> {
+    (0..400).rev().map(|row| row * 2).collect()
+}
+
+/// A sidebar with folders over the folders of the content, which take its place once it is shut.
+struct Shuts {
+    side: &'static str,
+    folders: ListState<u32>,
+    main: ListState<u32>,
+    log: Log,
+    shut: bool,
+    shuts_on_drop: bool,
+}
+
+const SIDES: [&str; 3] = ["list", "source list", "tabs"];
+
+impl Shuts {
+    fn drops<T>(&self, cx: &mut Context<Self>) -> impl Fn(&T, &mut Window, &mut App) + 'static {
+        let (log, me) = (self.log.clone(), cx.weak_entity());
+        move |_, _, cx| {
+            log.borrow_mut().push("side".into());
+            let _ = me.update(cx, |this, cx| {
+                this.shut |= this.shuts_on_drop;
+                cx.notify();
+            });
+        }
+    }
+}
+
+impl Render for Shuts {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let cell = |row: u32| div().h(px(24.)).child(format!("Row {row}"));
+        let names = ["one", "two", "three", "four", "five", "six"];
+        let side = match self.side {
+            "list" => list("side", &self.folders, move |row: u32, _, _| cell(row))
+                .size_full()
+                .drop_on(|_| true)
+                .accepts_drops([DragItem::FILES])
+                .on_drop(self.drops::<RowDropped<u32>>(cx))
+                .into_any_element(),
+            "tabs" => names
+                .into_iter()
+                .fold(tab_strip("side").presentation(TabStyle::Strip), |strip, name| strip.tab(name, name))
+                .selected("one")
+                .accepts_drops([DragItem::FILES])
+                .on_drop(self.drops::<Dropped>(cx))
+                .into_any_element(),
+            _ => source_list("side")
+                .section("Places", names.map(|name| source_item(name, name)))
+                .drops_onto_rows()
+                .accepts_drops([DragItem::FILES])
+                .on_drop(self.drops::<Dropped>(cx))
+                .into_any_element(),
+        };
+        let log = self.log.clone();
+        let main = list("main", &self.main, move |row: u32, _, _| cell(row))
+            .size_full()
+            .drop_on(|_| true)
+            .accepts_drops([DragItem::FILES])
+            .on_drop(move |e: &RowDropped<u32>, _, _| log.borrow_mut().push(format!("main {:?}", e.key)));
+        scaffold()
+            .sidebar(sidebar().w(px(200.)).collapsed(self.shut).child(div().w_full().h(px(200.)).child(side)))
+            .content(main)
+    }
+}
+
+fn open_shuts(side: &'static str, shuts_on_drop: bool) -> (Rig, Entity<Shuts>, (f32, f32)) {
+    let mut cx = headless();
+    let log = Log::default();
+    let l = log.clone();
+    let mut opened = None;
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+            let options = WindowOptions::main("shuts").size(size(px(700.), px(400.)));
+            let handle = app.open_window(options, |_, cx| {
+                cx.new(|cx| {
+                    let [mut folders, mut main] = [ListState::new(cx), ListState::new(cx)];
+                    folders.set_items(0..8, cx);
+                    main.set_items(100..115, cx);
+                    Shuts { side, folders, main, log: l, shut: false, shuts_on_drop }
+                })
+            });
+            opened = Some((handle.id(), handle.root().clone()));
+        })
+    });
+    let (window, view) = opened.expect("window");
+    let mut theme = ThemeRegistry::new(Preset::Adwaita);
+    let mut os = theme.os().clone();
+    os.metrics.reduce_motion = Some(true);
+    theme.set_os(os);
+    cx.update(|_| host.backend().set_theme(theme));
+    let fallback: Fallback = Rc::default();
+    let f = fallback.clone();
+    host.backend().on_file_drop(move |_, paths, _| f.borrow_mut().push(paths));
+    frames(&mut cx, &host, 6);
+    let list = host.read(|app| view.read(app).main.clone());
+    let r = Rig { cx, host, window, list, log, fallback, over: Rc::default() };
+    let side = r.bounds("side", None);
+    // Tabs share a row; the others are on top of each other.
+    let down = if r.host.read(|app| view.read(app).side) == "tabs" { side.size.height / 2. } else { 60. };
+    let to = (side.origin.x + 60., side.origin.y + down);
+    (r, view, to)
+}
+
+/// A sidebar shut under a drag takes no more drops: the row of the content that is outlined does.
+fn a_sidebar_shut_under_a_drag_takes_no_drop() {
+    for (side, draws) in SIDES.into_iter().flat_map(|side| [(side, 0), (side, 2)]) {
+        let (mut r, view, to) = open_shuts(side, false);
+        r.drag_over(to);
+        let marked = r.host.backend().drop_mark().unwrap_or_else(|| panic!("{side} is outlined"));
+        let (host, v) = (&r.host, view.clone());
+        r.cx.update(|cx| {
+            host.update(cx, |app| {
+                v.update(app, |this, cx| {
+                    this.shut = true;
+                    cx.notify();
+                })
+            })
+        });
+        frames(&mut r.cx, &r.host, 20);
+        let (node, row) = r.host.backend().drop_mark().expect("a row of the content is outlined");
+        assert_ne!(node, marked.0, "{side}");
+        let row = r.list.items()[row.expect("a row")];
+        r.drawn_first(vec![FileDropEvent::Submit { position: point(px(to.0), px(to.1)) }], draws);
+        assert_eq!(r.take(), [format!("main Some({row})")], "{side}, {draws} draws");
+    }
+}
+
+/// Nor does one that the drop before shut, wherever near that drop the next one is let go.
+fn a_sidebar_shut_by_a_drop_takes_no_other() {
+    for side in SIDES {
+        let (mut r, _, to) = open_shuts(side, true);
+        r.files(&["/tmp/first.txt"], to);
+        assert_eq!(r.take(), ["side"]);
+        frames(&mut r.cx, &r.host, 20);
+        assert_eq!(r.host.backend().drop_mark(), None, "{side}: the drag is over");
+        std::thread::sleep(SETTLED);
+        for (beside, quick) in [(0., true), (0., false), (5., true), (5., false), (40., false)] {
+            let to = (to.0 + beside, to.1);
+            if quick {
+                let position = point(px(to.0), px(to.1));
+                let paths = ExternalPaths(vec![PathBuf::from("/tmp/a.txt")].into());
+                let entered = FileDropEvent::Entered { position, paths };
+                r.drawn_first(vec![entered, FileDropEvent::Submit { position }], 1);
+            } else {
+                r.files(&["/tmp/second.txt"], to);
+            }
+            let heard = r.take();
+            assert!(heard.len() == 1 && heard[0].starts_with("main Some("), "{side}, {beside}, {quick}: {heard:?}");
+        }
+    }
+}
+
+/// A drag made up by automation lands as a user's does, though its press, moves and release come at
+/// once.
+fn an_automated_drag_lands_on_the_row_it_ends_on() {
+    for _ in 0..3 {
+        let mut r = open();
+        let table = r.bounds("files", None);
+        let at = |row| nd_core::Point { x: table.origin.x + 40., y: row_y(table, row) };
+        for (to, heard) in [(4, Some(4)), (6, Some(6)), (0, Some(0))] {
+            let input = nd_ui::semantics::SyntheticInput::Drag { from: at(1), to: at(to), steps: 12 };
+            let window = r.window;
+            undrawn(&mut r.cx, |cx| {
+                r.host.update(cx, |app| app.synthesize(window, &input).expect("a window"));
+                for _ in 0..6 {
+                    r.host.pump(cx);
+                }
+            });
+            assert_eq!(r.take(), [format!(r#"row {heard:?} ["file-1"] alt false"#)]);
+        }
+    }
 }
 
 /// Files whose names are still to come show where they would land. The ones the other app could not
@@ -1273,9 +1533,13 @@ fn main() {
             a_release_on_a_folder_about_to_open_drops_on_it,
         ),
         (
-            "gpui_drops::a_release_on_a_folder_never_outlined_drops_nothing",
-            a_release_on_a_folder_never_outlined_drops_nothing,
+            "gpui_drops::a_quick_drop_lands_on_the_folder_under_the_pointer",
+            a_quick_drop_lands_on_the_folder_under_the_pointer,
         ),
+        ("gpui_drops::a_quick_drop_on_what_moves_needs_the_outline", a_quick_drop_on_what_moves_needs_the_outline),
+        ("gpui_drops::a_sidebar_shut_under_a_drag_takes_no_drop", a_sidebar_shut_under_a_drag_takes_no_drop),
+        ("gpui_drops::a_sidebar_shut_by_a_drop_takes_no_other", a_sidebar_shut_by_a_drop_takes_no_other),
+        ("gpui_drops::an_automated_drag_lands_on_the_row_it_ends_on", an_automated_drag_lands_on_the_row_it_ends_on),
         (
             "gpui_drops::files_without_names_are_outlined_and_the_missing_counted",
             files_without_names_are_outlined_and_the_missing_counted,

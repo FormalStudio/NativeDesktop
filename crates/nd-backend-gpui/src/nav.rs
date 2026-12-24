@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::f32::consts::PI;
 
 use crate::forms::glyph::{Glyph, glyph, turned_glyph};
+use crate::render::{Rest, Shown};
 use crate::tree_motion::{RISE, Timing, drawer_rows, reveal};
 pub use crate::tree_motion::{TreeFrame, TreeMotion};
 use nd_components::{
@@ -1943,7 +1944,12 @@ pub(crate) struct TreeDrawn {
     /// Where a drag over the list lands. Near an edge the list scrolls.
     pub drop: Option<TreeDrop>,
     /// What the last paint marked for a drag.
-    pub drop_shown: Option<TreeDrop>,
+    pub drop_shown: Option<(TreeDrop, Shown)>,
+    /// A row moved since the last paint.
+    shifted: bool,
+    pub rest: Option<Rest>,
+    /// A drag near an edge scrolled the list as it was last built.
+    pub scrolls: bool,
     /// Each row's artwork load, by id, while the row has artwork.
     pub art: HashMap<SharedString, Rc<RefCell<crate::media::image::Picture>>>,
     pub motion: TreeMotion,
@@ -2024,8 +2030,17 @@ impl TreeDrawn {
 
     /// Marks where a drag lands on the rows this frame laid out. Returns whether they moved away
     /// from under it.
-    fn paint_drop(&mut self, props: &SourceTreeProps, accent: Hsla, radius: Pixels, window: &mut gpui::Window) -> bool {
-        self.drop_shown = self.drop.clone().filter(|drop| {
+    fn paint_drop(
+        &mut self,
+        props: &SourceTreeProps,
+        accent: Hsla,
+        radius: Pixels,
+        shown: Shown,
+        window: &mut gpui::Window,
+    ) -> bool {
+        let shifted = std::mem::take(&mut self.shifted);
+        self.rest = Some(Rest::new(shown, shifted, self.rest));
+        let marked = self.drop.clone().filter(|drop| {
             let row = match &drop.shape {
                 TreeMark::Row => drop.mark.slot.on.as_ref(),
                 TreeMark::Line { row, .. } => Some(row),
@@ -2043,6 +2058,7 @@ impl TreeDrawn {
             }
             true
         });
+        self.drop_shown = marked.map(|drop| (drop, shown));
         self.drop.as_ref().is_some_and(|drop| self.drop_at(props, drop.mark.at).0 != drop.mark.slot)
     }
 }
@@ -2448,11 +2464,12 @@ impl Build<'_> {
                 ),
                 _ => (None, None, TreeMotion::default(), None),
             };
-            if !props.fit_rows
-                && let Some(pointer) = pointer
-                && self.backend.scrollbars.autoscroll(id, px(pointer))
-            {
+            let scrolls = !props.fit_rows && pointer.is_some_and(|y| self.backend.scrollbars.autoscroll(id, px(y)));
+            if scrolls {
                 window.request_animation_frame();
+            }
+            if let Drawn::Tree(t) = &mut *drawn.borrow_mut() {
+                t.scrolls = scrolls;
             }
             let reduce = self.backend.platform_reduce_motion() == Some(true);
             let frame = motion.frame(&props.nodes, props.selected.as_ref(), self.time, reduce);
@@ -2487,7 +2504,7 @@ impl Build<'_> {
                     }
                     TreeInput::Row(id, bounds) => {
                         if let Drawn::Tree(t) = &mut *tree.borrow_mut() {
-                            t.rows.insert(id, bounds);
+                            t.shifted |= t.rows.insert(id, bounds) != Some(bounds);
                         }
                         return;
                     }
@@ -2532,8 +2549,9 @@ impl Build<'_> {
             let (over, laid, all) = (drawn_tree, self.backend.laid.clone(), props.clone());
             let (accent, radius) = (theme.accent, theme.radius.md);
             let marks_drop = crate::render::over_all(move |window, _| {
+                let shown = laid.borrow_mut().shown(window);
                 if let Drawn::Tree(t) = &mut *over.borrow_mut()
-                    && t.paint_drop(&all, accent, radius, window)
+                    && t.paint_drop(&all, accent, radius, shown, window)
                 {
                     laid.borrow_mut().drag_stale = true;
                     window.request_animation_frame();

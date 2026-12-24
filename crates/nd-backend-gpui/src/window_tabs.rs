@@ -55,7 +55,9 @@ pub(crate) struct TabSeam {
     /// The tab a drag over each strip would drop on.
     pub drop_on: HashMap<NodeId, crate::render::DropMark>,
     /// What the last paint of each strip outlined for a drag.
-    pub drop_shown: HashMap<NodeId, crate::render::DropMark>,
+    pub drop_shown: HashMap<NodeId, (crate::render::DropMark, crate::render::Shown)>,
+    /// Where each strip's tabs were in its last paint, and whether they stood still.
+    pub rests: HashMap<NodeId, (Vec<Rect>, crate::render::Rest)>,
 }
 
 impl TabSeam {
