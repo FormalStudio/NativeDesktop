@@ -103,9 +103,9 @@ fn alerts(cx: &mut App) -> Rc<RefCell<AlertQueue>> {
 }
 
 /// Shows `alert` on `window`. While another alert shows there (or, for a modal alert, anywhere in
-/// the app) it waits its turn; `done` runs with the button the user picked.
+/// the app) it waits its turn; `done` runs once, with how it ended.
 pub fn alert(cx: &mut App, window: WindowId, alert: Alert, done: impl FnOnce(AlertResponse, &mut App) + 'static) {
-    let Some(s) = services(cx) else { return done(AlertResponse(alert.cancel_index()), cx) };
+    let Some(s) = services(cx) else { return done(AlertResponse::Dismissed, cx) };
     let slot = match alert.presentation {
         AlertPresentation::Sheet => Some(window),
         AlertPresentation::Modal => None,
@@ -139,8 +139,7 @@ fn show_alert(
             };
             // A window that closed while its alert waited answers it as dismissed.
             if cx.window(window).is_none() {
-                let cancel = alert.cancel_index();
-                done(AlertResponse(cancel), cx);
+                done(AlertResponse::Dismissed, cx);
                 continue;
             }
             show_alert(cx, next, slot, window, alert, done);

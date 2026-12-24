@@ -697,7 +697,7 @@ impl Opened {
         let (window, log) = (self.window, self.log.clone());
         self.cx.update(|cx| {
             self.host.update(cx, |app| {
-                services::alert(app, window, alert, move |r, _| log.borrow_mut().answers.push(r.0));
+                services::alert(app, window, alert, move |r, _| log.borrow_mut().answers.extend(r.button()));
             })
         });
         settle(&mut self.cx, &self.host);

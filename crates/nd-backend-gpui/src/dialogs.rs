@@ -6,7 +6,7 @@
 //! the window that asked and a bare scrim on the others, and each covered window takes no input
 //! but the dialog's. Every covered window's layer holds GPUI focus, so keys reach the dialog: Tab
 //! and Shift-Tab move between the buttons, Return and Space press the focused one (the default
-//! when it opens), Esc answers [`Alert::cancel_index`]. The answer reaches the app through
+//! when it opens), Esc presses [`Alert::cancel_index`]. The answer reaches the app through
 //! [`GpuiBackend::defer`], so `done` runs once, from the host's pump, never inside the GPUI
 //! event that chose it.
 //!
@@ -860,16 +860,15 @@ impl GpuiBackend {
         self.state.borrow().windows.keys().copied().collect()
     }
 
-    fn answer(&self, done: Option<AlertCallback>, index: usize) {
+    fn answer(&self, done: Option<AlertCallback>, response: AlertResponse) {
         if let Some(done) = done {
-            self.defer(move |app| done(AlertResponse(index), app));
+            self.defer(move |app| done(response, app));
         }
     }
 
     pub(crate) fn show_alert(&self, window: WindowId, alert: Alert, done: AlertCallback) {
         if !self.state.borrow().windows.contains_key(&window) {
-            let cancel = alert.cancel_index();
-            return self.answer(Some(done), cancel);
+            return self.answer(Some(done), AlertResponse::Dismissed);
         }
         let modal = alert.presentation == AlertPresentation::Modal;
         let shown = Shown {
@@ -886,8 +885,8 @@ impl GpuiBackend {
             }
         };
         // `services::alert` shows one modal alert at a time; an earlier one still up is dismissed.
-        if let Some(Shown { content: Content::Alert { alert, done, .. }, .. }) = replaced {
-            self.answer(done, alert.cancel_index());
+        if let Some(Shown { content: Content::Alert { done, .. }, .. }) = replaced {
+            self.answer(done, AlertResponse::Dismissed);
         }
         let windows = if modal { self.all_windows() } else { vec![window] };
         self.mark_dirty(windows);
@@ -925,8 +924,8 @@ impl GpuiBackend {
             d.previous.remove(&window);
         }
         for shown in answers {
-            if let Content::Alert { alert, done, .. } = shown.content {
-                self.answer(done, alert.cancel_index());
+            if let Content::Alert { done, .. } = shown.content {
+                self.answer(done, AlertResponse::Dismissed);
             }
         }
         let others = self.all_windows();
@@ -1049,7 +1048,7 @@ impl GpuiBackend {
                             Then::Nothing
                         }
                         DialogKey::Activate => focused.map_or(Then::Nothing, Then::Answer),
-                        DialogKey::Cancel => Then::Answer(alert.cancel_index()),
+                        DialogKey::Cancel => alert.cancel_index().map_or(Then::Nothing, Then::Answer),
                     }
                 }
                 (Content::Alert { .. }, DialogInput::Press(i)) => Then::Answer(i),
@@ -1062,7 +1061,7 @@ impl GpuiBackend {
             Then::Answer(_) | Then::Close => {
                 let Some((shown, modal)) = self.dialogs.borrow_mut().take_top(window_id) else { return };
                 if let (Then::Answer(i), Content::Alert { done, .. }) = (then, shown.content) {
-                    self.answer(done, i);
+                    self.answer(done, AlertResponse::Button(i));
                 }
                 if modal { self.all_windows() } else { vec![window_id] }
             }

@@ -447,6 +447,14 @@ pub fn menu_bar(mtm: MainThreadMarker, mut menus: Vec<Menu>, bindings: &[KeyBind
 /// Runs `f` once from a block AppKit may only declare as `Fn`.
 const ESCAPE_KEY: u16 = 0x35;
 
+/// How an alert of `count` buttons that ended with `code` was answered. NSAlertFirstButtonReturn is
+/// 1000 and later buttons count up from it; a sheet or a modal session that is ended from outside
+/// hands over other codes.
+fn response(code: isize, count: usize) -> AlertResponse {
+    let index = code.checked_sub(1000).and_then(|index| usize::try_from(index).ok());
+    index.filter(|&index| index < count).map_or(AlertResponse::Dismissed, AlertResponse::Button)
+}
+
 fn once<A>(f: impl FnOnce(A) + 'static) -> impl Fn(A) + 'static {
     let f = Cell::new(Some(f));
     move |a| {
@@ -561,6 +569,7 @@ impl ChromeServices for AppKitChrome {
             AlertStyle::Critical => NSAlertStyle::Critical,
         });
         let default = alert.default_index();
+        let cancel = alert.cancel_index();
         let mut default_cancel = None;
         for (i, b) in alert.buttons.iter().enumerate() {
             let button = ns.addButtonWithTitle(&NSString::from_str(&b.label));
@@ -570,16 +579,16 @@ impl ChromeServices for AppKitChrome {
             // NSAlert gives Return to the first button and Esc to one titled Cancel.
             if Some(i) == default {
                 button.setKeyEquivalent(&NSString::from_str("\r"));
-                if b.role == ButtonRole::Cancel {
+                if Some(i) == cancel {
                     default_cancel = Some(button);
                 }
-            } else if b.role == ButtonRole::Cancel {
+            } else if Some(i) == cancel {
                 button.setKeyEquivalent(&NSString::from_str("\u{1b}"));
             } else if i == 0 {
                 button.setKeyEquivalent(&NSString::new());
             }
         }
-        // A button holds one key equivalent, so Esc reaches a Cancel that holds Return here.
+        // A button holds one key equivalent, so Esc reaches one that holds Return here.
         let escape = default_cancel.and_then(|cancel| {
             let panel = ns.window();
             let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
@@ -593,6 +602,7 @@ impl ChromeServices for AppKitChrome {
             });
             unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) }
         });
+        let count = alert.buttons.len().max(1);
         let parent = match alert.presentation {
             AlertPresentation::Sheet => ns_window(&self.backend, window),
             AlertPresentation::Modal => None,
@@ -602,9 +612,7 @@ impl ChromeServices for AppKitChrome {
                 // Never removed from inside its own handler, where the Esc click ends the alert.
                 crate::events::defer(move || unsafe { NSEvent::removeMonitor(&monitor) });
             }
-            // NSAlertFirstButtonReturn is 1000; later buttons count up from it.
-            let index = usize::try_from(code - 1000).unwrap_or(0);
-            defer_with_app(move |app| done(AlertResponse(index), app));
+            defer_with_app(move |app| done(response(code, count), app));
         });
         crate::events::defer(move || match parent {
             Some(parent) => {
@@ -753,5 +761,20 @@ fn present(panel: &NSSavePanel, parent: Option<Retained<objc2_app_kit::NSWindow>
             panel.beginSheetModalForWindow_completionHandler(&parent, &block);
         }
         None => finish(panel.runModal()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_alert_ended_without_a_click_pressed_no_button() {
+        assert_eq!(response(1000, 1), AlertResponse::Button(0));
+        assert_eq!(response(1001, 2), AlertResponse::Button(1));
+        // NSModalResponseStop, Abort, Cancel and OK, and a button that is not there.
+        for code in [-1000, -1001, 0, 1, 1002, isize::MIN] {
+            assert_eq!(response(code, 2), AlertResponse::Dismissed, "{code}");
+        }
     }
 }

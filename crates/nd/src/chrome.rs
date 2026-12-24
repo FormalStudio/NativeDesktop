@@ -130,7 +130,7 @@ impl WindowChromeExt for Window {
     ) {
         let mut alert = Alert::confirm(title, action);
         alert.message = message;
-        nd_components::services::alert(cx, self.id(), alert, move |r, cx| done(r.0 == 0, cx));
+        nd_components::services::alert(cx, self.id(), alert, move |r, cx| done(r == AlertResponse::Button(0), cx));
     }
 
     fn dismiss_menus(&self, cx: &mut App) {

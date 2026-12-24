@@ -286,7 +286,7 @@ fn alerts_wait_their_turn_per_window_and_each_answer_reaches_its_own_callback() 
     let ask = |cx: &mut TestApp, window, alert: Alert| {
         let answers = answers.clone();
         let title = alert.title.clone();
-        services::alert(cx, window, alert, move |r, _| answers.borrow_mut().push((title, r.0)));
+        services::alert(cx, window, alert, move |r, _| answers.borrow_mut().push((title, r.button())));
     };
     ask(&mut cx, a, Alert::confirm("Delete note?", "Delete"));
     ask(&mut cx, a, Alert::new("Second on a"));
@@ -296,34 +296,37 @@ fn alerts_wait_their_turn_per_window_and_each_answer_reaches_its_own_callback() 
     assert_eq!(titles(&chrome), ["Delete note?", "First on b", "Quit?"], "one sheet per window, modal apart");
 
     let first = chrome.pending.borrow_mut().remove(0);
-    first(AlertResponse(0), &mut cx);
-    assert_eq!(answers.borrow()[0], (SharedString::from("Delete note?"), 0));
+    first(AlertResponse::Button(0), &mut cx);
+    assert_eq!(answers.borrow()[0], (SharedString::from("Delete note?"), Some(0)));
     assert_eq!(titles(&chrome).last().map(String::as_str), Some("Second on a"), "the next one on a shows");
 
     // A queued alert whose window closed answers as dismissed.
-    ask(&mut cx, b, Alert::new("Orphan").cancel("Never mind").button("Go"));
+    ask(&mut cx, b, Alert::new("Orphan").destructive("Go"));
     cx.close_window(b);
     let first_on_b = chrome.pending.borrow_mut().remove(0);
-    first_on_b(AlertResponse(0), &mut cx);
-    assert!(answers.borrow().contains(&(SharedString::from("Orphan"), 0)), "{:?}", answers.borrow());
+    first_on_b(AlertResponse::Button(0), &mut cx);
+    assert!(answers.borrow().contains(&(SharedString::from("Orphan"), None)), "{:?}", answers.borrow());
 
     let confirm = Alert::confirm("Delete?", "Delete");
     assert_eq!(confirm.buttons[0].role, ButtonRole::Destructive);
-    assert_eq!((confirm.default_index(), confirm.cancel_index()), (Some(1), 1), "Return is safe");
+    assert_eq!((confirm.default_index(), confirm.cancel_index()), (Some(1), Some(1)), "Return is safe");
     assert_eq!(confirm.default_button(0).default_index(), Some(0), "unless the app says so");
     let close = Alert::new("Save?").destructive("Discard").cancel("Cancel").button("Save");
-    assert_eq!((close.default_index(), close.cancel_index()), (Some(2), 1));
+    assert_eq!((close.default_index(), close.cancel_index()), (Some(2), Some(1)));
     assert_eq!(Alert::new("Done").default_button(3).default_index(), Some(0));
     let erase = Alert::new("Erase?").destructive("Erase").destructive("Erase All");
-    assert_eq!(erase.default_index(), None, "Return erases nothing");
+    assert_eq!((erase.default_index(), erase.cancel_index()), (None, None), "neither Return nor Esc erases");
+    let keep = Alert::new("Delete?").button("Keep").destructive("Delete");
+    assert_eq!((keep.default_index(), keep.cancel_index()), (Some(0), Some(0)));
+    assert_eq!(Alert::new("Done").cancel_index(), Some(0));
     let no_chrome = Rc::new(RefCell::new(None));
     let answer = no_chrome.clone();
     let mut bare = TestApp::new();
     let window = bare.open_window(WINDOW, |_, cx| cx.new(|_| Empty)).id();
     services::alert(&mut bare, window, Alert::confirm("Delete?", "Delete"), move |r, _| {
-        *answer.borrow_mut() = Some(r.0);
+        *answer.borrow_mut() = Some(r);
     });
-    assert_eq!(*no_chrome.borrow(), Some(1), "with nothing to ask on, the answer is Cancel");
+    assert_eq!(*no_chrome.borrow(), Some(AlertResponse::Dismissed), "with nothing to ask on, no button");
 
     services::about(&mut cx, Some(a), AboutPanel::new().name("Notes").version("1.0"));
     assert_eq!(chrome.abouts.borrow()[0].name.as_deref(), Some("Notes"));

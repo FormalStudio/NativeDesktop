@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 
-use nd_components::{MenuTie, SourceTreeProps, TabStripProps};
+use nd_components::{MenuTie, SourceIndex, SourceTreeProps, TabStripProps};
 use nd_core::{NodeId, WindowId};
 use nd_ui::DivProps;
 use nd_virtual::{ListHandle, ListProps, RowId, RowTag};
@@ -14,9 +14,16 @@ use crate::backend::{GpuiBackend, Node, State};
 pub(crate) struct Tie {
     node: NodeId,
     to: MenuTie,
-    /// The list row the element is in. A list drops a row's elements when it scrolls away, so then
-    /// the row's own key counts.
-    row: Option<(NodeId, RowId)>,
+    /// The list rows the element is in, from the inside out.
+    rows: Vec<TiedRow>,
+}
+
+/// A list drops a row's elements, a list in it included, when the row scrolls away. Then the row's
+/// own key counts.
+#[derive(Clone)]
+struct TiedRow {
+    list: NodeId,
+    row: RowId,
     scrolled_away: Cell<bool>,
 }
 
@@ -66,15 +73,16 @@ impl State {
 
     fn tie(&self, node: NodeId, to: MenuTie) -> Tie {
         let mut row = None;
-        let mut within = None;
-        for (id, n) in self.lineage(node) {
+        let mut rows = Vec::new();
+        for (list, n) in self.lineage(node) {
             row = row.or_else(|| row_of(n));
-            if self.list(id).is_some() {
-                within = row.map(|row| (id, row));
-                break;
+            if self.list(list).is_some()
+                && let Some(row) = row.take()
+            {
+                rows.push(TiedRow { list, row, scrolled_away: Cell::new(false) });
             }
         }
-        Tie { node, to, row: within, scrolled_away: Cell::new(false) }
+        Tie { node, to, rows }
     }
 
     fn holds(&self, tie: &Tie, window: WindowId) -> bool {
@@ -82,21 +90,25 @@ impl State {
             return match &tie.to {
                 MenuTie::Element => true,
                 MenuTie::Part(part) => self.nodes.get(&tie.node).is_some_and(|n| {
-                    let row = n.props.downcast_ref::<SourceTreeProps>().map(|p| p.nodes.iter().any(|n| n.id == *part));
+                    let row = n.props.downcast_ref::<SourceTreeProps>().map(|p| {
+                        let shown = SourceIndex::new(&p.nodes).visible(&p.nodes);
+                        shown.iter().any(|&(i, _)| p.nodes[i].id == *part)
+                    });
                     let tab = n.props.downcast_ref::<TabStripProps>().map(|p| p.tabs.iter().any(|t| t.id == *part));
                     row.or(tab).unwrap_or(true)
                 }),
             };
         }
-        let Some((list, row)) = tie.row else { return false };
-        let exists = self.list(list).is_some_and(|l| l.0.borrow().index_of(row).is_some());
-        if !exists || !self.stands(list, window) {
+        let Some(TiedRow { list, row, scrolled_away }) = tie.rows.iter().find(|r| self.stands(r.list, window)) else {
+            return false;
+        };
+        if !self.list(*list).is_some_and(|l| l.0.borrow().index_of(*row).is_some()) {
             return false;
         }
-        if !tie.scrolled_away.get() && !self.renders(list, row) {
-            tie.scrolled_away.set(true);
+        if !scrolled_away.get() && !self.renders(*list, *row) {
+            scrolled_away.set(true);
         }
-        tie.scrolled_away.get()
+        scrolled_away.get()
     }
 }
 

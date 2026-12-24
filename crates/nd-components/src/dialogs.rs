@@ -96,8 +96,8 @@ impl Alert {
     }
 
     /// Asks before a destructive action: `action` styled destructive (red on macOS, the theme's
-    /// danger colour elsewhere) and a Cancel that Return and Esc press. Index 0 of the response is
-    /// the action, 1 is Cancel.
+    /// danger colour elsewhere) and a Cancel that Return and Esc press. The action is button 0,
+    /// Cancel is button 1.
     pub fn confirm(title: impl Into<SharedString>, action: impl Into<SharedString>) -> Self {
         Self::new(title).style(AlertStyle::Warning).destructive(action).cancel("Cancel")
     }
@@ -117,10 +117,14 @@ impl Alert {
             .or_else(|| first(|role| role != ButtonRole::Destructive))
     }
 
-    /// The index the platform reports when the user dismisses the alert (Esc, a click on the
-    /// scrim where that closes it): the cancel button, else the last.
-    pub fn cancel_index(&self) -> usize {
-        self.buttons.iter().position(|b| b.role == ButtonRole::Cancel).unwrap_or(self.buttons.len().saturating_sub(1))
+    /// The index of the button Esc presses: the cancel button, else the last one that is not
+    /// destructive. `None` when every button is destructive: then Esc does nothing.
+    pub fn cancel_index(&self) -> Option<usize> {
+        if self.buttons.is_empty() {
+            return Some(0);
+        }
+        let cancel = self.buttons.iter().position(|b| b.role == ButtonRole::Cancel);
+        cancel.or_else(|| self.buttons.iter().rposition(|b| b.role != ButtonRole::Destructive))
     }
 }
 
@@ -174,9 +178,25 @@ impl AboutPanel {
     }
 }
 
-/// The button the user picked, by its index in [`Alert::buttons`] (0 when the alert had none).
+/// How an alert ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AlertResponse(pub usize);
+pub enum AlertResponse {
+    /// The user pressed the button at this index in [`Alert::buttons`], or the OK (0) of an alert
+    /// without buttons.
+    Button(usize),
+    /// It ended without a press: its window closed, or there was nothing to show it on.
+    Dismissed,
+}
+
+impl AlertResponse {
+    /// The index of the button the user pressed.
+    pub fn button(self) -> Option<usize> {
+        match self {
+            Self::Button(index) => Some(index),
+            Self::Dismissed => None,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OpenDialog {

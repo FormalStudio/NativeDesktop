@@ -50,7 +50,7 @@ impl ChromeServices for WebChrome {
     fn alert(&self, cx: &mut App, window: WindowId, alert: Alert, done: AlertCallback) {
         match &self.inner {
             Some(inner) => inner.alert(cx, window, alert, done),
-            None => done(AlertResponse(alert.cancel_index()), cx),
+            None => done(AlertResponse::Dismissed, cx),
         }
     }
 

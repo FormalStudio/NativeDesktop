@@ -130,7 +130,7 @@ user can close it. It doesn't cover the picker a text area opens at its caret.
 On Linux, Windows, and the web, a menu from `.context_menu(..)` closes by itself when its element
 leaves the window, such as a message that was deleted. So do the menus of source list rows and tabs,
 and a picker that opened in place of any of them. A list row that only scrolled out of view still
-counts as there. A picker opened at an element with `emoji_picker(id)` stays, because the element can be a
+counts as there. A source list row whose parent collapsed doesn't. A picker opened at an element with `emoji_picker(id)` stays, because the element can be a
 button that shows only on hover.
 
 A text area opens the picker at its caret with `text_area(..).emoji_picker(..)`.
@@ -155,9 +155,14 @@ palette doesn't reach the field under it until the user lets go and presses it a
 
 In an alert, Return presses the first plain button, or Cancel when the only other choice is
 destructive. When every button is destructive, it presses nothing. To give Return to a destructive
-button, name it with `.default_button(index)`.
+button, name it with `.default_button(index)`. Escape presses Cancel, or the last button that isn't
+destructive. When every button is destructive, it does nothing.
 
-Return held down in a text field or composer submits once.
+The callback of an alert gets `AlertResponse::Button(index)` for the button the user pressed. It gets
+`AlertResponse::Dismissed` if the alert ended without a press, such as when its window closed.
+
+Return held down in a text field or composer submits once. On the web, an on-screen keyboard doesn't
+report that a key is held, so each repeat of its Return key submits.
 
 ## Input never leaks
 

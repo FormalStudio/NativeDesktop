@@ -304,7 +304,10 @@ mod chrome {
             window.endSheet_returnCode(&sheet, 1001);
         }
         pump(&host, Duration::from_millis(200));
-        c.check(*answer.borrow() == Some(AlertResponse(1)), "the alert's answer reaches the app by button index");
+        c.check(
+            *answer.borrow() == Some(AlertResponse::Button(1)),
+            "the alert's answer reaches the app by button index",
+        );
 
         // Open panel as a sheet.
         let picked = Rc::new(RefCell::new(Some(Vec::new())));

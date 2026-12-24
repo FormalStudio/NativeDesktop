@@ -322,7 +322,7 @@ pub mod window {
     }
 
     pub fn alert(cx: &mut App, window: WindowId, alert: Alert) -> impl Future<Output = AlertResponse> + Send + 'static {
-        let (done, answer) = bridge(AlertResponse(0));
+        let (done, answer) = bridge(AlertResponse::Dismissed);
         nd_components::services::alert(cx, window, alert, done);
         answer
     }

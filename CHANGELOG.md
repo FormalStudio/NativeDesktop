@@ -57,24 +57,34 @@ and the one it moves to.
   `None` when every button is destructive. On Adwaita, a Cancel that Return presses is no longer drawn
   as a suggested button.
 
+- `AlertResponse` is an enum: `Button(index)` for the button the user pressed, or `Dismissed` when the
+  alert ended without a press, because its window closed or the app has no chrome to show it with. Before,
+  those answered with a button, on macOS and without chrome with the first one, which `Alert::confirm`
+  takes for yes. Replace `response.0` with `response.button()`, an `Option`, or compare with
+  `AlertResponse::Button(0)`.
+
+- Escape in an alert without a Cancel presses the last button that is not destructive, on every
+  platform, and does nothing when all of them are. Before, it could press a destructive one. For that,
+  `alert.cancel_index()` returns an `Option`.
+
 - In drawn alerts, menus, the emoji picker and the command palette, a key that repeats because it is
   held down chooses nothing. Enter held on a menu item no longer confirms the alert the item opens,
   and Return held after it closed a menu or the picker no longer sends the draft in the field under it.
-  GPUI's `KeystrokeEvent` has `is_held`, and X11 reports held keys.
+  GPUI's `KeystrokeEvent` has `is_held`, and X11 reports held keys, also through an input method and
+  for a key that was already down when the window got the focus.
 
 - `window.dismiss_menus(cx)`, or `nd::chrome::dismiss_menus(cx, window_id)`, closes the context menu
   and the emoji picker open in a window. A drawn menu from `.context_menu(..)`, and a picker opened in
-  its place, close by themselves when their element leaves the window. So do the
-  menus of source list rows and tabs. `ContextMenu` has a `tied` field for that, so code that
-  builds one without `..Default::default()` needs it.
+  its place, close by themselves when their element leaves the window. So do the menus of source list
+  rows, also when their parent collapses, and of tabs. `ContextMenu` has a `tied` field for that, an
+  `Option<MenuTie>` that says whether the menu belongs to the whole element or to one row or tab of it.
+  Code that builds a `ContextMenu` without `..Default::default()` needs the field.
 
-- Return held down in a text field, text area or composer submits once, on every platform.
+- Return held down in a text field, text area or composer submits once. The exception is an on-screen
+  keyboard on the web: browsers don't say that its Return key is held, so each repeat submits.
 
 - On the web, alerts and the about panel are the ones Linux and Windows draw. Return and Escape work
   in them.
-
-- With no chrome installed, an alert answers with its cancel button. Before, it answered 0, which
-  `Alert::confirm` takes for yes.
 
 - `emoji_picker(..).selected(emoji)` marks the emoji the app has now and opens the picker on it.
   Choosing it again reports the same text, so an app can take it off. `.recents(list)`

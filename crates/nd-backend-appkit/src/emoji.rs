@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use nd_components::emoji::{EmojiCallback, is_emoji};
 use objc2::rc::{Retained, Weak};
-use objc2::runtime::{AnyObject, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Sel};
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSApplication, NSColor, NSControl, NSResponder, NSText, NSTextView, NSView, NSWindow};
 use objc2_foundation::{
@@ -78,16 +78,20 @@ impl Viewer {
     }
 }
 
+/// Whether `class` or one it inherits from has a name that `is` accepts. An object under key-value
+/// observing has a subclass of its own, `NSKVONotifying_` and the name.
+fn inherits(class: &AnyClass, is: impl Fn(&[u8]) -> bool) -> bool {
+    std::iter::successors(Some(class), |class| class.superclass()).any(|class| is(class.name().to_bytes()))
+}
+
 /// Whether `window` is the viewer's `CPKWindow`, or a popover around one of its `CPK` views.
 fn is_viewer(window: &NSWindow) -> bool {
     fn draws(view: &NSView) -> bool {
-        view.class().name().to_bytes().starts_with(b"CPK") || view.subviews().iter().any(|v| draws(&v))
+        inherits(view.class(), |name| name.starts_with(b"CPK")) || view.subviews().iter().any(|v| draws(&v))
     }
-    match window.class().name().to_bytes() {
-        b"CPKWindow" => true,
-        b"_NSPopoverWindow" => window.contentView().is_some_and(|v| draws(&v)),
-        _ => false,
-    }
+    inherits(window.class(), |name| name == b"CPKWindow")
+        || inherits(window.class(), |name| name == b"_NSPopoverWindow")
+            && window.contentView().is_some_and(|v| draws(&v))
 }
 
 /// What had first responder. The window's field editor leaves with it, so for a text field this

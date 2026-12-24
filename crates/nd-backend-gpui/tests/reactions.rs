@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost};
 use nd_components::{
-    Alert, Chrome, ContextMenu, Icon, ImageSource, Menu, MenuButton, MenuItem, PaletteCancelled, SubtreeOverrides,
-    command_palette, emoji_picker, emoji_picker_at_menu, text_field,
+    Alert, AlertResponse, Chrome, ContextMenu, Icon, ImageSource, Menu, MenuButton, MenuItem, PaletteCancelled,
+    SubtreeOverrides, command_palette, emoji_picker, emoji_picker_at_menu, text_field,
 };
 use nd_gpui::gpui::{
     self, HeadlessAppContext, KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton as GpuiButton,
@@ -30,7 +30,7 @@ use nd_virtual::{ListState, RowActions, list, row_action};
 
 gpui::actions!(reactions, [Copy, MoreReactions, Heart, ThumbsUp, Laugh, Party, PickAtMessage, PickAtNothing]);
 gpui::actions!(over, [OverAlert, OverPalette, OverPanel, DeleteForGood, EmptyTrash, PickAgain, PickOwn, RemoveMessage]);
-gpui::actions!(ties, [PickAfterDismiss, EraseAll, ScrollToEnd, RemoveRows]);
+gpui::actions!(ties, [PickAfterDismiss, EraseAll, ScrollToEnd, RemoveRows, NestList, RemoveInner]);
 
 /// What opens over the scene.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +42,7 @@ enum Over {
 
 const WIDTH: f32 = 480.;
 const HEIGHT: f32 = 560.;
+const NESTED: u32 = 1000;
 
 type Items = fn(ContextMenu) -> ContextMenu;
 type Log = Rc<RefCell<Vec<String>>>;
@@ -55,6 +56,15 @@ struct Scene {
     items: Option<Items>,
     over: Option<Over>,
     removed: bool,
+    /// The rows of the list that is in row [`NESTED`].
+    inner: ListState<u32>,
+}
+
+fn ended(answer: AlertResponse) -> String {
+    match answer {
+        AlertResponse::Button(i) => format!("answer {i}"),
+        AlertResponse::Dismissed => "dismissed".into(),
+    }
 }
 
 /// A reaction bar an app draws itself: a pressed button, one that is off, and two tabs.
@@ -149,6 +159,7 @@ impl Render for Scene {
         let sent = say("sent");
         let (replaced, erased) = (picked(), self.log.clone());
         let answers = self.log.clone();
+        let inner = self.inner.clone();
         v_flex()
             .id("scene")
             .size_full()
@@ -173,12 +184,21 @@ impl Render for Scene {
                 let log = erased.clone();
                 let alert = Alert::new("Erase?").destructive("Erase").destructive("Erase All");
                 nd_components::services::alert(cx, window.id(), alert, move |answer, _| {
-                    log.borrow_mut().push(format!("answer {}", answer.0));
+                    log.borrow_mut().push(ended(answer));
                 });
             })
             .on_action(cx.listener(|this, _: &ScrollToEnd, _, cx| this.list.scroll_to_end(cx)))
             .on_action(cx.listener(|this, _: &RemoveRows, _, cx| {
                 this.list.set_items((20..40).collect::<Vec<u32>>(), cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &NestList, _, cx| {
+                this.list.set_items(std::iter::once(NESTED).chain(0..40).collect::<Vec<u32>>(), cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &RemoveInner, _, cx| {
+                this.inner.set_items(vec![101, 102], cx);
+                this.list.invalidate(&NESTED, cx);
                 cx.notify();
             }))
             .on_action(move |_: &PickOwn, window, cx| {
@@ -192,7 +212,7 @@ impl Render for Scene {
                 let log = answers.clone();
                 let alert = Alert::new("Empty Trash?").button("Empty").cancel("Cancel");
                 nd_components::services::alert(cx, window.id(), alert, move |answer, _| {
-                    log.borrow_mut().push(format!("answer {}", answer.0));
+                    log.borrow_mut().push(ended(answer));
                 });
             })
             .on_action(move |_: &PickAtNothing, window, cx| {
@@ -253,6 +273,13 @@ impl Render for Scene {
             .children(self.plain.then(|| text_field("composer").w(px(200.)).on_submit(move |_, _, _| sent())))
             .child(
                 list("rows", &self.list, move |row: u32, _, _| {
+                    if row == NESTED {
+                        let inner = list("inner", &inner, |row: u32, _, _| {
+                            let element = div().w_full().h(px(48.)).child(text(format!("Reply {row}")));
+                            element.context_menu(|menu, _, _| menu.item("Pick", MoreReactions))
+                        });
+                        return div().w_full().h(px(144.)).child(inner.size_full());
+                    }
                     let element = div().w_full().h(px(48.)).px(px(16.)).child(text(format!("Message {row}")));
                     element.when(plain, |d| d.context_menu(|menu, _, _| menu.item("Pick", MoreReactions)))
                 })
@@ -297,7 +324,9 @@ fn open_with(preset: Preset, scheme: Scheme, plain: bool, items: Option<Items>) 
                 cx.new(|cx| {
                     let mut list = ListState::new(cx);
                     list.set_items((0..40).collect::<Vec<u32>>(), cx);
-                    Scene { list, log: scene_log, plain, items, over: None, removed: false }
+                    let mut inner = ListState::new(cx);
+                    inner.set_items(vec![100, 101, 102], cx);
+                    Scene { list, log: scene_log, plain, items, over: None, removed: false, inner }
                 })
             });
             window = Some(handle.id());
@@ -754,6 +783,33 @@ fn a_picker_stays_while_its_row_is_only_out_of_view() {
     assert_eq!(r.take_log(), ["picked None"], "now it does not");
 }
 
+/// The inner list goes with the outer row that scrolled away, and its rows with it.
+fn a_menu_in_a_nested_list_stays_while_the_outer_row_is_out_of_view() {
+    let open = || {
+        let mut r = open_with(Preset::Adwaita, Scheme::Light, false, None);
+        r.pick(&NestList);
+        r.click(100., 100., GpuiButton::Right);
+        assert_eq!(r.overlay("Menu").expect("the inner row's menu").children[0].name, "Pick");
+        r
+    };
+    let inner_drawn = |r: &Rig| {
+        let paints = nd_ui::backend::Backend::paints(r.host.backend(), r.window).expect("paints");
+        paints.iter().any(|p| p.label.starts_with("Reply"))
+    };
+    let mut r = open();
+    assert!(inner_drawn(&r));
+    r.pick(&ScrollToEnd);
+    r.wait(400);
+    assert!(!inner_drawn(&r));
+    assert!(r.host.backend().menu_open(r.window), "the outer row still exists");
+    r.pick(&RemoveRows);
+    assert!(!r.host.backend().menu_open(r.window), "now it does not");
+
+    let mut r = open();
+    r.pick(&RemoveInner);
+    assert!(!r.host.backend().menu_open(r.window), "the inner row is gone, the outer one is not");
+}
+
 fn a_picker_takes_only_the_place_of_its_own_menu() {
     let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(opens_things));
     // An app that asks after some work, when the user has moved on to another menu.
@@ -772,14 +828,28 @@ fn a_picker_takes_only_the_place_of_its_own_menu() {
     assert!(r.take_log().is_empty());
 }
 
-fn return_answers_no_alert_of_destructive_buttons() {
+fn no_key_answers_an_alert_of_destructive_buttons_unasked() {
     for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
         let mut r = open(preset, Scheme::Light);
         r.pick(&EraseAll);
-        r.keys(&["enter", "space"]);
+        r.keys(&["enter", "space", "escape"]);
         assert!(r.take_log().is_empty(), "{preset:?}");
+        assert!(r.host.backend().showing_dialog(r.window).is_some(), "{preset:?}: Escape does nothing");
         r.keys(&["tab", "enter"]);
         assert_eq!(r.take_log(), ["answer 0"], "{preset:?}: the user moved to it");
+    }
+}
+
+fn an_alert_whose_window_closes_is_dismissed() {
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        for alert in [&EraseAll as &dyn nd_ui::Action, &EmptyTrash] {
+            let mut r = open(preset, Scheme::Light);
+            r.pick(alert);
+            let window = r.window;
+            r.cx.update(|cx| r.host.update(cx, |app| app.close_window(window)));
+            r.settle();
+            assert_eq!(r.take_log(), ["dismissed"], "{preset:?}: {}", alert.name());
+        }
     }
 }
 
@@ -1298,7 +1368,15 @@ fn main() {
             a_picker_stays_while_its_row_is_only_out_of_view,
         ),
         ("reactions::a_picker_takes_only_the_place_of_its_own_menu", a_picker_takes_only_the_place_of_its_own_menu),
-        ("reactions::return_answers_no_alert_of_destructive_buttons", return_answers_no_alert_of_destructive_buttons),
+        (
+            "reactions::no_key_answers_an_alert_of_destructive_buttons_unasked",
+            no_key_answers_an_alert_of_destructive_buttons_unasked,
+        ),
+        ("reactions::an_alert_whose_window_closes_is_dismissed", an_alert_whose_window_closes_is_dismissed),
+        (
+            "reactions::a_menu_in_a_nested_list_stays_while_the_outer_row_is_out_of_view",
+            a_menu_in_a_nested_list_stays_while_the_outer_row_is_out_of_view,
+        ),
         ("reactions::an_app_shows_its_own_recents", an_app_shows_its_own_recents),
         (
             "reactions::the_picker_shows_the_selected_emoji_and_reports_it_again",
