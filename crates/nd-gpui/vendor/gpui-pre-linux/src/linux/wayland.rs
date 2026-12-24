@@ -6,12 +6,14 @@ mod frame;
 mod gtk_shell;
 mod popup;
 mod serial;
+mod surface_role;
 mod window;
 
 /// Contains Types for configuring layer_shell surfaces.
 pub mod layer_shell;
 
 pub(crate) use client::*;
+pub use surface_role::{SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject, surface_role};
 pub use window::set_toplevel_tag;
 
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;

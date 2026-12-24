@@ -14,6 +14,11 @@ pub use gpui_fast_platform as gpui_platform;
 #[cfg(all(feature = "platform", not(feature = "fast")))]
 pub use gpui_platform;
 
+/// The Linux host, for what only it has: `gpui_linux::surface_role` opens a window whose Wayland
+/// surface role is the app's own protocol object.
+#[cfg(all(target_os = "linux", feature = "platform", not(feature = "fast")))]
+pub use gpui_linux;
+
 pub use taffy;
 
 /// The taffy surface `nd-ui`'s layout of retained backends uses. gpui-pre and gpui-fast both pin

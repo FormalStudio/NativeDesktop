@@ -7,6 +7,7 @@ use std::{
     time::Instant,
 };
 
+use anyhow::Context as _;
 use calloop::ping::Ping;
 use collections::{FxHashMap, HashMap};
 use futures::channel::oneshot::Receiver;
@@ -33,7 +34,9 @@ use wayland_protocols::{
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
-use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::SerialKind};
+use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::SerialKind,
+    surface_role::{SurfaceRoleConstructor, SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject},
+};
 use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
 use gpui::{
     AnyWindowHandle, BackdropSource, Bounds, Capslock, ClientFrame, Corners, Decorations, DevicePixels, ExternalDragPayload,
@@ -409,6 +412,7 @@ pub enum WaylandSurfaceState {
     Xdg(WaylandXdgSurfaceState),
     LayerShell(WaylandLayerSurfaceState),
     Popup(WaylandPopupSurfaceState),
+    Role(Box<dyn SurfaceRoleObject>),
 }
 
 impl WaylandSurfaceState {
@@ -419,7 +423,23 @@ impl WaylandSurfaceState {
         parent: Option<WaylandWindowStatePtr>,
         popup_grab: Option<(u32, wl_seat::WlSeat)>,
         target_output: Option<wl_output::WlOutput>,
+        client: &WaylandClientStatePtr,
     ) -> anyhow::Result<Self> {
+        if let WindowKind::SurfaceRole(role) = &params.kind {
+            let constructor = role
+                .constructor()
+                .downcast_ref::<SurfaceRoleConstructor>()
+                .with_context(|| format!("surface role {:?} was not made for Wayland", role.name()))?;
+            let object = constructor(SurfaceRoleContext {
+                surface: surface.clone(),
+                output: target_output,
+                size: params.bounds.size,
+                events: SurfaceRoleEvents::new(client.clone(), surface.id(), globals.executor.clone()),
+            })
+            .with_context(|| format!("surface role {:?}", role.name()))?;
+            return Ok(WaylandSurfaceState::Role(object));
+        }
+
         // For layer_shell windows, create a layer surface instead of an xdg surface
         if let WindowKind::LayerShell(options) = &params.kind {
             let Some(layer_shell) = globals.layer_shell.as_ref() else {
@@ -484,8 +504,18 @@ impl WaylandSurfaceState {
                 .get_xdg_surface(&surface, &globals.qh, surface.id());
 
             // A layer-shell parent takes a null xdg parent and is attached via the layer
-            // surface. Every other surface kind has an xdg_surface to parent to directly.
-            let xdg_popup = if let Some(parent_layer_surface) = parent.layer_surface() {
+            // surface, one with a role of the application's via that. Every other surface kind has
+            // an xdg_surface to parent to directly.
+            let xdg_popup = if let WaylandSurfaceState::Role(role) = &parent.state.borrow().surface_state {
+                let xdg_popup = xdg_surface.get_popup(None, &positioner, &globals.qh, surface.id());
+                if let Err(error) = role.adopt_popup(&xdg_popup) {
+                    positioner.destroy();
+                    xdg_popup.destroy();
+                    xdg_surface.destroy();
+                    return Err(error);
+                }
+                xdg_popup
+            } else if let Some(parent_layer_surface) = parent.layer_surface() {
                 let xdg_popup = xdg_surface.get_popup(None, &positioner, &globals.qh, surface.id());
                 parent_layer_surface.get_popup(&xdg_popup);
                 xdg_popup
@@ -680,6 +710,7 @@ impl WaylandSurfaceState {
             WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
                 xdg_surface.ack_configure(serial);
             }
+            WaylandSurfaceState::Role(role) => role.ack_configure(serial),
         }
     }
 
@@ -707,7 +738,7 @@ impl WaylandSurfaceState {
             WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
                 Some(xdg_surface)
             }
-            WaylandSurfaceState::LayerShell(_) => None,
+            WaylandSurfaceState::LayerShell(_) | WaylandSurfaceState::Role(_) => None,
         }
     }
 
@@ -733,6 +764,7 @@ impl WaylandSurfaceState {
             WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
                 xdg_surface.set_window_geometry(x, y, width, height);
             }
+            WaylandSurfaceState::Role(role) => role.set_size(size(px(width as f32), px(height as f32))),
         }
     }
 
@@ -838,6 +870,7 @@ impl WaylandSurfaceState {
                 xdg_popup.destroy();
                 xdg_surface.destroy();
             }
+            WaylandSurfaceState::Role(role) => role.destroy(),
         }
     }
 }
@@ -1025,12 +1058,16 @@ impl WaylandWindowState {
         .map(|v| f32::from(v) as i32)
         .map_size(|v| if v <= 0 { 1 } else { v });
 
-        self.surface_state.set_geometry(
-            window_geometry.origin.x,
-            window_geometry.origin.y,
-            window_geometry.size.width,
-            window_geometry.size.height,
-        );
+        // The compositor may answer a role's request for a size with a configure, so repeating a
+        // configure's size back to it would never end.
+        if !matches!(self.surface_state, WaylandSurfaceState::Role(_)) {
+            self.surface_state.set_geometry(
+                window_geometry.origin.x,
+                window_geometry.origin.y,
+                window_geometry.size.width,
+                window_geometry.size.height,
+            );
+        }
         self.committed = (window_geometry.size.map(|v| px(v as f32)), self.bounds.size);
     }
 
@@ -1208,7 +1245,9 @@ impl WaylandWindow {
             parent.clone(),
             popup_grab,
             target_output,
-        )?;
+            &client,
+        )
+        .inspect_err(|_| surface.destroy())?;
 
         if let Some(fractional_scale_manager) = globals.fractional_scale_manager.as_ref() {
             fractional_scale_manager.get_fractional_scale(&surface, &globals.qh, surface.id());
@@ -1752,6 +1791,32 @@ impl WaylandWindowStatePtr {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// A configure of a role of the application's.
+    pub fn handle_role_configure(&self, serial: u32, size: Option<Size<Pixels>>) {
+        let mut state = self.state.borrow_mut();
+        state.in_progress_configure = Some(InProgressConfigure {
+            size,
+            fullscreen: false,
+            maximized: false,
+            resizing: false,
+            visibility: state.visibility,
+            tiling: Tiling::default(),
+        });
+        drop(state);
+        self.handle_xdg_surface_event(xdg_surface::Event::Configure { serial });
+    }
+
+    /// The visibility of a role of the application's, which its configures do not carry.
+    pub fn set_visibility(&self, visibility: WindowVisibility) {
+        let changed = {
+            let mut state = self.state.borrow_mut();
+            std::mem::replace(&mut state.visibility, visibility) != visibility
+        };
+        if changed {
+            self.report_visibility(visibility);
         }
     }
 

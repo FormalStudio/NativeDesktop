@@ -55,3 +55,4 @@
 0053-gpui-report-focus-a-view-keeps-itself-to-accessibili.patch
 0054-gpui-open-a-window-as-the-child-of-one-of-the-app-s-.patch
 0055-gpui-say-whether-a-trackpad-reports-the-lift.patch
+0056-gpui-open-a-window-whose-Wayland-surface-role-is-the.patch

@@ -372,7 +372,7 @@ pub struct Output {
 }
 
 pub(crate) struct WaylandClientState {
-    serial_tracker: SerialTracker,
+    pub(super) serial_tracker: SerialTracker,
     globals: Globals,
     pub gpu_context: GpuContext,
     pub compositor_gpu: Option<CompositorGpuHint>,
@@ -633,6 +633,10 @@ impl WaylandClientStatePtr {
     /// Returns the client, or `None` if it was dropped, for example by a switch to headless mode.
     pub fn try_get_client(&self) -> Option<Rc<RefCell<WaylandClientState>>> {
         self.0.upgrade()
+    }
+
+    pub fn window(&self, surface_id: &ObjectId) -> Option<WaylandWindowStatePtr> {
+        get_window(&mut self.try_get_client()?.borrow_mut(), surface_id)
     }
 
     /// The only output, when exactly one is connected.

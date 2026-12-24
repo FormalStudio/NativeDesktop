@@ -1,0 +1,470 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Thu, 24 Dec 2026 10:23:02 +0000
+Subject: [PATCH] gpui: open a window whose Wayland surface role is the
+ application's
+
+---
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 4d4fb9b397..bed3ea4e30 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -7,6 +7,9 @@ mod platform_info;
+ #[expect(missing_docs)]
+ pub mod layer_shell;
+ 
++#[cfg(all(target_os = "linux", feature = "wayland"))]
++pub mod surface_role;
++
+ /// Types for configuring parent-anchored popup windows such as menus, dropdowns and tooltips.
+ pub mod popup;
+ 
+@@ -3026,6 +3029,11 @@ pub enum WindowKind {
+     #[cfg(all(target_os = "linux", feature = "wayland"))]
+     LayerShell(layer_shell::LayerShellOptions),
+ 
++    /// A Wayland window whose surface role is the application's, for protocols between an
++    /// application and its own compositor. Made with `gpui_linux::surface_role`.
++    #[cfg(all(target_os = "linux", feature = "wayland"))]
++    SurfaceRole(surface_role::SurfaceRole),
++
+     /// A window that appears on top of its parent window and blocks interaction with it
+     /// until the modal window is closed
+     Dialog,
+diff --git a/crates/gpui/src/platform/surface_role.rs b/crates/gpui/src/platform/surface_role.rs
+new file mode 100644
+index 0000000000..c224005843
+--- /dev/null
++++ b/crates/gpui/src/platform/surface_role.rs
+@@ -0,0 +1,51 @@
++//! Windows whose Wayland surface role comes from the application.
++
++use std::{any::Any, fmt, rc::Rc};
++
++use crate::SharedString;
++
++/// A surface role GPUI has no protocol for, carried by [`WindowKind::SurfaceRole`]. The Wayland
++/// platform makes these from a constructor for the role's protocol object, see
++/// `gpui_linux::surface_role`.
++///
++/// [`WindowKind::SurfaceRole`]: crate::WindowKind::SurfaceRole
++#[derive(Clone)]
++pub struct SurfaceRole {
++    name: SharedString,
++    constructor: Rc<dyn Any>,
++}
++
++impl SurfaceRole {
++    /// `constructor` is the platform's own type, which GPUI passes through.
++    #[doc(hidden)]
++    pub fn new(name: impl Into<SharedString>, constructor: Rc<dyn Any>) -> Self {
++        Self {
++            name: name.into(),
++            constructor,
++        }
++    }
++
++    /// What the application calls the role, for logs and errors.
++    pub fn name(&self) -> &SharedString {
++        &self.name
++    }
++
++    #[doc(hidden)]
++    pub fn constructor(&self) -> &dyn Any {
++        &*self.constructor
++    }
++}
++
++impl fmt::Debug for SurfaceRole {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_tuple("SurfaceRole").field(&self.name).finish()
++    }
++}
++
++impl PartialEq for SurfaceRole {
++    fn eq(&self, other: &Self) -> bool {
++        Rc::ptr_eq(&self.constructor, &other.constructor)
++    }
++}
++
++impl Eq for SurfaceRole {}
+diff --git a/crates/gpui_linux/src/gpui_linux.rs b/crates/gpui_linux/src/gpui_linux.rs
+index 23d735e3ef..56cc0be950 100644
+--- a/crates/gpui_linux/src/gpui_linux.rs
++++ b/crates/gpui_linux/src/gpui_linux.rs
+@@ -3,4 +3,4 @@ mod linux;
+ 
+ pub use linux::{current_platform, linux_platform};
+ #[cfg(feature = "wayland")]
+-pub use linux::set_toplevel_tag;
++pub use linux::{SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject, set_toplevel_tag, surface_role};
+diff --git a/crates/gpui_linux/src/linux.rs b/crates/gpui_linux/src/linux.rs
+index df59255784..e70955aff8 100644
+--- a/crates/gpui_linux/src/linux.rs
++++ b/crates/gpui_linux/src/linux.rs
+@@ -26,7 +26,7 @@ pub(crate) use text_system::*;
+ #[cfg(feature = "wayland")]
+ pub(crate) use wayland::*;
+ #[cfg(feature = "wayland")]
+-pub use wayland::set_toplevel_tag;
++pub use wayland::{SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject, set_toplevel_tag, surface_role};
+ #[cfg(feature = "x11")]
+ pub(crate) use x11::*;
+ 
+diff --git a/crates/gpui_linux/src/linux/wayland.rs b/crates/gpui_linux/src/linux/wayland.rs
+index 4d66596ff7..ddf0c31a65 100644
+--- a/crates/gpui_linux/src/linux/wayland.rs
++++ b/crates/gpui_linux/src/linux/wayland.rs
+@@ -6,12 +6,14 @@ mod frame;
+ mod gtk_shell;
+ mod popup;
+ mod serial;
++mod surface_role;
+ mod window;
+ 
+ /// Contains Types for configuring layer_shell surfaces.
+ pub mod layer_shell;
+ 
+ pub(crate) use client::*;
++pub use surface_role::{SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject, surface_role};
+ pub use window::set_toplevel_tag;
+ 
+ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
+index 1f6a2a31d6..9874b7b959 100644
+--- a/crates/gpui_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_linux/src/linux/wayland/client.rs
+@@ -372,7 +372,7 @@ pub struct Output {
+ }
+ 
+ pub(crate) struct WaylandClientState {
+-    serial_tracker: SerialTracker,
++    pub(super) serial_tracker: SerialTracker,
+     globals: Globals,
+     pub gpu_context: GpuContext,
+     pub compositor_gpu: Option<CompositorGpuHint>,
+@@ -635,6 +635,10 @@ impl WaylandClientStatePtr {
+         self.0.upgrade()
+     }
+ 
++    pub fn window(&self, surface_id: &ObjectId) -> Option<WaylandWindowStatePtr> {
++        get_window(&mut self.try_get_client()?.borrow_mut(), surface_id)
++    }
++
+     /// The only output, when exactly one is connected.
+     pub fn sole_output(&self) -> Option<(ObjectId, Output)> {
+         let client = self.try_get_client()?;
+diff --git a/crates/gpui_linux/src/linux/wayland/surface_role.rs b/crates/gpui_linux/src/linux/wayland/surface_role.rs
+new file mode 100644
+index 0000000000..53b429508c
+--- /dev/null
++++ b/crates/gpui_linux/src/linux/wayland/surface_role.rs
+@@ -0,0 +1,117 @@
++use std::rc::Rc;
++
++use gpui::{ForegroundExecutor, Pixels, PlatformInput, SharedString, Size, WindowKind, WindowVisibility};
++use wayland_backend::client::ObjectId;
++use wayland_client::protocol::{wl_output::WlOutput, wl_surface::WlSurface};
++use wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
++
++use super::{WaylandClientStatePtr, serial::SerialKind, window::WaylandWindowStatePtr};
++
++/// The protocol object that gives a window's `wl_surface` its role. GPUI makes the requests every
++/// role has; the application keeps the object too and makes the rest of its requests itself.
++pub trait SurfaceRoleObject {
++    /// Asks for the size of a [`gpui::Window::resize`], before the commit that takes it. The first
++    /// size is the constructor's to ask for, and a configure's is not repeated here.
++    fn set_size(&self, size: Size<Pixels>);
++
++    /// Acknowledges a [`SurfaceRoleEvents::configure`]; the window's next commit answers it.
++    fn ack_configure(&self, serial: u32);
++
++    /// Gives `popup` this surface as its parent, which `xdg_surface.get_popup` leaves to other
++    /// protocols. Without it, the window cannot have [`WindowKind::AnchoredPopup`] children.
++    fn adopt_popup(&self, _popup: &XdgPopup) -> anyhow::Result<()> {
++        anyhow::bail!("this surface role has no popups")
++    }
++
++    /// The window is going away. Called before its `wl_surface` is destroyed.
++    fn destroy(&self);
++}
++
++/// What a role's constructor gets, before the surface's first commit.
++pub struct SurfaceRoleContext {
++    /// The window's surface. An event queue the application makes on its connection
++    /// (`Connection::from_backend`) is read along with GPUI's own, so a task that awaits
++    /// `EventQueue::poll_dispatch_pending` needs no polling.
++    pub surface: WlSurface,
++    /// The output of [`gpui::WindowOptions::display_id`].
++    pub output: Option<WlOutput>,
++    /// The size of [`gpui::WindowOptions::window_bounds`].
++    pub size: Size<Pixels>,
++    /// Takes the role's events to the window.
++    pub events: SurfaceRoleEvents,
++}
++
++/// Takes the events of a role's protocol object to its window. Each call is handled in a task of
++/// its own, in order, so it is safe from anywhere on the main thread. Calls after the window is
++/// gone do nothing.
++#[derive(Clone)]
++pub struct SurfaceRoleEvents {
++    client: WaylandClientStatePtr,
++    surface: ObjectId,
++    executor: ForegroundExecutor,
++}
++
++impl SurfaceRoleEvents {
++    pub(super) fn new(client: WaylandClientStatePtr, surface: ObjectId, executor: ForegroundExecutor) -> Self {
++        Self {
++            client,
++            surface,
++            executor,
++        }
++    }
++
++    /// The compositor wants the window drawn, at `size` if it gives one. The window draws nothing
++    /// before the first of these.
++    pub fn configure(&self, serial: u32, size: Option<Size<Pixels>>) {
++        self.send(move |window| window.handle_role_configure(serial, size));
++    }
++
++    /// Whether anyone can see the window, which is taken to be visible until this says otherwise.
++    pub fn visibility(&self, visibility: WindowVisibility) {
++        self.send(move |window| window.set_visibility(visibility));
++    }
++
++    /// Input that arrives through the role's protocol instead of the seat, such as keys while
++    /// another window has the keyboard. A key's text goes to the focused input handler, as a key
++    /// of the seat's does.
++    pub fn input(&self, input: PlatformInput) {
++        self.send(move |window| window.handle_input(input));
++    }
++
++    /// The compositor has no more use for the window, which closes.
++    pub fn closed(&self) {
++        self.send(|window| window.close());
++    }
++
++    /// The serial of the last pointer press, for requests that need one, such as starting a drag.
++    pub fn press_serial(&self) -> Option<u32> {
++        let client = self.client.try_get_client()?;
++        let serial = client.try_borrow().ok()?.serial_tracker.get(SerialKind::MousePress);
++        Some(serial.as_raw()).filter(|serial| *serial != 0)
++    }
++
++    fn send(&self, event: impl FnOnce(WaylandWindowStatePtr) + 'static) {
++        let (client, surface) = (self.client.clone(), self.surface.clone());
++        self.executor
++            .spawn(async move {
++                if let Some(window) = client.window(&surface) {
++                    event(window);
++                }
++            })
++            .detach();
++    }
++}
++
++pub(super) type SurfaceRoleConstructor =
++    Box<dyn Fn(SurfaceRoleContext) -> anyhow::Result<Box<dyn SurfaceRoleObject>>>;
++
++/// A window kind for a surface role GPUI has no protocol for. `constructor` runs when the window
++/// opens and gives its surface the role; `name` is for logs and errors. Other platforms, and X11,
++/// refuse the window.
++pub fn surface_role(
++    name: impl Into<SharedString>,
++    constructor: impl Fn(SurfaceRoleContext) -> anyhow::Result<Box<dyn SurfaceRoleObject>> + 'static,
++) -> WindowKind {
++    let constructor: SurfaceRoleConstructor = Box::new(constructor);
++    WindowKind::SurfaceRole(gpui::surface_role::SurfaceRole::new(name, Rc::new(constructor)))
++}
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+index cc6b25fc9f..905e8da6f6 100644
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -7,6 +7,7 @@ use std::{
+     time::Instant,
+ };
+ 
++use anyhow::Context as _;
+ use calloop::ping::Ping;
+ use collections::{FxHashMap, HashMap};
+ use futures::channel::oneshot::Receiver;
+@@ -33,7 +34,9 @@ use wayland_protocols::{
+ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
+ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
+ 
+-use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::SerialKind};
++use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::SerialKind,
++    surface_role::{SurfaceRoleConstructor, SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject},
++};
+ use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
+ use gpui::{
+     AnyWindowHandle, BackdropSource, Bounds, Capslock, ClientFrame, Corners, Decorations, DevicePixels, ExternalDragPayload,
+@@ -409,6 +412,7 @@ pub enum WaylandSurfaceState {
+     Xdg(WaylandXdgSurfaceState),
+     LayerShell(WaylandLayerSurfaceState),
+     Popup(WaylandPopupSurfaceState),
++    Role(Box<dyn SurfaceRoleObject>),
+ }
+ 
+ impl WaylandSurfaceState {
+@@ -419,7 +423,23 @@ impl WaylandSurfaceState {
+         parent: Option<WaylandWindowStatePtr>,
+         popup_grab: Option<(u32, wl_seat::WlSeat)>,
+         target_output: Option<wl_output::WlOutput>,
++        client: &WaylandClientStatePtr,
+     ) -> anyhow::Result<Self> {
++        if let WindowKind::SurfaceRole(role) = &params.kind {
++            let constructor = role
++                .constructor()
++                .downcast_ref::<SurfaceRoleConstructor>()
++                .with_context(|| format!("surface role {:?} was not made for Wayland", role.name()))?;
++            let object = constructor(SurfaceRoleContext {
++                surface: surface.clone(),
++                output: target_output,
++                size: params.bounds.size,
++                events: SurfaceRoleEvents::new(client.clone(), surface.id(), globals.executor.clone()),
++            })
++            .with_context(|| format!("surface role {:?}", role.name()))?;
++            return Ok(WaylandSurfaceState::Role(object));
++        }
++
+         // For layer_shell windows, create a layer surface instead of an xdg surface
+         if let WindowKind::LayerShell(options) = &params.kind {
+             let Some(layer_shell) = globals.layer_shell.as_ref() else {
+@@ -484,8 +504,18 @@ impl WaylandSurfaceState {
+                 .get_xdg_surface(&surface, &globals.qh, surface.id());
+ 
+             // A layer-shell parent takes a null xdg parent and is attached via the layer
+-            // surface. Every other surface kind has an xdg_surface to parent to directly.
+-            let xdg_popup = if let Some(parent_layer_surface) = parent.layer_surface() {
++            // surface, one with a role of the application's via that. Every other surface kind has
++            // an xdg_surface to parent to directly.
++            let xdg_popup = if let WaylandSurfaceState::Role(role) = &parent.state.borrow().surface_state {
++                let xdg_popup = xdg_surface.get_popup(None, &positioner, &globals.qh, surface.id());
++                if let Err(error) = role.adopt_popup(&xdg_popup) {
++                    positioner.destroy();
++                    xdg_popup.destroy();
++                    xdg_surface.destroy();
++                    return Err(error);
++                }
++                xdg_popup
++            } else if let Some(parent_layer_surface) = parent.layer_surface() {
+                 let xdg_popup = xdg_surface.get_popup(None, &positioner, &globals.qh, surface.id());
+                 parent_layer_surface.get_popup(&xdg_popup);
+                 xdg_popup
+@@ -680,6 +710,7 @@ impl WaylandSurfaceState {
+             WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
+                 xdg_surface.ack_configure(serial);
+             }
++            WaylandSurfaceState::Role(role) => role.ack_configure(serial),
+         }
+     }
+ 
+@@ -707,7 +738,7 @@ impl WaylandSurfaceState {
+             WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
+                 Some(xdg_surface)
+             }
+-            WaylandSurfaceState::LayerShell(_) => None,
++            WaylandSurfaceState::LayerShell(_) | WaylandSurfaceState::Role(_) => None,
+         }
+     }
+ 
+@@ -733,6 +764,7 @@ impl WaylandSurfaceState {
+             WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
+                 xdg_surface.set_window_geometry(x, y, width, height);
+             }
++            WaylandSurfaceState::Role(role) => role.set_size(size(px(width as f32), px(height as f32))),
+         }
+     }
+ 
+@@ -838,6 +870,7 @@ impl WaylandSurfaceState {
+                 xdg_popup.destroy();
+                 xdg_surface.destroy();
+             }
++            WaylandSurfaceState::Role(role) => role.destroy(),
+         }
+     }
+ }
+@@ -1025,12 +1058,16 @@ impl WaylandWindowState {
+         .map(|v| f32::from(v) as i32)
+         .map_size(|v| if v <= 0 { 1 } else { v });
+ 
+-        self.surface_state.set_geometry(
+-            window_geometry.origin.x,
+-            window_geometry.origin.y,
+-            window_geometry.size.width,
+-            window_geometry.size.height,
+-        );
++        // The compositor may answer a role's request for a size with a configure, so repeating a
++        // configure's size back to it would never end.
++        if !matches!(self.surface_state, WaylandSurfaceState::Role(_)) {
++            self.surface_state.set_geometry(
++                window_geometry.origin.x,
++                window_geometry.origin.y,
++                window_geometry.size.width,
++                window_geometry.size.height,
++            );
++        }
+         self.committed = (window_geometry.size.map(|v| px(v as f32)), self.bounds.size);
+     }
+ 
+@@ -1208,7 +1245,9 @@ impl WaylandWindow {
+             parent.clone(),
+             popup_grab,
+             target_output,
+-        )?;
++            &client,
++        )
++        .inspect_err(|_| surface.destroy())?;
+ 
+         if let Some(fractional_scale_manager) = globals.fractional_scale_manager.as_ref() {
+             fractional_scale_manager.get_fractional_scale(&surface, &globals.qh, surface.id());
+@@ -1755,6 +1794,32 @@ impl WaylandWindowStatePtr {
+         }
+     }
+ 
++    /// A configure of a role of the application's.
++    pub fn handle_role_configure(&self, serial: u32, size: Option<Size<Pixels>>) {
++        let mut state = self.state.borrow_mut();
++        state.in_progress_configure = Some(InProgressConfigure {
++            size,
++            fullscreen: false,
++            maximized: false,
++            resizing: false,
++            visibility: state.visibility,
++            tiling: Tiling::default(),
++        });
++        drop(state);
++        self.handle_xdg_surface_event(xdg_surface::Event::Configure { serial });
++    }
++
++    /// The visibility of a role of the application's, which its configures do not carry.
++    pub fn set_visibility(&self, visibility: WindowVisibility) {
++        let changed = {
++            let mut state = self.state.borrow_mut();
++            std::mem::replace(&mut state.visibility, visibility) != visibility
++        };
++        if changed {
++            self.report_visibility(visibility);
++        }
++    }
++
+     // Returns `true` if the popup should be closed.
+     pub fn handle_popup_event(&self, event: xdg_popup::Event) -> bool {
+         match event {
+diff --git a/crates/gpui_linux/src/linux/x11/window.rs b/crates/gpui_linux/src/linux/x11/window.rs
+index a7fbd7f8c9..420bbc114d 100644
+--- a/crates/gpui_linux/src/linux/x11/window.rs
++++ b/crates/gpui_linux/src/linux/x11/window.rs
+@@ -509,6 +509,10 @@ impl X11WindowState {
+         if let WindowKind::AnchoredPopup(_) = params.kind {
+             return Err(PopupNotSupportedError.into());
+         }
++        #[cfg(all(target_os = "linux", feature = "wayland"))]
++        if let WindowKind::SurfaceRole(role) = &params.kind {
++            anyhow::bail!("surface role {:?} needs a Wayland session", role.name());
++        }
+ 
+         let x_screen_index = params
+             .display_id

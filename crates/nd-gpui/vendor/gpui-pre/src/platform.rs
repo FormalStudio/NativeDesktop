@@ -7,6 +7,9 @@ mod platform_info;
 #[expect(missing_docs)]
 pub mod layer_shell;
 
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub mod surface_role;
+
 /// Types for configuring parent-anchored popup windows such as menus, dropdowns and tooltips.
 pub mod popup;
 
@@ -3025,6 +3028,11 @@ pub enum WindowKind {
     /// docks, notifications or wallpapers.
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     LayerShell(layer_shell::LayerShellOptions),
+
+    /// A Wayland window whose surface role is the application's, for protocols between an
+    /// application and its own compositor. Made with `gpui_linux::surface_role`.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    SurfaceRole(surface_role::SurfaceRole),
 
     /// A window that appears on top of its parent window and blocks interaction with it
     /// until the modal window is closed
