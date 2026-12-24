@@ -254,7 +254,13 @@ pub(crate) struct Picker {
     /// The emoji under the pointer, which the footer names.
     pointed: Option<usize>,
     tone: SkinTone,
+    /// The emoji the app has now, in its own tone until the user picks another.
+    selected: Option<&'static Emoji>,
+    /// The app's own list of the emoji used last.
+    recents: Option<Vec<&'static Emoji>>,
     tones_open: bool,
+    /// The user picked a tone in this picker.
+    tone_set: bool,
     /// The tone the keyboard is on, an index into `TONES`, while it is in the tone row.
     tone_hot: Option<usize>,
     items: Rc<Vec<&'static Emoji>>,
@@ -262,22 +268,55 @@ pub(crate) struct Picker {
 }
 
 impl Picker {
-    pub fn new() -> Self {
-        let (tone, has_recent) = with_recents(|r| (r.tone, !r.emoji.is_empty()));
-        let tab = if has_recent { Tab::Recent } else { Tab::Group(Group::SmileysAndEmotion) };
+    /// `recents` stands in for the list nd's apps share.
+    pub fn new(selected: Option<&str>, recents: Option<&[SharedString]>) -> Self {
+        let selected = selected.and_then(nd_components::emoji::lookup);
+        let recents = recents.map(|list| {
+            let mut out: Vec<&'static Emoji> = Vec::new();
+            for e in list.iter().filter_map(|e| nd_components::emoji::lookup(e)) {
+                if !out.iter().any(|seen| base(seen) == base(e)) {
+                    out.push(e);
+                }
+            }
+            out
+        });
+        let (tone, shared) = with_recents(|r| (r.tone, r.list()));
+        let recent = recents.as_ref().unwrap_or(&shared);
+        let tab = match selected {
+            Some(e) if !recent.iter().any(|r| base(r) == base(e)) => Tab::Group(e.group()),
+            None if recent.is_empty() => Tab::Group(Group::SmileysAndEmotion),
+            _ => Tab::Recent,
+        };
         let mut p = Self {
             query: String::new(),
             tab,
             highlight: None,
             pointed: None,
             tone,
+            selected,
+            recents,
             tones_open: false,
+            tone_set: false,
             tone_hot: None,
             items: Rc::default(),
             scroll: UniformListScrollHandle::new(),
         };
         p.refresh();
+        if let Some(at) = p.selected_at() {
+            p.scroll.scroll_to_item(at / COLUMNS, ScrollStrategy::Center);
+        }
         p
+    }
+
+    /// Where the selected emoji is among those showing.
+    fn selected_at(&self) -> Option<usize> {
+        let selected = self.selected?;
+        self.items.iter().position(|e| self.shown(e) == selected)
+    }
+
+    /// The name of the selected emoji, while it shows.
+    pub fn selected(&self) -> Option<&'static str> {
+        self.selected_at().map(|at| self.items[at].name())
     }
 
     fn refresh(&mut self) {
@@ -285,7 +324,7 @@ impl Picker {
             search(&self.query)
         } else {
             match self.tab {
-                Tab::Recent => with_recents(|r| r.list()),
+                Tab::Recent => self.recents.clone().unwrap_or_else(|| with_recents(|r| r.list())),
                 Tab::Group(g) => group(g),
             }
         };
@@ -295,8 +334,12 @@ impl Picker {
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
-    /// Recents show the tone they were used in; everything else the chosen tone.
+    /// Recents show the tone they were used in, the selected emoji the one it has, and everything
+    /// else the chosen tone.
     fn shown(&self, e: &'static Emoji) -> &'static Emoji {
+        if let Some(selected) = self.selected.filter(|s| !self.tone_set && base(s) == base(e)) {
+            return selected;
+        }
         if self.query.is_empty() && self.tab == Tab::Recent { e } else { toned(e, self.tone) }
     }
 
@@ -313,7 +356,7 @@ impl Picker {
         }
         let next = match self.highlight {
             Some(h) => (h as isize + by).clamp(0, n as isize - 1) as usize,
-            None => 0,
+            None => self.selected_at().unwrap_or(0),
         };
         self.highlight = Some(next);
         self.pointed = None;
@@ -342,6 +385,7 @@ impl Picker {
 
     fn set_tone(&mut self, tone: SkinTone) {
         self.tone = tone;
+        self.tone_set = true;
         self.tones_open = false;
         self.tone_hot = None;
         with_recents(|r| {
@@ -364,6 +408,18 @@ impl Picker {
             }
         }
         Some(())
+    }
+
+    /// Whether `key` chooses or closes something, rather than moving or typing.
+    pub fn answers(&self, key: &str) -> bool {
+        matches!(key, "enter" | "escape") || (key == "space" && self.tone_hot.is_some())
+    }
+
+    /// Records `emoji` as used, unless the app keeps its own list.
+    pub fn used(&self, emoji: &str) {
+        if self.recents.is_none() {
+            used(emoji);
+        }
     }
 
     pub fn key(&mut self, ks: &Keystroke) -> Outcome {
@@ -632,16 +688,17 @@ pub(crate) fn popover(
             .into_any_element()
     } else {
         let rows = items.len().div_ceil(COLUMNS);
-        let (highlight, show_tone) = (picker.highlight, picker.query.is_empty() && picker.tab == Tab::Recent);
-        let (tone, focused) = (picker.tone, picker.highlight.filter(|_| picker.tone_hot.is_none()));
+        let (highlight, selected) = (picker.highlight, picker.selected_at());
+        let shown: Vec<&'static Emoji> = items.iter().map(|e| picker.shown(e)).collect();
+        let focused = highlight.filter(|_| picker.tone_hot.is_none());
         let (with, pick) = (host.with.clone(), host.pick.clone());
         uniform_list("nd-emoji-grid", rows, move |range, _, _| {
             range
                 .map(|row| {
                     let start = row * COLUMNS;
-                    let end = (start + COLUMNS).min(items.len());
+                    let end = (start + COLUMNS).min(shown.len());
                     (start..end).fold(div().flex().flex_row(), |line, i| {
-                        let e = if show_tone { items[i] } else { toned(items[i], tone) };
+                        let e = shown[i];
                         let (with, pick) = (with.clone(), pick.clone());
                         line.child(
                             div()
@@ -653,6 +710,9 @@ pub(crate) fn popover(
                                 .rounded(look.radius)
                                 .text_size(px(22.))
                                 .cursor(look.cursor)
+                                .when(selected == Some(i), |d| {
+                                    d.bg(look.fill_active).aria_toggled(crate::a11y::toggled(true))
+                                })
                                 .when(highlight == Some(i), |d| d.bg(look.selection))
                                 .hover(move |s| s.bg(look.fill_hover))
                                 .role(gpui::Role::ListBoxOption)
@@ -884,7 +944,7 @@ mod tests {
 
     fn picker() -> Picker {
         RECENTS.with(|cell| *cell.borrow_mut() = Some(Recents::default()));
-        Picker::new()
+        Picker::new(None, None)
     }
 
     #[test]
@@ -946,6 +1006,40 @@ mod tests {
         assert_eq!(p.tab, Tab::Recent);
         assert!(p.items.is_empty());
         assert!(matches!(p.key(&key("enter")), Outcome::Handled), "nothing to pick");
+    }
+
+    #[test]
+    fn an_app_can_bring_its_own_recents() {
+        picker();
+        used("\u{1f408}");
+        let own = ["\u{1f389}", "no emoji", "\u{2764}", "\u{1f389}"].map(SharedString::from);
+        let p = Picker::new(None, Some(&own));
+        assert_eq!((p.tab, strs(&p.items)), (Tab::Recent, vec!["\u{1f389}", "\u{2764}\u{fe0f}"]), "in its order");
+        p.used("\u{1f600}");
+        assert_eq!(strs(&with_recents(|r| r.list())), ["\u{1f408}"], "the shared list stays as it was");
+        assert_eq!(Picker::new(None, Some(&[])).tab, Tab::Group(Group::SmileysAndEmotion));
+    }
+
+    #[test]
+    fn the_selected_emoji_shows_in_its_tone_until_the_user_picks_one() {
+        RECENTS.with(|cell| *cell.borrow_mut() = Some(Recents::default()));
+        let thumb = "\u{1f44d}\u{1f3fd}";
+        let mut p = Picker::new(Some(thumb), None);
+        assert_eq!(p.tab, Tab::Group(Group::PeopleAndBody), "it opens where the emoji is");
+        assert_eq!((p.selected(), p.highlight), (Some("thumbs up"), None));
+        p.key(&key("down"));
+        assert_eq!(p.highlighted(), Some("thumbs up"), "the arrows start from it");
+        assert!(matches!(p.key(&key("enter")), Outcome::Pick(e) if e == thumb));
+        p.set_tone(SkinTone::Dark);
+        assert_eq!(p.selected(), None, "in another tone it is another emoji");
+        assert!(matches!(p.key(&key("enter")), Outcome::Pick("\u{1f44d}\u{1f3ff}")));
+
+        RECENTS.with(|cell| *cell.borrow_mut() = Some(Recents::default()));
+        used("\u{1f389}");
+        assert_eq!(Picker::new(Some("\u{1f389}"), None).tab, Tab::Recent);
+        let heart = Picker::new(Some("\u{2764}"), None);
+        assert_eq!((heart.tab, heart.selected()), (Tab::Group(Group::SmileysAndEmotion), Some("red heart")));
+        assert_eq!(Picker::new(Some("no emoji"), None).selected(), None);
     }
 
     #[test]

@@ -73,6 +73,20 @@ path. Put the `on_action` handlers on the window's root element.
 an `NSMenu`. On other platforms, it's a drawn menu in the overlay layer. Notes attaches one to each
 row of its list in [note_list.rs](../../../examples/notes/src/note_list.rs).
 
+`heading` titles the items under it, up to the next separator. A `MenuItem` with `.checked(on)` is a
+toggle, and with `.radio(on)` one choice of several.
+
+`.app_icon(name)` puts an app's icon before a label, from the `Icon=` of its desktop file: a name in
+the icon theme, a Flatpak export or an absolute path. The theme's generic app icon stands in for a
+missing one. `.image(..)` takes a `MenuImage::Themed(name)` or any `ImageSource`. The picture is
+16 px and keeps its own colors, so save it for things that have one, such as apps and files. GNOME
+shows no icon beside a plain command, so `Icon` symbols set on an item stay hidden on Adwaita.
+
+On Adwaita, a menu follows GTK. A submenu takes the place of the menu, under a row that leads back,
+and opens by a click, Enter or Right. Escape closes the whole menu, and Space changes a toggle
+without closing it. On the other presets, a submenu opens beside its row when the pointer rests on
+it, and Escape closes one level.
+
 `buttons` adds a row of small icon or emoji buttons, such as the quick reactions at the top of a
 message's menu:
 
@@ -100,12 +114,68 @@ closes without a choice. Linux, Windows, and the web draw the picker: GNOME's em
 layout on Adwaita, the Windows emoji panel's on Fluent. It has categories, the emoji used last,
 and skin tones. Typing searches, the arrow keys move through the grid, Tab changes the category,
 and Up from the top row reaches the skin tones. macOS opens the system Character Viewer at the
-same place, which positions itself and ignores `.placement(..)`. It doesn't report being closed, so
-there `None` arrives when the focus moves or the user types on.
+same place, which positions itself and ignores `.placement(..)`. When the user closes it, the
+callback gets `None` and the focus goes back to where it was.
+
+`.selected(emoji)` takes the emoji the app has now, or `None`. The picker opens on it and shows it as
+selected. If the user chooses it again, the callback gets the same text you passed, so you can
+compare the two and remove the reaction. The Character Viewer on macOS can't show a selection, but
+the callback works the same.
+
+`.recents(list)` shows your app's own recent emoji under **Recently Used**, in the order you give,
+such as by how often each one is used. Without it, the picker shows the list that all nd apps share.
+With it, a pick isn't added to that shared list. The Character Viewer on macOS keeps its own.
 
 A dialog, palette, or overlay that opens while the picker is up closes it, with `None`.
 
+To close an open context menu or emoji picker from code, call `window.dismiss_menus(cx)`, or
+`nd::chrome::dismiss_menus(cx, window_id)` where you have only the window's ID. Use it when the
+thing they were opened for is no longer valid. No menu item runs, and the picker's callback gets
+`None`. Tooltips, popovers and the lists of selects and combo boxes stay open. On macOS, the
+Character Viewer itself stays open, because only the
+user can close it. It doesn't cover the picker a text area opens at its caret.
+
+On Linux, Windows, and the web, a menu from `.context_menu(..)` closes by itself when its element
+leaves the window, such as a message that was deleted. So do the menus of source list rows and tabs,
+and a picker that opened in place of any of them. A list row that only scrolled out of view still
+counts as there. A source list row whose parent collapsed doesn't. A picker opened at an element with `emoji_picker(id)` stays, because the element can be a
+button that shows only on hover.
+
 A text area opens the picker at its caret with `text_area(..).emoji_picker(..)`.
+
+## Place something at an element
+
+`nd_components::services::show_context_menu(cx, window_id, node, x, y, menu)` counts `x` and `y` from the element's own top-left
+corner, so `(0., height)` hangs the menu under it.
+
+`cx.node_with_id(window, id)` returns the node and its frame, but the frame's origin is relative to
+the element's parent. Use only its size. For bounds in the window's coordinates, look the node up in
+the semantic tree: `cx.semantic_window(window)?.root.find(node)?.bounds`.
+
+## Held keys
+
+A key that repeats because the user holds it down moves the highlight, but it never chooses
+anything in a drawn menu, alert, emoji picker, or command palette. Enter held on a menu item runs
+the item once and doesn't confirm the alert that the item opens.
+
+It works the other way too. The Return, Space, or Escape that closes a menu, alert, picker, or
+palette doesn't reach the field under it until the user lets go and presses it again.
+
+In an alert, Return presses the first plain button, or Cancel when the only other choice is
+destructive. When every button is destructive, it presses nothing. To give Return to a destructive
+button, name it with `.default_button(index)`.
+
+Escape presses Cancel. In an alert without one, it presses the only button that isn't destructive,
+such as a single OK. When there is no such button or more than one, as with Save and Don't Save, it
+does nothing, so give those alerts a Cancel.
+
+The callback of an alert gets `AlertResponse::Button(index)` for the button the user pressed. It gets
+`AlertResponse::Dismissed` if the alert ended without a press, such as when its window closed.
+
+Return held down in a text field or composer submits once. On the web, an on-screen keyboard doesn't
+report that a key is held, so each repeat of its Return key submits. On X11, some input methods take
+the Return that commits a candidate and send its repeats on without a time. If the user keeps that
+Return held down, the text can submit once.
 
 ## Input never leaks
 

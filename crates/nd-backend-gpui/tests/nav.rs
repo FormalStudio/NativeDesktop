@@ -59,6 +59,10 @@ fn settle(cx: &mut HeadlessAppContext, host: &GpuiHost) {
 struct Log {
     queries: Vec<String>,
     activated: Vec<String>,
+    /// Rows the app took out.
+    gone: Vec<&'static str>,
+    /// Puts row b in row a: shown when true, collapsed when false.
+    b_in_a: Option<bool>,
     cancels: u32,
     dismissed: Vec<(String, DismissReason)>,
 }
@@ -178,6 +182,15 @@ mod gate_m6 {
         assert_eq!(palette_node(&o).value.as_deref(), Some("trip to Lisbon"), "the first row's completion shows");
         press(&mut o, "tab");
         assert_eq!(o.log.borrow().queries.last().map(String::as_str), Some("trip to Lisbon"), "Tab accepts it");
+        let held = gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: Keystroke::parse("enter").expect("keystroke"),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        let handle = o.host.window_handle(o.window).expect("handle");
+        o.cx.update(|cx| handle.update(cx, |_, window, cx| window.dispatch_event(held, cx).propagate)).expect("window");
+        settle(&mut o.cx, &o.host);
+        assert!(o.log.borrow().activated.is_empty(), "a Return that was already down runs nothing");
         press(&mut o, "enter");
         assert_eq!(o.log.borrow().activated, ["Trip to Lisbon"]);
         assert_eq!(palette_node(&o).expanded, Some(false), "the app closed it");
@@ -383,6 +396,35 @@ mod gate_m6 {
         assert!(paints.iter().any(|p| p.label == "Open b"), "the menu is the one built for b");
         let escape = Keystroke::parse("escape").expect("escape");
         cx.update(|cx| host.update(cx, |app| app.synthesize(window, &SyntheticInput::Key(escape)))).expect("posted");
+        settle(&mut cx, &host);
+
+        for (gone, stays) in [("c", true), ("b", false)] {
+            click(&mut cx, MouseButton::Right, row(1.));
+            assert!(host.backend().menu_open(window));
+            log.borrow_mut().gone.push(gone);
+            cx.update(|cx| host.update(cx, |app| app.refresh_window(window)));
+            settle(&mut cx, &host);
+            assert_eq!(host.backend().menu_open(window), stays, "b's menu once {gone} is gone");
+            log.borrow_mut().gone.clear();
+            let escape = Keystroke::parse("escape").expect("escape");
+            cx.update(|cx| host.update(cx, |app| app.synthesize(window, &SyntheticInput::Key(escape))))
+                .expect("posted");
+            cx.update(|cx| host.update(cx, |app| app.refresh_window(window)));
+            settle(&mut cx, &host);
+        }
+
+        for (expanded, stays) in [(true, true), (false, false)] {
+            log.borrow_mut().b_in_a = Some(expanded);
+            cx.update(|cx| host.update(cx, |app| app.refresh_window(window)));
+            settle(&mut cx, &host);
+            if expanded {
+                click(&mut cx, MouseButton::Right, row(1.));
+            }
+            assert_eq!(host.backend().menu_open(window), stays, "b's menu with a expanded: {expanded}");
+        }
+        assert_eq!(log.borrow().activated.last().map(String::as_str), Some("menu b"));
+        log.borrow_mut().b_in_a = None;
+        cx.update(|cx| host.update(cx, |app| app.refresh_window(window)));
         settle(&mut cx, &host);
 
         log.borrow_mut().activated.clear();
@@ -1016,8 +1058,14 @@ struct Sources {
 impl Render for Sources {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (menu_log, middle_log, action_log) = (self.log.clone(), self.log.clone(), self.log.clone());
+        let mut rows =
+            [source_node("a", "Alpha"), source_node("b", "Beta").actions(["add"]), source_node("c", "Gamma")];
+        if let Some(expanded) = self.log.borrow().b_in_a {
+            rows[0] = source_node("a", "Alpha").expanded(expanded);
+            rows[1] = source_node("b", "Beta").parent("a");
+        }
         source_tree("sources")
-            .nodes([source_node("a", "Alpha"), source_node("b", "Beta").actions(["add"]), source_node("c", "Gamma")])
+            .nodes(rows.into_iter().filter(|n| !self.log.borrow().gone.iter().any(|gone| n.id == *gone)))
             .actions([source_action("add", Icon::Plus).tooltip("Add Here")])
             .action_visibility(self.visibility)
             .selected(self.selected.clone())

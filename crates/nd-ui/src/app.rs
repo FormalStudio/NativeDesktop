@@ -723,7 +723,12 @@ impl App {
     }
 
     /// The node keyed `id` (`.id(..)`, or a widget's id) in `window` and its laid-out frame,
-    /// for anchoring a menu or popover to it from a handler.
+    /// for anchoring a menu or popover to it from a handler. The frame's origin is relative to its
+    /// parent, so only the size is of use for placing something at the node: a context menu's
+    /// `(x, y)` count from the node's own corner. For bounds in the window's coordinates, look the
+    /// node up in [`Self::semantic_window`] and read [`SemanticNode::bounds`].
+    ///
+    /// [`SemanticNode::bounds`]: nd_core::semantic::SemanticNode::bounds
     pub fn node_with_id(&self, window: WindowId, id: &str) -> Option<(NodeId, Option<nd_core::Rect>)> {
         let (node, frame) = self.windows.get(&window)?.tree.as_ref()?.keyed(id)?;
         Some((node, frame.or_else(|| self.backend.layout_frame(node))))

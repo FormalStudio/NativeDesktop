@@ -128,6 +128,9 @@ pub struct GpuiBackend {
     /// The button whose click the app is answering, by window, so a picker it asks for opens at
     /// that button. The window's next press or key clears it.
     pub(crate) invoker: Rc<RefCell<HashMap<WindowId, NodeId>>>,
+    /// The key that answered a menu, picker, palette or dialog, until it is let go
+    /// ([`crate::held_keys`]).
+    pub(crate) taken_key: Rc<RefCell<Option<String>>>,
     /// Windows showing access key tips ([`crate::access_keys`]).
     pub(crate) key_tips: crate::access_keys::Showing,
     /// Pointer input each native surface received, written by its paint-time listeners.
@@ -150,6 +153,7 @@ pub struct GpuiBackend {
     refresh_timers: Rc<RefCell<std::collections::HashSet<WindowId>>>,
     /// Each open overlay's subtree as last drawn, and the closed ones still animating out.
     pub(crate) overlay_exits: crate::overlay::Exits,
+    pub(crate) menu_icons: crate::menu_pictures::Found,
     /// Each window's lifted drag picture.
     pub(crate) drag_pictures: crate::drag_picture::Pictures,
     /// Per-node state of the drawn navigation widgets ([`crate::nav`]).
@@ -234,6 +238,7 @@ impl GpuiBackend {
             focus_requests: Rc::default(),
             platform_focus: Rc::default(),
             invoker: Rc::default(),
+            taken_key: Rc::default(),
             key_tips: Rc::default(),
             surface_counts: Rc::default(),
             deferred: Rc::default(),
@@ -246,6 +251,7 @@ impl GpuiBackend {
             scrollbars: crate::scrollbar::Scrollbars::default(),
             refresh_timers: Rc::default(),
             overlay_exits: crate::overlay::Exits::default(),
+            menu_icons: Rc::default(),
             drag_pictures: crate::drag_picture::Pictures::default(),
             drawn: Rc::default(),
             hidden_sidebars: Rc::default(),
@@ -742,6 +748,8 @@ impl Backend for GpuiBackend {
         assert_eq!(state.open, Some(window), "commit closes the open transaction");
         state.open = None;
         state.dirty.insert(window);
+        drop(state);
+        self.close_untied(window);
     }
 
     /// Never asked: GPUI lays out with its own Taffy (`retains_frames` is false).

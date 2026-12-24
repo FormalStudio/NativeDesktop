@@ -24,6 +24,7 @@ Sans 11). Stylesheet sources: [libadwaita 1.9.4 `src/stylesheet`](https://gitlab
 - [x] Progress bar: 8 px trough, 150 px minimum; spinner at 16 px over 1.2 s (forms golden next to controls reference)
 - [x] Toggle group (segmented): 10% group fill, bold toggles, active toggle white (dark: 20% white) under the toast shadow, 7% hover (forms golden next to controls reference)
 - [x] Menus and dropdown popovers: radius 15, 14% black edge and libadwaita's two shadows, 32 px rows, 10% hover and keyboard highlight (forms-menu golden next to the popover reference)
+- [x] Context menus against GTK 4.24 and libadwaita 1.10: rows, marks, shortcuts, headings, inline buttons, and submenus as pages that slide in (`menu-adwaita` and `menu-page-adwaita` goldens; [measurements and captures](linux-hig/menus/README.md))
 - [x] Overlay popovers open and close at once (GTK 4 has no popover animation); tooltips are 80% near-black with white text, radius 9 (`gpui_a_closed_popover_animates_out_then_is_gone`)
 - [x] Focus: buttons are tab stops with a 2 px accent-50% outline right outside; rings on every control settle in over 200 ms; a click leaves keyboard focus alone (forms-menu golden shows the dropdown ring; settling is off in goldens, which run with reduced motion)
 - [x] Text weights: bold and heavy text from a variable font (Adwaita Sans) draws at its weight instead of the 400 default instance (forms, nav and layout goldens: bold labels and headings, Fluent body text unchanged)
@@ -53,6 +54,7 @@ Sans 11). Stylesheet sources: [libadwaita 1.9.4 `src/stylesheet`](https://gitlab
 - Popover arrow: GTK points menus at their button; nd's popovers have no arrow yet.
 - Toast width: AdwToast sizes its title wider than its text; nd sizes the toast to its content.
 - Dialog spring (scale 0.8 to 1, damping 0.62) and toast exit (fade with scale 0.95): nd's dialogs and toasts leave at once.
+- Text weight: a label's ink is 10 to 18% heavier than GTK's in dark and 5 to 10% lighter in light, from the glyph blending all of nd's text shares.
 - Body text is 14 px; Adwaita Sans 11 pt is 14.67 px at 96 dpi. Changing the scale moves every golden of every lane, so it waits for a coordinated pass.
 - Contrast: libadwaita's suggested buttons put white on `#3584e4` (3.8:1) and dim text on a selected sidebar row (4.3:1). nd's appearance audit requires 4.5:1, so the suggested fill is `accent_fill` (darkened just enough), dim text on selected rows darkens slightly, and coloured text stays legible on its own 15% tint (dark destructive `#ff9b94` rather than `#ff938c`).
 - Sidebar header title: libadwaita's sidebar header bar carries the app's title (Files); nd puts the window title in the content header and leaves the sidebar header to the toggle and leading items.

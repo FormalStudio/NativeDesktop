@@ -6,7 +6,7 @@
 //! the window that asked and a bare scrim on the others, and each covered window takes no input
 //! but the dialog's. Every covered window's layer holds GPUI focus, so keys reach the dialog: Tab
 //! and Shift-Tab move between the buttons, Return and Space press the focused one (the default
-//! when it opens), Esc answers [`Alert::cancel_index`]. The answer reaches the app through
+//! when it opens), Esc presses [`Alert::cancel_index`]. The answer reaches the app through
 //! [`GpuiBackend::defer`], so `done` runs once, from the host's pump, never inside the GPUI
 //! event that chose it.
 //!
@@ -97,11 +97,6 @@ fn buttons(alert: &Alert) -> Vec<(SharedString, ButtonRole)> {
         return vec![("OK".into(), ButtonRole::Default)];
     }
     alert.buttons.iter().map(|b| (b.label.clone(), b.role)).collect()
-}
-
-/// The button Return presses when the alert opens: the first default one, else the first.
-pub fn default_button(alert: &Alert) -> usize {
-    alert.buttons.iter().position(|b| b.role == ButtonRole::Default).unwrap_or(0)
 }
 
 fn shadow() -> Vec<BoxShadow> {
@@ -307,7 +302,7 @@ pub fn alert_view(
         message = message.child(line(text.clone(), TextStyle::Body, theme.text.primary, &look));
     }
 
-    let default = default_button(alert);
+    let default = alert.default_index();
     let labels = buttons(alert);
     let stacked = labels.len() > 2;
     let mut row = div().flex().gap(s.md).px(s.xl).pb(s.xl);
@@ -316,7 +311,7 @@ pub fn alert_view(
     for (i, (label, role)) in labels.iter().enumerate() {
         let (fill, text, what) = match role {
             ButtonRole::Destructive => (theme.danger, theme.text_on(theme.danger), "destructive button"),
-            _ if i == default => (theme.accent, theme.text.on_accent, "suggested button"),
+            _ if Some(i) == default => (theme.accent, theme.text.on_accent, "suggested button"),
             // libadwaita's plain button: a tint of the card, which `surface.raised` is not on
             // a light overlay.
             _ => (theme.hover(surface), theme.text.primary, "button"),
@@ -365,8 +360,8 @@ pub fn alert_view(
 /// AdwAlertDialog (`_message-dialog.scss`): the dialog colour at radius 18 under libadwaita's
 /// dialog shadow, a `title-2` heading 32 px from the top with the body 10 px under it, 24 px
 /// sides, 9 px under the message and 12 px over the responses, and 44 px responses at radius 12,
-/// 12 px apart: plain responses as regular buttons, the default as a suggested one, destructive
-/// ones as red text on a red tint.
+/// 12 px apart: plain responses as regular buttons, the default one of them as suggested,
+/// destructive ones as red text on a red tint. A Cancel that Return presses stays regular.
 fn adw_alert(
     alert: &Alert,
     focused: Option<usize>,
@@ -395,7 +390,7 @@ fn adw_alert(
         marks.text(text, theme.text.primary, &under, size, weight);
         message = message.child(line(text.clone(), TextStyle::Body, theme.text.primary, &look));
     }
-    let default = default_button(alert);
+    let default = alert.default_index();
     let labels = buttons(alert);
     let stacked = labels.len() > 2;
     let mut row = div().flex().gap(px(12.)).px(px(24.)).pt(px(12.)).pb(px(24.));
@@ -404,7 +399,7 @@ fn adw_alert(
     for (i, (label, role)) in labels.iter().enumerate() {
         let (kind, what) = match role {
             ButtonRole::Destructive => (AdwButton::Destructive, "destructive button"),
-            _ if i == default => (AdwButton::Suggested, "suggested button"),
+            ButtonRole::Default if Some(i) == default => (AdwButton::Suggested, "suggested button"),
             _ => (AdwButton::Regular, "button"),
         };
         let fills = kind.fills(theme);
@@ -750,14 +745,14 @@ fn content_dialog_alert(
         marks.text(text, theme.text.primary, &under, size, weight);
         content = content.child(left_line(text.clone(), TextStyle::Body, theme.text.primary, &look));
     }
-    let default = default_button(alert);
+    let default = alert.default_index();
     let labels = buttons(alert);
     let stacked = labels.len() > 3;
     let mut row = div();
     row = if stacked { row.flex_col() } else { row.flex_row() };
     for (i, (label, _)) in labels.iter().enumerate() {
         let id = ElementId::NamedInteger("nd-alert-button".into(), i as u64);
-        let mut button = dialog.button(theme, &look, id, label, i == default, focused == Some(i), stacked, marks);
+        let mut button = dialog.button(theme, &look, id, label, Some(i) == default, focused == Some(i), stacked, marks);
         if let Some(on_input) = on_input.clone() {
             button = button.on_click(move |_, window, cx| on_input(DialogInput::Press(i), window, cx));
         }
@@ -859,7 +854,7 @@ enum Content {
     Alert {
         alert: Alert,
         done: Option<AlertCallback>,
-        focused: usize,
+        focused: Option<usize>,
         /// Tab moved the focus, so the ring shows.
         keyboard: bool,
     },
@@ -929,23 +924,22 @@ impl GpuiBackend {
         self.state.borrow().windows.keys().copied().collect()
     }
 
-    fn answer(&self, done: Option<AlertCallback>, index: usize) {
+    fn answer(&self, done: Option<AlertCallback>, response: AlertResponse) {
         if let Some(done) = done {
-            self.defer(move |app| done(AlertResponse(index), app));
+            self.defer(move |app| done(response, app));
         }
     }
 
     pub(crate) fn show_alert(&self, window: WindowId, alert: Alert, done: AlertCallback) {
         if !self.state.borrow().windows.contains_key(&window) {
-            let cancel = alert.cancel_index();
-            return self.answer(Some(done), cancel);
+            return self.answer(Some(done), AlertResponse::Dismissed);
         }
         let modal = alert.presentation == AlertPresentation::Modal;
         let shown = Shown {
             opened: None,
             closing: None,
             owner: window,
-            content: Content::Alert { focused: default_button(&alert), alert, done: Some(done), keyboard: false },
+            content: Content::Alert { focused: alert.default_index(), alert, done: Some(done), keyboard: false },
         };
         let replaced = {
             let mut d = self.dialogs.borrow_mut();
@@ -957,8 +951,8 @@ impl GpuiBackend {
             }
         };
         // `services::alert` shows one modal alert at a time; an earlier one still up is dismissed.
-        if let Some(Shown { content: Content::Alert { alert, done, .. }, .. }) = replaced {
-            self.answer(done, alert.cancel_index());
+        if let Some(Shown { content: Content::Alert { done, .. }, .. }) = replaced {
+            self.answer(done, AlertResponse::Dismissed);
         }
         let windows = if modal { self.all_windows() } else { vec![window] };
         self.mark_dirty(windows);
@@ -998,8 +992,8 @@ impl GpuiBackend {
             d.previous.remove(&window);
         }
         for shown in answers {
-            if let Content::Alert { alert, done, .. } = shown.content {
-                self.answer(done, alert.cancel_index());
+            if let Content::Alert { done, .. } = shown.content {
+                self.answer(done, AlertResponse::Dismissed);
             }
         }
         let others = self.all_windows();
@@ -1112,17 +1106,17 @@ impl GpuiBackend {
                     let count = buttons(alert).len();
                     match key {
                         DialogKey::Next => {
-                            *focused = (*focused + 1) % count;
+                            *focused = Some(focused.map_or(0, |at| (at + 1) % count));
                             *keyboard = true;
                             Then::Nothing
                         }
                         DialogKey::Previous => {
-                            *focused = (*focused + count - 1) % count;
+                            *focused = Some((focused.unwrap_or(0) + count - 1) % count);
                             *keyboard = true;
                             Then::Nothing
                         }
-                        DialogKey::Activate => Then::Answer(*focused),
-                        DialogKey::Cancel => Then::Answer(alert.cancel_index()),
+                        DialogKey::Activate => focused.map_or(Then::Nothing, Then::Answer),
+                        DialogKey::Cancel => alert.cancel_index().map_or(Then::Nothing, Then::Answer),
                     }
                 }
                 (Content::Alert { .. }, DialogInput::Press(i)) => Then::Answer(i),
@@ -1135,7 +1129,7 @@ impl GpuiBackend {
             Then::Answer(_) | Then::Close => {
                 let Some((mut shown, modal)) = self.dialogs.borrow_mut().take_top(window_id) else { return };
                 if let (Then::Answer(i), Content::Alert { done, .. }) = (then, &mut shown.content) {
-                    self.answer(done.take(), i);
+                    self.answer(done.take(), AlertResponse::Button(i));
                 }
                 if shown.opened.is_some() {
                     self.dialogs.borrow_mut().leaving.insert(shown.owner, shown);
@@ -1209,7 +1203,7 @@ impl Build<'_> {
             let shown = d.top(window_id).or_else(|| d.leaving.get(&window_id));
             let card = shown.map(|s| match &s.content {
                 Content::Alert { alert, focused, keyboard, .. } => {
-                    content_dialog_alert(alert, keyboard.then_some(*focused), &theme, viewport, input.clone(), &marks)
+                    content_dialog_alert(alert, focused.filter(|_| *keyboard), &theme, viewport, input.clone(), &marks)
                 }
                 Content::About(about) => content_dialog_about(about, &theme, viewport, input.clone(), &marks),
             });
@@ -1217,7 +1211,7 @@ impl Build<'_> {
         } else {
             match d.top(window_id).map(|s| &s.content) {
                 Some(Content::Alert { alert, focused, keyboard, .. }) => {
-                    let ring = keyboard.then_some(*focused);
+                    let ring = focused.filter(|_| *keyboard);
                     alert_view(alert, ring, &theme, viewport, focus, Some(on_input), &marks)
                 }
                 Some(Content::About(about)) => about_view(about, &theme, viewport, focus, Some(on_input), &marks),
@@ -1263,11 +1257,7 @@ mod tests {
     }
 
     #[test]
-    fn default_is_the_first_default_button() {
-        let confirm = Alert::confirm("Delete?", "Delete");
-        assert_eq!((default_button(&confirm), confirm.cancel_index()), (0, 1));
-        let save = Alert::new("Save?").cancel("Cancel").button("Save");
-        assert_eq!((default_button(&save), save.cancel_index()), (1, 0));
+    fn an_alert_without_buttons_shows_one() {
         assert_eq!(buttons(&Alert::new("Done")).len(), 1);
     }
 

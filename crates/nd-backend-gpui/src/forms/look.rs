@@ -615,7 +615,8 @@ impl FormLook {
             inset: false,
         };
         if self.preset == nd_theme::Preset::Adwaita {
-            vec![layer(0.09, 1., 5., 1.), layer(0.05, 2., 14., 3.)]
+            // `0 1px 5px 1px` and `0 2px 14px 3px`: gpui takes the standard deviation, half the blur CSS states.
+            vec![layer(0.09, 1., 2.5, 1.), layer(0.05, 2., 7., 3.)]
         } else {
             let (color, y, blur) = self.popover_shadow;
             vec![BoxShadow { color, offset: point(px(0.), y), blur_radius: blur, spread_radius: px(0.), inset: false }]

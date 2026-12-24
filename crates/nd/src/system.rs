@@ -322,7 +322,7 @@ pub mod window {
     }
 
     pub fn alert(cx: &mut App, window: WindowId, alert: Alert) -> impl Future<Output = AlertResponse> + Send + 'static {
-        let (done, answer) = bridge(AlertResponse(0));
+        let (done, answer) = bridge(AlertResponse::Dismissed);
         nd_components::services::alert(cx, window, alert, done);
         answer
     }
@@ -375,11 +375,14 @@ impl nd_components::services::ChromeServices for PlatformFileDialogs {
         &self,
         cx: &mut App,
         window: nd_core::WindowId,
-        anchor: nd_components::EmojiAnchor,
-        placement: nd_ui::Placement,
+        picker: nd_components::EmojiPicker,
         done: nd_components::emoji::EmojiCallback,
     ) {
-        self.0.emoji_picker(cx, window, anchor, placement, done);
+        self.0.emoji_picker(cx, window, picker, done);
+    }
+
+    fn dismiss_menus(&self, cx: &mut App, window: nd_core::WindowId) {
+        self.0.dismiss_menus(cx, window);
     }
 
     fn alert(

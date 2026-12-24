@@ -4,6 +4,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+/// A desktop file can name any file on the disk as its icon.
+const MAX_APP_ICON_BYTES: u64 = 16 * 1024 * 1024;
+
 type Key = (Vec<String>, u32, u32);
 
 #[derive(Default)]
@@ -43,11 +46,19 @@ impl Icons {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .or_else(|| home.map(|h| h.join(".local/share")));
+        let exports =
+            [data.as_ref().map(|d| d.join("flatpak/exports/share")), Some("/var/lib/flatpak/exports/share".into())];
         bases.extend(data.map(|d| d.join("icons")));
         let dirs = std::env::var_os("XDG_DATA_DIRS")
             .filter(|v| !v.is_empty())
             .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-        let dirs: Vec<_> = std::env::split_paths(&dirs).filter(|p| p.is_absolute()).collect();
+        let mut dirs: Vec<_> = std::env::split_paths(&dirs).filter(|p| p.is_absolute()).collect();
+        // Only a login shell puts Flatpak's exports in XDG_DATA_DIRS.
+        for dir in exports.into_iter().flatten() {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
         bases.extend(dirs.iter().map(|d| d.join("icons")));
         let mut flat = bases.clone();
         flat.extend(dirs.iter().map(|d| d.join("pixmaps")));
@@ -107,6 +118,18 @@ impl Icons {
         let found = self.find(names, size, scale, &["png", "svg"]);
         self.cache.lock().ok()?.insert(key, found.clone());
         found
+    }
+
+    pub(super) fn app(&self, icon: &str, size: u32, scale: u32) -> Option<PathBuf> {
+        let own = if Path::new(icon).is_absolute() {
+            Some(PathBuf::from(icon)).filter(|p| p.is_file())
+        } else {
+            // Some desktop files name the file, extension and all.
+            let stem = [".png", ".svg", ".xpm"].iter().find_map(|ext| icon.strip_suffix(ext));
+            self.lookup(&[icon], size, scale).or_else(|| self.lookup(&[stem?], size, scale))
+        };
+        own.filter(|path| path.metadata().is_ok_and(|file| file.len() <= MAX_APP_ICON_BYTES))
+            .or_else(|| self.lookup(&["application-x-executable"], size, scale))
     }
 
     pub(super) fn svg(&self, name: &str, size: u32, scale: u32) -> Option<PathBuf> {
@@ -247,6 +270,43 @@ mod tests {
             fs::write(&path, "").unwrap();
             assert!(icons.stale());
             assert_eq!(load().lookup(&[name], 16, 1), Some(path));
+        }
+    }
+
+    #[test]
+    fn an_apps_icon_comes_from_the_theme_a_flatpak_export_or_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (usr, flatpak) = (tmp.path().join("usr/icons"), tmp.path().join("flatpak/exports/share/icons"));
+        let index = "[Icon Theme]\nDirectories=16,48\n[16]\nSize=16\n[48]\nSize=48";
+        for (base, theme) in [(&usr, "Mine"), (&usr, "Adwaita"), (&usr, "hicolor"), (&flatpak, "hicolor")] {
+            let root = base.join(theme);
+            fs::create_dir_all(root.join("16")).unwrap();
+            fs::create_dir_all(root.join("48")).unwrap();
+            // An export carries no index of its own.
+            if base == &usr {
+                fs::write(root.join("index.theme"), index).unwrap();
+            }
+        }
+        let put = |path: PathBuf| {
+            fs::write(&path, "").unwrap();
+            path
+        };
+        let themed = put(usr.join("Mine/16/org.gnome.Loupe.svg"));
+        put(usr.join("hicolor/16/org.gnome.Loupe.svg"));
+        let exported = put(flatpak.join("hicolor/48/org.gimp.GIMP.png"));
+        let named = put(usr.join("hicolor/16/viewer.png"));
+        let generic = put(usr.join("Adwaita/16/application-x-executable.svg"));
+        let absolute = put(tmp.path().join("My App.png"));
+
+        let icons = Icons::load_from("Mine", &[usr.clone(), flatpak], &[]);
+        assert_eq!(icons.app("org.gnome.Loupe", 16, 1), Some(themed), "the theme's own drawing first");
+        assert_eq!(icons.app("org.gimp.GIMP", 16, 2), Some(exported), "a Flatpak export, in the size it has");
+        assert_eq!(icons.app("viewer.png", 16, 1), Some(named), "a name written with its extension");
+        assert_eq!(icons.app(absolute.to_str().unwrap(), 16, 1), Some(absolute.clone()));
+        let huge = put(tmp.path().join("huge.png"));
+        fs::File::create(&huge).unwrap().set_len(MAX_APP_ICON_BYTES + 1).unwrap();
+        for missing in ["org.example.Gone", "/opt/gone/icon.png", huge.to_str().unwrap(), ""] {
+            assert_eq!(icons.app(missing, 16, 1), Some(generic.clone()), "{missing:?}");
         }
     }
 

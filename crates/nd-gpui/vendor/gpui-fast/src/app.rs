@@ -3613,6 +3613,9 @@ pub struct KeystrokeEvent {
     /// The keystroke that occurred
     pub keystroke: Keystroke,
 
+    /// Whether the key was already down and is repeating
+    pub is_held: bool,
+
     /// Whether this keystroke should prefer character input or key bindings.
     /// This is [`InputPreference::CharacterInput`] when the platform prefers text for the key
     /// (e.g. AltGr on Windows) and the focused input accepts text. Interceptors still receive

@@ -554,6 +554,13 @@ impl Editor {
         }
     }
 
+    /// Whether `ks` submits the field instead of breaking the line.
+    fn submits(&self, ks: &Keystroke) -> bool {
+        let m = ks.modifiers;
+        let shortcut = if cfg!(target_os = "macos") { m.platform } else { m.control };
+        ks.key == "enter" && (!self.multiline || shortcut || self.submit_on_return && !m.shift && !m.alt)
+    }
+
     /// A key no binding took. Returns whether the field used it.
     fn key(&mut self, ks: &Keystroke, cx: &mut App) -> bool {
         if self.marked.is_some() {
@@ -613,9 +620,9 @@ impl Editor {
                 }
                 self.replace(range, "", cx);
             }
-            "enter" if self.multiline && self.submit_on_return && !m.shift && !m.alt && !shortcut => self.submit(cx),
-            "enter" if self.multiline && !shortcut && !m.shift && !m.alt && self.styled_edit(EditKey::Return, cx) => {}
-            "enter" if self.multiline && !shortcut => self.replace(self.selected.clone(), "\n", cx),
+            "enter" if self.submits(ks) => self.submit(cx),
+            "enter" if !m.shift && !m.alt && self.styled_edit(EditKey::Return, cx) => {}
+            "enter" => self.replace(self.selected.clone(), "\n", cx),
             // nd lets Tab through only to a styled area, which keeps it as a text view does.
             "tab" if !shortcut && !m.alt => {
                 let key = if m.shift { EditKey::Backtab } else { EditKey::Tab };
@@ -633,7 +640,6 @@ impl Editor {
             }
             "z" if shortcut && !m.alt => return self.step(!m.shift, cx),
             "y" if shortcut && !m.alt && !cfg!(target_os = "macos") => return self.step(false, cx),
-            "enter" => self.submit(cx),
             // The app abandons its inline edit; Escape still goes on to close a sheet or popover.
             "escape" if !self.multiline && self.editing => {
                 self.editing = false;
@@ -1321,6 +1327,11 @@ pub(crate) fn on_key(
             cx.stop_propagation();
             return;
         }
+        // A submit can be a send, so a Return held down submits once.
+        if event.is_held && editor.borrow().submits(&event.keystroke) {
+            cx.stop_propagation();
+            return;
+        }
         if editor.borrow_mut().key(&event.keystroke, cx) {
             cx.stop_propagation();
             window.refresh();
@@ -1561,7 +1572,7 @@ pub(crate) fn text_area(
         area = area.border_color(look.border);
     }
     if p.enabled {
-        area = area.on_key_down(picker_keys(&editor, on_key(&editor)));
+        area = area.on_key_down(picker_keys(&editor, b.backend, on_key(&editor)));
         if p.accepts_media {
             let sink = ctl.sink.clone();
             area = area.on_drop(move |paths: &gpui::ExternalPaths, _: &mut Window, cx: &mut App| {
@@ -1639,23 +1650,30 @@ fn open_emoji_picker(
         // is where the platform reads the caret.
         window.on_next_frame(|window, _| window.show_character_palette());
     } else {
-        editor.borrow_mut().picker = Some(super::emoji::Picker::new());
+        editor.borrow_mut().picker = Some(super::emoji::Picker::new(None, None));
     }
 }
 
 /// While nd's picker is open, keys drive it first; the rest reach the field.
 fn picker_keys(
     editor: &Rc<std::cell::RefCell<Editor>>,
+    backend: &crate::GpuiBackend,
     keys: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
 ) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
     use super::emoji::Outcome;
-    let editor = editor.clone();
+    let (editor, backend) = (editor.clone(), backend.clone());
     move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
         let mut e = editor.borrow_mut();
         let Some(picker) = e.picker.as_mut() else {
             drop(e);
             return keys(event, window, cx);
         };
+        if picker.answers(&event.keystroke.key) {
+            backend.take_key(&event.keystroke.key);
+            if event.is_held {
+                return cx.stop_propagation();
+            }
+        }
         match picker.key(&event.keystroke) {
             Outcome::Pass => {
                 drop(e);

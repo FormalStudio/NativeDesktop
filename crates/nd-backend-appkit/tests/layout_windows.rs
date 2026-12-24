@@ -342,7 +342,7 @@ mod windows {
         c.check(backend.node_window(page_node) == Some(b.id()), "for the page's root too");
 
         // Alerts: a modal one, then two sheets on one window.
-        let answers: Rc<RefCell<Vec<(&'static str, usize)>>> = Rc::default();
+        let answers: Rc<RefCell<Vec<(&'static str, Option<usize>)>>> = Rc::default();
         let saw_modal = Rc::new(Cell::new(false));
         let stopper = {
             let saw = saw_modal.clone();
@@ -354,7 +354,7 @@ mod windows {
         };
         let record = |name: &'static str| {
             let answers = answers.clone();
-            move |r: nd_components::AlertResponse, _: &mut App| answers.borrow_mut().push((name, r.0))
+            move |r: nd_components::AlertResponse, _: &mut App| answers.borrow_mut().push((name, r.button()))
         };
         host.update(|app| {
             services::alert(app, a.id(), Alert::new("Modal").button("Yes").cancel("No").modal(), record("modal"))
@@ -362,7 +362,7 @@ mod windows {
         pump_until(&host, 3., |_| !answers.borrow().is_empty());
         stopper.invalidate();
         c.check(saw_modal.get(), "the modal alert ran app-modal");
-        c.check(*answers.borrow() == [("modal", 1)], &format!("it answered once: {:?}", answers.borrow()));
+        c.check(*answers.borrow() == [("modal", Some(1))], &format!("it answered once: {:?}", answers.borrow()));
 
         let ns_a = ns(a.id());
         host.update(|app| {
@@ -385,13 +385,21 @@ mod windows {
         }
         pump_until(&host, 2., |_| answers.borrow().len() == 3);
         c.check(
-            *answers.borrow() == [("modal", 1), ("first", 0), ("second", 1)],
+            *answers.borrow() == [("modal", Some(1)), ("first", Some(0)), ("second", Some(1))],
             &format!("each sheet answered once: {:?}", answers.borrow()),
         );
 
         // Cancel listed before a destructive action is the default: Return and Esc both cancel.
-        for (key, code, name) in [("\r", 0x24, "return"), ("\u{1b}", 0x35, "escape")] {
-            let alert = Alert::new("Delete?").cancel("Cancel").destructive("Delete");
+        // So they do in `Alert::confirm`, which lists the action first.
+        let cancel_first = || (Alert::new("Delete?").cancel("Cancel").destructive("Delete"), 0);
+        let action_first = || (Alert::confirm("Delete?", "Delete"), 1);
+        let (enter, esc) = (("\r", 0x24), ("\u{1b}", 0x35));
+        for ((key, code), name, (alert, cancel)) in [
+            (enter, "return", cancel_first()),
+            (esc, "escape", cancel_first()),
+            (enter, "return on confirm", action_first()),
+            (esc, "escape on confirm", action_first()),
+        ] {
             host.update(|app| services::alert(app, a.id(), alert, record(name)));
             pump_until(&host, 3., |_| ns_a.attachedSheet().is_some_and(|s| s.isKeyWindow()));
             if let Some(sheet) = ns_a.attachedSheet() {
@@ -403,10 +411,7 @@ mod windows {
                 pump_until(&host, 2., |_| answers.borrow().iter().any(|(n, _)| *n == name));
             }
             let answer = answers.borrow().iter().find(|(n, _)| *n == name).map(|(_, i)| *i);
-            c.check(
-                answered && answer == Some(0),
-                &format!("{name} on a cancel-first alert answers Cancel: {answer:?}"),
-            );
+            c.check(answered && answer == Some(Some(cancel)), &format!("{name} answers Cancel: {answer:?}"));
         }
 
         // The about panel.

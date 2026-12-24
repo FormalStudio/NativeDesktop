@@ -137,6 +137,7 @@ and the integer display scale. For a 32 px slot on a 2x display, use `32, 2`.
 | --- | --- |
 | Freedesktop name, without the file extension | `nd::icons::themed("folder-download", 32, 2)` |
 | Known MIME type, such as a chat attachment | `nd::icons::for_mime("application/pdf", 32, 2)` |
+| App, by the `Icon=` of its desktop file | `nd::icons::app_icon("org.gnome.Loupe", 16, 2)` |
 | Path to a file or directory | `nd::icons::for_file(&path, 32, 2)` |
 
 nd looks in the current theme, its inherited themes, Adwaita, `hicolor`, then the unthemed directories.

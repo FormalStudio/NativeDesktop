@@ -155,9 +155,11 @@ window has client-side decorations, so the same code shows no buttons on Hyprlan
 
 ## Alerts, sheets and pickers
 
-`window.alert` shows an `Alert` and calls back with the index of the button that the user
-selected. On macOS, the alert is attached to the window as a sheet by default, and `.modal()` shows
-it in front of the whole app. `window.open_dialog` opens the system file picker.
+`window.alert` shows an `Alert` and calls back with `AlertResponse::Button` and the index of the
+button that the user selected, or with `AlertResponse::Dismissed` if the alert ended without a
+choice, such as when its window closed. On macOS, the alert is attached to the window as a sheet by
+default, and `.modal()` shows it in front of the whole app. `window.open_dialog` opens the system
+file picker.
 
 <!-- docs:snippet examples/chrome/src/lib.rs#delete-alert -->
 

@@ -7,6 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 use block2::RcBlock;
 use nd_components::emoji::EmojiCallback;
@@ -16,7 +17,7 @@ use nd_components::{
     MenuButtonFace, MenuItem, MenuKind, MenuRole, OpenDialog, SaveDialog,
 };
 use nd_core::{NodeId, WindowId};
-use nd_ui::{Action, App, KeyBinding, Placement};
+use nd_ui::{Action, App, KeyBinding};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send, sel};
@@ -217,6 +218,14 @@ fn find_menu(mtm: MainThreadMarker) -> Retained<NSMenuItem> {
     find
 }
 
+/// macOS 27 and later hide a menu item's image unless the item asks for it.
+fn show_image(item: &NSMenuItem) {
+    if item.respondsToSelector(sel!(setPreferredImageVisibility:)) {
+        // NSMenuItemImageVisibilityVisible.
+        let _: () = unsafe { msg_send![item, setPreferredImageVisibility: 1isize] };
+    }
+}
+
 struct Builder<'a> {
     mtm: MainThreadMarker,
     target: &'a NdMenuTarget,
@@ -230,6 +239,9 @@ impl Builder<'_> {
         for entry in items {
             match entry {
                 MenuItem::Separator => menu.addItem(&NSMenuItem::separatorItem(self.mtm)),
+                MenuItem::Heading(title) => {
+                    menu.addItem(&NSMenuItem::sectionHeaderWithTitle(&NSString::from_str(&title), self.mtm));
+                }
                 MenuItem::Role(role) => menu.addItem(&role_item(self.mtm, role, self.app_name)),
                 MenuItem::Submenu(sub) => {
                     let parent = item(self.mtm, &sub.title, None, "");
@@ -262,7 +274,7 @@ impl Builder<'_> {
                     parent.setSubmenu(Some(&sub));
                     menu.addItem(&parent);
                 }
-                MenuItem::Action { label, action, icon, destructive: _, enabled, checked } => {
+                MenuItem::Action { label, action, icon, destructive: _, enabled, checked, radio: _, image } => {
                     let i = item(self.mtm, &label, Some(sel!(fire:)), "");
                     bind(&i, &*action, self.bindings);
                     unsafe { i.setTarget(Some(self.target)) };
@@ -272,10 +284,17 @@ impl Builder<'_> {
                     }
                     if let Some(icon) = icon {
                         i.setImage(crate::icons::symbol(icon.lucide()).as_deref());
-                        if self.icons_shown && i.respondsToSelector(sel!(setPreferredImageVisibility:)) {
-                            // NSMenuItemImageVisibilityVisible, macOS 27 and later.
-                            let _: () = unsafe { msg_send![&*i, setPreferredImageVisibility: 1isize] };
+                        if self.icons_shown {
+                            show_image(&i);
                         }
+                    }
+                    if let Some(picture) = image.and_then(|image| crate::icons::picture(&image.source(1.)?)) {
+                        let side = f64::from(nd_components::MenuImage::SIZE);
+                        let NSSize { width, height } = picture.size();
+                        let scale = side / width.max(height).max(1.);
+                        picture.setSize(NSSize::new(width * scale, height * scale));
+                        i.setImage(Some(&picture));
+                        show_image(&i);
                     }
                     i.setTag(self.target.add(action, enabled));
                     menu.addItem(&i);
@@ -428,6 +447,14 @@ pub fn menu_bar(mtm: MainThreadMarker, mut menus: Vec<Menu>, bindings: &[KeyBind
 /// Runs `f` once from a block AppKit may only declare as `Fn`.
 const ESCAPE_KEY: u16 = 0x35;
 
+/// How an alert of `count` buttons that ended with `code` was answered. NSAlertFirstButtonReturn is
+/// 1000 and later buttons count up from it; a sheet or a modal session that is ended from outside
+/// hands over other codes.
+fn response(code: isize, count: usize) -> AlertResponse {
+    let index = code.checked_sub(1000).and_then(|index| usize::try_from(index).ok());
+    index.filter(|&index| index < count).map_or(AlertResponse::Dismissed, AlertResponse::Button)
+}
+
 fn once<A>(f: impl FnOnce(A) + 'static) -> impl Fn(A) + 'static {
     let f = Cell::new(Some(f));
     move |a| {
@@ -446,11 +473,13 @@ pub struct AppKitChrome {
     backend: AppKitBackend,
     /// Where the last context menu opened, in its node's view, for a picker in its place.
     last_menu: Cell<Option<(WindowId, NodeId, NSPoint)>>,
+    /// The context menu that is open or about to be.
+    open_menu: Rc<RefCell<Option<(WindowId, Retained<NSMenu>)>>>,
 }
 
 impl AppKitChrome {
     pub fn new(backend: AppKitBackend) -> Self {
-        Self { backend, last_menu: Cell::new(None) }
+        Self { backend, last_menu: Cell::new(None), open_menu: Rc::default() }
     }
 }
 
@@ -471,25 +500,44 @@ impl ChromeServices for AppKitChrome {
         let y = if above { f64::from(y) - ns.size().height } else { f64::from(y) };
         // Menu tracking is a nested run loop: start it from a later turn, never inside the
         // handler that asked for it (3.13).
+        let open = self.open_menu.clone();
+        open.replace(Some((window, ns.clone())));
         crate::events::defer(move || {
             let _target = target;
+            let ours = || open.borrow().as_ref().is_some_and(|(_, menu)| std::ptr::eq(&**menu, &*ns));
+            if !ours() {
+                return;
+            }
             ns.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(x.into(), y), Some(&view));
+            if ours() {
+                open.take();
+            }
         });
     }
 
-    /// The Character Viewer places itself, so the placement does not apply.
-    fn emoji_picker(
-        &self,
-        _cx: &mut App,
-        window: WindowId,
-        anchor: EmojiAnchor,
-        _placement: Placement,
-        done: EmojiCallback,
-    ) {
+    fn dismiss_menus(&self, _cx: &mut App, window: WindowId) {
+        let open = self.open_menu.borrow_mut().take_if(|(at, _)| *at == window);
+        if let Some((_, menu)) = open {
+            menu.cancelTracking();
+        }
+        // Two turns, as the picker takes to open: one opened earlier in this update is there by then.
+        let backend = self.backend.clone();
+        defer_with_app(move |_| {
+            let window = ns_window(&backend, window);
+            crate::events::defer(move || {
+                if let Some(window) = window {
+                    crate::emoji::dismiss(&window);
+                }
+            });
+        });
+    }
+
+    /// The Character Viewer places itself and shows its own recents, so only the anchor applies.
+    fn emoji_picker(&self, _cx: &mut App, window: WindowId, picker: nd_components::EmojiPicker, done: EmojiCallback) {
         let backend = self.backend.clone();
         let menu = self.last_menu.get().filter(|(w, ..)| *w == window);
         defer_with_app(move |cx| {
-            let place = match anchor {
+            let place = match picker.anchor {
                 EmojiAnchor::Element(id) => {
                     cx.node_with_id(window, &id).and_then(|(node, _)| backend.view(node)).map(|v| (v.bounds(), v))
                 }
@@ -521,21 +569,27 @@ impl ChromeServices for AppKitChrome {
             AlertStyle::Warning => NSAlertStyle::Warning,
             AlertStyle::Critical => NSAlertStyle::Critical,
         });
+        let default = alert.default_index();
+        let cancel = alert.cancel_index();
         let mut default_cancel = None;
         for (i, b) in alert.buttons.iter().enumerate() {
             let button = ns.addButtonWithTitle(&NSString::from_str(&b.label));
-            match b.role {
-                ButtonRole::Destructive => button.setHasDestructiveAction(true),
-                // NSAlert gives a button titled Cancel Esc even when it is first, the default.
-                ButtonRole::Cancel if i == 0 => {
-                    button.setKeyEquivalent(&NSString::from_str("\r"));
+            if b.role == ButtonRole::Destructive {
+                button.setHasDestructiveAction(true);
+            }
+            // NSAlert gives Return to the first button and Esc to one titled Cancel.
+            if Some(i) == default {
+                button.setKeyEquivalent(&NSString::from_str("\r"));
+                if Some(i) == cancel {
                     default_cancel = Some(button);
                 }
-                ButtonRole::Cancel => button.setKeyEquivalent(&NSString::from_str("\u{1b}")),
-                ButtonRole::Default => {}
+            } else if Some(i) == cancel {
+                button.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+            } else if i == 0 || button.keyEquivalent().to_string() == "\u{1b}" {
+                button.setKeyEquivalent(&NSString::new());
             }
         }
-        // A button holds one key equivalent, so Esc reaches a Cancel that holds Return here.
+        // A button holds one key equivalent, so Esc reaches one that holds Return here.
         let escape = default_cancel.and_then(|cancel| {
             let panel = ns.window();
             let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
@@ -549,6 +603,7 @@ impl ChromeServices for AppKitChrome {
             });
             unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) }
         });
+        let count = alert.buttons.len().max(1);
         let parent = match alert.presentation {
             AlertPresentation::Sheet => ns_window(&self.backend, window),
             AlertPresentation::Modal => None,
@@ -558,9 +613,7 @@ impl ChromeServices for AppKitChrome {
                 // Never removed from inside its own handler, where the Esc click ends the alert.
                 crate::events::defer(move || unsafe { NSEvent::removeMonitor(&monitor) });
             }
-            // NSAlertFirstButtonReturn is 1000; later buttons count up from it.
-            let index = usize::try_from(code - 1000).unwrap_or(0);
-            defer_with_app(move |app| done(AlertResponse(index), app));
+            defer_with_app(move |app| done(response(code, count), app));
         });
         crate::events::defer(move || match parent {
             Some(parent) => {
@@ -709,5 +762,20 @@ fn present(panel: &NSSavePanel, parent: Option<Retained<objc2_app_kit::NSWindow>
             panel.beginSheetModalForWindow_completionHandler(&parent, &block);
         }
         None => finish(panel.runModal()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_alert_ended_without_a_click_pressed_no_button() {
+        assert_eq!(response(1000, 1), AlertResponse::Button(0));
+        assert_eq!(response(1001, 2), AlertResponse::Button(1));
+        // NSModalResponseStop, Abort, Cancel and OK, and a button that is not there.
+        for code in [-1000, -1001, 0, 1, 1002, isize::MIN] {
+            assert_eq!(response(code, 2), AlertResponse::Dismissed, "{code}");
+        }
     }
 }

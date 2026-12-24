@@ -23,7 +23,7 @@ impl Mail {
             Alert::new("Delete this message?").message("It moves to the Trash.").destructive("Delete").cancel("Cancel");
         window.alert(cx, alert, move |answer, cx| {
             let _ = this.update(cx, |this, cx| {
-                this.status = if answer.0 == 0 { "Deleted".into() } else { "Kept".into() };
+                this.status = if answer == AlertResponse::Button(0) { "Deleted".into() } else { "Kept".into() };
                 cx.notify();
             });
         });

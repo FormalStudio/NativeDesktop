@@ -509,6 +509,21 @@ impl Rig {
         self.input(inputs);
     }
 
+    /// The key repeats: it went down before this and has not been let go.
+    fn hold(&mut self, name: &'static str) {
+        let handle = self.host.window_handle(self.window).expect("gpui window");
+        for _ in 0..3 {
+            let keystroke = Keystroke::parse(name).expect("keystroke");
+            let event = nd_gpui::gpui::KeyDownEvent { keystroke, is_held: true, prefer_character_input: false };
+            self.cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.dispatch_event(PlatformInput::KeyDown(event), cx);
+                });
+            });
+            self.settle();
+        }
+    }
+
     fn wheel(&mut self, at: Point, dx: f32, dy: f32) {
         let handle = self.host.window_handle(self.window).expect("gpui window");
         let event = ScrollEvent {
@@ -751,7 +766,13 @@ mod media {
                 std::fs::write(&out, png).expect("write capture");
                 println!("picker capture: {}", out.display());
             }
+            let sent = |rig: &Rig| rig.log.borrow().iter().filter(|l| l.starts_with("composer:Sen")).count();
+            let before = sent(&rig);
+            rig.hold("enter");
+            assert_eq!(edited(&rig), "composer:Edited(\"Two photos from today \")", "a held Return picks nothing");
             rig.keys(&["enter"]);
+            rig.hold("enter");
+            assert_eq!(sent(&rig), before, "held after the pick, it sends nothing");
             assert_eq!(
                 edited(&rig),
                 "composer:Edited(\"Two photos from today \u{1f408}\")",
@@ -768,6 +789,10 @@ mod media {
             rig.click_point(rig.at("composer.emoji", 0.5, 0.5));
             rig.keys(&["escape", "y"]);
             assert_eq!(edited(&rig), "composer:Edited(\"Two photos from today \u{1f408}xy\")", "escape closed it");
+            let before = sent(&rig);
+            rig.keys(&["enter"]);
+            rig.hold("enter");
+            assert_eq!(sent(&rig), before + 1, "{preset:?}: Return held down sends once");
         }
     }
 

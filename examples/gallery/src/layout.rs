@@ -244,7 +244,7 @@ impl Render for DialogsDemo {
                     .child(button("show-alert", "Show alert").on_click(move |_, window, cx| {
                         let done = alert_done.clone();
                         let alert = Alert::new("Sync finished").message("12 notes were updated.");
-                        window.alert(cx, alert, move |r, cx| done(format!("button {}", r.0), cx));
+                        window.alert(cx, alert, move |r, cx| done(format!("{r:?}"), cx));
                     }))
                     .child(button("confirm-delete", "Delete note…").on_click(move |_, window, cx| {
                         let done = confirm_done.clone();
@@ -256,7 +256,7 @@ impl Render for DialogsDemo {
                     .child(button("modal-alert", "Modal alert").on_click(move |_, window, cx| {
                         let done = modal_done.clone();
                         let alert = Alert::new("Quit Gallery?").button("Quit").cancel("Cancel").modal();
-                        window.alert(cx, alert, move |r, cx| done(format!("button {}", r.0), cx));
+                        window.alert(cx, alert, move |r, cx| done(format!("{r:?}"), cx));
                     }))
                     .child(button("about", "About").on_click(|_, window, cx| {
                         let about = AboutPanel::new()

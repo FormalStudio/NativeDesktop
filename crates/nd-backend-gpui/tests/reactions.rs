@@ -14,12 +14,13 @@ use std::time::Duration;
 
 use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost};
 use nd_components::{
-    Alert, Chrome, Icon, Menu, MenuButton, MenuItem, PaletteCancelled, SubtreeOverrides, command_palette, emoji_picker,
-    emoji_picker_at_menu,
+    Alert, AlertResponse, Chrome, ContextMenu, Icon, ImageSource, Menu, MenuButton, MenuItem, PaletteCancelled,
+    SubtreeOverrides, command_palette, emoji_picker, emoji_picker_at_menu, text_field,
 };
 use nd_gpui::gpui::{
-    self, HeadlessAppContext, Modifiers, MouseButton as GpuiButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
+    self, HeadlessAppContext, KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton as GpuiButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase,
+    point,
 };
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
 use nd_ui::prelude::*;
@@ -28,7 +29,8 @@ use nd_ui::{Keystroke, Role, Scope, SemanticNode, WindowId};
 use nd_virtual::{ListState, RowActions, list, row_action};
 
 gpui::actions!(reactions, [Copy, MoreReactions, Heart, ThumbsUp, Laugh, Party, PickAtMessage, PickAtNothing]);
-gpui::actions!(over, [OverAlert, OverPalette, OverPanel, DeleteForGood]);
+gpui::actions!(over, [OverAlert, OverPalette, OverPanel, DeleteForGood, EmptyTrash, PickAgain, PickOwn, RemoveMessage]);
+gpui::actions!(ties, [PickAfterDismiss, EraseAll, ScrollToEnd, RemoveRows, NestList, RemoveInner, SaveOrNot]);
 
 /// What opens over the scene.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,7 +42,9 @@ enum Over {
 
 const WIDTH: f32 = 480.;
 const HEIGHT: f32 = 560.;
+const NESTED: u32 = 1000;
 
+type Items = fn(ContextMenu) -> ContextMenu;
 type Log = Rc<RefCell<Vec<String>>>;
 
 struct Scene {
@@ -48,7 +52,19 @@ struct Scene {
     log: Log,
     /// Adds the app's own controls, made of plain elements.
     plain: bool,
+    /// The message's menu, in place of the reactions.
+    items: Option<Items>,
     over: Option<Over>,
+    removed: bool,
+    /// The rows of the list that is in row [`NESTED`].
+    inner: ListState<u32>,
+}
+
+fn ended(answer: AlertResponse) -> String {
+    match answer {
+        AlertResponse::Button(i) => format!("answer {i}"),
+        AlertResponse::Dismissed => "dismissed".into(),
+    }
 }
 
 /// A reaction bar an app draws itself: a pressed button, one that is off, and two tabs.
@@ -78,6 +94,53 @@ fn quick() -> Vec<MenuButton> {
     ]
 }
 
+fn every_kind(menu: ContextMenu) -> ContextMenu {
+    let art = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/browser/extension/icon.png");
+    menu.heading("Default App")
+        .entry(MenuItem::action("Pictures", Copy).image(ImageSource::path(art)))
+        .separator()
+        .item("Delete", DeleteForGood)
+        .entry(MenuItem::action("Paste", Copy).enabled(false))
+        .entry(MenuItem::action("Pinned", Copy).checked(true))
+        .submenu(Menu::new("Sort By").items([
+            MenuItem::action("Name", Copy).radio(true),
+            MenuItem::action("Size", Copy).radio(false),
+            MenuItem::separator(),
+            MenuItem::action("Folders First", Copy).checked(true),
+        ]))
+}
+
+fn opens_things(menu: ContextMenu) -> ContextMenu {
+    menu.item("Empty Trash", EmptyTrash)
+        .item("Pick", MoreReactions)
+        .entry(MenuItem::action("Pick and Stay", MoreReactions).checked(false))
+        .buttons("Add Reaction", [MenuButton::icon("More Reactions", Icon::Ellipsis, MoreReactions)])
+        .item("Replace", PickAfterDismiss)
+}
+
+/// Taller than the window, and so is its last row's submenu.
+fn tall(menu: ContextMenu) -> ContextMenu {
+    let rows = |name: &'static str| (1..=40).map(move |i| MenuItem::action(format!("{name} {i}"), Copy));
+    rows("Row").fold(menu.heading("Rows"), ContextMenu::entry).submenu(Menu::new("More").items(rows("Deep")))
+}
+
+/// A closed submenu with a thousand rows, the widest of them in its middle.
+fn long_submenu(menu: ContextMenu) -> ContextMenu {
+    let rows = (0..1000).map(|i| match i {
+        500 => MenuItem::action("WAVE after WAVE, the widest row there is", Copy),
+        _ => MenuItem::action(format!("Folder {i}"), Copy),
+    });
+    menu.item("Copy", Copy).submenu(Menu::new("Go To").items(rows))
+}
+
+/// An app whose icon file is no picture, one whose icon is missing, and one with none.
+fn broken_icons(menu: ContextMenu) -> ContextMenu {
+    let not_a_picture = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    menu.entry(MenuItem::action("Broken", Copy).app_icon(not_a_picture))
+        .entry(MenuItem::action("Missing", Copy).app_icon("org.example.Gone"))
+        .item("None", Copy)
+}
+
 impl Render for Scene {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let reply = self.log.clone();
@@ -91,7 +154,12 @@ impl Render for Scene {
         };
         let (heart, up, laugh, party, copy) = (say("heart"), say("up"), say("laugh"), say("party"), say("copy"));
         let (delete, plain) = (say("delete for good"), self.plain);
-        let (more, at_message, at_nothing) = (picked(), picked(), picked());
+        let items = self.items;
+        let (more, at_message, at_nothing, again, own) = (picked(), picked(), picked(), picked(), picked());
+        let sent = say("sent");
+        let (replaced, erased) = (picked(), self.log.clone());
+        let (answers, saved) = (self.log.clone(), self.log.clone());
+        let inner = self.inner.clone();
         v_flex()
             .id("scene")
             .size_full()
@@ -105,16 +173,71 @@ impl Render for Scene {
             .on_action(move |_: &PickAtMessage, window, cx| {
                 emoji_picker("message").open(window, cx, at_message.clone());
             })
+            .on_action(move |_: &PickAgain, window, cx| {
+                emoji_picker("message").selected(SharedString::from("\u{2764}")).open(window, cx, again.clone());
+            })
+            .on_action(move |_: &PickAfterDismiss, window, cx| {
+                nd_components::services::dismiss_menus(cx, window.id());
+                emoji_picker_at_menu().open(window, cx, replaced.clone());
+            })
+            .on_action(move |_: &EraseAll, window, cx| {
+                let log = erased.clone();
+                let alert = Alert::new("Erase?").destructive("Erase").destructive("Erase All");
+                nd_components::services::alert(cx, window.id(), alert, move |answer, _| {
+                    log.borrow_mut().push(ended(answer));
+                });
+            })
+            .on_action(move |_: &SaveOrNot, window, cx| {
+                let log = saved.clone();
+                let alert = Alert::new("Save changes?").button("Save").button("Don't Save");
+                nd_components::services::alert(cx, window.id(), alert, move |answer, _| {
+                    log.borrow_mut().push(ended(answer));
+                });
+            })
+            .on_action(cx.listener(|this, _: &ScrollToEnd, _, cx| this.list.scroll_to_end(cx)))
+            .on_action(cx.listener(|this, _: &RemoveRows, _, cx| {
+                this.list.set_items((20..40).collect::<Vec<u32>>(), cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &NestList, _, cx| {
+                this.list.set_items(std::iter::once(NESTED).chain(0..40).collect::<Vec<u32>>(), cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &RemoveInner, _, cx| {
+                this.inner.set_items(vec![101, 102], cx);
+                this.list.invalidate(&NESTED, cx);
+                cx.notify();
+            }))
+            .on_action(move |_: &PickOwn, window, cx| {
+                emoji_picker("message").recents(["\u{1f389}", "\u{1f408}"]).open(window, cx, own.clone());
+            })
+            .on_action(cx.listener(|this, _: &RemoveMessage, _, cx| {
+                this.removed = true;
+                cx.notify();
+            }))
+            .on_action(move |_: &EmptyTrash, window, cx| {
+                let log = answers.clone();
+                let alert = Alert::new("Empty Trash?").button("Empty").cancel("Cancel");
+                nd_components::services::alert(cx, window.id(), alert, move |answer, _| {
+                    log.borrow_mut().push(ended(answer));
+                });
+            })
             .on_action(move |_: &PickAtNothing, window, cx| {
                 emoji_picker("nothing").open(window, cx, at_nothing.clone());
             })
-            .child(
+            .children((!self.removed).then(|| {
                 div()
                     .id("message")
                     .m(px(16.))
                     .w(px(200.))
                     .h(px(40.))
+                    .when(plain, |d| {
+                        d.animate(nd_ui::Animation::linear(Duration::from_secs(60))).exit_to(|pose| pose.opacity(0.))
+                    })
                     .context_menu(move |menu, _, _| {
+                        if let Some(items) = items {
+                            return items(menu);
+                        }
                         let menu = if plain {
                             menu.entry(MenuItem::action("Pinned", Copy).checked(true))
                                 .entry(MenuItem::action("Muted", Copy).checked(false))
@@ -126,8 +249,8 @@ impl Render for Scene {
                             .item("Copy", Copy)
                             .submenu(Menu::new("More").item(MenuItem::buttons("Add Reaction", quick())))
                     })
-                    .child(text("See you at eight?")),
-            )
+                    .child(text("See you at eight?"))
+            }))
             .on_action(|_: &OverAlert, window, cx| {
                 nd_components::services::alert(cx, window.id(), Alert::new("Delete?"), |_, _| {})
             })
@@ -154,9 +277,18 @@ impl Render for Scene {
                 })))
             })
             .children(self.plain.then(|| plain_controls(&self.log)))
+            .children(self.plain.then(|| text_field("composer").w(px(200.)).on_submit(move |_, _, _| sent())))
             .child(
-                list("rows", &self.list, |row: u32, _, _| {
-                    div().w_full().h(px(48.)).px(px(16.)).child(text(format!("Message {row}")))
+                list("rows", &self.list, move |row: u32, _, _| {
+                    if row == NESTED {
+                        let inner = list("inner", &inner, |row: u32, _, _| {
+                            let element = div().w_full().h(px(48.)).child(text(format!("Reply {row}")));
+                            element.context_menu(|menu, _, _| menu.item("Pick", MoreReactions))
+                        });
+                        return div().w_full().h(px(144.)).child(inner.size_full());
+                    }
+                    let element = div().w_full().h(px(48.)).px(px(16.)).child(text(format!("Message {row}")));
+                    element.when(plain, |d| d.context_menu(|menu, _, _| menu.item("Pick", MoreReactions)))
                 })
                 .row_actions(move |row: u32, _| {
                     let log = reply.clone();
@@ -180,10 +312,10 @@ struct Rig {
 }
 
 fn open(preset: Preset, scheme: Scheme) -> Rig {
-    open_with(preset, scheme, false)
+    open_with(preset, scheme, false, None)
 }
 
-fn open_with(preset: Preset, scheme: Scheme, plain: bool) -> Rig {
+fn open_with(preset: Preset, scheme: Scheme, plain: bool, items: Option<Items>) -> Rig {
     let text = nd_gpui::gpui_platform::current_platform(true).text_system();
     let mut cx =
         HeadlessAppContext::with_platform(text, Arc::new(()), nd_gpui::gpui_platform::current_headless_renderer);
@@ -199,7 +331,9 @@ fn open_with(preset: Preset, scheme: Scheme, plain: bool) -> Rig {
                 cx.new(|cx| {
                     let mut list = ListState::new(cx);
                     list.set_items((0..40).collect::<Vec<u32>>(), cx);
-                    Scene { list, log: scene_log, plain, over: None }
+                    let mut inner = ListState::new(cx);
+                    inner.set_items(vec![100, 101, 102], cx);
+                    Scene { list, log: scene_log, plain, items, over: None, removed: false, inner }
                 })
             });
             window = Some(handle.id());
@@ -287,6 +421,37 @@ impl Rig {
         self.settle();
     }
 
+    /// The key repeats: it went down before this and has not been let go.
+    fn hold(&mut self, name: &'static str) {
+        let keystroke = Keystroke::parse(name).expect("keystroke");
+        for _ in 0..3 {
+            self.send(PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: true,
+                prefer_character_input: false,
+            }));
+        }
+    }
+
+    /// A modifier goes down and up on its own, which GPUI reports as a key.
+    fn tap_modifier(&mut self) {
+        for modifiers in [Modifiers::shift(), Modifiers::default()] {
+            let event = ModifiersChangedEvent { modifiers, capslock: Default::default() };
+            self.send(PlatformInput::ModifiersChanged(event));
+        }
+    }
+
+    /// The keyboard goes down the open menu to the item called `name`.
+    fn go_to(&mut self, name: &str) {
+        for _ in 0..12 {
+            if self.on().as_deref() == Some(name) {
+                return;
+            }
+            self.key("tab");
+        }
+        panic!("no {name}");
+    }
+
     fn keys(&mut self, names: &[&'static str]) {
         for name in names {
             self.key(name);
@@ -305,7 +470,7 @@ impl Rig {
         })
     }
 
-    /// The menu item the keyboard is on, when it is a button.
+    /// The menu item the keyboard is on.
     fn on(&self) -> Option<String> {
         self.overlay("Menu")?.children.iter().find(|n| n.focused).map(|n| n.name.clone())
     }
@@ -372,7 +537,7 @@ fn the_keyboard_moves_along_the_buttons() {
     r.key("right");
     assert_eq!(r.on().as_deref(), Some("Party"), "a disabled button is passed over");
     r.key("down");
-    assert_eq!(r.on(), None, "down goes on to Copy");
+    assert_eq!(r.on().as_deref(), Some("Copy"), "down goes on to Copy");
     r.key("up");
     assert_eq!(r.on().as_deref(), Some("Party"), "and back up to the same button");
     r.keys(&["right", "right"]);
@@ -389,22 +554,54 @@ fn buttons_work_in_a_submenu() {
     let mut r = adwaita();
     r.open_menu();
     r.keys(&["up", "right"]);
-    assert_eq!(r.on().as_deref(), Some("Heart"), "the submenu opens on its first button");
+    assert_eq!(r.on().as_deref(), Some("More"), "the submenu's page opens on its back row");
+    r.key("down");
+    assert_eq!(r.on().as_deref(), Some("Heart"));
     r.key("right");
     r.key("left");
     assert_eq!(r.on().as_deref(), Some("Heart"), "left moves along the row first");
     r.key("left");
+    assert_eq!(r.on().as_deref(), Some("More Reactions"), "and wraps in it");
+    r.key("down");
+    assert_eq!(r.on().as_deref(), Some("More"), "past the last row is the back row");
+    r.key("left");
     let names: Vec<String> = r.overlay("Menu").unwrap().children.iter().map(|n| n.name.clone()).collect();
-    assert_eq!(names.last().map(String::as_str), Some("More"), "from the first button it closes the submenu");
+    assert_eq!(names.last().map(String::as_str), Some("More"), "left on the back row goes back");
     assert_eq!(names.len(), 7);
+}
+
+/// An app's test finds a row or a button by name and presses it where it is.
+fn menu_items_say_where_they_are() {
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        let mut r = open(preset, Scheme::Light);
+        let press = |r: &mut Rig, name: &str| {
+            let menu = r.overlay("Menu").expect("open");
+            let item = menu.children.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no {name}"));
+            let b = item.bounds.unwrap_or_else(|| panic!("{preset:?}: {name} has no bounds"));
+            r.click(b.origin.x + b.size.width / 2., b.origin.y + b.size.height / 2., GpuiButton::Left);
+        };
+        for (name, says) in [("Copy", "copy"), ("Thumbs Up", "up"), ("Party", "party")] {
+            r.open_menu();
+            press(&mut r, name);
+            assert_eq!(r.take_log(), [says], "{preset:?}");
+        }
+        r.open_menu();
+        press(&mut r, "More");
+        r.wait(400);
+        press(&mut r, "Heart");
+        assert_eq!(r.take_log(), ["heart"], "{preset:?}: in a submenu");
+    }
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(tall));
+    r.open_menu();
+    let rows = r.overlay("Menu").expect("open").children;
+    assert!(rows[0].bounds.is_some() && rows[39].bounds.is_none(), "a row scrolled out of view has none");
 }
 
 /// Where the centre of button `at` of the open menu's first row is.
 fn button_at(r: &Rig, at: usize) -> (f32, f32) {
     let menu = r.overlay("Menu").and_then(|n| n.bounds).expect("laid out");
-    // The menu's border and row padding, then five buttons spread over the row.
-    let (first, last) = (menu.origin.x + 5. + 19., menu.origin.x + menu.size.width - 5. - 19.);
-    (first + (last - first) * at as f32 / 4., menu.origin.y + 5. + 19.)
+    // The page's padding and the row's, then 32 px buttons side by side.
+    (menu.origin.x + 6. + 12. + 16. + 32. * at as f32, menu.origin.y + 6. + 16.)
 }
 
 fn a_click_runs_a_button_and_a_disabled_one_keeps_the_menu() {
@@ -442,6 +639,285 @@ fn the_picker_opens_where_the_menu_was() {
     assert!(r.host.backend().picker_open(r.window));
     r.key("escape");
     assert_eq!(r.take_log(), ["picked None"]);
+}
+
+/// GPUI hands a key to the root's own listeners only while something in the window has the focus.
+fn the_picker_opens_from_the_keyboard_with_a_field_focused() {
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        let mut r = open_with(preset, Scheme::Light, true, Some(opens_things));
+        r.keys(&["tab", "tab"]);
+        let focused = r.host.read(|app| (app.focused(r.window), app.node_with_id(r.window, "composer").map(|n| n.0)));
+        assert!(focused.0.is_some() && focused.0 == focused.1, "{preset:?}: the field has the focus");
+        for item in ["Pick", "Pick and Stay", "More Reactions"] {
+            for key in ["enter", "space"] {
+                r.open_menu();
+                r.go_to(item);
+                r.key(key);
+                assert!(r.host.backend().picker_open(r.window), "{preset:?}: {item} by {key}");
+                assert!(!r.host.backend().menu_open(r.window), "{preset:?}: {item} by {key}");
+                r.hold(key);
+                assert!(r.host.backend().picker_open(r.window), "{preset:?}: {item}: the held {key} picks nothing");
+                r.key("escape");
+                if r.host.backend().picker_open(r.window) {
+                    r.key("escape");
+                }
+                assert_eq!(r.take_log(), ["picked None"], "{preset:?}: {item} by {key}");
+            }
+        }
+    }
+}
+
+/// Emptying the Trash for good: Enter on the menu's item, held into the alert it opens.
+fn a_held_key_answers_neither_a_menu_nor_the_alert_it_opened() {
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        let mut r = open_with(preset, Scheme::Light, false, Some(opens_things));
+        let showing = |r: &Rig| r.host.backend().showing_dialog(r.window).is_some();
+        r.open_menu();
+        r.hold("down");
+        r.hold("up");
+        r.go_to("Empty Trash");
+        for key in ["enter", "space"] {
+            r.hold(key);
+            assert!(r.host.backend().menu_open(r.window) && !showing(&r), "{preset:?}: held {key} runs no item");
+        }
+        r.key("enter");
+        assert!(showing(&r), "{preset:?}: a new press does");
+        for key in ["enter", "space", "escape"] {
+            r.hold(key);
+            assert!(showing(&r) && r.take_log().is_empty(), "{preset:?}: held {key} answers nothing");
+        }
+        r.key("enter");
+        assert_eq!(r.take_log(), ["answer 0"], "{preset:?}: a press that starts after it opened does");
+        r.hold("enter");
+        assert!(r.take_log().is_empty() && !showing(&r));
+
+        r.pick(&EmptyTrash);
+        r.hold("tab");
+        r.key("escape");
+        assert_eq!(r.take_log(), ["answer 1"], "{preset:?}");
+    }
+}
+
+/// Return closes a menu or a picker over the field a chat sends its draft from.
+fn a_key_that_closed_something_stays_out_of_the_field_under_it() {
+    let panel_up = |r: &Rig| {
+        r.host.read(|app| {
+            app.semantic_window(r.window).expect("window").root.iter().any(|n| n.name == "Over it" && n.visible)
+        })
+    };
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        let mut r = open_with(preset, Scheme::Light, true, None);
+        r.keys(&["tab", "tab", "enter"]);
+        assert_eq!(r.take_log(), ["sent"], "{preset:?}: Return in the field sends");
+        r.hold("enter");
+        assert!(r.take_log().is_empty(), "{preset:?}: once, however long it is held");
+
+        r.open_menu();
+        r.go_to("Copy");
+        r.key("enter");
+        r.tap_modifier();
+        r.hold("enter");
+        assert_eq!(r.take_log(), ["copy"], "{preset:?}: held after it closed the menu");
+        r.key("enter");
+        assert_eq!(r.take_log(), ["sent"], "{preset:?}: pressed again");
+
+        r.pick(&PickAtMessage);
+        r.keys(&["down", "enter"]);
+        r.hold("enter");
+        let log = r.take_log();
+        assert!(log.len() == 1 && log[0].starts_with("picked Some"), "{preset:?}: held after a pick: {log:?}");
+
+        r.pick(&EmptyTrash);
+        r.key("enter");
+        r.hold("enter");
+        assert_eq!(r.take_log(), ["answer 0"], "{preset:?}: held after the alert");
+
+        r.pick(&OverPanel);
+        r.pick(&PickAtMessage);
+        r.key("escape");
+        r.hold("escape");
+        assert_eq!(r.take_log(), ["picked None"], "{preset:?}");
+        assert!(panel_up(&r), "{preset:?}: Escape held after a picker leaves the panel");
+        r.key("escape");
+        assert!(!panel_up(&r), "{preset:?}: pressed again it closes it");
+    }
+}
+
+fn a_menu_and_its_picker_close_with_their_element() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(opens_things));
+    r.open_menu();
+    r.pick(&RemoveMessage);
+    assert!(!r.host.backend().menu_open(r.window));
+    assert!(r.take_log().is_empty(), "no item ran");
+
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(opens_things));
+    r.open_menu();
+    r.go_to("Pick");
+    r.key("enter");
+    assert!(r.host.backend().picker_open(r.window));
+    r.pick(&RemoveMessage);
+    assert!(!r.host.backend().picker_open(r.window));
+    assert_eq!(r.take_log(), ["picked None"]);
+
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, None);
+    r.pick(&PickAtMessage);
+    r.pick(&RemoveMessage);
+    assert!(r.host.backend().picker_open(r.window), "one the app put at an element stays");
+}
+
+fn a_menu_closes_as_its_element_starts_to_leave() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, true, None);
+    r.open_menu();
+    r.pick(&RemoveMessage);
+    let paints = nd_ui::backend::Backend::paints(r.host.backend(), r.window).expect("paints");
+    let fading = paints.iter().any(|p| p.label == "See you at eight?");
+    assert!(fading, "still drawn on its way out");
+    assert!(!r.host.backend().menu_open(r.window));
+}
+
+/// A chat scrolls to a message that comes in while the picker is up for another one.
+fn a_picker_stays_while_its_row_is_only_out_of_view() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, true, None);
+    r.click(100., 220., GpuiButton::Right);
+    assert_eq!(r.overlay("Menu").expect("the row's menu").children[0].name, "Pick");
+    r.go_to("Pick");
+    r.key("enter");
+    assert!(r.host.backend().picker_open(r.window));
+    r.pick(&ScrollToEnd);
+    r.wait(400);
+    assert!(r.host.backend().picker_open(r.window) && r.take_log().is_empty(), "the row still exists");
+    r.pick(&RemoveRows);
+    assert_eq!(r.take_log(), ["picked None"], "now it does not");
+}
+
+/// The inner list goes with the outer row that scrolled away, and its rows with it.
+fn a_menu_in_a_nested_list_stays_while_the_outer_row_is_out_of_view() {
+    let open = || {
+        let mut r = open_with(Preset::Adwaita, Scheme::Light, false, None);
+        r.pick(&NestList);
+        r.click(100., 100., GpuiButton::Right);
+        assert_eq!(r.overlay("Menu").expect("the inner row's menu").children[0].name, "Pick");
+        r
+    };
+    let inner_drawn = |r: &Rig| {
+        let paints = nd_ui::backend::Backend::paints(r.host.backend(), r.window).expect("paints");
+        paints.iter().any(|p| p.label.starts_with("Reply"))
+    };
+    let mut r = open();
+    assert!(inner_drawn(&r));
+    r.pick(&ScrollToEnd);
+    r.wait(400);
+    assert!(!inner_drawn(&r));
+    assert!(r.host.backend().menu_open(r.window), "the outer row still exists");
+    r.pick(&RemoveRows);
+    assert!(!r.host.backend().menu_open(r.window), "now it does not");
+
+    let mut r = open();
+    r.pick(&RemoveInner);
+    assert!(!r.host.backend().menu_open(r.window), "the inner row is gone, the outer one is not");
+}
+
+fn a_picker_takes_only_the_place_of_its_own_menu() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(opens_things));
+    // An app that asks after some work, when the user has moved on to another menu.
+    r.open_menu();
+    r.key("escape");
+    r.open_menu();
+    r.pick(&MoreReactions);
+    assert_eq!(r.take_log(), ["picked None"]);
+    assert!(r.host.backend().menu_open(r.window), "the new menu is not the one it belonged to");
+    r.key("escape");
+
+    r.open_menu();
+    r.go_to("Replace");
+    r.key("enter");
+    assert!(r.host.backend().picker_open(r.window), "dismissed first, then opened, in one action");
+    assert!(r.take_log().is_empty());
+}
+
+fn no_key_answers_an_alert_of_destructive_buttons_unasked() {
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        let mut r = open(preset, Scheme::Light);
+        r.pick(&EraseAll);
+        r.keys(&["enter", "space", "escape"]);
+        assert!(r.take_log().is_empty(), "{preset:?}");
+        assert!(r.host.backend().showing_dialog(r.window).is_some(), "{preset:?}: Escape does nothing");
+        r.keys(&["tab", "enter"]);
+        assert_eq!(r.take_log(), ["answer 0"], "{preset:?}: the user moved to it");
+
+        r.pick(&SaveOrNot);
+        r.key("escape");
+        assert!(r.take_log().is_empty(), "{preset:?}: Escape chooses between no two plain buttons");
+        r.key("enter");
+        assert_eq!(r.take_log(), ["answer 0"], "{preset:?}");
+    }
+}
+
+fn an_alert_whose_window_closes_is_dismissed() {
+    for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+        for alert in [&EraseAll as &dyn nd_ui::Action, &EmptyTrash] {
+            let mut r = open(preset, Scheme::Light);
+            r.pick(alert);
+            let window = r.window;
+            r.cx.update(|cx| r.host.update(cx, |app| app.close_window(window)));
+            r.settle();
+            assert_eq!(r.take_log(), ["dismissed"], "{preset:?}: {}", alert.name());
+        }
+    }
+}
+
+fn an_app_shows_its_own_recents() {
+    let mut r = adwaita();
+    r.pick(&PickOwn);
+    let on = |r: &Rig| r.overlay("EmojiPicker").expect("open").children.get(1).map(|n| n.name.clone());
+    r.key("down");
+    assert_eq!(on(&r).as_deref(), Some("party popper"), "it opens on them, in the app's order");
+    r.key("right");
+    assert_eq!(on(&r).as_deref(), Some("cat"));
+    r.key("enter");
+    assert_eq!(r.take_log(), ["picked Some(\"\u{1f408}\")"]);
+}
+
+fn an_app_closes_its_menu_and_picker() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(opens_things));
+    let dismiss = |r: &mut Rig| {
+        let window = r.window;
+        r.cx.update(|cx| r.host.update(cx, |app| nd_components::services::dismiss_menus(app, window)));
+        r.settle();
+    };
+    dismiss(&mut r);
+    r.open_menu();
+    dismiss(&mut r);
+    assert!(!r.host.backend().menu_open(r.window));
+    assert!(r.take_log().is_empty(), "no item ran");
+
+    r.pick(&PickAtMessage);
+    dismiss(&mut r);
+    assert!(!r.host.backend().picker_open(r.window));
+    assert_eq!(r.take_log(), ["picked None"]);
+
+    let window = r.window;
+    r.cx.update(|cx| {
+        r.host.update(cx, |app| {
+            app.dispatch_action(window, &PickAtMessage);
+            nd_components::services::dismiss_menus(app, window);
+        })
+    });
+    r.settle();
+    assert!(!r.host.backend().picker_open(r.window), "one opened in the same update closes too");
+    assert_eq!(r.take_log(), ["picked None"]);
+}
+
+fn the_picker_shows_the_selected_emoji_and_reports_it_again() {
+    let mut r = adwaita();
+    r.pick(&PickAgain);
+    let options = r.overlay("EmojiPicker").expect("open").children;
+    let heart = options.iter().find(|n| n.checked == Some(true)).expect("the selected emoji shows");
+    assert_eq!((heart.name.as_str(), heart.selected), ("red heart", None), "marked, with the keyboard still in search");
+    let tree = r.a11y();
+    assert_eq!(named(&tree, "red heart")["toggled"], "True");
+    r.keys(&["down", "enter"]);
+    assert_eq!(r.take_log(), ["picked Some(\"\u{2764}\")"], "the arrows start from it, and the app hears its own text");
 }
 
 fn the_picker_opens_at_an_element_and_always_answers_once() {
@@ -522,7 +998,7 @@ fn focus(tree: &serde_json::Value) -> Option<&str> {
 
 fn plain_elements_reach_the_accessibility_tree() {
     use serde_json::json;
-    let mut r = open_with(Preset::Adwaita, Scheme::Light, true);
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, true, None);
     let tree = r.a11y();
     assert_eq!(named(&tree, "Reactions"), json!({ "role": "Toolbar", "label": "Reactions" }));
     assert_eq!(named(&tree, "Mine"), json!({ "role": "Button", "label": "Mine", "toggled": "True" }));
@@ -645,13 +1121,13 @@ fn home_end_and_tab_stay_in_the_menu() {
     assert_eq!(on(&r).as_deref(), Some("Heart"), "home on the row itself goes to its first button");
     r.keys(&["end", "right", "end"]);
     assert_eq!(on(&r).as_deref(), Some("More Reactions"), "end in a submenu that ends in a row");
-    r.keys(&["escape", "escape"]);
+    r.key("escape");
     r.key("shift-delete");
     assert_eq!(r.take_log(), ["delete for good"], "with the menu closed the shortcut runs");
 }
 
 fn a_plain_toggle_tells_its_state() {
-    let mut r = open_with(Preset::Adwaita, Scheme::Light, true);
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, true, None);
     r.open_menu();
     let checked = |r: &Rig, name: &str| {
         let menu = r.overlay("Menu").expect("open");
@@ -659,6 +1135,169 @@ fn a_plain_toggle_tells_its_state() {
     };
     assert_eq!((checked(&r, "Pinned"), checked(&r, "Muted")), (Some(true), Some(false)));
     assert_eq!(checked(&r, "Copy"), None);
+}
+
+fn checked(r: &Rig, name: &str) -> Option<bool> {
+    let menu = r.overlay("Menu").expect("open");
+    menu.children.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no {name}")).checked
+}
+
+fn space_changes_a_toggle_and_keeps_the_menu() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(every_kind));
+    r.open_menu();
+    r.keys(&["down", "down", "down"]);
+    assert_eq!(r.on().as_deref(), Some("Pinned"));
+    r.key("space");
+    assert_eq!(checked(&r, "Pinned"), Some(false));
+    r.key("space");
+    assert_eq!(checked(&r, "Pinned"), Some(true));
+    assert_eq!(r.take_log(), ["copy", "copy"], "each ran the action");
+
+    r.keys(&["down", "right", "down", "down"]);
+    assert_eq!(r.on().as_deref(), Some("Size"));
+    r.key("space");
+    let marks = ["Name", "Size", "Folders First"].map(|name| checked(&r, name));
+    assert_eq!(marks, [Some(false), Some(true), Some(true)], "one of its group, and none past the separator");
+    r.key("space");
+    assert_eq!(checked(&r, "Size"), Some(true), "a choice does not switch off");
+    r.keys(&["down", "space"]);
+    let marks = ["Name", "Size", "Folders First"].map(|name| checked(&r, name));
+    assert_eq!(marks, [Some(false), Some(true), Some(false)]);
+    r.take_log();
+
+    r.key("escape");
+    r.open_menu();
+    r.keys(&["down", "down", "space"]);
+    assert_eq!(r.take_log(), ["delete for good"]);
+    assert!(!r.host.backend().menu_open(r.window), "space on a command closes the menu");
+}
+
+fn menus_tell_their_headings_and_radio_items() {
+    for preset in [Preset::Adwaita, Preset::Fluent] {
+        let mut r = open_with(preset, Scheme::Light, false, Some(every_kind));
+        r.open_menu();
+        let heading = named(&r.a11y(), "Default App");
+        assert_eq!(heading["role"], "Label", "{preset:?}");
+    }
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(every_kind));
+    r.open_menu();
+    r.keys(&["end", "right"]);
+    r.wait(300);
+    let tree = r.a11y();
+    for (name, role, toggled) in [
+        ("Name", "MenuItemRadio", "True"),
+        ("Size", "MenuItemRadio", "False"),
+        ("Folders First", "MenuItemCheckBox", "True"),
+    ] {
+        let node = named(&tree, name);
+        assert_eq!((node["role"].as_str(), node["toggled"].as_str()), (Some(role), Some(toggled)), "{node}");
+    }
+}
+
+/// A press that opened the menu and is let go over a row chooses it; one that began in the menu has
+/// to end on the row it began on.
+fn a_release_over_a_row_chooses_it() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(every_kind));
+    let release = |r: &mut Rig, y: f32| {
+        let (position, modifiers) = (point(px(100.), px(y)), Modifiers::default());
+        r.send(PlatformInput::MouseUp(MouseUpEvent { button: GpuiButton::Left, position, modifiers, click_count: 1 }));
+    };
+    r.open_menu();
+    let menu = r.overlay("Menu").and_then(|n| n.bounds).expect("laid out");
+    // From the bottom: Sort By, then Pinned, Paste and Delete, 32 px each over 6 px of padding.
+    let row = |up: f32| menu.origin.y + menu.size.height - 6. - 32. * up + 16.;
+    let (pinned, delete) = (row(2.), row(4.));
+    r.point(100., delete);
+    release(&mut r, delete);
+    assert_eq!(r.take_log(), ["delete for good"]);
+    assert!(!r.host.backend().menu_open(r.window));
+
+    r.open_menu();
+    r.point(100., pinned);
+    let (position, modifiers) = (point(px(100.), px(pinned)), Modifiers::default());
+    r.send(PlatformInput::MouseDown(MouseDownEvent {
+        button: GpuiButton::Left,
+        position,
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    }));
+    r.point(100., delete);
+    release(&mut r, delete);
+    assert!(r.take_log().is_empty(), "dragged from one row to another");
+    assert!(r.host.backend().menu_open(r.window));
+}
+
+fn the_keyboard_scrolls_a_tall_menu_clear_of_its_fades() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(tall));
+    r.open_menu();
+    let menu = r.overlay("Menu").and_then(|n| n.bounds).expect("laid out");
+    let (top, bottom) = (menu.origin.y, menu.origin.y + menu.size.height);
+    assert!(menu.size.height <= HEIGHT - 16., "it keeps inside the window");
+    let at = |r: &mut Rig, y: f32| {
+        r.point(100., y);
+        r.on()
+    };
+    r.key("end");
+    assert_eq!(r.on().as_deref(), Some("More"));
+    assert_eq!(at(&mut r, bottom - 7.).as_deref(), Some("More"), "6 px of padding under the last row");
+    assert_eq!(at(&mut r, bottom - 5.), None);
+    r.key("end");
+    for _ in 0..20 {
+        r.key("up");
+    }
+    assert_eq!(r.on().as_deref(), Some("Row 21"));
+    assert_eq!(at(&mut r, top + 17.).as_deref(), Some("Row 21"), "a row at the edge starts under the fade");
+    assert_eq!(at(&mut r, top + 15.).as_deref(), Some("Row 20"));
+    r.key("home");
+    assert_eq!(r.on().as_deref(), Some("Row 1"));
+    let first = (0..80).find_map(|y| at(&mut r, top + y as f32).map(|name| (name, y)));
+    let (name, y) = first.expect("a row");
+    assert!(name == "Row 1" && y > 20, "the heading over the first row shows: {name} at {y}");
+    r.key("home");
+    for _ in 0..20 {
+        r.key("down");
+    }
+    assert_eq!(at(&mut r, bottom - 17.).as_deref(), Some("Row 21"));
+    assert_eq!(at(&mut r, bottom - 15.).as_deref(), Some("Row 22"));
+
+    r.keys(&["end", "right"]);
+    r.wait(300);
+    assert_eq!(at(&mut r, top + 7.).as_deref(), Some("More"), "the back row starts the page");
+    r.keys(&["home", "left"]);
+    r.wait(300);
+    assert_eq!(r.on().as_deref(), Some("More"));
+    assert_eq!(at(&mut r, bottom - 7.).as_deref(), Some("More"), "back at the row that had opened it");
+}
+
+fn a_long_submenu_sets_the_width_before_it_opens() {
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(long_submenu));
+    r.open_menu();
+    let width = |r: &Rig| r.overlay("Menu").and_then(|n| n.bounds).expect("laid out").size.width;
+    let before = width(&r);
+    assert!(before > 250., "as wide as the submenu's widest row: {before}");
+    r.keys(&["end", "right"]);
+    r.wait(16);
+    assert_eq!(width(&r), before, "the page slides in without the menu growing");
+}
+
+fn an_icon_that_does_not_decode_gives_way_to_the_generic_one() {
+    if common::no_captures() || nd_icons::themed("application-x-executable", 16, 1).is_none() {
+        return;
+    }
+    let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(broken_icons));
+    r.open_menu();
+    r.wait(400);
+    let menu = r.overlay("Menu").and_then(|n| n.bounds).expect("laid out");
+    let image = r.image();
+    let scale = image.width() as f32 / WIDTH;
+    let icon = |row: u32| {
+        let at = |v: f32| (v * scale).round() as u32;
+        let (x, y) = (menu.origin.x + 18., menu.origin.y + 6. + 32. * row as f32 + 8.);
+        image::imageops::crop_imm(&image, at(x), at(y), at(16.), at(16.)).to_image()
+    };
+    assert_ne!(icon(1), icon(2), "a missing icon shows the generic one");
+    assert_eq!(icon(0), icon(1), "and so does a file that is no picture");
 }
 
 const LOOKS: [(Preset, &str); 3] = [(Preset::Adwaita, "adwaita"), (Preset::Fluent, "fluent"), (Preset::MacOs, "macos")];
@@ -692,6 +1331,16 @@ fn goldens() {
             failed.extend(golden::golden(&r.image(), &format!("emoji-picker-{look}-{tone}")).err());
         }
     }
+    for (scheme, tone) in SCHEMES {
+        let mut r = open_with(Preset::Adwaita, scheme, false, Some(every_kind));
+        r.open_menu();
+        r.keys(&["down", "down"]);
+        r.wait(200);
+        failed.extend(golden::golden(&r.image(), &format!("menu-adwaita-{tone}")).err());
+        r.keys(&["end", "right"]);
+        r.wait(400);
+        failed.extend(golden::golden(&r.image(), &format!("menu-page-adwaita-{tone}")).err());
+    }
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
@@ -712,6 +1361,41 @@ fn main() {
         ),
         ("reactions::the_picker_opens_where_the_menu_was", the_picker_opens_where_the_menu_was),
         (
+            "reactions::the_picker_opens_from_the_keyboard_with_a_field_focused",
+            the_picker_opens_from_the_keyboard_with_a_field_focused,
+        ),
+        (
+            "reactions::a_held_key_answers_neither_a_menu_nor_the_alert_it_opened",
+            a_held_key_answers_neither_a_menu_nor_the_alert_it_opened,
+        ),
+        ("reactions::an_app_closes_its_menu_and_picker", an_app_closes_its_menu_and_picker),
+        (
+            "reactions::a_key_that_closed_something_stays_out_of_the_field_under_it",
+            a_key_that_closed_something_stays_out_of_the_field_under_it,
+        ),
+        ("reactions::a_menu_and_its_picker_close_with_their_element", a_menu_and_its_picker_close_with_their_element),
+        ("reactions::menu_items_say_where_they_are", menu_items_say_where_they_are),
+        ("reactions::a_menu_closes_as_its_element_starts_to_leave", a_menu_closes_as_its_element_starts_to_leave),
+        (
+            "reactions::a_picker_stays_while_its_row_is_only_out_of_view",
+            a_picker_stays_while_its_row_is_only_out_of_view,
+        ),
+        ("reactions::a_picker_takes_only_the_place_of_its_own_menu", a_picker_takes_only_the_place_of_its_own_menu),
+        (
+            "reactions::no_key_answers_an_alert_of_destructive_buttons_unasked",
+            no_key_answers_an_alert_of_destructive_buttons_unasked,
+        ),
+        ("reactions::an_alert_whose_window_closes_is_dismissed", an_alert_whose_window_closes_is_dismissed),
+        (
+            "reactions::a_menu_in_a_nested_list_stays_while_the_outer_row_is_out_of_view",
+            a_menu_in_a_nested_list_stays_while_the_outer_row_is_out_of_view,
+        ),
+        ("reactions::an_app_shows_its_own_recents", an_app_shows_its_own_recents),
+        (
+            "reactions::the_picker_shows_the_selected_emoji_and_reports_it_again",
+            the_picker_shows_the_selected_emoji_and_reports_it_again,
+        ),
+        (
             "reactions::the_picker_opens_at_an_element_and_always_answers_once",
             the_picker_opens_at_an_element_and_always_answers_once,
         ),
@@ -724,6 +1408,18 @@ fn main() {
         ("reactions::a_surface_over_the_picker_closes_it", a_surface_over_the_picker_closes_it),
         ("reactions::home_end_and_tab_stay_in_the_menu", home_end_and_tab_stay_in_the_menu),
         ("reactions::a_plain_toggle_tells_its_state", a_plain_toggle_tells_its_state),
+        ("reactions::space_changes_a_toggle_and_keeps_the_menu", space_changes_a_toggle_and_keeps_the_menu),
+        ("reactions::menus_tell_their_headings_and_radio_items", menus_tell_their_headings_and_radio_items),
+        ("reactions::a_release_over_a_row_chooses_it", a_release_over_a_row_chooses_it),
+        (
+            "reactions::the_keyboard_scrolls_a_tall_menu_clear_of_its_fades",
+            the_keyboard_scrolls_a_tall_menu_clear_of_its_fades,
+        ),
+        ("reactions::a_long_submenu_sets_the_width_before_it_opens", a_long_submenu_sets_the_width_before_it_opens),
+        (
+            "reactions::an_icon_that_does_not_decode_gives_way_to_the_generic_one",
+            an_icon_that_does_not_decode_gives_way_to_the_generic_one,
+        ),
         ("reactions::plain_elements_reach_the_accessibility_tree", plain_elements_reach_the_accessibility_tree),
         ("reactions::an_open_menu_and_picker_are_announced", an_open_menu_and_picker_are_announced),
     ];

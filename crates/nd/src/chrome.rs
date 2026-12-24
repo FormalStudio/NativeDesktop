@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-pub use nd_components::services::{about, alert, open_dialog, save_dialog, set_menus};
+pub use nd_components::services::{about, alert, dismiss_menus, open_dialog, save_dialog, set_menus};
 pub use nd_components::*;
 use nd_ui::prelude::*;
 use nd_ui::{WindowId, WindowKind};
@@ -58,7 +58,7 @@ pub trait WindowChromeExt {
     fn alert(&self, cx: &mut App, alert: Alert, done: impl FnOnce(AlertResponse, &mut App) + 'static);
 
     /// Asks before a destructive action: `action` in the platform's destructive style and a
-    /// Cancel. `done` hears true when the user confirmed.
+    /// Cancel, which Return and Esc press. `done` hears true when the user confirmed.
     fn confirm(
         &self,
         cx: &mut App,
@@ -67,6 +67,10 @@ pub trait WindowChromeExt {
         action: impl Into<SharedString>,
         done: impl FnOnce(bool, &mut App) + 'static,
     );
+
+    /// Closes the context menu and the emoji picker open in this window, as Escape does: when what
+    /// they were opened for is gone. No item runs, and the picker's callback hears `None`.
+    fn dismiss_menus(&self, cx: &mut App);
 
     /// Shows the app's about panel over this window.
     fn show_about(&self, cx: &mut App, about: AboutPanel);
@@ -126,7 +130,11 @@ impl WindowChromeExt for Window {
     ) {
         let mut alert = Alert::confirm(title, action);
         alert.message = message;
-        nd_components::services::alert(cx, self.id(), alert, move |r, cx| done(r.0 == 0, cx));
+        nd_components::services::alert(cx, self.id(), alert, move |r, cx| done(r == AlertResponse::Button(0), cx));
+    }
+
+    fn dismiss_menus(&self, cx: &mut App) {
+        nd_components::services::dismiss_menus(cx, self.id());
     }
 
     fn show_about(&self, cx: &mut App, about: AboutPanel) {

@@ -31,7 +31,7 @@ pub(crate) fn message(
     }
     backend.defer(move |app| {
         nd_components::services::alert(app, window, alert, move |response: AlertResponse, _| {
-            done((response.0 == 0).then(|| field.unwrap_or_default()));
+            done((response == AlertResponse::Button(0)).then(|| field.unwrap_or_default()));
         });
     });
 }

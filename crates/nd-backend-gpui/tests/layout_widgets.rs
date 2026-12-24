@@ -786,7 +786,7 @@ impl Opened {
         let (window, log) = (self.window, self.log.clone());
         self.cx.update(|cx| {
             self.host.update(cx, |app| {
-                services::alert(app, window, alert, move |r, _| log.borrow_mut().answers.push(r.0));
+                services::alert(app, window, alert, move |r, _| log.borrow_mut().answers.extend(r.button()));
             })
         });
         settle(&mut self.cx, &self.host);
@@ -1331,11 +1331,17 @@ mod gate_m6 {
         let mut o = open(Kind::Plain);
         o.alert(Alert::confirm("Delete the note?", "Delete").message("You cannot undo this."));
         assert_eq!(o.showing().as_deref(), Some("Delete the note?"));
-        o.keys(&["tab", "enter"]);
-        assert_eq!(o.log.borrow().answers, [1], "Tab moved to Cancel, Return pressed it");
+        o.keys(&["enter"]);
+        assert_eq!(o.log.borrow().answers, [1], "Return presses Cancel, not the destructive button");
         assert_eq!(o.showing(), None);
         o.keys(&["enter"]);
         assert_eq!(o.log.borrow().answers, [1], "answered once");
+        o.alert(Alert::confirm("Delete the note?", "Delete"));
+        o.keys(&["tab", "enter"]);
+        o.alert(Alert::confirm("Delete the note?", "Delete").default_button(0));
+        o.keys(&["enter"]);
+        assert_eq!(std::mem::take(&mut o.log.borrow_mut().answers), [1, 0, 0], "Tab reaches it, or the app chose it");
+        o.log.borrow_mut().answers.push(1);
 
         o.alert(Alert::new("Save changes?").cancel("Cancel").button("Save"));
         o.keys(&["enter"]);
@@ -2426,6 +2432,13 @@ mod gate_m6 {
                     failed.push(e);
                 }
             }
+            if cfg!(target_os = "linux") {
+                for view in ["alert-cancel", "alert-cancel-fluent"] {
+                    if let Err(e) = golden(view, scheme) {
+                        failed.push(e);
+                    }
+                }
+            }
             // The Fluent look as `ND_PRESET=fluent` draws it off Windows.
             {
                 for view in [
@@ -2483,6 +2496,11 @@ fn golden(view: &str, scheme: Scheme) -> Result<(), String> {
         "chrome" | "search" | "search-open" | "settings" => o.activate(),
         "chrome-backdrop" => o.deactivate(),
         "alert" => o.alert(
+            Alert::confirm("Delete the note?", "Delete")
+                .message("The note and its attachments are removed for good.")
+                .default_button(0),
+        ),
+        "alert-cancel" => o.alert(
             Alert::confirm("Delete the note?", "Delete").message("The note and its attachments are removed for good."),
         ),
         "about" => o.about(

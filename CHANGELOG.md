@@ -70,6 +70,70 @@ and the one it moves to.
   `MenuItem`: an exhaustive `match` needs an arm for it, and code that rewrites the actions of menu
   items must also rewrite the ones in its `buttons`.
 
+- Context menus on Adwaita look and behave as GTK's: 32 px rows on the popover's 15 px corners, the
+  highlight shared by pointer and keyboard, GTK's shortcut labels, and radio marks. A submenu is a
+  page that slides in under a back row. It opens by a click, Enter or Right, not by hovering. Esc
+  closes the whole menu, and Space changes a toggle without closing it. A menu taller than the
+  window scrolls. Button rows are 32 px buttons from the leading edge. Fluent and macOS menus are
+  unchanged.
+
+- Menu items can carry artwork in its own colours: `.app_icon("org.gnome.Loupe")` takes the `Icon=`
+  of a desktop file (theme name, Flatpak export or path), `.image(MenuImage::Themed(..))` a name in
+  the icon theme, and `.image(ImageSource::path(..))` any picture. `MenuItem::heading("Sort")`
+  titles the items under it and `.radio(on)` makes an item one choice of several. An exhaustive
+  `match` on `MenuItem` needs a `Heading` arm, and code that builds `MenuItem::Action { .. }` itself
+  needs the new `radio` and `image` fields. `nd_icons::app_icon` resolves the same names.
+
+- `Alert::confirm`, `window.confirm(..)` and any alert whose only other button is destructive now have
+  Cancel as the button Return presses, on every platform. Before, Return ran the destructive action.
+  `.default_button(index)` chooses the button, and is the only way to give Return to a destructive
+  one. `Alert` has a `default` field for it, and `alert.default_index()` tells which one it is, or
+  `None` when every button is destructive. On Adwaita, a Cancel that Return presses is no longer drawn
+  as a suggested button.
+
+- `AlertResponse` is an enum: `Button(index)` for the button the user pressed, or `Dismissed` when the
+  alert ended without a press, because its window closed or the app has no chrome to show it with. Before,
+  those answered with a button, on macOS and without chrome with the first one, which `Alert::confirm`
+  takes for yes. Replace `response.0` with `response.button()`, an `Option`, or compare with
+  `AlertResponse::Button(0)`.
+
+- Escape in an alert without a Cancel presses the only button that is not destructive, such as a single
+  OK, on every platform. When there is no such button or more than one, as with Save and Don't Save, it
+  does nothing. Before, it pressed the last button. For that, `alert.cancel_index()` returns an `Option`.
+
+- In drawn alerts, menus, the emoji picker and the command palette, a key that repeats because it is
+  held down chooses nothing. Enter held on a menu item no longer confirms the alert the item opens,
+  and Return held after it closed a menu or the picker no longer sends the draft in the field under it.
+  GPUI's `KeystrokeEvent` has `is_held`, and X11 reports held keys, also through an input method and
+  for a key that was already down when the window got the focus.
+
+- `window.dismiss_menus(cx)`, or `nd::chrome::dismiss_menus(cx, window_id)`, closes the context menu
+  and the emoji picker open in a window. A drawn menu from `.context_menu(..)`, and a picker opened in
+  its place, close by themselves when their element leaves the window. So do the menus of source list
+  rows, also when their parent collapses, and of tabs. `ContextMenu` has a `tied` field for that, an
+  `Option<MenuTie>` that says whether the menu belongs to the whole element or to one row or tab of it.
+  Code that builds a `ContextMenu` without `..Default::default()` needs the field.
+
+- Return held down in a text field, text area or composer submits once. The exception is an on-screen
+  keyboard on the web: browsers don't say that its Return key is held, so each repeat submits.
+
+- On the web, alerts and the about panel are the ones Linux and Windows draw. Return and Escape work
+  in them.
+
+- `emoji_picker(..).selected(emoji)` marks the emoji the app has now and opens the picker on it.
+  Choosing it again reports the same text, so an app can take it off. `.recents(list)`
+  shows the app's own recent emoji in place of the list nd's apps share. `ChromeServices::emoji_picker`
+  takes the whole `EmojiPicker`, whose fields are public, and the trait has `dismiss_menus`.
+
+- On macOS, closing the Character Viewer ends the wait for an emoji: the callback gets `None` and the
+  focus goes back.
+
+- In the semantic tree, the items of an open drawn menu have their bounds in the window, so a test can
+  click one by name.
+
+- `emoji_picker_at_menu()` opens the picker when its menu item is chosen with the keyboard while a
+  field has the focus. Before, it answered `None`.
+
 - Drawn context menus take Home, End, Tab and Shift+Tab. Those keys, Page Up, Page Down, Insert,
   Delete and Backspace, alone or with Shift, no longer reach the app under an open menu.
 

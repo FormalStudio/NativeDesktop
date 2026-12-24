@@ -1711,6 +1711,13 @@ fn default_bounds(display_id: Option<DisplayId>, cx: &mut App) -> WindowBounds {
     window_bounds_ctor(Bounds::new(final_origin, base_size))
 }
 
+/// Whether `event` is a key going down that was already down.
+fn is_held(event: &dyn Any) -> bool {
+    event
+        .downcast_ref::<KeyDownEvent>()
+        .is_some_and(|event| event.is_held)
+}
+
 impl Window {
     pub(crate) fn new(
         handle: AnyWindowHandle,
@@ -2873,6 +2880,7 @@ impl Window {
     pub(crate) fn dispatch_keystroke_observers(
         &mut self,
         keystroke: &Keystroke,
+        is_held: bool,
         input_preference: InputPreference,
         action: Option<&dyn Action>,
         context_stack: Vec<KeyContext>,
@@ -2882,6 +2890,7 @@ impl Window {
             (callback)(
                 &KeystrokeEvent {
                     keystroke: keystroke.clone(),
+                    is_held,
                     input_preference,
                     action: action.map(|action| action.boxed_clone()),
                     context_stack: context_stack.clone(),
@@ -2895,6 +2904,7 @@ impl Window {
     pub(crate) fn dispatch_keystroke_interceptors(
         &mut self,
         keystroke: &Keystroke,
+        is_held: bool,
         input_preference: InputPreference,
         context_stack: Vec<KeyContext>,
         cx: &mut App,
@@ -2903,6 +2913,7 @@ impl Window {
             (callback)(
                 &KeystrokeEvent {
                     keystroke: keystroke.clone(),
+                    is_held,
                     input_preference,
                     action: None,
                     context_stack: context_stack.clone(),
@@ -6761,10 +6772,12 @@ impl Window {
         };
 
         let input_preference = self.input_preference(event, cx);
+        let is_held = is_held(event);
 
         cx.propagate_event = true;
         self.dispatch_keystroke_interceptors(
             &keystroke,
+            is_held,
             input_preference,
             self.context_stack(),
             cx,
@@ -6845,6 +6858,7 @@ impl Window {
                 if !cx.propagate_event {
                     self.dispatch_keystroke_observers(
                         &keystroke,
+                        is_held,
                         input_preference,
                         Some(binding.action.as_ref()),
                         match_result.context_stack,
@@ -6931,7 +6945,14 @@ impl Window {
         }
 
         if let Some(keystroke) = recognized_keystroke {
-            self.dispatch_keystroke_observers(keystroke, input_preference, None, context_stack, cx);
+            self.dispatch_keystroke_observers(
+                keystroke,
+                is_held(event),
+                input_preference,
+                None,
+                context_stack,
+                cx,
+            );
         }
     }
 
@@ -7135,6 +7156,7 @@ impl Window {
                 if !cx.propagate_event {
                     self.dispatch_keystroke_observers(
                         &replay.keystroke,
+                        false,
                         InputPreference::KeyBindings,
                         Some(binding.action.as_ref()),
                         Vec::default(),

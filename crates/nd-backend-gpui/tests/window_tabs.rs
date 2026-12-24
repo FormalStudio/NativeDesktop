@@ -1850,6 +1850,20 @@ mod gate_m6 {
             s.settle();
             assert!(!s.host.backend().menu_open(s.window));
 
+            for (gone, stays) in [("b", true), ("c", false)] {
+                s.press(center(&s.layout().tabs[2]), MouseButton::Right);
+                assert!(s.host.backend().menu_open(s.window));
+                s.state.borrow_mut().closed.push(gone);
+                s.cx.update(|cx| s.host.update(cx, |app| app.refresh_window(window)));
+                s.settle();
+                assert_eq!(s.host.backend().menu_open(s.window), stays, "{presentation:?}: c's menu, {gone} gone");
+                s.state.borrow_mut().closed.clear();
+                s.cx.update(|cx| s.host.update(cx, |app| app.refresh_window(window)));
+                s.cx.update(|cx| s.host.update(cx, |app| app.synthesize(window, &escape))).expect("posted");
+                s.settle();
+            }
+            s.take();
+
             s.press(center(&tabs[1]), MouseButton::Middle);
             s.press(center(&tabs[0]), MouseButton::Middle);
             let closed: &[&str] = if presentation == TabStyle::Strip { &["close b"] } else { &[] };

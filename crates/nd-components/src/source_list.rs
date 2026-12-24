@@ -514,7 +514,8 @@ impl SourceTree {
     ) -> Self {
         self.0.props_mut().row_menus = true;
         SourceTree(self.0.on(move |e: &SourceMenuRequested, window, cx| {
-            let menu = build(&e.id, ContextMenu::default(), window, cx);
+            let mut menu = build(&e.id, ContextMenu::default(), window, cx);
+            menu.tied = Some(crate::MenuTie::Part(e.id.clone()));
             crate::services::show_context_menu(cx, window.id(), e.node, e.x, e.y, menu);
         }))
     }
