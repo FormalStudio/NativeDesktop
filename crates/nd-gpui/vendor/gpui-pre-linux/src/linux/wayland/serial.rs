@@ -1,3 +1,5 @@
+use std::{cell::Cell, rc::Rc};
+
 use collections::HashMap;
 use wayland_client::{Proxy, protocol::wl_surface};
 
@@ -46,6 +48,18 @@ struct Press {
 pub(crate) struct SerialTracker {
     serials: HashMap<SerialKind, Serial>,
     latest_press: Option<Press>,
+    pointer_press: PointerPress,
+}
+
+/// The serial of the last pointer press, readable while the client that tracks it is borrowed, as
+/// it is while a window opens.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PointerPress(Rc<Cell<Option<u32>>>);
+
+impl PointerPress {
+    pub(super) fn serial(&self) -> Option<u32> {
+        self.0.get()
+    }
 }
 
 impl SerialTracker {
@@ -53,6 +67,7 @@ impl SerialTracker {
         Self {
             serials: HashMap::default(),
             latest_press: None,
+            pointer_press: PointerPress::default(),
         }
     }
 
@@ -70,6 +85,9 @@ impl SerialTracker {
     ) {
         let serial = Serial(value);
 
+        if kind == SerialKind::MousePress {
+            self.pointer_press.0.set(Some(value));
+        }
         if matches!(&kind, SerialKind::KeyPress | SerialKind::MousePress) {
             self.latest_press = Some(Press {
                 serial,
@@ -85,6 +103,10 @@ impl SerialTracker {
     /// Returns a serial with a raw value of 0 if the kind has not been tracked.
     pub fn get(&self, kind: SerialKind) -> Serial {
         self.serials.get(&kind).copied().unwrap_or(Serial(0))
+    }
+
+    pub fn pointer_press(&self) -> PointerPress {
+        self.pointer_press.clone()
     }
 
     pub fn selection_serial(&self) -> Option<SelectionSerial> {
@@ -144,6 +166,18 @@ mod tests {
         serial_tracker.update(SerialKind::MousePress, 0x0000_0010);
 
         assert_eq!(raw_selection_serial(&serial_tracker), Some(0x0000_0010));
+    }
+
+    #[test]
+    fn a_pointer_press_is_readable_without_the_tracker() {
+        let mut serial_tracker = SerialTracker::new();
+        let press = serial_tracker.pointer_press();
+        serial_tracker.update(SerialKind::KeyPress, 3787);
+        assert_eq!(press.serial(), None);
+
+        serial_tracker.update(SerialKind::MousePress, 3783);
+        serial_tracker.update(SerialKind::KeyPress, 3790);
+        assert_eq!(press.serial(), Some(3783));
     }
 
     #[test]
