@@ -1370,7 +1370,7 @@ mod gate_m6 {
         o.keys(&["enter"]);
         assert_eq!(o.showing().as_deref(), Some("Delete the note?"));
         assert_eq!(shade(&mut o, 0.300), covered);
-        o.keys(&["tab", "enter"]);
+        o.keys(&["enter"]);
         assert_eq!(o.showing(), None);
         let leaving = shade(&mut o, 0.341);
         assert!(covered < leaving && leaving < clear, "{leaving}");
@@ -2443,7 +2443,8 @@ mod gate_m6 {
     }
 
     /// The content pane takes the view's colour and the pane past it the second sidebar's, as in
-    /// libadwaita's nested split views. The other looks keep one colour for each kind of pane.
+    /// libadwaita's nested split views. Fluent puts one layer under the content, between two panes
+    /// of the window's colour, and macOS keeps one colour for both panes.
     pub fn gpui_each_region_takes_its_own_colour() {
         let fills = |o: &Opened, label: &str| -> Vec<Hsla> {
             let paints = o.host.backend().paints(o.window).expect("paints");
@@ -2458,11 +2459,11 @@ mod gate_m6 {
             o.deactivate();
             assert_eq!(fills(&o, "view"), [s.view], "a view has no backdrop colour");
             assert_eq!(fills(&o, "pane"), [s.sidebar_backdrop, s.secondary_sidebar_backdrop]);
-            for preset in [Preset::Fluent, Preset::MacOs] {
+            for (preset, count) in [(Preset::Fluent, 3), (Preset::MacOs, 2)] {
                 let o = open_in(Kind::Regions, preset, scheme);
                 assert!(fills(&o, "view").is_empty(), "{preset:?}");
                 let panes = fills(&o, "pane");
-                assert!(panes.len() == 2 && panes[0] == panes[1], "{preset:?} {panes:?}");
+                assert!(panes.len() == count && panes.first() == panes.last(), "{preset:?} {panes:?}");
             }
         }
     }
@@ -2633,7 +2634,7 @@ fn golden(view: &str, scheme: Scheme) -> Result<(), String> {
         None => (view, Preset::Adwaita),
     };
     let mut o = open_in(kind, preset, scheme);
-    if preset == Preset::Fluent && matches!(shown, "alert" | "about") {
+    if preset == Preset::Fluent && matches!(shown, "alert" | "alert-cancel" | "about") {
         let mut theme = registry_in(preset, scheme);
         let mut os = theme.os().clone();
         os.metrics.reduce_motion = Some(true);

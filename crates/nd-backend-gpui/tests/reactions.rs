@@ -1313,8 +1313,10 @@ fn goldens() {
             let mut r = open(preset, scheme);
             r.open_menu();
             r.keys(&["right", "right"]);
+            r.wait(400);
             failed.extend(golden::golden(&r.image(), &format!("menu-buttons-{look}-{tone}")).err());
             r.key("escape");
+            r.wait(400);
 
             r.swipe(0., 0., TouchPhase::Started);
             for _ in 0..8 {

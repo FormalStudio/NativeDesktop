@@ -195,11 +195,27 @@ mod linux {
         assert_eq!((text.ascent(body, px(14.6667)), text.descent(body, px(14.6667))), (px(15.), px(-4.)));
         text.set_font_rendering(FontRendering::default());
         near("width at 18 pt again", layout(&text, "Settings 2026", 24.).width, SETTINGS_18);
-        println!("gnome text: glyph positions match Pango");
+        println!("test gnome_text::glyph_positions_match_pango ... ok");
     }
 }
 
+#[cfg(target_os = "linux")]
 fn main() {
-    #[cfg(target_os = "linux")]
+    const NAME: &str = "gnome_text::glyph_positions_match_pango";
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let ignored = args.iter().any(|a| a == "--ignored");
+    if args.iter().any(|a| a == "--list") {
+        if !ignored {
+            println!("{NAME}: test");
+        }
+        return;
+    }
+    let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+    if ignored || !filters.is_empty() && !filters.iter().any(|f| NAME.contains(f.as_str())) {
+        return;
+    }
     linux::main();
 }
+
+#[cfg(not(target_os = "linux"))]
+fn main() {}
