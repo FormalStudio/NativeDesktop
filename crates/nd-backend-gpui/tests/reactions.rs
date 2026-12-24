@@ -18,9 +18,9 @@ use nd_components::{
     SubtreeOverrides, command_palette, emoji_picker, emoji_picker_at_menu, text_field,
 };
 use nd_gpui::gpui::{
-    self, HeadlessAppContext, KeyDownEvent, Modifiers, ModifiersChangedEvent, MouseButton as GpuiButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase,
-    point,
+    self, ExternalPaths, FileDropEvent, HeadlessAppContext, KeyDownEvent, Modifiers, ModifiersChangedEvent,
+    MouseButton as GpuiButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent,
+    ScrollSource, TouchPhase, point,
 };
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
 use nd_ui::prelude::*;
@@ -1213,6 +1213,11 @@ fn a_release_over_a_row_chooses_it() {
     assert!(!r.host.backend().menu_open(r.window));
 
     r.open_menu();
+    let (position, paths) = (point(px(100.), px(delete)), ExternalPaths(vec!["/tmp/a".into()].into()));
+    r.send(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }));
+    r.send(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
+    assert!(r.take_log().is_empty(), "files let go on a row choose nothing");
+    assert!(r.host.backend().menu_open(r.window));
     r.point(100., pinned);
     let (position, modifiers) = (point(px(100.), px(pinned)), Modifiers::default());
     r.send(PlatformInput::MouseDown(MouseDownEvent {
