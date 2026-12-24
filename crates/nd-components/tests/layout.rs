@@ -319,6 +319,11 @@ fn alerts_wait_their_turn_per_window_and_each_answer_reaches_its_own_callback() 
     let keep = Alert::new("Delete?").button("Keep").destructive("Delete");
     assert_eq!((keep.default_index(), keep.cancel_index()), (Some(0), Some(0)));
     assert_eq!(Alert::new("Done").cancel_index(), Some(0));
+    assert_eq!(Alert::new("Done").button("OK").cancel_index(), Some(0));
+    assert_eq!(Alert::new("Delete?").destructive("Delete").cancel_index(), None);
+    let save = Alert::new("Save?").button("Save").button("Don't Save");
+    assert_eq!((save.default_index(), save.cancel_index()), (Some(0), None), "Esc loses nothing");
+    assert_eq!(save.destructive("Delete").cancel_index(), None);
     let no_chrome = Rc::new(RefCell::new(None));
     let answer = no_chrome.clone();
     let mut bare = TestApp::new();

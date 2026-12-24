@@ -155,14 +155,19 @@ palette doesn't reach the field under it until the user lets go and presses it a
 
 In an alert, Return presses the first plain button, or Cancel when the only other choice is
 destructive. When every button is destructive, it presses nothing. To give Return to a destructive
-button, name it with `.default_button(index)`. Escape presses Cancel, or the last button that isn't
-destructive. When every button is destructive, it does nothing.
+button, name it with `.default_button(index)`.
+
+Escape presses Cancel. In an alert without one, it presses the only button that isn't destructive,
+such as a single OK. When there is no such button or more than one, as with Save and Don't Save, it
+does nothing, so give those alerts a Cancel.
 
 The callback of an alert gets `AlertResponse::Button(index)` for the button the user pressed. It gets
 `AlertResponse::Dismissed` if the alert ended without a press, such as when its window closed.
 
 Return held down in a text field or composer submits once. On the web, an on-screen keyboard doesn't
-report that a key is held, so each repeat of its Return key submits.
+report that a key is held, so each repeat of its Return key submits. On X11, some input methods take
+the Return that commits a candidate and send its repeats on without a time. If the user keeps that
+Return held down, the text can submit once.
 
 ## Input never leaks
 

@@ -117,14 +117,18 @@ impl Alert {
             .or_else(|| first(|role| role != ButtonRole::Destructive))
     }
 
-    /// The index of the button Esc presses: the cancel button, else the last one that is not
-    /// destructive. `None` when every button is destructive: then Esc does nothing.
+    /// The index of the button Esc presses: the cancel button, else the only one that is not
+    /// destructive. `None` when there is no such button or more than one, as with Save and Don't
+    /// Save: then Esc does nothing.
     pub fn cancel_index(&self) -> Option<usize> {
         if self.buttons.is_empty() {
             return Some(0);
         }
         let cancel = self.buttons.iter().position(|b| b.role == ButtonRole::Cancel);
-        cancel.or_else(|| self.buttons.iter().rposition(|b| b.role != ButtonRole::Destructive))
+        cancel.or_else(|| {
+            let mut safe = (0..self.buttons.len()).filter(|&i| self.buttons[i].role != ButtonRole::Destructive);
+            safe.next().filter(|_| safe.next().is_none())
+        })
     }
 }
 

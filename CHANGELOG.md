@@ -63,9 +63,9 @@ and the one it moves to.
   takes for yes. Replace `response.0` with `response.button()`, an `Option`, or compare with
   `AlertResponse::Button(0)`.
 
-- Escape in an alert without a Cancel presses the last button that is not destructive, on every
-  platform, and does nothing when all of them are. Before, it could press a destructive one. For that,
-  `alert.cancel_index()` returns an `Option`.
+- Escape in an alert without a Cancel presses the only button that is not destructive, such as a single
+  OK, on every platform. When there is no such button or more than one, as with Save and Don't Save, it
+  does nothing. Before, it pressed the last button. For that, `alert.cancel_index()` returns an `Option`.
 
 - In drawn alerts, menus, the emoji picker and the command palette, a key that repeats because it is
   held down chooses nothing. Enter held on a menu item no longer confirms the alert the item opens,

@@ -584,7 +584,7 @@ impl ChromeServices for AppKitChrome {
                 }
             } else if Some(i) == cancel {
                 button.setKeyEquivalent(&NSString::from_str("\u{1b}"));
-            } else if i == 0 {
+            } else if i == 0 || button.keyEquivalent().to_string() == "\u{1b}" {
                 button.setKeyEquivalent(&NSString::new());
             }
         }

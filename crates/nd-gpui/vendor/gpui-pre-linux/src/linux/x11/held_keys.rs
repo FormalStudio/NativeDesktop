@@ -1,19 +1,7 @@
 use std::collections::VecDeque;
 
-/// X11 reports a held key as a release and a press at most this many milliseconds apart.
-const REPEAT_GAP: u32 = 20;
-
 /// More presses than an input method leaves unanswered while it still works.
 const UNANSWERED: usize = 64;
-
-/// Whether a key released at `released` and pressed at `pressed` was held all along. A press
-/// without a time (0, as synthetic ones have) or from before the release never was.
-pub(crate) fn is_repeat(released: u32, pressed: u32) -> bool {
-    pressed != 0
-        && pressed
-            .checked_sub(released)
-            .is_some_and(|gap| gap <= REPEAT_GAP)
-}
 
 struct Press {
     code: u8,
@@ -21,34 +9,25 @@ struct Press {
     held: bool,
 }
 
-/// Which key presses are repeats of a held key, as the X server's own events tell it. An input
-/// method sends keys back later, some of them never, and may leave out their time. Where that
-/// leaves a doubt the press counts as a new one.
+/// Which key presses are repeats of a held key, as the X server's own events tell it: it sends a
+/// release and a press with one time for each repeat, whichever window had the focus when the key
+/// went down. A `KeymapNotify` tells less: with a passive grab that replays the key, it lists a key
+/// as down before the key's first press arrives.
+///
+/// An input method sends keys back later, some of them never, and may leave out their time. Where
+/// that leaves a doubt the press counts as a new one.
 #[derive(Default)]
 pub(crate) struct HeldKeys {
-    /// One bit for each keycode.
-    down: [u8; 32],
     released: Option<(u8, u32)>,
     /// The presses that have not come back to be handled yet.
     presses: VecDeque<Press>,
 }
 
 impl HeldKeys {
-    /// Takes over the keys of a `KeymapNotify`, which leaves out the first eight keycodes. The
-    /// server sends one with each `FocusIn`, in order with the key events around it.
-    pub(crate) fn set_down(&mut self, keys: &[u8; 31]) {
-        self.down[1..].copy_from_slice(keys);
-    }
-
-    /// Records a press as the server sent it.
-    pub(crate) fn press(&mut self, code: u8, time: u32) {
-        let (byte, bit) = (usize::from(code / 8), 1 << (code % 8));
-        let timed = time != 0 && self.released.is_none_or(|(_, at)| at <= time);
-        let repeats = self
-            .released
-            .is_some_and(|(last, at)| last == code && is_repeat(at, time));
-        let mut held = timed && (self.down[byte] & bit != 0 || repeats);
-        self.down[byte] |= bit;
+    /// Records a press before an input method gets it. `sent` is for one from another client's
+    /// `SendEvent`.
+    pub(crate) fn press(&mut self, code: u8, time: u32, sent: bool) {
+        let mut held = !sent && time != 0 && self.released == Some((code, time));
         if self.presses.len() == UNANSWERED {
             self.presses.clear();
             held = false;
@@ -56,10 +35,11 @@ impl HeldKeys {
         self.presses.push_back(Press { code, time, held });
     }
 
-    /// Records a release as the server sent it.
-    pub(crate) fn release(&mut self, code: u8, time: u32) {
-        self.down[usize::from(code / 8)] &= !(1 << (code % 8));
-        self.released = Some((code, time));
+    /// Records a release, also one that is dropped because a repeat follows it.
+    pub(crate) fn release(&mut self, code: u8, time: u32, sent: bool) {
+        if !sent {
+            self.released = Some((code, time));
+        }
     }
 
     /// Whether the press that is handled now is a repeat.
@@ -89,20 +69,47 @@ mod tests {
     const LETTER: u8 = 40;
 
     fn handled(keys: &mut HeldKeys, code: u8, time: u32) -> bool {
-        keys.press(code, time);
+        keys.press(code, time, false);
         keys.take(code, time)
+    }
+
+    /// A repeat, as the server sends it.
+    fn repeat(keys: &mut HeldKeys, code: u8, time: u32) {
+        keys.release(code, time, false);
+        keys.press(code, time, false);
     }
 
     #[test]
     fn a_key_repeats_until_it_is_let_go() {
         let mut keys = HeldKeys::default();
         assert!(!handled(&mut keys, ENTER, 1000));
-        assert!(handled(&mut keys, ENTER, 1500), "its release was left out");
-        keys.release(ENTER, 1530);
-        assert!(handled(&mut keys, ENTER, 1530));
+        for time in [1500, 1530] {
+            repeat(&mut keys, ENTER, time);
+            assert!(keys.take(ENTER, time));
+        }
         assert!(!handled(&mut keys, LETTER, 1540));
-        keys.release(ENTER, 1600);
+        keys.release(ENTER, 1600, false);
         assert!(!handled(&mut keys, ENTER, 1700));
+    }
+
+    /// The press went to another window, and here only its repeats arrive.
+    #[test]
+    fn a_key_held_in_another_app_repeats_here() {
+        let mut keys = HeldKeys::default();
+        repeat(&mut keys, ENTER, 1500);
+        assert!(keys.take(ENTER, 1500));
+        keys.release(ENTER, 1600, false);
+        assert!(!handled(&mut keys, ENTER, 1700));
+    }
+
+    /// sxhkd's `~Return` grabs each press and replays it. Its release can go to the grab.
+    #[test]
+    fn a_press_that_a_grab_replays_is_a_new_one() {
+        let mut keys = HeldKeys::default();
+        assert!(!handled(&mut keys, ENTER, 1000));
+        keys.release(ENTER, 1080, false);
+        assert!(!handled(&mut keys, ENTER, 2000));
+        assert!(!handled(&mut keys, ENTER, 3000), "no release came");
     }
 
     #[test]
@@ -110,11 +117,31 @@ mod tests {
         let mut keys = HeldKeys::default();
         for _ in 0..2 {
             assert!(!handled(&mut keys, ENTER, 0));
-            keys.release(ENTER, 0);
+            keys.release(ENTER, 0, false);
         }
-        keys.release(ENTER, 5000);
+        keys.release(ENTER, 5000, false);
         assert!(!handled(&mut keys, ENTER, 4990), "from before the release");
-        assert!(!is_repeat(0, 0) && !is_repeat(5000, 4990) && is_repeat(5000, 5020));
+    }
+
+    #[test]
+    fn a_program_that_types_faster_than_a_hand_presses_anew() {
+        let mut keys = HeldKeys::default();
+        assert!(!handled(&mut keys, ENTER, 1000));
+        keys.release(ENTER, 1007, false);
+        assert!(!handled(&mut keys, ENTER, 1013), "xdotool key Return Return");
+    }
+
+    #[test]
+    fn events_another_client_sends_hold_no_key() {
+        let mut keys = HeldKeys::default();
+        keys.press(ENTER, 1000, true);
+        assert!(!keys.take(ENTER, 1000));
+        assert!(!handled(&mut keys, ENTER, 1010), "a real press after it");
+        keys.release(ENTER, 2000, true);
+        assert!(!handled(&mut keys, ENTER, 2000));
+        keys.release(ENTER, 3000, false);
+        keys.press(ENTER, 3000, true);
+        assert!(!keys.take(ENTER, 3000));
     }
 
     /// ibus-hangul: text, Return, text, Return, each sent back with time 0.
@@ -122,16 +149,16 @@ mod tests {
     fn a_return_an_input_method_sends_back_is_a_new_one() {
         let mut keys = HeldKeys::default();
         for start in [1000, 2000] {
-            keys.press(LETTER, start);
-            keys.release(LETTER, start + 80);
-            keys.press(ENTER, start + 300);
+            keys.press(LETTER, start, false);
+            keys.release(LETTER, start + 80, false);
+            keys.press(ENTER, start + 300, false);
             assert!(!keys.take(ENTER, 0));
-            keys.release(ENTER, start + 380);
+            keys.release(ENTER, start + 380, false);
         }
-        keys.press(ENTER, 3000);
+        keys.press(ENTER, 3000, false);
         assert!(!keys.take(ENTER, 0));
         for time in [3500, 3530, 3560] {
-            keys.press(ENTER, time);
+            repeat(&mut keys, ENTER, time);
             assert!(keys.take(ENTER, 0), "held down");
         }
     }
@@ -139,36 +166,21 @@ mod tests {
     #[test]
     fn an_input_method_that_answers_late_or_never_swallows_no_press() {
         let mut keys = HeldKeys::default();
-        keys.press(ENTER, 1000);
-        keys.press(ENTER, 1500);
+        keys.press(ENTER, 1000, false);
+        repeat(&mut keys, ENTER, 1500);
         assert!(!keys.take(ENTER, 1000), "the first, back after its repeat");
         assert!(keys.take(ENTER, 1500));
         // The first of these is never sent back.
-        keys.release(ENTER, 1600);
-        keys.press(ENTER, 2000);
-        keys.press(ENTER, 2500);
+        keys.release(ENTER, 1600, false);
+        keys.press(ENTER, 2000, false);
+        repeat(&mut keys, ENTER, 2500);
         assert!(!keys.take(ENTER, 0));
-        keys.release(ENTER, 2600);
-        keys.press(ENTER, 3000);
+        keys.release(ENTER, 2600, false);
+        keys.press(ENTER, 3000, false);
         assert!(!keys.take(ENTER, 0));
         for time in 0..200 {
-            keys.press(ENTER, 4000 + time);
+            repeat(&mut keys, ENTER, 4000 + time);
         }
         assert!(!keys.take(ENTER, 0));
-    }
-
-    #[test]
-    fn a_key_held_in_another_app_repeats_here() {
-        let mut keys = HeldKeys::default();
-        let mut down = [0; 31];
-        down[usize::from(ENTER / 8) - 1] = 1 << (ENTER % 8);
-        keys.set_down(&down);
-        assert!(handled(&mut keys, ENTER, 1000));
-        assert!(!handled(&mut keys, LETTER, 1010));
-        keys.release(ENTER, 1100);
-        assert!(!handled(&mut keys, ENTER, 1300));
-        // Let go while another app had the focus, so no release came.
-        keys.set_down(&[0; 31]);
-        assert!(!handled(&mut keys, ENTER, 9000));
     }
 }

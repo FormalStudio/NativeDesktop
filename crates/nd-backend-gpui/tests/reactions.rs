@@ -30,7 +30,7 @@ use nd_virtual::{ListState, RowActions, list, row_action};
 
 gpui::actions!(reactions, [Copy, MoreReactions, Heart, ThumbsUp, Laugh, Party, PickAtMessage, PickAtNothing]);
 gpui::actions!(over, [OverAlert, OverPalette, OverPanel, DeleteForGood, EmptyTrash, PickAgain, PickOwn, RemoveMessage]);
-gpui::actions!(ties, [PickAfterDismiss, EraseAll, ScrollToEnd, RemoveRows, NestList, RemoveInner]);
+gpui::actions!(ties, [PickAfterDismiss, EraseAll, ScrollToEnd, RemoveRows, NestList, RemoveInner, SaveOrNot]);
 
 /// What opens over the scene.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -158,7 +158,7 @@ impl Render for Scene {
         let (more, at_message, at_nothing, again, own) = (picked(), picked(), picked(), picked(), picked());
         let sent = say("sent");
         let (replaced, erased) = (picked(), self.log.clone());
-        let answers = self.log.clone();
+        let (answers, saved) = (self.log.clone(), self.log.clone());
         let inner = self.inner.clone();
         v_flex()
             .id("scene")
@@ -183,6 +183,13 @@ impl Render for Scene {
             .on_action(move |_: &EraseAll, window, cx| {
                 let log = erased.clone();
                 let alert = Alert::new("Erase?").destructive("Erase").destructive("Erase All");
+                nd_components::services::alert(cx, window.id(), alert, move |answer, _| {
+                    log.borrow_mut().push(ended(answer));
+                });
+            })
+            .on_action(move |_: &SaveOrNot, window, cx| {
+                let log = saved.clone();
+                let alert = Alert::new("Save changes?").button("Save").button("Don't Save");
                 nd_components::services::alert(cx, window.id(), alert, move |answer, _| {
                     log.borrow_mut().push(ended(answer));
                 });
@@ -837,6 +844,12 @@ fn no_key_answers_an_alert_of_destructive_buttons_unasked() {
         assert!(r.host.backend().showing_dialog(r.window).is_some(), "{preset:?}: Escape does nothing");
         r.keys(&["tab", "enter"]);
         assert_eq!(r.take_log(), ["answer 0"], "{preset:?}: the user moved to it");
+
+        r.pick(&SaveOrNot);
+        r.key("escape");
+        assert!(r.take_log().is_empty(), "{preset:?}: Escape chooses between no two plain buttons");
+        r.key("enter");
+        assert_eq!(r.take_log(), ["answer 0"], "{preset:?}");
     }
 }
 
