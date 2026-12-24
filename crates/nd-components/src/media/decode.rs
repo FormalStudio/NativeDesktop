@@ -189,10 +189,14 @@ impl Ready {
     pub(super) fn bytes(bytes: Arc<[u8]>, request: &DecodeRequest) -> Result<Self, String> {
         known(&bytes)?;
         let here = match nature(&bytes) {
-            Nature::Svg => svg::light(&bytes, |size| {
-                let (w, h) = vector_size(size.width(), size.height(), request);
-                w as f32 * h as f32
-            }),
+            Nature::Svg => {
+                let upright = before_turn(request);
+                let pixels = |size: resvg::usvg::Size| {
+                    let (w, h) = vector_size(size.width(), size.height(), &upright);
+                    w as f32 * h as f32
+                };
+                formats::guarded(|| Ok(svg::light(&bytes, pixels))).unwrap_or(false)
+            }
             Nature::Known(format) => {
                 let (_, memory) = claimed(&bytes, format)?;
                 if memory > APART {
@@ -725,4 +729,21 @@ fn animate(
         return Ok(None);
     }
     Ok(Some(Decoded { width: size.0, height: size.1, source_width: source.0, source_height: source.1, frames: kept }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turned_svg_is_weighed_as_it_is_drawn() {
+        let root = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="2000">"#;
+        let bytes: Arc<[u8]> = format!("{root}{}</svg>", "<g/>".repeat(9000)).into_bytes().into();
+        let is_here = |quarters| {
+            let source = ImageSource::bytes("a", bytes.to_vec()).turned(quarters);
+            let request = DecodeRequest::at(source, 8000., 400., 1., ImageFit::Contain);
+            matches!(Ready::bytes(bytes.clone(), &request), Ok(Ready::Here { .. }))
+        };
+        assert_eq!([0, 1, 2, 3].map(is_here), [true, false, true, false]);
+    }
 }
