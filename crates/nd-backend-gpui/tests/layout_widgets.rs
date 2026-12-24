@@ -4,6 +4,7 @@
 //! and inactive; and their goldens, light and dark, captured from the host's own window.
 //!
 //! `ND_UPDATE_GOLDENS=1` rewrites the goldens: `tests/goldens/<os>/layout-<view>-<scheme>.png`.
+//! Glass has a second pair, `layout-glass-fast-<scheme>.png`: gpui-fast paints its flat fallback.
 
 // The header bar's window drags and titlebar actions are tested on Linux only.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -2210,6 +2211,7 @@ mod gate_m6 {
 
 fn golden_path(view: &str, scheme: Scheme) -> PathBuf {
     let scheme = if scheme.is_dark() { "dark" } else { "light" };
+    let view = if view == "glass" && !nd_gpui::backdrop::BLURS { "glass-fast" } else { view };
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("tests/goldens/{}/layout-{view}-{scheme}.png", std::env::consts::OS))
 }
