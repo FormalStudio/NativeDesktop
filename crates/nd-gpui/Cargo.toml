@@ -40,6 +40,15 @@ taffy.workspace = true
 gpui_linux = { workspace = true, optional = true }
 gpui_fast_linux = { workspace = true, optional = true }
 
+# blocking 1.7.0 never ends an idle pool thread: its main loop also wants the pool to be over the
+# thread limit (500) first, so each thread GPUI's file reads and dialogs started wakes twice a second
+# for good. Cargo keeps one 1.x of a crate in a graph, so naming the version here holds every app that
+# depends on nd to it, whatever its own lock file had.
+# https://github.com/smol-rs/blocking/issues/83, fixed by https://github.com/smol-rs/blocking/pull/84,
+# which 1.7.0 does not have yet: drop the pin at the next release.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+blocking = "=1.6.2"
+
 # A bare GPUI window with no nd code: the e1504g baseline (docs/plan/baselines.md).
 [[example]]
 name = "raw_window"

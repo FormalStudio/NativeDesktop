@@ -85,10 +85,22 @@ fn retag(manifest: &str, url: &str, from: &str, to: &str) -> String {
     out
 }
 
-/// Re-resolves the lockfile for the edited manifest, keeping every other locked version, and
-/// returns the directory cargo checked nd out to.
+/// Re-resolves the lockfile for the edited manifest, keeping every other locked version the new nd
+/// allows, and returns the directory cargo checked nd out to.
 fn resolve(manifest_path: &Path) -> Result<PathBuf> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    // Metadata alone holds to every locked version, so it fails when nd pins a crate that another
+    // dependency has locked at a different one. An update of nd may move that crate.
+    if manifest_path.with_file_name("Cargo.lock").is_file() {
+        let output = Command::new(&cargo)
+            .args(["update", "--package", "nd", "--manifest-path"])
+            .arg(manifest_path)
+            .output()
+            .context("running cargo update")?;
+        if !output.status.success() {
+            bail!("cargo update failed:\n{}", String::from_utf8_lossy(&output.stderr));
+        }
+    }
     let output = Command::new(&cargo)
         .args(["metadata", "--format-version", "1", "--manifest-path"])
         .arg(manifest_path)
