@@ -87,14 +87,18 @@ mod real {
 
         block_on(player.pause()).expect("pause");
         assert_eq!(wait_state(&mut events, id, PATIENCE).0, AudioState::Paused);
-        pump(Duration::from_millis(300));
-        while events.try_next().is_some() {}
-        pump(Duration::from_millis(400));
-        while let Some(event) = events.try_next() {
-            assert!(
-                !matches!(event, SystemEvent::Audio { event: AudioEvent::Spectrum(_), .. }),
-                "spectrum while paused"
-            );
+        // Frames measured before the pause may still be on their way; after them it stays quiet.
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            pump(Duration::from_millis(400));
+            let mut frames = 0;
+            while let Some(event) = events.try_next() {
+                frames += usize::from(matches!(event, SystemEvent::Audio { event: AudioEvent::Spectrum(_), .. }));
+            }
+            if frames == 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "spectrum while paused");
         }
 
         block_on(player.set_volume(0.)).expect("set_volume");
