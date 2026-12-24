@@ -60,3 +60,7 @@
 0058-gpui-draw-Linux-text-as-GTK-4-does.patch
 0059-gpui-say-whether-an-intercepted-key-is-held.patch
 0060-gpui-grow-a-shadow-s-corners-with-its-spread.patch
+0061-gpui-open-a-window-whose-Wayland-surface-role-is-the.patch
+0062-gpui_wgpu-allocate-the-path-textures-with-the-first-.patch
+0063-gpui_wgpu-one-atlas-and-one-set-of-pipelines-for-a-d.patch
+0064-gpui-give-a-hidden-window-s-swapchain-back-until-it-.patch

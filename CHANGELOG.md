@@ -57,6 +57,16 @@ and the one it moves to.
 - `scaffold().content_on_view_ground()` puts the content pane and its header bar on
   `surface.view`, as GNOME Files does. A list has the color of its pane.
 
+- An app on Linux takes less memory per window: its windows share one glyph and image atlas and one
+  set of pipelines, and a window allocates its path textures once it draws a path.
+
+- On Wayland a window hidden for 10 seconds gives its buffers back and draws again when it is
+  visible. A window with `window.set_prewarmed(true)` keeps them, so it shows a picture at once: a new
+  one if the compositor asked for frames meanwhile, otherwise the one from before.
+
+- `nd_gpui::gpui_linux::surface_role` opens a GPUI window whose Wayland surface role is the app's
+  own protocol object, for a shell with a protocol of its own.
+
 - On Linux, Windows and the web the Menu key and Shift+F10 open the context menu of the focused
   element or list row, under it and with its first item highlighted.
 

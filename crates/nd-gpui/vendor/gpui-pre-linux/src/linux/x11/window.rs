@@ -509,6 +509,10 @@ impl X11WindowState {
         if let WindowKind::AnchoredPopup(_) = params.kind {
             return Err(PopupNotSupportedError.into());
         }
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        if let WindowKind::SurfaceRole(role) = &params.kind {
+            anyhow::bail!("surface role {:?} needs a Wayland session", role.name());
+        }
 
         let x_screen_index = params
             .display_id

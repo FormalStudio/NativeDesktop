@@ -26,7 +26,7 @@ pub(crate) use text_system::*;
 #[cfg(feature = "wayland")]
 pub(crate) use wayland::*;
 #[cfg(feature = "wayland")]
-pub use wayland::set_toplevel_tag;
+pub use wayland::{SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject, set_toplevel_tag, surface_role};
 #[cfg(feature = "x11")]
 pub(crate) use x11::*;
 
