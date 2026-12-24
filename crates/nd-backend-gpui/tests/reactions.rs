@@ -1282,7 +1282,11 @@ fn a_long_submenu_sets_the_width_before_it_opens() {
 }
 
 fn an_icon_that_does_not_decode_gives_way_to_the_generic_one() {
-    if common::no_captures() || nd_icons::themed("application-x-executable", 16, 1).is_none() {
+    #[cfg(target_os = "linux")]
+    let generic = nd_icons::themed("application-x-executable", 16, 1).is_some();
+    #[cfg(not(target_os = "linux"))]
+    let generic = false;
+    if common::no_captures() || !generic {
         return;
     }
     let mut r = open_with(Preset::Adwaita, Scheme::Light, false, Some(broken_icons));
