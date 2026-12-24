@@ -587,6 +587,29 @@ fn selected(studio: &mut Studio, problems: &mut Problems) {
     expect("right to left, there", top(MENU, "c", Some(10.), true), Some((47., 24.)));
 }
 
+/// The quick settings hold 364 px in 402, and their shadow is a quarter as strong in light.
+fn panel(studio: &mut Studio, problems: &mut Problems) {
+    for (scheme, share) in [(Scheme::Light, 0.05), (Scheme::Dark, 0.2)] {
+        let theme = theme(scheme, None);
+        let shell = Shell::of(&theme);
+        let ground = hsla(0., 0., 0.5, 1.);
+        let picture = studio.alone(1., (20., 20.), ground, move |grid| {
+            let held = div().w(px(364.)).h(px(40.)).bg(RED);
+            shell.on_grid(grid).quick_settings().child(held).into_any_element()
+        });
+        let row = |ink: fn(Rgb) -> bool| (0..picture.image.width()).filter(|&x| ink(picture.at(x, 58))).count();
+        let held = row(|c| c[0] > 200. && c[1] < 60.);
+        let whole = row(|c| (c[0] - 127.5).abs() > 14.);
+        if (held, whole) != (364, 402) {
+            problems.push(format!("{scheme:?}: {held} px in {whole}, not 364 in 402"));
+        }
+        let shadow = Shell::of(&theme).panel_shadow;
+        if (shadow.a - share).abs() > 1e-4 || shadow.l > 0.02 {
+            problems.push(format!("{scheme:?}: the shadow is {shadow:?}"));
+        }
+    }
+}
+
 /// Every pair of icons that change into each other, a frame of a 60 Hz screen each,
 /// and at rest. The strips begin
 /// and end on the still icons themselves, whatever the parts of a morph make of them.
@@ -727,7 +750,7 @@ type Check = fn(&mut Studio, &mut Problems);
 
 fn main() {
     let filter = std::env::args().skip(1).find(|a| !a.starts_with('-'));
-    let checks: [(&str, Check); 10] = [
+    let checks: [(&str, Check); 11] = [
         ("rings", rings),
         ("no_pixel_twice", no_pixel_twice),
         ("no_fill_outside", no_fill_outside),
@@ -736,6 +759,7 @@ fn main() {
         ("nothing_jumps", nothing_jumps),
         ("pictures", pictures),
         ("morphs", morphs),
+        ("panel", panel),
         ("selected", selected),
         ("legible", legible),
     ];
@@ -751,11 +775,14 @@ fn main() {
         return;
     }
     let mut failed = false;
+    // The controls are drawn with nd's own icons, whatever icon theme the host has.
+    nd_adwaita::icon::use_symbolic(false);
     for (name, check) in checks.into_iter().filter(|(name, _)| filter.as_deref().is_none_or(|f| name.contains(f))) {
         let began = std::time::Instant::now();
         // The pages need room, and what is measured alone is quicker to read in a small window.
         let room = match name {
             "pictures" | "legible" | "no_pixel_twice" => (1720., 1040.),
+            "panel" => (450., 130.),
             "morphs" => (specimens::LARGE + 32., specimens::ROW * specimens::pairs().len() as f32),
             _ => (110., 90.),
         };

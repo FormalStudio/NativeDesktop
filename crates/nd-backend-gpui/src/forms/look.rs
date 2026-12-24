@@ -82,6 +82,8 @@ pub struct FormLook {
     /// Diameter of a checked radio button's mark at rest, hovered and pressed. `None` keeps it
     /// one size.
     pub radio_mark: Option<[Pixels; 3]>,
+    /// The room a slider's knob keeps clear round its disc.
+    pub thumb_inset: Pixels,
     /// The slider thumb around the dot (ControlSolidFillColorDefault).
     pub thumb_fill: Hsla,
     /// The switch knob grows by this under the pointer, and stretches by `knob_press` along the
@@ -160,6 +162,7 @@ impl FormLook {
             popover_shadow: (gpui::hsla(0., 0., 0., 0.18), px(4.), px(12.)),
             thumb_dot: None,
             radio_mark: None,
+            thumb_inset: px(0.),
             thumb_fill: theme.text.on_accent,
             knob_hover_grow: px(0.),
             knob_press: px(0.),
@@ -186,6 +189,7 @@ impl FormLook {
             base: Look {
                 radius: px(6.),
                 popover_radius: px(12.),
+                secondary_text: theme.text.secondary,
                 accent_text: theme.accent,
                 track: theme.border.strong,
                 track_hover: theme.border.strong,
@@ -196,6 +200,8 @@ impl FormLook {
                 knob_shadow: None,
                 check_size: px(18.),
                 check_radius: px(5.),
+                radio_dot: px(6.),
+                mixed_bar: None,
                 check_stroke: theme.border.strong,
                 states: false,
                 progress_thickness: adwaita.track_thickness,
@@ -217,6 +223,7 @@ impl FormLook {
                 ..adwaita.base
             },
             knob_off: theme.text.on_accent,
+            thumb_inset: px(1.),
             ..adwaita
         }
     }
@@ -303,6 +310,7 @@ impl FormLook {
                 padding_x: px(11.),
                 field_padding_x: px(10.),
                 padding_y: px(5.),
+                secondary_text: theme.text.secondary,
                 fill,
                 fill_hover,
                 fill_active,
@@ -464,6 +472,22 @@ impl FormLook {
 #[cfg(test)]
 mod tests {
     use nd_theme::{Metrics, Palette, Preset, Scheme, Theme};
+
+    #[test]
+    fn only_the_adwaita_look_moves_secondary_text_to_read_on_a_fill() {
+        for (preset, kept) in
+            [(Preset::MacOs, true), (Preset::Plain, true), (Preset::Fluent, true), (Preset::Adwaita, false)]
+        {
+            for scheme in [Scheme::Light, Scheme::Dark] {
+                let mut registry = nd_theme::ThemeRegistry::new(preset);
+                registry.set_os(nd_theme::OsTheme { scheme: Some(scheme), ..Default::default() });
+                let mut theme = registry.app_theme().clone();
+                theme.text.secondary = nd_gpui::gpui::hsla(0., 0., 0.5, 1.);
+                let same = super::FormLook::of(&theme).secondary_text == theme.text.secondary;
+                assert_eq!(same, kept, "{preset:?} {scheme:?}");
+            }
+        }
+    }
 
     #[test]
     fn adwaita_controls_grow_only_when_the_line_needs_room() {

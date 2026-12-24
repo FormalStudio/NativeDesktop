@@ -22,6 +22,9 @@ and the one it moves to.
   pause, a volume into the next, copy into done. Only two states of one thing do, and with reduced
   motion they change at once (`docs/dev/adwaita.md` has the list).
 - On the Adwaita look a new theme or accent fades in over 200 ms in open windows.
+- On the Fluent look the count on a dragged stack of items is black on the light accent of the dark
+  scheme, not white. On the look GPUI draws for macOS and the web a slider's knob is centred on its
+  trough, not 1 px up and to the left of it.
 - In a Dwerg session apps take their colors from the desktop's own palette file, live.
 - New theme tokens: `surface.osd`, `text.on_osd` and `shadow`, with the `theme.toml` keys
   `surface.osd`, `text.on_osd` and `shadow.base`.

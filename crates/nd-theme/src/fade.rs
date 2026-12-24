@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use nd_gpui::gpui::Hsla;
 
-use crate::color::mix;
+use crate::color::{close, mix};
 use crate::palette::Palette;
 use crate::tokens::{
     AccentContainer, BorderTokens, RoleFills, SurfaceTokens, TerminalTokens, TextTokens, Theme, WidgetTokens,
@@ -36,19 +36,73 @@ impl Theme {
         self.fading.is_some()
     }
 
-    /// `color` as this theme shows it: a colour an app took from the theme it is fading to comes
-    /// back as the colour that token has right now. Any other colour, and every colour of a theme
-    /// at rest, is its own.
-    pub fn shown(&self, color: Hsla) -> Hsla {
-        let Some(between) = self.fading.as_deref() else { return color };
+    /// A fill or a line an app gave the colour of a token, as this theme shows that token now.
+    /// `None` when it is no token's colour, or the theme is at rest: it stays as it is.
+    ///
+    /// Tokens can share a colour, white above all. A surface comes first, then one that is the
+    /// same in both palettes, so a white badge does not turn dark on its way to white.
+    pub fn shown_fill(&self, color: Hsla) -> Option<Hsla> {
+        let between = self.fading.as_deref()?;
+        if let Some(shown) = matching(&between.to.surfaces(), &self.surfaces(), color) {
+            return Some(shown);
+        }
         let (mut to, mut shown) = (between.to.clone(), self.clone());
-        let mut found = None;
+        let mut found: Option<Hsla> = None;
         to.each_color(&mut shown, &mut |to, shown| {
-            if found.is_none() && *to == color {
+            if *to == color && (found.is_none() || close(*shown, color)) {
                 found = Some(*shown);
             }
         });
-        found.unwrap_or(color)
+        found
+    }
+
+    /// [`Theme::shown_fill`] for text or an icon. `over` is the opaque fill the app put under it, as
+    /// the app wrote it: on a surface or straight on the window it is the text's colour that is
+    /// meant, on an accent the one that goes on it, and on a colour of the app's own it stays.
+    pub fn shown_ink(&self, color: Hsla, over: Option<Hsla>) -> Option<Hsla> {
+        let to = &self.fading.as_deref()?.to;
+        let text = |t: &Theme| {
+            let t = &t.text;
+            [t.primary, t.secondary, t.tertiary, t.danger, t.accent, t.success, t.warning]
+        };
+        let marks = |t: &Theme| {
+            let w = &t.widget;
+            [t.text.on_accent, t.text.on_osd, t.accent_container.fg, w.on_ink, w.knob_on, w.on_tip]
+        };
+        let text = || matching(&text(to), &text(self), color);
+        let marks = || matching(&marks(to), &marks(self), color);
+        match over {
+            Some(fill) if !to.surfaces().contains(&fill) => {
+                self.shown_fill(fill)?;
+                marks().or_else(text)
+            }
+            _ => text().or_else(marks),
+        }
+        .or_else(|| self.shown_fill(color))
+    }
+
+    /// What text in the text's own colours lies on. In light a card and a view are the same white: a
+    /// card is what apps fill themselves, a view mostly comes with its pane.
+    fn surfaces(&self) -> [Hsla; 16] {
+        let s = &self.surface;
+        [
+            s.base,
+            s.raised,
+            s.view,
+            s.header,
+            s.header_backdrop,
+            s.sidebar,
+            s.sidebar_backdrop,
+            s.secondary_sidebar,
+            s.secondary_sidebar_backdrop,
+            s.raised_hover,
+            s.overlay,
+            s.dialog,
+            s.thumbnail,
+            s.banner,
+            s.banner_backdrop,
+            s.layer,
+        ]
     }
 
     /// Calls `f` with every colour of this theme and the same one of `other`. The patterns name
@@ -127,10 +181,18 @@ impl Theme {
     }
 }
 
+/// The colour in `shown` at the place `color` has in `to`.
+fn matching(to: &[Hsla], shown: &[Hsla], color: Hsla) -> Option<Hsla> {
+    to.iter().zip(shown).find(|(to, _)| **to == color).map(|(_, shown)| *shown)
+}
+
 #[cfg(test)]
 mod tests {
-    use crate::color::{mix, parse_hex};
+    use nd_gpui::gpui::white;
+
+    use crate::color::{close, mix, parse_hex};
     use crate::{Ground, Metrics, Palette, Preset, Scheme, Theme};
+    use nd_gpui::gpui::Hsla;
 
     fn theme(scheme: Scheme) -> Theme {
         let preset = Preset::Adwaita;
@@ -155,9 +217,33 @@ mod tests {
     fn a_colour_an_app_took_from_the_theme_fades_with_it() {
         let (from, to) = (theme(Scheme::Light), theme(Scheme::Dark));
         let half = Theme::between(from.clone(), to.clone(), 0.5);
-        assert_eq!(half.shown(to.surface.base), mix(from.surface.base, to.surface.base, 0.5));
+        assert_eq!(half.shown_fill(to.surface.base), Some(mix(from.surface.base, to.surface.base, 0.5)));
         let own = parse_hex("#123456").unwrap();
-        assert_eq!(half.shown(own), own, "a colour of the app's own stays");
-        assert_eq!(to.shown(to.surface.base), to.surface.base, "at rest nothing moves");
+        assert_eq!(half.shown_fill(own), None, "a colour of the app's own stays");
+        assert_eq!(half.shown_ink(own, None), None);
+        assert_eq!(to.shown_fill(to.surface.base), None, "at rest nothing moves");
+    }
+
+    /// White is the text's colour in the dark, a view's in the light and an accent's label in both.
+    #[test]
+    fn a_colour_several_tokens_have_fades_as_the_one_it_is_used_for() {
+        let (light, dark) = (theme(Scheme::Light), theme(Scheme::Dark));
+        let white = white();
+        assert!(dark.text.primary == white && light.surface.view == white && light.text.on_accent == white);
+        for (from, to) in [(&light, &dark), (&dark, &light)] {
+            let start = Theme::between(from.clone(), to.clone(), 0.);
+            let same = |a: Option<Hsla>, b: Hsla| assert!(close(a.unwrap(), b), "{a:?} is not {b:?}");
+            same(start.shown_ink(white, Some(to.accent)), white);
+            same(start.shown_ink(to.text.primary, None), from.text.primary);
+            for surface in [to.surface.base, to.surface.sidebar, to.surface.raised] {
+                same(start.shown_ink(to.text.primary, Some(surface)), from.text.primary);
+            }
+            let own = parse_hex("#f4e2b8").unwrap();
+            assert_eq!(start.shown_ink(to.text.primary, Some(own)), None, "its ground does not fade either");
+        }
+        let start = Theme::between(dark.clone(), light.clone(), 0.);
+        assert!(close(start.shown_fill(light.surface.raised).unwrap(), dark.surface.raised), "a card, not a view");
+        let start = Theme::between(light.clone(), dark, 0.);
+        assert!(close(start.shown_fill(white).unwrap(), white), "a white badge stays white");
     }
 }

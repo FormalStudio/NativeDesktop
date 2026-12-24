@@ -20,12 +20,14 @@ pub enum Mark {
 
 /// A checkbox: 15% of the text colour as a 2 px ring, filled with the accent once it is on.
 pub fn check(look: &Look, mark: Mark, pointer: &Pointer) -> Stateful<Div> {
-    let inside = match mark {
-        Mark::Off => None,
-        Mark::On => Some(glyph(Glyph::Check, look.check_glyph, look.on_accent, look.glyph_stroke + px(0.25))),
-        Mark::Mixed => {
-            let side = |length| look.grid.centred(px(length), look.check_size);
-            Some(div().w(side(12.)).h(side(4.)).rounded_full().bg(look.on_accent).into_any_element())
+    let drawn = |icon| glyph(icon, look.check_glyph, look.on_accent, look.glyph_stroke + px(0.25));
+    let inside = match (mark, look.mixed_bar) {
+        (Mark::Off, _) => None,
+        (Mark::On, _) => Some(drawn(Glyph::Check)),
+        (Mark::Mixed, None) => Some(drawn(Glyph::Dash)),
+        (Mark::Mixed, Some((long, thick))) => {
+            let side = |length| look.grid.centred(length, look.check_size);
+            Some(div().w(side(long)).h(side(thick)).rounded_full().bg(look.on_accent).into_any_element())
         }
     };
     indicator(look, div().id("box").rounded(look.check_radius), inside, pointer)

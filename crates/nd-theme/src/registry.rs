@@ -158,6 +158,11 @@ impl ThemeRegistry {
         self.fade_from(from);
     }
 
+    /// Whether a change of colours is on its way.
+    pub fn is_fading(&self) -> bool {
+        self.fade.is_some()
+    }
+
     /// Moves a fade on to `now` and says whether there is more of it to come.
     pub fn tick(&mut self, now: Instant) -> bool {
         let Some(fade) = &mut self.fade else { return false };

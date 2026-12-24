@@ -187,11 +187,12 @@ pub fn turned_glyph(glyph: Glyph, turn: f32, size: Pixels, color: Hsla, width: P
 
 #[cfg(target_os = "linux")]
 thread_local! {
-    static ADWAITA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ADWAITA: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
-/// Whether what is drawn next takes the icon theme's symbolic icons, as every window of an Adwaita
-/// look does.
+/// Whether what this thread draws next takes the icon theme's symbolic icons, and with them the icons
+/// that go over into each other. It does from the start; a program that draws another platform's look
+/// with this crate turns it off for those windows.
 pub fn use_symbolic(_on: bool) {
     #[cfg(target_os = "linux")]
     ADWAITA.set(_on);
@@ -224,6 +225,22 @@ mod tests {
     use nd_icons::Icon;
 
     use super::{Glyph, svg};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_sets_nothing_up_has_the_desktops_icons() {
+        use nd_gpui::gpui::px;
+        nd_icons::set_desktop_theme("Adwaita");
+        // On a thread of its own, as the switch is per thread.
+        let icon = || Glyph::of(Icon::Folder).symbol(px(16.), 1.).is_some();
+        std::thread::spawn(move || {
+            assert!(icon());
+            super::use_symbolic(false);
+            assert!(!icon());
+        })
+        .join()
+        .unwrap();
+    }
 
     #[test]
     fn every_icon_parses_as_svg() {

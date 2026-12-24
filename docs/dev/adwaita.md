@@ -9,7 +9,14 @@ The crate depends on `nd-gpui`, `nd-theme`, `nd-icons` and `nd-gesture`, and nev
 or a backend. It draws and nothing else: the caller hands it a `Look` (the theme's colours and the
 control sizes, `Look::of(theme).on_grid(grid)`), what the control shows and where the pointer is, and
 adds the role, the clicks and the keys to the element it gets back. What it keeps between frames is
-kept for the caller, in values the caller owns (`Fades`, `selection`).
+kept for the caller, in values the caller owns (`Fades`, `selection`). When the theme changes, and on
+every frame of a theme that fades, the caller tells its `Fades` with `recolour`: a control's own fade is
+for the pointer.
+
+On Linux the icons are the desktop's: each comes from the icon theme in GNOME's settings by its symbolic
+name, and nd's own is drawn where the theme has none. There is nothing to set up. `nd_icons::theme_name()`
+reads the setting ahead of the first frame, and `icon::use_symbolic(false)` turns the icon theme off for
+the thread, as `nd-backend-gpui` does for a window in another platform's look.
 
 `cargo run -p nd-adwaita --example gallery` shows every control in every state (`d` for dark, `s` for
 the shell's, `p` for palettes that are hard to read). `m` there plays the icons that change into each
@@ -19,7 +26,8 @@ other, `t` at a tenth of the speed.
 
 `shell` has what a bar, a menu and a panel are made of: bar buttons, workspace dots, menus and their
 rows, the quick settings panel with its tiles, tile menus and round buttons, the notification banner,
-the OSD and dash items. A control moves here when an app or a plugin could show it too. Everything with
+the OSD and dash items. A panel holds its content 18 px from its line, so 364 px of content make one of
+402, and its shadow is 20% black in dark and 5% in light, as in GNOME Shell. A control moves here when an app or a plugin could show it too. Everything with
 state, layout or a service behind it is Dwerg's `dwerg-ui`: the bar's layout, the clock and calendar,
 the notification list, the overview and its window previews, search results, the lock screen.
 

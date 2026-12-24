@@ -1576,8 +1576,11 @@ impl Inner {
             self.backend.laid.borrow_mut().running.remove(&this);
         }
 
-        if self.backend.state.borrow_mut().theme.tick(Instant::now()) {
-            window.request_animation_frame();
+        if self.backend.state.borrow().theme.is_fading() {
+            self.backend.fades.recolour();
+            if self.backend.state.borrow_mut().theme.tick(Instant::now()) {
+                window.request_animation_frame();
+            }
         }
 
         let state = self.backend.state.borrow();

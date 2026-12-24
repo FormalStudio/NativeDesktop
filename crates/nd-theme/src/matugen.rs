@@ -64,12 +64,13 @@ pub const SHADCN_MAP: &[(&str, &str)] = &[
 ];
 
 /// Dwerg's token to nd token. Its `surface` is what a panel or a menu lies on, where Material's is
-/// the window, so its files are told from Material's by `text`, which is no Material role.
+/// the window, so its files are told from Material's by `text`, which is no Material role. Its `card`
+/// is a group of rows on a panel, so it is not read: `window-card` is the one on a window.
 pub const DWERG_MAP: &[(&str, &str)] = &[
     ("window", "surface.base"),
     ("view", "surface.view"),
     ("sidebar", "surface.sidebar"),
-    ("card", "surface.raised"),
+    ("window-card", "surface.raised"),
     ("surface", "surface.overlay"),
     ("border", "separator"),
     ("text", "text.primary"),
@@ -294,14 +295,17 @@ mod tests {
         .unwrap();
         assert_eq!(t.palettes.dark.surface, parse_hex("#101014"));
         assert_eq!(t.palettes.dark.surface_overlay, parse_hex("#36363a"), "its surface is a panel's, not a window's");
+        assert_eq!(t.palettes.dark.surface_raised, None, "its card is a panel's too");
         assert_eq!(t.palettes.dark.text_secondary, parse_hex("#b8b8ba"));
         assert_eq!(t.palettes.dark.accent, parse_hex("#3584e4"));
         let t = MatugenTheme::parse(
-            r##"{"colors":{"light":{"text":"#222226","surface":"#fafafb"},"dark":{"text":"#ffffff","surface":"#36363a"}}}"##,
+            r##"{"colors":{"light":{"text":"#222226","surface":"#fafafb"},"dark":{"text":"#ffffff","surface":"#36363a","card":"#47474c",
+            "window-card":"#333337"}}}"##,
         )
         .unwrap();
         assert_eq!(t.palettes.light.surface_overlay, parse_hex("#fafafb"));
         assert_eq!(t.palettes.dark.text_primary, parse_hex("#ffffff"));
+        assert_eq!(t.palettes.dark.surface_raised, parse_hex("#333337"));
         assert!(t.palettes.dark.surface.is_none());
     }
 

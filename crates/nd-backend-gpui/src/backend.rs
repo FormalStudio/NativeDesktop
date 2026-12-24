@@ -392,6 +392,7 @@ impl GpuiBackend {
     pub fn set_theme(&self, registry: ThemeRegistry) {
         let mut state = self.state.borrow_mut();
         state.theme.replace(registry);
+        self.fades.recolour();
         let windows: Vec<WindowId> = state.windows.keys().copied().collect();
         state.dirty.extend(windows);
     }

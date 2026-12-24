@@ -57,6 +57,8 @@ pub struct Shell {
     pub osd: Hsla,
     pub on_osd: Hsla,
     pub shadow: Hsla,
+    /// The one under a menu and the quick settings, lighter in light.
+    pub panel_shadow: Hsla,
 }
 
 impl Shell {
@@ -89,6 +91,7 @@ impl Shell {
             osd: theme.surface.osd,
             on_osd: theme.text.on_osd,
             shadow: theme.widget.shadow,
+            panel_shadow: with_alpha(theme.widget.shadow, theme.widget.shadow.a * if dark { 0.2 } else { 0.05 }),
         }
     }
 
@@ -164,17 +167,16 @@ impl Shell {
     }
 
     fn panel(&self, radius: Pixels, padding: Pixels) -> Div {
-        let hair = self.look.grid.hair();
         div()
             .flex()
             .flex_col()
             .rounded(self.look.grid.snap(radius))
-            // The line is inside the edge, so what it holds stays `padding` from it.
-            .p((padding - hair).max(px(0.)))
+            // Beside the line: 364 px of content make a panel of 402.
+            .p(padding)
             .bg(self.surface)
-            .border(hair)
+            .border(self.look.grid.hair())
             .border_color(self.border)
-            .shadow(vec![shadow::layer(self.shadow, 0.2, 2., 4., 0.)])
+            .shadow(vec![shadow::layer(self.panel_shadow, 1., 2., 4., 0.)])
             .text_color(self.text)
             .text_size(self.look.text_size)
             .line_height(self.look.line_height)

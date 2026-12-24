@@ -57,12 +57,10 @@ impl Render for Gallery {
         let page = if let Some(morphs) = &mut self.morphs {
             morphs.tick();
             window.request_animation_frame();
-            nd_adwaita::icon::use_symbolic(true);
             let icons = specimens::changing(morphs.second, theme.text.primary, Some(morphs.clock));
             let icons = icons.flex_wrap().content_start().size_full().p(px(18.)).gap_x(px(60.));
             icons.bg(theme.surface.base).text_color(theme.text.primary)
         } else {
-            nd_adwaita::icon::use_symbolic(false);
             self.controls(&theme, grid)
         };
         div()

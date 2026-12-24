@@ -391,7 +391,11 @@ fn number_box(
 /// A slider's thumb in the look's style: WinUI's disc around an accent dot, else the shared crate's
 /// knob.
 pub(crate) fn thumb(look: super::FormLook, pointer: &Pointer, focused: bool) -> gpui::Div {
-    let Some([rest, hover, pressed]) = look.thumb_dot else { return range::thumb(&look, pointer, focused) };
+    let Some([rest, hover, pressed]) = look.thumb_dot else {
+        let inset = look.thumb_inset;
+        let disc = nd_adwaita::Look { slider_knob: look.slider_knob - inset * 2., ..look.base };
+        return div().size(look.slider_knob).p(inset).child(range::thumb(&disc, pointer, focused));
+    };
     // A solid disc in an elevation border around an accent dot that grows under the pointer and
     // shrinks while pressed, in the accent's hover and pressed shades.
     let knob = look.slider_knob;

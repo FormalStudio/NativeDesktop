@@ -202,9 +202,10 @@ or invalid file and keeps the last palette. On other OSes, you opt in to the fil
 ### A palette from the desktop
 
 A Dwerg session writes its palette to `$XDG_STATE_HOME/dwerg/theme.json` (`~/.local/state/dwerg/`),
-and there an app reads that file and no other, live. Its keys are Dwerg's token names (`surface`,
+and there an app reads that file and no other, live. Its keys are Dwerg's token names (`window`,
 `text`, `accent`, `on-accent` and so on; `DWERG_MAP` in
-[matugen.rs](../../../crates/nd-theme/src/matugen.rs) has them all). On any other desktop the file is
+[matugen.rs](../../../crates/nd-theme/src/matugen.rs) has them all). `surface.raised` is its
+`window-card`; its `card` is for a group on a panel, so an app doesn't read it. On any other desktop the file is
 ignored, so one left behind doesn't color a GNOME session. FormalShell's
 `$XDG_STATE_HOME/formalshell/theme.json` is read when the app has no `theme.json` of its own.
 

@@ -94,6 +94,8 @@ pub struct Look {
     /// Side of the check mark in a checked box, and the diameter of a radio button's dot.
     pub check_glyph: Pixels,
     pub radio_dot: Pixels,
+    /// The bar of a mixed checkbox, along and across. `None` draws the minus icon.
+    pub mixed_bar: Option<(Pixels, Pixels)>,
     /// Switch track width and height, and the space between it and its knob.
     pub switch_width: Pixels,
     pub switch_height: Pixels,
@@ -205,6 +207,7 @@ impl Look {
             check_stroke_width: px(2.),
             check_glyph: px(14.),
             radio_dot: px(8.),
+            mixed_bar: Some((px(12.), px(4.))),
             switch_width: px(46.),
             switch_height: px(26.),
             switch_inset: px(3.),
