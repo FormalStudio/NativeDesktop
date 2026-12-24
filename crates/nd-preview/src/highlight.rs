@@ -2,10 +2,11 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use nd_core::time::Instant;
+use serde::{Deserialize, Serialize};
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
 /// What a run of source text is. The theme decides its colour.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Token {
     #[default]
     Text,
@@ -21,13 +22,20 @@ pub enum Token {
     Deleted,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
     pub text: String,
     pub token: Token,
 }
 
 pub type Line = Vec<Run>;
+
+/// Whether every line is at most `letters` long, in as many runs or fewer.
+pub(crate) fn fits(lines: &[Line], letters: usize) -> bool {
+    lines
+        .iter()
+        .all(|line| line.len() <= letters && line.iter().map(|run| run.text.chars().count()).sum::<usize>() <= letters)
+}
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
@@ -97,7 +105,7 @@ fn token_of(stack: &ScopeStack) -> Token {
 }
 
 /// The lines of `text`, marked by the language `name` (a file's name or a language's) stands for.
-pub fn highlight(text: &str, name: &str) -> Vec<Line> {
+pub(crate) fn highlight(text: &str, name: &str) -> Vec<Line> {
     let plain = |line: &str| vec![Run { text: line.to_owned(), token: Token::Text }];
     let first = text.lines().next().unwrap_or_default();
     let Some(syntax) = syntax_for(name, first).filter(|s| s.name != "Plain Text") else {

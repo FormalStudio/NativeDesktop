@@ -1,7 +1,9 @@
-use crate::highlight::{Line, highlight};
+use serde::{Deserialize, Serialize};
+
+use crate::highlight::{self, Line, highlight};
 
 /// A text file, or its start.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TextFile {
     pub lines: Vec<Line>,
     /// The file goes on past the lines.
@@ -24,6 +26,12 @@ impl TextFile {
         }
         let more = text.lines().nth(MAX_LINES).is_some();
         Self { lines: highlight(&clipped, name), cut: cut || more }
+    }
+
+    /// As it came from a helper: `None` for more than [`TextFile::new`] makes.
+    pub(crate) fn checked(self) -> Option<Self> {
+        // A tab is four letters by now.
+        (self.lines.len() <= MAX_LINES && highlight::fits(&self.lines, MAX_LINE * 4)).then_some(self)
     }
 }
 
@@ -55,7 +63,7 @@ pub(crate) fn decode(bytes: &[u8], cut: bool) -> Option<String> {
 
 /// JSON written on one line, or few, with its structure laid out over lines. Every value stays
 /// as it was written. `None` for JSON that already has lines.
-pub fn reindent_json(text: &str) -> Option<String> {
+pub(crate) fn reindent_json(text: &str) -> Option<String> {
     let long = text.lines().map(str::len).max().unwrap_or(0);
     if long < 160 || text.lines().take(20).count() == 20 {
         return None;

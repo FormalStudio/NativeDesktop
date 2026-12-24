@@ -107,8 +107,9 @@ fn gif(side: u16, frames: usize) -> Vec<u8> {
 fn a_header_that_claims_too_much_is_refused_before_memory_is_taken() {
     let _alone = alone();
     static ASKED: AtomicBool = AtomicBool::new(false);
-    set_system_decoder(|_, _| {
-        ASKED.store(true, SeqCst);
+    set_system_decoder(|bytes, _| {
+        // No bytes are asked for once, to have its libraries loaded.
+        ASKED.fetch_or(!bytes.is_empty(), SeqCst);
         Err("no".into())
     });
     let p = pipeline();
@@ -137,13 +138,13 @@ fn a_header_that_claims_too_much_is_refused_before_memory_is_taken() {
 #[test]
 fn an_animation_holds_one_frame_at_a_time() {
     let _alone = alone();
-    let bytes = gif(600, 60);
+    let bytes = gif(300, 60);
     let request = boxed(bytes.clone(), 64.);
     let (decoded, most) = cost(|| decode(&bytes, &request, 1 << 20).unwrap());
     assert!(decoded.is_animated());
     assert_eq!(decoded.loop_duration().as_millis(), 60 * 50);
-    // A frame is 1.4 MB: the decoder's canvas, its copy and the one being scaled.
-    assert!(most < 16, "{most} MB");
+    // A frame is 0.4 MB: the decoder's canvas, its copy and the one being scaled. All are 21 MB.
+    assert!(most < 6, "{most} MB");
 
     let bytes = gif(8000, 3);
     let request = boxed(bytes.clone(), 64.);
@@ -267,6 +268,31 @@ fn slow_pictures_do_not_hold_up_the_others() {
     for rx in slow {
         assert_eq!(rx.recv_timeout(Duration::from_secs(20)), Ok(true));
     }
+}
+
+#[test]
+fn a_callback_that_panics_costs_no_thread() {
+    let _alone = alone();
+    let p = pipeline();
+    for i in 0..8 {
+        let source = ImageSource::bytes(format!("panic{i}"), png(8 + i, 8));
+        p.load(DecodeRequest::at(source, 8., 8., 1., ImageFit::Contain), |_| panic!("the app's own mistake"));
+    }
+    load(&p, whole(png(20, 20))).expect("the threads are still there");
+}
+
+#[test]
+fn a_progressive_jpeg_counts_what_it_keeps_until_its_last_scan() {
+    let _alone = alone();
+    let mut bytes = Vec::new();
+    image::RgbImage::new(8, 8).write_to(&mut Cursor::new(&mut bytes), ImageFormat::Jpeg).unwrap();
+    let frame = bytes.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
+    bytes[frame + 1] = 0xc2;
+    let side = 12_000_u16.to_be_bytes();
+    bytes[frame + 5..frame + 9].copy_from_slice(&[side, side].concat());
+    let (error, most) = cost(|| decode(&bytes, &boxed(bytes.clone(), 64.), 1 << 20).unwrap_err());
+    assert_eq!(error, "too large to show");
+    assert!(most < 32, "{most} MB");
 }
 
 #[test]

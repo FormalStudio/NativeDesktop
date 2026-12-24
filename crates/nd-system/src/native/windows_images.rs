@@ -35,7 +35,7 @@ pub fn decode(bytes: &[u8], most: u64) -> Result<DecodedImage, String> {
             }
             let mut rgba = vec![0; width as usize * height as usize * 4];
             converter.CopyPixels(std::ptr::null(), width * 4, &mut rgba)?;
-            Ok(Some(DecodedImage { width, height, rgba }))
+            Ok(Some(DecodedImage { width, height, rgba, icc: None }))
         }
     };
     read().map_err(|e| e.message())?.ok_or_else(|| "too large to show".to_owned())

@@ -7,8 +7,9 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings, render};
 use nd_components::ImageSource;
 
-use crate::input::Input;
+use crate::input::{Cancel, Held};
 use crate::reader::{self, Opened};
+use crate::trouble::LOCKED;
 
 /// The pages of a PDF, each drawn at the size it is shown.
 #[derive(Clone)]
@@ -25,10 +26,10 @@ const MAX_PAGES: usize = 20_000;
 const MAX_SIDE: f32 = 20_000.;
 
 impl Pages {
-    pub(crate) fn open(input: Input<'_>) -> Result<Self, String> {
-        let key = input.data.key();
-        let (document, sizes) = Opened::open::<Vec<(f32, f32)>>(reader::PDF, input.data, input.cancel)?;
-        Ok(Self { key, document, sizes: sizes.into() })
+    pub(crate) fn open(held: Held, key: String, cancel: &Cancel) -> Result<Self, String> {
+        let (document, sizes) = Opened::open::<Vec<(f32, f32)>>(reader::PDF, held, cancel)?;
+        let sizes = sizes.into_iter().take(MAX_PAGES).map(|(w, h)| (side(w), side(h))).collect();
+        Ok(Self { key, document, sizes })
     }
 
     pub fn len(&self) -> usize {
@@ -50,16 +51,19 @@ impl Pages {
     }
 }
 
+fn side(points: f32) -> f32 {
+    if points.is_finite() { points.clamp(1., MAX_SIDE) } else { 1. }
+}
+
 /// A PDF in the helper.
 pub(crate) struct Document(Pdf);
 
 impl Document {
     pub fn open(bytes: Vec<u8>) -> Result<(Self, Vec<(f32, f32)>), String> {
         let pdf = Pdf::new(bytes).map_err(|e| match e {
-            hayro::hayro_syntax::LoadPdfError::Decryption(_) => "locked with a password".to_owned(),
+            hayro::hayro_syntax::LoadPdfError::Decryption(_) => LOCKED.to_owned(),
             _ => "not a readable PDF".to_owned(),
         })?;
-        let side = |v: f32| if v.is_finite() { v.clamp(1., MAX_SIDE) } else { 1. };
         let pages = pdf.pages().iter().take(MAX_PAGES);
         let sizes: Vec<_> = pages.map(|p| p.render_dimensions()).map(|(w, h)| (side(w), side(h))).collect();
         if sizes.is_empty() {

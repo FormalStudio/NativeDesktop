@@ -1,7 +1,4 @@
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
@@ -9,8 +6,9 @@ use nd_core::time::Instant;
 use serde::{Deserialize, Serialize};
 use tar::EntryType;
 
-use crate::data::Data;
-use crate::input::{Cancel, Input};
+use crate::input::Source;
+#[cfg(any(unix, windows))]
+use crate::libarchive;
 
 /// The names in an archive.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,37 +29,50 @@ const COUNT_BUDGET: Duration = Duration::from_millis(300);
 /// member would hold the reader for as long as that takes.
 const TIME_BUDGET: Duration = Duration::from_secs(2);
 const READ_BUDGET: u64 = 512 << 20;
-const TOOL_BUDGET: Duration = Duration::from_secs(3);
 
-pub(crate) fn list(data: &Data, name: &str) -> Option<Listing> {
-    let file = Input { data, cancel: &Cancel::default() };
-    let (head, _) = file.head(512).ok()?;
+/// Loads what else is needed to list an archive, while the helper still can.
+pub(crate) fn prepare() {
+    #[cfg(any(unix, windows))]
+    libarchive::load();
+}
+
+/// The names in `file`, called `name`, or `None` for no archive that lists any.
+pub(crate) fn list(mut file: Source, name: &str) -> Option<Listing> {
+    let mut head = Vec::new();
+    file.by_ref().take(512).read_to_end(&mut head).ok()?;
+    file.rewind().ok()?;
     if head.starts_with(b"PK") {
-        return zip(file.open().ok()?);
+        return zip(file);
     }
-    if head.starts_with(&[0x1f, 0x8b])
-        && let Some(found) = tar(GzDecoder::new(file.open().ok()?))
-    {
-        return Some(found);
+    if head.starts_with(&[0x1f, 0x8b]) {
+        if let Some(found) = tar(GzDecoder::new(&mut file)) {
+            return Some(found);
+        }
+        file.rewind().ok()?;
+    } else if head.get(257..262) == Some(b"ustar") || name.to_ascii_lowercase().ends_with(".tar") {
+        return tar(file);
     }
-    if head.get(257..262) == Some(b"ustar") || name.to_ascii_lowercase().ends_with(".tar") {
-        return tar(file.open().ok()?);
-    }
-    match data {
-        Data::Path(path) => by_tool(path),
-        Data::Bytes { .. } => None,
-    }
+    #[cfg(any(unix, windows))]
+    return libarchive::list(file);
+    #[cfg(not(any(unix, windows)))]
+    None
 }
 
 impl Listing {
-    fn add(&mut self, name: &[u8]) {
+    pub(crate) fn add(&mut self, name: &str) {
         self.total += 1;
         if self.names.len() < LISTED {
-            self.names.push(shown(&String::from_utf8_lossy(name)));
+            self.names.push(shown(name));
         }
     }
 
-    fn found(self) -> Option<Self> {
+    /// As it came from a helper: `None` for more than [`list`] gives.
+    pub(crate) fn checked(self) -> Option<Self> {
+        let fits = self.names.len() <= LISTED && self.names.iter().all(|n| n.len() <= (MAX_NAME + 1) * 4);
+        (fits && self.total >= self.names.len()).then_some(self)
+    }
+
+    pub(crate) fn found(self) -> Option<Self> {
         (self.total > 0).then_some(self)
     }
 }
@@ -162,8 +173,8 @@ fn tar(reader: impl Read) -> Option<Listing> {
             }
             EntryType::GNULongLink | EntryType::XGlobalHeader => {}
             _ => match long.take() {
-                Some(name) => found.add(&name),
-                None => found.add(&entry.path_bytes()),
+                Some(name) => found.add(&String::from_utf8_lossy(&name)),
+                None => found.add(&String::from_utf8_lossy(&entry.path_bytes())),
             },
         }
         if found.names.len() == LISTED && started.elapsed() > COUNT_BUDGET {
@@ -190,75 +201,14 @@ impl<R: Read> Read for Budgeted<R> {
     }
 }
 
-/// The next line's first [`MAX_RECORD`] bytes, `None` at the end.
-fn line(from: &mut impl BufRead) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    from.take(MAX_RECORD).read_until(b'\n', &mut out).ok().filter(|n| *n > 0)?;
-    let mut rest = out.len() as u64 == MAX_RECORD && out.last() != Some(&b'\n');
-    while rest {
-        let mut over = Vec::new();
-        from.take(MAX_RECORD).read_until(b'\n', &mut over).ok()?;
-        rest = !over.is_empty() && over.last() != Some(&b'\n');
-    }
-    while matches!(out.last(), Some(b'\n' | b'\r')) {
-        out.pop();
-    }
-    Some(out)
-}
-
-/// The formats only libarchive reads: 7z, rar, xz and zstd tarballs, deb, rpm. macOS and Windows
-/// ship its `tar`; GNU tar, elsewhere, reads the compressed tarballs.
-fn by_tool(path: &Path) -> Option<Listing> {
-    ["bsdtar", "tar"].into_iter().find_map(|tool| run(&which(tool)?, path))
-}
-
-fn which(tool: &str) -> Option<PathBuf> {
-    let file = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(&file)).find(|p| p.is_file())
-}
-
-fn run(tool: &Path, path: &Path) -> Option<Listing> {
-    // GNU tar takes `host:name` for an archive on another machine, unless a slash comes first.
-    let path = std::path::absolute(path).ok()?;
-    let mut command = Command::new(tool);
-    command.arg("-tf").arg(path).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: a console would flash over the app.
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command.spawn().ok()?;
-    let out = child.stdout.take()?;
-    let (send, lines) = mpsc::sync_channel::<Vec<u8>>(256);
-    std::thread::spawn(move || {
-        let mut out = BufReader::new(out);
-        while let Some(name) = line(&mut out) {
-            if send.send(name).is_err() {
-                break;
-            }
-        }
-    });
-    let started = Instant::now();
-    let mut found = Listing::default();
-    while let Some(left) = TOOL_BUDGET.checked_sub(started.elapsed()) {
-        let Ok(name) = lines.recv_timeout(left) else { break };
-        found.add(&name);
-    }
-    drop(lines);
-    let _ = child.kill();
-    let _ = child.wait();
-    found.found()
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::Write;
 
     use super::*;
 
-    fn bytes(key: &str, bytes: Vec<u8>) -> Data {
-        Data::Bytes { key: key.into(), bytes: bytes.into() }
+    fn bytes(bytes: Vec<u8>) -> Source {
+        Source::Bytes(io::Cursor::new(bytes))
     }
 
     fn a_tar(names: &[&str]) -> Vec<u8> {
@@ -279,21 +229,21 @@ mod tests {
         for i in 0..LISTED + 5 {
             w.start_file(format!("dir/{i}"), zip::write::SimpleFileOptions::default()).unwrap();
         }
-        let l = list(&bytes("a", w.finish().unwrap().into_inner()), "a.epub").unwrap();
+        let l = list(bytes(w.finish().unwrap().into_inner()), "a.epub").unwrap();
         assert_eq!((l.names.len(), l.total, l.names[0].as_str()), (LISTED, LISTED + 5, "dir/0"));
 
         let raw = a_tar(&["a/one", "two"]);
-        assert_eq!(list(&bytes("b", raw.clone()), "b").unwrap().names, ["a/one", "two"]);
+        assert_eq!(list(bytes(raw.clone()), "b").unwrap().names, ["a/one", "two"]);
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         gz.write_all(&raw).unwrap();
-        assert_eq!(list(&bytes("c", gz.finish().unwrap()), "c.tgz").unwrap().total, 2);
+        assert_eq!(list(bytes(gz.finish().unwrap()), "c.tgz").unwrap().total, 2);
     }
 
     #[test]
     fn a_broken_archive_lists_nothing() {
-        assert!(list(&bytes("d", b"PK\x03\x04junk".to_vec()), "a.zip").is_none());
-        assert!(list(&bytes("e", b"\x1f\x8bjunk".to_vec()), "a.gz").is_none());
-        assert!(list(&bytes("f", Vec::new()), "a.tar").is_none());
+        assert!(list(bytes(b"PK\x03\x04junk".to_vec()), "a.zip").is_none());
+        assert!(list(bytes(b"\x1f\x8bjunk".to_vec()), "a.gz").is_none());
+        assert!(list(bytes(Vec::new()), "a.tar").is_none());
     }
 
     #[test]
@@ -334,16 +284,11 @@ mod tests {
     }
 
     #[test]
-    fn a_long_name_is_cut_and_a_lie_about_its_length_is_not_believed() {
+    fn a_long_name_is_cut() {
         let long = "n".repeat(3_000_000);
         let raw = a_tar(&[&long, "after"]);
-        let names = list(&bytes("g", raw), "a.tar").unwrap().names;
+        let names = list(bytes(raw), "a.tar").unwrap().names;
         assert_eq!((names[0].chars().count(), names[1].as_str()), (MAX_NAME + 1, "after"));
-
-        let mut lines = io::Cursor::new([&vec![b'x'; 200_000][..], b"\nsecond\r\n"].concat());
-        assert_eq!(line(&mut lines).unwrap().len() as u64, MAX_RECORD);
-        assert_eq!(line(&mut lines).unwrap(), b"second");
-        assert_eq!(line(&mut lines), None);
     }
 
     #[test]
@@ -398,18 +343,5 @@ mod tests {
         let mut slow = Endless::new(Duration::from_millis(20));
         assert_eq!(tar(&mut slow).unwrap().names, ["huge"]);
         assert!(started.elapsed() < TIME_BUDGET * 3, "{:?}", started.elapsed());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_name_with_a_colon_is_a_file_here_and_no_other_machine() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let tool = dir.path().join("tool");
-        std::fs::write(&tool, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let given = run(&tool, Path::new("host:a.7z")).unwrap().names;
-        assert_eq!(given[0], "-tf");
-        assert!(given[1].starts_with('/') && given[1].ends_with("/host:a.7z"), "{given:?}");
     }
 }

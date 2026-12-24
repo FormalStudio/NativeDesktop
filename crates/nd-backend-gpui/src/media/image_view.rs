@@ -54,9 +54,10 @@ struct View {
     reduce_motion: bool,
 }
 
-/// The picture's own pixels: from its header, else from what decoded.
+/// The picture's own pixels, once they are known. No file is read for them here, on the UI's
+/// thread.
 fn intrinsic(source: &ImageSource, picture: &Picture) -> Option<(u32, u32)> {
-    let known = ImagePipeline::global().intrinsic_size(source).or_else(|| picture.source_size());
+    let known = ImagePipeline::global().known_size(source).or_else(|| picture.source_size());
     known.filter(|(w, h)| *w > 0 && *h > 0)
 }
 

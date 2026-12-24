@@ -45,11 +45,11 @@ pub fn decode(bytes: &[u8], most: u64) -> Result<DecodedImage, String> {
         )
     };
     let image = unsafe {
-        let source = CGImageSource::with_data(&data, None).ok_or("not an image")?;
+        let source = CGImageSource::with_data(&data, None).ok_or("not a picture")?;
         if pixels(&source).is_some_and(|pixels| pixels > most) {
             return Err("too large to show".to_owned());
         }
-        source.thumbnail_at_index(0, Some(options.as_opaque())).ok_or("no decoder for this image")?
+        source.thumbnail_at_index(0, Some(options.as_opaque())).ok_or("not a picture")?
     };
     let (width, height) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
     let mut rgba = vec![0u8; width * height * 4];
@@ -61,6 +61,12 @@ pub fn decode(bytes: &[u8], most: u64) -> Result<DecodedImage, String> {
     let rect = CGRect { origin: CGPoint { x: 0., y: 0. }, size: CGSize { width: width as f64, height: height as f64 } };
     CGContext::draw_image(Some(&context), rect, Some(&image));
     drop(context);
+    // The file is decoded as it is drawn, and one that fails there leaves nothing.
+    let info = CGImage::alpha_info(Some(&image));
+    let opaque = [CGImageAlphaInfo::None, CGImageAlphaInfo::NoneSkipFirst, CGImageAlphaInfo::NoneSkipLast];
+    if opaque.contains(&info) && rgba.iter().all(|b| *b == 0) {
+        return Err("the system's decoder failed on this file".to_owned());
+    }
     for px in rgba.as_chunks_mut::<4>().0 {
         let alpha = u16::from(px[3]);
         if alpha > 0 && alpha < 255 {
@@ -69,5 +75,5 @@ pub fn decode(bytes: &[u8], most: u64) -> Result<DecodedImage, String> {
             }
         }
     }
-    Ok(DecodedImage { width: width as u32, height: height as u32, rgba })
+    Ok(DecodedImage { width: width as u32, height: height as u32, rgba, icc: None })
 }

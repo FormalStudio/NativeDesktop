@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use nd_preview::{Cancel, Content, Data, Leaf, load};
+use nd_preview::{Cancel, Content, Data, Leaf, Trouble, load};
 
 /// A one page PDF, 200 by 100 points, with a line across it.
 fn pdf() -> Vec<u8> {
@@ -85,14 +85,14 @@ fn files() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
-fn read(name: &str, bytes: Vec<u8>) -> Result<Content, String> {
+fn read(name: &str, bytes: Vec<u8>) -> Result<Content, Trouble> {
     load(&Data::Bytes { key: format!("{name}:{}", bytes.len()), bytes: Arc::from(bytes) }, name, "", &Cancel::default())
 }
 
 #[test]
 fn each_kind_reads_as_what_it_is() {
     for (name, bytes) in files() {
-        let content = read(name, bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let content = read(name, bytes).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let right = match (&content, name) {
             (Content::Pdf(pages), "page.pdf") => pages.len() == 1 && pages.page(0).is_some(),
             (Content::Archive(l), "photos.zip") => l.total == 3 && l.names.iter().any(|n| n.contains("two.jpg")),

@@ -278,8 +278,8 @@ impl Application {
     /// ([`nd_helper`]), this never returns.
     pub fn run<R>(self, init: impl FnOnce(&mut nd_ui::App) -> R + 'static) -> Result {
         nd_components::set_system_decoder(|bytes, most| {
-            let nd_system::DecodedImage { width, height, rgba } = nd_system::decode_image(bytes, most)?;
-            Ok(nd_components::SystemImage { width, height, rgba })
+            let nd_system::DecodedImage { width, height, rgba, icc } = nd_system::decode_image(bytes, most)?;
+            Ok(nd_components::SystemImage { width, height, rgba, icc })
         });
         nd_components::media::serve_pictures();
         #[cfg(feature = "preview")]

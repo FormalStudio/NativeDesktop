@@ -1,26 +1,27 @@
-use std::io::{BufReader, BufWriter};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::process::Process;
-use crate::{Limits, Message, answer, process, services};
+use crate::{Bounds, ENDED, Message, NOT_STARTED, TOO_LONG, answer, process, services, sys};
 
 type Answer = Result<Message, String>;
+/// Where questions go in and their answers come out.
+type Line = (Sender<(Message, Bounds)>, Receiver<Answer>);
 
 const STOPPED: &str = "stopped";
-const TOO_LONG: &str = "this file takes too long to read";
 /// How often a waiting asker looks whether its answer is still wanted.
 const LOOK: Duration = Duration::from_millis(50);
+/// How long a helper may take to be ready for its first question.
+const START: Duration = Duration::from_secs(15);
 
 /// A service at work. Clones are the same helper, which is killed with the last of them.
 #[derive(Clone)]
 pub struct Helper(Arc<Shared>);
 
 struct Shared {
-    limits: Limits,
-    line: Mutex<(Sender<Message>, Receiver<Answer>)>,
+    line: Mutex<Line>,
     /// Answers in the helper's place once it is stopped.
     hang_up: Sender<Answer>,
     stopped: AtomicBool,
@@ -35,81 +36,92 @@ impl Drop for Shared {
     }
 }
 
-impl Helper {
-    pub fn start(service: &'static str, limits: Limits) -> Result<Self, String> {
-        let make = services().get(service).copied().ok_or_else(|| format!("no service {service}"))?;
-        let (questions, asked) = channel::<Message>();
-        let (answers, line) = channel::<Answer>();
-        let hang_up = answers.clone();
-        let mut at_work = None;
-        let work: Box<dyn FnOnce() + Send> = match process::start(service, limits)? {
-            Some((process, input, output)) => {
-                let process = Arc::new(process);
-                at_work = Some(process.clone());
-                Box::new(move || {
-                    let (mut input, mut output) = (BufWriter::new(input), BufReader::new(output));
-                    for question in asked {
-                        let gone = || Err("the helper ended on this file".to_owned());
-                        let sent = question.write(false, &mut input);
-                        drop(question);
-                        let answer = match sent.and_then(|()| Message::read(&mut output)) {
-                            Ok(Some((false, message))) => Ok(message),
-                            Ok(Some((true, message))) => Err(String::from_utf8_lossy(&message.head).into_owned()),
-                            Ok(None) | Err(_) => {
-                                process.kill();
-                                gone()
-                            }
-                        };
-                        let over = process.is_killed();
-                        if answers.send(answer).is_err() || over {
-                            break;
-                        }
-                    }
-                    process.reap();
-                })
-            }
-            None => Box::new(move || {
-                let mut serve = make();
-                for question in asked {
-                    if answers.send(answer(&mut serve, question)).is_err() {
-                        break;
-                    }
+/// Starts the helper and hands it its questions, until nobody can ask any more.
+fn work(
+    service: &str,
+    memory: u64,
+    started: &Sender<Result<Option<Arc<Process>>, String>>,
+    asked: &Receiver<(Message, Bounds)>,
+    answers: &Sender<Answer>,
+) {
+    let Some(make) = services().get(service).copied() else {
+        let _ = started.send(Err(format!("no service {service}")));
+        return;
+    };
+    let (process, mut input, mut output) = match process::start(service, memory) {
+        Ok(Some((process, input, output))) => (Arc::new(process), input, output),
+        Ok(None) => {
+            let _ = started.send(Ok(None));
+            let mut serve = make();
+            for (question, _) in asked {
+                if answers.send(answer(&mut serve, question)).is_err() {
+                    break;
                 }
-            }),
-        };
-        std::thread::Builder::new().name(format!("nd-{service}")).spawn(work).map_err(|e| e.to_string())?;
+            }
+            return;
+        }
+        Err(e) => {
+            let _ = started.send(Err(e));
+            return;
+        }
+    };
+    if started.send(Ok(Some(process.clone()))).is_ok() {
+        for (question, bounds) in asked {
+            let sent = sys::send(&mut input, &question);
+            drop(question);
+            let answer = sent.map_err(|_| None).and_then(|()| process::read_answer(&mut output, &bounds));
+            let ended = matches!(answer, Err(None));
+            if ended {
+                process.kill();
+            }
+            let over = process.is_killed();
+            if answers.send(answer.map_err(|why| why.unwrap_or_else(|| ENDED.to_owned()))).is_err() || over {
+                break;
+            }
+        }
+    }
+    process.reap();
+}
+
+impl Helper {
+    /// Starts `service` in a helper that may take `memory` bytes. It waits until the helper is
+    /// ready.
+    pub fn start(service: &'static str, memory: u64) -> Result<Self, String> {
+        let (questions, asked) = channel();
+        let (answers, line) = channel::<Answer>();
+        let (tell, started) = channel();
+        let hang_up = answers.clone();
+        std::thread::Builder::new()
+            .name(format!("nd-{service}"))
+            .spawn(move || work(service, memory, &tell, &asked, &answers))
+            .map_err(|e| e.to_string())?;
+        let process = started.recv_timeout(START).map_err(|_| NOT_STARTED)??;
         let line = Mutex::new((questions, line));
-        Ok(Self(Arc::new(Shared { limits, line, hang_up, stopped: AtomicBool::new(false), process: at_work })))
+        Ok(Self(Arc::new(Shared { line, hang_up, stopped: AtomicBool::new(false), process })))
     }
 
-    fn line(&self) -> MutexGuard<'_, (Sender<Message>, Receiver<Answer>)> {
+    fn line(&self) -> MutexGuard<'_, Line> {
         self.0.line.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Asks and waits, one asker at a time. A helper that does not answer by its deadline is
-    /// stopped.
-    pub fn ask(&self, question: Message) -> Answer {
-        self.ask_while(question, || true).unwrap_or_else(|| Err(STOPPED.into()))
-    }
-
-    /// [`ask`](Self::ask) for as long as `wanted` says so: `None`, with the helper stopped, once
-    /// it does not.
-    pub fn ask_while(&self, question: Message, wanted: impl Fn() -> bool) -> Option<Answer> {
-        const GONE: &str = "the helper is gone";
+    /// Asks and waits, one asker at a time, for as long as `wanted` says so: `None`, with the
+    /// helper stopped, once it does not. A helper that does not answer within `bounds` is
+    /// stopped too.
+    pub fn ask(&self, question: Message, bounds: &Bounds, wanted: impl Fn() -> bool) -> Option<Answer> {
         let line = self.line();
         if self.is_stopped() {
             return Some(Err(STOPPED.into()));
         }
-        if line.0.send(question).is_err() {
-            return Some(Err(GONE.into()));
+        if line.0.send((question, *bounds)).is_err() {
+            return Some(Err(ENDED.into()));
         }
-        let end = Instant::now() + self.0.limits.deadline;
+        let end = Instant::now() + bounds.deadline;
         loop {
             let left = end.saturating_duration_since(Instant::now());
             match line.1.recv_timeout(left.min(LOOK)) {
                 Ok(_) if self.is_stopped() => return Some(Err(STOPPED.into())),
                 Ok(answer) => return Some(answer),
-                Err(RecvTimeoutError::Disconnected) => return Some(Err(GONE.into())),
+                Err(RecvTimeoutError::Disconnected) => return Some(Err(ENDED.into())),
                 Err(RecvTimeoutError::Timeout) => {}
             }
             if !wanted() {

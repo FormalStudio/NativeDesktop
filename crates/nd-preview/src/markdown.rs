@@ -1,16 +1,19 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use nd_components::ImageSource;
 use nd_components::media::ImagePipeline;
+use nd_core::time::{Duration, Instant};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-use crate::highlight::{Line, highlight};
+use serde::{Deserialize, Serialize};
+
+use crate::highlight::{self, Line, highlight};
 use crate::input::Cancel;
 
 /// A Markdown document as rows to lay out one by one, for a long list or table to cost what is
 /// on screen.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Markdown {
     /// The metadata a file opens with between `---` lines, as keys and values.
     pub front: Vec<(String, String)>,
@@ -20,15 +23,16 @@ pub struct Markdown {
 }
 
 /// One row: a paragraph, a line of a table, a part of some code.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
     /// The quotes and list items around it, the outermost first.
     pub inside: Vec<Within>,
     pub leaf: Leaf,
+    #[serde(skip)]
     pub after: After,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Within {
     /// `marker` is on the item's first row.
     Item {
@@ -43,7 +47,7 @@ pub enum Within {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Marker {
     Bullet,
     Number(u64),
@@ -53,13 +57,13 @@ pub enum Marker {
 
 /// The room under a row, inside its `depth` outermost containers: the ones the next row is in
 /// as well.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct After {
     pub depth: usize,
     pub space: Space,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Space {
     /// The next row goes on with this one.
     None,
@@ -71,7 +75,7 @@ pub enum Space {
     Block,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Leaf {
     Heading {
         level: u8,
@@ -95,17 +99,19 @@ pub enum Leaf {
     Rule,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Picture {
     /// As written: a path beside the file, a `data:` URL, or a remote one.
     pub target: String,
     pub alt: String,
     /// The picture, when it is in the document or in its folder.
+    #[serde(skip)]
     pub source: Option<ImageSource>,
+    #[serde(skip)]
     pub size: Option<(u32, u32)>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Align {
     #[default]
     Start,
@@ -113,7 +119,7 @@ pub enum Align {
     End,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Style {
     pub bold: bool,
     pub italic: bool,
@@ -122,11 +128,19 @@ pub struct Style {
 }
 
 /// A run of words in one style.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Words {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Style::is_plain")]
     pub style: Style,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+}
+
+impl Style {
+    fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Lists and quotes nested past this are dropped, before their layout runs out of stack.
@@ -142,11 +156,11 @@ const ROW_LINES: usize = 60;
 const LINE_LETTERS: usize = 2000;
 const CELL_LETTERS: usize = 500;
 const MAX_FRONT: usize = 100;
+/// How long measuring a document's pictures may take; the rest get their size once they show.
+const MEASURING: Duration = Duration::from_millis(500);
 
 impl Markdown {
-    /// `folder` is the one the document is in: its pictures are looked for there and in the
-    /// folders below, and nowhere else.
-    pub(crate) fn parse(source: &str, folder: Option<&Path>, cancel: &Cancel) -> Self {
+    pub(crate) fn parse(source: &str) -> Self {
         let options = Options::ENABLE_TABLES
             | Options::ENABLE_STRIKETHROUGH
             | Options::ENABLE_TASKLISTS
@@ -156,8 +170,6 @@ impl Markdown {
             | Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS;
         let mut reader = Reader {
             events: Parser::new_ext(source, options),
-            folder: folder.and_then(|f| f.canonicalize().ok()),
-            cancel,
             front: Vec::new(),
             rows: Vec::new(),
             around: Vec::new(),
@@ -166,12 +178,119 @@ impl Markdown {
             cut: false,
         };
         reader.blocks(0);
-        let mut rows = reader.rows;
-        for i in 0..rows.len() {
-            rows[i].after = rows.get(i + 1).map_or(After::default(), |next| after(&rows[i], next));
-        }
-        Self { front: reader.front, rows, cut: reader.cut }
+        Self { front: reader.front, rows: reader.rows, cut: reader.cut }
     }
+
+    /// As it came from a helper: `None` for more than [`parse`](Self::parse) makes.
+    pub(crate) fn checked(self) -> Option<Self> {
+        let words = |words: &[Words], letters: usize| {
+            words.len() <= ROW_RUNS && words.iter().map(|w| w.text.chars().count()).sum::<usize>() <= letters
+        };
+        let row = |row: &Row| {
+            // An item past the deepest list has its marker and nothing else.
+            row.inside.len() <= MAX_DEPTH + 1
+                && match &row.leaf {
+                    Leaf::Heading { level, words: w } => (1..=6).contains(level) && words(w, ROW_LETTERS),
+                    Leaf::Paragraph(w) => words(w, ROW_LETTERS),
+                    Leaf::Code { lines, .. } => lines.len() <= ROW_LINES && highlight::fits(lines, LINE_LETTERS),
+                    Leaf::Cells { cells, align, .. } => {
+                        cells.len() <= MAX_COLUMNS
+                            && align.len() <= MAX_COLUMNS
+                            && cells.iter().all(|cell| words(cell, CELL_LETTERS + 1))
+                    }
+                    Leaf::Image(_) | Leaf::Rule => true,
+                }
+        };
+        let front = |(key, value): &(String, String)| key.len().max(value.len()) <= LINE_LETTERS * 12;
+        (self.rows.len() <= MAX_ROWS
+            && self.front.len() <= MAX_FRONT
+            && self.front.iter().all(front)
+            && self.rows.iter().all(row))
+        .then_some(self)
+    }
+
+    /// With its pictures found and the room under each row. `folder` is the one the document is
+    /// in: its pictures are looked for there and in the folders below, and nowhere else.
+    pub(crate) fn resolved(mut self, folder: Option<&Path>, cancel: &Cancel) -> Self {
+        let folder = folder.and_then(Folder::open);
+        let started = Instant::now();
+        for i in 0..self.rows.len() {
+            self.rows[i].after = self.rows.get(i + 1).map_or(After::default(), |next| after(&self.rows[i], next));
+            let Leaf::Image(picture) = &mut self.rows[i].leaf else { continue };
+            if cancel.is_cancelled() {
+                break;
+            }
+            let target = picture.target.as_str();
+            picture.source = match beside(target, folder.as_ref().map(|f| f.named.as_path())) {
+                Some(path) => folder.as_ref().and_then(|f| f.find(&path)).map(ImageSource::file),
+                None => target.starts_with("data:").then(|| ImageSource::from(target)),
+            };
+            if started.elapsed() < MEASURING {
+                picture.size = picture.source.as_ref().and_then(|s| ImagePipeline::global().intrinsic_size(s));
+            }
+        }
+        self
+    }
+}
+
+/// The folder a document may take pictures from.
+struct Folder {
+    named: PathBuf,
+    /// The same with its links followed.
+    real: PathBuf,
+}
+
+/// Links followed on the way to a file.
+const MAX_LINKS: usize = 16;
+
+impl Folder {
+    fn open(folder: &Path) -> Option<Self> {
+        let folder = if folder.as_os_str().is_empty() { Path::new(".") } else { folder };
+        Some(Self { named: plain(&std::path::absolute(folder).ok()?)?, real: folder.canonicalize().ok()? })
+    }
+
+    /// `path` below the folder, by its name alone.
+    fn below(&self, path: &Path) -> Option<PathBuf> {
+        let path = plain(path)?;
+        path.strip_prefix(&self.real).or_else(|_| path.strip_prefix(&self.named)).ok().map(Path::to_path_buf)
+    }
+
+    /// The file `path` leads to when that is in the folder. Each link is read and looked at
+    /// before it is followed: even asking for a file outside may mount a disk or call a server.
+    fn find(&self, path: &Path) -> Option<PathBuf> {
+        let mut below = self.below(path)?;
+        for _ in 0..MAX_LINKS {
+            let mut at = self.real.clone();
+            let mut parts = below.components();
+            let link = loop {
+                let Some(part) = parts.next() else { return Some(at) };
+                let folder = at.clone();
+                at.push(part);
+                if at.symlink_metadata().ok()?.is_symlink() {
+                    break folder.join(std::fs::read_link(&at).ok()?).join(parts.as_path());
+                }
+            };
+            below = self.below(&link)?;
+        }
+        None
+    }
+}
+
+/// `path` with its `.` and `..` worked out from its name.
+fn plain(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            part => out.push(part),
+        }
+    }
+    Some(out)
 }
 
 fn after(row: &Row, next: &Row) -> After {
@@ -201,8 +320,6 @@ fn after(row: &Row, next: &Row) -> After {
 
 struct Reader<'a> {
     events: Parser<'a>,
-    folder: Option<PathBuf>,
-    cancel: &'a Cancel,
     front: Vec<(String, String)>,
     rows: Vec<Row>,
     around: Vec<Within>,
@@ -293,7 +410,7 @@ impl<'a> Reader<'a> {
     /// The next event, `None` at the end and once the document has all it may.
     fn next(&mut self) -> Option<Event<'a>> {
         self.seen += 1;
-        if self.rows.len() >= MAX_ROWS || self.seen > MAX_EVENTS || self.cancel.is_cancelled() {
+        if self.rows.len() >= MAX_ROWS || self.seen > MAX_EVENTS {
             self.cut = true;
             return None;
         }
@@ -306,6 +423,10 @@ impl<'a> Reader<'a> {
     }
 
     fn push(&mut self, leaf: Leaf) {
+        if self.rows.len() >= MAX_ROWS {
+            self.cut = true;
+            return;
+        }
         self.rows.push(Row { inside: self.around.clone(), leaf, after: After::default() });
         // The next row is not the first of anything around this one.
         for within in &mut self.around {
@@ -328,19 +449,8 @@ impl<'a> Reader<'a> {
 
     fn pictures(&mut self, images: Vec<(String, String)>) {
         for (target, alt) in images {
-            let source = match beside(&target, self.folder.as_deref()) {
-                Some(path) => self.within_folder(&path).map(ImageSource::file),
-                None => target.starts_with("data:").then(|| ImageSource::from(target.as_str())),
-            };
-            let size = source.as_ref().and_then(|s| ImagePipeline::global().intrinsic_size(s));
-            self.push(Leaf::Image(Picture { target, alt, source, size }));
+            self.push(Leaf::Image(Picture { target, alt, source: None, size: None }));
         }
-    }
-
-    /// The file `path` leads to, links followed, when that is in the document's folder.
-    fn within_folder(&self, path: &Path) -> Option<PathBuf> {
-        let found = path.canonicalize().ok()?;
-        found.starts_with(self.folder.as_ref()?).then_some(found)
     }
 
     /// Reads the blocks up to the end of the container the last event opened.
@@ -675,7 +785,7 @@ fn front(text: &str) -> Vec<(String, String)> {
                 if out.len() == MAX_FRONT {
                     break;
                 }
-                out.push((key.trim().to_owned(), value.chars().take(LINE_LETTERS).collect()));
+                out.push((key.trim().chars().take(LINE_LETTERS).collect(), value.chars().take(LINE_LETTERS).collect()));
             }
             (_, Some((_, value))) if value.len() < LINE_LETTERS => {
                 let more = line.trim();
@@ -701,7 +811,14 @@ mod tests {
     use super::*;
 
     fn parse(source: &str) -> Markdown {
-        Markdown::parse(source, None, &Cancel::default())
+        finished(source, None)
+    }
+
+    /// By way of the helper's message, as an app gets it.
+    fn finished(source: &str, folder: Option<&Path>) -> Markdown {
+        let sent = nd_helper::Message::new(&Markdown::parse(source), Vec::new());
+        let come: Markdown = sent.head().unwrap();
+        come.checked().expect("within its own bounds").resolved(folder, &Cancel::default())
     }
 
     fn text(words: &[Words]) -> String {
@@ -819,6 +936,39 @@ mod tests {
     }
 
     #[test]
+    fn pictures_in_a_paragraph_count_and_so_does_what_they_name() {
+        let doc = parse(&"![](a.png)".repeat(MAX_ROWS + 500));
+        assert_eq!((doc.rows.len(), doc.cut), (MAX_ROWS, true));
+        let named = |doc: &Markdown| {
+            let targets = doc.rows.iter().map(|r| if let Leaf::Image(p) = &r.leaf { p.target.len() } else { 0 });
+            targets.sum::<usize>()
+        };
+        // The parser follows one definition only so often.
+        let doc = parse(&format!("[a]: data:,{}\n\n{}", "x".repeat(300_000), "![][a]".repeat(1000)));
+        assert!(named(&doc) < 2 << 20, "{} bytes", named(&doc));
+    }
+
+    #[test]
+    fn a_document_past_its_bounds_is_not_taken() {
+        let words = |n: usize| vec![Words { text: "a".repeat(n), ..Words::default() }];
+        let row = |leaf| Row { inside: Vec::new(), leaf, after: After::default() };
+        let doc = |rows| Markdown { rows, ..Markdown::default() };
+        assert!(doc(vec![row(Leaf::Paragraph(words(ROW_LETTERS)))]).checked().is_some());
+        for leaf in [
+            Leaf::Paragraph(words(ROW_LETTERS + 1)),
+            Leaf::Paragraph(vec![Words::default(); ROW_RUNS + 1]),
+            Leaf::Heading { level: 0, words: words(1) },
+            Leaf::Code { lines: vec![Vec::new(); ROW_LINES + 1], first: true, last: true },
+            Leaf::Cells { cells: vec![Vec::new(); MAX_COLUMNS + 1], align: Arc::default(), head: true, last: true },
+        ] {
+            assert!(doc(vec![row(leaf)]).checked().is_none());
+        }
+        assert!(doc(vec![row(Leaf::Rule); MAX_ROWS + 1]).checked().is_none());
+        let deep = Row { inside: vec![Within::Quote { id: 0, first: true, last: true }; 40], ..row(Leaf::Rule) };
+        assert!(doc(vec![deep]).checked().is_none());
+    }
+
+    #[test]
     fn long_text_and_code_go_on_in_the_next_row() {
         let long = "word ".repeat(3000);
         let doc = parse(&long);
@@ -866,10 +1016,14 @@ mod tests {
                 .unwrap();
         }
         #[cfg(unix)]
-        std::os::unix::fs::symlink(dir.path().join("secret.svg"), folder.join("link.svg")).unwrap();
+        for (to, link) in [("secret.svg", "notes/link.svg"), ("notes/img", "notes/in"), ("", "notes/up")] {
+            std::os::unix::fs::symlink(dir.path().join(to), dir.path().join(link)).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("loop.svg", folder.join("loop.svg")).unwrap();
         let absolute = |name: &str| dir.path().join(name).display().to_string().replace('\\', "/");
         let size = |target: &str| {
-            let doc = Markdown::parse(&format!("![]({target})"), Some(&folder), &Cancel::default());
+            let doc = finished(&format!("![]({target})"), Some(&folder));
             let Leaf::Image(picture) = &doc.rows[0].leaf else { panic!("{doc:?}") };
             picture.source.as_ref().map(|_| picture.size)
         };
@@ -877,7 +1031,9 @@ mod tests {
         assert_eq!(size("img/b.svg"), Some(Some((7, 5))));
         assert_eq!(size("img/../a.svg"), Some(Some((7, 5))));
         assert_eq!(size(&absolute("notes/a.svg")), Some(Some((7, 5))));
-        for outside in ["../secret.svg", "link.svg", "gone.svg", &absolute("secret.svg")] {
+        #[cfg(unix)]
+        assert_eq!(size("in/b.svg"), Some(Some((7, 5))), "a link to a folder in it");
+        for outside in ["../secret.svg", "link.svg", "up/secret.svg", "loop.svg", "gone.svg", &absolute("secret.svg")] {
             assert_eq!(size(outside), None, "{outside}");
         }
     }

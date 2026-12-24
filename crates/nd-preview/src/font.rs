@@ -4,7 +4,7 @@ use nd_components::ImageSource;
 use resvg::tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 use ttf_parser::{Face, OutlineBuilder, name_id};
 
-use crate::input::Input;
+use crate::input::{Cancel, Held};
 use crate::reader::{self, Opened};
 
 /// A font shown by its letters.
@@ -34,10 +34,10 @@ const LETTERS: [(&str, f32); 9] = [
 ];
 
 impl Specimen {
-    pub(crate) fn open(input: Input<'_>) -> Result<Self, String> {
-        let key = input.data.key();
-        let (document, (family, style, glyphs)) = Opened::open(reader::FONT, input.data, input.cancel)?;
-        Ok(Self { key, document, family, style, glyphs })
+    pub(crate) fn open(held: Held, key: String, cancel: &Cancel) -> Result<Self, String> {
+        let (document, (family, style, glyphs)) = Opened::open::<(String, String, u16)>(reader::FONT, held, cancel)?;
+        let clipped = |name: String| name.chars().take(MAX_NAME).collect();
+        Ok(Self { key, document, family: clipped(family), style: clipped(style), glyphs: glyphs.into() })
     }
 
     /// The specimen in `ink`, straight sRGB, on nothing.
@@ -56,9 +56,9 @@ impl fmt::Debug for Specimen {
 pub(crate) struct Document(Vec<u8>);
 
 impl Document {
-    pub fn open(bytes: Vec<u8>) -> Result<(Self, (String, String, usize)), String> {
+    pub fn open(bytes: Vec<u8>) -> Result<(Self, (String, String, u16)), String> {
         if bytes.len() > MAX_BYTES {
-            return Err("too large to show".to_owned());
+            return Err(nd_components::media::TOO_LARGE.to_owned());
         }
         let face = Face::parse(&bytes, 0).map_err(|e| e.to_string())?;
         let name = |ids: [u16; 2]| {
@@ -68,7 +68,7 @@ impl Document {
         };
         let family = name([name_id::TYPOGRAPHIC_FAMILY, name_id::FAMILY]);
         let style = name([name_id::TYPOGRAPHIC_SUBFAMILY, name_id::SUBFAMILY]);
-        let glyphs = usize::from(face.number_of_glyphs());
+        let glyphs = face.number_of_glyphs();
         Ok((Self(bytes), (family, style, glyphs)))
     }
 

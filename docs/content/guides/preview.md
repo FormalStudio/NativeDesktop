@@ -110,18 +110,18 @@ With reduced motion, items change without sliding, and zoom steps don't animate.
 
 ## Formats
 
-A damaged file shows its icon and facts.
+A file that can't be shown keeps its icon and facts, with the reason under them.
 
 | Kind | Built in | From the system |
 | --- | --- | --- |
-| Pictures | PNG and APNG, JPEG, GIF, WebP, HEIC and HEIF, TIFF, BMP, ICO, SVG, QOI, PNM, HDR, DDS, and the JPEG inside a camera's RAW file | AVIF, JPEG XL, and what else the system can decode |
+| Pictures | PNG and APNG, JPEG, GIF, WebP, HEIC and HEIF, TIFF, BMP, ICO, SVG, QOI, PNM, HDR, DDS, and the JPEG inside a camera's RAW file | AVIF and JPEG XL, and what else macOS and Windows can decode |
 | Video | | What the system plays: GStreamer on Linux, AVFoundation on macOS, Media Foundation on Windows |
 | Audio | Tags and cover art | Playback, as for video |
 | PDF | All pages | |
 | Markdown | Tables, task lists, and front matter, with a switch to the source | |
 | Text and source | Syntax colors for the common languages. HTML shows as source and never runs. | |
 | CSV and TSV | A table, with a switch to the source | |
-| Archives | The names in ZIP, TAR and compressed TAR files | On Linux, other kinds through `bsdtar` |
+| Archives | The names in ZIP, TAR and compressed TAR files | 7z, RAR and other kinds, through libarchive |
 | Fonts | A specimen of TTF, OTF and TTC | |
 
 Colors follow the profile in a picture, and pictures are turned the way their EXIF data says.
@@ -132,17 +132,26 @@ Animated AVIF shows its first frame. Office documents and EPUB have no preview. 
 
 The preview is safe to point at a file that came from someone else, such as an attachment:
 
-- A second process, the helper, reads PDF files, fonts, archives, camera RAW files, heavy SVG,
-  very large pictures, and what the system's own decoders handle. It has a memory limit and a
-  deadline, and it ends when the item changes. If it crashes, the preview shows the file's icon.
-  The helper is the app's own executable, started again. `Application::run` handles that, so do the
-  work of `main` that must happen once inside `run`. On the web everything runs in the page.
-- Every other picture is checked against its header before it is decoded. One over 256 megapixels
-  is refused. The frames of an
-  animation are read one at a time and kept within the budget all animations have.
+- A second process, the helper, reads the file: pictures of every format, PDF files, fonts,
+  archives, a song's tags, text, Markdown, and tables. It has a memory limit and a deadline, and it
+  ends when the item changes. If it fails, the preview says why, and offers **Try again** where that
+  can help.
+- The helper runs in a sandbox. It gets the one file, already open, and can't open another of the
+  user's, connect to anything, or start a program. It sees none of the app's own environment
+  variables. On Linux that is seccomp and Landlock, on macOS a sandbox profile, and on Windows an
+  AppContainer in a job.
+- The app checks what the helper sends: the size it asked for, the number of rows, the length of a
+  line. A picture over 256 megapixels is refused.
 - A file plays only if it starts as a recording does. A playlist with the name of a video does
   not, and a local recording can't make the player fetch anything from the network.
 - Pictures in Markdown load from the file's folder and the folders in it. A picture on the web shows
   as a link, and nothing is fetched. A web link opens in the browser. A link to a file shows it in
   the file manager and does not open it.
 - Text, tables, Markdown and archive listings are read up to a size limit.
+
+The app's own process looks only at a file's name and first bytes, to tell what it is and how large
+a picture is. Two things don't go through the helper: video and audio play in the platform's player,
+and on the web everything runs in the page.
+
+The helper is the app's own executable, started again. `Application::run` handles that. What `main`
+does before that call runs in the helper too, so do what must happen once inside `run`.

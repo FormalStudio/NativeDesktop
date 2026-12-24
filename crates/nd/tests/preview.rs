@@ -193,6 +193,25 @@ fn an_item_on_its_way_waits_and_one_that_failed_is_tried_again() {
 }
 
 #[test]
+fn a_file_that_fails_says_why_and_can_be_read_again_where_that_may_help() {
+    let mut cx = TestApp::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.md");
+    let (p, id, _) = window(&mut cx, vec![Item::new("a", "a.md", Content::Ready(Data::Path(path.clone())))]);
+    assert!(text(&mut cx, id).contains("This file can\u{2019}t be opened"));
+    std::fs::write(&path, "Back again").unwrap();
+    click(&mut cx, id, "nd-preview-again-a");
+    p.update(&mut cx, |p, cx| p.read_now(cx));
+    cx.run_until_idle();
+    assert!(text(&mut cx, id).contains("Back again"));
+    p.update(&mut cx, |p, cx| p.set_items([bytes("b.pdf", b"%PDF-1.4 and no more")], cx));
+    p.update(&mut cx, |p, cx| p.read_now(cx));
+    cx.run_until_idle();
+    assert!(text(&mut cx, id).contains("This file is damaged"));
+    assert!(by_test_id(&mut cx, id, "nd-preview-again-b.pdf").is_none(), "it stays damaged");
+}
+
+#[test]
 fn actions_run_from_the_keys_and_the_buttons() {
     let mut cx = TestApp::new();
     let (p, id, heard) = window(&mut cx, vec![notes("a.md")]);

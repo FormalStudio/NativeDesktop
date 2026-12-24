@@ -1033,5 +1033,5 @@ fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
     let p = pipeline(|_| Err("no network".into()));
     assert_eq!(p.intrinsic_size(&ImageSource::path(&pipe)), None);
     let failed = load(&p, DecodeRequest::at(ImageSource::path(&pipe), 0., 0., 1., ImageFit::Cover)).err().unwrap();
-    assert!(failed.contains("not a regular file"), "{failed}");
+    assert!(failed.contains("not a plain file"), "{failed}");
 }

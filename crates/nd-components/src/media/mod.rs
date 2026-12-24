@@ -7,6 +7,7 @@
 //! button, a slider, a scroll view) the composed pieces use it; the seek bar, lyrics, bubbles
 //! and avatars have no system control anywhere and are drawn from theme tokens.
 
+mod ask;
 mod chat;
 mod clock;
 mod composer;
@@ -20,10 +21,12 @@ mod lyrics;
 pub mod pipeline;
 mod player_layout;
 mod shelf;
+mod sniff;
 mod svg;
 mod transport;
 mod video;
 
+pub use ask::serve_pictures;
 pub use chat::{
     AVATAR_COLUMN, AVATAR_GROUP_SCALE, Avatar, AvatarKind, AvatarProps, BUBBLE, BubbleMetrics, BubbleSide, ChatBubble,
     ChatBubbleKind, ChatBubbleProps, ChatMessage, MONOGRAM_MIN, Person, Reaction, RunPosition, avatar, avatar_group,
@@ -33,7 +36,7 @@ pub use clock::{PlaybackClock, format_clock, parse_clock};
 pub use composer::{
     ATTACHMENT_THUMB, Attachment, COMPOSER_LINES, COMPOSER_ROW, Composer, ComposerEvent, Draft, Outgoing, composer,
 };
-pub use decode::serve_pictures;
+pub use decode::{NO_PICTURE, NOT_OPENED, TOO_LARGE};
 pub use equalizer::{
     EQUALIZER, Equalizer, EqualizerKind, EqualizerMetrics, EqualizerProps, bar_frames as equalizer_bars, equalizer,
     level as equalizer_level,

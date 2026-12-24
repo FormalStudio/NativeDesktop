@@ -26,7 +26,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use nd_core::WindowId;
-use nd_preview::{Cancel, Content as Loaded, Tags};
+use nd_preview::{Cancel, Content as Loaded, Tags, Trouble};
 pub use nd_preview::{Data, Kind, kind_of, mime_of};
 
 pub use self::item::{COPY, Content, Event, Item, ItemAction, ItemIcon, OPEN, SAVE};
@@ -116,7 +116,7 @@ struct Page {
 enum State {
     Reading,
     Ready(Loaded),
-    Failed,
+    Failed(Trouble),
 }
 
 /// The file preview. See the [module's docs](self).
@@ -410,6 +410,18 @@ impl Preview {
         });
     }
 
+    /// Reads the item `id` once more after it failed.
+    fn again(&mut self, id: &SharedString, cx: &mut Context<Self>) {
+        let (Some(item), Some(page)) = (self.items.iter().find(|i| i.id == *id).cloned(), self.pages.get_mut(id))
+        else {
+            return;
+        };
+        (page.state, page.shown) = (State::Reading, false);
+        crate::components::media::ImagePipeline::global().forget_failure(&page.data.image());
+        self.start(&item, cx);
+        cx.notify();
+    }
+
     /// Reads what is waiting to be read on this thread, for a test with no host to do it.
     #[doc(hidden)]
     pub fn read_now(&mut self, cx: &mut Context<Self>) {
@@ -422,7 +434,7 @@ impl Preview {
         }
     }
 
-    fn loaded(&mut self, id: &SharedString, load: u64, loaded: Result<Loaded, String>, cx: &mut Context<Self>) {
+    fn loaded(&mut self, id: &SharedString, load: u64, loaded: Result<Loaded, Trouble>, cx: &mut Context<Self>) {
         let Some(page) = self.pages.get_mut(id).filter(|p| p.load == load) else { return };
         page.reading = None;
         (page.document, page.source) = (None, None);
@@ -461,7 +473,7 @@ impl Preview {
                 State::Ready(Loaded::Nothing)
             }
             Ok(other) => State::Ready(other),
-            Err(_) => State::Failed,
+            Err(trouble) => State::Failed(trouble),
         };
         if self.current().is_some_and(|i| i.id == *id) {
             self.sound = None;
@@ -548,7 +560,7 @@ impl Preview {
         self.sound = None;
         self.transport.playing = false;
         if let Some(page) = self.page_mut() {
-            page.state = State::Failed;
+            page.state = State::Failed(Trouble::Unsupported);
         }
         if let Some(id) = self.current().map(|i| i.id.clone()) {
             self.emit(Event::CannotPlay(id), cx);
@@ -778,6 +790,19 @@ fn size_for(item: Option<&Item>, over: nd_core::Size) -> nd_core::Size {
     nd_core::Size { width: w.max(least.0).min(most.0), height: h.max(least.1).min(most.1) }
 }
 
+/// What to tell of a file that is not shown.
+fn words_for(trouble: Trouble) -> &'static str {
+    match trouble {
+        Trouble::NotOpened => "This file can\u{2019}t be opened",
+        Trouble::TooLarge => "This file is too large to show",
+        Trouble::Unsupported => "This kind of file isn\u{2019}t supported",
+        Trouble::Damaged => "This file is damaged",
+        Trouble::Locked => "This file is locked with a password",
+        Trouble::TooLong => "This file took too long to read",
+        Trouble::Ended => "Something went wrong while reading this file",
+    }
+}
+
 /// `button` doing `f`: by a click, after which the keys work for the content, and by
 /// Space and Return for who came to it with Tab.
 fn control(
@@ -942,7 +967,7 @@ impl Preview {
             }
             (Content::Absent, _) => self.waiting(item, None, theme),
             (Content::Loading(part), _) => self.waiting(item, Some(*part), theme),
-            (Content::Ready(_), Some(State::Failed)) => self.plain(item, true, theme),
+            (Content::Ready(_), Some(State::Failed(trouble))) => self.plain(item, Some(*trouble), cx),
             (Content::Ready(_), Some(State::Ready(content))) => {
                 let page = page.expect("its state is");
                 let document = page.source.clone().filter(|_| session(cx).source).or_else(|| page.document.clone());
@@ -957,7 +982,7 @@ impl Preview {
                     (None, Loaded::Video(file)) if current => self.film(item, file, cx),
                     (None, Loaded::Video(_)) => self.waiting(item, None, theme),
                     (None, Loaded::Audio(tags, _)) => self.song(item, tags, current, cx),
-                    (None, _) => self.plain(item, false, theme),
+                    (None, _) => self.plain(item, None, cx),
                 }
             }
             (Content::Ready(_), _) => self.waiting(item, (self.slow && current).then_some(None), theme),
@@ -1012,9 +1037,10 @@ impl Preview {
             .into_any_element()
     }
 
-    /// The item's icon, name and facts: for a file with nothing to show, or one that `broken`
-    /// says could not be read.
-    fn plain(&self, item: &Item, broken: bool, theme: &Theme) -> AnyElement {
+    /// The item's icon, name and facts: for a file with nothing to show, or one that is in
+    /// `trouble`.
+    fn plain(&self, item: &Item, trouble: Option<Trouble>, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
         let side = if self.form == Form::Pane { 96. } else { 128. };
         let picture = match &item.icon {
             Some(ItemIcon::Picture(picture)) => {
@@ -1044,7 +1070,12 @@ impl Preview {
                 )
                 .children(item.facts.iter().cloned().map(line))
             })
-            .when(broken, |d| d.child(line("This file can\u{2019}t be shown".into())))
+            .children(trouble.map(|t| line(words_for(t).into())))
+            .when(trouble.is_some_and(Trouble::may_pass), |d| {
+                let id = item.id.clone();
+                let again = button(format!("nd-preview-again-{id}"), "Try again");
+                d.child(again.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.again(&id, cx))))
+            })
             .into_any_element()
     }
 
@@ -1058,7 +1089,8 @@ impl Preview {
                 }
             }
         };
-        let (loaded, failed) = (on(|p| p.shown = true), on(|p| p.state = State::Failed));
+        let loaded = on(|p| p.shown = true);
+        let failing = item.id.clone();
         let zoomed = item.id.clone();
         let mut view = image_view(source.turned(page.quarters))
             .id(format!("nd-preview-picture-{}", item.id))
@@ -1067,8 +1099,10 @@ impl Preview {
                 loaded(this);
                 cx.notify();
             }))
-            .on_error(cx.listener(move |this, _: &ImageFailed, _, cx| {
-                failed(this);
+            .on_error(cx.listener(move |this, e: &ImageFailed, _, cx| {
+                if let Some(page) = this.pages.get_mut(&failing) {
+                    page.state = State::Failed(Trouble::of(&e.error));
+                }
                 cx.notify();
             }))
             .on_zoom(cx.listener(move |this, e: &ImageZoomed, _, cx| {
@@ -1391,7 +1425,7 @@ impl Preview {
         // The page itself says the facts where there is nothing else to show.
         let plain = self.page().is_some_and(|p| match &p.state {
             State::Ready(Loaded::Nothing) => p.document.is_none(),
-            State::Failed => true,
+            State::Failed(_) => true,
             _ => false,
         });
         let facts = if plain { String::new() } else { item.facts.join(" \u{b7} ") };

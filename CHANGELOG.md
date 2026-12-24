@@ -8,16 +8,18 @@ and the one it moves to.
 - `nd::preview`, behind the `preview` feature, shows a file in a window, a pane or over a window's
   content: pictures with zoom and pan, video and audio with their controls, PDF, Markdown, source,
   tables, archives and fonts. See the File preview guide and `examples/preview`.
-- Files from strangers can't take an app down through its pictures or `nd::preview`. Sizes are checked
-  before a picture is decoded, and PDF, fonts, archives, RAW and the system's decoders run in a
-  helper process with a memory limit and a deadline. The helper is the app's own executable, run
-  again through `Application::run`.
+- Files from strangers can't take an app down through its pictures or `nd::preview`. Every picture,
+  PDF, font, archive, song tag and text is read in a helper process with a memory limit, a deadline
+  and a sandbox: it opens no file, reaches no network and starts no program. The helper is the
+  app's own executable, run again through `Application::run`, so what `main` does before that call
+  runs in the helper as well.
 - Local video and audio plays only from a real recording, and never makes the player open a
   network connection.
 - `image_view(source)` shows a picture whole and zooms it about the pointer, with pinch, Ctrl and the
   wheel, a double click, and pan.
 - Pictures: animated PNG, BMP, ICO, TIFF, QOI, PNM, HDR, DDS and the JPEG inside a RAW file decode,
-  color profiles are converted to sRGB, and AVIF and JPEG XL go through the system's decoder.
+  color profiles are converted to sRGB, and AVIF and JPEG XL go through the system's decoder
+  (`libheif` and `libjxl` on Linux).
   `ImageSource::drawn` draws a picture at the size it is shown, and `ImageSource::turned` turns one.
 - `video(..).volume(v)`, `Div::on_pointer_move`, `App::defer`, `App::bounds_of` and the icons
   `Maximize`, `Minimize` and `RotateCcw`.

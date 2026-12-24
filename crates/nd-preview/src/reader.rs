@@ -1,58 +1,52 @@
-//! The readers that run in a helper process ([`nd_helper`]): what a PDF, a font or an archive
-//! makes them do is bounded by its memory limit and its deadline, and by nothing in the file.
+//! The readers that run in a helper process ([`nd_helper`]): what a file makes them do is bounded
+//! by its memory limit and its deadline, and what they find is checked here before it is used.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use nd_components::ImageSource;
-use nd_helper::{Helper, Limits, Message};
+use nd_helper::{Bounds, Helper, Message, Pool};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::data::Data;
-use crate::input::Cancel;
-use crate::{archive, font, pdf};
+use crate::input::{Cancel, Held, Source};
+use crate::{archive, audio, font, pdf, writing};
 
 pub(crate) const PDF: &str = "pdf";
 pub(crate) const FONT: &str = "font";
-pub(crate) const ARCHIVE: &str = "archive";
+const ARCHIVE: &str = "archive";
+const TAGS: &str = "tags";
+const TEXT: &str = "text";
 
-const LIMITS: Limits = Limits { memory: 1 << 30, deadline: Duration::from_secs(15) };
+const MEMORY: u64 = 1 << 30;
+pub(crate) const DEADLINE: Duration = Duration::from_secs(15);
+pub(crate) static TAGGERS: Pool = Pool::new(TAGS, 256 << 20);
+pub(crate) static WRITERS: Pool = Pool::new(TEXT, MEMORY);
+
 /// A document whose helper ended this often is not tried again.
 const TRIES: u32 = 3;
+const MAX_BYTES: u64 = 256 << 20;
+const CLOSED: &str = "closed";
 
 /// Makes this executable able to read files as a helper: before [`nd_helper::enter`].
 pub fn serve() {
     nd_helper::register(PDF, || serving(pdf::Document::open, pdf::Document::draw));
     nd_helper::register(FONT, || serving(font::Document::open, font::Document::draw));
+    nd_helper::register(TAGS, || Box::new(|m| audio::tags(Source::of(m).map_err(|e| e.to_string())?)));
+    nd_helper::register(TEXT, || Box::new(writing::parse));
     nd_helper::register(ARCHIVE, || {
+        archive::prepare();
         Box::new(|m| {
-            let (file, name) = m.head::<(Option<PathBuf>, String)>()?;
-            Ok(Message::new(&archive::list(&data_of(file, m.body), &name), Vec::new()))
+            let name: String = m.head()?;
+            Ok(Message::new(&archive::list(Source::of(m).map_err(|e| e.to_string())?, &name), Vec::new()))
         })
     });
 }
 
-fn data_of(path: Option<PathBuf>, bytes: Vec<u8>) -> Data {
-    match path {
-        Some(path) => Data::Path(path),
-        None => Data::Bytes { key: String::new(), bytes: bytes.into() },
-    }
-}
-
-/// The path of a file, or its bytes.
-fn sent(data: &Data) -> (Option<PathBuf>, Vec<u8>) {
-    match data {
-        Data::Path(path) => (Some(std::path::absolute(path).unwrap_or_else(|_| path.clone())), Vec::new()),
-        Data::Bytes { bytes, .. } => (None, bytes.to_vec()),
-    }
-}
-
 #[derive(Serialize, Deserialize)]
 enum Question<D> {
-    Open(Option<PathBuf>),
+    Open,
     Draw { what: D, width: u32, height: u32 },
 }
 
@@ -66,12 +60,8 @@ fn serving<S: Send + 'static, A: Serialize + 'static, D: DeserializeOwned + 'sta
 ) -> nd_helper::Serve {
     let mut document = None;
     Box::new(move |m: Message| match m.head::<Question<D>>()? {
-        Question::Open(path) => {
-            let bytes = match path {
-                Some(path) => whole(&path)?,
-                None => m.body,
-            };
-            let (opened, about) = open(bytes)?;
+        Question::Open => {
+            let (opened, about) = open(Source::of(m).map_err(|e| e.to_string())?.whole(MAX_BYTES)?)?;
             document = Some(opened);
             Ok(Message::new(&about, Vec::new()))
         }
@@ -80,16 +70,6 @@ fn serving<S: Send + 'static, A: Serialize + 'static, D: DeserializeOwned + 'sta
             Ok(Message::new(&(), draw(document, what, width, height)?))
         }
     })
-}
-
-const MAX_BYTES: u64 = 256 << 20;
-
-fn whole(path: &std::path::Path) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    let mut out = Vec::new();
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    file.take(MAX_BYTES + 1).read_to_end(&mut out).map_err(|e| e.to_string())?;
-    if out.len() as u64 > MAX_BYTES { Err("too large to show".to_owned()) } else { Ok(out) }
 }
 
 /// A document open in a helper. The last clone closes it, whatever it is at.
@@ -106,16 +86,15 @@ impl Drop for Owner {
 
 struct Reader {
     service: &'static str,
-    data: Data,
+    held: Held,
     closed: AtomicBool,
     helper: Mutex<(Option<Helper>, u32)>,
 }
 
 impl Opened {
-    /// Opens `data` with `service`, which says what it found.
-    pub fn open<A: DeserializeOwned>(service: &'static str, data: &Data, cancel: &Cancel) -> Result<(Self, A), String> {
-        let reader =
-            Reader { service, data: data.clone(), closed: AtomicBool::new(false), helper: Mutex::new((None, 0)) };
+    /// Opens `held` with `service`, which says what it found.
+    pub fn open<A: DeserializeOwned>(service: &'static str, held: Held, cancel: &Cancel) -> Result<(Self, A), String> {
+        let reader = Reader { service, held, closed: AtomicBool::new(false), helper: Mutex::new((None, 0)) };
         let opened = Self(Arc::new(Owner(Arc::new(reader))));
         let (helper, about) = opened.0.0.start(|| !cancel.is_cancelled())?;
         opened.0.0.helper().0 = Some(helper);
@@ -130,8 +109,9 @@ impl Opened {
     {
         let reader: Weak<Reader> = Arc::downgrade(&self.0.0);
         ImageSource::drawn(key, size, move |width, height| {
-            let reader = reader.upgrade().ok_or("closed")?;
-            reader.ask(&Question::Draw { what: what.clone(), width, height })
+            let reader = reader.upgrade().ok_or(CLOSED)?;
+            let bounds = Bounds { deadline: DEADLINE, head: 1024, body: u64::from(width) * u64::from(height) * 4 };
+            reader.ask(&Question::Draw { what: what.clone(), width, height }, &bounds)
         })
     }
 }
@@ -153,19 +133,17 @@ impl Reader {
     }
 
     fn start(&self, wanted: impl Fn() -> bool) -> Result<(Helper, Message), String> {
-        serve();
-        let helper = Helper::start(self.service, LIMITS)?;
-        let (path, bytes) = sent(&self.data);
-        let answer = helper.ask_while(Message::new(&Question::<()>::Open(path), bytes), wanted);
-        let answer = answer.ok_or("closed")??;
+        let helper = Helper::start(self.service, MEMORY)?;
+        let bounds = Bounds { deadline: DEADLINE, head: 2 << 20, body: 0 };
+        let answer = helper.ask(self.held.message(&Question::<()>::Open)?, &bounds, wanted).ok_or(CLOSED)??;
         Ok((helper, answer))
     }
 
-    fn ask<D: Serialize>(&self, question: &Question<D>) -> Result<Vec<u8>, String> {
+    fn ask<D: Serialize>(&self, question: &Question<D>, bounds: &Bounds) -> Result<Vec<u8>, String> {
         let helper = {
             let mut slot = self.helper();
             if slot.1 >= TRIES {
-                return Err("this file takes too much to read".to_owned());
+                return Err(nd_helper::TOO_LONG.to_owned());
             }
             let running = slot.0.clone();
             match running {
@@ -176,13 +154,13 @@ impl Reader {
                     let (helper, _) = self.start(|| self.is_open())?;
                     slot = self.helper();
                     if !self.is_open() {
-                        return Err("closed".to_owned());
+                        return Err(CLOSED.to_owned());
                     }
                     slot.0.get_or_insert(helper).clone()
                 }
             }
         };
-        let answer = helper.ask(Message::new(question, Vec::new()));
+        let answer = helper.ask(Message::new(question, Vec::new()), bounds, || self.is_open()).ok_or(CLOSED)?;
         // One that was stopped or crashed is replaced for the next question.
         if answer.is_err() && !helper.is_alive() {
             let mut slot = self.helper();
@@ -194,11 +172,10 @@ impl Reader {
     }
 }
 
-/// Lists an archive in a helper of its own.
-pub(crate) fn listing(data: &Data, name: &str, cancel: &Cancel) -> Option<archive::Listing> {
-    serve();
-    let helper = Helper::start(ARCHIVE, LIMITS).ok()?;
-    let (path, bytes) = sent(data);
-    let answer = helper.ask_while(Message::new(&(path, name), bytes), || !cancel.is_cancelled())?;
-    answer.ok()?.head().ok()?
+/// Lists an archive in a helper of its own. `None` for one that lists nothing.
+pub(crate) fn listing(held: &Held, name: &str, cancel: &Cancel) -> Result<Option<archive::Listing>, String> {
+    let helper = Helper::start(ARCHIVE, MEMORY)?;
+    let bounds = Bounds { deadline: DEADLINE, head: 16 << 20, body: 0 };
+    let answer = helper.ask(held.message(&name)?, &bounds, || !cancel.is_cancelled()).ok_or("cancelled")??;
+    Ok(answer.head::<Option<archive::Listing>>()?.and_then(archive::Listing::checked))
 }

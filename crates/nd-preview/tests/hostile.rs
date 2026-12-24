@@ -9,6 +9,14 @@ use nd_components::ImageSource;
 use nd_components::media::{DecodeRequest, Decoded, ImageFit, ImagePipeline};
 use nd_preview::{Cancel, Content, Data, load};
 
+/// The most memory this process has held, in megabytes: a helper's is not among it.
+#[cfg(target_os = "linux")]
+fn peak() -> usize {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find_map(|l| l.strip_prefix("VmHWM:")).unwrap();
+    line.trim().trim_end_matches(" kB").parse::<usize>().unwrap() >> 10
+}
+
 fn with_helper() {
     nd_helper::set_program(env!("CARGO_BIN_EXE_nd-preview-helper"));
 }
@@ -286,4 +294,243 @@ fn a_file_written_again_has_new_pages() {
         pages.page(0).unwrap()
     };
     assert_ne!(page(1), page(2));
+}
+
+/// Zeros in a zlib stream, `megabytes` of them, made of one block over and over.
+fn zeros(megabytes: usize) -> Vec<u8> {
+    use flate2::{Compress, Compression, FlushCompress};
+    let mut one = Compress::new(Compression::best(), false);
+    let mut block = Vec::with_capacity(8 << 10);
+    one.compress_vec(&vec![0; 1 << 20], &mut block, FlushCompress::Full).unwrap();
+    let mut out = vec![0x78, 0xda];
+    out.extend(block.repeat(megabytes));
+    // A last, empty block and the sum of it all.
+    out.extend([3, 0]);
+    out.extend((((((megabytes << 20) % 65_521) as u32) << 16) | 1).to_be_bytes());
+    out
+}
+
+fn png(size: (u32, u32), chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let header = [&size.0.to_be_bytes()[..], &size.1.to_be_bytes(), &[8, 6, 0, 0, 0]].concat();
+    for (name, data) in [(b"IHDR", header)].iter().chain(chunks).chain(&[(b"IEND", Vec::new())]) {
+        out.extend((data.len() as u32).to_be_bytes());
+        let mut sum = flate2::Crc::new();
+        sum.update(*name);
+        sum.update(data);
+        out.extend(*name);
+        out.extend(data);
+        out.extend(sum.sum().to_be_bytes());
+    }
+    out
+}
+
+/// Frames of 4096 by 4096 pixels, `n` of them, each a few kilobytes.
+fn heavy_apng(n: u32) -> Vec<u8> {
+    const SIDE: u32 = 4096;
+    // The rows and the byte before each are 64 MB and a bit; what is missing counts as cut off.
+    let pixels = zeros(65);
+    let frame = |at: u32| {
+        [&at.to_be_bytes()[..], &SIDE.to_be_bytes(), &SIDE.to_be_bytes(), &[0; 8], &[0, 1, 0, 10, 0, 0]].concat()
+    };
+    let mut chunks =
+        vec![(b"acTL", [n.to_be_bytes(), [0; 4]].concat()), (b"fcTL", frame(0)), (b"IDAT", pixels.clone())];
+    for i in 0..n - 1 {
+        chunks.push((b"fcTL", frame(i * 2 + 1)));
+        chunks.push((b"fdAT", [&(i * 2 + 2).to_be_bytes()[..], &pixels].concat()));
+    }
+    png((SIDE, SIDE), &chunks)
+}
+
+/// A black JPEG of `side` squared, two bits for each of its blocks.
+fn jpeg(side: u16) -> Vec<u8> {
+    let segment =
+        |marker: u8, data: &[u8]| [&[0xff, marker][..], &(data.len() as u16 + 2).to_be_bytes(), data].concat();
+    let table = |class: u8| [&[class, 1, 1][..], &[0; 14], &[0, 1]].concat();
+    let blocks = usize::from(side).div_ceil(16).pow(2) * 6;
+    let side = side.to_be_bytes();
+    [
+        &[0xff, 0xd8][..],
+        &segment(0xdb, &[&[0][..], &[1; 64]].concat()),
+        &segment(0xc4, &[table(0), table(0x10)].concat()),
+        &segment(0xc0, &[&[8][..], &side, &side, &[3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]].concat()),
+        &segment(0xda, &[3, 1, 0, 2, 0, 3, 0, 0, 63, 0]),
+        &vec![0; blocks / 4 + 2],
+        &[0xff, 0xd9],
+    ]
+    .concat()
+}
+
+/// A TIFF that claims `strips` of 16 by 16 pixels, each of them the same huge JPEG.
+fn tiff_of_jpegs(strips: u32) -> Vec<u8> {
+    let jpeg = jpeg(16_384);
+    let after = 8 + 2 + 10 * 12 + 4;
+    let data = after + 8 + 8 * strips;
+    let table = |of: u32| std::iter::repeat_n(of.to_le_bytes(), strips as usize).flatten().collect::<Vec<u8>>();
+    let entries: [(u16, u16, u32, u32); 10] = [
+        (256, 4, 1, 16),
+        (257, 4, 1, 16 * strips),
+        (258, 3, 3, after),
+        (259, 3, 1, 7),
+        (262, 3, 1, 2),
+        (273, 4, strips, after + 8),
+        (277, 3, 1, 3),
+        (278, 4, 1, 16),
+        (279, 4, strips, after + 8 + 4 * strips),
+        (284, 3, 1, 1),
+    ];
+    let mut out = b"II*\0\x08\0\0\0\x0a\0".to_vec();
+    for (tag, kind, count, value) in entries {
+        out.extend([tag.to_le_bytes(), kind.to_le_bytes()].concat());
+        out.extend([count.to_le_bytes(), value.to_le_bytes()].concat());
+    }
+    out.extend([0, 0, 0, 0, 8, 0, 8, 0, 8, 0, 0, 0]);
+    out.extend(table(data));
+    out.extend(table(jpeg.len() as u32));
+    out.extend(jpeg);
+    out
+}
+
+fn svg(inside: &str) -> Vec<u8> {
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" {inside}</svg>"#).into_bytes()
+}
+
+fn deep_svg() -> Vec<u8> {
+    svg(&format!(">{}{}", "<g>".repeat(4000), "</g>".repeat(4000)))
+}
+
+/// Huge arcs with a stroke as wide, which take gigabytes to follow.
+fn wide_arcs() -> Vec<u8> {
+    let arcs = "a1e9 1e9 0 1 1 9 9".repeat(50);
+    svg(&format!(r#"><path d="M0 0{arcs}" stroke="red" stroke-width="1e6"/>"#))
+}
+
+#[test]
+fn pictures_that_take_everything_end_in_the_helper_and_hold_up_no_other() {
+    with_helper();
+    let bomb = [&b"a\0\0"[..], &zeros(3500)].concat();
+    let files = [
+        ("deep", deep_svg()),
+        ("arcs", wide_arcs()),
+        ("strips", tiff_of_jpegs(20)),
+        ("strip", tiff_of_jpegs(1)),
+        ("profile", png((8, 8), &[(b"iCCP", bomb), (b"IDAT", zeros(1))])),
+        ("frames", heavy_apng(200)),
+    ];
+    let started = Instant::now();
+    let answers = files.map(|(name, bytes)| (name, ask(ImageSource::bytes(name, bytes), 640.)));
+    for _ in 0..20 {
+        let one = Instant::now();
+        ask(picture(), 0.).recv_timeout(AT_LAST).unwrap().expect("a picture meanwhile");
+        assert!(one.elapsed() < Duration::from_secs(8), "{:?}", one.elapsed());
+    }
+    for (name, answer) in answers {
+        match answer.recv_timeout(AT_LAST * 2).unwrap_or_else(|_| panic!("{name} has no answer")) {
+            Ok(drawn) => assert!(drawn.bytes() <= 640 * 640 * 4 * 64, "{name}: {} bytes", drawn.bytes()),
+            Err(why) => assert!(!why.is_empty(), "{name}"),
+        }
+    }
+    assert!(started.elapsed() < Duration::from_secs(100), "{:?}", started.elapsed());
+    #[cfg(target_os = "linux")]
+    assert!(peak() < 400, "{} MB", peak());
+}
+
+#[test]
+fn a_picture_inside_a_document_is_no_way_around_the_helper() {
+    use base64::Engine;
+    with_helper();
+    let inner = base64::engine::general_purpose::STANDARD.encode(deep_svg());
+    let text = format!("# Hi\n\n![deep](data:image/svg+xml;base64,{inner})\n\n{}", "![](a.png)".repeat(40_000));
+    let Ok(Content::Markdown(document, _)) = load(&data("doc", text), "a.md", "", &Cancel::default()) else {
+        panic!("a document")
+    };
+    assert!(document.cut && document.rows.len() == 20_000, "{} rows", document.rows.len());
+    let nd_preview::Leaf::Image(picture) = &document.rows[1].leaf else { panic!("a picture") };
+    assert_eq!(picture.size, Some((1200, 800)));
+    let drawn = ask(picture.source.clone().unwrap(), 100.).recv_timeout(AT_LAST).expect("an answer");
+    assert!(drawn.is_err());
+}
+
+#[test]
+fn a_songs_compressed_cover_does_not_unfold_in_the_app() {
+    with_helper();
+    let safe = |n: usize| [21, 14, 7, 0].map(|by| (n >> by & 127) as u8);
+    let cover = [&safe((1 << 28) - 1)[..], &zeros(3500)].concat();
+    let frame = [&b"APIC"[..], &safe(cover.len()), &[0, 9], &cover].concat();
+    let sound = [&[0xff, 0xfb, 0x90, 0][..], &[0; 413]].concat().repeat(50);
+    let song = [&b"ID3\x04\0\0"[..], &safe(frame.len()), &frame, &sound].concat();
+    let started = Instant::now();
+    let loaded = load(&data("song", song), "a.mp3", "", &Cancel::default());
+    let Ok(Content::Audio(tags, _)) = loaded else { panic!("{loaded:?}") };
+    assert!(tags.cover.is_none());
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+    #[cfg(target_os = "linux")]
+    assert!(peak() < 200, "{} MB", peak());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_webp_of_nothing_is_not_walked_to_its_end() {
+    with_helper();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.webp");
+    let mut start = b"RIFF\xf0\xff\xff\x3fWEBPVP8X\x0a\0\0\0\0\0\0\0".to_vec();
+    start.extend([7, 0, 0, 7, 0, 0]);
+    std::fs::write(&path, start).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_len(1 << 30).unwrap();
+    let started = Instant::now();
+    let Ok(Content::Image(source)) = load(&Data::Path(path), "a.webp", "", &Cancel::default()) else {
+        panic!("a picture")
+    };
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(ask(source, 100.).recv_timeout(AT_LAST).expect("an answer").is_err());
+    #[cfg(target_os = "linux")]
+    assert!(peak() < 200, "{} MB", peak());
+}
+
+#[cfg(unix)]
+fn decoded(base64: &str) -> Vec<u8> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(base64).unwrap()
+}
+
+/// The libraries load before the helper is confined and work after it.
+#[cfg(unix)]
+#[test]
+fn the_systems_decoders_work_in_the_sandbox() {
+    with_helper();
+    // The app knows there is one, and it is the helper's that has to answer.
+    nd_components::set_system_decoder(|_, _| Err("asked in the app".into()));
+    let avif = "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUEAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAIgAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAEAAAAAgAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBIAAAAAAAE2NvbHJuY2x4AAEADQAAgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAAKm1kYXQSAAoIOAy/8oCGgBAyFBAAAAAXiWaPZx3Qsq+nBFutruaA";
+    let jxl = "/wrBQSQIAAEAUABLGIsVANSIQRljHkA8GJgKAMjjVA==";
+    for (name, file, library) in [("a.avif", avif, "libheif.so.1"), ("a.jxl", jxl, "libjxl.so.0")] {
+        let listed = std::process::Command::new("ldconfig").arg("-p").output().map(|o| o.stdout).unwrap_or_default();
+        if cfg!(target_os = "linux") && !String::from_utf8_lossy(&listed).contains(library) {
+            eprintln!("{library} is not installed");
+            continue;
+        }
+        let Ok(Content::Image(source)) = load(&data(name, decoded(file)), name, "", &Cancel::default()) else {
+            panic!("a picture")
+        };
+        let drawn = ask(source, 0.).recv_timeout(AT_LAST).unwrap().unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!((drawn.width, drawn.height), (16, 8), "{name}");
+        let first = &drawn.frames[0].rgba[..4];
+        assert!(first.iter().zip([200u8, 30, 30, 255]).all(|(a, b)| a.abs_diff(b) < 3), "{name}: {first:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_7z_and_an_xz_tarball_list_their_names_in_the_sandbox() {
+    with_helper();
+    let seven = "N3q8ryccAAMQNa0QjgAAAAAAAAAhAAAAAAAAAG0f2iUANBo9Rk2cct/rv//93RAAAACBMweuD87ysgwHyEOAg4Fb/6x2z3g/Dlvd8045N8NXUi6F/7jDAjBWo/VVgMlg72t2fgx6jK2jcZ8vfgGGhMrsgjhYpgwzpZTxfCbQ14HZhkJCDHratDIOUyMhLWpTz5EHzICe/Q+jb66S8WxafjGJky3WPYBqMf/s/fgAFwYQAQl+AAcLAQABIwMBAQVdAACAAAyAwwoBZKFgEwAA";
+    let xz = "/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4BX/AOtdACgYSwSGSBse52ctuQjZKLyQJJHktFlkkUV+P4Eq9qxpU/Zdz8rPIpBhxV2VeNu64jhqUbNBuLC9u/6loTUFApjPY0DpQNItFGc/SMyumaEJsH6AABmDqUDxNKMDAmdkHwL8aPr2Hv6JvwK/PxW0heeNclFhSSk1v35nAIrwaoCDPpYBYyNuhvEve4u2xRa8+mw1rCjTlKZSbJcS2JdwZFMuxSBNEbxA/VLaW3R+ze25fDbPjm+uJOcneF5NKYQC8eNschp31ZHyFUzgSN5GSe8uGkVDhvpR1qJ5HRNCAz0TCDea6c4degrFKukAAKH1JLTLBX3TAAGHAoAsAABiqi5mscRn+wIAAAAABFla";
+    for (name, file) in [("a.7z", seven), ("a.txz", xz)] {
+        let loaded = load(&data(name, decoded(file)), name, "", &Cancel::default());
+        let Ok(Content::Archive(listing)) = loaded else { panic!("{name}: {loaded:?}") };
+        assert_eq!(listing.total, 3, "{name}: {listing:?}");
+        // macOS writes an accent as a letter of its own.
+        let named = |n: &String| n.ends_with("/\u{65e5}\u{672c}.txt") && !n.contains(['?', '\u{fffd}']);
+        assert!(listing.names.iter().any(named), "{name}: {listing:?}");
+    }
 }
