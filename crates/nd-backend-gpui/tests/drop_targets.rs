@@ -1553,6 +1553,21 @@ fn a_tile_lifts_again_where_it_was_dropped() {
     assert_eq!(["a", "b", "c"].map(|id| centre(id).0), [slots[0], slots[1], slots[2]], "the second drop put c last");
 }
 
+/// The space between the cells of a grid marks nothing. While the grid scrolls, files let go there go
+/// nowhere, whatever cell comes under the pointer next.
+fn a_drop_between_the_cells_of_a_moving_grid_goes_nowhere() {
+    let mut r = open_views("grid");
+    let to = (40., 190.);
+    r.drag_over(to);
+    let first = r.outlined("grid");
+    r.until("the grid scrolls", |r| r.outlined("grid").is_some_and(|row| Some(row) != first));
+    r.until("the space between two cells is under the pointer", |r| r.outlined("grid").is_none());
+    r.take();
+    r.drawn_first(vec![FileDropEvent::Submit { position: point(px(to.0), px(to.1)) }], 0);
+    assert!(r.landed().is_empty(), "nothing was marked");
+    assert!(r.fallback.borrow().is_empty());
+}
+
 /// Lists and a drop zone, with something of `kind` over them once `open`.
 struct Covered {
     kind: &'static str,
@@ -1774,6 +1789,10 @@ fn main() {
         (
             "gpui_drops::files_without_names_are_outlined_and_the_missing_counted",
             files_without_names_are_outlined_and_the_missing_counted,
+        ),
+        (
+            "gpui_drops::a_drop_between_the_cells_of_a_moving_grid_goes_nowhere",
+            a_drop_between_the_cells_of_a_moving_grid_goes_nowhere,
         ),
         ("gpui_drops::a_drop_on_an_overlay_stays_in_it", a_drop_on_an_overlay_stays_in_it),
         ("gpui_drops::a_drop_misses_what_is_scrolled_out_of_view", a_drop_misses_what_is_scrolled_out_of_view),

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::f32::consts::PI;
 
 use crate::forms::glyph::{Glyph, glyph, turned_glyph};
-use crate::render::{Rest, Shown};
+use crate::render::{DropMark, MarkDrawn, Rest, Shown};
 use crate::tree_motion::{RISE, Timing, drawer_rows, reveal};
 pub use crate::tree_motion::{TreeFrame, TreeMotion};
 use nd_adwaita::Pointer;
@@ -1913,7 +1913,17 @@ pub(crate) fn drag_source(
 impl TreeDrawn {
     /// Where a drag at `at` (window coordinates) lands among `props`' rows as last laid out, and what
     /// marks it.
-    pub(crate) fn drop_at(&self, props: &SourceTreeProps, at: nd_core::Point) -> (nd_ui::DropSlot, TreeMark) {
+    pub(crate) fn drop_at(&self, props: &SourceTreeProps, at: nd_core::Point) -> TreeDrop {
+        let (slot, shape) = self.slot_at(props, at);
+        let drawn = match shape {
+            TreeMark::Row => MarkDrawn::Outline,
+            TreeMark::Line { .. } => MarkDrawn::Line,
+            TreeMark::None => MarkDrawn::Nothing,
+        };
+        TreeDrop { mark: DropMark { slot, at, drawn }, shape }
+    }
+
+    fn slot_at(&self, props: &SourceTreeProps, at: nd_core::Point) -> (nd_ui::DropSlot, TreeMark) {
         let index = SourceIndex::new(&props.nodes);
         let visible = index.visible(&props.nodes);
         let y = px(at.y);
@@ -1947,10 +1957,7 @@ impl TreeDrawn {
 
     /// The drag is at `at`, or no longer over the list. Returns where it lands.
     pub(crate) fn drag_over(&mut self, props: &SourceTreeProps, at: Option<nd_core::Point>) -> Option<nd_ui::DropSlot> {
-        self.drop = at.map(|at| {
-            let (slot, shape) = self.drop_at(props, at);
-            TreeDrop { mark: crate::render::DropMark { slot, at }, shape }
-        });
+        self.drop = at.map(|at| self.drop_at(props, at));
         self.drop.as_ref().map(|drop| drop.mark.slot.clone())
     }
 
@@ -1985,14 +1992,14 @@ impl TreeDrawn {
             true
         });
         self.drop_shown = marked.map(|drop| (drop, shown));
-        self.drop.as_ref().is_some_and(|drop| self.drop_at(props, drop.mark.at).0 != drop.mark.slot)
+        self.drop.as_ref().is_some_and(|drop| self.slot_at(props, drop.mark.at).0 != drop.mark.slot)
     }
 }
 
 /// Where a drag over a source list lands.
 #[derive(Clone)]
 pub(crate) struct TreeDrop {
-    pub mark: crate::render::DropMark,
+    pub mark: DropMark,
     shape: TreeMark,
 }
 

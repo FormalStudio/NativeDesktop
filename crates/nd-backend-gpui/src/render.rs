@@ -104,16 +104,35 @@ pub(crate) struct Layouts {
 pub(crate) struct DropMark {
     pub slot: DropSlot,
     pub at: Point,
+    pub drawn: MarkDrawn,
+}
+
+/// What a mark looks like.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MarkDrawn {
+    /// An outline around what takes the drop.
+    Outline,
+    /// A line between two rows.
+    Line,
+    /// Nothing: the space between the cells of a grid, or past the last tab.
+    Nothing,
 }
 
 /// How far a pointer strays from where it was when a mark was made and still means that mark.
 const DROP_SLACK: f32 = 8.;
 
 impl DropMark {
-    /// Whether a release at `at`, where the last paint has the place `now`, is on this mark.
-    pub(crate) fn holds(&self, at: Point, now: Option<&DropSlot>) -> bool {
+    /// Whether a release at `at`, where the last paint has the place `now`, is on this mark. One that
+    /// draws nothing told nobody where the drop goes, and a line has lost its place to a row that came
+    /// under the pointer and takes drops itself.
+    pub(crate) fn holds(&self, at: Point, now: Option<&DropMark>) -> bool {
+        let lost = now.is_some_and(|now| self.drawn == MarkDrawn::Line && now.drawn == MarkDrawn::Outline);
+        if self.drawn == MarkDrawn::Nothing || lost {
+            return false;
+        }
         (at.x - self.at.x).abs().max((at.y - self.at.y).abs()) <= DROP_SLACK
-            || now.is_some_and(|now| *now == self.slot || now.on.is_some() && now.on == self.slot.on)
+            || now
+                .is_some_and(|DropMark { slot, .. }| *slot == self.slot || slot.on.is_some() && slot.on == self.slot.on)
     }
 }
 
@@ -2115,5 +2134,32 @@ impl gpui::Render for FluentTip {
         let label = crate::overlay::flyout_enter(label, "nd-tooltip", cx.reduce_motion());
         crate::overlay::anchored_tip(label, crate::overlay::TipAnchor::Pointer(pointer), viewport, margin)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod drop_mark_tests {
+    use super::{DropMark, MarkDrawn, Point};
+
+    fn mark(on: Option<&str>, index: usize, drawn: MarkDrawn) -> DropMark {
+        let slot = nd_ui::DropSlot { parent: None, index, on: on.map(|on| on.to_owned().into()) };
+        DropMark { slot, at: Point { x: 40., y: 60. }, drawn }
+    }
+
+    #[test]
+    fn a_line_gives_way_to_a_folder_that_came_under_the_pointer() {
+        let near = Point { x: 40., y: 63. };
+        let (line, folder) = (mark(None, 2, MarkDrawn::Line), mark(Some("a"), 2, MarkDrawn::Outline));
+        assert!(!line.holds(near, Some(&folder)));
+        assert!(line.holds(near, Some(&mark(None, 3, MarkDrawn::Line))), "the pointer strayed a little");
+        assert!(line.holds(near, None));
+        assert!(folder.holds(near, Some(&line)), "the outline is what the screen showed");
+    }
+
+    #[test]
+    fn a_mark_that_draws_nothing_holds_no_drop() {
+        let space = mark(None, 9, MarkDrawn::Nothing);
+        assert!(!space.holds(space.at, None));
+        assert!(!space.holds(space.at, Some(&space.clone())));
     }
 }

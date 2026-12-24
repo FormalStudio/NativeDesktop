@@ -32,7 +32,7 @@ use nd_virtual::{
 
 use crate::backend::Wake;
 use crate::forms::glyph::{Glyph, glyph};
-use crate::render::{DropMark, Rest, Shown};
+use crate::render::{DropMark, MarkDrawn, Rest, Shown};
 use crate::row_picture::{CardLook, RowPicture};
 
 /// Points of indentation per tree level; the disclosure triangle sits in the last one.
@@ -122,6 +122,11 @@ impl ListDrop {
             mark: DropMark {
                 slot: nd_ui::DropSlot { parent: None, index, on: row.map(|(row, _)| row.0.to_string().into()) },
                 at,
+                drawn: match (outlined || whole, line) {
+                    (true, _) => MarkDrawn::Outline,
+                    (_, Some(_)) => MarkDrawn::Line,
+                    _ => MarkDrawn::Nothing,
+                },
             },
             row,
             outlined,

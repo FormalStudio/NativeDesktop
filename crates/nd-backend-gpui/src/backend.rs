@@ -16,7 +16,7 @@ use nd_ui::events::EventQueue;
 use nd_ui::semantics::{ActionError, Capture, Paint, Probe, SemanticAction, SyntheticInput, WindowState};
 use nd_ui::{App, Button, ButtonProps, ClickEvent, InputCounts, SurfaceProps};
 
-use crate::render::{DropMark, Place, Released};
+use crate::render::{Place, Released};
 use crate::virtual_list::ListDrop;
 
 #[derive(Clone)]
@@ -1197,9 +1197,10 @@ impl GpuiBackend {
         state.dirty.extend(windows);
         drop(state);
         let mut seam = self.tab_seam.borrow_mut();
-        let slot = at.map(|at| seam.drop_at(node, &ids, at));
-        match at.zip(slot.clone()) {
-            Some((at, slot)) => seam.drop_on.insert(node, DropMark { slot, at }),
+        let mark = at.map(|at| seam.drop_at(node, &ids, at));
+        let slot = mark.as_ref().map(|mark| mark.slot.clone());
+        match mark {
+            Some(mark) => seam.drop_on.insert(node, mark),
             None => seam.drop_on.remove(&node),
         };
         Some(slot)
@@ -1287,7 +1288,7 @@ impl GpuiBackend {
                 && laid.on_screen(*shown)
                 && (painted || drop.row.is_some())
                 && !laid.covered(*node, at)
-                && drop.mark.holds(at, now.as_ref().map(|now| &now.mark.slot))
+                && drop.mark.holds(at, now.as_ref().map(|now| &now.mark))
             {
                 mark(now.is_some(), *shown, row(drop));
             }
@@ -1296,7 +1297,7 @@ impl GpuiBackend {
             let crate::nav::Drawn::Tree(tree) = &*drawn.borrow() else { continue };
             let Some((at, painted)) = place(*node) else { continue };
             let Some(props) = state.nodes.get(node).and_then(source_props) else { continue };
-            let now = inside(*node, at).then(|| tree.drop_at(props, at).0);
+            let now = inside(*node, at).then(|| tree.drop_at(props, at).mark);
             let source = |slot: &nd_ui::DropSlot| {
                 let ids = props.nodes.iter().map(|n| n.id.clone()).collect();
                 Place::Source { node: *node, slot: slot.clone(), ids }
@@ -1306,7 +1307,7 @@ impl GpuiBackend {
                 && !tree.scrolls
                 && tree.rest.is_some_and(|rest| laid.still(rest))
             {
-                seen.push(source(now));
+                seen.push(source(&now.slot));
             }
             if let Some((drop, shown)) = &tree.drop_shown
                 && laid.on_screen(*shown)
@@ -1326,7 +1327,7 @@ impl GpuiBackend {
                 && rests(*node, painted)
                 && laid.still(*rest)
             {
-                seen.push(Place::Tab { node: *node, slot: now.clone() });
+                seen.push(Place::Tab { node: *node, slot: now.slot.clone() });
             }
             if let Some((drop, shown)) = seam.drop_shown.get(node)
                 && laid.on_screen(*shown)
