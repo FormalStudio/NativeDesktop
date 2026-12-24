@@ -1,7 +1,6 @@
 //! SVG for the pipeline. An SVG is a program as much as a picture: it can name other files, hold
 //! compressed pictures and draw one part in another over and over.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use resvg::usvg::roxmltree::{Document, Node, ParsingOptions};
@@ -14,6 +13,28 @@ const LIGHT: f64 = 2e9;
 const LIGHT_PARTS: f64 = 50_000.;
 const LIGHT_BYTES: usize = 1 << 20;
 const NODES: u32 = 100_000;
+/// Pixels of the layers a drawing may have open at once, each group within a group being one.
+const LIGHT_LAYERS: f64 = (64 << 20) as f64;
+const SVG: &str = "http://www.w3.org/2000/svg";
+const DRAWN_ONCE: [&str; 17] = [
+    "svg",
+    "g",
+    "defs",
+    "title",
+    "desc",
+    "metadata",
+    "path",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "linearGradient",
+    "radialGradient",
+    "stop",
+    "a",
+];
 
 /// SVG text, possibly after a BOM, an XML declaration or comments.
 pub(super) fn is_svg(bytes: &[u8]) -> bool {
@@ -94,8 +115,10 @@ fn embedded(data: Arc<Vec<u8>>) -> Option<ImageKind> {
     }
 }
 
-/// Whether drawing it over `pixels` is little enough work, with every reference followed. What this
-/// can't put a bound on counts as too much: the helper draws that.
+/// Whether drawing it over `pixels` is little enough work. Only for shapes, gradients, clips and
+/// masks, where a part is drawn once, or once for each reference. What can multiply itself (`use`,
+/// patterns, style sheets) or costs what its numbers say (filters) is not followed but goes to
+/// the helper: a reader that follows it in another way than the renderer has a hole there.
 pub(super) fn light(bytes: &[u8], pixels: f32) -> bool {
     if bytes.len() > LIGHT_BYTES {
         return false;
@@ -104,171 +127,113 @@ pub(super) fn light(bytes: &[u8], pixels: f32) -> bool {
     let options = ParsingOptions { nodes_limit: NODES, ..ParsingOptions::default() };
     // A document type definition, which can make text out of text, is an error by default.
     let Ok(doc) = Document::parse_with_options(text, options) else { return false };
-    let mut by_id = HashMap::new();
-    for node in doc.descendants() {
-        // Of two parts with one id, which is drawn is up to the renderer.
-        if node.attribute("id").is_some_and(|id| by_id.insert(id, node).is_some()) {
+    let mut found = Found::default();
+    if !found.add(doc.root_element(), 1, false) {
+        return false;
+    }
+    let pixels = f64::from(pixels);
+    let parts = found.parts + found.references * found.held;
+    parts <= LIGHT_PARTS && parts * pixels <= LIGHT && found.depth as f64 * pixels <= LIGHT_LAYERS
+}
+
+#[derive(Default)]
+struct Found {
+    parts: f64,
+    /// Those of them in a clip or a mask, which are drawn for each reference to it.
+    held: f64,
+    references: f64,
+    depth: usize,
+}
+
+impl Found {
+    /// Counts `node` and what it holds. False once there is something that has no bound here.
+    fn add(&mut self, node: Node, depth: usize, held: bool) -> bool {
+        let tag = node.tag_name();
+        let holds = matches!(tag.name(), "clipPath" | "mask");
+        if depth > 128 || tag.namespace().is_none_or(|n| n == SVG) && !holds && !DRAWN_ONCE.contains(&tag.name()) {
             return false;
         }
-    }
-    let mut work = Work { by_id, known: HashMap::new() };
-    let parts = work.of(doc.root_element(), 0);
-    parts <= LIGHT_PARTS && parts * f64::from(pixels) <= LIGHT
-}
-
-struct Work<'a, 'input> {
-    by_id: HashMap<&'a str, Node<'a, 'input>>,
-    /// `None` while its parts are being counted.
-    known: HashMap<Node<'a, 'input>, Option<f64>>,
-}
-
-impl<'a, 'input> Work<'a, 'input> {
-    /// The parts drawn for `node`: itself, what it holds and what it refers to.
-    fn of(&mut self, node: Node<'a, 'input>, depth: usize) -> f64 {
-        if let Some(known) = self.known.get(&node) {
-            return known.unwrap_or(f64::INFINITY);
-        }
-        if depth > 128 {
-            return f64::INFINITY;
-        }
-        self.known.insert(node, None);
-        let parts = self.count(node, depth).unwrap_or(f64::INFINITY);
-        self.known.insert(node, Some(parts));
-        parts
-    }
-
-    /// `None` for what has no bound here.
-    fn count(&mut self, node: Node<'a, 'input>, depth: usize) -> Option<f64> {
-        let name = node.tag_name().name();
-        // The work of a filter goes by its numbers, a picture is drawn in full each time, and a
-        // marker is drawn at every point of a line.
-        if name.starts_with("fe") || matches!(name, "filter" | "image" | "marker") {
-            return None;
-        }
-        if is_gradient(node) {
-            return Some(1.);
-        }
+        let held = held || holds;
+        self.depth = self.depth.max(depth);
         let mut parts = 1.;
-        if name == "style" {
-            for id in references(node.text().unwrap_or_default())? {
-                // A rule may apply anywhere, inside what it names as well.
-                self.by_id.get(id).filter(|n| is_gradient(**n))?;
-            }
-        }
         for attribute in node.attributes() {
             let value = attribute.value();
-            let ids = match attribute.name() {
-                "href" if value.contains('#') => vec![first_word(value.trim().strip_prefix('#')?)],
-                "href" => Vec::new(),
-                "filter" if value.trim() != "none" => return None,
-                "stroke-dasharray" if value.trim() != "none" => return None,
-                "d" | "points" => {
-                    parts += value.len() as f64 / 256.;
-                    Vec::new()
-                }
-                _ => references(value)?,
-            };
-            for id in ids {
-                let target = *self.by_id.get(id)?;
-                parts += self.of(target, depth + 1);
+            let plain = value.to_ascii_lowercase();
+            let named = matches!(attribute.name(), "filter" | "stroke-dasharray");
+            let mut dashes = plain.split("dasharray").skip(1).map(|rest| rest.trim_start_matches([' ', ':']));
+            if named && plain.trim() != "none"
+                || attribute.name() == "style" && (plain.contains("filter") || plain.contains('\\'))
+                || !dashes.all(|dash| dash.starts_with("none"))
+            {
+                return false;
             }
+            if matches!(attribute.name(), "d" | "points") {
+                parts += value.len() as f64 / 256.;
+            }
+            let references = plain.matches("url").count() + plain.matches("inherit").count();
+            // A reference within what is itself referred to could go round or multiply.
+            if held && references > 0 {
+                return false;
+            }
+            self.references += references as f64;
         }
-        for child in node.children().filter(Node::is_element) {
-            parts += self.of(child, depth + 1);
-        }
-        Some(parts)
+        self.parts += parts;
+        self.held += if held { parts } else { 0. };
+        node.children().filter(Node::is_element).all(|child| self.add(child, depth + 1, held))
     }
-}
-
-fn is_gradient(node: Node) -> bool {
-    matches!(node.tag_name().name(), "linearGradient" | "radialGradient")
-}
-
-fn first_word(text: &str) -> &str {
-    text.split(char::is_whitespace).next().unwrap_or_default()
-}
-
-/// The ids that an attribute or a style names, `None` for a style whose work has no bound here or
-/// that another reader may understand in another way.
-fn references(text: &str) -> Option<Vec<&str>> {
-    let plain = text.to_ascii_lowercase();
-    let mut dashes = plain.split("dasharray").skip(1).map(|rest| rest.trim_start_matches([' ', ':']));
-    if plain.contains("filter") || text.contains('\\') || !dashes.all(|dash| dash.starts_with("none")) {
-        return None;
-    }
-    let mut named = text.split("url(");
-    named.next();
-    let ids: Option<Vec<&str>> = named
-        .map(|rest| {
-            let inner = rest.split(')').next()?;
-            let inner = inner.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\''));
-            inner.strip_prefix('#').map(first_word)
-        })
-        .collect();
-    ids.filter(|ids| ids.len() == plain.matches("url").count())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn nested(levels: usize) -> String {
-        let mut out = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>"#);
-        out.push_str(r#"<rect id="a0" width="64" height="64"/>"#);
-        for i in 1..=levels {
-            let used = format!(r##"<use href="#a{}"/>"##, i - 1).repeat(10);
-            out.push_str(&format!(r#"<g id="a{i}">{used}</g>"#));
-        }
-        out.push_str(&format!(r##"</defs><use href="#a{levels}"/></svg>"##));
-        out
+    fn is_light(inner: &str, pixels: f32) -> bool {
+        light(format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{inner}</svg>"#).as_bytes(), pixels)
     }
 
     #[test]
-    fn references_are_counted_as_often_as_they_are_drawn() {
-        assert!(light(nested(1).as_bytes(), 4096.));
-        assert!(!light(nested(9).as_bytes(), 4096.));
-        let entity = r#"<!DOCTYPE svg [<!ENTITY a "aa">]><svg xmlns="http://www.w3.org/2000/svg"/>"#;
-        assert!(!light(entity.as_bytes(), 4096.));
-        let rect = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="9" height="9"/></svg>"#;
-        assert!(light(rect.as_bytes(), 1e6) && !light(rect.as_bytes(), 1.5e9));
+    fn a_usual_drawing_is_light() {
+        let drawing = r##"<title>A</title><defs><linearGradient id="g"><stop stop-color="#fff"/></linearGradient>
+            <clipPath id="c"><rect width="9" height="9"/></clipPath></defs>
+            <g clip-path="url(#c)" style="stroke-dasharray:none;fill:url('#g')"><path fill="#fff" d="M0 0h9"/></g>"##;
+        assert!(is_light(drawing, 1e6) && !is_light(drawing, 1e9));
+    }
+
+    #[test]
+    fn work_goes_by_what_is_drawn() {
+        let clip = format!(r#"<clipPath id="c">{}</clipPath>"#, "<rect/>".repeat(1000));
+        assert!(is_light(&format!(r#"{clip}{}"#, r##"<g clip-path="url(#c)"/>"##.repeat(10)), 4096.));
+        assert!(!is_light(&format!(r#"{clip}{}"#, r##"<g clip-path="url( '#c' )"/>"##.repeat(100)), 4096.));
+        assert!(!is_light(&format!(r#"<path d="{}"/>"#, "h1v1".repeat(200_000)), 1e6));
+        let groups = |n: usize| "<g opacity=\".5\">".repeat(n) + &"</g>".repeat(n);
+        assert!(is_light(&groups(10), 1e6) && !is_light(&groups(100), 1e6));
     }
 
     #[test]
     fn what_has_no_bound_is_not_light() {
-        let svg = |inner: &str| format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{inner}</svg>"#);
         for (what, inner) in [
-            ("a circle", r##"<g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g>"##),
-            ("two of an id", r#"<g id="a"/><g id="a"/>"#),
-            ("no such part", r##"<use href="#a"/>"##),
+            ("a part drawn again", r##"<g id="a"/><use href="#a"/>"##),
+            ("a pattern", r#"<pattern id="p" width="60000" height="60000"/>"#),
+            ("a pattern in a gradient", r#"<linearGradient><pattern/></linearGradient>"#),
             ("a filter", r#"<filter id="f"><feTurbulence numOctaves="100000"/></filter>"#),
             ("a filter function", r#"<rect filter="blur(900)"/>"#),
-            ("a filter in a style", r#"<rect style="filter:blur(900px)"/>"#),
+            ("a filter in a style", r#"<rect style="FILTER:blur(900px)"/>"#),
             ("a picture", r#"<image href="data:image/png;base64,AAAA"/>"#),
             ("a marker", r#"<marker id="m"><rect/></marker>"#),
+            ("a style sheet", r#"<style>rect{fill:red}</style>"#),
+            ("a style sheet in a gradient", r#"<linearGradient><style>rect{fill:red}</style></linearGradient>"#),
+            ("a drawing in something unknown", r#"<x:a xmlns:x="x"><use/></x:a>"#),
             ("dashes", r#"<path stroke-dasharray="0.001" d="M0 0h9"/>"#),
             ("dashes in a style", r#"<path style="stroke-dasharray: .001" d="M0 0h9"/>"#),
-            ("an escape", r#"<style>rect{mask:u\72l(#a)}</style>"#),
-            ("another case", r##"<g id="a"/><rect mask="URL(#a)"/>"##),
-            ("a mask for all", r##"<mask id="a"/><style>rect{mask:url(#a)}</style>"##),
+            ("an escape", r#"<rect style="f\69lter:blur(9px)"/>"#),
+            ("a mask in a mask", r##"<mask id="a"/><mask id="b"><rect mask="url(#a)"/></mask>"##),
+            ("a mask of a mask", r##"<mask id="a"/><mask id="b" mask="URL(#a)"/>"##),
+            ("a mask from above", r##"<mask id="b"><rect mask="inherit"/></mask>"##),
         ] {
-            assert!(!light(svg(inner).as_bytes(), 1.), "{what}");
+            assert!(!is_light(inner, 1.), "{what}");
         }
-        let usual = r##"<style>.a{fill:url(#g)}</style><linearGradient id="g"/><rect id="r" class="a"
-            style="stroke-dasharray:none"/><use href="#r"/><path fill="#fff" stroke="url('#g')" d="M0 0h9"/>"##;
-        assert!(light(svg(usual).as_bytes(), 4096.));
-    }
-
-    /// As the renderer reads them, or one written another way would count as nothing.
-    #[test]
-    fn a_reference_counts_however_it_is_spaced() {
-        for href in ["#a8", " #a8", "#a8 ", "#a8 x"] {
-            let svg = nested(9).replace("\"#a8\"", &format!("\"{href}\""));
-            assert!(!light(svg.as_bytes(), 4096.), "{href:?}");
-        }
-        for url in ["url(#a8)", "url( #a8 )", "url('#a8')", "url(#a8 )"] {
-            let svg = nested(9).replace("<use href=\"#a9\"/>", &format!("<rect mask=\"{url}\"/>"));
-            assert!(!light(svg.as_bytes(), 4096.), "{url:?}");
-        }
+        let entity = r#"<!DOCTYPE svg [<!ENTITY a "aa">]><svg xmlns="http://www.w3.org/2000/svg"/>"#;
+        assert!(!light(entity.as_bytes(), 1.));
     }
 
     #[test]
