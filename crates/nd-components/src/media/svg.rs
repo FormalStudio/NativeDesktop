@@ -94,7 +94,8 @@ fn embedded(data: Arc<Vec<u8>>) -> Option<ImageKind> {
     }
 }
 
-/// Whether drawing it over `pixels` is little enough work, with every reference followed.
+/// Whether drawing it over `pixels` is little enough work, with every reference followed. What this
+/// can't put a bound on counts as too much: the helper draws that.
 pub(super) fn light(bytes: &[u8], pixels: f32) -> bool {
     if bytes.len() > LIGHT_BYTES {
         return false;
@@ -103,7 +104,13 @@ pub(super) fn light(bytes: &[u8], pixels: f32) -> bool {
     let options = ParsingOptions { nodes_limit: NODES, ..ParsingOptions::default() };
     // A document type definition, which can make text out of text, is an error by default.
     let Ok(doc) = Document::parse_with_options(text, options) else { return false };
-    let by_id = doc.descendants().filter_map(|n| Some((n.attribute("id")?, n))).collect();
+    let mut by_id = HashMap::new();
+    for node in doc.descendants() {
+        // Of two parts with one id, which is drawn is up to the renderer.
+        if node.attribute("id").is_some_and(|id| by_id.insert(id, node).is_some()) {
+            return false;
+        }
+    }
     let mut work = Work { by_id, known: HashMap::new() };
     let parts = work.of(doc.root_element(), 0);
     parts <= LIGHT_PARTS && parts * f64::from(pixels) <= LIGHT
@@ -111,46 +118,94 @@ pub(super) fn light(bytes: &[u8], pixels: f32) -> bool {
 
 struct Work<'a, 'input> {
     by_id: HashMap<&'a str, Node<'a, 'input>>,
-    known: HashMap<Node<'a, 'input>, f64>,
+    /// `None` while its parts are being counted.
+    known: HashMap<Node<'a, 'input>, Option<f64>>,
 }
 
 impl<'a, 'input> Work<'a, 'input> {
     /// The parts drawn for `node`: itself, what it holds and what it refers to.
     fn of(&mut self, node: Node<'a, 'input>, depth: usize) -> f64 {
         if let Some(known) = self.known.get(&node) {
-            return *known;
+            return known.unwrap_or(f64::INFINITY);
         }
         if depth > 128 {
             return f64::INFINITY;
         }
-        // A circle of references draws nothing.
-        self.known.insert(node, 0.);
+        self.known.insert(node, None);
+        let parts = self.count(node, depth).unwrap_or(f64::INFINITY);
+        self.known.insert(node, Some(parts));
+        parts
+    }
+
+    /// `None` for what has no bound here.
+    fn count(&mut self, node: Node<'a, 'input>, depth: usize) -> Option<f64> {
         let name = node.tag_name().name();
-        let mut parts = if name.starts_with("fe") { 20. } else { 1. };
-        if matches!(name, "linearGradient" | "radialGradient") {
-            self.known.insert(node, parts);
-            return parts;
+        // The work of a filter goes by its numbers, a picture is drawn in full each time, and a
+        // marker is drawn at every point of a line.
+        if name.starts_with("fe") || matches!(name, "filter" | "image" | "marker") {
+            return None;
         }
-        let css = if name == "style" { node.text().unwrap_or_default() } else { "" };
-        for text in node.attributes().map(|a| a.value()).chain([css]) {
-            let direct = text.strip_prefix('#').into_iter();
-            let mentioned = text.split("url(").skip(1).filter_map(|rest| {
-                let id = rest.split(')').next()?.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\''));
-                id.strip_prefix('#')
-            });
-            for id in direct.chain(mentioned) {
-                let Some(target) = self.by_id.get(id).copied() else { continue };
-                let gradient = matches!(target.tag_name().name(), "linearGradient" | "radialGradient");
-                // A rule of a style sheet may apply anywhere, inside what it names as well.
-                parts += if css.is_empty() || gradient { self.of(target, depth + 1) } else { f64::INFINITY };
+        if is_gradient(node) {
+            return Some(1.);
+        }
+        let mut parts = 1.;
+        if name == "style" {
+            for id in references(node.text().unwrap_or_default())? {
+                // A rule may apply anywhere, inside what it names as well.
+                self.by_id.get(id).filter(|n| is_gradient(**n))?;
+            }
+        }
+        for attribute in node.attributes() {
+            let value = attribute.value();
+            let ids = match attribute.name() {
+                "href" if value.contains('#') => vec![first_word(value.trim().strip_prefix('#')?)],
+                "href" => Vec::new(),
+                "filter" if value.trim() != "none" => return None,
+                "stroke-dasharray" if value.trim() != "none" => return None,
+                "d" | "points" => {
+                    parts += value.len() as f64 / 256.;
+                    Vec::new()
+                }
+                _ => references(value)?,
+            };
+            for id in ids {
+                let target = *self.by_id.get(id)?;
+                parts += self.of(target, depth + 1);
             }
         }
         for child in node.children().filter(Node::is_element) {
             parts += self.of(child, depth + 1);
         }
-        self.known.insert(node, parts);
-        parts
+        Some(parts)
     }
+}
+
+fn is_gradient(node: Node) -> bool {
+    matches!(node.tag_name().name(), "linearGradient" | "radialGradient")
+}
+
+fn first_word(text: &str) -> &str {
+    text.split(char::is_whitespace).next().unwrap_or_default()
+}
+
+/// The ids that an attribute or a style names, `None` for a style whose work has no bound here or
+/// that another reader may understand in another way.
+fn references(text: &str) -> Option<Vec<&str>> {
+    let plain = text.to_ascii_lowercase();
+    let mut dashes = plain.split("dasharray").skip(1).map(|rest| rest.trim_start_matches([' ', ':']));
+    if plain.contains("filter") || text.contains('\\') || !dashes.all(|dash| dash.starts_with("none")) {
+        return None;
+    }
+    let mut named = text.split("url(");
+    named.next();
+    let ids: Option<Vec<&str>> = named
+        .map(|rest| {
+            let inner = rest.split(')').next()?;
+            let inner = inner.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\''));
+            inner.strip_prefix('#').map(first_word)
+        })
+        .collect();
+    ids.filter(|ids| ids.len() == plain.matches("url").count())
 }
 
 #[cfg(test)]
@@ -174,10 +229,46 @@ mod tests {
         assert!(!light(nested(9).as_bytes(), 4096.));
         let entity = r#"<!DOCTYPE svg [<!ENTITY a "aa">]><svg xmlns="http://www.w3.org/2000/svg"/>"#;
         assert!(!light(entity.as_bytes(), 4096.));
-        let circle = r##"<svg xmlns="http://www.w3.org/2000/svg"><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></svg>"##;
-        assert!(light(circle.as_bytes(), 4096.));
         let rect = r#"<svg xmlns="http://www.w3.org/2000/svg"><rect width="9" height="9"/></svg>"#;
         assert!(light(rect.as_bytes(), 1e6) && !light(rect.as_bytes(), 1.5e9));
+    }
+
+    #[test]
+    fn what_has_no_bound_is_not_light() {
+        let svg = |inner: &str| format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{inner}</svg>"#);
+        for (what, inner) in [
+            ("a circle", r##"<g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g>"##),
+            ("two of an id", r#"<g id="a"/><g id="a"/>"#),
+            ("no such part", r##"<use href="#a"/>"##),
+            ("a filter", r#"<filter id="f"><feTurbulence numOctaves="100000"/></filter>"#),
+            ("a filter function", r#"<rect filter="blur(900)"/>"#),
+            ("a filter in a style", r#"<rect style="filter:blur(900px)"/>"#),
+            ("a picture", r#"<image href="data:image/png;base64,AAAA"/>"#),
+            ("a marker", r#"<marker id="m"><rect/></marker>"#),
+            ("dashes", r#"<path stroke-dasharray="0.001" d="M0 0h9"/>"#),
+            ("dashes in a style", r#"<path style="stroke-dasharray: .001" d="M0 0h9"/>"#),
+            ("an escape", r#"<style>rect{mask:u\72l(#a)}</style>"#),
+            ("another case", r##"<g id="a"/><rect mask="URL(#a)"/>"##),
+            ("a mask for all", r##"<mask id="a"/><style>rect{mask:url(#a)}</style>"##),
+        ] {
+            assert!(!light(svg(inner).as_bytes(), 1.), "{what}");
+        }
+        let usual = r##"<style>.a{fill:url(#g)}</style><linearGradient id="g"/><rect id="r" class="a"
+            style="stroke-dasharray:none"/><use href="#r"/><path fill="#fff" stroke="url('#g')" d="M0 0h9"/>"##;
+        assert!(light(svg(usual).as_bytes(), 4096.));
+    }
+
+    /// As the renderer reads them, or one written another way would count as nothing.
+    #[test]
+    fn a_reference_counts_however_it_is_spaced() {
+        for href in ["#a8", " #a8", "#a8 ", "#a8 x"] {
+            let svg = nested(9).replace("\"#a8\"", &format!("\"{href}\""));
+            assert!(!light(svg.as_bytes(), 4096.), "{href:?}");
+        }
+        for url in ["url(#a8)", "url( #a8 )", "url('#a8')", "url(#a8 )"] {
+            let svg = nested(9).replace("<use href=\"#a9\"/>", &format!("<rect mask=\"{url}\"/>"));
+            assert!(!light(svg.as_bytes(), 4096.), "{url:?}");
+        }
     }
 
     #[test]
