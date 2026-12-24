@@ -907,6 +907,7 @@ impl Backend for GpuiBackend {
             if crate::gestures::scrolls_itself(node)
                 && let Some(bounds) = self.bounds(id)
                 && crate::tab_bar::contains(&bounds, at.x, at.y)
+                && self.laid.borrow().reached(id, at).is_some()
             {
                 under.push((id, bounds));
             }

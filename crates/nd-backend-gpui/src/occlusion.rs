@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use nd_core::NodeId;
 use nd_gpui::gpui::{
     self, AnyElement, App, Bounds, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels,
     Styled,
@@ -60,12 +61,13 @@ pub fn sliding(window: &gpui::Window) -> Option<gpui::Hsla> {
 }
 
 /// A surface over the content of its window, as painted.
-#[derive(Clone, Copy)]
 struct Cover {
     order: u64,
     bounds: Bounds<Pixels>,
     /// A popover, a menu or a dialog, and not a pane of the window floating over the others.
     layer: bool,
+    /// The pane it is and what that lies in: a drop on the pane is a drop on those too.
+    within: Vec<NodeId>,
 }
 
 /// What covers what in a window, for a drag to drop on what the pointer sees. It is written while
@@ -80,6 +82,7 @@ struct Painted {
 /// Where an element was last painted.
 #[derive(Clone, Copy)]
 pub(crate) struct Spot {
+    node: NodeId,
     window: gpui::WindowId,
     draw: u64,
     order: u64,
@@ -120,11 +123,11 @@ fn painting<R>(window: &gpui::Window, f: impl FnOnce(&mut Painted) -> R) -> R {
     })
 }
 
-/// An element is about to paint at `bounds`, before what is in it.
-pub(crate) fn spot(window: &gpui::Window, bounds: Bounds<Pixels>) -> Spot {
+/// `node` is about to paint at `bounds`, before what is in it.
+pub(crate) fn spot(node: NodeId, window: &gpui::Window, bounds: Bounds<Pixels>) -> Spot {
     let clipped = bounds.intersect(&window.content_mask().bounds);
     let window_id = window.window_handle().window_id();
-    painting(window, |painted| Spot { window: window_id, draw: painted.draw, order: next_order(), clipped })
+    painting(window, |painted| Spot { node, window: window_id, draw: painted.draw, order: next_order(), clipped })
 }
 
 impl Spot {
@@ -137,13 +140,12 @@ impl Spot {
         there.then_some(self.order)
     }
 
-    /// Whether a surface painted after it is at `at`.
+    /// Whether a surface painted after it, and not a pane in it, is at `at`.
     pub(crate) fn covered(&self, at: gpui::Point<Pixels>) -> bool {
         PAINTED.with(|p| {
             let painted = p.borrow();
-            painted
-                .get(&self.window)
-                .is_some_and(|p| p.covers.iter().any(|c| c.order > self.order && c.bounds.contains(&at)))
+            let hides = |c: &Cover| c.order > self.order && c.bounds.contains(&at) && !c.within.contains(&self.node);
+            painted.get(&self.window).is_some_and(|p| p.covers.iter().any(hides))
         })
     }
 
@@ -156,15 +158,24 @@ impl Spot {
     }
 }
 
-fn cover_at(window: &gpui::Window, bounds: Bounds<Pixels>, layer: bool) {
+fn cover_at(window: &gpui::Window, bounds: Bounds<Pixels>, layer: bool, within: Vec<NodeId>) {
     let bounds = bounds.intersect(&window.content_mask().bounds);
-    painting(window, |painted| painted.covers.push(Cover { order: next_order(), bounds, layer }));
+    painting(window, |painted| painted.covers.push(Cover { order: next_order(), bounds, layer, within }));
 }
 
 /// The first child of an opaque surface that is no [`Occluding`]: what is under the surface takes no
-/// drop there. `layer` for a popover, whose drops are not the window's either.
-pub(crate) fn cover(layer: bool) -> impl IntoElement {
-    gpui::canvas(|_, _, _| (), move |bounds, (), window, _| cover_at(window, bounds, layer))
+/// drop there. For a popover, whose drops are not the window's either.
+pub(crate) fn cover() -> impl IntoElement {
+    cover_canvas(true, Vec::new())
+}
+
+/// [`cover`] for a pane floating over the others, `within` being the pane and all it lies in.
+pub(crate) fn pane_cover(within: Vec<NodeId>) -> impl IntoElement {
+    cover_canvas(false, within)
+}
+
+fn cover_canvas(layer: bool, within: Vec<NodeId>) -> impl IntoElement {
+    gpui::canvas(|_, _, _| (), move |bounds, (), window, _| cover_at(window, bounds, layer, within))
         .absolute()
         .top_0()
         .left_0()
@@ -248,7 +259,8 @@ pub struct Occluding {
     blocks_input: bool,
     takes_keys: bool,
     shadow: bool,
-    modal: bool,
+    /// What it lies in and does not cover, when it covers without both drawing and taking the pointer.
+    covers: Option<Vec<NodeId>>,
 }
 
 impl Occluding {
@@ -260,7 +272,7 @@ impl Occluding {
             blocks_input: true,
             takes_keys: true,
             shadow: true,
-            modal: false,
+            covers: None,
         }
     }
 
@@ -273,7 +285,7 @@ impl Occluding {
             blocks_input: true,
             takes_keys: false,
             shadow: false,
-            modal: false,
+            covers: None,
         }
     }
 
@@ -285,13 +297,14 @@ impl Occluding {
             blocks_input: true,
             takes_keys: true,
             shadow: false,
-            modal: false,
+            covers: None,
         }
     }
 
-    /// Nothing under it takes a drop: a backdrop that a press outside does not dismiss.
-    pub(crate) fn modal(mut self, modal: bool) -> Self {
-        self.modal = modal;
+    /// Nothing under it takes a drop but what it lies `within`: a backdrop that a press outside does not
+    /// dismiss, or a toast.
+    pub(crate) fn covers(mut self, within: Vec<NodeId>) -> Self {
+        self.covers = Some(within);
         self
     }
 
@@ -304,7 +317,7 @@ impl Occluding {
             blocks_input: true,
             takes_keys: false,
             shadow: false,
-            modal: false,
+            covers: None,
         }
     }
 
@@ -316,7 +329,7 @@ impl Occluding {
             blocks_input: false,
             takes_keys: false,
             shadow: true,
-            modal: false,
+            covers: None,
         }
     }
 }
@@ -384,8 +397,9 @@ impl gpui::Element for Occluding {
         window: &mut gpui::Window,
         cx: &mut App,
     ) {
-        if self.modal || self.draws && self.blocks_input {
-            cover_at(window, bounds, self.takes_keys);
+        let within = self.covers.take().or_else(|| (self.draws && self.blocks_input).then(Vec::new));
+        if let Some(within) = within {
+            cover_at(window, bounds, self.takes_keys, within);
         }
         let outer = PAINTING.with(|p| p.replace(Some(*index)));
         self.inner.paint(window, cx);

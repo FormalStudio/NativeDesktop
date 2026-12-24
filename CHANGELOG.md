@@ -102,7 +102,10 @@ and the one it moves to.
 
 - On GPUI backends a drop reaches only what is on top at the pointer. Files let go on a popover, a
   dialog, an alert or a sidebar laid over the content went to the row or the drop target under it, and
-  so did files let go where a row is scrolled out of view, below a list's edge.
+  so did files let go where a row is scrolled out of view, below a list's edge. A toast hides the row
+  under it in the same way, a list under a dialog no longer scrolls as a drag rests near its edge, and
+  files let go on a row of an open menu no longer choose it. A drop target that the sidebar or the
+  toast lies in still gets its drops there.
 
 - An unoptimised build draws deep trees on a small stack: a component inside another takes about
   40 KB of it, where it took over 320 KB. 48 of them nested fit the 2 MB of a test's thread.

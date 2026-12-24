@@ -955,7 +955,7 @@ impl gpui::Render for Golden {
                     .child(banner_view(NodeId(2), &banner, &theme, 0., None, &Marks::default()))
                     .child(gpui::div().p(gpui::px(24.)).child("Q3 planning")),
             )
-            .child(toast_view(Some(&toast), &theme, viewport, false, None, &Marks::default()));
+            .child(toast_view(Some(&toast), &theme, viewport, false, None, Vec::new(), &Marks::default()));
         let mut model = PaletteModel::default();
         match self.view {
             GoldenView::Sidebar => return root.into_any_element(),

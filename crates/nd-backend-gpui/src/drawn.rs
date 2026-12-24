@@ -524,6 +524,11 @@ impl Build<'_> {
         })
     }
 
+    /// `id` and all it lies in.
+    pub(crate) fn lineage(&self, id: NodeId) -> Vec<NodeId> {
+        std::iter::successors(Some(id), |id| self.nodes.get(id).and_then(|node| node.parent)).collect()
+    }
+
     /// `pane` while it slides, `shown` of its `width` out.
     fn slid(
         &self,
@@ -545,7 +550,7 @@ impl Build<'_> {
                 .flex()
                 .occlude()
                 .map(|panel| self.forward_scroll(id, panel))
-                .child(crate::occlusion::cover(false))
+                .child(crate::occlusion::pane_cover(self.lineage(id)))
                 .child(pane);
             div()
                 .relative()
@@ -1222,7 +1227,7 @@ impl Build<'_> {
             }])
             .occlude()
             .map(|panel| self.forward_scroll(id, panel))
-            .child(crate::occlusion::cover(false))
+            .child(crate::occlusion::pane_cover(self.lineage(id)))
             .children(content);
         let (backend, wake) = (self.backend.clone(), self.wake.clone());
         let catcher = div()
@@ -1331,7 +1336,7 @@ impl Build<'_> {
                     reveals.borrow_mut().entry(id).or_default().pointer_left(left);
                     window.refresh();
                 })
-                .child(crate::occlusion::cover(false))
+                .child(crate::occlusion::pane_cover(self.lineage(id)))
                 .child(content)
                 .child(
                     gpui::canvas(

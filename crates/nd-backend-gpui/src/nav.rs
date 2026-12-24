@@ -1460,18 +1460,20 @@ pub enum ToastInput {
     Action,
 }
 
-/// The toast on screen, bottom-centre over a window of `viewport`, sliding up as it fades in.
+/// The toast on screen, bottom-centre over a window of `viewport`, sliding up as it fades in. Files let
+/// go on it reach none of the drop targets under it but those it lies `within`.
 pub fn toast_view(
     toast: Option<&Toast>,
     theme: &Theme,
     viewport: gpui::Size<gpui::Pixels>,
     animate: bool,
     on_input: Option<OnInput<ToastInput>>,
+    within: Vec<NodeId>,
     marks: &Marks,
 ) -> AnyElement {
     let Some(toast) = toast else { return div().into_any_element() };
     if theme.preset == Preset::Adwaita {
-        return adw_toast(toast, theme, viewport, animate, on_input, marks);
+        return adw_toast(toast, theme, viewport, animate, on_input, within, marks);
     }
     let t = TOAST;
     let under = [theme.surface.overlay];
@@ -1544,7 +1546,7 @@ pub fn toast_view(
         .justify_end()
         .items_center()
         .pb(px(t.bottom))
-        .child(crate::occlusion::Occluding::passive(body));
+        .child(crate::occlusion::Occluding::passive(body).covers(within));
     deferred(anchored().position(point(px(0.), px(0.))).child(layer))
         .with_priority(crate::overlay::TOAST_PRIORITY)
         .into_any_element()
@@ -1560,6 +1562,7 @@ fn adw_toast(
     viewport: gpui::Size<gpui::Pixels>,
     animate: bool,
     on_input: Option<OnInput<ToastInput>>,
+    within: Vec<NodeId>,
     marks: &Marks,
 ) -> AnyElement {
     let osd = Osd::of(theme);
@@ -1621,7 +1624,7 @@ fn adw_toast(
         .items_center()
         .px(notice::TOAST_SIDE)
         .pb(notice::TOAST_BOTTOM)
-        .child(crate::occlusion::Occluding::passive(body));
+        .child(crate::occlusion::Occluding::passive(body).covers(within));
     deferred(anchored().position(point(px(0.), px(0.))).child(layer))
         .with_priority(crate::overlay::TOAST_PRIORITY)
         .into_any_element()
@@ -2376,7 +2379,8 @@ impl Build<'_> {
                 };
                 backend.apply_toasts(id, window_id, &handler, changes, cx);
             });
-            let view = toast_view(current.as_ref(), theme, window.viewport_size(), true, Some(on_input), marks);
+            let within = self.lineage(id);
+            let view = toast_view(current.as_ref(), theme, window.viewport_size(), true, Some(on_input), within, marks);
             return Some(div().absolute().size_0().child(view).into_any_element());
         }
         if is::<SourceTreeKind>(kind) {
