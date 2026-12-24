@@ -545,6 +545,7 @@ impl Build<'_> {
                 .flex()
                 .occlude()
                 .map(|panel| self.forward_scroll(id, panel))
+                .child(crate::occlusion::cover(false))
                 .child(pane);
             div()
                 .relative()
@@ -1221,6 +1222,7 @@ impl Build<'_> {
             }])
             .occlude()
             .map(|panel| self.forward_scroll(id, panel))
+            .child(crate::occlusion::cover(false))
             .children(content);
         let (backend, wake) = (self.backend.clone(), self.wake.clone());
         let catcher = div()
@@ -1329,6 +1331,7 @@ impl Build<'_> {
                     reveals.borrow_mut().entry(id).or_default().pointer_left(left);
                     window.refresh();
                 })
+                .child(crate::occlusion::cover(false))
                 .child(content)
                 .child(
                     gpui::canvas(

@@ -86,15 +86,13 @@ pub(crate) struct Layouts {
     pub release: Option<Released>,
     /// Windows whose tree changed since their last paint.
     pub unpainted: HashSet<WindowId>,
-    /// The number of each OS window's last draw.
-    pub draws: HashMap<gpui::WindowId, u64>,
+    /// Where each node was last painted.
+    pub spots: HashMap<NodeId, crate::occlusion::Spot>,
     /// The OS windows whose last draw asked for the next frame.
     pub running: HashSet<gpui::WindowId>,
     /// The frames of the views the drag last scrolled, until it is known to scroll none. The next
     /// step can be late, and a step can be too short to move what is painted.
     pub drag_scrolls: Vec<(WindowId, Rect)>,
-    /// What [`Layouts::shown`] counts.
-    painted: u64,
     /// A drag runs in the app.
     pub dragging: bool,
     /// A list painted other rows than the drag last looked at.
@@ -204,21 +202,15 @@ struct Laid {
 }
 
 impl Layouts {
-    /// The OS window starts a draw.
-    pub(crate) fn begin_draw(&mut self, window: gpui::WindowId) {
-        *self.draws.entry(window).or_default() += 1;
-    }
-
     /// For what is painted now in `window`.
-    pub(crate) fn shown(&mut self, window: &gpui::Window) -> Shown {
-        self.painted += 1;
+    pub(crate) fn shown(&self, window: &gpui::Window) -> Shown {
         let window = window.window_handle().window_id();
-        Shown { window, draw: self.draws.get(&window).copied().unwrap_or_default(), order: self.painted }
+        Shown { window, draw: crate::occlusion::draw_of(window), order: crate::occlusion::next_order() }
     }
 
     /// Whether that paint is what the screen still shows.
     pub(crate) fn on_screen(&self, shown: Shown) -> bool {
-        self.draws.get(&shown.window).copied().unwrap_or_default() == shown.draw
+        crate::occlusion::draw_of(shown.window) == shown.draw
     }
 
     pub(crate) fn still(&self, rest: Rest) -> bool {
@@ -238,6 +230,16 @@ impl Layouts {
     pub(crate) fn forget(&mut self, node: NodeId) {
         self.outline_shown.take_if(|(shown, _)| *shown == node);
         self.nodes.remove(&node);
+        self.spots.remove(&node);
+    }
+
+    /// See [`crate::occlusion::Spot::reached`].
+    pub(crate) fn reached(&self, node: NodeId, at: Point) -> Option<u64> {
+        self.spots.get(&node)?.reached(gpui::point(px(at.x), px(at.y)))
+    }
+
+    pub(crate) fn covered(&self, node: NodeId, at: Point) -> bool {
+        self.spots.get(&node).is_some_and(|spot| spot.covered(gpui::point(px(at.x), px(at.y))))
     }
 }
 
@@ -354,6 +356,8 @@ impl gpui::Element for Tracked {
         window: &mut gpui::Window,
         cx: &mut App,
     ) {
+        let spot = crate::occlusion::spot(window, bounds);
+        self.laid.borrow_mut().spots.insert(self.node, spot);
         self.inner.paint(window, cx);
         if let Some(color) = self.ring {
             window.paint_quad(drop_ring(bounds, color, px(6.)));

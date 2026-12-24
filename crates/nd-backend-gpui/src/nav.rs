@@ -2480,7 +2480,7 @@ impl Build<'_> {
             let (over, laid, all) = (drawn_tree, self.backend.laid.clone(), props.clone());
             let (accent, radius) = (theme.accent, theme.radius.md);
             let marks_drop = crate::render::over_all(move |window, _| {
-                let shown = laid.borrow_mut().shown(window);
+                let shown = laid.borrow().shown(window);
                 if let Drawn::Tree(t) = &mut *over.borrow_mut()
                     && t.paint_drop(&all, accent, radius, shown, window)
                 {

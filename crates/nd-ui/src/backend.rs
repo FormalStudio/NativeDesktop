@@ -369,6 +369,18 @@ pub trait Backend: Any {
         None
     }
 
+    /// Which of `nodes` is painted on top at `at` in `window`, of those not clipped away there or
+    /// covered by an overlay. `None` when the backend does not know how it paints them.
+    fn drop_topmost(&self, _window: WindowId, _at: nd_core::Point, _nodes: &[NodeId]) -> Option<Option<NodeId>> {
+        None
+    }
+
+    /// Whether a popover, a menu or a dialog of `window` is at `at`, so that a drop there is not on
+    /// the window itself.
+    fn drop_layer(&self, _window: WindowId, _at: nd_core::Point) -> bool {
+        false
+    }
+
     /// Outlines `node`, which a drag would drop on as a whole, and nothing else.
     fn drop_outline(&mut self, _node: Option<NodeId>) {}
 

@@ -1553,6 +1553,182 @@ fn a_tile_lifts_again_where_it_was_dropped() {
     assert_eq!(["a", "b", "c"].map(|id| centre(id).0), [slots[0], slots[1], slots[2]], "the second drop put c last");
 }
 
+/// Lists and a drop zone, with something of `kind` over them once `open`.
+struct Covered {
+    kind: &'static str,
+    open: bool,
+    lists: [ListState<u32>; 2],
+    log: Log,
+}
+
+impl Render for Covered {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let takes = |name: &'static str, i: usize| {
+            let log = self.log.clone();
+            list(name, &self.lists[i], |row: u32, _, _| div().h(px(24.)).child(format!("Row {row}")))
+                .size_full()
+                .drop_on(|_| true)
+                .accepts_drops([DragItem::FILES])
+                .on_drop(move |_: &RowDropped<u32>, _, _| log.borrow_mut().push(name.into()))
+        };
+        let zone = |name: &'static str, height: f32| {
+            let log = self.log.clone();
+            div()
+                .id(name)
+                .w_full()
+                .h(px(height))
+                .accepts_drops([DragItem::FILES])
+                .outline_drops()
+                .on_drop(move |_: &Dropped, _, _| log.borrow_mut().push(name.into()))
+        };
+        // Its upper half takes drops, its lower half does not.
+        let inside = || v_flex().size_full().child(zone("inside", 60.)).child(div().w_full().h(px(60.)));
+        match self.kind {
+            "popover" => {
+                v_flex()
+                    .size_full()
+                    .child(
+                        div().id("anchor").w(px(200.)).h(px(30.)).when(self.open, |d| {
+                            d.child(nd_ui::popover("over").w(px(180.)).h(px(130.)).child(inside()))
+                        }),
+                    )
+                    .child(div().w_full().h(px(300.)).child(takes("under", 0)))
+                    .into_any_element()
+            }
+            "cover" => div()
+                .size_full()
+                .child(takes("under", 0))
+                .when(self.open, |d| d.child(nd_ui::cover("over").child(inside())))
+                .into_any_element(),
+            "clip" => v_flex()
+                .size_full()
+                .child(
+                    div()
+                        .id("scroll")
+                        .w_full()
+                        .h(px(100.))
+                        .overflow_y_scroll()
+                        .child(v_flex().w_full().child(div().h(px(50.)).w_full()).child(zone("under", 250.))),
+                )
+                .child(div().id("over").w_full().h(px(200.)).child("footer"))
+                .into_any_element(),
+            // The one on top is the larger of the two.
+            "overlap" => div()
+                .relative()
+                .size_full()
+                .child(div().absolute().top(px(0.)).left(px(0.)).w(px(200.)).h(px(200.)).child(takes("under", 0)))
+                .child(div().absolute().top(px(50.)).left(px(0.)).w(px(300.)).h(px(250.)).child(takes("over", 1)))
+                .into_any_element(),
+            _ => div().size_full().child(takes("under", 0)).into_any_element(),
+        }
+    }
+}
+
+fn open_covered(kind: &'static str) -> Rig {
+    let mut cx = headless();
+    let log = Log::default();
+    let l = log.clone();
+    let mut opened = None;
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+            let handle = app.open_window(WindowOptions::main("covered").size(size(px(400.), px(400.))), |_, cx| {
+                cx.new(|cx| {
+                    let mut lists = [ListState::new(cx), ListState::new(cx)];
+                    lists.iter_mut().for_each(|list| list.set_items(0..40, cx));
+                    Covered { kind, open: false, lists, log: l }
+                })
+            });
+            opened = Some((handle.id(), handle.root().clone()));
+        })
+    });
+    let (window, view) = opened.expect("window");
+    let fallback: Fallback = Rc::default();
+    let f = fallback.clone();
+    host.backend().on_file_drop(move |_, paths, _| f.borrow_mut().push(paths));
+    frames(&mut cx, &host, 6);
+    let list = host.read(|app| view.read(app).lists[0].clone());
+    let mut rig = Rig { cx, host, window, list, log, fallback, over: Rc::default() };
+    let under = if kind == "clip" { (100., 80.) } else { (100., 120.) };
+    if kind != "overlap" {
+        assert_eq!(rig.drops_at(under), ["under"; 2], "{kind}: nothing is over it yet");
+    }
+    let host = &rig.host;
+    rig.cx.update(|cx| {
+        host.update(cx, |app| {
+            if kind == "alert" {
+                app.set_global(nd_components::Chrome(nd_backend_gpui::GpuiChrome::new(host.backend().clone())));
+                let alert = nd_components::dialogs::Alert::new("Delete?").button("OK");
+                nd_components::services::alert(app, window, alert, |_, _| {});
+            }
+            view.update(app, |view, cx| {
+                view.open = true;
+                cx.notify();
+            });
+        })
+    });
+    rest(&mut rig.cx, &rig.host);
+    rig
+}
+
+impl Rig {
+    /// What takes files dropped at `to` after a rest there, and as soon as they come.
+    fn drops_at(&mut self, to: (f32, f32)) -> Vec<String> {
+        self.files(&["/tmp/a"], to);
+        let mut heard = self.take();
+        std::thread::sleep(SETTLED);
+        let position = point(px(to.0), px(to.1));
+        let paths = ExternalPaths(vec![PathBuf::from("/tmp/a")].into());
+        self.drawn_first(vec![FileDropEvent::Entered { position, paths }, FileDropEvent::Submit { position }], 1);
+        heard.extend(self.take());
+        heard
+    }
+
+    /// Nothing takes a drop at `to`, slow or quick, and nothing is outlined on the way.
+    fn drops_nothing_at(&mut self, to: (f32, f32), what: &str) {
+        self.drag_over(to);
+        assert_eq!(self.host.backend().drop_mark(), None, "{what}: no outline");
+        self.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Exited)]);
+        assert!(self.drops_at(to).is_empty(), "{what}: no drop");
+    }
+}
+
+/// Files dropped on a popover, a cover or an alert go to what is in there and takes them, or nowhere:
+/// not to the list under it, and not to the window either.
+fn a_drop_on_an_overlay_stays_in_it() {
+    for kind in ["popover", "cover"] {
+        let mut r = open_covered(kind);
+        let over = r.bounds("over", None);
+        let x = over.origin.x + 90.;
+        assert_eq!(r.drops_at((x, over.origin.y + 30.)), ["inside"; 2], "{kind}");
+        r.drops_nothing_at((x, over.origin.y + 90.), kind);
+        assert!(r.fallback.borrow().is_empty(), "{kind}: a drop on it is none on the window");
+    }
+    let mut r = open_covered("popover");
+    assert_eq!(r.drops_at((300., 120.)), ["under"; 2], "beside the popover the list is in sight");
+
+    let mut r = open_covered("alert");
+    // On its card, and on the dimmed window around it.
+    for to in [(200., 200.), (20., 120.)] {
+        r.drops_nothing_at(to, "alert");
+    }
+    assert!(r.fallback.borrow().is_empty());
+}
+
+/// What a scroll view clips away takes no drop where it would have been.
+fn a_drop_misses_what_is_scrolled_out_of_view() {
+    let mut r = open_covered("clip");
+    r.drops_nothing_at((100., 200.), "the footer");
+    assert_eq!(r.fallback.borrow().len(), 2, "the footer is the window's");
+}
+
+/// Of two lists that overlap the one painted on top takes the drop, also when it is the larger.
+fn a_drop_goes_to_the_topmost_of_two() {
+    let mut r = open_covered("overlap");
+    for (to, list) in [((100., 120.), "over"), ((250., 120.), "over"), ((100., 20.), "under")] {
+        assert_eq!(r.drops_at(to), [list; 2], "at {to:?}");
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: Vec<(&str, fn())> = vec![
@@ -1599,6 +1775,9 @@ fn main() {
             "gpui_drops::files_without_names_are_outlined_and_the_missing_counted",
             files_without_names_are_outlined_and_the_missing_counted,
         ),
+        ("gpui_drops::a_drop_on_an_overlay_stays_in_it", a_drop_on_an_overlay_stays_in_it),
+        ("gpui_drops::a_drop_misses_what_is_scrolled_out_of_view", a_drop_misses_what_is_scrolled_out_of_view),
+        ("gpui_drops::a_drop_goes_to_the_topmost_of_two", a_drop_goes_to_the_topmost_of_two),
         ("gpui_drops::a_tile_lifts_again_where_it_was_dropped", a_tile_lifts_again_where_it_was_dropped),
     ];
     let has = |flag: &str| args.iter().any(|a| a == flag);

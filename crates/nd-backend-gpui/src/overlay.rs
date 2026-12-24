@@ -861,7 +861,10 @@ impl Build<'_> {
                     }
                 })
                 .child(positioned);
-            anchored().position(point(px(0.), px(0.))).child(Occluding::backdrop(backdrop)).into_any_element()
+            anchored()
+                .position(point(px(0.), px(0.)))
+                .child(Occluding::backdrop(backdrop).modal(!light))
+                .into_any_element()
         };
         deferred(layer).with_priority(PANEL_PRIORITY + 1 + self.overlay_depth(id)).into_any_element()
     }

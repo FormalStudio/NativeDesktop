@@ -686,7 +686,7 @@ impl gpui::Element for VirtualList {
             window.request_animation_frame();
         }
         let moves = state.painted != painted || state.viewport != rect(view) || handle.0.borrow().animating();
-        let shown = self.backend.laid.borrow_mut().shown(window);
+        let shown = self.backend.laid.borrow().shown(window);
         state.rest = Some((Rest::new(shown, moves, state.rest.map(|(rest, _)| rest)), handle.0.borrow().generation()));
         state.painted = painted;
         state.viewport = rect(view);
@@ -1179,7 +1179,7 @@ impl gpui::Element for VirtualList {
                 window.paint_quad(row_ring(*b, Ring::Drop));
             }
             if let Some(p) = self.presenters.borrow_mut().get_mut(&self.node) {
-                let shown = self.backend.laid.borrow_mut().shown(window);
+                let shown = self.backend.laid.borrow().shown(window);
                 p.drop_shown = drop.filter(|drop| !drop.outlined || target.is_some()).map(|drop| (drop, shown));
             }
             // Finder lets the selection stand in for focus. WinUI always outlines the keyboard row.

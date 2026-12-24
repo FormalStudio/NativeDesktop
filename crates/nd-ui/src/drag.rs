@@ -578,11 +578,14 @@ impl App {
         self.drag.as_ref().is_some_and(|s| s.over.is_some())
     }
 
-    /// Whether a release now drops nothing though a target that takes the drag's kind is there: it
-    /// refused the item, or it came under a still pointer and is not marked on screen yet. Once the
-    /// drag is over, whether its release was one of those.
+    /// Whether a release now drops nothing, on the window neither: a target that takes the drag's kind
+    /// is there but refused the item, or came under a still pointer and is not marked on screen yet, or
+    /// an overlay without one is. Once the drag is over, whether its release was one of those.
     pub fn drag_refused(&self) -> bool {
-        self.drag.as_ref().map_or(self.release_refused, |s| s.refused.is_some() || s.unseen > 0)
+        self.drag.as_ref().map_or(self.release_refused, |s| {
+            let layer = || s.last.is_some_and(|(w, at)| self.backend.drop_layer(w, at));
+            s.refused.is_some() || s.unseen > 0 || s.over.is_none() && layer()
+        })
     }
 
     /// Where a release drops, and whether that is what the screen showed. `under` is what is under the
@@ -719,10 +722,11 @@ impl App {
         let unseen = unseen && !matches!(hit, Ok((_, true)));
         let hit = hit.map(|(hit, _)| hit);
         let tree = self.windows.get(&window).and_then(|w| w.tree.as_ref());
-        let refused = hit.as_ref().map_or(true, |hit| {
-            hit.as_ref()
-                .is_some_and(|(_, node, slot)| unseen || tree.is_some_and(|t| t.refuses(*node, &item, slot.as_ref())))
-        });
+        let refused = match &hit {
+            Ok(Some((_, node, slot))) => unseen || tree.is_some_and(|t| t.refuses(*node, &item, slot.as_ref())),
+            Ok(None) => self.backend.drop_layer(window, at),
+            Err(()) => true,
+        };
         let on = hit.ok().flatten().filter(|_| !refused).map(|(_, node, slot)| {
             let local = self.local(node, at);
             let drop = Dropped { item, position: at, local, source_window: window, slot, modifiers };
@@ -1056,7 +1060,7 @@ impl App {
         Point { x: at.x - origin.x, y: at.y - origin.y }
     }
 
-    /// The innermost node in `window` that takes the running drag's kind and is under `at`,
+    /// The topmost node in `window` that takes the running drag's kind and is under `at`,
     /// with `at` from its top-left.
     fn target_at(&self, window: WindowId, at: Point) -> Option<(NodeId, Point)> {
         let session = self.drag.as_ref()?;
@@ -1069,7 +1073,8 @@ impl App {
 
     fn target_of(&self, window: WindowId, at: Point, kind: &str, source: Option<NodeId>) -> Option<(NodeId, Point)> {
         let tree = self.windows.get(&window)?.tree.as_ref()?;
-        tree.drop_targets(kind)
+        let under: Vec<(NodeId, Rect)> = tree
+            .drop_targets(kind)
             .into_iter()
             .filter(|n| source.is_none_or(|s| !tree.within(*n, s)))
             .filter_map(|n| {
@@ -1077,12 +1082,17 @@ impl App {
                 let b = probe.bounds.filter(|b| probe.visible != Some(false) && contains(b, at))?;
                 Some((n, b))
             })
-            .min_by(|a, b| {
+            .collect();
+        let nodes: Vec<NodeId> = under.iter().map(|(n, _)| *n).collect();
+        let (n, b) = match self.backend.drop_topmost(window, at, &nodes) {
+            Some(top) => under.into_iter().find(|(n, _)| Some(*n) == top),
+            None => under.into_iter().min_by(|a, b| {
                 let area = |r: &Rect| r.size.width * r.size.height;
                 let nested = tree.within(b.0, a.0).cmp(&tree.within(a.0, b.0));
                 area(&a.1).total_cmp(&area(&b.1)).then(nested)
-            })
-            .map(|(n, b)| (n, Point { x: at.x - b.origin.x, y: at.y - b.origin.y }))
+            }),
+        }?;
+        Some((n, Point { x: at.x - b.origin.x, y: at.y - b.origin.y }))
     }
 
     /// Runs the session for a drag event on a `draggable` node, or a widget's [`DragSource`].

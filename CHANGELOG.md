@@ -100,6 +100,10 @@ and the one it moves to.
   nothing was outlined drops nothing on a list, a source list or a tab strip, and is not passed to
   `on_file_drop`.
 
+- On GPUI backends a drop reaches only what is on top at the pointer. Files let go on a popover, a
+  dialog, an alert or a sidebar laid over the content went to the row or the drop target under it, and
+  so did files let go where a row is scrolled out of view, below a list's edge.
+
 - An unoptimised build draws deep trees on a small stack: a component inside another takes about
   40 KB of it, where it took over 320 KB. 48 of them nested fit the 2 MB of a test's thread.
 

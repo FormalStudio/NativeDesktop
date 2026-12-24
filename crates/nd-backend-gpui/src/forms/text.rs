@@ -2025,6 +2025,7 @@ pub(crate) fn popover(
         .shadow(look.popover_shadows())
         .text_size(look.text_size)
         .text_color(look.text)
+        .child(crate::occlusion::cover(true))
         .children(items);
     let card = if look.preset == nd_theme::Preset::Fluent {
         crate::overlay::flyout_enter(

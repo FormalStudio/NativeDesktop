@@ -1300,7 +1300,7 @@ impl Build<'_> {
         let (seam, ids) = (self.backend.tab_seam.clone(), props.tabs.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
         let (accent, radius, laid) = (theme.accent, theme.radius.md, self.backend.laid.clone());
         let ring = crate::render::over_all(move |window, _| {
-            let shown = laid.borrow_mut().shown(window);
+            let shown = laid.borrow().shown(window);
             let mut seam = seam.borrow_mut();
             let tabs = seam.strips.get(&id).map(|layout| layout.borrow().tabs.clone()).unwrap_or_default();
             let (moved, rest) = seam.rests.get(&id).map_or((true, None), |(was, rest)| (*was != tabs, Some(*rest)));

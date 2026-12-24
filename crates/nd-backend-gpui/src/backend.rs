@@ -871,6 +871,19 @@ impl Backend for GpuiBackend {
         tree.drag_over(props, at)
     }
 
+    fn drop_topmost(&self, _: WindowId, at: nd_core::Point, nodes: &[NodeId]) -> Option<Option<NodeId>> {
+        let laid = self.laid.borrow();
+        let reached = nodes.iter().filter_map(|node| Some((laid.reached(*node, at)?, *node)));
+        Some(reached.max_by_key(|(order, _)| *order).map(|(_, node)| node))
+    }
+
+    fn drop_layer(&self, window: WindowId, at: nd_core::Point) -> bool {
+        let root = self.state.borrow().windows.get(&window).and_then(|w| w.root);
+        let laid = self.laid.borrow();
+        root.and_then(|root| laid.spots.get(&root))
+            .is_some_and(|s| s.under_layer(gpui::point(gpui::px(at.x), gpui::px(at.y))))
+    }
+
     fn take_drop_release(&mut self) -> Option<DropRelease> {
         let released = self.laid.borrow_mut().release.take()?;
         Some(DropRelease {
@@ -1238,6 +1251,7 @@ impl GpuiBackend {
         // Lists tell their rows apart by height alone, so one beside another has to be ruled out.
         let inside = |node: NodeId, at: nd_core::Point| {
             self.bounds(node).is_some_and(|b| crate::tab_bar::contains(&b, at.x, at.y))
+                && laid.reached(node, at).is_some()
         };
         let mut seen = Vec::new();
         // The topmost under the pointer, else the topmost it strayed from.
@@ -1272,6 +1286,7 @@ impl GpuiBackend {
             if let Some((drop, shown)) = &p.drop_shown
                 && laid.on_screen(*shown)
                 && (painted || drop.row.is_some())
+                && !laid.covered(*node, at)
                 && drop.mark.holds(at, now.as_ref().map(|now| &now.mark.slot))
             {
                 mark(now.is_some(), *shown, row(drop));
@@ -1296,6 +1311,7 @@ impl GpuiBackend {
             if let Some((drop, shown)) = &tree.drop_shown
                 && laid.on_screen(*shown)
                 && (painted || drop.mark.slot.on.is_some())
+                && !laid.covered(*node, at)
                 && drop.mark.holds(at, now.as_ref())
             {
                 mark(now.is_some(), *shown, source(&drop.mark.slot));
@@ -1315,6 +1331,7 @@ impl GpuiBackend {
             if let Some((drop, shown)) = seam.drop_shown.get(node)
                 && laid.on_screen(*shown)
                 && (painted || drop.slot.on.is_some())
+                && !laid.covered(*node, at)
                 && drop.holds(at, now.as_ref())
             {
                 mark(now.is_some(), *shown, Place::Tab { node: *node, slot: drop.slot.clone() });
@@ -1331,7 +1348,7 @@ impl GpuiBackend {
         seen.extend(self.bounds.borrow().iter().filter_map(|(node, b)| {
             let hit = points.iter().any(|(_, at, _)| crate::tab_bar::contains(b, at.x, at.y));
             let (at, painted) = place(*node).filter(|_| hit && !widget(node))?;
-            (crate::tab_bar::contains(b, at.x, at.y) && rests(*node, painted)).then_some(Place::Whole(*node))
+            (inside(*node, at) && rests(*node, painted)).then_some(Place::Whole(*node))
         }));
         if let Some((node, shown)) = laid.outline_shown
             && laid.on_screen(shown)
