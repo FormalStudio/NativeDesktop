@@ -701,10 +701,9 @@ mod gate_m4_overlays {
 
     #[cfg(not(target_os = "macos"))]
     fn scroll_files(o: &mut Opened, to: f64) {
-        let files = o.host.read(|app| o.scene.read(app).files.clone()).expect("files");
-        files.handle().0.borrow_mut().scroll_to_offset(to);
-        let scene = o.scene.clone();
-        o.cx.update(|cx| o.host.update(cx, |app| scene.update(app, |_, cx| cx.notify())));
+        let mut files = o.host.read(|app| o.scene.read(app).files.clone()).expect("files");
+        let by = to - files.handle().0.borrow().scroll_top();
+        o.cx.update(|cx| o.host.update(cx, |app| files.scroll_by(by, app)));
         settle(&mut o.cx, &o.host);
     }
 

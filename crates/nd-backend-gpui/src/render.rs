@@ -1915,6 +1915,7 @@ impl FluentTip {
 
 impl gpui::Render for FluentTip {
     fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        crate::occlusion::follow_frames(cx);
         let margin = window.client_inset().unwrap_or_default() + px(6.);
         let viewport = window.viewport_size();
         let label = div()

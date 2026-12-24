@@ -602,6 +602,9 @@ fn selection_moves_between_measured_rows(preset: nd_theme::Preset) {
         dispatch(&mut cx, &host, window, vec![hover(200.)]);
         assert_eq!(thumb(&shot(&mut cx, 1.1, "thin")), 2);
         dispatch(&mut cx, &host, window, vec![hover(295.)]);
+        // A window has one timer for its bars, and the one pending ends the bar's two second linger.
+        time.set(1001.8);
+        cx.advance_clock(std::time::Duration::from_secs(3));
         assert_eq!(thumb(&shot(&mut cx, 1.8, "expanded")), 6);
         let mut os = theme.os().clone();
         os.metrics.reduce_motion = Some(true);
