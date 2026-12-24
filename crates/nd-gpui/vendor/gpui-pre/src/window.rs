@@ -1339,6 +1339,8 @@ pub struct Window {
     focus_lost_path: SmallVec<[FocusId; 8]>,
     default_prevented: bool,
     mouse_position: Point<Pixels>,
+    /// The pointer is outside the window, and `mouse_position` is where it left.
+    pointer_left: bool,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
     capslock: Capslock,
@@ -2490,6 +2492,7 @@ impl Window {
             focus_lost_path: SmallVec::new(),
             default_prevented: true,
             mouse_position,
+            pointer_left: false,
             mouse_hit_test: HitTest::default(),
             modifiers,
             capslock,
@@ -4198,7 +4201,7 @@ impl Window {
             tooltip_element = self.prepaint_tooltip(cx);
         }
 
-        self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
+        self.mouse_hit_test = self.pointer_hit_test(&self.next_frame);
 
         // Now actually paint the elements.
         #[cfg(feature = "profiler")]
@@ -6323,6 +6326,28 @@ impl Window {
         if self.last_input_modality != old_modality {
             self.refresh();
         }
+        let exited = matches!(
+            event,
+            PlatformInput::MouseExited(_) | PlatformInput::FileDrop(FileDropEvent::Exited)
+        );
+        // A touch says where the pointer is once it is recognized.
+        let without_pointer = matches!(
+            event,
+            PlatformInput::KeyDown(_)
+                | PlatformInput::KeyUp(_)
+                | PlatformInput::ModifiersChanged(_)
+                | PlatformInput::Touch(_)
+                | PlatformInput::FileDrop(
+                    FileDropEvent::Modifiers(_)
+                        | FileDropEvent::LeftOut(_)
+                        | FileDropEvent::Arrived(_)
+                        | FileDropEvent::Awaited(None)
+                        | FileDropEvent::Ended,
+                )
+        );
+        if !exited && !without_pointer {
+            self.pointer_returned();
+        }
 
         // Handlers may set this to false by calling `stop_propagation`.
         cx.propagate_event = true;
@@ -6514,6 +6539,14 @@ impl Window {
             );
         }
 
+        if exited {
+            self.pointer_left = true;
+            // Hover styles follow moves alone, and none comes from outside the window.
+            if mem::take(&mut self.mouse_hit_test) != HitTest::default() {
+                self.refresh();
+            }
+        }
+
         // Must run after the move is dispatched: the platform owns the gesture afterwards, so this
         // is the last chance for drag listeners to see the pointer leave and reset their state.
         self.promote_external_drag_to_platform(&event, cx);
@@ -6618,6 +6651,7 @@ impl Window {
     }
 
     fn dispatch_recognized_touch_gesture(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
+        self.pointer_returned();
         match gesture {
             RecognizedTouchGesture::Scroll(scroll_wheel) => {
                 self.mouse_position = scroll_wheel.position;
@@ -6704,8 +6738,24 @@ impl Window {
         });
     }
 
+    /// Elements keep the hover state they had when the pointer left, so a move back onto the same
+    /// one asks for no frame of its own.
+    fn pointer_returned(&mut self) {
+        if mem::take(&mut self.pointer_left) {
+            self.refresh();
+        }
+    }
+
+    /// What the pointer is over in `frame`: nothing once it has left the window.
+    fn pointer_hit_test(&self, frame: &Frame) -> HitTest {
+        if self.pointer_left {
+            return HitTest::default();
+        }
+        frame.hit_test(self.mouse_position)
+    }
+
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
-        let hit_test = self.rendered_frame.hit_test(self.mouse_position());
+        let hit_test = self.pointer_hit_test(&self.rendered_frame);
         if hit_test != self.mouse_hit_test {
             self.mouse_hit_test = hit_test;
             self.reset_cursor_style(cx);
@@ -8700,6 +8750,75 @@ mod tests {
         TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle, Window,
         WindowAppearance, WindowOptions, canvas, div, hsla, point, px, size,
     };
+
+    struct HoverProbe(Rc<Cell<bool>>);
+
+    impl Render for HoverProbe {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let hovered = self.0.clone();
+            canvas(
+                |bounds, window, _| window.insert_hitbox(bounds, crate::HitboxBehavior::Normal),
+                move |_, hitbox, window, _| hovered.set(hitbox.is_hovered(window)),
+            )
+            .size_full()
+        }
+    }
+
+    #[gpui::test]
+    fn nothing_is_hovered_once_the_pointer_has_left(cx: &mut TestAppContext) {
+        use crate::{Modifiers, ModifiersChangedEvent, MouseExitEvent};
+
+        let hovered = Rc::new(Cell::new(false));
+        let (view, cx) = cx.add_window_view(|_, _| HoverProbe(hovered.clone()));
+        let position = point(px(10.), px(10.));
+        let modifiers = Modifiers::default();
+        // Leaving and coming back ask for a frame themselves.
+        let mut after = |event: PlatformInput| {
+            cx.update(|window, cx| window.dispatch_event(event, cx));
+            cx.run_until_parked();
+            hovered.get()
+        };
+        let moved = || {
+            MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers,
+            }
+            .to_platform_input()
+        };
+        let left = || {
+            MouseExitEvent {
+                position,
+                pressed_button: None,
+                modifiers,
+            }
+            .to_platform_input()
+        };
+        let modifiers_changed = || {
+            PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                modifiers,
+                capslock: Default::default(),
+            })
+        };
+
+        after(moved());
+        assert!(!after(left()));
+        assert!(after(moved()), "the pointer is back");
+
+        let paths = ExternalPaths(vec![PathBuf::from("/a")].into());
+        assert!(after(PlatformInput::FileDrop(FileDropEvent::Entered {
+            position,
+            paths
+        })));
+        assert!(!after(PlatformInput::FileDrop(FileDropEvent::Exited)));
+
+        for event in [moved(), left(), modifiers_changed()] {
+            after(event);
+        }
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(!hovered.get(), "a redraw for another reason");
+    }
 
     #[gpui::test]
     async fn test_focus_handle_release(cx: &mut TestAppContext) {

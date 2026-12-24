@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use nd_backend_gpui::GpuiHost;
 use nd_gpui::gpui::{
-    HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
-    ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
+    HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
 };
 use nd_ui::WindowId;
 use nd_ui::prelude::*;
@@ -843,6 +843,50 @@ pub fn row_hover_follows_the_pointer() {
     assert!(washed(&mut cx, &host, window, &state).is_empty(), "no stale wash once the pointer leaves the list");
 }
 
+/// The platform keeps the pointer's last position after it has left the window. A redraw for
+/// another reason, or a list that scrolls there, hovers no row until the pointer is back.
+pub fn no_row_is_hovered_once_the_pointer_left_the_window() {
+    if crate::common::no_captures() {
+        return;
+    }
+    let (mut cx, host, window, view) = open(300., |cx| {
+        let mut list = ListState::new(cx);
+        list.set_items((0..60).collect::<Vec<u32>>(), cx);
+        Hovered { list }
+    });
+    let state = host.read(|app| view.read(app).list.clone());
+    move_to(&mut cx, &host, window, 150., 60.);
+    frames(&mut cx, &host, 2);
+    assert_eq!(washed(&mut cx, &host, window, &state), vec![1]);
+
+    let handle = host.window_handle(window).expect("gpui window");
+    let leave = |cx: &mut HeadlessAppContext| {
+        let out = MouseExitEvent { position: point(px(150.), px(60.)), ..Default::default() };
+        cx.update(|cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.dispatch_event(PlatformInput::MouseExited(out), cx);
+            });
+        });
+        frames(cx, &host, 2);
+    };
+    leave(&mut cx);
+    assert!(washed(&mut cx, &host, window, &state).is_empty(), "a redraw hovers nothing");
+    move_to(&mut cx, &host, window, 150., 60.);
+    frames(&mut cx, &host, 2);
+    assert_eq!(washed(&mut cx, &host, window, &state), vec![1]);
+
+    leave(&mut cx);
+    let host2 = host.clone();
+    cx.update(|cx| {
+        host2.update(cx, |app| view.update(app, |this, cx| this.list.jump_to(10, nd_virtual::Align::Start, px(0.), cx)))
+    });
+    frames(&mut cx, &host, 6);
+    assert!(washed(&mut cx, &host, window, &state).is_empty(), "nor does a scroll");
+    move_to(&mut cx, &host, window, 150., 60.);
+    frames(&mut cx, &host, 2);
+    assert_eq!(washed(&mut cx, &host, window, &state), vec![11]);
+}
+
 struct Sidebar {
     list: ListState<u32>,
 }
@@ -1105,7 +1149,7 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
 }
 
 fn main() {
-    let tests: [(&str, fn()); 16] = [
+    let tests: [(&str, fn()); 17] = [
         (
             "gate_m5::gpui_kinds::a_column_scrolls_into_view_in_the_frame_that_adds_it",
             a_column_scrolls_into_view_in_the_frame_that_adds_it,
@@ -1122,6 +1166,10 @@ fn main() {
         ),
         ("gate_m5::gpui_kinds::columns_scroll_sideways_and_into_view", columns_scroll_sideways_and_into_view),
         ("gate_m5::gpui_kinds::row_hover_follows_the_pointer", row_hover_follows_the_pointer),
+        (
+            "gate_m5::gpui_kinds::no_row_is_hovered_once_the_pointer_left_the_window",
+            no_row_is_hovered_once_the_pointer_left_the_window,
+        ),
         ("gate_m5::gpui_kinds::unselectable_row_takes_no_selection", unselectable_row_takes_no_selection),
         (
             "gate_m5::gpui_kinds::scroll_into_view_reaches_a_row_below_the_fold",
