@@ -154,7 +154,8 @@ impl Picture {
         }
     }
 
-    /// Hears that `request` failed, and has it asked for again once the pipeline takes it again.
+    /// Hears that `request` failed, and has it asked for again once the pipeline takes it again or
+    /// another place has loaded it.
     fn fail(
         &mut self,
         this: &Rc<RefCell<Picture>>,
@@ -165,10 +166,21 @@ impl Picture {
     ) {
         self.loading = None;
         self.report(Err(error), cx);
-        let Some(wait) = ImagePipeline::global().retry_in(&request) else { return };
+        let wait = ImagePipeline::global().retry_in(&request).unwrap_or_default();
+        let (tx, loaded) = oneshot::channel();
+        let waiting = Arc::new(());
+        let wanted = Arc::downgrade(&waiting);
+        ImagePipeline::global().when_loaded(
+            request.clone(),
+            move || wanted.strong_count() > 0,
+            move || {
+                let _ = tx.send(());
+            },
+        );
         let (weak, handle) = (Rc::downgrade(this), window.window_handle());
         self.retry = Some(cx.spawn(async move |cx| {
-            cx.background_executor().timer(wait).await;
+            let _waiting = waiting;
+            futures::future::select(cx.background_executor().timer(wait), loaded).await;
             let _ = handle.update(cx, |_, window, _| {
                 let Some(this) = weak.upgrade() else { return };
                 let mut p = this.borrow_mut();

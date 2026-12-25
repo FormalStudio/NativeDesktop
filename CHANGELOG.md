@@ -21,9 +21,14 @@ and the one it moves to.
   first in `main`, before a tokio runtime or any other thread: what runs earlier runs in the helper
   as well and can end it.
 - A picture that fails to load is tried again while it is on screen, after a second and then less and
-  less often. One whose server did not answer is also tried again when it comes back on screen;
-  `PipelineConfig::fetch` says so with `FetchError`. One whose helper is lost is read by another at
-  once. `RETRY_AFTER` is gone.
+  less often. One whose server did not answer is also tried again when it comes back on screen,
+  and every place that shows a picture shows it once one of them has loaded it. One whose helper is
+  lost is read by another at once. `RETRY_AFTER` is gone.
+- `PipelineConfig::fetch` now returns `Result<Vec<u8>, FetchError>`. A custom `fetch` that returns
+  `Err(String)` no longer compiles: return `FetchError::NoAnswer` when no server answered, which is
+  tried again when the picture comes back on screen, and `FetchError::Refused` for the rest.
+- A picture's download gives up on a server that is silent for 20 seconds, and pictures from files and
+  memory no longer wait for downloads.
 - A local video or song plays on Linux only with GStreamer's plugins for common formats, up to 8192
   by 4352 pixels. Game music, MIDI, Theora, ProRes, WMV and the like no longer play from a file; a
   URL still takes any plugin. Subtitles inside a local file are not drawn, and a file with more than
