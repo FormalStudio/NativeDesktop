@@ -371,7 +371,7 @@ impl Worker {
                         bus = Bus::connect().await.ok();
                     }
                     let Some(bus) = &bus else {
-                        command.unsupported();
+                        self.refuse(*command);
                         continue;
                     };
                     self.command(bus, *command).await;
@@ -394,15 +394,29 @@ impl Worker {
         }
     }
 
-    async fn command(&mut self, bus: &Bus, command: Command) {
+    /// Answers where nobody shows an activity. One that ran before comes back with the next
+    /// server, as the app left it.
+    fn refuse(&mut self, command: Command) {
         match command {
-            Command::Set(activity, reply) if bus.route == Route::Off => {
-                // One that ran before the server went comes back with the next.
+            Command::Set(activity, reply) => {
                 if let Some(running) = self.running.get_mut(&activity.id) {
                     running.activity = activity;
                 }
                 reply.unsupported(Feature::LiveActivities);
             }
+            Command::End(id, _, _, reply) => {
+                self.running.remove(&id);
+                reply.unsupported(Feature::LiveActivities);
+            }
+            Command::Reach(reply) => reply.ok(ActivityReach::Off),
+        }
+    }
+
+    async fn command(&mut self, bus: &Bus, command: Command) {
+        if bus.route == Route::Off {
+            return self.refuse(command);
+        }
+        match command {
             Command::Set(activity, reply) => {
                 let id = activity.id.clone();
                 let shown = self.running.remove(&id).map_or(Shown::Nowhere, |r| r.shown);
@@ -416,12 +430,8 @@ impl Worker {
                     (running, Some(activity)) => {
                         Running { activity: *activity, shown: running.map_or(Shown::Nowhere, |r| r.shown) }
                     }
-                    (None, None) if bus.route != Route::Off => return reply.err(Error::NotFound),
-                    (None, None) => return reply.unsupported(Feature::LiveActivities),
+                    (None, None) => return reply.err(Error::NotFound),
                 };
-                if bus.route == Route::Off {
-                    return reply.unsupported(Feature::LiveActivities);
-                }
                 self.end(bus, id, running, end, reply).await;
                 self.tell_docks(bus).await;
             }
@@ -615,16 +625,6 @@ impl Worker {
             .is_ok()
         {
             self.launcher = progress;
-        }
-    }
-}
-
-impl Command {
-    /// The answer without a session bus.
-    fn unsupported(self) {
-        match self {
-            Self::Set(_, reply) | Self::End(_, _, _, reply) => reply.unsupported(Feature::LiveActivities),
-            Self::Reach(reply) => reply.ok(ActivityReach::Off),
         }
     }
 }

@@ -62,6 +62,8 @@ activity's, and it carries the notification's `data`.
 
 - Where `reach()` is `Off`, `set` and `end` fail with `Error::Unsupported`. On macOS, Windows and
   the web `nd::platform::has(Feature::LiveActivities)` is false as well. Show the end with `notifications()` there.
+- While a server restarts, `reach()` keeps its answer and `set` waits for the server's return. `end`
+  with a notification then fails with `Error::Unsupported` too if nothing takes notifications.
 - `.private()` has no effect where `reach()` isn't `Live`. Leave out what a locked screen must not
   show there.
 - Plasma has only buttons of its own. An action with the id `cancel` becomes its Cancel button,

@@ -31,14 +31,13 @@ impl Activities<'_> {
 
     /// Ends the activity. An update still waiting to go out is dropped.
     pub fn end(&self, id: ActivityId, mut end: ActivityEnd) -> Pending<()> {
-        let data = match &mut end {
-            ActivityEnd::Done(n) | ActivityEnd::Failed(n) => n.data.take(),
-            ActivityEnd::Cancelled => None,
-        };
-        let notification = NotificationId(id.0.clone());
-        match data {
-            Some(data) => self.0.0.bus.keep_data(notification, data),
-            None => self.0.0.bus.drop_data(&notification),
+        // A cancelled run shows no notification: the one of the run before keeps its data.
+        if let ActivityEnd::Done(n) | ActivityEnd::Failed(n) = &mut end {
+            let notification = NotificationId(id.0.clone());
+            match n.data.take() {
+                Some(data) => self.0.0.bus.keep_data(notification, data),
+                None => self.0.0.bus.drop_data(&notification),
+            }
         }
         self.0.call(|_, reply| self.0.0.activities.end(&self.0.0, id, end, reply))
     }

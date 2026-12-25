@@ -473,15 +473,26 @@ fn activities_reach_each_kind_of_desktop_and_come_back_with_it() {
     assert!(calls.len() <= 4, "{} calls in 2.6 s at 1.5 s each", calls.len());
     assert_eq!(calls.last().unwrap().as_deref(), Some("cancelled"));
 
-    // The bus restarts: with the first call every running activity is back.
+    // The bus restarts: with the first call every running activity is back, as the app left it
+    // while there was no bus.
+    let titled = |id: &str, title: &str| Activity::new(id, ActivityKind::Task, title);
+    block_on(activities.set(titled("kept", "before"))).unwrap();
+    block_on(activities.set(titled("gone", "gone"))).unwrap();
     drop((live, daemon));
     let _ = std::fs::remove_file(&socket);
+    eventually("the bus's end", || (reach() == ActivityReach::Off).then_some(()));
+    assert!(matches!(block_on(activities.set(titled("kept", "after"))), Err(Error::Unsupported(_))));
+    assert!(matches!(block_on(activities.end(id("gone"), ActivityEnd::Cancelled)), Err(Error::Unsupported(_))));
     live_log.lock().unwrap().clear();
     let _daemon = PrivateBus::bare(dir.path()).unwrap();
     let _live = serve(server());
     eventually("the new bus", || (reach() == ActivityReach::Live).then_some(()));
-    let back = eventually("the activity on the new bus", || live_log.lock().unwrap().first().cloned());
-    assert_eq!((back.body.as_str(), back.replaces), (ESCAPED, 0));
+    eventually("the activities on the new bus", || (live_log.lock().unwrap().len() >= 2).then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    let back = live_log.lock().unwrap().clone();
+    assert!(back.iter().any(|n| n.body == ESCAPED), "{back:?}");
+    assert!(back.iter().any(|n| n.title == "after"), "{back:?}");
+    assert!(back.len() == 2 && back.iter().all(|n| n.replaces == 0), "{back:?}");
 }
 
 const MARKUP: &str = r#"<a href="https://example.com">a</a> & <img src="b.png">.txt"#;

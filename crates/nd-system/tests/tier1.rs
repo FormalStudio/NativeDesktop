@@ -262,6 +262,15 @@ fn an_activity_that_ended_does_not_come_back() {
     }
     fake.emit(clicked(None));
     assert_eq!(events.try_next(), Some(clicked(None)));
+
+    // A cancelled run leaves the notification of the one before it standing.
+    let done = ActivityEnd::Done(Notification::new("Built").data(serde_json::json!(2)));
+    for end in [done, ActivityEnd::Cancelled] {
+        block_on(sys.activities().set(build("once more"))).unwrap();
+        block_on(sys.activities().end(id.clone(), end)).unwrap();
+    }
+    fake.emit(clicked(None));
+    assert_eq!(events.try_next(), Some(clicked(Some(serde_json::json!(2)))));
 }
 
 #[test]
