@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 mod asset;
 #[cfg(target_os = "linux")]
 mod guard;
+#[cfg(target_os = "linux")]
+mod sizes;
 
 #[cfg(target_os = "macos")]
 pub use asset::options_for_file;

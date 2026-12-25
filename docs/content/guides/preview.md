@@ -158,7 +158,8 @@ a picture is. On the web everything runs in the page.
 process and with the app's rights, and a video or a song opens as soon as it shows, before anyone
 presses play. On Linux GStreamer gets only its plugins for common formats: MP4 and MOV, Matroska and
 WebM, AVI, Ogg, FLV, MPEG, MP3, AAC, FLAC, Opus, Vorbis, WAV and AIFF, with H.264, HEVC, VP8, VP9,
-AV1 and MPEG-4 video. It plays no picture larger than 8192 by 4352. An app that shows files
+AV1 and MPEG-4 video. It plays no picture larger than 8192 by 4352, refuses a
+file with more than 64 tracks, and does not draw the subtitles inside a file. An app that shows files
 from strangers and must not trust a media decoder can hand those files over without a preview.
 
 The helper is the app's own executable, started again. `Application::run` handles that. What `main`
