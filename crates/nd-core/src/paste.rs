@@ -66,6 +66,11 @@ impl<T> Held<T> {
         self.queue.iter_mut().map(|(_, input)| input)
     }
 
+    /// Lets go of what is not to be kept. A read that is still under way for it then fills nothing.
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        self.queue.retain(|(_, input)| keep(input));
+    }
+
     /// Lets go of everything. A read that is still under way then fills nothing.
     pub fn clear(&mut self) {
         self.queue.clear();

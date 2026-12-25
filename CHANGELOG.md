@@ -827,7 +827,7 @@ and the one it moves to.
   app that does not answer no longer freezes the window for four seconds: nothing is pasted, and the
   log says so.
 - Ctrl+X keeps the text when the clipboard did not take it, as on Wayland in a window that has lost the
-  focus.
+  focus. What was typed behind it while a paste was waiting is then dropped.
 
 ## v0.6.1
 

@@ -228,8 +228,6 @@ pub(crate) struct Editor {
     held: Held<Later>,
     /// Held input is having its turn, so what the app writes now answers it.
     replaying: bool,
-    /// The clipboard did not take the last copy.
-    uncopied: bool,
 }
 
 impl Editor {
@@ -277,7 +275,6 @@ impl Editor {
             select_on_focus: None,
             held: Held::default(),
             replaying: false,
-            uncopied: false,
         }
     }
 
@@ -794,16 +791,12 @@ impl Editor {
                 self.reversed = false;
             }
             "c" | "x" if shortcut => {
-                self.uncopied = false;
                 if !self.secure && !self.selected.is_empty() {
-                    self.uncopied = !copy(self.text[self.selected.clone()].to_owned(), cx);
-                    if ks.key == "x" {
-                        if !self.uncopied {
-                            self.replace(self.selected.clone(), "", cx);
-                        } else if self.held.waits() {
-                            // What was typed behind the cut must not replace what it left.
-                            self.move_to(self.selected.end);
-                        }
+                    if !copy(self.text[self.selected.clone()].to_owned(), cx) {
+                        // What was typed behind it counts on a clipboard and a field that are not there.
+                        self.held.retain(|later| matches!(later, Later::Focus(_) | Later::Write(_) | Later::Unmark));
+                    } else if ks.key == "x" {
+                        self.replace(self.selected.clone(), "", cx);
                     }
                 }
             }
@@ -885,8 +878,6 @@ impl Editor {
         self.replaying = next.is_some();
         match next {
             None => Replayed::Nothing,
-            // It was to paste what the copy did not get to the clipboard.
-            Some(Later::Read { primary: false, .. }) if self.uncopied => Replayed::Input,
             Some(Later::Read { at, primary }) => {
                 let place = self.held.expect_next(Later::Paste { at, item: None });
                 self.replaying = false;
@@ -2606,11 +2597,40 @@ mod tests {
             let clipboard = cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text()).expect("text");
             (e.text.clone(), e.selected.clone(), clipboard)
         };
-        assert_eq!(cut(&["a", "x"], "", true), ("".into(), 0..0, "abPP".into()));
-        assert_eq!(cut(&["a", "x"], "", false), ("abPP".into(), 0..4, "OLD".into()));
-        assert_eq!(cut(&["a", "x"], "new", false).0, "abPPnew");
-        assert_eq!(cut(&["a", "x", "v"], "", false).0, "abPP", "the old clipboard is not what was cut");
-        assert_eq!(cut(&["a", "c", "v"], "", false).0, "abPP");
+        assert_eq!(cut(&["a", "x"], "new", true), ("new".into(), 3..3, "abPP".into()));
+        let left = ("abPP".to_owned(), 0..4, "OLD".to_owned());
+        for keys in [
+            &["a", "x"][..],
+            &["a", "c"],
+            &["a", "x", "v"],
+            &["a", "c", "v"],
+            &["a", "x", "x", "v"],
+            &["a", "x", "backspace"],
+            &["a", "x", "z"],
+        ] {
+            for then in ["", "cdn"] {
+                assert_eq!(cut(keys, then, false), left, "{keys:?} {then:?}");
+            }
+        }
+    }
+
+    /// Neither is the user's input.
+    #[test]
+    fn a_refused_cut_lets_the_focus_and_the_apps_text_through() {
+        let mut cx = headless();
+        let (editor, answer, _) = waiting(&mut cx);
+        editor.borrow_mut().editing = true;
+        held_keys(&editor, &["a", "x"], &mut cx);
+        typed(&editor, "cdn", &mut cx);
+        cx.update(|cx| {
+            editor.borrow_mut().act(Later::Focus(false), cx);
+            editor.borrow_mut().act(Later::Write("app".into()), cx);
+            cx.set_global(NoFocus);
+        });
+        answer.send(None).expect("the paste waits");
+        cx.run_until_parked();
+        let e = editor.borrow();
+        assert_eq!((e.text.as_str(), e.editing, e.held.waits()), ("app", false, false));
     }
 
     #[test]
