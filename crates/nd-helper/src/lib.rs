@@ -80,14 +80,26 @@ pub const ARG: &str = "--nd-helper";
 pub const TOO_LONG: &str = "this file takes too long to read";
 /// The error of a question whose helper ended before it answered.
 pub const ENDED: &str = "the helper ended on this file";
+/// The same of a helper that had been at the question for [`SOON`] or longer.
+pub const ENDED_LATE: &str = "the helper ended on this file after a while";
+/// The error of a question that was not asked, since another one's had ended the helper.
+pub const GONE: &str = "the helper was gone before this file";
+/// A helper lost sooner than this may have been lost to something else than the file.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const SOON: Duration = Duration::from_secs(1);
 
 /// How the error of a question starts for which no helper came up.
 pub const NOT_STARTED: &str = "the helper did not start";
 
-/// Whether `error` says that the helper was lost before it answered. That may be the file's doing or
-/// not, so a new helper may do better.
+/// Whether `error` says that the helper was lost before the question or soon after it. That may be
+/// the file's doing or not, so a new helper may do better.
 pub fn is_lost(error: &str) -> bool {
-    error == ENDED || error.starts_with(NOT_STARTED)
+    error == ENDED || error == GONE || error.starts_with(NOT_STARTED)
+}
+
+/// Whether `error` is of a file that kept a helper busy to no end, which another would cost as much.
+pub fn is_slow(error: &str) -> bool {
+    error == TOO_LONG || error == ENDED_LATE
 }
 
 /// Longer than any error a reader gives.
@@ -121,7 +133,7 @@ impl Message {
 /// What an answer may take: anything past it is not read, and the helper that sent it is ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
-    /// How long the question may take, the start of a helper for it included.
+    /// How long the question may take, once there is a helper for it.
     pub deadline: Duration,
     /// The most bytes of the answer's head and body.
     pub head: u64,

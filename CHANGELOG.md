@@ -21,7 +21,8 @@ and the one it moves to.
   first in `main`, before a tokio runtime or any other thread: what runs earlier runs in the helper
   as well and can end it.
 - A picture that fails to load is tried again while it is on screen, after a second and then less and
-  less often. One whose helper is lost is read by another at once. `RETRY_AFTER` is gone.
+  less often. One that could not be fetched is also tried again when it comes back on screen. One
+  whose helper is lost is read by another at once. `RETRY_AFTER` is gone.
 - A local video or song plays on Linux only with GStreamer's plugins for common formats, up to 8192
   by 4352 pixels. Game music, MIDI, Theora, ProRes, WMV and the like no longer play from a file; a
   URL still takes any plugin. Subtitles inside a local file are not drawn, and a file with more than

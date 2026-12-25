@@ -211,6 +211,7 @@ impl Picture {
         }
         (p.wanted, p.retry) = (Some(request.clone()), None);
         let pipeline = ImagePipeline::global();
+        pipeline.comes_on_screen(&request);
         if let Some(decoded) = pipeline.get(&request) {
             p.loading = None;
             p.report(Ok(&decoded), cx);

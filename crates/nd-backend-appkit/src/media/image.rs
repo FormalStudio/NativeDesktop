@@ -203,6 +203,7 @@ impl ImageSlot {
             return;
         }
         *s.request.borrow_mut() = Some(request.clone());
+        ImagePipeline::global().comes_on_screen(&request);
         s.load(request);
     }
 }

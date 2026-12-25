@@ -1,6 +1,7 @@
 //! The readers that run in a helper process ([`nd_helper`]): what a file makes them do is bounded
 //! by its memory limit and its deadline, and what they find is checked here before it is used.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -26,7 +27,7 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(15);
 pub(crate) static TAGGERS: Pool = Pool::new(TAGS, 256 << 20);
 pub(crate) static WRITERS: Pool = Pool::new(TEXT, MEMORY);
 
-/// A document whose helper ended this often is not tried again.
+/// A part of a document that ended this many helpers is not drawn again. The others are.
 const TRIES: u32 = 3;
 const MAX_BYTES: u64 = 256 << 20;
 const CLOSED: &str = "closed";
@@ -92,16 +93,23 @@ struct Reader {
     service: &'static str,
     held: Held,
     closed: AtomicBool,
-    helper: Mutex<(Option<Helper>, u32)>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    helper: Option<Helper>,
+    /// The helpers each part has ended, by its picture's key.
+    lost: HashMap<String, u32>,
 }
 
 impl Opened {
     /// Opens `held` with `service`, which says what it found.
     pub fn open<A: DeserializeOwned>(service: &'static str, held: Held, cancel: &Cancel) -> Result<(Self, A), String> {
-        let reader = Reader { service, held, closed: AtomicBool::new(false), helper: Mutex::new((None, 0)) };
+        let reader = Reader { service, held, closed: AtomicBool::new(false), state: Mutex::default() };
         let opened = Self(Arc::new(Owner(Arc::new(reader))));
         let (helper, about) = opened.0.0.start(|| !cancel.is_cancelled())?;
-        opened.0.0.helper().0 = Some(helper);
+        opened.0.0.state().helper = Some(helper);
         Ok((opened, about.head()?))
     }
 
@@ -112,17 +120,17 @@ impl Opened {
         D: Serialize + Clone + Send + Sync + 'static,
     {
         let reader: Weak<Reader> = Arc::downgrade(&self.0.0);
-        ImageSource::drawn(key, size, move |width, height| {
+        ImageSource::drawn(key.clone(), size, move |width, height| {
             let reader = reader.upgrade().ok_or(CLOSED)?;
             let bounds = Bounds { deadline: DEADLINE, head: 1024, body: u64::from(width) * u64::from(height) * 4 };
-            reader.ask(&Question::Draw { what: what.clone(), width, height }, &bounds)
+            reader.ask(&key, &Question::Draw { what: what.clone(), width, height }, &bounds)
         })
     }
 }
 
 impl Reader {
-    fn helper(&self) -> MutexGuard<'_, (Option<Helper>, u32)> {
-        self.helper.lock().unwrap_or_else(|e| e.into_inner())
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn is_open(&self) -> bool {
@@ -131,7 +139,7 @@ impl Reader {
 
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        if let Some(helper) = self.helper().0.take() {
+        if let Some(helper) = self.state().helper.take() {
             helper.stop();
         }
     }
@@ -143,36 +151,43 @@ impl Reader {
         Ok((helper, answer))
     }
 
-    fn ask<D: Serialize>(&self, question: &Question<D>, bounds: &Bounds) -> Result<Vec<u8>, String> {
-        let helper = {
-            let mut slot = self.helper();
-            if slot.1 >= TRIES {
+    /// The helper that has the document open, started if there is none.
+    fn running(&self) -> Result<Helper, String> {
+        if let Some(helper) = self.state().helper.clone() {
+            return Ok(helper);
+        }
+        // Without the lock, for `close` not to wait on a slow start.
+        let (helper, _) = self.start(|| self.is_open())?;
+        let mut state = self.state();
+        if !self.is_open() {
+            return Err(CLOSED.to_owned());
+        }
+        Ok(state.helper.get_or_insert(helper).clone())
+    }
+
+    fn ask<D: Serialize>(&self, key: &str, question: &Question<D>, bounds: &Bounds) -> Result<Vec<u8>, String> {
+        loop {
+            if self.state().lost.get(key).is_some_and(|lost| *lost >= TRIES) {
                 return Err(nd_helper::TOO_LONG.to_owned());
             }
-            let running = slot.0.clone();
-            match running {
-                Some(helper) => helper,
-                None => {
-                    // The lock is let go of, for `close` not to wait on a slow start.
-                    drop(slot);
-                    let (helper, _) = self.start(|| self.is_open())?;
-                    slot = self.helper();
-                    if !self.is_open() {
-                        return Err(CLOSED.to_owned());
-                    }
-                    slot.0.get_or_insert(helper).clone()
+            let helper = self.running()?;
+            let answer = helper.ask(Message::new(question, Vec::new()), bounds, || self.is_open()).ok_or(CLOSED)?;
+            if answer.is_err() && !helper.is_alive() {
+                let mut state = self.state();
+                if state.helper.as_ref().is_some_and(|h| h.is_same(&helper)) {
+                    state.helper = None;
                 }
+                if !self.is_open() {
+                    return Err(CLOSED.to_owned());
+                }
+                // Another part ended it while this one waited for its turn.
+                if answer.as_ref().is_err_and(|e| e == nd_helper::GONE) {
+                    continue;
+                }
+                *state.lost.entry(key.to_owned()).or_default() += 1;
             }
-        };
-        let answer = helper.ask(Message::new(question, Vec::new()), bounds, || self.is_open()).ok_or(CLOSED)?;
-        // One that was stopped or crashed is replaced for the next question.
-        if answer.is_err() && !helper.is_alive() {
-            let mut slot = self.helper();
-            if slot.0.as_ref().is_some_and(|h| h.is_same(&helper)) {
-                *slot = (None, slot.1 + 1);
-            }
+            return answer.map(|m| m.body);
         }
-        answer.map(|m| m.body)
     }
 }
 

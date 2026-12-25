@@ -264,7 +264,38 @@ fn what_failed_is_tried_again_soon_and_then_less_often() {
     std::thread::sleep(first);
     let second = fail();
     assert_eq!(fetches.load(Ordering::SeqCst), 2);
-    assert!(first <= Duration::from_secs(1) && second > first && second <= Duration::from_secs(4), "{second:?}");
+    assert!(first <= Duration::from_secs(1) && second <= Duration::from_secs(4), "{first:?} {second:?}");
+    assert!(second > Duration::from_secs(2), "{second:?}");
+}
+
+#[test]
+fn what_could_not_be_fetched_is_fetched_when_it_comes_on_screen_again() {
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let counted = fetches.clone();
+    let p = pipeline(move |url| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        if url.ends_with("broken") { Ok(b"no picture".to_vec()) } else { Err("offline".into()) }
+    });
+    let of = |name: &str| {
+        let source = ImageSource::url(format!("https://example.com/{name}"));
+        DecodeRequest::at(source, 8., 8., 1., ImageFit::Cover)
+    };
+    let (away, broken) = (of("away"), of("broken"));
+    for request in [&away, &broken] {
+        for _ in 0..2 {
+            load(&p, request.clone()).unwrap_err();
+            std::thread::sleep(p.retry_in(request).unwrap().min(Duration::from_millis(1100)));
+        }
+        assert!(p.failed(request).is_some());
+        p.comes_on_screen(request);
+    }
+    assert_eq!(fetches.load(Ordering::SeqCst), 4);
+    assert_eq!(p.failed(&away), None);
+    assert!(p.failed(&broken).is_some(), "the file's own fault");
+    load(&p, away.clone()).unwrap_err();
+    assert_eq!(fetches.load(Ordering::SeqCst), 5);
+    p.comes_on_screen(&away);
+    assert!(p.failed(&away).is_some(), "not at once after it failed");
 }
 
 #[test]

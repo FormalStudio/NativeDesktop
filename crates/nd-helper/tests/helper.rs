@@ -6,7 +6,7 @@ use std::io::Write;
 use std::io::{BufRead, BufReader};
 use std::time::{Duration, Instant};
 
-use nd_helper::{Bounds, ENDED, Helper, Message, Pool, TOO_LONG};
+use nd_helper::{Bounds, ENDED, ENDED_LATE, GONE, Helper, Message, Pool, TOO_LONG};
 
 const MEMORY: u64 = 256 << 20;
 const BOUNDS: Bounds = Bounds { deadline: Duration::from_secs(30), head: 1 << 20, body: 16 << 20 };
@@ -102,7 +102,8 @@ fn one_that_is_never_ready_is_killed() {
 #[test]
 fn a_crash_and_a_panic_are_errors() {
     assert_eq!(ask(&start("abort")).unwrap_err(), ENDED);
-    assert_eq!(ask(&start("deep")).unwrap_err(), ENDED, "a stack that runs out");
+    let deep = ask(&start("deep")).unwrap_err();
+    assert!(deep == ENDED || deep == ENDED_LATE, "a stack that runs out: {deep}");
     let helper = start("panic");
     assert!(ask(&helper).unwrap_err().contains("failed"));
     assert!(ask(&helper).unwrap_err().contains("failed"), "it goes on after one");
@@ -113,7 +114,18 @@ fn memory_past_the_limit_ends_the_helper_alone() {
     let helper = start("eat");
     let eat = |megabytes: u64| asks(&helper, Message::new(&megabytes, Vec::new()), &BOUNDS);
     assert_eq!(eat(64).unwrap().head::<usize>().unwrap(), 64);
-    assert_eq!(eat(4000).unwrap_err(), ENDED);
+    let error = eat(4000).unwrap_err();
+    assert!(error == ENDED || error == ENDED_LATE, "{error}");
+}
+
+#[test]
+fn a_helper_lost_late_is_told_from_one_lost_soon_and_who_waited_for_it_was_not_asked() {
+    let helper = start("abort-late");
+    let first = helper.clone();
+    let first = std::thread::spawn(move || ask(&first));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(ask(&helper).unwrap_err(), GONE);
+    assert_eq!(first.join().unwrap().unwrap_err(), ENDED_LATE);
 }
 
 #[test]

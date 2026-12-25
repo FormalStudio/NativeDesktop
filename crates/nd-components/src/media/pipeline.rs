@@ -40,7 +40,9 @@ use nd_core::time::UNIX_EPOCH;
 use nd_core::time::{Duration, Instant};
 use nd_ui::prelude::SharedString;
 
-use super::ask::{Ready, size_of_file};
+#[cfg(not(target_arch = "wasm32"))]
+use super::ask::HURRY;
+use super::ask::{DEADLINE, Ready, size_of_file};
 pub use super::decode::decode;
 use super::decode::{thinned, turn};
 use super::sniff;
@@ -461,14 +463,39 @@ async fn web_fetch(url: &str) -> Result<Vec<u8>, String> {
 
 enum Slot {
     Ready { image: Arc<Decoded>, used: Instant, inserted: u64 },
-    Failed { error: String, tries: u32, again: Instant },
+    Failed { error: String, tries: u32, again: Instant, fetch_again: Option<Instant> },
+}
+
+/// Why a load failed.
+struct Failure {
+    error: String,
+    /// The file was not there to be read, which says nothing about the file.
+    is_fetch: bool,
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self { error, is_fetch: false }
+    }
+}
+
+impl Failure {
+    fn fetch(error: String) -> Self {
+        Self { error, is_fetch: true }
+    }
 }
 
 /// How long a request that has failed `tries` times is left alone.
 fn wait_after(tries: u32, error: &str) -> Duration {
-    // One that took a helper's whole deadline has cost as much as several others.
-    let tries = if error == nd_helper::TOO_LONG { tries + 3 } else { tries };
+    // One that kept a helper busy has cost as much as several others.
+    let tries = if nd_helper::is_slow(error) { tries + 3 } else { tries };
     FIRST_RETRY.saturating_mul(4u32.saturating_pow(tries.saturating_sub(1))).min(LAST_RETRY)
+}
+
+/// Whether another helper is asked after `error`, with `lost` lost before it and `spent` on them all.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_asked_again(error: &str, lost: u32, spent: Duration) -> bool {
+    nd_helper::is_lost(error) && lost + 1 < HELPERS && spent < DEADLINE
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -479,11 +506,13 @@ struct Job {
     /// The helpers that were lost over it, and when the next one is asked.
     lost: u32,
     due: Instant,
+    /// What its decodes have taken so far, of [`DEADLINE`].
+    spent: Duration,
 }
 
 impl Job {
     fn new(request: DecodeRequest) -> Self {
-        Self { request, ready: None, lost: 0, due: Instant::now() }
+        Self { request, ready: None, lost: 0, due: Instant::now(), spent: Duration::ZERO }
     }
 }
 
@@ -617,6 +646,14 @@ impl ImagePipeline {
         }
     }
 
+    /// A picture of `request` comes on screen: one that could not be fetched is fetched by the next
+    /// load, unless that failed less than [`FIRST_RETRY`] ago.
+    pub fn comes_on_screen(&self, request: &DecodeRequest) {
+        if let Some(Slot::Failed { again, fetch_again: Some(at), .. }) = self.state().cache.get_mut(request) {
+            *again = *at;
+        }
+    }
+
     /// Forgets that `source` failed, for the next load to try it again.
     pub fn forget_failure(&self, source: &ImageSource) {
         let of = source.upright().0;
@@ -728,11 +765,13 @@ impl ImagePipeline {
             let Some(url) = url else {
                 let budget = self.0.config.animation_budget;
                 let ready = prepare(&self.0.config, &job.request);
-                let result =
-                    ready.and_then(|r| r.decode(&job.request, budget, false, || true).unwrap_or(Err(String::new())));
-                let result = result.map(Arc::new);
+                let result = ready.and_then(|r| {
+                    let decoded = r.decode(&job.request, budget, DEADLINE, || true).unwrap_or(Err(String::new()));
+                    Ok(Arc::new(decoded?))
+                });
                 let waiters = state.waiting.remove(&job.request).unwrap_or_default();
                 finish(&self.0.config, state, &job.request, &result);
+                let result = result.map_err(|e| e.error);
                 for waiter in waiters {
                     (waiter.done)(result.clone());
                 }
@@ -744,17 +783,19 @@ impl ImagePipeline {
                 let result = match web_fetch(&url).await {
                     Ok(bytes) => Ready::bytes(bytes.into())
                         .and_then(|r| {
-                            r.decode(&request, shared.config.animation_budget, false, || true)
+                            r.decode(&request, shared.config.animation_budget, DEADLINE, || true)
                                 .unwrap_or(Err(String::new()))
                         })
-                        .map(Arc::new),
-                    Err(error) => Err(error),
+                        .map(Arc::new)
+                        .map_err(Failure::from),
+                    Err(error) => Err(Failure::fetch(error)),
                 };
                 let waiters = {
                     let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                     finish(&shared.config, &mut state, &request, &result);
                     state.waiting.remove(&request).unwrap_or_default()
                 };
+                let result = result.map_err(|e| e.error);
                 for waiter in waiters {
                     (waiter.done)(result.clone());
                 }
@@ -852,7 +893,7 @@ fn worker(shared: std::sync::Weak<Shared>, lane: usize) {
         let request = job.request.clone();
         // What panics, the callback of an app included, costs its own picture and no thread.
         if catch_unwind(AssertUnwindSafe(|| pipeline.run(job, lane))).is_err() {
-            pipeline.done(&request, Err("this picture failed".to_owned()));
+            pipeline.done(&request, Err("this picture failed".to_owned().into()));
         }
     }
 }
@@ -860,7 +901,7 @@ fn worker(shared: std::sync::Weak<Shared>, lane: usize) {
 #[cfg(not(target_arch = "wasm32"))]
 impl ImagePipeline {
     fn run(&self, job: Job, lane: usize) {
-        let Job { request, ready, lost, due } = job;
+        let Job { request, ready, lost, due, mut spent } = job;
         let wanted = || self.is_wanted(&request);
         let ready = match ready {
             _ if !wanted() => None,
@@ -870,23 +911,30 @@ impl ImagePipeline {
         let result = match ready {
             Some(Ok(ready)) if lane == QUICK && lane_of(&ready) != QUICK => {
                 let to = lane_of(&ready);
-                self.enqueue(&mut self.state(), to, Job { request, ready: Some(ready), lost, due });
+                self.enqueue(&mut self.state(), to, Job { request, ready: Some(ready), lost, due, spent });
                 return;
             }
-            Some(Ok(ready)) => ready.decode(&request, self.0.config.animation_budget, lane == QUICK, wanted),
-            Some(Err(error)) => Some(Err(error)),
+            Some(Ok(ready)) => {
+                let left = DEADLINE.saturating_sub(spent);
+                let deadline = if lane == QUICK { left.min(HURRY) } else { left };
+                let started = Instant::now();
+                let decoded = ready.decode(&request, self.0.config.animation_budget, deadline, wanted);
+                spent += started.elapsed();
+                decoded
+            }
+            Some(Err(why)) => return self.done(&request, Err(why)),
             None => None,
         };
         match result {
-            Some(Err(error)) if lane == QUICK && error == nd_helper::TOO_LONG => {
-                self.enqueue(&mut self.state(), SLOW, Job { request, ready: None, lost, due });
+            Some(Err(error)) if lane == QUICK && error == nd_helper::TOO_LONG && spent < DEADLINE => {
+                self.enqueue(&mut self.state(), SLOW, Job { request, ready: None, lost, due, spent });
             }
-            Some(Err(error)) if nd_helper::is_lost(&error) && lost + 1 < HELPERS => {
+            Some(Err(error)) if is_asked_again(&error, lost, spent) => {
                 tracing::warn!("a picture is read once more: {error}");
                 let due = Instant::now() + NEXT_HELPER * 4u32.pow(lost);
-                self.enqueue(&mut self.state(), lane, Job { request, ready: None, lost: lost + 1, due });
+                self.enqueue(&mut self.state(), lane, Job { request, ready: None, lost: lost + 1, due, spent });
             }
-            Some(result) => self.done(&request, result.map(Arc::new)),
+            Some(result) => self.done(&request, result.map(Arc::new).map_err(Failure::from)),
             None => {
                 let mut state = self.state();
                 // Someone may have come to wait for it since.
@@ -902,12 +950,13 @@ impl ImagePipeline {
     }
 
     /// Keeps `result` and hands it to everyone who waits.
-    fn done(&self, request: &DecodeRequest, result: LoadResult) {
+    fn done(&self, request: &DecodeRequest, result: Result<Arc<Decoded>, Failure>) {
         let waiters = {
             let mut state = self.state();
             finish(&self.0.config, &mut state, request, &result);
             state.waiting.remove(request).unwrap_or_default()
         };
+        let result = result.map_err(|e| e.error);
         for waiter in waiters {
             (waiter.done)(result.clone());
         }
@@ -915,17 +964,17 @@ impl ImagePipeline {
 }
 
 /// Reads what `request` is of, and finds out how it is decoded.
-fn prepare(config: &PipelineConfig, request: &DecodeRequest) -> Result<Ready, String> {
+fn prepare(config: &PipelineConfig, request: &DecodeRequest) -> Result<Ready, Failure> {
     match request.source.upright().0 {
         ImageSource::Drawn(drawn) => Ok(Ready::Drawn(drawn.clone())),
         #[cfg(not(target_arch = "wasm32"))]
-        ImageSource::Path(path) | ImageSource::File { path, .. } => Ready::path(path),
-        source => Ready::bytes(bytes_of(config, source)?),
+        ImageSource::Path(path) | ImageSource::File { path, .. } => Ok(Ready::path(path)?),
+        source => Ok(Ready::bytes(bytes_of(config, source).map_err(Failure::fetch)?)?),
     }
 }
 
 /// Records `result` in the cache and evicts over budget.
-fn finish(config: &PipelineConfig, state: &mut State, request: &DecodeRequest, result: &LoadResult) {
+fn finish(config: &PipelineConfig, state: &mut State, request: &DecodeRequest, result: &Result<Arc<Decoded>, Failure>) {
     let now = Instant::now();
     match result {
         Ok(image) => {
@@ -939,14 +988,15 @@ fn finish(config: &PipelineConfig, state: &mut State, request: &DecodeRequest, r
             state.sizes.insert(request.source.clone(), Some((image.source_width, image.source_height)));
             evict(config.memory_budget, state, now);
         }
-        Err(error) => {
+        Err(Failure { error, is_fetch }) => {
             let before = match state.cache.get(request) {
                 Some(Slot::Failed { tries, .. }) => *tries,
                 _ => 0,
             };
             let tries = before.saturating_add(1);
             let again = now + wait_after(tries, error);
-            state.cache.insert(request.clone(), Slot::Failed { error: error.clone(), tries, again });
+            let fetch_again = is_fetch.then_some(now + FIRST_RETRY);
+            state.cache.insert(request.clone(), Slot::Failed { error: error.clone(), tries, again, fetch_again });
         }
     }
 }
@@ -1015,6 +1065,25 @@ fn bytes_of(config: &PipelineConfig, source: &ImageSource) -> Result<Arc<[u8]>, 
                 }
             }
             Ok(Arc::from(bytes))
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helpers_lost_over_one_picture_share_one_deadline() {
+        let second = Duration::from_secs(1);
+        for error in [nd_helper::ENDED, nd_helper::GONE, nd_helper::NOT_STARTED] {
+            assert!(is_asked_again(error, 0, DEADLINE - second), "{error}");
+            assert!(!is_asked_again(error, 0, DEADLINE), "{error}");
+            assert!(!is_asked_again(error, HELPERS - 1, second), "{error}");
+        }
+        for error in [nd_helper::ENDED_LATE, nd_helper::TOO_LONG] {
+            assert!(!is_asked_again(error, 0, second), "{error}");
+            assert!(wait_after(1, error) > Duration::from_secs(60), "{error}");
         }
     }
 }
