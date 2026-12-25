@@ -14,6 +14,20 @@ mod notify_rust;
 mod web;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_images;
+
+#[cfg(target_os = "linux")]
+pub use linux::images::decode as decode_image;
+#[cfg(target_os = "macos")]
+pub use mac::images::decode as decode_image;
+#[cfg(windows)]
+pub use windows_images::decode as decode_image;
+
+#[cfg(target_arch = "wasm32")]
+pub fn decode_image(_bytes: &[u8], _most: u64) -> Result<crate::DecodedImage, String> {
+    Err("a page decodes no images of its own".to_owned())
+}
 
 /// Native state read back for tier 2 tests.
 #[doc(hidden)]

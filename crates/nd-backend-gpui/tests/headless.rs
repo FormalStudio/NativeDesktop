@@ -68,6 +68,7 @@ impl Render for Scaled {
 /// button are.
 struct RowWithButton {
     hovered: Rc<Cell<bool>>,
+    moves: Rc<Cell<u32>>,
     row_taps: Rc<Cell<u32>>,
     clicks: Rc<Cell<u32>>,
 }
@@ -75,12 +76,14 @@ struct RowWithButton {
 impl Render for RowWithButton {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let (hovered, row_taps, clicks) = (self.hovered.clone(), self.row_taps.clone(), self.clicks.clone());
+        let moves = self.moves.clone();
         v_flex().size_full().p(px(20.)).child(
             h_flex()
                 .id("row")
                 .w(px(240.))
                 .h(px(40.))
                 .on_hover(move |over: &bool, _, _| hovered.set(*over))
+                .on_pointer_move(move |_, _| moves.set(moves.get() + 1))
                 .on_tap(move |_: &nd_ui::TapEvent, _, _| row_taps.set(row_taps.get() + 1))
                 .child(div().flex_1())
                 .child(button("close", "Close").on_click(move |_: &ClickEvent, _, _| clicks.set(clicks.get() + 1))),
@@ -289,13 +292,17 @@ mod gate_m2 {
         let mut cx = headless();
         let (hovered, row_taps, clicks) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         let (h, t, c) = (hovered.clone(), row_taps.clone(), clicks.clone());
+        let moves = Rc::new(Cell::new(0));
+        let m = moves.clone();
         let mut window = None;
         let host = cx.update(|cx| {
             GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
                 let options = WindowOptions::main("row").title("Row").size(size(px(320.), px(120.)));
                 window = Some(
-                    app.open_window(options, |_, cx| cx.new(|_| RowWithButton { hovered: h, row_taps: t, clicks: c }))
-                        .id(),
+                    app.open_window(options, |_, cx| {
+                        cx.new(|_| RowWithButton { hovered: h, moves: m, row_taps: t, clicks: c })
+                    })
+                    .id(),
                 );
             })
         });
@@ -313,10 +320,13 @@ mod gate_m2 {
         let row = by_test_id(&host, window, "row").bounds.expect("row");
         pointer(&mut cx, PointerPhase::Move, nd_ui::Point { x: row.origin.x + 10., y: row.origin.y + 20. });
         assert!(hovered.get(), "the pointer over the row hovers it");
+        let over_row = moves.get();
+        assert!(over_row > 0, "and the row hears it move");
         let b = node(&host, window, |n| n.role == Role::Button).bounds.expect("button");
         let at = nd_ui::Point { x: b.origin.x + b.size.width / 2., y: b.origin.y + b.size.height / 2. };
         pointer(&mut cx, PointerPhase::Move, at);
         assert!(hovered.get(), "the row stays hovered with the pointer over its own button");
+        assert!(moves.get() > over_row, "and hears it move there too");
         pointer(&mut cx, PointerPhase::Down, at);
         pointer(&mut cx, PointerPhase::Up, at);
         assert_eq!(clicks.get(), 1, "the button took the click");
@@ -789,7 +799,12 @@ mod gate_m2 {
             GpuiHost::builder().quit_when_empty(false).hooks(ClientDecorated).start(cx, |app| {
                 let options = |id: &'static str| WindowOptions::main(id).size(size(px(400.), px(200.)));
                 let bare = |_: &mut Window, cx: &mut nd_ui::App| {
-                    cx.new(|_| RowWithButton { hovered: Rc::default(), row_taps: Rc::default(), clicks: Rc::default() })
+                    cx.new(|_| RowWithButton {
+                        hovered: Rc::default(),
+                        moves: Rc::default(),
+                        row_taps: Rc::default(),
+                        clicks: Rc::default(),
+                    })
                 };
                 let observed = changes.clone();
                 windows.push(
@@ -943,7 +958,12 @@ mod gate_m2 {
             GpuiHost::builder().quit_when_empty(false).hooks(ClientDecorated).start(cx, |app| {
                 let options = WindowOptions::main("main").size(size(px(400.), px(200.)));
                 let bare = |_: &mut Window, cx: &mut nd_ui::App| {
-                    cx.new(|_| RowWithButton { hovered: Rc::default(), row_taps: Rc::default(), clicks: Rc::default() })
+                    cx.new(|_| RowWithButton {
+                        hovered: Rc::default(),
+                        moves: Rc::default(),
+                        row_taps: Rc::default(),
+                        clicks: Rc::default(),
+                    })
                 };
                 id = Some(app.open_window(options.min_size(size(px(300.), px(150.))), bare).id());
             })

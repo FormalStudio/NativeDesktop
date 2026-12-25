@@ -56,6 +56,8 @@ pub(crate) enum Event {
 pub(crate) enum Command {
     Playing(bool),
     Muted(bool),
+    /// 0 to 1, as it is heard.
+    Volume(f32),
     Looping(bool),
     Seek(f64),
     /// The box in device pixels, and whether the picture covers it rather than fitting inside.
@@ -133,6 +135,7 @@ struct Playback {
     props: Option<VideoProps>,
     playing: Option<bool>,
     muted: Option<bool>,
+    volume: Option<f32>,
     looping: Option<bool>,
     seek: Option<u64>,
     fit: Option<(u32, u32, bool)>,
@@ -169,7 +172,8 @@ impl Playback {
         if let Some(image) = self.image.take() {
             cx.drop_image(image, Some(window));
         }
-        (self.playing, self.muted, self.looping, self.seek, self.fit) = (None, None, None, None, None);
+        (self.playing, self.muted, self.volume) = (None, None, None);
+        (self.looping, self.seek, self.fit) = (None, None, None);
         (self.ready, self.ended, self.position, self.reported, self.seeking) = (false, false, 0., None, None);
     }
 
@@ -287,6 +291,10 @@ impl Playback {
         if self.muted != Some(props.muted) {
             self.muted = Some(props.muted);
             self.send(Command::Muted(props.muted));
+        }
+        if self.volume != Some(props.volume) {
+            self.volume = Some(props.volume);
+            self.send(Command::Volume(props.volume));
         }
         if self.looping != Some(props.looping) {
             self.looping = Some(props.looping);

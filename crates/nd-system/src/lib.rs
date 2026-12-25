@@ -30,6 +30,7 @@ mod xbel;
 pub use activity::Activities;
 pub use backend::{AudioControl, Backend, Emitter, Reply};
 pub use bus::Events;
+pub use native::decode_image;
 #[doc(hidden)]
 #[cfg(target_os = "macos")]
 pub use native::probe;
@@ -72,6 +73,16 @@ impl Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// A picture an operating system's decoder read: straight RGBA, row-major and upright.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    /// The profile its colours are in, `None` for sRGB.
+    pub icc: Option<Vec<u8>>,
+}
 
 /// Runs `future` to completion off the caller's stack: on a small shared pool of threads on
 /// the desktop, as a microtask on the web. For code that has no executor of its own; its

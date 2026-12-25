@@ -71,6 +71,12 @@ web_reason = "Embeds the platform web engine."
 env = { BROWSER_URL = "about:blank" }
 
 [[example]]
+name = "preview"
+title = "File preview"
+summary = "A folder beside its preview: pictures, video, Markdown, tables and source in a pane, and in a window with Space."
+web = true
+
+[[example]]
 name = "terminal"
 title = "Terminal"
 summary = "A terminal with tabs over libghostty-vt: one shell per tab, titled by what the shell reports."

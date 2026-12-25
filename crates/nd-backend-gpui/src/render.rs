@@ -598,7 +598,7 @@ impl Run {
 }
 
 /// GPUI's default rem, which text with no size of its own is drawn at.
-const REM: f32 = 16.;
+pub(crate) const REM: f32 = 16.;
 
 fn solid(style: &StyleRefinement) -> Option<Hsla> {
     style.background.as_ref().and_then(|f| f.color()).and_then(|b| b.as_solid()).filter(|c| c.a > 0.)
@@ -1299,7 +1299,9 @@ impl<'a> Build<'a> {
             fluent_pressed: fluent_rows.then_some(look.subtle_active),
         };
         let mut target = None;
-        let outer_cells = self.inset_cells.replace(gutter.is_some());
+        let is_table = matches!(props.kind, nd_virtual::ListKind::Table(_));
+        let outer_cells =
+            self.inset_cells.replace(gutter.is_some() || props.inset && is_table && theme.preset != Preset::Adwaita);
         let rows = node
             .children
             .iter()
@@ -1446,7 +1448,9 @@ impl<'a> Build<'a> {
         if self.inset_cells.get()
             && let Some(cell) = props.scope.as_ref().and_then(|scope| scope.get::<nd_virtual::CellTag>())
         {
-            style.padding.left = Some(crate::virtual_list::cell_leading(cell.0).into());
+            let is_adwaita = self.theme().preset == Preset::Adwaita;
+            let leading = if is_adwaita { crate::virtual_list::cell_leading(cell.0) } else { px(6.) };
+            style.padding.left = Some(leading.into());
             style.padding.right = Some(px(6.).into());
         }
         if let Some(surface) = surface {
@@ -1587,6 +1591,14 @@ impl<'a> Build<'a> {
             }
             if props.active.is_some() {
                 d = self.reports_presses(d, id);
+            }
+            if props.tracks_pointer {
+                let emit = self.backend.state.borrow().events.emitter(id);
+                let wake = self.wake.clone();
+                d = d.on_mouse_move(move |_, _, cx| {
+                    emit.emit(nd_ui::PointerMoved);
+                    wake(cx);
+                });
             }
             if props.tracks_hover {
                 let emit = self.backend.state.borrow().events.emitter(id);

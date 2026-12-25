@@ -32,6 +32,8 @@ pub mod hud;
 pub mod media;
 #[cfg(feature = "runtime")]
 pub mod native;
+#[cfg(feature = "preview")]
+pub mod preview;
 #[cfg(feature = "runtime")]
 mod runtime;
 #[cfg(feature = "runtime")]

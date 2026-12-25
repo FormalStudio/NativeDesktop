@@ -6,6 +6,7 @@
 mod audio;
 mod dialogs;
 mod events;
+pub(super) mod images;
 mod media;
 mod notify;
 mod tray;

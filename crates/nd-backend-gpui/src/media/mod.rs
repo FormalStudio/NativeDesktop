@@ -7,6 +7,7 @@
 mod chat;
 mod equalizer;
 pub(crate) mod image;
+pub(crate) mod image_view;
 mod lyrics;
 pub(crate) mod paint;
 mod seek;
@@ -18,8 +19,8 @@ pub(crate) use video::released as video_released;
 use std::any::TypeId;
 
 use nd_components::{
-    AvatarKind, ChatBubbleKind, EqualizerKind, IconKind, IconProps, ImageKind, LyricsKind, SeekBarKind, SeekBarProps,
-    ShelfKind, VideoKind,
+    AvatarKind, ChatBubbleKind, EqualizerKind, IconKind, IconProps, ImageKind, ImageViewKind, LyricsKind, SeekBarKind,
+    SeekBarProps, ShelfKind, VideoKind,
 };
 use nd_core::NodeId;
 use nd_core::time::Instant;
@@ -57,6 +58,8 @@ impl Build<'_> {
         let props = &node.props;
         let element = if is::<ImageKind>(kind) {
             image::image(self, id, props.downcast_ref()?, &marks, window, cx)
+        } else if is::<ImageViewKind>(kind) {
+            image_view::image_view(self, id, props.downcast_ref()?, window, cx)
         } else if is::<SeekBarKind>(kind) {
             seek::seek_bar(self, id, props.downcast_ref()?, &marks, window, cx)
         } else if is::<LyricsKind>(kind) {
@@ -94,8 +97,12 @@ impl Build<'_> {
 
 impl GpuiBackend {
     /// What a drawn media node shows that its props do not say: the seek bar's position while
-    /// the user drags it.
+    /// the user drags it, an image view's zoom.
     pub(crate) fn probe_media(&self, node: NodeId, probe: &mut nd_ui::semantics::Probe) {
+        if let Some(value) = self.image_view_value(node) {
+            probe.value = Some(value);
+            return;
+        }
         let Ok(state) = self.state.try_borrow() else { return };
         let Some(props) = state.nodes.get(&node).and_then(|n| n.props.downcast_ref::<SeekBarProps>()) else {
             return;

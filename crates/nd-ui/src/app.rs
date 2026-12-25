@@ -204,6 +204,8 @@ enum Deferred {
     /// The element id to focus.
     Focus(String),
     Close,
+    /// Tied to no window.
+    Call(Box<dyn FnOnce(&mut App)>),
 }
 
 /// How deep actions dispatched by actions go before it is a loop. One action may dispatch any
@@ -524,6 +526,7 @@ impl App {
                 self.focus_now(window, &id);
             }
             Some((_, Deferred::Close)) => self.close_now(window),
+            Some((_, Deferred::Call(f))) => f(self),
             None => {}
         }
         true
@@ -746,6 +749,12 @@ impl App {
     pub fn node_with_id(&self, window: WindowId, id: &str) -> Option<(NodeId, Option<nd_core::Rect>)> {
         let (node, frame) = self.windows.get(&window)?.tree.as_ref()?.keyed(id)?;
         Some((node, frame.or_else(|| self.backend.layout_frame(node))))
+    }
+
+    /// Where the element given `.id(id)` is drawn, in the window content's coordinates: what a
+    /// pointer event's position counts from it with. `None` until it is laid out.
+    pub fn bounds_of(&self, window: WindowId, id: &str) -> Option<nd_core::Rect> {
+        self.backend.probe(self.node_with_id(window, id)?.0).bounds
     }
 
     /// Moves the window's focus to the element given `.id(id)`, or to its first focusable
@@ -1032,6 +1041,13 @@ impl App {
         assert!(self.moved.insert(id), "{id:?} is rendered in two windows");
         let frame = self.frames;
         self.windows.get_mut(&window)?.tree.as_mut()?.lift(id, frame)
+    }
+
+    /// Calls `f` once no entity is being updated any more, or now when none is: for telling an
+    /// app's handler what happened, which may well update the entity that tells it.
+    pub fn defer(&mut self, f: impl FnOnce(&mut App) + 'static) {
+        self.deferred.push_back((WindowId(0), Deferred::Call(Box::new(f))));
+        self.flush_effects();
     }
 
     /// Closes the window, and the [`Floating`](crate::WindowKind::Floating) ones over it.

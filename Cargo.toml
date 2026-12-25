@@ -16,6 +16,8 @@ nd-core = { path = "crates/nd-core" }
 nd-diag = { path = "crates/nd-diag" }
 nd-adwaita = { path = "crates/nd-adwaita" }
 nd-gesture = { path = "crates/nd-gesture" }
+nd-helper = { path = "crates/nd-helper" }
+nd-media = { path = "crates/nd-media" }
 nd-gpui = { path = "crates/nd-gpui" }
 nd-macros = { path = "crates/nd-macros" }
 nd-ui = { path = "crates/nd-ui" }
@@ -37,6 +39,7 @@ nd-config = { path = "crates/nd-config" }
 nd-terminal = { path = "crates/nd-terminal" }
 nd-system = { path = "crates/nd-system" }
 nd-webview = { path = "crates/nd-webview" }
+nd-preview = { path = "crates/nd-preview" }
 nd-cef = { path = "crates/nd-cef" }
 nd-docs = { path = "crates/nd-docs" }
 serde = { version = "1.0.229", features = ["derive"] }

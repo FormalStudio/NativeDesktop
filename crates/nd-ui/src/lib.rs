@@ -37,9 +37,9 @@ pub use drag::{
 };
 pub use element::{
     AnyElement, Bezel, Button, ButtonProps, ButtonVariant, ClickEvent, DispatchProps, Div, DivProps, HeroFrom,
-    HeroPart, HoverChanged, InteractiveElement, IntoElement, Key, NativeElement, ParentElement, PressChanged, Resized,
-    RootProps, Scope, ScrollbarPolicy, Text, TextProps, WindowControls, WindowControlsProps, button, deferred, div,
-    drag_region, h_flex, rich_text, text, v_flex, window_controls,
+    HeroPart, HoverChanged, InteractiveElement, IntoElement, Key, NativeElement, ParentElement, PointerMoved,
+    PressChanged, Resized, RootProps, Scope, ScrollbarPolicy, Text, TextProps, WindowControls, WindowControlsProps,
+    button, deferred, div, drag_region, h_flex, rich_text, text, v_flex, window_controls,
 };
 pub use layout::with_titlebar_insets;
 pub use nd_core::semantic::{Role, SemanticNode, SemanticTree, SemanticWindow};

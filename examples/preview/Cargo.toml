@@ -1,0 +1,25 @@
+[package]
+name = "preview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# The GPUI backend on macOS, picked with `ND_BACKEND=gpui`.
+gpui = ["nd/gpui"]
+
+[dependencies]
+nd = { path = "../../crates/nd", features = ["preview"] }
+
+[dev-dependencies]
+nd = { path = "../../crates/nd", features = ["audit"] }
+
+[build-dependencies]
+nd = { path = "../../crates/nd", default-features = false, features = ["build"] }
+
+# Tier 2: the appearance audit (`nd::audit`) over the window, light, dark and matugen.
+[[test]]
+name = "appearance"
+harness = false

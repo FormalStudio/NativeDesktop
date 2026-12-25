@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, OnceLock};
 
 use libloading::Library;
+use nd_media::Guard;
 
 use super::{Command, Event, Frame, Shared, fit_size};
 
@@ -212,6 +213,7 @@ impl Gst {
 }
 
 pub(super) fn open(source: &str, shared: Arc<Shared>) -> Result<Sender<Command>, String> {
+    nd_media::check(source)?;
     let gst = gst()?;
     let uri = gst.uri(source)?;
     let (tx, rx) = channel();
@@ -230,6 +232,8 @@ pub(super) fn open(source: &str, shared: Arc<Shared>) -> Result<Sender<Command>,
 struct Pipeline {
     gst: &'static Gst,
     playbin: Obj,
+    /// For a local file.
+    guard: Option<Guard>,
     fit_filter: Obj,
     frames: Obj,
     bus: Obj,
@@ -287,6 +291,7 @@ impl Pipeline {
             let mut p = Pipeline {
                 gst,
                 playbin,
+                guard: None,
                 fit_filter: ptr::null_mut(),
                 frames: ptr::null_mut(),
                 bus: (gst.element_get_bus)(playbin),
@@ -298,6 +303,9 @@ impl Pipeline {
                 prerolled: false,
                 ended: false,
             };
+            if uri.to_bytes().starts_with(b"file:") {
+                p.guard = Some(Guard::new(playbin)?);
+            }
             let mut error = ptr::null_mut();
             let sink = (gst.parse_bin_from_description)(SINK.as_ptr(), 1, &mut error);
             if sink.is_null() {
@@ -330,6 +338,11 @@ impl Pipeline {
                 }
                 Command::Muted(muted) => {
                     (gst.object_set)(self.playbin, c"mute".as_ptr(), c_int::from(muted), ptr::null::<c_char>())
+                }
+                Command::Volume(volume) => {
+                    // The property is a linear gain; loudness is heard as about its cube root.
+                    let gain = f64::from(volume).powi(3);
+                    (gst.object_set)(self.playbin, c"volume".as_ptr(), gain, ptr::null::<c_char>())
                 }
                 Command::Looping(looping) => self.looping = looping,
                 Command::Seek(seconds) => {
@@ -386,6 +399,9 @@ impl Pipeline {
 
     fn bus(&mut self, shared: &Shared) -> Result<(), String> {
         let gst = self.gst;
+        if let Some(why) = self.guard.as_ref().and_then(Guard::refusal) {
+            return Err(why.into());
+        }
         loop {
             // SAFETY: a live bus; a popped message is ours to unref.
             let message =
@@ -487,5 +503,64 @@ impl Pipeline {
             (gst.buffer_unmap)(buffer, &mut map);
             frame
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+
+    use futures::channel::mpsc::unbounded;
+
+    use super::*;
+
+    /// A file that would have the player call `listener`, and whether it was called.
+    fn plays(head: &[u8]) -> (Vec<String>, bool) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mp4");
+        let list = format!(
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nhttp://127.0.0.1:{port}/a.ts\n#EXT-X-ENDLIST\n"
+        );
+        std::fs::write(&path, [head, list.as_bytes()].concat()).unwrap();
+        let (events, mut heard) = unbounded();
+        let shared = Arc::new(Shared { frame: Mutex::new(None), pending: AtomicBool::new(false), events });
+        let commands = open(path.to_str().unwrap(), shared);
+        let mut errors: Vec<String> = commands.as_ref().err().cloned().into_iter().collect();
+        if let Ok(commands) = &commands {
+            let _ = commands.send(Command::Playing(true));
+        }
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut called = false;
+        while Instant::now() < end && !called && errors.is_empty() {
+            called = listener.accept().is_ok();
+            if let Ok(Event::Failed(error)) = heard.try_recv() {
+                errors.push(error);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        (errors, called || listener.accept().is_ok())
+    }
+
+    #[test]
+    fn a_playlist_named_as_a_video_asks_for_nothing() {
+        let (errors, called) = plays(b"");
+        assert!(!called && errors.len() == 1, "{errors:?}");
+    }
+
+    /// GStreamer takes the tag off and then finds the list.
+    #[test]
+    fn a_playlist_behind_a_tag_asks_for_nothing() {
+        if gst().is_err() {
+            return;
+        }
+        let (errors, called) = plays(b"ID3\x04\0\0\0\0\0\0");
+        assert!(!called && errors.len() == 1, "{errors:?}");
     }
 }

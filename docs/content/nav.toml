@@ -33,6 +33,7 @@ pages = [
   "guides/windows-and-tabs",
   "guides/private-windows",
   "guides/webview",
+  "guides/preview",
   "guides/terminal",
   "guides/system",
   "guides/live-activities",
