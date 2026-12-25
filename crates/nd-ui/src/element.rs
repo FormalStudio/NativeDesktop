@@ -895,10 +895,10 @@ impl Div {
     /// given in [`Dropped::destination`](crate::Dropped::destination), the one on screen, and never look
     /// up where the window is: that can have changed since the user saw it.
     ///
-    /// The element takes a drop only under the name it was last painted with, outlined or not. An element
-    /// whose destination can change must have a name: without one, nd takes it to lead to one place, and
-    /// it gets drops while its window waits to be drawn again, unless it is outlined
-    /// ([`Div::outline_drops`]). An empty name is none.
+    /// The element, outlined or not, takes a drop only if the screen showed it at the pointer as the button
+    /// went up, under the name it has now. An element whose destination can change must have a name: without
+    /// one, nd takes it to lead to one place, and it gets drops while its window waits to be drawn again,
+    /// unless it is outlined ([`Div::outline_drops`]). An empty name is none.
     pub fn drop_destination(mut self, id: impl Into<SharedString>) -> Self {
         self.drag.destination = Some(id.into());
         self

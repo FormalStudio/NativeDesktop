@@ -24,7 +24,7 @@ use nd_core::{NodeId, Point, Rect, Size, WindowId};
 use nd_gesture::{GesturePhase, KeyModifiers};
 use nd_gpui::gpui::SharedString;
 
-use crate::backend::DropRelease;
+use crate::backend::{DropRelease, PaintedTarget};
 use crate::events::EventQueue;
 use crate::{App, Window};
 
@@ -617,19 +617,34 @@ impl App {
 
     /// Where a release drops, and whether that is what the screen showed. `under` is what is under the
     /// pointer now. `Err` when the drop is refused.
-    fn release_target(&self, release: DropRelease, under: Option<Target>, item: &DragItem) -> Result<Landing, ()> {
+    fn release_target(
+        &self,
+        release: DropRelease,
+        (window, under): (Option<WindowId>, Option<Target>),
+        item: &DragItem,
+        source: Option<NodeId>,
+    ) -> Result<Landing, ()> {
         let tree_of = |node: NodeId| {
             self.windows.iter().find_map(|(w, s)| s.tree.as_ref().filter(|t| !t.gone(node)).map(|tree| (*w, tree)))
         };
         let renamed = |node: NodeId, slot: Option<&DropSlot>| {
             // An item is itself wherever its list leads.
             let whole = slot.is_none_or(|slot| slot.on.is_none());
-            let shown = release.names.iter().find(|(named, _)| *named == node).map(|(_, name)| name);
-            whole && tree_of(node).is_some_and(|(_, tree)| tree.drop_destination(node).as_ref() != shown)
+            let shown = release.painted.iter().find(|p| p.node == node).and_then(|p| p.target.name.clone());
+            whole && tree_of(node).is_some_and(|(_, tree)| tree.drop_destination(node) != shown)
         };
         let node = under.as_ref().map(|(_, node, _)| *node);
+        // What was on top there on screen, as `target_of` finds what is now.
+        let own = |node: NodeId| source.is_some_and(|s| tree_of(node).is_some_and(|(_, tree)| tree.within(node, s)));
+        let shown =
+            |p: &&PaintedTarget| Some(p.window) == window && p.target.kinds.contains(&item.kind) && !own(p.node);
+        let top = release.painted.iter().find(shown);
+        let named = top.is_some_and(|p| p.target.name.is_some())
+            || node.is_some_and(|n| tree_of(n).is_some_and(|(_, tree)| tree.drop_destination(n).is_some()));
+        // A name stands for one place, and the drop was on another.
+        let strayed = named && top.map(|p| p.node) != node;
         if let Some((node, slot)) =
-            release.seen.iter().find(|(seen, _)| Some(*seen) == node).or(release.marked.as_ref()).cloned()
+            release.seen.iter().find(|(seen, _)| Some(*seen) == node && !strayed).or(release.marked.as_ref()).cloned()
         {
             return match tree_of(node) {
                 Some((w, tree))
@@ -643,6 +658,7 @@ impl App {
             };
         }
         match under {
+            _ if strayed => Err(()),
             Some((_, node, slot)) if renamed(node, slot.as_ref()) => Err(()),
             Some((_, node, slot)) if slot.is_some() || tree_of(node).is_some_and(|(_, t)| t.outlines(node)) => Err(()),
             under => Ok((under, false)),
@@ -661,7 +677,11 @@ impl App {
         let Some(session) = self.drag.as_ref() else { return false };
         let refused = session.refused.zip(session.last).map(|(node, (w, _))| (w, node, None));
         let under = session.over.map(|(w, node)| (w, node, session.slot.clone())).or(refused);
-        let Ok((target, shown)) = self.release_target(release, under, &session.item) else { return true };
+        let window = under.as_ref().map(|(w, ..)| *w).or(session.last.map(|(w, _)| w));
+        let source = window.and_then(|w| self.own_source(w, session));
+        let Ok((target, shown)) = self.release_target(release, (window, under), &session.item, source) else {
+            return true;
+        };
         if !shown {
             return self.drag_refused();
         }
@@ -763,7 +783,7 @@ impl App {
             (window, node, slot)
         });
         let hit = match release {
-            Some(release) => self.release_target(release, hit, &item),
+            Some(release) => self.release_target(release, (Some(window), hit), &item, None),
             None => Ok((hit, false)),
         };
         let unseen = unseen && !matches!(hit, Ok((_, true)));
@@ -1124,11 +1144,14 @@ impl App {
     /// with `at` from its top-left.
     fn target_at(&self, window: WindowId, at: Point) -> Option<(NodeId, Point)> {
         let session = self.drag.as_ref()?;
+        self.target_of(window, at, &session.item.kind, self.own_source(window, session))
+    }
+
+    /// The element in `window` that the drag is of. A list is a target of its own rows; an element is no
+    /// target of its own drag.
+    fn own_source(&self, window: WindowId, session: &Session) -> Option<NodeId> {
         let tree = self.windows.get(&window)?.tree.as_ref()?;
-        // A list is a target of its own rows; an element is no target of its own drag.
-        let source =
-            (session.source_window == window && tree.drag_item(session.source).is_some()).then_some(session.source);
-        self.target_of(window, at, &session.item.kind, source)
+        (session.source_window == window && tree.drag_item(session.source).is_some()).then_some(session.source)
     }
 
     fn target_of(&self, window: WindowId, at: Point, kind: &str, source: Option<NodeId>) -> Option<(NodeId, Point)> {

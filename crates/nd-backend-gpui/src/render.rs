@@ -17,11 +17,11 @@ use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, AnyElement, App, Bounds, ContentMask, Decorations, ElementId, FontFeatures, FontWeight, GlobalElementId,
     Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Refineable, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, WindowControlArea, div, px,
+    Pixels, Refineable, StatefulInteractiveElement, StyleRefinement, Styled, WindowControlArea, div, px,
 };
 use nd_theme::color::{over, with_alpha};
 use nd_theme::{Ground, Preset, Theme, ThemeRefinement, ThemeRegistry};
-use nd_ui::backend::NodeKind;
+use nd_ui::backend::{DropTarget, NodeKind, PaintedTarget};
 use nd_ui::overlay::Overlay;
 use nd_ui::semantics::{Paint, PaintKind};
 use nd_ui::surface::NativeSurface;
@@ -81,9 +81,8 @@ pub(crate) struct Layouts {
     pub outlined: Option<NodeId>,
     /// The one a paint outlined.
     pub outline_shown: Option<(NodeId, Shown)>,
-    /// What elements call the place their drops go to, and what they did in their last paint.
-    pub names: HashMap<NodeId, SharedString>,
-    pub names_shown: HashMap<NodeId, (Shown, SharedString)>,
+    /// What takes drops, for the next paint.
+    pub targets: HashMap<NodeId, Rc<DropTarget>>,
     /// What the screen showed at the release of a drag that nd has yet to hear of. No frame of nd's
     /// runs until then: it would scroll, open or replace what the drop is on.
     pub release: Option<Released>,
@@ -185,8 +184,8 @@ pub(crate) struct Released {
     pub seen: Vec<Place>,
     /// What was marked.
     pub marked: Option<Place>,
-    /// See [`nd_ui::backend::DropRelease::names`].
-    pub names: Vec<(NodeId, SharedString)>,
+    /// See [`nd_ui::backend::DropRelease::painted`].
+    pub painted: Vec<PaintedTarget>,
 }
 
 /// Somewhere to drop, by what is there rather than where that was.
@@ -211,6 +210,16 @@ pub(crate) enum Place {
         node: NodeId,
         slot: DropSlot,
     },
+}
+
+impl Place {
+    pub(crate) fn node(&self) -> NodeId {
+        match self {
+            Place::Whole(node) | Place::Row { node, .. } | Place::Source { node, .. } | Place::Tab { node, .. } => {
+                *node
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -258,8 +267,7 @@ impl Layouts {
 
     pub(crate) fn forget(&mut self, node: NodeId) {
         self.outline_shown.take_if(|(shown, _)| *shown == node);
-        self.names.remove(&node);
-        self.names_shown.remove(&node);
+        self.targets.remove(&node);
         self.nodes.remove(&node);
         self.spots.remove(&node);
     }
@@ -396,12 +404,8 @@ impl gpui::Element for Tracked {
         {
             let mut laid = self.laid.borrow_mut();
             laid.spots.insert(self.node, spot);
-            match laid.names.get(&self.node).cloned() {
-                Some(name) => {
-                    let shown = laid.shown(window);
-                    laid.names_shown.insert(self.node, (shown, name));
-                }
-                None => drop(laid.names_shown.remove(&self.node)),
+            if let Some(target) = laid.targets.get(&self.node) {
+                crate::occlusion::paint_target(window, spot, target.clone());
             }
         }
         self.inner.paint(window, cx);

@@ -205,9 +205,25 @@ pub struct DropRelease {
     pub seen: Vec<(NodeId, Option<crate::DropSlot>)>,
     /// Else the drop goes to this node, or this place in it: it was marked.
     pub marked: Option<(NodeId, Option<crate::DropSlot>)>,
-    /// The nodes on screen that name where their drops go, each with the name it was painted with
-    /// ([`Backend::drop_name`]). One that goes by another name now takes no drop as a whole.
-    pub names: Vec<(NodeId, SharedString)>,
+    /// The targets painted under the pointer, topmost first, also those that have left the tree since,
+    /// and last the marked one if the pointer strayed from it.
+    pub painted: Vec<PaintedTarget>,
+}
+
+/// A drop target as a paint showed it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaintedTarget {
+    pub window: WindowId,
+    pub node: NodeId,
+    pub target: Rc<DropTarget>,
+}
+
+/// What a node takes drops of, and what it calls the place they go to
+/// ([`Div::drop_destination`](crate::Div::drop_destination)).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropTarget {
+    pub kinds: Vec<SharedString>,
+    pub name: Option<SharedString>,
 }
 
 /// A window-level request from the app, outside any transaction.
@@ -398,10 +414,9 @@ pub trait Backend: Any {
     /// Outlines the node, which a drag would drop on as a whole, and nothing else.
     fn drop_outline(&mut self, _node: Option<NodeId>) {}
 
-    /// Names where drops on `node` go ([`Div::drop_destination`](crate::Div::drop_destination)). A
-    /// backend whose paints come after its transactions keeps the name each paint had, for
-    /// [`DropRelease::names`].
-    fn drop_name(&mut self, _node: NodeId, _name: Option<SharedString>) {}
+    /// Whether `node` takes drops, and which. A backend whose paints come after its transactions keeps
+    /// what each paint showed, for [`DropRelease::painted`].
+    fn drop_target(&mut self, _node: NodeId, _target: Option<Rc<DropTarget>>) {}
 
     /// What the app that files over `window` come from agreed to, with these keys held. `None` where
     /// the platform does not say.

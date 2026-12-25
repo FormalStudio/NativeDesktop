@@ -21,7 +21,7 @@ use nd_components::{
 };
 use nd_gpui::gpui::{
     ExternalPaths, FileDropEvent, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, point,
+    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
 };
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
 use nd_ui::backend::WindowCommand;
@@ -2151,6 +2151,197 @@ fn a_folder_renamed_under_the_pointer_takes_drops_once_drawn() {
     }
 }
 
+/// How folders that each have a name, and no outline, lie in a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lie {
+    Column,
+    List,
+    Scroll,
+    /// `/0` in `/1`.
+    Nested,
+}
+
+struct Folders {
+    lie: Lie,
+    order: Vec<u32>,
+    list: ListState<u32>,
+    log: Log,
+}
+
+impl Render for Folders {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let log = self.log.clone();
+        let folder = move |k: u32| {
+            let log = log.clone();
+            let d = div().id(format!("folder-{k}")).w_full().h(px(60.)).flex_none();
+            d.accepts_drops([DragItem::FILES]).drop_destination(format!("/{k}")).on_drop(move |e: &Dropped, _, _| {
+                log.borrow_mut().push(e.destination.as_deref().unwrap_or("?").into());
+            })
+        };
+        let folders = self.order.iter().map(|k| folder(*k));
+        match self.lie {
+            Lie::Column => v_flex().size_full().children(folders).into_any_element(),
+            Lie::Scroll => v_flex().id("rows").size_full().overflow_y_scroll().children(folders).into_any_element(),
+            Lie::List => list("rows", &self.list, move |k: u32, _, _| folder(k)).size_full().into_any_element(),
+            Lie::Nested => {
+                let inner = self.order.contains(&0).then(|| folder(0));
+                folder(1).h_full().children(inner).into_any_element()
+            }
+        }
+    }
+}
+
+/// Another folder is under the pointer by the time nd handles a release: it takes no drop that was on
+/// the one the screen showed there, whether or not the window was drawn in between.
+fn a_drop_never_goes_to_the_neighbour_of_the_folder_on_screen() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Change {
+        Nothing,
+        Swap,
+        Remove,
+        Scroll,
+    }
+    use Change::*;
+    let lies: [(Lie, &[Change]); 4] = [
+        (Lie::Column, &[Nothing, Swap, Remove]),
+        (Lie::List, &[Nothing, Swap, Remove, Scroll]),
+        (Lie::Scroll, &[Nothing, Swap, Remove, Scroll]),
+        (Lie::Nested, &[Nothing, Remove]),
+    ];
+    let mut wrong = Vec::new();
+    for (lie, change) in lies.into_iter().flat_map(|(lie, changes)| changes.iter().map(move |c| (lie, *c))) {
+        // Whether nd's frame, which moves the folders, comes before the release, and the draws between that
+        // and nd: none for files that have no names yet, which nd takes before anything is drawn.
+        for (framed, draws) in [(false, Some(0)), (false, Some(1)), (true, Some(1)), (true, None)] {
+            if framed && change == Nothing {
+                continue;
+            }
+            let order: Vec<u32> = if matches!(lie, Lie::Column | Lie::Nested) { vec![0, 1] } else { (0..20).collect() };
+            let (mut r, view) = open_root(Log::default(), WindowOptions::main("folders"), move |cx, log| {
+                let mut list = ListState::new(cx);
+                list.set_items(order.clone(), cx);
+                Folders { lie, order, list, log }
+            });
+            r.drag_over((40., 40.));
+            let handle = r.host.window_handle(r.window).expect("gpui window");
+            let send = |cx: &mut nd_gpui::gpui::App, event| {
+                let _ = handle.update(cx, |_, window, cx| window.dispatch_event(event, cx));
+            };
+            undrawn(&mut r.cx, |cx| {
+                match change {
+                    Nothing => {}
+                    Swap | Remove => r.host.update(cx, |app| {
+                        view.update(app, |view, cx| {
+                            match change {
+                                Swap => view.order.swap(0, 1),
+                                _ => drop(view.order.remove(0)),
+                            }
+                            view.list.set_items(view.order.clone(), cx);
+                            cx.notify();
+                        });
+                        if framed {
+                            app.drain_events();
+                            app.frame();
+                        }
+                    }),
+                    Scroll => {
+                        let wheel = ScrollEvent {
+                            position: point(px(40.), px(40.)),
+                            delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+                            modifiers: Modifiers::none(),
+                            touch_phase: TouchPhase::Moved,
+                            source: ScrollSource::Pointer,
+                        };
+                        send(cx, PlatformInput::Scroll(wheel));
+                        if framed {
+                            r.host.pump(cx);
+                        }
+                    }
+                }
+                let position = point(px(40.), px(20.));
+                let modifiers = Modifiers::none();
+                let events = match draws {
+                    Some(_) => vec![FileDropEvent::Pending { position }, FileDropEvent::Submit { position }],
+                    None => vec![
+                        FileDropEvent::Exited,
+                        FileDropEvent::Awaited(Some((position, modifiers))),
+                        FileDropEvent::Held { position, modifiers },
+                    ],
+                };
+                for event in events {
+                    send(cx, PlatformInput::FileDrop(event));
+                }
+                if draws.is_none() {
+                    r.host.pump(cx);
+                }
+                for _ in 0..draws.unwrap_or(0) {
+                    std::thread::sleep(Duration::from_millis(16));
+                    r.host.draw(cx);
+                }
+            });
+            frames(&mut r.cx, &r.host, 3);
+            if draws.is_none() {
+                r.arrive();
+            }
+            let heard = r.take();
+            if !(heard == ["/0"] || heard.is_empty() && change != Nothing) {
+                wrong.push(format!("{lie:?}, {change:?}, framed: {framed}, draws: {draws:?}: {heard:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Folder `/0` in `/1`, which fades out when it goes.
+struct Fades {
+    shown: bool,
+    log: Log,
+}
+
+impl Render for Fades {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let folder = |k: u32| {
+            let log = self.log.clone();
+            let d = div().id(format!("folder-{k}")).w_full().accepts_drops([DragItem::FILES]);
+            d.drop_destination(format!("/{k}")).on_drop(move |e: &Dropped, _, _| {
+                log.borrow_mut().push(e.destination.as_deref().unwrap_or("?").into());
+            })
+        };
+        let slow = nd_ui::Animation::linear(Duration::from_secs(60));
+        let over = folder(0).absolute().top_0().left_0().h(px(60.)).animate(slow).exit_to(|pose| pose.opacity(0.));
+        folder(1).relative().h_full().children(self.shown.then_some(over))
+    }
+}
+
+/// A folder that fades out lets drops through to what is under it once the screen shows it fading, and
+/// takes them again when it is back.
+fn a_folder_that_fades_out_is_no_target() {
+    let (mut r, view) = open_root(Log::default(), WindowOptions::main("fades"), |_, log| Fades { shown: true, log });
+    let show = |r: &mut Rig, shown: bool| {
+        r.cx.update(|cx| {
+            r.host.update(cx, |app| {
+                view.update(app, |view, cx| {
+                    view.shown = shown;
+                    cx.notify();
+                })
+            })
+        });
+        frames(&mut r.cx, &r.host, 6);
+    };
+    let to = (40., 20.);
+    r.drag_over(to);
+    r.let_go(to);
+    assert_eq!(r.take(), ["/0"]);
+    show(&mut r, false);
+    r.drag_over(to);
+    r.let_go(to);
+    assert_eq!(r.take(), ["/1"], "fading");
+    show(&mut r, true);
+    r.drag_over(to);
+    r.let_go(to);
+    assert_eq!(r.take(), ["/0"], "back");
+}
+
 struct Keys(Log);
 
 impl Render for Keys {
@@ -2234,6 +2425,11 @@ fn main() {
             "gpui_drops::a_folder_renamed_under_the_pointer_takes_drops_once_drawn",
             a_folder_renamed_under_the_pointer_takes_drops_once_drawn,
         ),
+        (
+            "gpui_drops::a_drop_never_goes_to_the_neighbour_of_the_folder_on_screen",
+            a_drop_never_goes_to_the_neighbour_of_the_folder_on_screen,
+        ),
+        ("gpui_drops::a_folder_that_fades_out_is_no_target", a_folder_that_fades_out_is_no_target),
         ("gpui_drops::a_drop_has_the_keys_of_its_release", a_drop_has_the_keys_of_its_release),
         ("gpui_drops::a_drag_scrolls_a_source_list_in_every_look", a_drag_scrolls_a_source_list_in_every_look),
         (

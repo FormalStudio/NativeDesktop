@@ -17,7 +17,7 @@ use nd_gpui::taffy::{self, TaffyTree, prelude::TaffyMaxContent};
 
 use crate::animation::{self, Animation, MotionSpec, MotionState, MotionTokens, Pose, Transform, Values};
 use crate::app::{AnyView, App, EntityId};
-use crate::backend::{AvailableSpace, Backend, BoundaryInsets, Constraint, NodeKind, Props, PropsPatch};
+use crate::backend::{AvailableSpace, Backend, BoundaryInsets, Constraint, DropTarget, NodeKind, Props, PropsPatch};
 use crate::canvas::{self, CanvasProps, PaintFn};
 use crate::dispatch::DispatchTree;
 use crate::element::{AnyElement, DispatchProps, DivProps, Element, Handler, HeroPart, Key, NodeElement, RootProps};
@@ -574,6 +574,20 @@ impl Tree {
     /// What `node` calls the place its drops go to (`.drop_destination()`). An empty name is none.
     pub(crate) fn drop_destination(&self, node: NodeId) -> Option<SharedString> {
         self.nodes.get(&node)?.drag.destination.clone().filter(|name| !name.is_empty())
+    }
+
+    /// `node` as a target of drags. One on its way out is none.
+    fn drop_target(&self, node: NodeId) -> Option<DropTarget> {
+        let kinds = self.nodes.get(&node).filter(|_| !self.inert.contains(&node))?.drag.accepts.clone();
+        (!kinds.is_empty()).then(|| DropTarget { kinds, name: self.drop_destination(node) })
+    }
+
+    /// Tells the backend what target `node` is now, if it `was` another.
+    fn push_drop_target(&mut self, node: NodeId, was: Option<DropTarget>) {
+        let target = self.drop_target(node);
+        if target != was {
+            self.tx.push(Op::DropTarget { node, target: target.map(Rc::new) });
+        }
     }
 
     pub(crate) fn accepts(&self, node: NodeId, kind: &str) -> bool {
@@ -1209,7 +1223,9 @@ impl Tree {
         self.retired.insert(n);
         let mut stack = vec![n];
         while let Some(c) = stack.pop() {
+            let target = self.drop_target(c);
             self.inert.insert(c);
+            self.push_drop_target(c, target);
             stack.extend(self.nodes[&c].native.iter().copied());
         }
         if self.dispatch.contains(n) {
@@ -1229,6 +1245,7 @@ impl Tree {
         let mut stack = vec![n];
         while let Some(c) = stack.pop() {
             self.inert.remove(&c);
+            self.push_drop_target(c, None);
             stack.extend(self.nodes[&c].native.iter().copied());
         }
     }
@@ -1477,9 +1494,7 @@ impl Tree {
                 drag: el.drag,
             },
         );
-        if let Some(name) = self.drop_destination(id) {
-            app.backend.drop_name(id, Some(name));
-        }
+        self.push_drop_target(id, None);
         let children: Vec<AnyElement> = el.children.into_iter().map(|c| c.resolve(window, app)).collect();
         let idents = idents(&children);
         let slots = children.into_iter().zip(idents).map(|(c, i)| self.mount(c, i, id, depth, window, app)).collect();
@@ -1747,15 +1762,12 @@ impl Tree {
             self.taffy.set_style(self.nodes[&n].taffy, style).expect("taffy node");
             self.needs_layout = true;
         }
-        let named = self.drop_destination(n);
+        let target = self.drop_target(n);
         let node = self.nodes.get_mut(&n).expect("node");
         node.handlers = el.handlers;
         node.dispatch = el.dispatch;
         node.drag = el.drag;
-        let name = self.drop_destination(n);
-        if name != named {
-            app.backend.drop_name(n, name);
-        }
+        self.push_drop_target(n, target);
         self.bind_dispatch(n);
         self.reconcile_children(n, el.children, depth, window, app);
     }
@@ -1975,6 +1987,8 @@ impl Tree {
                 self.animating.insert(n);
             }
             self.nodes.insert(n, node);
+            // One that was on its way out there is no target for the backend any more.
+            self.push_drop_target(n, None);
         }
         for n in moved {
             let children: Vec<taffy::NodeId> = self.nodes[&n].native.iter().map(|c| self.nodes[c].taffy).collect();

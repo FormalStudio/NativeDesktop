@@ -146,8 +146,9 @@ and the one it moves to.
 - `drop_destination` on an element or a list names where its drops go, such as a folder's path. A drop
   on an outlined target with a name no longer does nothing because the window was about to be drawn
   again, as long as the name stays the same. The handler gets it in `Dropped::destination` and must
-  drop there rather than look the folder up. A target, outlined or not, that has another name by the
-  release than on screen, or takes no files any more, gets no drop.
+  drop there rather than look the folder up. A target with a name, outlined or not, gets a drop only if
+  the screen showed it at the pointer as the button went up, under that name. One that came there since,
+  as its list scrolled or the folder above it went, gets none.
 
 - After a list, a table or a grid was scrolled, a click, a middle click, a swipe or a pinch on a row could
   go to a row that had left the view, and do nothing. Only what the window drew last takes input. A
