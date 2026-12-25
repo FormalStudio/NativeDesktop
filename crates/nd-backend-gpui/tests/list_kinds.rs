@@ -348,6 +348,21 @@ fn inset_content_lines_up_with_titles() {
         }
     }
 }
+
+/// Where a look has no gutter, a cell starts where its column's title does all the same.
+fn inset_cells_start_under_their_titles_on_every_look() {
+    for preset in [nd_theme::Preset::Fluent, nd_theme::Preset::MacOs, nd_theme::Preset::Plain] {
+        let (mut cx, host, window) = inset_view(true, false);
+        host.backend().set_theme(nd_theme::ThemeRegistry::new(preset));
+        frames(&mut cx, &host, 6);
+        let x = |id: &str| {
+            let node = host.read(|app| app.node_with_id(window, id).unwrap().0);
+            host.backend().bounds(node).unwrap().origin.x
+        };
+        assert_eq!((x("value-1-0"), x("value-1-1")), (6., 208. + 6.), "{preset:?}");
+    }
+}
+
 fn inset_rows_keep_separate_rounded_fills() {
     for table in [false, true] {
         let (mut cx, host, window) = inset_view(table, false);
@@ -1149,7 +1164,8 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
 }
 
 fn main() {
-    let tests: [(&str, fn()); 17] = [
+    let tests: [(&str, fn()); 18] = [
+        ("inset_cells_start_under_their_titles_on_every_look", inset_cells_start_under_their_titles_on_every_look),
         (
             "gate_m5::gpui_kinds::a_column_scrolls_into_view_in_the_frame_that_adds_it",
             a_column_scrolls_into_view_in_the_frame_that_adds_it,

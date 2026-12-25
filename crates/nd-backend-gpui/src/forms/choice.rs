@@ -58,6 +58,11 @@ fn arrows(sink: Sink, selected: usize, count: usize) -> impl Fn(&KeyDownEvent, &
     }
 }
 
+/// Focusable, and walked with the arrow keys.
+fn walked(element: gpui::Stateful<gpui::Div>, ctl: &Ctl, p: &SelectProps) -> gpui::Stateful<gpui::Div> {
+    pressable(element, ctl).on_key_down(arrows(ctl.sink.clone(), p.selected, p.options.len()))
+}
+
 fn name(p: &SelectProps) -> gpui::SharedString {
     p.label.clone().or_else(|| p.tooltip.clone()).unwrap_or_default()
 }
@@ -288,11 +293,7 @@ fn selector_bar(id: NodeId, p: &SelectProps, ctl: Ctl, b: &Build) -> gpui::AnyEl
         }
         bar = bar.child(item);
     }
-    let bar = if p.enabled {
-        bar.track_focus(ctl.focus()).on_key_down(arrows(ctl.sink.clone(), p.selected, p.options.len()))
-    } else {
-        bar.opacity(look.disabled_opacity)
-    };
+    let bar = if p.enabled { walked(bar, &ctl, p) } else { bar.opacity(look.disabled_opacity) };
     with_style(bar, &p.style).into_any_element()
 }
 
@@ -366,11 +367,7 @@ fn segmented(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &m
         }
         group = group.child(segment);
     }
-    let group = if p.enabled {
-        group.track_focus(ctl.focus()).on_key_down(arrows(ctl.sink.clone(), p.selected, p.options.len()))
-    } else {
-        group.opacity(look.disabled_opacity)
-    };
+    let group = if p.enabled { walked(group, &ctl, p) } else { group.opacity(look.disabled_opacity) };
     with_style(group, &p.style).into_any_element()
 }
 
@@ -420,11 +417,7 @@ fn radio(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
         }
         group = group.child(item);
     }
-    let group = if p.enabled {
-        pressable(group, &ctl).on_key_down(arrows(ctl.sink.clone(), p.selected, p.options.len()))
-    } else {
-        group.opacity(opacity)
-    };
+    let group = if p.enabled { walked(group, &ctl, p) } else { group.opacity(opacity) };
     with_style(group, &p.style).into_any_element()
 }
 

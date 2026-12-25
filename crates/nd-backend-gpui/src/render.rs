@@ -1299,7 +1299,9 @@ impl<'a> Build<'a> {
             fluent_pressed: fluent_rows.then_some(look.subtle_active),
         };
         let mut target = None;
-        let outer_cells = self.inset_cells.replace(gutter.is_some());
+        let is_table = matches!(props.kind, nd_virtual::ListKind::Table(_));
+        let outer_cells =
+            self.inset_cells.replace(gutter.is_some() || props.inset && is_table && theme.preset != Preset::Adwaita);
         let rows = node
             .children
             .iter()
@@ -1446,7 +1448,9 @@ impl<'a> Build<'a> {
         if self.inset_cells.get()
             && let Some(cell) = props.scope.as_ref().and_then(|scope| scope.get::<nd_virtual::CellTag>())
         {
-            style.padding.left = Some(crate::virtual_list::cell_leading(cell.0).into());
+            let is_adwaita = self.theme().preset == Preset::Adwaita;
+            let leading = if is_adwaita { crate::virtual_list::cell_leading(cell.0) } else { px(6.) };
+            style.padding.left = Some(leading.into());
             style.padding.right = Some(px(6.).into());
         }
         if let Some(surface) = surface {
