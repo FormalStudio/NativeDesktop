@@ -880,8 +880,9 @@ impl Div {
 
     /// What a drop of the item does here whatever keys are held, or `None` where the keys decide: a
     /// trash always moves. The pointer and the app the files come from then show it, and the drop's
-    /// modifiers ask for nothing else. Read in windows that
-    /// [take file moves](crate::WindowOptions::takes_file_moves), on Wayland and Windows.
+    /// modifiers ask for nothing else. On Linux and Windows it is read in windows that
+    /// [take file moves](crate::WindowOptions::takes_file_moves). On macOS, Option leaves nothing but a
+    /// copy to show.
     pub fn drop_action(mut self, f: impl Fn(&crate::DragItem) -> Option<crate::DropAction> + 'static) -> Self {
         self.drag.action = Some(Rc::new(move |item, _| f(item)));
         self

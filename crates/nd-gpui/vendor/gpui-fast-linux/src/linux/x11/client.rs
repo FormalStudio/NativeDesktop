@@ -60,10 +60,10 @@ use crate::linux::{
 use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
 
 use gpui::{
-    AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FrameRequestSource,
-    Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, PlatformDisplay,
-    PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
-    RequestFrameOptions, ScrollDelta, Size, TouchPhase, WindowButtonLayout, WindowParams,
+    AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropAction, FileDropEvent,
+    FrameRequestSource, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels,
+    PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow,
+    Point, RequestFrameOptions, ScrollDelta, Size, TouchPhase, WindowButtonLayout, WindowParams,
     WindowVisibility, point, px,
 };
 use gpui_wgpu::{CompositorGpuHint, GpuContext};
@@ -158,6 +158,40 @@ pub struct Xdnd {
     drag_type: u32,
     retrieved: bool,
     position: Point<Pixels>,
+    /// The window the drag is over, once it has said where.
+    window: Option<xproto::Window>,
+    takes_moves: bool,
+    /// The source asked for a move, as the keys held in it say.
+    asks_move: bool,
+    /// What a drop where the drag is does, whatever the keys.
+    action: Option<FileDropAction>,
+    /// What the source last heard a drop does.
+    told: Option<FileDropAction>,
+    /// The window has heard that the drop is to copy, as [`FileDropEvent::Modifiers`] says it.
+    copies: bool,
+}
+
+impl Xdnd {
+    /// What a drop does now.
+    fn does(&self) -> FileDropAction {
+        match self.action {
+            _ if !self.takes_moves => FileDropAction::Copy,
+            Some(action) => action,
+            None if self.asks_move => FileDropAction::Move,
+            None => FileDropAction::Copy,
+        }
+    }
+
+    /// The keys that stands for, when that is news to the window.
+    fn keys(&mut self) -> Option<PlatformInput> {
+        let copies = self.takes_moves && self.does() == FileDropAction::Copy;
+        let modifiers = Modifiers {
+            control: copies,
+            ..Modifiers::default()
+        };
+        (std::mem::replace(&mut self.copies, copies) != copies)
+            .then_some(PlatformInput::FileDrop(FileDropEvent::Modifiers(modifiers)))
+    }
 }
 
 #[derive(Debug)]
@@ -276,6 +310,22 @@ impl X11ClientStatePtr {
             state.cursor_hidden_window = None;
         }
         state.cursor_styles.remove(&x_window);
+    }
+
+    /// What a drop on the window does where the drag is now, or `None` where the keys decide. The
+    /// source hears it at once: it says no more while the pointer rests.
+    pub fn set_file_drop_action(&self, x_window: xproto::Window, action: Option<FileDropAction>) {
+        let Some(client) = self.get_client() else {
+            return;
+        };
+        let mut state = client.0.borrow_mut();
+        if state.xdnd_state.window != Some(x_window) {
+            return;
+        }
+        state.xdnd_state.action = action;
+        if state.xdnd_state.told != Some(state.xdnd_state.does()) {
+            state.answer_drag(x_window);
+        }
     }
 
     pub fn update_ime_position(&self, bounds: Bounds<Pixels>) {
@@ -987,26 +1037,37 @@ impl X11Client {
                         )
                         .log_err();
                     }
-                    xdnd_send_status(
-                        &state.xcb_connection,
-                        &state.atoms,
-                        event.window,
-                        state.xdnd_state.other_window,
-                        arg4,
-                    );
+                    state.xdnd_state.window = Some(event.window);
+                    state.xdnd_state.takes_moves = window.state.borrow().takes_file_moves;
+                    state.xdnd_state.asks_move = arg4 == state.atoms.XdndActionMove;
+                    state.answer_drag(event.window);
+                    let keys = state.xdnd_state.keys();
                     let position = state.xdnd_state.position;
                     drop(state);
+                    if let Some(keys) = keys {
+                        window.handle_input(keys);
+                    }
                     window
                         .handle_input(PlatformInput::FileDrop(FileDropEvent::Pending { position }));
                 } else if event.type_ == state.atoms.XdndDrop {
+                    // A source deletes what it hears was moved, and the window moves the files itself.
+                    let action = match state.xdnd_state.does() {
+                        FileDropAction::Copy => state.atoms.XdndActionCopy,
+                        FileDropAction::Move => x11rb::NONE,
+                    };
                     xdnd_send_finished(
                         &state.xcb_connection,
                         &state.atoms,
                         event.window,
                         state.xdnd_state.other_window,
+                        action,
                     );
+                    let keys = state.xdnd_state.keys();
                     let position = state.xdnd_state.position;
                     drop(state);
+                    if let Some(keys) = keys {
+                        window.handle_input(keys);
+                    }
                     window
                         .handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
                     self.0.borrow_mut().xdnd_state = Xdnd::default();
@@ -2596,6 +2657,25 @@ fn check_gtk_frame_extents_supported(
     supported_atom_ids.contains(&atoms._GTK_FRAME_EXTENTS)
 }
 
+impl X11ClientState {
+    /// Tells the source of the drag over `x_window` what a drop does now.
+    fn answer_drag(&mut self, x_window: xproto::Window) {
+        let does = self.xdnd_state.does();
+        self.xdnd_state.told = Some(does);
+        let action = match does {
+            FileDropAction::Copy => self.atoms.XdndActionCopy,
+            FileDropAction::Move => self.atoms.XdndActionMove,
+        };
+        xdnd_send_status(
+            &self.xcb_connection,
+            &self.atoms,
+            x_window,
+            self.xdnd_state.other_window,
+            action,
+        );
+    }
+}
+
 fn xdnd_is_atom_supported(atom: u32, atoms: &XcbAtoms) -> bool {
     atom == atoms.TEXT
         || atom == atoms.STRING
@@ -2638,12 +2718,13 @@ fn xdnd_send_finished(
     atoms: &XcbAtoms,
     source: xproto::Window,
     target: xproto::Window,
+    action: u32,
 ) {
     let message = ClientMessageEvent {
         format: 32,
         window: target,
         type_: atoms.XdndFinished,
-        data: ClientMessageData::from([source, 1, atoms.XdndActionCopy, 0, 0]),
+        data: ClientMessageData::from([source, 1, action, 0, 0]),
         sequence: 0,
         response_type: xproto::CLIENT_MESSAGE_EVENT,
     };
@@ -3218,6 +3299,35 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_target_says_what_a_drop_does_before_the_keys_do() {
+        let copies = |drag: &mut Xdnd| match drag.keys() {
+            Some(PlatformInput::FileDrop(FileDropEvent::Modifiers(keys))) => Some(keys.control),
+            _ => None,
+        };
+        let mut drag = Xdnd {
+            asks_move: true,
+            action: Some(FileDropAction::Move),
+            ..Xdnd::default()
+        };
+        assert_eq!(drag.does(), FileDropAction::Copy, "a window that takes no moves");
+        assert_eq!(copies(&mut drag), None);
+
+        drag.takes_moves = true;
+        drag.asks_move = false;
+        assert_eq!(drag.does(), FileDropAction::Move);
+        assert_eq!(copies(&mut drag), None);
+        drag.action = None;
+        assert_eq!(drag.does(), FileDropAction::Copy);
+        assert_eq!(copies(&mut drag), Some(true));
+        assert_eq!(copies(&mut drag), None, "told once");
+        drag.asks_move = true;
+        assert_eq!(drag.does(), FileDropAction::Move);
+        assert_eq!(copies(&mut drag), Some(false));
+        drag.action = Some(FileDropAction::Copy);
+        assert_eq!(drag.does(), FileDropAction::Copy);
+    }
 
     #[test]
     fn trackpad_xi2_scale_is_relative_to_the_previous_update() {

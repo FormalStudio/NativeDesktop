@@ -96,9 +96,10 @@ keys. Lists, source lists and tab strips have `drop_action` too, with the row or
 on. The other app never hears of a move when something of the drop was left out. No answer within
 ten seconds counts as files that stayed, and so does a drop that only `FileDrop` or a text area
 heard of. A plain `.on_drop` handler takes the files by running. Without `takes_file_moves()` a drop
-on Wayland and Windows is always a copy to the other app, and its `modifiers` are empty. On Windows
-the other app sees the move while the files are dragged and hears after the drop that it has nothing
-to delete, whatever the answer.
+on Linux and Windows is always a copy to the other app, and its `modifiers` are empty. On Windows
+and X11 the other app sees the move while the files are dragged and hears after the drop that it has
+nothing to delete, whatever the answer. On macOS a target that moves shows it in any window, except
+while Option is held: AppKit then allows nothing but a copy.
 
 Lists, source lists and tab strips take drops on their parts. A list's drop names the row under
 the pointer (see [virtualization](virtualization.md)). `source_list(..).drops_onto_rows()` lands

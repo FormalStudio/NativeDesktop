@@ -12,8 +12,12 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSRect, NSString, NSURL};
 
-fn drag_operation(info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-    if dropped_files(info).is_empty() { NSDragOperation::None } else { NSDragOperation::Copy }
+/// What the source of files over a target that does `action` is told, of what it `allowed` with the
+/// keys held now. AppKit refuses a drop for any other: Option leaves the copy alone, and Command
+/// leaves `Generic`, which is the target's to choose.
+fn file_operation(action: Option<nd_ui::DropAction>, allowed: NSDragOperation) -> NSDragOperation {
+    let moves = [NSDragOperation::Move, NSDragOperation::Generic].into_iter().find(|o| allowed.contains(*o));
+    moves.filter(|_| action == Some(nd_ui::DropAction::Move)).unwrap_or(NSDragOperation::Copy)
 }
 
 /// An nd drag from this process (a source list row): its pasteboard carries the nd type.
@@ -51,6 +55,10 @@ pub trait KeyRouter {
     fn pointer_down(&self) {}
     /// Files from another app entered the window. [`drag_over`](Self::drag_over) follows them.
     fn files_entered(&self, _paths: Vec<std::path::PathBuf>, _at: (f32, f32)) {}
+    /// What a drop where they are now does, where the target there says it.
+    fn drop_action(&self) -> Option<nd_ui::DropAction> {
+        None
+    }
     /// They left it again.
     fn files_left(&self) {}
     /// Files dropped onto the window, at `at` in window points from the top left.
@@ -159,10 +167,9 @@ define_class!(
             if files.is_empty() {
                 return NSDragOperation::None;
             }
-            if let Some(router) = self.router() {
-                router.files_entered(files, self.drag_point(sender));
-            }
-            NSDragOperation::Copy
+            let Some(router) = self.router() else { return NSDragOperation::Copy };
+            router.files_entered(files, self.drag_point(sender));
+            file_operation(router.drop_action(), sender.draggingSourceOperationMask())
         }
 
         #[unsafe(method(draggingUpdated:))]
@@ -170,10 +177,14 @@ define_class!(
             if nd_drag(sender) {
                 return self.nd_drag_over(sender);
             }
-            if let Some(router) = self.router() {
+            let router = self.router();
+            if let Some(router) = &router {
                 router.drag_over(Some(self.drag_point(sender)));
             }
-            drag_operation(sender)
+            if dropped_files(sender).is_empty() {
+                return NSDragOperation::None;
+            }
+            file_operation(router.and_then(|r| r.drop_action()), sender.draggingSourceOperationMask())
         }
 
         #[unsafe(method(draggingExited:))]

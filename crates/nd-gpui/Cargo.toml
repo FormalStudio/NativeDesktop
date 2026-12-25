@@ -56,6 +56,7 @@ raw-window-handle = "0.6"
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["server"] }
 wayland-server = "0.31"
+x11rb = "0.13"
 
 [[test]]
 name = "wayland"
@@ -69,6 +70,11 @@ required-features = ["platform"]
 [[test]]
 name = "file_drag"
 path = "tests/wayland/file_drag.rs"
+required-features = ["platform"]
+
+[[test]]
+name = "x11_file_drag"
+path = "tests/x11/file_drag.rs"
 required-features = ["platform"]
 
 # A bare GPUI window with no nd code: the e1504g baseline (docs/plan/baselines.md).

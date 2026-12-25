@@ -17,6 +17,7 @@ mod app {
     use std::cell::RefCell;
     use std::path::PathBuf;
     use std::rc::Rc;
+    use std::time::Duration;
 
     use nd_backend_appkit::objc2::rc::Retained;
     use nd_backend_appkit::objc2::runtime::AnyObject;
@@ -37,9 +38,22 @@ mod app {
         }
     }
 
+    struct Trash;
+
+    impl Render for Trash {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .accepts_drops([nd_ui::DragItem::FILES])
+                .drop_action(|_| Some(nd_ui::DropAction::Move))
+                .on_drop(|_: &nd_ui::Dropped, _, _| {})
+        }
+    }
+
     pub struct DragIvars {
         pasteboard: Retained<NSPasteboard>,
         at: NSPoint,
+        allowed: NSDragOperation,
     }
 
     define_class!(
@@ -51,7 +65,7 @@ mod app {
 
         unsafe impl NSObjectProtocol for FakeDrag {}
 
-        // The two NSDraggingInfo methods the window reads; declaring the whole protocol would
+        // The NSDraggingInfo methods the window reads; declaring the whole protocol would
         // require all of them.
         impl FakeDrag {
             #[unsafe(method_id(draggingPasteboard))]
@@ -63,10 +77,15 @@ mod app {
             fn dragging_location(&self) -> NSPoint {
                 self.ivars().at
             }
+
+            #[unsafe(method(draggingSourceOperationMask))]
+            fn dragging_source_operation_mask(&self) -> NSDragOperation {
+                self.ivars().allowed
+            }
         }
     );
 
-    fn drag(mtm: MainThreadMarker, paths: &[PathBuf], at: NSPoint) -> Retained<FakeDrag> {
+    fn drag(mtm: MainThreadMarker, paths: &[PathBuf], at: NSPoint, allowed: NSDragOperation) -> Retained<FakeDrag> {
         let pasteboard = NSPasteboard::pasteboardWithUniqueName();
         pasteboard.clearContents();
         if !paths.is_empty() {
@@ -77,7 +96,7 @@ mod app {
             let ok: bool = unsafe { msg_send![&*pasteboard, writeObjects: &*NSArray::from_slice(&objects)] };
             assert!(ok, "writing the URLs to the pasteboard");
         }
-        let this = FakeDrag::alloc(mtm).set_ivars(DragIvars { pasteboard, at });
+        let this = FakeDrag::alloc(mtm).set_ivars(DragIvars { pasteboard, at, allowed });
         unsafe { msg_send![super(this), init] }
     }
 
@@ -89,6 +108,7 @@ mod app {
                 let handle = cx.open_window(WindowOptions::main(title).title(title), |_, cx| cx.new(|_| Empty));
                 ids.push(handle.id());
             }
+            ids.push(cx.open_window(WindowOptions::main("Trash"), |_, cx| cx.new(|_| Trash)).id());
         });
         type Dropped = (WindowId, Vec<PathBuf>, (f32, f32));
         let drops: Rc<RefCell<Vec<Dropped>>> = Rc::default();
@@ -108,7 +128,9 @@ mod app {
 
         let second = host.ns_window(ids[1]).expect("second window");
         let height = second.contentView().unwrap().frame().size.height;
-        let files = drag(mtm, std::slice::from_ref(&file), NSPoint::new(30., height - 40.));
+        // What Finder lets its files be used for with no key held.
+        let any = NSDragOperation::Copy | NSDragOperation::Link | NSDragOperation::Generic | NSDragOperation::Move;
+        let files = drag(mtm, std::slice::from_ref(&file), NSPoint::new(30., height - 40.), any);
         let info: &AnyObject = &files;
         let operation: NSDragOperation = unsafe { msg_send![&*second, draggingEntered: info] };
         check(operation == NSDragOperation::Copy, "a drag carrying files is accepted as a copy");
@@ -122,12 +144,37 @@ mod app {
             check(*at == (30., 40.), &format!("at the point from the top left ({at:?})"));
         }
 
-        let text_only = drag(mtm, &[], NSPoint::new(0., 0.));
+        let text_only = drag(mtm, &[], NSPoint::new(0., 0.), any);
         let info: &AnyObject = &text_only;
         let operation: NSDragOperation = unsafe { msg_send![&*second, draggingEntered: info] };
         check(operation == NSDragOperation::None, "a drag without files is refused");
         let accepted: bool = unsafe { msg_send![&*second, performDragOperation: info] };
         check(!accepted && drops.borrow().len() == 1, "and reports nothing");
+
+        for _ in 0..8 {
+            host.platform().pump(Duration::from_millis(1), Duration::from_millis(30));
+            host.update(|app| {
+                app.drain_events();
+                app.frame();
+            });
+        }
+        let trash = host.ns_window(ids[2]).expect("the trash");
+        for (keys, allowed, told) in [
+            ("no key", any, NSDragOperation::Move),
+            ("Command", NSDragOperation::Generic, NSDragOperation::Generic),
+            ("Option", NSDragOperation::Copy, NSDragOperation::Copy),
+        ] {
+            let files = drag(mtm, std::slice::from_ref(&file), NSPoint::new(60., 60.), allowed);
+            let info: &AnyObject = &files;
+            for step in ["entered", "updated"] {
+                let operation: NSDragOperation = match step {
+                    "entered" => unsafe { msg_send![&*trash, draggingEntered: info] },
+                    _ => unsafe { msg_send![&*trash, draggingUpdated: info] },
+                };
+                check(operation == told, &format!("a target that moves, with {keys}, {step} ({operation:?})"));
+            }
+            let _: () = unsafe { msg_send![&*trash, draggingExited: info] };
+        }
 
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(&dir);

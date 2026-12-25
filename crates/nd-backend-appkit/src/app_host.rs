@@ -299,6 +299,10 @@ impl KeyRouter for AppRouter {
         });
     }
 
+    fn drop_action(&self) -> Option<nd_ui::DropAction> {
+        self.host.upgrade()?.backend.drop_action_in(self.window)
+    }
+
     fn files_left(&self) {
         self.drag(|app, _| {
             app.cancel_drag();
