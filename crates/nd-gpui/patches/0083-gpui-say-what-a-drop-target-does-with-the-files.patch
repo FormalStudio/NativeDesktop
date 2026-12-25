@@ -36,10 +36,10 @@ index f334a67479..56022723c5 100644
      fn start_window_resize(&self, _edge: ResizeEdge) {}
      fn set_exclusive_zone(&self, _zone: Pixels) {}
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 7d941d43fa..fef7b40ffc 100644
+index a4049c23e5..690dc5e55e 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
-@@ -3408,6 +3408,13 @@ impl Window {
+@@ -3411,6 +3411,13 @@ impl Window {
          self.platform_window.set_takes_file_moves(takes);
      }
  
@@ -54,7 +54,7 @@ index 7d941d43fa..fef7b40ffc 100644
      /// delete what it hears was moved, and hears it only of files that were.
      pub fn settle_file_drop(&self, taken: bool) {
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index a24085eced..23a1cd181b 100644
+index 2715931c49..fd87c9e698 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
 @@ -112,7 +112,7 @@ use crate::linux::{
@@ -153,7 +153,7 @@ index a24085eced..23a1cd181b 100644
      /// Whether a compositor lets this application set a selection now. A seat without a keyboard has
      /// the pointer to go by.
      fn has_selection_focus(&self) -> bool {
-@@ -1075,6 +1127,20 @@ impl WaylandClientStatePtr {
+@@ -1096,6 +1148,20 @@ impl WaylandClientStatePtr {
          client.borrow_mut().drag.settle(settles, taken);
      }
  
@@ -174,7 +174,7 @@ index a24085eced..23a1cd181b 100644
      pub fn start_external_drag(
          &self,
          surface: &wl_surface::WlSurface,
-@@ -1595,6 +1661,7 @@ impl WaylandConnection {
+@@ -1616,6 +1682,7 @@ impl WaylandConnection {
                  modifiers: Modifiers::default(),
                  uri_read_generation: 0,
                  takes_moves: false,
@@ -182,7 +182,7 @@ index a24085eced..23a1cd181b 100644
                  reading: None,
                  dropped: false,
                  left_out: 0,
-@@ -4066,12 +4133,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+@@ -4087,12 +4154,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                      );
                      let awaited = state.drag.awaited();
  
@@ -196,7 +196,7 @@ index a24085eced..23a1cd181b 100644
  
                      let list = receive_offer(&data_offer, FILE_LIST_MIME_TYPE);
  
-@@ -4177,6 +4239,17 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
+@@ -4198,6 +4260,17 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
          let client = this.get_client();
          let mut state = client.borrow_mut();
  
@@ -214,7 +214,7 @@ index a24085eced..23a1cd181b 100644
          if let wl_data_offer::Event::Action {
              dnd_action: WEnum::Value(action),
          } = event
-@@ -4606,6 +4679,7 @@ mod tests {
+@@ -4627,6 +4700,7 @@ mod tests {
              modifiers: Modifiers::default(),
              uri_read_generation: 0,
              takes_moves: false,
@@ -222,7 +222,7 @@ index a24085eced..23a1cd181b 100644
              reading: None,
              dropped: false,
              left_out: 0,
-@@ -4785,6 +4859,48 @@ mod tests {
+@@ -4806,6 +4880,48 @@ mod tests {
          assert_eq!(heard(drag.handle_drop()), ["B held 1 2 copy"]);
      }
  
@@ -305,10 +305,10 @@ index 5676c87087..33f020dded 100644
      }
  
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index eb7366d00a..69f6f532b7 100644
+index e82aebb14a..1c6694e27a 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
-@@ -2822,6 +2822,11 @@ impl PlatformWindow for WaylandWindow {
+@@ -2851,6 +2851,11 @@ impl PlatformWindow for WaylandWindow {
          self.borrow_mut().takes_file_moves = takes;
      }
  

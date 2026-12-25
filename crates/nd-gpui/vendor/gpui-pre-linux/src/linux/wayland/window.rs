@@ -77,9 +77,9 @@ pub(crate) struct Callbacks {
     configure: Option<Box<dyn FnMut(gpui::Configure)>>,
 }
 
-/// How long a hidden window keeps its swapchain: long enough that switching workspaces back and
-/// forth does not remake it each time.
-pub(crate) const HIDDEN_SWAPCHAIN_LIFETIME: Duration = Duration::from_secs(10);
+/// How long a window keeps a swapchain that it has no use for: long enough that switching workspaces
+/// back and forth does not remake it each time.
+pub(crate) const UNUSED_SWAPCHAIN_LIFETIME: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Copy)]
 struct RawWindow {
@@ -394,6 +394,8 @@ pub struct WaylandWindowState {
     hidden_since: Option<Instant>,
     /// See [`gpui::Window::set_prewarmed`].
     prewarmed: bool,
+    /// When a window with a role presented last, while a timer waits to take its swapchain.
+    drawn_at: Option<Instant>,
     tiling: Tiling,
     window_bounds: Bounds<Pixels>,
     client: WaylandClientStatePtr,
@@ -994,6 +996,7 @@ impl WaylandWindowState {
             visibility: WindowVisibility::Visible,
             hidden_since: None,
             prewarmed: false,
+            drawn_at: None,
             tiling: Tiling::default(),
             window_bounds: options.bounds,
             in_progress_configure: None,
@@ -1030,11 +1033,16 @@ impl WaylandWindowState {
     }
 
     /// Whether the window waits to be visible before it draws again: it is hidden and has no
-    /// swapchain, before its first frame or after `release_hidden_swapchain`.
+    /// swapchain, before its first frame or after `release_hidden_swapchain`. One that had none
+    /// because it was at rest draws for as long as any other after it was hidden.
     fn is_dormant(&self) -> bool {
         self.visibility == WindowVisibility::Hidden
             && !self.prewarmed
             && self.can_go_without_buffer()
+            && (!self.presentation.has_presented()
+                || self
+                    .hidden_since
+                    .is_some_and(|since| since.elapsed() >= UNUSED_SWAPCHAIN_LIFETIME))
             && self
                 .renderer
                 .as_ref()
@@ -1940,7 +1948,7 @@ impl WaylandWindowStatePtr {
             || !state.can_go_without_buffer()
             || state
                 .hidden_since
-                .is_none_or(|since| since.elapsed() < HIDDEN_SWAPCHAIN_LIFETIME)
+                .is_none_or(|since| since.elapsed() < UNUSED_SWAPCHAIN_LIFETIME)
         {
             return;
         }
@@ -1951,6 +1959,22 @@ impl WaylandWindowStatePtr {
         if self.is_configured() {
             self.frame_loop.set(FrameLoop::Parked);
         }
+    }
+
+    /// Gives back the buffers of a window with a role that has drawn nothing for a while, and says
+    /// how long to wait when that is not yet so. Nothing draws into them again, so the surface keeps
+    /// its picture (`wl_surface.attach`), and the next frame makes new ones.
+    pub fn release_idle_swapchain(&self) -> Option<Duration> {
+        let mut state = self.state.borrow_mut();
+        let left = UNUSED_SWAPCHAIN_LIFETIME.checked_sub(state.drawn_at?.elapsed());
+        if left.is_none_or(|left| left.is_zero()) {
+            state.drawn_at = None;
+            if let Some(renderer) = &mut state.renderer {
+                renderer.unconfigure_surface();
+            }
+            return None;
+        }
+        left
     }
 
     // Returns `true` if the popup should be closed.
@@ -2722,6 +2746,11 @@ impl PlatformWindow for WaylandWindow {
         if renderer.draw(scene) {
             state.presentation = PresentationState::Presented;
             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+            if matches!(state.surface_state, WaylandSurfaceState::Role(_))
+                && state.drawn_at.replace(Instant::now()).is_none()
+            {
+                state.client.schedule_idle_swapchain_release(&state.surface.id());
+            }
             for child in state.waiting_children.take().into_iter().flatten() {
                 if child.is_alive() {
                     child.set_parent(state.surface_state.toplevel());

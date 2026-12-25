@@ -3,6 +3,15 @@
 
 use std::path::PathBuf;
 
+/// The name of the running executable without its extension, by which an app that has given no other
+/// name keeps its files.
+pub fn executable() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "nd".into())
+}
+
 /// `ND_APP_DATA_DIR`, else `~/Library/Application Support/<app>` on macOS, `%APPDATA%\<app>` on
 /// Windows and `$XDG_DATA_HOME/<app>` (`~/.local/share/<app>`) elsewhere.
 pub fn app_data_dir(app: &str) -> PathBuf {

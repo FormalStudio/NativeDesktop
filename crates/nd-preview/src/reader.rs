@@ -11,6 +11,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::input::{Cancel, Held, Source};
+#[cfg(target_os = "linux")]
+use crate::poster;
 use crate::{archive, audio, font, pdf, writing};
 
 pub(crate) const PDF: &str = "pdf";
@@ -35,6 +37,8 @@ pub fn serve() {
     nd_helper::register(FONT, || serving(font::Document::open, font::Document::draw));
     nd_helper::register(TAGS, || Box::new(|m| audio::tags(Source::of(m).map_err(|e| e.to_string())?)));
     nd_helper::register(TEXT, || Box::new(writing::parse));
+    #[cfg(target_os = "linux")]
+    nd_helper::register(poster::POSTER, poster::serve);
     nd_helper::register(ARCHIVE, || {
         archive::prepare();
         Box::new(|m| {

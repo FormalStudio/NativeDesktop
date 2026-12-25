@@ -26,8 +26,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use nd_core::WindowId;
-use nd_preview::{Cancel, Content as Loaded, Tags, Trouble};
-pub use nd_preview::{Data, Kind, kind_of, mime_of};
+use nd_preview::{Cancel, Content as Loaded, Tags};
+pub use nd_preview::{Data, Kind, Poster, Trouble, kind_of, mime_of};
 
 pub use self::item::{COPY, Content, Event, Item, ItemAction, ItemIcon, OPEN, SAVE};
 
@@ -95,6 +95,40 @@ impl Drop for Reading {
     fn drop(&mut self) {
         self.0.cancel();
     }
+}
+
+/// A [`poster`] under way, given up once nothing holds this.
+#[must_use = "dropping it gives the poster up"]
+pub struct PosterTask {
+    _reading: Reading,
+}
+
+/// Takes one picture of the video `data` off the UI thread and calls `done` with it on the UI's:
+/// the key frame nearest to `at`, or the first frame at zero, no side longer than `side` pixels.
+/// Nothing is kept, so cache what comes. Three videos are read at once and the others wait, which
+/// makes it cheap to ask for what is on screen and to drop the task of what scrolled away. `done`
+/// is not called for one that was dropped.
+///
+/// The video is decoded in the helper, in its sandbox. A thread of the app's own can call
+/// `nd_preview::poster`, which blocks. There is no poster on macOS, Windows and the web:
+/// [`Trouble::Unsupported`].
+pub fn poster(
+    data: Data,
+    at: Duration,
+    side: u32,
+    done: impl FnOnce(Result<Poster, Trouble>, &mut App) + 'static,
+) -> PosterTask {
+    let cancel = Cancel::default();
+    let (reads, asks) = (cancel.clone(), cancel.clone());
+    off_the_ui(
+        move || nd_preview::poster(&data, at, side, &reads),
+        move |poster, cx| {
+            if !asks.is_cancelled() {
+                done(poster, cx);
+            }
+        },
+    );
+    PosterTask { _reading: Reading(cancel) }
 }
 
 /// An item's content as far as it is read, kept while the item is the current one or next to it.

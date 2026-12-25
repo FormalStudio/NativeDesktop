@@ -24,6 +24,9 @@ and the one it moves to.
   URL still takes any plugin. Subtitles inside a local file are not drawn, and a file with more than
   64 tracks or 4 video tracks is refused. Playback runs in the app's own process and is not
   sandboxed.
+- `nd::preview::poster` takes one picture of a local video, scaled and upright, without a player on
+  screen. The helper decodes it in its sandbox. Linux only so far.
+- Voice messages play on Linux: AMR, and CAF with Opus, AAC or uncompressed sound in it.
 - A click on a segmented control or selector bar no longer shows the keyboard's focus ring.
 - The cells of an inset table line up with their headers in the Fluent and macOS looks.
 - Local video and audio plays only from a real recording, and never makes the player open a
@@ -94,11 +97,14 @@ and the one it moves to.
   From this version on, `nd upgrade` moves such a crate itself.
 
 - An app on Linux takes less memory per window: its windows share one glyph and image atlas and one
-  set of pipelines, and a window allocates its path textures once it draws a path.
+  set of pipelines, and a window allocates its path textures once it draws a path. Its buffer for what
+  it draws starts at 64 KB, not 2 MB, and the app's first texture for colour images at 1 MB, not 4 MB.
 
 - On Wayland a window hidden for 10 seconds gives its buffers back and draws again when it is
   visible. A window with `window.set_prewarmed(true)` keeps them, so it shows a picture at once: a new
   one if the compositor asked for frames meanwhile, otherwise the one from before.
+  A window with a role of its own gives them back whenever it has drawn nothing for 10 seconds, and
+  its compositor goes on showing the last picture.
 
 - `nd_gpui::gpui_linux::surface_role` opens a GPUI window whose Wayland surface role is the app's
   own protocol object, for a shell with a protocol of its own.

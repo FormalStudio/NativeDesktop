@@ -251,6 +251,27 @@ fn a_helper_cannot_reach_anything_of_the_user() {
 }
 
 #[cfg(unix)]
+#[test]
+fn a_service_gets_the_variables_it_is_given_and_no_other_does() {
+    let variables = |service| {
+        let answer = asks(&start(service), Message::new(&"variables", Vec::new()), &BOUNDS).unwrap();
+        answer.head::<Result<String, String>>().unwrap().unwrap()
+    };
+    nd_helper::give("escape-given", vec![("ND_TEST_GIVEN", "1".into())]);
+    assert!(variables("escape-given").contains("ND_TEST_GIVEN"));
+    assert!(!variables("escape").contains("ND_TEST_GIVEN"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_helper_goes_before_its_app_where_memory_runs_out() {
+    let score = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")).unwrap();
+    let helper = start("echo");
+    assert_eq!(score(helper.pid().unwrap()).trim(), "500");
+    assert_ne!(score(std::process::id()).trim(), "500");
+}
+
+#[cfg(unix)]
 fn home() -> std::path::PathBuf {
     std::env::home_dir().filter(|h| h.is_dir()).unwrap_or_else(|| "/var/tmp".into())
 }

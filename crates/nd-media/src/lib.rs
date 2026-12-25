@@ -12,14 +12,24 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 mod asset;
 #[cfg(target_os = "linux")]
+mod caf;
+#[cfg(target_os = "linux")]
+mod gst;
+#[cfg(target_os = "linux")]
 mod guard;
 #[cfg(target_os = "linux")]
 mod sizes;
+#[cfg(target_os = "linux")]
+mod source;
+#[cfg(target_os = "linux")]
+mod still;
 
 #[cfg(target_os = "macos")]
 pub use asset::options_for_file;
 #[cfg(target_os = "linux")]
 pub use guard::Guard;
+#[cfg(target_os = "linux")]
+pub use still::{NoStill, Still, Stills};
 
 /// Bytes [`is_media`] wants to see of a file.
 pub const HEAD: usize = 8192;

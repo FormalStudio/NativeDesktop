@@ -86,6 +86,7 @@ pub struct Compositor {
 struct State {
     log: Arc<Mutex<Log>>,
     pending: HashMap<ObjectId, Pending>,
+    surfaces: Vec<WlSurface>,
     toplevels: Vec<(XdgSurface, XdgToplevel)>,
     /// Whether the newest toplevel still waits for the configure its first commit asks for.
     unconfigured: bool,
@@ -170,6 +171,14 @@ impl Compositor {
             if !withhold {
                 state.withheld.drain(..).for_each(|callback| callback.done(0));
             }
+        });
+    }
+
+    /// Tells a surface the scale to draw at.
+    pub fn prefer_scale(&self, id: u32, factor: i32) {
+        self.command(move |state| {
+            let surface = state.surfaces.iter().find(|surface| surface.id().protocol_id() == id);
+            surface.unwrap().preferred_buffer_scale(factor);
         });
     }
 
@@ -435,8 +444,8 @@ macro_rules! requests {
 }
 
 requests! {
-    WlCompositor, () => |_state, _compositor, request, _data, init| match request {
-        wl_compositor::Request::CreateSurface { id } => drop(init.init(id, ())),
+    WlCompositor, () => |state, _compositor, request, _data, init| match request {
+        wl_compositor::Request::CreateSurface { id } => state.surfaces.push(init.init(id, ())),
         wl_compositor::Request::CreateRegion { id } => drop(init.init(id, ())),
         _ => {}
     };

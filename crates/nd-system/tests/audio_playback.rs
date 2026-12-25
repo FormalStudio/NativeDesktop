@@ -126,9 +126,34 @@ mod real {
         let missing = block_on(system.audio().play(PlayOptions::path(dir.path().join("missing.wav"))).1);
         assert!(matches!(missing, Err(Error::Invalid(_))), "missing file: {:?}", missing.err());
 
+        #[cfg(target_os = "linux")]
+        play_returns_before_the_file_is_open(&system, &mut events, &tone, dir.path());
         a_playlist_asks_for_nothing(&system, &mut events, dir.path());
 
         println!("audio_playback: ok");
+    }
+
+    /// A pipe opens once something writes to it, so a player that opened it here would never return.
+    #[cfg(target_os = "linux")]
+    fn play_returns_before_the_file_is_open(system: &System, events: &mut Events, tone: &Path, dir: &Path) {
+        let pipe = dir.join("pipe.wav");
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().expect("mkfifo").success());
+        let (waits, started) = system.audio().play(PlayOptions::path(&pipe));
+        let told = [waits.pause(), waits.stop()];
+        // Another player is not held up by it.
+        let (player, plays) = system.audio().play(PlayOptions::path(tone).volume(VOLUME));
+        // Told before it plays, and done in this order.
+        let answers = [player.pause(), player.resume(), player.stop(), player.pause()].map(block_on);
+        block_on(plays).expect("play beside it");
+        assert!(matches!(answers, [Ok(()), Ok(()), Ok(()), Err(Error::NotFound)]), "{answers:?}");
+        for state in [AudioState::Paused, AudioState::Playing, AudioState::Stopped] {
+            assert_eq!(wait_state(events, player.id(), PATIENCE).0, state);
+        }
+        std::fs::write(&pipe, "nothing to hear").expect("write to the pipe");
+        assert!(matches!(block_on(started), Err(Error::Invalid(_))), "no sound in it");
+        for answer in told.map(block_on) {
+            assert!(matches!(answer, Err(Error::NotFound)), "{answer:?}");
+        }
     }
 
     /// Plain, and behind an ID3 tag, which a player takes off before it finds the list.

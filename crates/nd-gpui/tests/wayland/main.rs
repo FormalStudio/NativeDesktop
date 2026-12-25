@@ -23,7 +23,7 @@ use wayland_client::Proxy as _;
 const RED: [u8; 3] = [255, 0, 0];
 const GREEN: [u8; 3] = [0, 255, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
-/// Past the 10 seconds a hidden window keeps its swapchain.
+/// Past the 10 seconds a window keeps a swapchain it does not use.
 const PAST_RELEASE: Duration = Duration::from_millis(11_500);
 
 struct Fill(Rgba);
@@ -169,7 +169,9 @@ fn a_hidden_role_gives_its_swapchain_back_and_draws_at_the_size_set_meanwhile() 
         role.events().visibility(WindowVisibility::Hidden);
         sleep(cx, Duration::from_secs(1)).await;
         role.events().visibility(WindowVisibility::Visible);
-        sleep(cx, PAST_RELEASE).await;
+        sleep(cx, PAST_RELEASE / 2).await;
+        fill(cx, window, 0x0000ff);
+        sleep(cx, PAST_RELEASE / 2).await;
         assert!(compositor.buffers(300, 200) > 0, "a window that came back lost its swapchain");
 
         role.events().visibility(WindowVisibility::Hidden);
@@ -203,7 +205,86 @@ fn a_role_hidden_from_the_start_draws_once_it_is_prewarmed() {
         fill(cx, window, 0x00ff00);
         until(cx, "and keeps drawing", || shows(&compositor, role.surface(), (300, 200), GREEN)).await;
         sleep(cx, PAST_RELEASE).await;
-        assert!(compositor.buffers(300, 200) > 0, "a prewarmed window lost its swapchain");
+        assert_eq!(compositor.buffers(300, 200), 0, "the swapchain stayed");
+        fill(cx, window, 0x0000ff);
+        until(cx, "it draws again while hidden", || shows(&compositor, role.surface(), (300, 200), BLUE)).await;
+    });
+}
+
+#[test]
+fn a_role_that_draws_nothing_gives_its_swapchain_back_until_it_does() {
+    app("a_role_that_draws_nothing_gives_its_swapchain_back_until_it_does", async |compositor, cx| {
+        let role = Role::default();
+        let window = open(cx, role.kind(WindowVisibility::Visible), size(px(300.), px(200.)));
+        until(cx, "the first picture", || shows(&compositor, role.surface(), (300, 200), RED)).await;
+        open(cx, WindowKind::Normal, size(px(320.), px(240.)));
+        until(cx, "an ordinary window's first picture", || toplevel(&compositor, (320, 240)) != 0).await;
+        let pictures = || compositor.surface(role.surface()).pictures;
+        let first = pictures();
+        for color in [0x00ff00, 0x0000ff] {
+            sleep(cx, PAST_RELEASE).await;
+            assert_eq!(compositor.buffers(300, 200), 0, "the swapchain stayed");
+            fill(cx, window, color);
+            let color = [0, (color >> 8) as u8, color as u8];
+            until(cx, "what changed", || shows(&compositor, role.surface(), (300, 200), color)).await;
+        }
+        assert_eq!(pictures(), first + 2, "it drew when nothing had changed");
+        assert!(compositor.buffers(320, 240) > 0, "an ordinary window lost its swapchain");
+    });
+}
+
+#[test]
+fn a_role_at_rest_draws_what_changes_in_a_short_absence_before_it_is_back() {
+    app("a_role_at_rest_draws_what_changes_in_a_short_absence_before_it_is_back", async |compositor, cx| {
+        let role = Role::default();
+        let window = open(cx, role.kind(WindowVisibility::Visible), size(px(300.), px(200.)));
+        until(cx, "the first picture", || shows(&compositor, role.surface(), (300, 200), RED)).await;
+        sleep(cx, PAST_RELEASE).await;
+        assert_eq!(compositor.buffers(300, 200), 0, "the swapchain stayed");
+
+        role.events().visibility(WindowVisibility::Hidden);
+        sleep(cx, Duration::from_millis(200)).await;
+        fill(cx, window, 0x00ff00);
+        until(cx, "it draws while hidden", || shows(&compositor, role.surface(), (300, 200), GREEN)).await;
+        sleep(cx, PAST_RELEASE).await;
+        assert_eq!(compositor.buffers(300, 200), 0, "the swapchain of the hidden window stayed");
+    });
+}
+
+#[test]
+fn a_role_at_rest_follows_its_size_and_its_scale() {
+    app("a_role_at_rest_follows_its_size_and_its_scale", async |compositor, cx| {
+        let (sized, scaled) = (Role::default(), Role::default());
+        open(cx, sized.kind(WindowVisibility::Visible), size(px(300.), px(200.)));
+        open(cx, scaled.kind(WindowVisibility::Visible), size(px(310.), px(210.)));
+        until(cx, "the first of one", || shows(&compositor, sized.surface(), (300, 200), RED)).await;
+        until(cx, "the first of the other", || shows(&compositor, scaled.surface(), (310, 210), RED)).await;
+        sleep(cx, PAST_RELEASE).await;
+        assert_eq!(compositor.buffers(300, 200) + compositor.buffers(310, 210), 0, "a swapchain stayed");
+        sized.events().configure(8, Some(size(px(340.), px(220.))));
+        compositor.prefer_scale(scaled.surface(), 2);
+        until(cx, "the new size", || shows(&compositor, sized.surface(), (340, 220), RED)).await;
+        until(cx, "the new scale", || shows(&compositor, scaled.surface(), (620, 420), RED)).await;
+    });
+}
+
+#[test]
+fn a_role_closes_before_and_after_its_swapchain_went() {
+    app("a_role_closes_before_and_after_its_swapchain_went", async |compositor, cx| {
+        let roles = [Role::default(), Role::default(), Role::default()];
+        for role in &roles {
+            open(cx, role.kind(WindowVisibility::Visible), size(px(300.), px(200.)));
+        }
+        for role in &roles {
+            until(cx, "the first picture", || shows(&compositor, role.surface(), (300, 200), RED)).await;
+        }
+        roles[0].events().closed();
+        until(cx, "the first closes", || roles[0].0.destroyed.get()).await;
+        sleep(cx, PAST_RELEASE).await;
+        assert_eq!(compositor.buffers(300, 200), 0, "a swapchain stayed");
+        roles[1].events().closed();
+        until(cx, "the second closes", || roles[1].0.destroyed.get()).await;
+        assert!(!roles[2].0.destroyed.get());
     });
 }
 

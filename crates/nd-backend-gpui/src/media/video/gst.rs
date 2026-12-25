@@ -106,13 +106,10 @@ struct Gst {
     structure_get_int: unsafe extern "C" fn(Obj, *const c_char, *mut c_int) -> c_int,
     buffer_map: unsafe extern "C" fn(*mut GstBuffer, *mut GstMapInfo, c_int) -> c_int,
     buffer_unmap: unsafe extern "C" fn(*mut GstBuffer, *mut GstMapInfo),
-    filename_to_uri: unsafe extern "C" fn(*const c_char, *mut *mut GError) -> *mut c_char,
-    uri_is_valid: unsafe extern "C" fn(*const c_char) -> c_int,
     app_sink_try_pull_sample: unsafe extern "C" fn(Obj, u64) -> Obj,
     app_sink_try_pull_preroll: unsafe extern "C" fn(Obj, u64) -> Obj,
     object_set: unsafe extern "C" fn(Obj, *const c_char, ...),
     error_free: unsafe extern "C" fn(*mut GError),
-    free: unsafe extern "C" fn(*mut c_void),
 }
 
 fn gst() -> Result<&'static Gst, String> {
@@ -158,13 +155,10 @@ impl Gst {
             structure_get_int: sym(&gst, "gst_structure_get_int")?,
             buffer_map: sym(&gst, "gst_buffer_map")?,
             buffer_unmap: sym(&gst, "gst_buffer_unmap")?,
-            filename_to_uri: sym(&gst, "gst_filename_to_uri")?,
-            uri_is_valid: sym(&gst, "gst_uri_is_valid")?,
             app_sink_try_pull_sample: sym(&app, "gst_app_sink_try_pull_sample")?,
             app_sink_try_pull_preroll: sym(&app, "gst_app_sink_try_pull_preroll")?,
             object_set: sym(&gobject, "g_object_set")?,
             error_free: sym(&glib, "g_error_free")?,
-            free: sym(&glib, "g_free")?,
             _libs: [gst, app, gobject, glib],
         };
         let mut error = ptr::null_mut();
@@ -191,36 +185,17 @@ impl Gst {
             text
         }
     }
-
-    /// A URL as is, a path as a `file://` URI.
-    fn uri(&self, source: &str) -> Result<CString, String> {
-        let c = CString::new(source).map_err(|_| format!("not a path or URL: {source}"))?;
-        // SAFETY: NUL-terminated strings; the returned URI is g_free'd after copying.
-        unsafe {
-            if (self.uri_is_valid)(c.as_ptr()) != 0 {
-                return Ok(c);
-            }
-            let mut error = ptr::null_mut();
-            let uri = (self.filename_to_uri)(c.as_ptr(), &mut error);
-            if uri.is_null() {
-                return Err(self.take_error(error));
-            }
-            let owned = CStr::from_ptr(uri).to_owned();
-            (self.free)(uri.cast());
-            Ok(owned)
-        }
-    }
 }
 
 pub(super) fn open(source: &str, shared: Arc<Shared>) -> Result<Sender<Command>, String> {
     nd_media::check(source)?;
     let gst = gst()?;
-    let uri = gst.uri(source)?;
+    let source = source.to_owned();
     let (tx, rx) = channel();
     std::thread::Builder::new()
         .name("nd-video".into())
         .spawn(move || {
-            if let Err(error) = run(gst, &uri, &rx, &shared) {
+            if let Err(error) = run(gst, &source, &rx, &shared) {
                 shared.event(Event::Failed(error));
             }
         })
@@ -263,8 +238,8 @@ impl Drop for Pipeline {
     }
 }
 
-fn run(gst: &'static Gst, uri: &CStr, commands: &Receiver<Command>, shared: &Shared) -> Result<(), String> {
-    let mut p = Pipeline::new(gst, uri)?;
+fn run(gst: &'static Gst, source: &str, commands: &Receiver<Command>, shared: &Shared) -> Result<(), String> {
+    let mut p = Pipeline::new(gst, source)?;
     loop {
         loop {
             match commands.try_recv() {
@@ -279,7 +254,7 @@ fn run(gst: &'static Gst, uri: &CStr, commands: &Receiver<Command>, shared: &Sha
 }
 
 impl Pipeline {
-    fn new(gst: &'static Gst, uri: &CStr) -> Result<Pipeline, String> {
+    fn new(gst: &'static Gst, source: &str) -> Result<Pipeline, String> {
         // SAFETY: element construction on a loaded GStreamer; every object reference taken here
         // is released by Drop, including on the early returns.
         unsafe {
@@ -303,8 +278,12 @@ impl Pipeline {
                 prerolled: false,
                 ended: false,
             };
-            if uri.to_bytes().starts_with(b"file:") {
-                p.guard = Some(Guard::new(playbin)?);
+            match nd_media::local(source) {
+                Some(path) => p.guard = Some(Guard::open(playbin, &path)?),
+                None => {
+                    let url = CString::new(source).map_err(|_| format!("not a path or URL: {source}"))?;
+                    (gst.object_set)(playbin, c"uri".as_ptr(), url.as_ptr(), ptr::null::<c_char>());
+                }
             }
             let mut error = ptr::null_mut();
             let sink = (gst.parse_bin_from_description)(SINK.as_ptr(), 1, &mut error);
@@ -314,7 +293,6 @@ impl Pipeline {
             p.fit_filter = (gst.bin_get_by_name)(sink, c"fit".as_ptr());
             p.frames = (gst.bin_get_by_name)(sink, c"frames".as_ptr());
             (gst.object_set)(playbin, c"video-sink".as_ptr(), sink, ptr::null::<c_char>());
-            (gst.object_set)(playbin, c"uri".as_ptr(), uri.as_ptr(), ptr::null::<c_char>());
             if p.fit_filter.is_null() || p.frames.is_null() {
                 return Err("gstreamer video sink is incomplete".into());
             }

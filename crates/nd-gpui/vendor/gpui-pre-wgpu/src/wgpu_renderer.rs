@@ -19,6 +19,9 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
+/// Each window has a buffer of its own, and most of them draw a few hundred primitives. It doubles
+/// when a frame needs more.
+const INITIAL_INSTANCE_BUFFER_SIZE: u64 = 64 * 1024;
 
 const INSTANCE_TEXTURE_TEXEL_SIZE: u64 = 16;
 
@@ -1791,7 +1794,7 @@ impl WgpuRendererCore {
             let max_instance_data_size = (u64::from(max_texture_dimension).pow(2)
                 * INSTANCE_TEXTURE_TEXEL_SIZE)
                 .min(MAX_INSTANCE_BUFFER_SIZE);
-            let initial_capacity = (2 * 1024 * 1024).min(max_instance_data_size);
+            let initial_capacity = INITIAL_INSTANCE_BUFFER_SIZE.min(max_instance_data_size);
             let (instance_data, capacity) =
                 Self::create_instance_texture(&device, initial_capacity, max_texture_dimension);
             (
@@ -1806,7 +1809,7 @@ impl WgpuRendererCore {
                 .max_buffer_size
                 .min(device.limits().max_storage_buffer_binding_size)
                 .min(MAX_INSTANCE_BUFFER_SIZE);
-            let initial_capacity = (2 * 1024 * 1024).min(max_buffer_size);
+            let initial_capacity = INITIAL_INSTANCE_BUFFER_SIZE.min(max_buffer_size);
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("instance_buffer"),
                 size: initial_capacity,
@@ -3472,6 +3475,30 @@ mod tests {
         assert_pixel(&image, 24, 16, RED);
         assert_pixel(&image, 40, 16, BLUE);
         assert_pixel(&image, 56, 16, BLUE);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn headless_renderer_draws_more_quads_than_its_first_instance_buffer_holds()
+    -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        let side = 40;
+        for i in 0..side * side {
+            let (x, y) = ((i % side) as f32 * 2.0, (i / side) as f32 * 2.0);
+            let color = if i % 2 == 0 { gpui::red() } else { gpui::blue() };
+            scene.insert_primitive(solid_quad(x, y, 2.0, 2.0, color));
+        }
+        scene.finish();
+        let quads = (side * side) as usize;
+        assert!((quads * std::mem::size_of::<Quad>()) as u64 > INITIAL_INSTANCE_BUFFER_SIZE);
+
+        let image = renderer.render_scene_to_image(&scene, device_size(80, 80))?;
+        assert_pixel(&image, 0, 0, RED);
+        assert_pixel(&image, 3, 1, BLUE);
+        assert_pixel(&image, 77, 79, RED);
+        assert_pixel(&image, 79, 79, BLUE);
         Ok(())
     }
 
