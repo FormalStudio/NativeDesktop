@@ -24,6 +24,7 @@ use libghostty_vt::terminal::{
     PointCoordinate, PrimaryDeviceAttributes, ScrollViewport, SecondaryDeviceAttributes, SizeReportSize,
 };
 use libghostty_vt::{Error as VtError, Terminal};
+use nd_core::paste::Held;
 
 use crate::frame::{Attrs, Cell, Cursor, CursorShape, Frame, Row, Underline};
 use crate::input::{KeyInput, Mods, MouseButton};
@@ -117,6 +118,17 @@ struct Inner {
     next_waker: StdCell<u64>,
 }
 
+enum Input {
+    Bytes(Vec<u8>),
+    /// `None` until its text is there, and for good if it never comes.
+    Paste(Option<String>),
+}
+
+/// The place of a paste among the input, from [`TerminalSession::expect_paste`].
+#[derive(Debug)]
+#[must_use = "input is held until the paste is finished"]
+pub struct PendingPaste(u64);
+
 struct State {
     term: Terminal<'static, 'static>,
     render: RenderState<'static>,
@@ -147,6 +159,8 @@ struct State {
     /// The button the program got a press for, so the release and drags go to it too.
     reported_button: Option<MouseButton>,
     wheel_rest: f32,
+    /// Pastes whose text is still to come, and the input behind them.
+    held: Held<Input>,
     chunks: Vec<Vec<u8>>,
     grapheme: String,
 }
@@ -267,6 +281,7 @@ impl TerminalSession {
             selecting: false,
             reported_button: None,
             wheel_rest: 0.,
+            held: Held::default(),
             chunks: Vec::new(),
             grapheme: String::new(),
         };
@@ -361,7 +376,7 @@ impl TerminalSession {
         let out = std::mem::take(&mut self.0.effects.borrow_mut().out);
         let mut state = self.0.state.borrow_mut();
         if !out.is_empty() {
-            state.send(out);
+            state.put(out);
         }
         let has = state.term.selection().ok().flatten().is_some();
         if has != state.had_selection {
@@ -553,6 +568,41 @@ impl TerminalSession {
 
     /// Pastes text: bracketed when the program asked for it, control bytes made safe.
     pub fn paste(&self, text: &str) {
+        let mut state = self.0.state.borrow_mut();
+        if state.held.waits() {
+            return state.held.hold(Input::Paste(Some(text.to_owned())));
+        }
+        drop(state);
+        self.paste_now(text);
+    }
+
+    /// Takes the place of a paste whose text the clipboard's owner has yet to hand over. Input that
+    /// comes after this is held until [`TerminalSession::finish_paste`]; the program's queries are
+    /// still answered.
+    pub fn expect_paste(&self) -> PendingPaste {
+        PendingPaste(self.0.state.borrow_mut().held.expect(Input::Paste(None)))
+    }
+
+    /// Whether input is held behind a paste.
+    pub fn awaits_paste(&self) -> bool {
+        self.0.state.borrow().held.waits()
+    }
+
+    /// Pastes `text`, or nothing when there is none, and sends the input that was held behind it.
+    pub fn finish_paste(&self, paste: PendingPaste, text: Option<String>) {
+        self.0.state.borrow_mut().held.arrived(paste.0, |held| *held = Input::Paste(text));
+        loop {
+            let next = self.0.state.borrow_mut().held.next();
+            match next {
+                Some(Input::Bytes(bytes)) => self.0.state.borrow_mut().put(bytes),
+                Some(Input::Paste(Some(text))) => self.paste_now(&text),
+                Some(Input::Paste(None)) => {}
+                None => return,
+            }
+        }
+    }
+
+    fn paste_now(&self, text: &str) {
         let mut state = self.0.state.borrow_mut();
         state.term.scroll_viewport(ScrollViewport::Bottom);
         let mimes = [ClipboardMime::new("text/plain")];
@@ -751,7 +801,16 @@ impl Drop for WakerGuard {
 }
 
 impl State {
+    /// Sends the user's input, behind a paste that is still to come.
     fn send(&mut self, bytes: Vec<u8>) {
+        if self.held.waits() {
+            self.held.hold(Input::Bytes(bytes));
+        } else {
+            self.put(bytes);
+        }
+    }
+
+    fn put(&mut self, bytes: Vec<u8>) {
         match &mut self.sink {
             Sink::Transport(tx) => {
                 let _ = tx.send(bytes);

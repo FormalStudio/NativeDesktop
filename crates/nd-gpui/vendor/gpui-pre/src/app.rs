@@ -1884,6 +1884,12 @@ impl App {
         self.platform.write_to_clipboard(item)
     }
 
+    /// [`App::write_to_clipboard`], and whether the clipboard took the item. For a cut, which must
+    /// not delete what is nowhere else.
+    pub fn try_write_to_clipboard(&self, item: ClipboardItem) -> bool {
+        self.platform.try_write_to_clipboard(item)
+    }
+
     /// Reads data from the primary selection buffer.
     /// Only available on Linux.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]

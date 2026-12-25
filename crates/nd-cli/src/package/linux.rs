@@ -127,6 +127,9 @@ pub fn desktop_entry(project: &Project) -> String {
     if !mime.is_empty() {
         out.push_str(&format!("MimeType={};\n", mime.join(";")));
     }
+    if app.private {
+        out.push_str("X-Dwerg-Private=true\n");
+    }
     out
 }
 
@@ -176,6 +179,13 @@ ext = ["nte"]
         assert!(entry.contains("Icon=dev.formalsnake.notes\n"));
         assert!(entry.contains("Categories=Office;\n"));
         assert!(entry.contains("MimeType=text/markdown;application/x-notes-nte;x-scheme-handler/notes;\n"), "{entry}");
+    }
+
+    #[test]
+    fn a_private_app_says_so_in_its_desktop_entry() {
+        assert!(!desktop_entry(&project(NOTES)).contains("Private"));
+        let entry = desktop_entry(&project("[app]\nid = \"dev.example.vault\"\nprivate = true\n"));
+        assert!(entry.ends_with("\nX-Dwerg-Private=true\n"), "{entry}");
     }
 
     #[test]

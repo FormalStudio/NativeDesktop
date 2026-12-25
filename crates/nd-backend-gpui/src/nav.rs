@@ -24,6 +24,7 @@ use nd_components::{
     BANNER, BannerProps, CaretMove, CommandPaletteProps, DecodeRequest, FieldSelection, ImageFit, PALETTE, PaletteKey,
     PaletteModel, SourceIndex, SourceTreeProps, TOAST, Toast, ToastOverlayProps, ToastQueue,
 };
+use nd_core::paste::Held;
 use nd_core::{NodeId, WindowId};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
@@ -131,6 +132,10 @@ pub fn field_measure(window: &gpui::Window) -> impl Fn(&str) -> f32 + use<> {
 pub enum PaletteInput {
     Key(PaletteKey),
     Insert(String),
+    /// The clipboard's text, once its owner has answered. `repeat` is the key held down.
+    Paste {
+        repeat: bool,
+    },
     Backspace,
     Delete,
     /// A caret key; `true` extends the selection (Shift).
@@ -538,17 +543,7 @@ fn palette_at(
         card = card.on_key_down(move |event, window, cx| {
             if pastes(&event.keystroke) {
                 cx.stop_propagation();
-                // Async, as the text field reads it: on Linux the clipboard's owner can be a
-                // browser engine pumped from this thread. The field is one line, so line breaks
-                // fold into spaces.
-                let (on_input, read) = (on_input.clone(), cx.read_from_clipboard_async());
-                window
-                    .spawn(cx, async move |cx| {
-                        let Some(text) = read.await.ok().flatten().and_then(|item| item.text()) else { return };
-                        let line = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
-                        cx.update(|window, cx| on_input(PaletteInput::Insert(line), window, cx)).ok();
-                    })
-                    .detach();
+                on_input(PaletteInput::Paste { repeat: event.is_held }, window, cx);
             } else if let Some(input) = palette_input(&event.keystroke) {
                 cx.stop_propagation();
                 on_input(input, window, cx);
@@ -1850,6 +1845,9 @@ pub(crate) struct PaletteDrawn {
     /// Where focus was before the palette took it.
     pub previous: Option<FocusHandle>,
     pub applied: Option<CommandPaletteProps>,
+    /// Pastes whose text is still to come, and the input behind them. `None` is a paste that has no
+    /// text.
+    held: Held<Option<PaletteInput>>,
     /// How far the field's text is scrolled left, kept between frames so the caret only moves
     /// it as far as it has to.
     pub scroll: Cell<f32>,
@@ -2167,6 +2165,7 @@ impl GpuiBackend {
                     focus: cx.focus_handle(),
                     previous: None,
                     applied: None,
+                    held: Held::default(),
                     scroll: Cell::new(0.),
                 })))
             })
@@ -2181,6 +2180,7 @@ impl GpuiBackend {
         p.model.set_items(&props.items);
         p.applied = Some(props.clone());
         if props.open != was_open {
+            p.held.clear();
             p.field_bounds.set(None);
         }
         if props.open && !was_open && p.model.present() {
@@ -2298,6 +2298,73 @@ impl Build<'_> {
         element
     }
 
+    /// Hands `apply` the palette's input in the order the user gave it: what comes behind a paste
+    /// waits for its text.
+    fn palette_order(
+        &self,
+        id: NodeId,
+        drawn: &Rc<RefCell<Drawn>>,
+        apply: OnInput<PaletteInput>,
+    ) -> OnInput<PaletteInput> {
+        let (backend, window_id, drawn) = (self.backend.clone(), self.window_id, drawn.clone());
+        Rc::new(move |input, window, cx| {
+            let place = {
+                let mut d = drawn.borrow_mut();
+                let Drawn::Palette(p) = &mut *d else { return };
+                match input {
+                    PaletteInput::Paste { repeat: true } if p.held.waits() => return,
+                    PaletteInput::Paste { .. } => p.held.expect(None),
+                    // These close the palette as the user sees it now, whatever is on its way.
+                    PaletteInput::Key(PaletteKey::Escape) | PaletteInput::Click(_) | PaletteInput::Cancel => {
+                        p.held.clear();
+                        drop(d);
+                        return apply(input, window, cx);
+                    }
+                    input if p.held.waits() => return p.held.hold(Some(input)),
+                    input => {
+                        drop(d);
+                        return apply(input, window, cx);
+                    }
+                }
+            };
+            let read = cx.read_from_clipboard_async();
+            let (backend, drawn, apply) = (backend.clone(), drawn.clone(), apply.clone());
+            window
+                .spawn(cx, async move |cx| {
+                    let text = read.await.ok().flatten().and_then(|item| item.text());
+                    // The field is one line, so line breaks fold into spaces.
+                    let line =
+                        text.map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" "));
+                    if let Drawn::Palette(p) = &mut *drawn.borrow_mut() {
+                        p.held.arrived(place, |paste| *paste = line.map(PaletteInput::Insert));
+                    }
+                    loop {
+                        // An update each, at whose end the app hears of the input: Return behind a
+                        // paste picks from the rows the app has for the pasted text.
+                        let more = cx.update(|window, cx| {
+                            backend.prepare_drawn(window_id, window, cx);
+                            if !backend.drawn_of(id).is_some_and(|now| Rc::ptr_eq(&now, &drawn)) {
+                                return false;
+                            }
+                            let next = match &mut *drawn.borrow_mut() {
+                                Drawn::Palette(p) => p.held.next(),
+                                _ => None,
+                            };
+                            let more = next.is_some();
+                            if let Some(input) = next.flatten() {
+                                apply(input, window, cx);
+                            }
+                            more
+                        });
+                        if !more.unwrap_or(false) {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+        })
+    }
+
     fn nav_element(
         &self,
         id: NodeId,
@@ -2317,13 +2384,14 @@ impl Build<'_> {
             let Drawn::Palette(p) = &mut *d else { return None };
             p.field_bounds = marks.field.clone();
             let handler = drawn.clone();
-            let on_input: OnInput<PaletteInput> = Rc::new(move |input, window, cx| {
+            let apply: OnInput<PaletteInput> = Rc::new(move |input, window, cx| {
                 let (events, restore) = {
                     let mut d = handler.borrow_mut();
                     let Drawn::Palette(p) = &mut *d else { return };
                     let events = match input {
                         PaletteInput::Key(key) => p.model.key(key).unwrap_or_default(),
                         PaletteInput::Insert(text) => p.model.insert(&text),
+                        PaletteInput::Paste { .. } => return,
                         PaletteInput::Backspace => p.model.backspace(),
                         PaletteInput::Delete => p.model.delete_forward(),
                         PaletteInput::Caret(to, extend) => p.model.move_caret(to, extend),
@@ -2346,6 +2414,7 @@ impl Build<'_> {
                 }
                 window.refresh();
             });
+            let on_input = self.palette_order(id, &drawn, apply);
             let measure = field_measure(window);
             let theme = &self.grounded(nd_theme::Ground::Overlay, || self.theme());
             let overlay = palette_at(

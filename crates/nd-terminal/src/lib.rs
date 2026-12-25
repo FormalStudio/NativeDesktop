@@ -37,7 +37,9 @@ pub use element::{
 };
 pub use io::{Command, ExitStatus};
 pub use links::Link;
-pub use session::{DEFAULT_SCROLLBACK, GridSize, SessionEvent, SessionOptions, TerminalSession, WakerGuard};
+pub use session::{
+    DEFAULT_SCROLLBACK, GridSize, PendingPaste, SessionEvent, SessionOptions, TerminalSession, WakerGuard,
+};
 pub use theme::{Rgb, TerminalColors, TerminalTheme};
 
 /// Registers the presenters with the backends this build links. `terminal()` calls it; tests

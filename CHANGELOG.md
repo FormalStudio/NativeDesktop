@@ -5,6 +5,12 @@ and the one it moves to.
 
 ## Unreleased
 
+- `System::activities()` shows work that goes on, such as a copy or a timer, outside the app's
+  windows. On Linux it uses Dwerg's live activities, Plasma's jobs, or the dock's progress bar with
+  a notification at the end. Other systems answer `Unsupported` (`docs/content/guides/live-activities.md`).
+- `WindowOptions::private()` and `App::set_window_private` keep a window out of screen shares and
+  recordings on Windows, and answer `CapturePrivacy::Unsupported` elsewhere. `private = true` under
+  `[app]` does it for a whole app on Dwerg.
 - `nd::preview`, behind the `preview` feature, shows a file in a window, a pane or over a window's
   content: pictures with zoom and pan, video and audio with their controls, PDF, Markdown, source,
   tables, archives and fonts. See the File preview guide and `examples/preview`.
@@ -819,6 +825,12 @@ and the one it moves to.
 - Touch works on Wayland: a tap clicks, a drag scrolls, a finger on a title bar moves its window and a
   double tap there is a double click, and a menu can be opened with one.
 - Hebrew points and Arabic vowel signs sit on their letters on Linux.
+- What is typed right behind a paste goes in behind its text, in text fields, the command palette and
+  terminals, also when the other app takes its time to hand the text over. On Wayland a paste from an
+  app that does not answer no longer freezes the window for four seconds: nothing is pasted, and the
+  log says so.
+- Ctrl+X keeps the text when the clipboard did not take it, as on Wayland in a window that has lost the
+  focus. What was typed behind it while a paste was waiting is then dropped.
 
 ## v0.6.1
 

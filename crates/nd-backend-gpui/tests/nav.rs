@@ -227,6 +227,32 @@ mod gate_m6 {
         assert_eq!(o.log.borrow().queries.last().map(String::as_str), Some("axbq"), "a word move, then delete forward");
     }
 
+    /// Keys behind a paste wait for its text, and Return for the rows the app has for it.
+    pub fn gpui_palette_keys_behind_a_paste_wait_for_its_text() {
+        let mut o = open(|log| Nav { log, open: true, query: "".into(), toasts: Vec::new() });
+        let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+        o.cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("gro\n".into())));
+        let window = o.window;
+        let mut together = |keys: &[&'static str]| {
+            o.cx.update(|cx| {
+                o.host.update(cx, |app| {
+                    for key in keys {
+                        let key = SyntheticInput::Key(Keystroke::parse(key).expect("keystroke"));
+                        app.synthesize(window, &key).expect("posted");
+                    }
+                })
+            });
+            settle(&mut o.cx, &o.host);
+        };
+        together(&[paste, "c", "left", "backspace"]);
+        // Left takes the completion of the pasted text and goes to where it began.
+        assert_eq!(o.log.borrow().queries, ["gro", "groc", "groceries", "groeries"]);
+        let all = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+        together(&[all, "backspace", paste, "enter"]);
+        assert_eq!(o.log.borrow().activated, ["Groceries"], "the row the pasted text finds");
+        assert_eq!(o.log.borrow().cancels, 0);
+    }
+
     /// A long address stays inside the field: the strips beside the card, at the field's
     /// height, look as they do with a short query.
     pub fn gpui_palette_long_address_stays_in_its_field() {
@@ -1382,6 +1408,10 @@ fn main() {
     let tests: Vec<(&str, fn())> = vec![
         ("gate_m6::gpui_palette_types_completes_and_activates", gate_m6::gpui_palette_types_completes_and_activates),
         ("gate_m6::gpui_palette_caret_edits_mid_text", gate_m6::gpui_palette_caret_edits_mid_text),
+        (
+            "gate_m6::gpui_palette_keys_behind_a_paste_wait_for_its_text",
+            gate_m6::gpui_palette_keys_behind_a_paste_wait_for_its_text,
+        ),
         (
             "gate_m6::gpui_palette_long_address_stays_in_its_field",
             gate_m6::gpui_palette_long_address_stays_in_its_field,

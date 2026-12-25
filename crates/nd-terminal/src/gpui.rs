@@ -455,7 +455,7 @@ impl TerminalElement {
                 state.held.set(Some(button));
                 let (x, y) = layout.local(e.position);
                 state.session().mouse_down(button, x, y, mods);
-                after_input(&state, &emit, &wake, window, cx);
+                after_input(&state.session(), &emit, &wake, window, cx);
             }
         });
         let state = self.state.clone();
@@ -472,7 +472,7 @@ impl TerminalElement {
             state.held.set(None);
             let (x, y) = layout.local(e.position);
             state.session().mouse_up(button, x, y, mods_of(&e.modifiers));
-            after_input(&state, &emit, &wake, window, cx);
+            after_input(&state.session(), &emit, &wake, window, cx);
         });
         let state = self.state.clone();
         let emit = self.emit.clone();
@@ -499,7 +499,7 @@ impl TerminalElement {
             }
             let (x, y) = layout.local(e.position);
             state.session().mouse_moved(x, y, held, mods_of(&e.modifiers));
-            after_input(&state, &emit, &wake, window, cx);
+            after_input(&state.session(), &emit, &wake, window, cx);
         });
         let state = self.state.clone();
         let emit = self.emit.clone();
@@ -516,7 +516,7 @@ impl TerminalElement {
             };
             let (x, y) = layout.local(e.position);
             state.session().scroll_pixels(dy, x, y, mods_of(&e.modifiers));
-            after_input(&state, &emit, &wake, window, cx);
+            after_input(&state.session(), &emit, &wake, window, cx);
             cx.stop_propagation();
         });
         let state = self.state.clone();
@@ -527,9 +527,15 @@ impl TerminalElement {
             if phase != DispatchPhase::Bubble || !focus_key.is_focused(window) {
                 return;
             }
-            if key_down(&state, e, cx) {
+            if clipboard_shortcut(e) == Some("paste") {
+                // Held down against a slow owner, it asks once.
+                if !e.is_held || !state.session().awaits_paste() {
+                    paste(&state, &emit, &wake, window, cx);
+                }
                 cx.stop_propagation();
-                after_input(&state, &emit, &wake, window, cx);
+            } else if key_down(&state, e, cx) {
+                cx.stop_propagation();
+                after_input(&state.session(), &emit, &wake, window, cx);
             }
         });
         let state = self.state.clone();
@@ -919,6 +925,27 @@ fn clipboard_shortcut(e: &KeyDownEvent) -> Option<&'static str> {
     }
 }
 
+/// Pastes the clipboard's text once its owner has handed it over, which can take seconds. The
+/// session outlives this view of it, so it hears of the answer whether or not the view is there.
+fn paste(
+    state: &NodeState,
+    emit: &nd_ui::events::Emit,
+    wake: &Rc<dyn Fn(&mut App)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let session = state.session();
+    let place = session.expect_paste();
+    let read = cx.read_from_clipboard_async();
+    let (emit, wake, window) = (emit.clone(), wake.clone(), window.window_handle());
+    cx.spawn(async move |cx| {
+        let text = read.await.ok().flatten().and_then(|item| item.text());
+        session.finish_paste(place, text);
+        let _ = window.update(cx, |_, window, cx| after_input(&session, &emit, &wake, window, cx));
+    })
+    .detach();
+}
+
 /// A key-down for the program. Printable text without Ctrl or Cmd is left to the input handler,
 /// which an input method may compose first. True when the key was taken.
 fn key_down(state: &NodeState, e: &KeyDownEvent, cx: &mut App) -> bool {
@@ -927,12 +954,6 @@ fn key_down(state: &NodeState, e: &KeyDownEvent, cx: &mut App) -> bool {
         Some("copy") => {
             if let Some(text) = session.selection_text() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            return true;
-        }
-        Some("paste") => {
-            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                session.paste(&text);
             }
             return true;
         }
@@ -965,13 +986,13 @@ fn key_down(state: &NodeState, e: &KeyDownEvent, cx: &mut App) -> bool {
 }
 
 fn after_input(
-    state: &NodeState,
+    session: &TerminalSession,
     emit: &nd_ui::events::Emit,
     wake: &Rc<dyn Fn(&mut App)>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if emit_session_events(&state.session(), emit) {
+    if emit_session_events(session, emit) {
         wake(cx);
     }
     window.refresh();
@@ -1027,7 +1048,7 @@ impl gpui::InputHandler for InputHandler {
             }
             _ => session.commit_text(text),
         }
-        after_input(&self.state, &self.emit, &self.wake, window, cx);
+        after_input(&self.state.session(), &self.emit, &self.wake, window, cx);
     }
 
     fn replace_and_mark_text_in_range(

@@ -1,6 +1,6 @@
-//! OS services for the app (`nd-system`): dialogs, clipboard, notifications, recent documents,
-//! credentials, shell helpers, directories, the tray, the media session, audio, and the OS's
-//! events (activation, open URL and file, file drops with the window they landed on).
+//! OS services for the app (`nd-system`): dialogs, clipboard, notifications, live activities,
+//! recent documents, credentials, shell helpers, directories, the tray, the media session, audio,
+//! and the OS's events (activation, open URL and file, file drops with the window they landed on).
 //!
 //! `nd` wires it into the run: the app is named from its manifest, the window hosts report
 //! file drops and (on Linux and Windows) activation, and a launch's command line becomes open

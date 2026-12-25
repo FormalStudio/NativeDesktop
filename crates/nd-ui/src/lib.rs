@@ -65,8 +65,8 @@ pub use styled_text::{
 };
 pub use surface::{InputCounts, SurfaceProps, SurfaceSource, native_surface};
 pub use window::{
-    ForeignParent, Titlebar, TitlebarInsets, Window, WindowHandle, WindowKind, WindowOptions, centred_over,
-    title_bar_on_a_display,
+    CapturePrivacy, ForeignParent, Titlebar, TitlebarInsets, Window, WindowHandle, WindowKind, WindowOptions,
+    centred_over, title_bar_on_a_display,
 };
 
 /// What an app imports: the vocabulary plus GPUI's geometry and colour helpers.

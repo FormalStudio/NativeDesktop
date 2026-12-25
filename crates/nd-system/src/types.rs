@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use nd_core::WindowId;
+use nd_core::time::SystemTime;
 use serde::{Deserialize, Serialize};
 
 /// A file type filter in an open or save dialog.
@@ -207,6 +208,156 @@ impl Notification {
     }
 }
 
+/// An activity's id, chosen by the app.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ActivityId(pub String);
+
+/// What goes on, which decides how the system draws it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActivityKind {
+    /// A download, a copy, a build.
+    #[default]
+    Task,
+    Timer,
+    Recording,
+    Call,
+    Delivery,
+}
+
+/// How far an activity is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum ActivityProgress {
+    /// Under way, without a measure.
+    #[default]
+    Working,
+    /// 0 to 1.
+    Fraction(f32),
+    Bytes {
+        done: u64,
+        total: u64,
+    },
+    /// The step under way, from 1, and how many there are.
+    Step {
+        at: u32,
+        of: u32,
+    },
+    /// Counts down to a time. The system counts, so it is sent once and not each second.
+    Until(SystemTime),
+    /// Counts up from a time, as [`ActivityProgress::Until`] counts down.
+    Since(SystemTime),
+}
+
+impl ActivityProgress {
+    /// The part that is done, 0 to 1, where there is a measure of it.
+    pub fn fraction(&self) -> Option<f32> {
+        let part = |done: f64, total: f64| (total > 0.).then(|| (done / total).clamp(0., 1.) as f32);
+        match *self {
+            Self::Fraction(f) => Some(if f.is_nan() { 0. } else { f.clamp(0., 1.) }),
+            Self::Bytes { done, total } => part(done as f64, total as f64),
+            Self::Step { at, of } => part(f64::from(at.saturating_sub(1)), f64::from(of)),
+            Self::Working | Self::Until(_) | Self::Since(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActivityPhase {
+    #[default]
+    Running,
+    Paused,
+    /// It waits for the user.
+    NeedsUser,
+}
+
+/// Something that goes on, as it is shown now. Every update holds all of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Activity {
+    pub id: ActivityId,
+    pub kind: ActivityKind,
+    pub title: String,
+    pub detail: Option<String>,
+    /// For the smallest place. Up to 7 characters are shown everywhere.
+    pub short: Option<String>,
+    pub progress: ActivityProgress,
+    pub phase: ActivityPhase,
+    /// Buttons; the first two are shown. KDE has only buttons of its own: Cancel for the id
+    /// `cancel` and Pause for `pause` or `resume`, if the activity has them when it starts.
+    pub actions: Vec<NotificationAction>,
+    /// A locked screen shows the app's name and the progress, and nothing more. Only a system with
+    /// [`ActivityReach::Live`] knows this; elsewhere leave out what a locked screen must not show.
+    pub private: bool,
+}
+
+impl Activity {
+    pub fn new(id: impl Into<String>, kind: ActivityKind, title: impl Into<String>) -> Self {
+        Self {
+            id: ActivityId(id.into()),
+            kind,
+            title: title.into(),
+            detail: None,
+            short: None,
+            progress: ActivityProgress::Working,
+            phase: ActivityPhase::Running,
+            actions: Vec::new(),
+            private: false,
+        }
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn short(mut self, short: impl Into<String>) -> Self {
+        self.short = Some(short.into());
+        self
+    }
+
+    pub fn progress(mut self, progress: ActivityProgress) -> Self {
+        self.progress = progress;
+        self
+    }
+
+    pub fn phase(mut self, phase: ActivityPhase) -> Self {
+        self.phase = phase;
+        self
+    }
+
+    pub fn action(mut self, id: impl Into<String>, title: impl Into<String>) -> Self {
+        self.actions.push(NotificationAction { id: id.into(), title: title.into() });
+        self
+    }
+
+    pub fn private(mut self) -> Self {
+        self.private = true;
+        self
+    }
+}
+
+/// How an activity ends. The notification is what stays of it; a click on it arrives as
+/// [`SystemEvent::NotificationClicked`] with the activity's id as the notification's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ActivityEnd {
+    Done(Notification),
+    Failed(Notification),
+    /// By the user. It leaves nothing behind.
+    Cancelled,
+}
+
+/// How much of an activity the running system shows, for an app that wants to offer something
+/// else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActivityReach {
+    /// All of it, from its start to its end.
+    Live,
+    /// The title, the detail and the progress in the system's list of jobs.
+    Progress,
+    /// The notification at the end. Its progress shows only in a dock that draws it.
+    Notification,
+    /// Nothing: the user turned it off, or the system has no place for it.
+    Off,
+}
+
 /// A tray item's id, chosen by the app.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TrayId(pub String);
@@ -397,6 +548,11 @@ pub enum SystemEvent {
         id: NotificationId,
         action: Option<String>,
         data: Option<serde_json::Value>,
+    },
+    /// An activity was pressed (`action: None`), or one of its buttons.
+    Activity {
+        id: ActivityId,
+        action: Option<String>,
     },
     /// A tray item's icon was clicked (`item: None`) or one of its menu items chosen.
     Tray {
