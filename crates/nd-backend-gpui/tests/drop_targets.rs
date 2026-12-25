@@ -17,7 +17,7 @@ use std::time::Duration;
 use nd_backend_gpui::{GpuiBackend, GpuiHost};
 use nd_components::{
     FilesDropped, TabStyle, TileMoved, scaffold, sidebar, source_item, source_list, tab_strip, text_area, tile,
-    tile_grid,
+    tile_grid, toast, toast_overlay,
 };
 use nd_gpui::gpui::{
     ExternalPaths, FileDropEvent, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -1627,6 +1627,11 @@ impl Render for Covered {
                 )
                 .child(div().id("over").w_full().h(px(200.)).child("footer"))
                 .into_any_element(),
+            "toast" => v_flex()
+                .size_full()
+                .child(takes("under", 0))
+                .when(self.open, |d| d.child(toast_overlay("toasts").toasts([toast("saved", "Saved").persistent()])))
+                .into_any_element(),
             // The one on top is the larger of the two.
             "overlap" => div()
                 .relative()
@@ -1744,6 +1749,113 @@ fn a_drop_goes_to_the_topmost_of_two() {
     }
 }
 
+/// A toast is not the row under it.
+fn a_drop_on_a_toast_misses_the_row_under_it() {
+    let mut r = open_covered("toast");
+    let mut marked = |x: f32| -> Vec<bool> {
+        let at = (250..400).step_by(5).map(|y| (x, y as f32));
+        at.map(|at| (r.drag_over(at), r.host.backend().drop_mark().is_some()).1).collect()
+    };
+    let (beside, middle) = (marked(4.), marked(200.));
+    assert!(beside.iter().all(|marked| *marked), "beside it the list is in sight");
+    let hidden = middle.iter().filter(|marked| !**marked).count();
+    assert!((4..=14).contains(&hidden), "a toast is some 40 px high: {middle:?}");
+}
+
+/// A list under a cover does not scroll as a drag rests near its edge.
+fn a_drag_over_a_cover_scrolls_nothing_under_it() {
+    let mut r = open_covered("cover");
+    let top = |r: &Rig| r.list.handle().0.borrow().scroll_top();
+    let before = top(&r);
+    r.drag_over((100., 392.));
+    rest(&mut r.cx, &r.host);
+    assert_eq!(top(&r), before);
+    let mut r = open_covered("popover");
+    let list = r.bounds("under", None);
+    r.drag_over((300., list.origin.y + list.size.height - 6.));
+    r.until("the list beside a popover scrolls", |r| top(r) > before);
+}
+
+/// A drop zone around a scaffold.
+struct Zoned {
+    edge: bool,
+    list: ListState<u32>,
+    log: Log,
+}
+
+impl Render for Zoned {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let log = self.log.clone();
+        let pane = sidebar().width(px(200.)).child(div().id("side").w_full().h(px(300.)));
+        div()
+            .id("zone")
+            .size_full()
+            .accepts_drops([DragItem::FILES])
+            .outline_drops()
+            .on_drop(move |_: &Dropped, _, _| log.borrow_mut().push("zone".into()))
+            .child(
+                scaffold()
+                    .sidebar(if self.edge { pane.collapsed(true).edge_reveal() } else { pane })
+                    .content(div().id("page").size_full()),
+            )
+    }
+}
+
+/// A sidebar in a drop zone is part of it, docked or floating over the content.
+fn a_zone_takes_drops_on_the_sidebar_in_it() {
+    for (kind, width) in [("docked", 800.), ("overlaid", 380.), ("revealed", 800.)] {
+        let mut cx = headless();
+        let log = Log::default();
+        let l = log.clone();
+        let mut opened = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("zoned").size(size(px(width), px(400.)));
+                let handle = app.open_window(options, |_, cx| {
+                    cx.new(|cx| Zoned { edge: kind == "revealed", list: ListState::new(cx), log: l })
+                });
+                opened = Some((handle.id(), handle.root().read(app).list.clone()));
+            })
+        });
+        let (window, list) = opened.expect("window");
+        let fallback: Fallback = Rc::default();
+        let f = fallback.clone();
+        host.backend().on_file_drop(move |_, paths, _| f.borrow_mut().push(paths));
+        frames(&mut cx, &host, 6);
+        match kind {
+            "overlaid" => {
+                cx.update(|cx| host.update(cx, |app| app.window_command(window, WindowCommand::ToggleSidebar)));
+            }
+            // The headless pointer starts on the edge.
+            "revealed" => {
+                let handle = host.window_handle(window).expect("gpui window");
+                for x in [290., 2.] {
+                    let position = point(px(x), px(200.));
+                    let event = MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::none() };
+                    cx.update(|cx| {
+                        let _ = handle
+                            .update(cx, |_, window, cx| window.dispatch_event(PlatformInput::MouseMove(event), cx));
+                    });
+                    cx.advance_clock(Duration::from_millis(270));
+                    frames(&mut cx, &host, 6);
+                }
+            }
+            _ => {}
+        }
+        cx.advance_clock(Duration::from_millis(350));
+        rest(&mut cx, &host);
+        let mut r = Rig { cx, host, window, list, log, fallback, over: Rc::default() };
+        let side = r.bounds("side", None);
+        assert!(side.size.width > 100. && side.origin.x >= 0., "{kind}: the sidebar is out: {side:?}");
+        let to = (side.origin.x + 60., 250.);
+        r.drag_over(to);
+        assert!(r.host.backend().drop_mark().is_some(), "{kind}: the zone is outlined");
+        r.files(&["/tmp/a"], to);
+        assert_eq!(r.take(), ["zone"], "{kind}");
+        assert!(r.fallback.borrow().is_empty(), "{kind}");
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: Vec<(&str, fn())> = vec![
@@ -1797,6 +1909,9 @@ fn main() {
         ("gpui_drops::a_drop_on_an_overlay_stays_in_it", a_drop_on_an_overlay_stays_in_it),
         ("gpui_drops::a_drop_misses_what_is_scrolled_out_of_view", a_drop_misses_what_is_scrolled_out_of_view),
         ("gpui_drops::a_drop_goes_to_the_topmost_of_two", a_drop_goes_to_the_topmost_of_two),
+        ("gpui_drops::a_drop_on_a_toast_misses_the_row_under_it", a_drop_on_a_toast_misses_the_row_under_it),
+        ("gpui_drops::a_drag_over_a_cover_scrolls_nothing_under_it", a_drag_over_a_cover_scrolls_nothing_under_it),
+        ("gpui_drops::a_zone_takes_drops_on_the_sidebar_in_it", a_zone_takes_drops_on_the_sidebar_in_it),
         ("gpui_drops::a_tile_lifts_again_where_it_was_dropped", a_tile_lifts_again_where_it_was_dropped),
     ];
     let has = |flag: &str| args.iter().any(|a| a == flag);

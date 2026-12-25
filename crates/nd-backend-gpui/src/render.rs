@@ -375,7 +375,7 @@ impl gpui::Element for Tracked {
         window: &mut gpui::Window,
         cx: &mut App,
     ) {
-        let spot = crate::occlusion::spot(window, bounds);
+        let spot = crate::occlusion::spot(self.node, window, bounds);
         self.laid.borrow_mut().spots.insert(self.node, spot);
         self.inner.paint(window, cx);
         if let Some(color) = self.ring {

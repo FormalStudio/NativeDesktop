@@ -801,7 +801,7 @@ pub(crate) fn popover(
         .shadow(shadow)
         .text_size(look.text_size)
         .text_color(look.text)
-        .child(crate::occlusion::cover(true))
+        .child(crate::occlusion::cover())
         .child(header)
         .children(tones);
     card = if fluent {

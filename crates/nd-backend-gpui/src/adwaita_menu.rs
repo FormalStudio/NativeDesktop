@@ -751,7 +751,8 @@ impl Build<'_> {
                 click_wake(cx);
             })
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
-                if !pressed.get() {
+                // Files let go on a row are a drop, not a choice.
+                if !pressed.get() && !cx.has_active_drag() {
                     released.activate_row(window, at, column, false);
                     release_wake(cx);
                 }
