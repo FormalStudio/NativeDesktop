@@ -5,12 +5,14 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use nd_system::file_preview::{Event, Request, available, close, show};
 use ndshell::hyprland::PrivateBus;
 use zbus::blocking::{Connection, connection};
+use zbus::object_server::ResponseDispatchNotifier;
 use zbus::zvariant::OwnedValue;
 
 const NAME: &str = "org.dwerg.FilePreview";
@@ -23,9 +25,12 @@ enum Call {
     Close { sender: String },
 }
 
+/// A call and whether its answer is out: a signal sent before that is about the files before.
+type Received = (Call, Arc<AtomicBool>);
+
 #[derive(Clone, Default)]
 struct Viewer {
-    calls: Arc<Mutex<Vec<Call>>>,
+    calls: Arc<Mutex<Vec<Received>>>,
     refuses: Arc<Mutex<bool>>,
     takes: Arc<Mutex<Duration>>,
 }
@@ -39,18 +44,26 @@ impl Viewer {
         parent: String,
         options: HashMap<String, OwnedValue>,
         #[zbus(header)] header: zbus::message::Header<'_>,
-    ) -> zbus::fdo::Result<()> {
+    ) -> zbus::fdo::Result<ResponseDispatchNotifier<()>> {
         std::thread::sleep(*self.takes.lock().unwrap());
         if *self.refuses.lock().unwrap() {
             return Err(zbus::fdo::Error::InvalidArgs("not these".into()));
         }
         let sender = header.sender().unwrap().to_string();
-        self.calls.lock().unwrap().push(Call::Show { sender, uris, index, parent, options });
-        Ok(())
+        let answered = Arc::new(AtomicBool::new(false));
+        let call = Call::Show { sender, uris, index, parent, options };
+        self.calls.lock().unwrap().push((call, answered.clone()));
+        let (answer, is_out) = ResponseDispatchNotifier::new(());
+        std::thread::spawn(move || {
+            futures_executor::block_on(is_out);
+            answered.store(true, Ordering::SeqCst);
+        });
+        Ok(answer)
     }
 
     fn close(&self, #[zbus(header)] header: zbus::message::Header<'_>) {
-        self.calls.lock().unwrap().push(Call::Close { sender: header.sender().unwrap().to_string() });
+        let call = Call::Close { sender: header.sender().unwrap().to_string() };
+        self.calls.lock().unwrap().push((call, Arc::new(AtomicBool::new(true))));
     }
 }
 
@@ -67,8 +80,8 @@ impl Viewer {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let mut calls = self.calls.lock().unwrap();
-            if !calls.is_empty() {
-                return calls.remove(0);
+            if calls.first().is_some_and(|(_, answered)| answered.load(Ordering::SeqCst)) {
+                return calls.remove(0).0;
             }
             drop(calls);
             assert!(Instant::now() < deadline, "the viewer was not called");
@@ -122,6 +135,8 @@ fn files_go_to_the_desktops_viewer_and_only_it_is_heard() {
     let _daemon = PrivateBus::bare(dir.path()).unwrap();
     assert!(!available());
     assert_eq!(heard(&ask(two())), Event::NoViewer);
+    // Its answer comes after the `Close` that follows an error, which the viewer below must not get.
+    assert!(!available());
 
     let viewer = Viewer::default();
     let server = viewer.serve();
