@@ -452,6 +452,25 @@ mod quick_look {
         assert_eq!(cx.backend().window_commands(), [(window, asked)], "once open, the platform resizes it");
     }
 
+    #[test]
+    fn a_private_window_is_out_of_captures_until_the_app_lets_it_back_in() {
+        let mut cx = TestApp::new();
+        let options = WindowOptions::main("vault").private();
+        let vault = cx.open_window_with(options, |_, cx| cx.new(|_| Detail)).id();
+        assert!(cx.backend().is_private(vault));
+        assert_eq!(cx.set_window_private(vault, false), CapturePrivacy::Shown);
+        assert!(!cx.backend().is_private(vault));
+        assert_eq!(cx.set_window_private(vault, true), CapturePrivacy::Hidden);
+
+        let decided = App::open_window(&mut cx, WindowOptions::main("late").private(), |window, cx| {
+            assert_eq!(cx.set_window_private(window.id(), false), CapturePrivacy::Shown);
+            cx.new(|_| Detail)
+        });
+        assert!(!cx.backend().is_private(decided.id()), "what the content's build decided holds");
+        cx.close_window(vault);
+        assert_eq!(cx.set_window_private(vault, true), CapturePrivacy::Unsupported);
+    }
+
     /// The window is not among the open ones until its content is built.
     #[test]
     fn a_size_and_title_set_while_the_content_is_built_reach_the_window() {

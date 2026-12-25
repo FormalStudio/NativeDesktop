@@ -14,7 +14,7 @@ use nd_core::time::Instant;
 
 use nd_core::{FrameTime, Point, WindowId};
 use nd_gpui::gpui::{self, AnyElement};
-use nd_ui::TitlebarInsets;
+use nd_ui::{CapturePrivacy, TitlebarInsets};
 
 use crate::render::Look;
 
@@ -96,6 +96,9 @@ impl TitlebarSettings {
     }
 }
 
+/// Hides one window from captures or shows it to them, and says what came of it.
+pub type SetPrivate = Rc<dyn Fn(bool) -> CapturePrivacy>;
+
 pub trait OsHooks: 'static {
     /// GPUI's app is up and the nd app is about to be built: fonts and app-wide platform state
     /// that windows read are set up here (the web registers its bundled fonts).
@@ -109,6 +112,13 @@ pub trait OsHooks: 'static {
     /// The window is open and about to draw its first frame. Backdrops (Mica), caption hit
     /// testing and per-window pacing sources are set up here.
     fn window_opened(&self, _window: WindowId, _gpui_window: &mut gpui::Window, _cx: &mut gpui::App) {}
+
+    /// What keeps this window out of screen captures (`true`) or lets it back in, called from any
+    /// place, GPUI's own window callbacks included. Asked for once, before the window draws. `None`
+    /// where the OS has nothing for it.
+    fn capture_privacy(&self, _gpui_window: &gpui::Window) -> Option<SetPrivate> {
+        None
+    }
 
     /// Where the OS controls sit. `None` keeps the backend's answer: traffic lights leading on
     /// macOS, drawn controls trailing under client-side decorations, nothing under server-side

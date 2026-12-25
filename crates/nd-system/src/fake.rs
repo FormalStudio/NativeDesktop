@@ -1,5 +1,5 @@
-//! A backend for tier 1 tests. The clipboard, credentials, recent documents, trays, media
-//! session and players are in-memory state the test reads back through [`FakeHandle`];
+//! A backend for tier 1 tests. The clipboard, credentials, recent documents, trays, activities,
+//! media session and players are in-memory state the test reads back through [`FakeHandle`];
 //! dialogs answer from queued answers (cancel when none is queued); every call is recorded;
 //! [`FakeHandle::emit`] plays the OS's part.
 
@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use crate::backend::{AudioControl, Backend, Emitter, Reply};
 use crate::{
-    AudioEvent, AudioState, ClipboardImage, Error, Feature, MessageOptions, Notification, NotificationId, NowPlaying,
-    OpenOptions, PlayOptions, PlayerId, Result, SaveOptions, SystemEvent, Tray, TrayId,
+    Activity, ActivityEnd, ActivityId, ActivityReach, AudioEvent, AudioState, ClipboardImage, Error, Feature,
+    MessageOptions, Notification, NotificationId, NowPlaying, OpenOptions, PlayOptions, PlayerId, Result, SaveOptions,
+    SystemEvent, Tray, TrayId,
 };
 
 /// One recorded call.
@@ -21,6 +22,9 @@ pub enum Call {
     Save(SaveOptions),
     Message(MessageOptions),
     Notify(NotificationId, Notification),
+    /// An update of an activity as it reached the system, past the limit on them.
+    ActivitySet(ActivityId, Activity),
+    ActivityEnd(ActivityId, ActivityEnd),
     OpenUrl(String),
     OpenPath(PathBuf),
     RevealPath(PathBuf),
@@ -47,6 +51,10 @@ pub struct FakeState {
     pub credentials: HashMap<(String, String), String>,
     pub recent: Vec<PathBuf>,
     pub trays: BTreeMap<String, Tray>,
+    /// The running activities.
+    pub activities: BTreeMap<ActivityId, Activity>,
+    /// What [`crate::Activities::left_over`] answers.
+    pub left_over: Vec<ActivityId>,
     pub now_playing: Option<NowPlaying>,
     pub players: BTreeMap<u64, FakePlayer>,
     /// Features that answer [`Error::Unsupported`], to test an app's fallbacks.
@@ -215,6 +223,36 @@ impl Backend for FakeBackend {
             s.calls.push(Call::Notify(id, notification));
             Ok(())
         })
+    }
+
+    fn activity_set(&self, id: ActivityId, activity: Activity, reply: Reply<()>) {
+        self.answer(Feature::LiveActivities, reply, |s| {
+            s.calls.push(Call::ActivitySet(id.clone(), activity.clone()));
+            s.activities.insert(id, activity);
+            Ok(())
+        })
+    }
+
+    fn activity_end(&self, id: ActivityId, end: ActivityEnd, reply: Reply<()>) {
+        self.answer(Feature::LiveActivities, reply, |s| {
+            let left_over = s.left_over.len();
+            s.left_over.retain(|l| *l != id);
+            if s.activities.remove(&id).is_none() && s.left_over.len() == left_over {
+                return Err(Error::NotFound);
+            }
+            s.calls.push(Call::ActivityEnd(id, end));
+            Ok(())
+        })
+    }
+
+    fn activity_left_over(&self, reply: Reply<Vec<ActivityId>>) {
+        reply.ok(self.state().left_over.clone())
+    }
+
+    /// `Live`, or `Off` once the test turned the feature off.
+    fn activity_reach(&self, reply: Reply<ActivityReach>) {
+        let off = self.state().unsupported.contains(&Feature::LiveActivities);
+        reply.ok(if off { ActivityReach::Off } else { ActivityReach::Live });
     }
 
     fn recent_add(&self, path: PathBuf, reply: Reply<()>) {

@@ -1042,6 +1042,9 @@ impl Inner {
         let host = Rc::downgrade(self);
         let Ok(handle) = cx.open_window(options, |window, cx| {
             let view = cx.new(|_| NdView { host, window: id, surface });
+            if let Some(set) = self.hooks.capture_privacy(window) {
+                self.backend.add_window_privacy(window.window_handle(), set);
+            }
             // The window's first draw can open further app windows, which must find this one as
             // their canvas, or their group window, before `open_window` returns.
             self.bind(id, surface, window.window_handle(), view.clone());

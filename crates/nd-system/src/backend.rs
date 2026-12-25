@@ -9,8 +9,8 @@ use futures_channel::oneshot;
 
 use crate::bus::Bus;
 use crate::{
-    ClipboardImage, Error, Feature, MessageOptions, Notification, NotificationId, NowPlaying, OpenOptions, PlayOptions,
-    PlayerId, Result, SaveOptions, SystemEvent, Tray, TrayId,
+    Activity, ActivityEnd, ActivityId, ActivityReach, ClipboardImage, Error, Feature, MessageOptions, Notification,
+    NotificationId, NowPlaying, OpenOptions, PlayOptions, PlayerId, Result, SaveOptions, SystemEvent, Tray, TrayId,
 };
 
 /// Where a backend puts its answer. Dropping it unanswered resolves the call to
@@ -95,6 +95,23 @@ pub trait Backend: Send + Sync + 'static {
     /// `id` is already chosen; the backend shows the notification under it.
     fn notify(&self, id: NotificationId, notification: Notification, reply: Reply<()>) {
         reply.unsupported(Feature::Notifications)
+    }
+
+    /// Starts the activity, or replaces what it shows. [`crate::Activities`] has already dropped
+    /// repeats and held the pace. Called in the order of the app's calls, with a lock held: it
+    /// must not wait.
+    fn activity_set(&self, id: ActivityId, activity: Activity, reply: Reply<()>) {
+        reply.unsupported(Feature::LiveActivities)
+    }
+    /// As [`Backend::activity_set`].
+    fn activity_end(&self, id: ActivityId, end: ActivityEnd, reply: Reply<()>) {
+        reply.unsupported(Feature::LiveActivities)
+    }
+    fn activity_left_over(&self, reply: Reply<Vec<ActivityId>>) {
+        reply.ok(Vec::new())
+    }
+    fn activity_reach(&self, reply: Reply<ActivityReach>) {
+        reply.ok(ActivityReach::Off)
     }
 
     fn recent_add(&self, path: PathBuf, reply: Reply<()>) {

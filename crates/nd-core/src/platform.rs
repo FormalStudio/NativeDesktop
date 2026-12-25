@@ -82,19 +82,31 @@ pub enum Feature {
     /// The OS draws the icon of a file or folder (`Shell::file_icon`): the app's own icon for a
     /// bundle, a folder's custom one, the document icon of the file's type.
     FileIcons,
+    /// Work that goes on shows how far it is outside the app's windows, from its start to its end
+    /// (`System::activities`). True where a desktop can show all of it; what the running one
+    /// shows is `Activities::reach`.
+    LiveActivities,
+    /// The system can leave a window out of screen shares and recordings
+    /// (`App::set_window_private`).
+    PrivateWindows,
 }
 
 /// Whether `feature` works on the running target.
 pub const fn has(feature: Feature) -> bool {
     match target() {
         Target::Web => matches!(feature, Feature::Clipboard),
-        Target::MacOs => !matches!(feature, Feature::DragFilesOut),
+        Target::MacOs => !matches!(feature, Feature::DragFilesOut | Feature::LiveActivities | Feature::PrivateWindows),
         _ if matches!(feature, Feature::ToolbarTitle) => false,
-        Target::Linux => !matches!(feature, Feature::MenuBar | Feature::NativeOnlyWidgets),
+        Target::Linux => !matches!(feature, Feature::MenuBar | Feature::NativeOnlyWidgets | Feature::PrivateWindows),
         // nd-system has no Windows audio player yet.
         Target::Windows => !matches!(
             feature,
-            Feature::MenuBar | Feature::NativeOnlyWidgets | Feature::Audio | Feature::DragFilesOut | Feature::FileIcons
+            Feature::MenuBar
+                | Feature::NativeOnlyWidgets
+                | Feature::Audio
+                | Feature::DragFilesOut
+                | Feature::FileIcons
+                | Feature::LiveActivities
         ),
     }
 }

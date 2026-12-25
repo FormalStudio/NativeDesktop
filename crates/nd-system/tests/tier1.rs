@@ -2,13 +2,14 @@
 //! event bus, click data, dialog scripts, command-line opens, directories).
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_executor::block_on;
 use nd_core::WindowId;
 use nd_system::fake::Call;
 use nd_system::{
-    AudioEvent, AudioState, ClipboardImage, DialogScript, Error, Feature, MediaCommand, MessageOptions, Notification,
+    Activity, ActivityEnd, ActivityId, ActivityKind, ActivityProgress, ActivityReach, AudioEvent, AudioState,
+    ClipboardImage, DialogScript, Error, Feature, MediaCommand, MessageOptions, Notification, NotificationId,
     NowPlaying, OpenOptions, PickKind, PlayOptions, PlaybackState, SaveOptions, System, SystemEvent, Tray, TrayIcon,
     TrayId, TrayMenuItem,
 };
@@ -210,6 +211,75 @@ fn media_session_and_commands() {
     assert_eq!(events.try_next(), Some(SystemEvent::Media(MediaCommand::Next)));
     block_on(sys.media().clear()).unwrap();
     assert_eq!(fake.state().now_playing, None);
+}
+
+#[test]
+fn a_burst_of_updates_goes_out_four_a_second_and_the_last_one_always() {
+    let (sys, fake) = System::fake();
+    let id = ActivityId("copy".into());
+    let copy =
+        |done| Activity::new(ActivityKind::Task, "Copying").progress(ActivityProgress::Bytes { done, total: 1000 });
+    let started = Instant::now();
+    let updates: Vec<_> = (1..=1000).map(|done| sys.activities().set(id.clone(), copy(done))).collect();
+    for update in updates {
+        block_on(update).unwrap();
+    }
+    let sent = fake.calls();
+    assert_eq!(sent.first(), Some(&Call::ActivitySet(id.clone(), copy(1))), "the first goes out at once");
+    assert_eq!(sent.last(), Some(&Call::ActivitySet(id.clone(), copy(1000))));
+    assert!(sent.len() <= 2 + started.elapsed().as_millis() as usize / 250, "{} went out", sent.len());
+
+    block_on(sys.activities().set(id.clone(), copy(1000))).unwrap();
+    assert_eq!(fake.calls().len(), sent.len(), "an unchanged one sends nothing");
+}
+
+#[test]
+fn an_activity_that_ended_does_not_come_back() {
+    let (sys, fake) = System::fake();
+    let id = ActivityId("build".into());
+    let build = |detail: &str| Activity::new(ActivityKind::Task, "Building").detail(detail);
+    block_on(sys.activities().set(id.clone(), build("nd-core"))).unwrap();
+    let waiting = sys.activities().set(id.clone(), build("nd-ui"));
+    let done = ActivityEnd::Done(Notification::new("Built").data(serde_json::json!(1)));
+    block_on(sys.activities().end(id.clone(), done)).unwrap();
+    block_on(waiting).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(fake.state().activities.is_empty());
+    let last = fake.calls().pop();
+    assert_eq!(last, Some(Call::ActivityEnd(id.clone(), ActivityEnd::Done(Notification::new("Built")))));
+
+    let mut events = sys.events();
+    let clicked = |data| SystemEvent::NotificationClicked { id: NotificationId("build".into()), action: None, data };
+    fake.emit(clicked(None));
+    assert_eq!(events.try_next(), Some(clicked(Some(serde_json::json!(1)))));
+    assert!(matches!(block_on(sys.activities().end(id, ActivityEnd::Cancelled)), Err(Error::NotFound)));
+}
+
+#[test]
+fn a_system_without_activities_says_so() {
+    let (sys, fake) = System::fake();
+    assert_eq!(block_on(sys.activities().reach()).unwrap(), ActivityReach::Live);
+    fake.state().left_over.push(ActivityId("old".into()));
+    assert_eq!(block_on(sys.activities().left_over()).unwrap(), [ActivityId("old".into())]);
+    fake.set_unsupported(Feature::LiveActivities);
+    assert_eq!(block_on(sys.activities().reach()).unwrap(), ActivityReach::Off);
+    let call = ActivityId("call".into());
+    for _ in 0..2 {
+        let set = block_on(sys.activities().set(call.clone(), Activity::new(ActivityKind::Call, "Ada")));
+        assert!(matches!(set, Err(Error::Unsupported(_))), "a repeat of a failed update is sent again");
+    }
+}
+
+#[test]
+fn progress_has_a_fraction_where_it_has_a_measure() {
+    use ActivityProgress::*;
+    let of = |p: ActivityProgress| p.fraction();
+    assert_eq!(of(Fraction(1.5)), Some(1.));
+    assert_eq!(of(Fraction(f32::NAN)), Some(0.));
+    assert_eq!(of(Bytes { done: 1, total: 4 }), Some(0.25));
+    assert_eq!(of(Bytes { done: 1, total: 0 }), None);
+    assert_eq!(of(Step { at: 1, of: 4 }), Some(0.), "the first step is under way, not done");
+    assert_eq!(of(Working), None);
 }
 
 #[test]

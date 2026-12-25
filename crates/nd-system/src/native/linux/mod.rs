@@ -1,11 +1,12 @@
 //! Linux: the portal file chooser (`rfd`), arboard over Wayland data-control or X11, the
-//! Secret Service, freedesktop notifications, `recently-used.xbel`, `xdg-open` and the
-//! `FileManager1` interface, StatusNotifierItem (`ksni`), MPRIS (`mpris-server`) and GStreamer.
+//! Secret Service, freedesktop notifications, live activities, `recently-used.xbel`, `xdg-open`
+//! and the `FileManager1` interface, StatusNotifierItem (`ksni`), MPRIS (`mpris-server`) and
+//! GStreamer.
 //! Everything D-Bus runs on zbus's own executor threads, never the app's.
 
+mod activities;
 mod audio;
 mod mpris;
-
 mod tray;
 
 use std::path::PathBuf;
@@ -15,8 +16,8 @@ use std::sync::OnceLock;
 use super::desktop::{self, ClipboardWorker};
 use crate::backend::{AudioControl, Backend, Emitter, Reply};
 use crate::{
-    AppIdentity, ClipboardImage, Error, MessageOptions, Notification, NotificationId, NowPlaying, OpenOptions,
-    PlayOptions, PlayerId, Result, SaveOptions, Tray, TrayId,
+    Activity, ActivityEnd, ActivityId, ActivityReach, AppIdentity, ClipboardImage, Error, MessageOptions, Notification,
+    NotificationId, NowPlaying, OpenOptions, PlayOptions, PlayerId, Result, SaveOptions, Tray, TrayId,
 };
 
 pub struct LinuxBackend {
@@ -25,6 +26,7 @@ pub struct LinuxBackend {
     events: OnceLock<Emitter>,
     trays: tray::Trays,
     mpris: mpris::Mpris,
+    activities: activities::Activities,
     audio: audio::Audio,
 }
 
@@ -36,6 +38,7 @@ impl LinuxBackend {
             events: OnceLock::new(),
             trays: tray::Trays::default(),
             mpris: mpris::Mpris::new(app),
+            activities: activities::Activities::new(app),
             audio: audio::Audio::new(),
         }
     }
@@ -106,6 +109,7 @@ impl Backend for LinuxBackend {
     fn attach(&self, events: Emitter) {
         self.audio.set_emitter(events.clone());
         self.mpris.set_emitter(events.clone());
+        self.activities.set_emitter(events.clone());
         let _ = self.events.set(events);
     }
 
@@ -147,6 +151,18 @@ impl Backend for LinuxBackend {
 
     fn notify(&self, id: NotificationId, notification: Notification, reply: Reply<()>) {
         super::notify_rust::show(&self.app, self.emitter(), id, notification, reply)
+    }
+
+    fn activity_set(&self, id: ActivityId, activity: Activity, reply: Reply<()>) {
+        self.activities.send(activities::Command::Set(id, activity, reply))
+    }
+
+    fn activity_end(&self, id: ActivityId, end: ActivityEnd, reply: Reply<()>) {
+        self.activities.send(activities::Command::End(id, end, reply))
+    }
+
+    fn activity_reach(&self, reply: Reply<ActivityReach>) {
+        self.activities.send(activities::Command::Reach(reply))
     }
 
     fn recent_add(&self, path: PathBuf, reply: Reply<()>) {
