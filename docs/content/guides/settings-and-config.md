@@ -31,6 +31,7 @@ The tables, from [nd-config](../../../crates/nd-config/src/lib.rs):
   (bare schemes, without `://`), and `[[app.file_associations]]` (`ext` without a dot, `role`,
   `name`, and `mime`). The schemes and associations go into `Info.plist`, the `.desktop` file,
   and the installer. The app receives them as [system events](system.md#app-events).
+  `private = true` keeps the whole app [out of captures](private-windows.md) on the Dwerg desktop.
 - `[patterns]`: project-wide pattern choices (tooltips, menus, popovers, context menus, and a
   settings window or sheet). Code can still override them per app, window, or element.
 - `[webview]` and `[webview.cef]`: the engine, `system` or `cef`. Packaging bundles Chromium only

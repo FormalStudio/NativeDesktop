@@ -406,20 +406,41 @@ fn start_parent(dir: &Path, bus: &PrivateBus) -> Result<Child, String> {
         .map_err(|e| format!("{}: {e} (the nd dev shell provides labwc)", Path::new(&binary).display()))
 }
 
-/// A `dbus-daemon --session` listening on `<dir>/bus`, for the compositors of one run.
+/// A `dbus-daemon --session` listening on `<dir>/bus`, for the compositors of one run or a test
+/// of a D-Bus client.
 #[derive(Debug)]
-pub(crate) struct PrivateBus {
+pub struct PrivateBus {
     child: Child,
     address: String,
 }
 
 impl PrivateBus {
     pub(crate) fn start(dir: &Path) -> Result<Self, String> {
+        Self::spawn(dir, "--session")
+    }
+
+    /// A bus that starts no service of the machine, only those in `<dir>/services`.
+    pub fn bare(dir: &Path) -> Result<Self, String> {
+        let (config, services) = (dir.join("bus.conf"), dir.join("services"));
+        let rules = format!(
+            "<busconfig><type>session</type><listen>unix:path={}</listen><servicedir>{}</servicedir>\
+             <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
+             <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>",
+            dir.join("bus").display(),
+            services.display(),
+        );
+        fs::create_dir_all(&services)
+            .and_then(|()| fs::write(&config, rules))
+            .map_err(|e| format!("write {}: {e}", config.display()))?;
+        Self::spawn(dir, &format!("--config-file={}", config.display()))
+    }
+
+    fn spawn(dir: &Path, config: &str) -> Result<Self, String> {
         let socket = dir.join("bus");
         let address = format!("unix:path={}", socket.display());
         let log = fs::File::create(dir.join("dbus.log")).map_err(|e| format!("log: {e}"))?;
         let mut child = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--nopidfile", "--nosyslog"])
+            .args([config, "--nofork", "--nopidfile", "--nosyslog"])
             .arg(format!("--address={address}"))
             .env("XDG_RUNTIME_DIR", dir)
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
@@ -447,7 +468,7 @@ impl PrivateBus {
         Ok(Self { child, address })
     }
 
-    pub(crate) fn address(&self) -> &str {
+    pub fn address(&self) -> &str {
         &self.address
     }
 

@@ -40,6 +40,10 @@ pub struct App {
     /// URL schemes the app opens, without the `://`.
     pub url_schemes: Vec<String>,
     pub file_associations: Vec<FileAssociation>,
+    /// Every window of the app stays out of screen shares and recordings on the Dwerg desktop,
+    /// which reads it from the `.desktop` file. Elsewhere windows say so themselves
+    /// (`WindowOptions::private`).
+    pub private: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

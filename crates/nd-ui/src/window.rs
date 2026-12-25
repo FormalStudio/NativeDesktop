@@ -69,6 +69,20 @@ pub struct WindowOptions {
     /// which was asked for. Without it the other app is told that its files are copied. Read on
     /// Linux.
     pub takes_file_moves: bool,
+    /// Kept out of screen shares and recordings, where the system can;
+    /// [`App::set_window_private`] says whether it does.
+    pub private: bool,
+}
+
+/// What a window looks like to a screen share or a recording, from [`App::set_window_private`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CapturePrivacy {
+    /// The system leaves the window out of every capture, the user's own screenshots included.
+    Hidden,
+    /// Captures show the window.
+    Shown,
+    /// Captures show the window, and this system has nothing against it.
+    Unsupported,
 }
 
 impl WindowOptions {
@@ -87,6 +101,7 @@ impl WindowOptions {
             parent: None,
             modal: false,
             takes_file_moves: false,
+            private: false,
         }
     }
 
@@ -105,6 +120,13 @@ impl WindowOptions {
     /// Takes files dropped from other apps to move them; see [`WindowOptions::takes_file_moves`].
     pub fn takes_file_moves(mut self) -> Self {
         self.takes_file_moves = true;
+        self
+    }
+
+    /// Keeps the window out of screen shares and recordings from its first frame, where the system
+    /// can; see [`App::set_window_private`].
+    pub fn private(mut self) -> Self {
+        self.private = true;
         self
     }
 

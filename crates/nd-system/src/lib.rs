@@ -1,7 +1,7 @@
-//! OS services for nd apps (ARCHITECTURE.md 2): dialogs, clipboard, notifications, recent
-//! documents, credentials, shell helpers, app directories, app events, tray, media session and
-//! audio playback with a spectrum. Ports the zig branch's `system.ts`, `shell.ts`, `paths.ts`
-//! and audio, without the ACL: app code is trusted Rust.
+//! OS services for nd apps (ARCHITECTURE.md 2): dialogs, clipboard, notifications, live
+//! activities, recent documents, credentials, shell helpers, app directories, app events, tray,
+//! media session and audio playback with a spectrum. Ports the zig branch's `system.ts`,
+//! `shell.ts`, `paths.ts` and audio, without the ACL: app code is trusted Rust.
 //!
 //! Everything goes through a [`System`]: [`System::native`] talks to the OS, [`System::fake`]
 //! to a [`fake::FakeBackend`] that records calls and answers from a script, for tier 1 tests.
@@ -13,6 +13,7 @@
 //! On a target that cannot do something the call fails with [`Error::Unsupported`], and
 //! [`nd_core::platform::has`] answers ahead of time.
 
+mod activity;
 mod backend;
 mod bus;
 pub mod dirs;
@@ -26,6 +27,7 @@ mod types;
 #[cfg(not(target_arch = "wasm32"))]
 mod xbel;
 
+pub use activity::Activities;
 pub use backend::{AudioControl, Backend, Emitter, Reply};
 pub use bus::Events;
 pub use native::decode_image;
