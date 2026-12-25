@@ -925,6 +925,13 @@ pub(crate) enum PendingActivation {
 }
 
 impl WaylandClientState {
+    /// Whether a compositor lets this application set a selection now. A seat without a keyboard has
+    /// the pointer to go by.
+    fn has_selection_focus(&self) -> bool {
+        self.keyboard_focused_window.is_some()
+            || self.wl_keyboard.is_none() && self.mouse_focused_window.is_some()
+    }
+
     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
         let Some(startup_activation_token) = self.startup_activation_token.take() else {
             return;
@@ -1964,17 +1971,21 @@ impl WaylandConnection {
             }
             data_source.offer(state.clipboard.self_mime());
             primary_selection.set_selection(Some(&data_source), serial.as_raw());
-            state.clipboard.claimed_primary();
+            if state.has_selection_focus() {
+                state.clipboard.claimed_primary();
+            }
         }
     }
 
-    pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
+    /// Whether the clipboard took it. A compositor ignores what comes from an application without
+    /// the keyboard focus, some even while the pointer is on its window.
+    pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) -> bool {
         let mut state = self.0.borrow_mut();
         let (Some(data_device_manager), Some(data_device)) = (
             state.globals.data_device_manager.clone(),
             state.data_device.clone(),
         ) else {
-            return;
+            return false;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
             state.clipboard.set(item);
@@ -1982,7 +1993,7 @@ impl WaylandConnection {
                 log::warn!(
                     "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
                 );
-                return;
+                return false;
             };
             let data_source = data_device_manager
                 .create_data_source(&state.globals.qh, DataSourceKind::Clipboard);
@@ -1991,8 +2002,14 @@ impl WaylandConnection {
             }
             data_source.offer(state.clipboard.self_mime());
             data_device.set_selection(Some(&data_source), serial.as_raw());
-            state.clipboard.claimed();
+            let taken = state.has_selection_focus();
+            if taken {
+                state.clipboard.claimed();
+            }
+            return taken;
         }
+        log::warn!("Skipping a Wayland clipboard write because no window has the focus");
+        false
     }
 
     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {
@@ -2010,7 +2027,10 @@ impl WaylandConnection {
         primary: bool,
         executor: &gpui::BackgroundExecutor,
     ) -> gpui::Task<Option<gpui::ClipboardItem>> {
-        self.0.borrow().clipboard.read_async(primary, executor)
+        self.0
+            .borrow_mut()
+            .clipboard
+            .read_async(primary, executor)
     }
 
     pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {

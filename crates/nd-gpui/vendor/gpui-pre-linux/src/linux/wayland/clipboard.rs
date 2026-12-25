@@ -6,6 +6,7 @@ use std::{
 
 use calloop::{LoopHandle, PostAction};
 use filedescriptor::{FileDescriptor, Pipe};
+use futures::{FutureExt as _, future::Shared};
 use strum::IntoEnumIterator;
 use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
@@ -35,7 +36,13 @@ pub(crate) struct Clipboard {
     current_offer: Option<DataOffer<WlDataOffer>>,
     cached_primary_read: Option<ClipboardItem>,
     current_primary_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>,
+
+    /// The last read of each offer that went to its owner.
+    reading: Option<Reading>,
+    reading_primary: Option<Reading>,
 }
+
+type Reading = Shared<Task<Option<ClipboardItem>>>;
 
 pub(crate) trait ReceiveData {
     fn receive_data(&self, mime_type: String, fd: BorrowedFd<'_>);
@@ -162,6 +169,9 @@ impl Clipboard {
             current_offer: None,
             cached_primary_read: None,
             current_primary_offer: None,
+
+            reading: None,
+            reading_primary: None,
         }
     }
 
@@ -185,11 +195,13 @@ impl Clipboard {
 
     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
         self.cached_read = None;
+        self.reading = None;
         self.current_offer = data_offer;
     }
 
     pub fn set_primary_offer(&mut self, data_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>) {
         self.cached_primary_read = None;
+        self.reading_primary = None;
         self.current_primary_offer = data_offer;
     }
 
@@ -235,15 +247,33 @@ impl Clipboard {
         }
     }
 
-    /// Asks the owner now and waits for its answer on `executor`'s threads.
+    /// Asks the owner now and waits for its answer on `executor`'s threads. An owner can answer one
+    /// request at a time, so its time for this one begins once it is done with the one before.
     pub fn read_async(
-        &self,
+        &mut self,
         primary: bool,
         executor: &BackgroundExecutor,
     ) -> Task<Option<ClipboardItem>> {
         match self.selection(primary) {
             Selection::Known(item) => Task::ready(item),
-            Selection::Asked(request) => executor.spawn(async move { request.read() }),
+            Selection::Asked(request) => {
+                let reading = if primary {
+                    &mut self.reading_primary
+                } else {
+                    &mut self.reading
+                };
+                let before = reading.take().filter(|before| before.peek().is_none());
+                let read = executor.spawn(async move {
+                    if let Some(before) = before {
+                        // Without an answer to that one it has had its time.
+                        before.await?;
+                    }
+                    request.read()
+                });
+                let read = read.shared();
+                *reading = Some(read.clone());
+                executor.spawn(read)
+            }
         }
     }
 

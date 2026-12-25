@@ -228,6 +228,8 @@ pub(crate) struct Editor {
     held: Held<Later>,
     /// Held input is having its turn, so what the app writes now answers it.
     replaying: bool,
+    /// The clipboard did not take the last copy.
+    uncopied: bool,
 }
 
 impl Editor {
@@ -275,6 +277,7 @@ impl Editor {
             select_on_focus: None,
             held: Held::default(),
             replaying: false,
+            uncopied: false,
         }
     }
 
@@ -791,10 +794,16 @@ impl Editor {
                 self.reversed = false;
             }
             "c" | "x" if shortcut => {
+                self.uncopied = false;
                 if !self.secure && !self.selected.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.selected.clone()].to_owned()));
+                    self.uncopied = !copy(self.text[self.selected.clone()].to_owned(), cx);
                     if ks.key == "x" {
-                        self.replace(self.selected.clone(), "", cx);
+                        if !self.uncopied {
+                            self.replace(self.selected.clone(), "", cx);
+                        } else if self.held.waits() {
+                            // What was typed behind the cut must not replace what it left.
+                            self.move_to(self.selected.end);
+                        }
                     }
                 }
             }
@@ -847,7 +856,18 @@ impl Editor {
 
     /// Does `later` now, or behind the paste the field waits for.
     fn act(&mut self, later: Later, cx: &mut App) {
-        if self.held.waits() { self.held.hold(later) } else { self.apply(later, cx) }
+        if self.held.waits() { self.hold(later) } else { self.apply(later, cx) }
+    }
+
+    fn hold(&mut self, later: Later) {
+        // A drag sends one for every move of the pointer, and only where it got to counts.
+        if let Later::Drag(to) = later
+            && let Some(Later::Drag(last)) = self.held.iter_mut().last()
+        {
+            *last = to;
+            return;
+        }
+        self.held.hold(later);
     }
 
     /// The clipboard's owner has answered, or not in time.
@@ -865,6 +885,8 @@ impl Editor {
         self.replaying = next.is_some();
         match next {
             None => Replayed::Nothing,
+            // It was to paste what the copy did not get to the clipboard.
+            Some(Later::Read { primary: false, .. }) if self.uncopied => Replayed::Input,
             Some(Later::Read { at, primary }) => {
                 let place = self.held.expect_next(Later::Paste { at, item: None });
                 self.replaying = false;
@@ -1598,6 +1620,15 @@ fn paste(editor: &Rc<std::cell::RefCell<Editor>>, at: Option<usize>, primary: bo
     drop(e);
     let read = read_selection(primary, cx);
     paste_from(editor, at, read, cx);
+}
+
+/// Whether the clipboard took `text`.
+fn copy(text: String, cx: &mut App) -> bool {
+    #[cfg(test)]
+    if cx.has_global::<tests::NoFocus>() {
+        return false;
+    }
+    cx.try_write_to_clipboard(ClipboardItem::new_string(text))
 }
 
 type Read = std::pin::Pin<Box<dyn Future<Output = Option<ClipboardItem>>>>;
@@ -2477,8 +2508,7 @@ mod tests {
 
     #[test]
     fn composition_behind_a_paste_goes_behind_its_text() {
-        let text = nd_gpui::gpui_platform::current_platform(true).text_system();
-        let mut cx = gpui::HeadlessAppContext::new(text);
+        let mut cx = headless();
         cx.update(|cx| {
             let mut e = Editor::new(false, Commit::Text);
             e.act(Later::Insert { range: None, text: "ab".into() }, cx);
@@ -2530,8 +2560,93 @@ mod tests {
         (editor, answer, window)
     }
 
+    /// The Mac's own text system needs the main thread, which these tests do not run on.
     fn headless() -> gpui::HeadlessAppContext {
-        gpui::HeadlessAppContext::new(nd_gpui::gpui_platform::current_platform(true).text_system())
+        gpui::HeadlessAppContext::new(std::sync::Arc::new(gpui::NoopTextSystem::new()))
+    }
+
+    /// The window lost the focus, so the clipboard takes nothing from it.
+    pub(super) struct NoFocus;
+
+    impl gpui::Global for NoFocus {}
+
+    fn held_keys(editor: &Shared, keys: &[&str], cx: &mut gpui::HeadlessAppContext) {
+        cx.update(|cx| {
+            for key in keys {
+                if *key == "v" {
+                    paste(editor, None, false, cx);
+                } else {
+                    let key = (*key).into();
+                    let ks = Keystroke { modifiers: gpui::Modifiers::secondary_key(cx), key, key_char: None };
+                    editor.borrow_mut().act(Later::Key(ks), cx);
+                }
+            }
+        });
+    }
+
+    /// The window can have lost the focus by the time a cut has its turn.
+    #[test]
+    fn a_cut_the_clipboard_does_not_take_leaves_the_text() {
+        let pasted = || Some(ClipboardItem::new_string("PP".into()));
+        let cut = |keys: &[&str], then: &str, focused: bool| {
+            let mut cx = headless();
+            cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("OLD".into())));
+            let (editor, answer, _) = waiting(&mut cx);
+            held_keys(&editor, keys, &mut cx);
+            if !then.is_empty() {
+                typed(&editor, then, &mut cx);
+            }
+            if !focused {
+                cx.update(|cx| cx.set_global(NoFocus));
+            }
+            answer.send(pasted()).expect("the paste waits");
+            cx.run_until_parked();
+            let e = editor.borrow();
+            assert!(!e.held.waits());
+            let clipboard = cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text()).expect("text");
+            (e.text.clone(), e.selected.clone(), clipboard)
+        };
+        assert_eq!(cut(&["a", "x"], "", true), ("".into(), 0..0, "abPP".into()));
+        assert_eq!(cut(&["a", "x"], "", false), ("abPP".into(), 0..4, "OLD".into()));
+        assert_eq!(cut(&["a", "x"], "new", false).0, "abPPnew");
+        assert_eq!(cut(&["a", "x", "v"], "", false).0, "abPP", "the old clipboard is not what was cut");
+        assert_eq!(cut(&["a", "c", "v"], "", false).0, "abPP");
+    }
+
+    #[test]
+    fn a_cut_without_the_focus_leaves_the_text() {
+        let mut cx = headless();
+        let editor = Rc::new(std::cell::RefCell::new(Editor::new(false, Commit::Text)));
+        typed(&editor, "ab", &mut cx);
+        cx.update(|cx| cx.set_global(NoFocus));
+        held_keys(&editor, &["a", "x"], &mut cx);
+        assert_eq!((editor.borrow().text.as_str(), editor.borrow().selected.clone()), ("ab", 0..2));
+
+        // A copy of nothing leaves the clipboard for the paste behind it.
+        cx.update(|cx| {
+            cx.remove_global::<NoFocus>();
+            cx.write_to_clipboard(ClipboardItem::new_string("CC".into()));
+        });
+        editor.borrow_mut().move_to(2);
+        let (answer, read) = futures::channel::oneshot::channel();
+        cx.update(|cx| paste_from(&editor, None, Box::pin(async move { read.await.ok().flatten() }), cx));
+        held_keys(&editor, &["c", "v"], &mut cx);
+        answer.send(None).expect("the paste waits");
+        cx.run_until_parked();
+        assert_eq!(editor.borrow().text, "abCC");
+    }
+
+    #[test]
+    fn a_drag_behind_a_paste_is_held_once() {
+        let mut e = Editor::new(false, Commit::Text);
+        e.held.expect(Later::Paste { at: None, item: None });
+        for at in 0..1000 {
+            e.hold(Later::Drag(at));
+        }
+        e.hold(Later::Press { at: 3, clicks: 1, extend: false });
+        e.hold(Later::Drag(7));
+        let held: Vec<_> = e.held.iter().skip(1).collect();
+        assert!(matches!(held[..], [Later::Drag(999), Later::Press { .. }, Later::Drag(7)]));
     }
 
     #[test]

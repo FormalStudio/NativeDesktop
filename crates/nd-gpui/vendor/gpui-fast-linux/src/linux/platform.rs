@@ -1162,6 +1162,10 @@ impl Platform for LinuxPlatform {
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {
+        self.connection.borrow().write_to_clipboard(item);
+    }
+
+    fn try_write_to_clipboard(&self, item: ClipboardItem) -> bool {
         self.connection.borrow().write_to_clipboard(item)
     }
 
@@ -1354,23 +1358,26 @@ impl Deadline {
     }
 }
 
-/// Reads to the end of the pipe, which may stay silent for `timeout` at a time. An owner that sends
-/// a little at a time has to come to an end as well.
+/// Reads to the end of the pipe, which may stay silent for `timeout` at a time. What takes longer
+/// than ten seconds has to have kept up a fair rate, and ends after a minute all the same.
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn read_fd_with_timeout(
     fd: filedescriptor::FileDescriptor,
     timeout: Duration,
 ) -> Result<Vec<u8>> {
-    const LONGEST: Duration = Duration::from_secs(10);
-    let end = Instant::now() + LONGEST;
-    read_fd(fd, timeout, |silent| {
+    const GRACE: Duration = Duration::from_secs(10);
+    const LONGEST: Duration = Duration::from_secs(60);
+    const BYTES_PER_SECOND: f64 = 64. * 1024.;
+    let start = Instant::now();
+    read_fd(fd, timeout, |silent, len| {
         anyhow::ensure!(
             !silent,
             "timed out waiting for data on pipe after {timeout:?}"
         );
+        let allowed = GRACE + Duration::from_secs_f64(len as f64 / BYTES_PER_SECOND);
         anyhow::ensure!(
-            Instant::now() < end,
-            "the data on the pipe did not end within {LONGEST:?}"
+            start.elapsed() < allowed.min(LONGEST),
+            "the data on the pipe did not end in time, after {len} bytes"
         );
         Ok(())
     })
@@ -1382,7 +1389,7 @@ pub(super) fn read_fd_until(
     fd: filedescriptor::FileDescriptor,
     deadline: &Deadline,
 ) -> Result<Vec<u8>> {
-    read_fd(fd, Duration::from_millis(100), |_| {
+    read_fd(fd, Duration::from_millis(100), |_, _| {
         anyhow::ensure!(
             !deadline.passed(),
             "the data on the pipe did not end in time"
@@ -1392,19 +1399,19 @@ pub(super) fn read_fd_until(
 }
 
 /// Asks `go_on` before each wait of at most `step`, saying whether the pipe was silent for the
-/// last one.
+/// last one and how many bytes there are.
 #[cfg(any(feature = "wayland", feature = "x11"))]
 fn read_fd(
     mut fd: filedescriptor::FileDescriptor,
     step: Duration,
-    go_on: impl Fn(bool) -> Result<()>,
+    go_on: impl Fn(bool, usize) -> Result<()>,
 ) -> Result<Vec<u8>> {
     fd.set_non_blocking(true)?;
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 8192];
     let mut silent = false;
     loop {
-        go_on(silent)?;
+        go_on(silent, buffer.len())?;
         let mut poll_fds = [filedescriptor::pollfd {
             fd: fd.as_raw_fd(),
             events: filedescriptor::POLLIN,

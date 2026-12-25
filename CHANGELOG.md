@@ -820,6 +820,8 @@ and the one it moves to.
   terminals, also when the other app takes its time to hand the text over. On Wayland a paste from an
   app that does not answer no longer freezes the window for four seconds: nothing is pasted, and the
   log says so.
+- Ctrl+X keeps the text when the clipboard did not take it, as on Wayland in a window that has lost the
+  focus.
 
 ## v0.6.1
 

@@ -8,9 +8,9 @@ What the application itself copied is there at once.
 ---
  .../src/linux/display_connection.rs           |   4 +
  crates/gpui_linux/src/linux/platform.rs       |   3 +-
- crates/gpui_linux/src/linux/wayland/client.rs |  12 ++
- .../gpui_linux/src/linux/wayland/clipboard.rs | 172 ++++++++++++------
- 4 files changed, 133 insertions(+), 58 deletions(-)
+ crates/gpui_linux/src/linux/wayland/client.rs |  15 ++
+ .../gpui_linux/src/linux/wayland/clipboard.rs | 202 +++++++++++++-----
+ 4 files changed, 166 insertions(+), 58 deletions(-)
 
 diff --git a/crates/gpui_linux/src/linux/display_connection.rs b/crates/gpui_linux/src/linux/display_connection.rs
 index 15cb320cda..e3a4f90751 100644
@@ -42,7 +42,7 @@ index a5da1eea02..6bcedb7ed8 100644
  
      fn read_from_primary_async(&self) -> Task<Option<ClipboardItem>> {
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index 770a8f9e0e..d98d13744e 100644
+index 770a8f9e0e..325b94cda0 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
 @@ -1964,6 +1964,7 @@ impl WaylandConnection {
@@ -61,7 +61,7 @@ index 770a8f9e0e..d98d13744e 100644
          }
      }
  
-@@ -2001,6 +2003,16 @@ impl WaylandConnection {
+@@ -2001,6 +2003,19 @@ impl WaylandConnection {
          self.0.borrow_mut().clipboard.read()
      }
  
@@ -72,22 +72,26 @@ index 770a8f9e0e..d98d13744e 100644
 +        primary: bool,
 +        executor: &gpui::BackgroundExecutor,
 +    ) -> gpui::Task<Option<gpui::ClipboardItem>> {
-+        self.0.borrow().clipboard.read_async(primary, executor)
++        self.0
++            .borrow_mut()
++            .clipboard
++            .read_async(primary, executor)
 +    }
 +
      pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {
          self.0
              .borrow_mut()
 diff --git a/crates/gpui_linux/src/linux/wayland/clipboard.rs b/crates/gpui_linux/src/linux/wayland/clipboard.rs
-index b4ecfcfc75..f6c415d929 100644
+index b4ecfcfc75..5676c87087 100644
 --- a/crates/gpui_linux/src/linux/wayland/clipboard.rs
 +++ b/crates/gpui_linux/src/linux/wayland/clipboard.rs
-@@ -5,13 +5,13 @@ use std::{
+@@ -5,13 +5,14 @@ use std::{
  };
  
  use calloop::{LoopHandle, PostAction};
 -use filedescriptor::Pipe;
 +use filedescriptor::{FileDescriptor, Pipe};
++use futures::{FutureExt as _, future::Shared};
  use strum::IntoEnumIterator;
  use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
  use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
@@ -98,7 +102,22 @@ index b4ecfcfc75..f6c415d929 100644
  
  /// Text mime types that we'll offer to other programs.
  pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
-@@ -76,32 +76,56 @@ impl<T: ReceiveData> DataOffer<T> {
+@@ -35,8 +36,14 @@ pub(crate) struct Clipboard {
+     current_offer: Option<DataOffer<WlDataOffer>>,
+     cached_primary_read: Option<ClipboardItem>,
+     current_primary_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>,
++
++    /// The last read of each offer that went to its owner.
++    reading: Option<Reading>,
++    reading_primary: Option<Reading>,
+ }
+ 
++type Reading = Shared<Task<Option<ClipboardItem>>>;
++
+ pub(crate) trait ReceiveData {
+     fn receive_data(&self, mime_type: String, fd: BorrowedFd<'_>);
+ }
+@@ -76,32 +83,56 @@ impl<T: ReceiveData> DataOffer<T> {
          self.mime_types.iter().any(|t| t == mime_type)
      }
  
@@ -132,16 +151,16 @@ index b4ecfcfc75..f6c415d929 100644
 +        })
 +    }
 +}
- 
--        match read_fd_with_timeout(fd, PIPE_READ_TIMEOUT) {
--            Ok(bytes) => Some(bytes),
++
 +/// What the owner of a selection was asked to write to a pipe.
 +struct Request {
 +    fd: FileDescriptor,
 +    /// The format of the picture that was asked for, or `None` for text.
 +    image: Option<ImageFormat>,
 +}
-+
+ 
+-        match read_fd_with_timeout(fd, PIPE_READ_TIMEOUT) {
+-            Ok(bytes) => Some(bytes),
 +impl Request {
 +    /// Blocks until the owner is done, or has taken too long.
 +    fn read(self) -> Option<ClipboardItem> {
@@ -171,7 +190,7 @@ index b4ecfcfc75..f6c415d929 100644
          let text_content = match String::from_utf8(bytes) {
              Ok(content) => content,
              Err(e) => {
-@@ -116,23 +140,12 @@ impl<T: ReceiveData> DataOffer<T> {
+@@ -116,23 +147,12 @@ impl<T: ReceiveData> DataOffer<T> {
          let result = text_content.replace("\r\n", "\n");
          Some(ClipboardItem::new_string(result))
      }
@@ -200,7 +219,17 @@ index b4ecfcfc75..f6c415d929 100644
  }
  
  impl Clipboard {
-@@ -160,6 +173,16 @@ impl Clipboard {
+@@ -149,6 +169,9 @@ impl Clipboard {
+             current_offer: None,
+             cached_primary_read: None,
+             current_primary_offer: None,
++
++            reading: None,
++            reading_primary: None,
+         }
+     }
+ 
+@@ -160,13 +183,25 @@ impl Clipboard {
          self.primary_contents = Some(item);
      }
  
@@ -216,8 +245,17 @@ index b4ecfcfc75..f6c415d929 100644
 +
      pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
          self.cached_read = None;
++        self.reading = None;
          self.current_offer = data_offer;
-@@ -191,39 +214,74 @@ impl Clipboard {
+     }
+ 
+     pub fn set_primary_offer(&mut self, data_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>) {
+         self.cached_primary_read = None;
++        self.reading_primary = None;
+         self.current_primary_offer = data_offer;
+     }
+ 
+@@ -191,39 +226,92 @@ impl Clipboard {
      }
  
      pub fn read(&mut self) -> Option<ClipboardItem> {
@@ -253,15 +291,33 @@ index b4ecfcfc75..f6c415d929 100644
 -
 -        self.cached_read = Some(item.clone());
 -        Some(item)
-+    /// Asks the owner now and waits for its answer on `executor`'s threads.
++    /// Asks the owner now and waits for its answer on `executor`'s threads. An owner can answer one
++    /// request at a time, so its time for this one begins once it is done with the one before.
 +    pub fn read_async(
-+        &self,
++        &mut self,
 +        primary: bool,
 +        executor: &BackgroundExecutor,
 +    ) -> Task<Option<ClipboardItem>> {
 +        match self.selection(primary) {
 +            Selection::Known(item) => Task::ready(item),
-+            Selection::Asked(request) => executor.spawn(async move { request.read() }),
++            Selection::Asked(request) => {
++                let reading = if primary {
++                    &mut self.reading_primary
++                } else {
++                    &mut self.reading
++                };
++                let before = reading.take().filter(|before| before.peek().is_none());
++                let read = executor.spawn(async move {
++                    if let Some(before) = before {
++                        // Without an answer to that one it has had its time.
++                        before.await?;
++                    }
++                    request.read()
++                });
++                let read = read.shared();
++                *reading = Some(read.clone());
++                executor.spawn(read)
++            }
 +        }
      }
  

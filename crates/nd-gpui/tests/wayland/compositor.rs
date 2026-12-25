@@ -96,14 +96,6 @@ struct State {
     data_devices: Vec<WlDataDevice>,
 }
 
-/// Text that another application has on the clipboard, and how long it takes to answer.
-struct Copied {
-    text: &'static str,
-    after: Duration,
-    /// It writes the text again after as long, for twenty seconds.
-    again: bool,
-}
-
 #[derive(Default)]
 struct Pending {
     buffer: Option<WlBuffer>,
@@ -214,15 +206,25 @@ impl Compositor {
 
     /// Puts the text of another application on the clipboard. It answers a paste after a while.
     pub fn copy(&self, text: &'static str, after: Duration) {
-        self.offer(Copied { text, after, again: false });
+        self.drip(text, after, Duration::ZERO);
     }
 
-    /// [`Compositor::copy`], of an application that goes on answering for longer than anyone waits.
-    pub fn drip(&self, text: &'static str, every: Duration) {
-        self.offer(Copied { text, after: every, again: true });
-    }
-
-    fn offer(&self, copied: Copied) {
+    /// [`Compositor::copy`], of an application that writes the text again and again. It answers one
+    /// paste at a time, in the order they were asked for.
+    pub fn drip(&self, text: &'static str, every: Duration, during: Duration) {
+        let (pastes, asked) = mpsc::channel::<File>();
+        std::thread::spawn(move || {
+            for mut pipe in asked {
+                let start = Instant::now();
+                loop {
+                    std::thread::sleep(every);
+                    // A reader that gave up has closed its end.
+                    if pipe.write_all(text.as_bytes()).is_err() || start.elapsed() >= during {
+                        break;
+                    }
+                }
+            }
+        });
         let (sender, receiver) = mpsc::channel();
         self.command(move |state| {
             let device = state.data_devices.last();
@@ -230,7 +232,7 @@ impl Compositor {
                 let client = device.client().expect("the client");
                 let handle = DisplayHandle::from(device.handle().upgrade().expect("the display"));
                 let offer = client
-                    .create_resource::<WlDataOffer, _, State>(&handle, device.version(), copied)
+                    .create_resource::<WlDataOffer, _, State>(&handle, device.version(), pastes)
                     .expect("an offer");
                 device.data_offer(&offer);
                 offer.offer("text/plain;charset=utf-8".into());
@@ -407,20 +409,9 @@ requests! {
         wl_data_device_manager::Request::GetDataDevice { id, .. } => state.data_devices.push(init.init(id, ())),
         _ => {}
     };
-    WlDataOffer, Copied => |_state, _offer, request, copied, _init| {
+    WlDataOffer, mpsc::Sender<File> => |_state, _offer, request, pastes, _init| {
         if let wl_data_offer::Request::Receive { fd, .. } = request {
-            let Copied { text, after, again } = *copied;
-            std::thread::spawn(move || {
-                let mut pipe = File::from(fd);
-                let start = Instant::now();
-                while start.elapsed() < Duration::from_secs(20) {
-                    std::thread::sleep(after);
-                    // A reader that gave up has closed its end.
-                    if pipe.write_all(text.as_bytes()).is_err() || !again {
-                        return;
-                    }
-                }
-            });
+            let _ = pastes.send(File::from(fd));
         }
     };
     WlSubcompositor, () => |state, _subcompositor, request, _data, init| {
