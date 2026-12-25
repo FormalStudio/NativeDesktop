@@ -106,7 +106,7 @@ pub(crate) fn listen(inner: &Rc<Inner>, id: WindowId) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |_, (), window, _| {
-            let (pressed, finger) = (inner.clone(), inner.clone());
+            let (pressed, finger, lifted) = (inner.clone(), inner.clone(), inner.clone());
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture {
                     return;
@@ -159,9 +159,18 @@ pub(crate) fn listen(inner: &Rc<Inner>, id: WindowId) -> impl IntoElement {
                     }
                 });
             });
-            window.on_mouse_event(|event: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                    return;
+                }
+                let Some(press) = held(window, MouseButton::Left, cx) else { return };
+                // A finger's tap is a press and its lift in one dispatch, so `click` is still to come. What
+                // the press is on is known only until the gestures hear of the lift.
+                if lifted.upgrade().is_some_and(|inner| on_control(&inner, id, press)) {
+                    cx.default_global::<Held>().row = 0;
                     keep(cx);
+                } else {
+                    window.defer(cx, |_, cx| keep(cx));
                 }
             });
         },
@@ -170,10 +179,15 @@ pub(crate) fn listen(inner: &Rc<Inner>, id: WindowId) -> impl IntoElement {
     .size_0()
 }
 
+/// Whether something in the bar listens for the press.
+fn on_control(inner: &Inner, id: WindowId, press: Press) -> bool {
+    press.node.is_some_and(|node| inner.backend.press_in(id, node))
+}
+
 /// Performs the desktop's action for a press that has one.
 fn click(inner: &Rc<Inner>, id: WindowId, button: MouseButton, window: &mut gpui::Window, cx: &mut App) {
     let Some(press) = held(window, button, cx) else { return };
-    let taken = press.node.is_some_and(|node| inner.backend.press_in(id, node));
+    let taken = on_control(inner, id, press);
     let gesture = match button {
         MouseButton::Left if taken => {
             cx.default_global::<Held>().row = 0;
