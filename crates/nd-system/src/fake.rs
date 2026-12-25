@@ -23,7 +23,7 @@ pub enum Call {
     Message(MessageOptions),
     Notify(NotificationId, Notification),
     /// An update of an activity as it reached the system, past the limit on them.
-    ActivitySet(ActivityId, Activity),
+    ActivitySet(Activity),
     ActivityEnd(ActivityId, ActivityEnd),
     OpenUrl(String),
     OpenPath(PathBuf),
@@ -53,8 +53,6 @@ pub struct FakeState {
     pub trays: BTreeMap<String, Tray>,
     /// The running activities.
     pub activities: BTreeMap<ActivityId, Activity>,
-    /// What [`crate::Activities::left_over`] answers.
-    pub left_over: Vec<ActivityId>,
     pub now_playing: Option<NowPlaying>,
     pub players: BTreeMap<u64, FakePlayer>,
     /// Features that answer [`Error::Unsupported`], to test an app's fallbacks.
@@ -225,28 +223,20 @@ impl Backend for FakeBackend {
         })
     }
 
-    fn activity_set(&self, id: ActivityId, activity: Activity, reply: Reply<()>) {
+    fn activity_set(&self, activity: Activity, reply: Reply<()>) {
         self.answer(Feature::LiveActivities, reply, |s| {
-            s.calls.push(Call::ActivitySet(id.clone(), activity.clone()));
-            s.activities.insert(id, activity);
+            s.calls.push(Call::ActivitySet(activity.clone()));
+            s.activities.insert(activity.id.clone(), activity);
             Ok(())
         })
     }
 
     fn activity_end(&self, id: ActivityId, end: ActivityEnd, reply: Reply<()>) {
         self.answer(Feature::LiveActivities, reply, |s| {
-            let left_over = s.left_over.len();
-            s.left_over.retain(|l| *l != id);
-            if s.activities.remove(&id).is_none() && s.left_over.len() == left_over {
-                return Err(Error::NotFound);
-            }
+            s.activities.remove(&id).ok_or(Error::NotFound)?;
             s.calls.push(Call::ActivityEnd(id, end));
             Ok(())
         })
-    }
-
-    fn activity_left_over(&self, reply: Reply<Vec<ActivityId>>) {
-        reply.ok(self.state().left_over.clone())
     }
 
     /// `Live`, or `Off` once the test turned the feature off.

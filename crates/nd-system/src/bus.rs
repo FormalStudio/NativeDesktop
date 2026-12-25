@@ -74,6 +74,14 @@ impl Bus {
         self.active.load(Ordering::Relaxed)
     }
 
+    /// Forgets the data of an earlier notification under `id`.
+    pub fn drop_data(&self, id: &NotificationId) {
+        let mut state = self.state.lock().expect("event bus");
+        if state.data.remove(id).is_some() {
+            state.data_order.retain(|kept| kept != id);
+        }
+    }
+
     pub fn keep_data(&self, id: NotificationId, data: serde_json::Value) {
         let mut state = self.state.lock().expect("event bus");
         if state.data.insert(id.clone(), data).is_none() {

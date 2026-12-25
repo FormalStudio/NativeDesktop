@@ -270,8 +270,9 @@ pub enum ActivityPhase {
 }
 
 /// Something that goes on, as it is shown now. Every update holds all of it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Activity {
+    pub id: ActivityId,
     pub kind: ActivityKind,
     pub title: String,
     pub detail: Option<String>,
@@ -288,8 +289,18 @@ pub struct Activity {
 }
 
 impl Activity {
-    pub fn new(kind: ActivityKind, title: impl Into<String>) -> Self {
-        Self { kind, title: title.into(), ..Self::default() }
+    pub fn new(id: impl Into<String>, kind: ActivityKind, title: impl Into<String>) -> Self {
+        Self {
+            id: ActivityId(id.into()),
+            kind,
+            title: title.into(),
+            detail: None,
+            short: None,
+            progress: ActivityProgress::Working,
+            phase: ActivityPhase::Running,
+            actions: Vec::new(),
+            private: false,
+        }
     }
 
     pub fn detail(mut self, detail: impl Into<String>) -> Self {

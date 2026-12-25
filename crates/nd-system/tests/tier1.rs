@@ -216,20 +216,20 @@ fn media_session_and_commands() {
 #[test]
 fn a_burst_of_updates_goes_out_four_a_second_and_the_last_one_always() {
     let (sys, fake) = System::fake();
-    let id = ActivityId("copy".into());
-    let copy =
-        |done| Activity::new(ActivityKind::Task, "Copying").progress(ActivityProgress::Bytes { done, total: 1000 });
+    let copy = |done| {
+        Activity::new("copy", ActivityKind::Task, "Copying").progress(ActivityProgress::Bytes { done, total: 1000 })
+    };
     let started = Instant::now();
-    let updates: Vec<_> = (1..=1000).map(|done| sys.activities().set(id.clone(), copy(done))).collect();
+    let updates: Vec<_> = (1..=1000).map(|done| sys.activities().set(copy(done))).collect();
     for update in updates {
         block_on(update).unwrap();
     }
     let sent = fake.calls();
-    assert_eq!(sent.first(), Some(&Call::ActivitySet(id.clone(), copy(1))), "the first goes out at once");
-    assert_eq!(sent.last(), Some(&Call::ActivitySet(id.clone(), copy(1000))));
+    assert_eq!(sent.first(), Some(&Call::ActivitySet(copy(1))), "the first goes out at once");
+    assert_eq!(sent.last(), Some(&Call::ActivitySet(copy(1000))));
     assert!(sent.len() <= 2 + started.elapsed().as_millis() as usize / 250, "{} went out", sent.len());
 
-    block_on(sys.activities().set(id.clone(), copy(1000))).unwrap();
+    block_on(sys.activities().set(copy(1000))).unwrap();
     assert_eq!(fake.calls().len(), sent.len(), "an unchanged one sends nothing");
 }
 
@@ -237,9 +237,9 @@ fn a_burst_of_updates_goes_out_four_a_second_and_the_last_one_always() {
 fn an_activity_that_ended_does_not_come_back() {
     let (sys, fake) = System::fake();
     let id = ActivityId("build".into());
-    let build = |detail: &str| Activity::new(ActivityKind::Task, "Building").detail(detail);
-    block_on(sys.activities().set(id.clone(), build("nd-core"))).unwrap();
-    let waiting = sys.activities().set(id.clone(), build("nd-ui"));
+    let build = |detail: &str| Activity::new("build", ActivityKind::Task, "Building").detail(detail);
+    block_on(sys.activities().set(build("nd-core"))).unwrap();
+    let waiting = sys.activities().set(build("nd-ui"));
     let done = ActivityEnd::Done(Notification::new("Built").data(serde_json::json!(1)));
     block_on(sys.activities().end(id.clone(), done)).unwrap();
     block_on(waiting).unwrap();
@@ -252,22 +252,29 @@ fn an_activity_that_ended_does_not_come_back() {
     let clicked = |data| SystemEvent::NotificationClicked { id: NotificationId("build".into()), action: None, data };
     fake.emit(clicked(None));
     assert_eq!(events.try_next(), Some(clicked(Some(serde_json::json!(1)))));
-    assert!(matches!(block_on(sys.activities().end(id, ActivityEnd::Cancelled)), Err(Error::NotFound)));
+    assert!(matches!(block_on(sys.activities().end(id.clone(), ActivityEnd::Cancelled)), Err(Error::NotFound)));
+
+    // The next run ends without data, so a click has none.
+    for data in [Some(serde_json::json!("first")), None] {
+        block_on(sys.activities().set(build("again"))).unwrap();
+        let done = Notification { data, ..Notification::new("Built") };
+        block_on(sys.activities().end(id.clone(), ActivityEnd::Done(done))).unwrap();
+    }
+    fake.emit(clicked(None));
+    assert_eq!(events.try_next(), Some(clicked(None)));
 }
 
 #[test]
 fn a_system_without_activities_says_so() {
     let (sys, fake) = System::fake();
     assert_eq!(block_on(sys.activities().reach()).unwrap(), ActivityReach::Live);
-    fake.state().left_over.push(ActivityId("old".into()));
-    assert_eq!(block_on(sys.activities().left_over()).unwrap(), [ActivityId("old".into())]);
     fake.set_unsupported(Feature::LiveActivities);
     assert_eq!(block_on(sys.activities().reach()).unwrap(), ActivityReach::Off);
-    let call = ActivityId("call".into());
-    for _ in 0..2 {
-        let set = block_on(sys.activities().set(call.clone(), Activity::new(ActivityKind::Call, "Ada")));
-        assert!(matches!(set, Err(Error::Unsupported(_))), "a repeat of a failed update is sent again");
-    }
+    let call = || Activity::new("call", ActivityKind::Call, "Ada");
+    // Whether or not the app waited for the answer, a repeat of a failed update is sent again.
+    drop(sys.activities().set(call()));
+    let set = block_on(sys.activities().set(call()));
+    assert!(matches!(set, Err(Error::Unsupported(_))));
 }
 
 #[test]

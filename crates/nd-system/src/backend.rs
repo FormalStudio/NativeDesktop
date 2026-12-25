@@ -3,7 +3,8 @@
 //! out through the [`Emitter`] handed to [`Backend::attach`].
 
 use std::path::PathBuf;
-use std::sync::Weak;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use futures_channel::oneshot;
 
@@ -15,16 +16,44 @@ use crate::{
 
 /// Where a backend puts its answer. Dropping it unanswered resolves the call to
 /// [`Error::Dropped`].
-pub struct Reply<T>(oneshot::Sender<Result<T>>);
+pub struct Reply<T> {
+    tx: oneshot::Sender<Result<T>>,
+    watch: Option<Watch>,
+}
+
+/// Sets its flag when the reply it belongs to goes without an `Ok`, whether or not the app still
+/// waits for the answer.
+struct Watch {
+    failed: Arc<AtomicBool>,
+    ok: bool,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if !self.ok {
+            self.failed.store(true, Ordering::Release);
+        }
+    }
+}
 
 impl<T> Reply<T> {
     pub(crate) fn new() -> (Self, oneshot::Receiver<Result<T>>) {
         let (tx, rx) = oneshot::channel();
-        (Self(tx), rx)
+        (Self { tx, watch: None }, rx)
+    }
+
+    /// The reply, and a flag that tells whether it failed. The flag is set before the app has the
+    /// answer.
+    pub(crate) fn watched(self) -> (Self, Arc<AtomicBool>) {
+        let failed = Arc::new(AtomicBool::new(false));
+        (Self { watch: Some(Watch { failed: failed.clone(), ok: false }), ..self }, failed)
     }
 
     pub fn send(self, value: Result<T>) {
-        let _ = self.0.send(value);
+        if let Some(mut watch) = self.watch {
+            watch.ok = value.is_ok();
+        }
+        let _ = self.tx.send(value);
     }
 
     pub fn ok(self, value: T) {
@@ -100,15 +129,12 @@ pub trait Backend: Send + Sync + 'static {
     /// Starts the activity, or replaces what it shows. [`crate::Activities`] has already dropped
     /// repeats and held the pace. Called in the order of the app's calls, with a lock held: it
     /// must not wait.
-    fn activity_set(&self, id: ActivityId, activity: Activity, reply: Reply<()>) {
+    fn activity_set(&self, activity: Activity, reply: Reply<()>) {
         reply.unsupported(Feature::LiveActivities)
     }
     /// As [`Backend::activity_set`].
     fn activity_end(&self, id: ActivityId, end: ActivityEnd, reply: Reply<()>) {
         reply.unsupported(Feature::LiveActivities)
-    }
-    fn activity_left_over(&self, reply: Reply<Vec<ActivityId>>) {
-        reply.ok(Vec::new())
     }
     fn activity_reach(&self, reply: Reply<ActivityReach>) {
         reply.ok(ActivityReach::Off)

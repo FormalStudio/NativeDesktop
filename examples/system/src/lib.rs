@@ -227,11 +227,11 @@ impl SystemDemo {
             // docs:begin activity
             Action::CopyOn => {
                 self.copied = (self.copied + COPY_SIZE / 4).min(COPY_SIZE);
-                let copy = Activity::new(ActivityKind::Task, "Copying holiday.mov")
+                let copy = Activity::new(COPY, ActivityKind::Task, "Copying holiday.mov")
                     .detail("To the backup disk")
                     .progress(ActivityProgress::Bytes { done: self.copied, total: COPY_SIZE })
                     .action("cancel", "Cancel");
-                self.run(cx, "activity", sys.activities().set(ActivityId(COPY.into()), copy));
+                self.run(cx, "activity", sys.activities().set(copy));
             }
             Action::CopyDone => {
                 self.copied = 0;

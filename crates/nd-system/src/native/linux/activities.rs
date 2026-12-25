@@ -6,15 +6,18 @@
 //! - elsewhere the progress goes to the docks that draw it (`com.canonical.Unity.LauncherEntry`)
 //!   and the end is an ordinary notification.
 //!
+//! Without a session bus or anything that shows notifications there is no way, and activities are
+//! unsupported.
+//!
 //! One thread holds the connection and every running activity. When one of the two servers takes
 //! its name again, after a crash or an update of the shell, the thread sends them all anew, so the
 //! app does nothing.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::poll_fn;
 use std::pin::Pin;
-use std::sync::{Mutex, OnceLock};
-use std::task::Poll;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_channel::mpsc;
@@ -28,7 +31,7 @@ use crate::backend::{Emitter, Reply};
 use crate::native::notify_rust;
 use crate::{
     Activity, ActivityEnd, ActivityId, ActivityKind, ActivityPhase, ActivityProgress, ActivityReach, AppIdentity,
-    Error, NotificationAction, NotificationId, SystemEvent,
+    Error, Feature, NotificationAction, NotificationId, SystemEvent,
 };
 
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
@@ -47,20 +50,50 @@ const KILLED: u32 = 1;
 type Hints<'a> = HashMap<&'a str, Value<'a>>;
 
 pub enum Command {
-    Set(ActivityId, Activity, Reply<()>),
-    End(ActivityId, ActivityEnd, Reply<()>),
+    Set(Activity, Reply<()>),
+    /// With the update that waited when the app ended the activity, which is not sent any more.
+    End(ActivityId, Option<Box<Activity>>, ActivityEnd, Reply<()>),
     Reach(Reply<ActivityReach>),
+}
+
+/// What waits while a server takes its time to answer.
+#[derive(Default)]
+struct Queue(VecDeque<Command>);
+
+impl Queue {
+    /// Holds one update of an activity at most, the newest, and none once its end is here.
+    fn push(&mut self, command: Command) {
+        let id = match &command {
+            Command::Set(activity, _) => &activity.id,
+            Command::End(id, ..) => id,
+            Command::Reach(_) => return self.0.push_back(command),
+        };
+        let last = self.0.iter_mut().rev().find(|c| match c {
+            Command::Set(activity, _) => activity.id == *id,
+            Command::End(ended, ..) => ended == id,
+            Command::Reach(_) => false,
+        });
+        let Some(last @ Command::Set(..)) = last else { return self.0.push_back(command) };
+        if let Command::Set(activity, reply) = std::mem::replace(last, command) {
+            if let Command::End(_, waited, ..) = last {
+                *waited = Some(Box::new(activity));
+            }
+            reply.ok(());
+        }
+    }
 }
 
 pub struct Activities {
     app: AppIdentity,
     events: OnceLock<Emitter>,
-    tx: Mutex<Option<mpsc::UnboundedSender<Command>>>,
+    queue: Arc<Mutex<Queue>>,
+    /// Wakes the thread, once for however many commands came.
+    wake: Mutex<Option<mpsc::Sender<()>>>,
 }
 
 impl Activities {
     pub fn new(app: &AppIdentity) -> Self {
-        Self { app: app.clone(), events: OnceLock::new(), tx: Mutex::new(None) }
+        Self { app: app.clone(), events: OnceLock::new(), queue: Arc::default(), wake: Mutex::new(None) }
     }
 
     pub fn set_emitter(&self, events: Emitter) {
@@ -70,9 +103,10 @@ impl Activities {
     /// Hands `command` to the thread, which the first one starts. A command that finds the thread
     /// gone answers [`Error::Dropped`].
     pub fn send(&self, command: Command) {
-        let mut tx = self.tx.lock().expect("activities");
-        let sender = tx.get_or_insert_with(|| {
-            let (tx, rx) = mpsc::unbounded();
+        let mut wake = self.wake.lock().expect("activities");
+        let wake = wake.get_or_insert_with(|| {
+            let (tx, rx) = mpsc::channel(0);
+            let commands = Commands { queue: self.queue.clone(), wake: rx };
             let worker = Worker {
                 app: self.app.clone(),
                 events: self.events.get().cloned().unwrap_or_else(Emitter::detached),
@@ -82,11 +116,36 @@ impl Activities {
             };
             std::thread::Builder::new()
                 .name("nd-activities".into())
-                .spawn(move || futures_executor::block_on(worker.serve(rx)))
+                .spawn(move || futures_executor::block_on(worker.serve(commands)))
                 .expect("activities thread");
             tx
         });
-        let _ = sender.unbounded_send(command);
+        self.queue.lock().expect("activity queue").push(command);
+        // A full channel has woken it already.
+        if wake.try_send(()).is_err_and(|e| e.is_disconnected()) {
+            self.queue.lock().expect("activity queue").0.clear();
+        }
+    }
+}
+
+struct Commands {
+    queue: Arc<Mutex<Queue>>,
+    wake: mpsc::Receiver<()>,
+}
+
+impl Commands {
+    /// The next command, or `None` once the [`Activities`] are gone.
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<Command>> {
+        loop {
+            if let Some(command) = self.queue.lock().expect("activity queue").0.pop_front() {
+                return Poll::Ready(Some(command));
+            }
+            match Pin::new(&mut self.wake).poll_next(cx) {
+                Poll::Ready(Some(())) => {}
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
     }
 }
 
@@ -96,6 +155,8 @@ enum Route {
     Live,
     Job,
     Launcher,
+    /// Not at all: no server runs, and none starts when a notification is sent.
+    Off,
 }
 
 /// Where an activity shows.
@@ -115,10 +176,14 @@ struct Running {
 
 struct Bus {
     conn: Connection,
-    signals: Vec<MessageStream>,
-    /// Who has each server's name now: the only sender whose signals count.
-    owners: HashMap<&'static str, String>,
+    signals: mpsc::UnboundedReceiver<Message>,
+    /// Stops with the connection.
+    _reader: zbus::Task<()>,
+    /// The servers that run.
+    servers: HashSet<&'static str>,
     route: Route,
+    /// Whether the live server takes the text of a notification as markup.
+    markup: bool,
     /// Whether the server of `route` has its name. While it does not, updates are kept for its
     /// return.
     up: bool,
@@ -162,49 +227,60 @@ impl Bus {
             signal().sender(NOTIFICATIONS)?.interface(NOTIFICATIONS)?.path(NOTIFICATIONS_PATH)?.build(),
             signal().sender(JOBS)?.interface(JOB)?.build(),
         ];
-        let mut signals = Vec::new();
+        let mut streams = Vec::new();
         for rule in rules {
-            signals.push(MessageStream::for_match_rule(rule, &conn, None).await?);
+            streams.push(MessageStream::for_match_rule(rule, &conn, None).await?);
         }
-        let mut bus = Self { conn, signals, owners: HashMap::new(), route: Route::Launcher, up: true };
-        let names = zbus::fdo::DBusProxy::new(&bus.conn).await?;
+        let mut owners = Owners::new();
+        let names = zbus::fdo::DBusProxy::new(&conn).await?;
         for server in [NOTIFICATIONS, JOBS] {
             match names.get_name_owner(BusName::try_from(server)?).await {
-                Ok(owner) => _ = bus.owners.insert(server, owner.to_string()),
+                Ok(owner) => _ = owners.insert(server, owner.to_string()),
                 Err(zbus::fdo::Error::NameHasNoOwner(_)) => {}
                 Err(e) => return Err(e.into()),
             }
         }
+        let servers = owners.keys().copied().collect();
+        let (tx, signals) = mpsc::unbounded();
+        let reader = conn.executor().spawn(read(streams, owners, tx), "nd activity signals");
+        let mut bus = Self { conn, signals, _reader: reader, servers, route: Route::Off, markup: false, up: true };
         bus.find_route().await;
         Ok(bus)
     }
 
-    /// Whether the signal comes from who has the name `from`. A signal sent to this connection alone
-    /// passes no match rule, so the rules above do not keep others' out.
-    fn is_from(&self, from: &str, signal: &Message) -> bool {
-        let header = signal.header();
-        let sender = header.sender().map(|s| s.as_str());
-        sender.is_some() && sender == self.owners.get(from).map(String::as_str)
-    }
-
     /// Asks no server that does not run, since the question would start it.
     async fn find_route(&mut self) {
-        self.route = if self.owners.contains_key(NOTIFICATIONS) && self.is_live().await {
+        let notifications = self.servers.contains(NOTIFICATIONS);
+        let capabilities = if notifications { self.capabilities().await } else { Vec::new() };
+        let has = |name: &str| capabilities.iter().any(|c| c == name);
+        self.markup = has("body-markup");
+        self.route = if has(LIVE) {
             Route::Live
-        } else if self.owners.contains_key(JOBS) {
+        } else if self.servers.contains(JOBS) {
             Route::Job
-        } else {
+        } else if self.takes_notifications().await {
             Route::Launcher
+        } else {
+            Route::Off
         };
         self.up = true;
     }
 
-    async fn is_live(&self) -> bool {
+    async fn capabilities(&self) -> Vec<String> {
         let reply = self
             .conn
             .call_method(Some(NOTIFICATIONS), NOTIFICATIONS_PATH, Some(NOTIFICATIONS), "GetCapabilities", &())
             .await;
-        reply.is_ok_and(|r| r.body().deserialize::<Vec<String>>().is_ok_and(|c| c.iter().any(|c| c == LIVE)))
+        reply.and_then(|r| r.body().deserialize()).unwrap_or_default()
+    }
+
+    /// Whether a notification server runs, or starts when it is called.
+    async fn takes_notifications(&self) -> bool {
+        if self.servers.contains(NOTIFICATIONS) {
+            return true;
+        }
+        let Ok(names) = zbus::fdo::DBusProxy::new(&self.conn).await else { return false };
+        names.list_activatable_names().await.is_ok_and(|names| names.iter().any(|n| n.as_str() == NOTIFICATIONS))
     }
 
     /// Calls a method of a job that is declared to answer nothing.
@@ -227,23 +303,81 @@ impl Bus {
     }
 }
 
+/// Who has each server's name: the only sender whose signals count.
+type Owners = HashMap<&'static str, String>;
+
+/// Hands on the signals that count. It runs beside the calls: a stream that fills up holds back
+/// everything the bus sends, so the answer that a call waits for would not come either.
+async fn read(mut streams: Vec<MessageStream>, mut owners: Owners, signals: mpsc::UnboundedSender<Message>) {
+    loop {
+        let signal = poll_fn(|cx| {
+            for stream in &mut streams {
+                while let Poll::Ready(signal) = Pin::new(&mut *stream).poll_next(cx) {
+                    match signal {
+                        Some(Ok(signal)) => return Poll::Ready(Some(signal)),
+                        Some(Err(_)) => {}
+                        None => return Poll::Ready(None),
+                    }
+                }
+            }
+            Poll::Pending
+        });
+        let Some(signal) = signal.await else { return };
+        if counts(&mut owners, &signal) && signals.unbounded_send(signal).is_err() {
+            return;
+        }
+    }
+}
+
+/// Whether the signal is one of those the worker acts on, from who may send it. A signal sent to
+/// this connection alone passes no match rule, so the rules do not keep others' out.
+fn counts(owners: &mut Owners, signal: &Message) -> bool {
+    let header = signal.header();
+    let (Some(sender), Some(member)) = (header.sender(), header.member()) else { return false };
+    let from = match member.as_str() {
+        "NameOwnerChanged" => {
+            let Some((name, owner)) = owner_change(signal).filter(|_| *sender == "org.freedesktop.DBus") else {
+                return false;
+            };
+            if owner.is_empty() {
+                owners.remove(name);
+            } else {
+                owners.insert(name, owner);
+            }
+            return true;
+        }
+        "ActionInvoked" | "NotificationClosed" => NOTIFICATIONS,
+        "cancelRequested" | "suspendRequested" | "resumeRequested" => JOBS,
+        _ => return false,
+    };
+    owners.get(from).is_some_and(|owner| owner == sender.as_str())
+}
+
+/// The server whose name changed hands, and who has it now, empty for nobody.
+fn owner_change(signal: &Message) -> Option<(&'static str, String)> {
+    let (name, _, owner) = signal.body().deserialize::<(String, String, String)>().ok()?;
+    Some(([NOTIFICATIONS, JOBS].into_iter().find(|n| *n == name)?, owner))
+}
+
 impl Worker {
-    async fn serve(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
+    async fn serve(mut self, mut commands: Commands) {
         let mut bus: Option<Bus> = None;
         loop {
             match next(&mut commands, bus.as_mut()).await {
                 Event::Command(None) => return,
                 Event::Command(Some(command)) => {
-                    if bus.is_none() {
-                        match Bus::connect().await {
-                            Ok(b) => bus = Some(b),
-                            Err(e) => {
-                                command.fail(e);
-                                continue;
-                            }
-                        }
+                    let is_new = bus.is_none();
+                    if is_new {
+                        bus = Bus::connect().await.ok();
                     }
-                    self.command(bus.as_ref().expect("connected above"), *command).await;
+                    let Some(bus) = &bus else {
+                        command.unsupported();
+                        continue;
+                    };
+                    self.command(bus, *command).await;
+                    if is_new {
+                        self.show_all(bus, |r| r.shown == Shown::Nowhere).await;
+                    }
                 }
                 Event::Signal(signal) => {
                     if let Some(bus) = &mut bus {
@@ -262,14 +396,32 @@ impl Worker {
 
     async fn command(&mut self, bus: &Bus, command: Command) {
         match command {
-            Command::Set(id, activity, reply) => {
+            Command::Set(activity, reply) if bus.route == Route::Off => {
+                // One that ran before the server went comes back with the next.
+                if let Some(running) = self.running.get_mut(&activity.id) {
+                    running.activity = activity;
+                }
+                reply.unsupported(Feature::LiveActivities);
+            }
+            Command::Set(activity, reply) => {
+                let id = activity.id.clone();
                 let shown = self.running.remove(&id).map_or(Shown::Nowhere, |r| r.shown);
                 self.running.insert(id.clone(), Running { activity, shown });
                 reply.send(self.show(bus, &id).await.map_err(Error::platform));
                 self.tell_docks(bus).await;
             }
-            Command::End(id, end, reply) => {
-                let Some(running) = self.running.remove(&id) else { return reply.err(Error::NotFound) };
+            Command::End(id, waited, end, reply) => {
+                let running = match (self.running.remove(&id), waited) {
+                    (Some(running), None) => running,
+                    (running, Some(activity)) => {
+                        Running { activity: *activity, shown: running.map_or(Shown::Nowhere, |r| r.shown) }
+                    }
+                    (None, None) if bus.route != Route::Off => return reply.err(Error::NotFound),
+                    (None, None) => return reply.unsupported(Feature::LiveActivities),
+                };
+                if bus.route == Route::Off {
+                    return reply.unsupported(Feature::LiveActivities);
+                }
                 self.end(bus, id, running, end, reply).await;
                 self.tell_docks(bus).await;
             }
@@ -277,6 +429,7 @@ impl Worker {
                 Route::Live => ActivityReach::Live,
                 Route::Job => ActivityReach::Progress,
                 Route::Launcher => ActivityReach::Notification,
+                Route::Off => ActivityReach::Off,
             }),
         }
     }
@@ -296,9 +449,10 @@ impl Worker {
         match bus.route {
             Route::Live => {
                 let replaces = if let Shown::Live(id) = running.shown { id } else { 0 };
+                let detail = activity.detail.as_deref().unwrap_or_default();
                 let text = Text {
                     title: &activity.title,
-                    body: activity.detail.as_deref().unwrap_or_default(),
+                    body: &if bus.markup { escaped(detail) } else { detail.to_owned() },
                     actions: &activity.actions,
                 };
                 let hints = live_hints(activity, phase(activity.phase));
@@ -313,8 +467,17 @@ impl Worker {
                 bus.job(&path, "update", &(job_properties(activity),)).await?;
             }
             Route::Launcher => running.shown = Shown::Launcher,
+            Route::Off => running.shown = Shown::Nowhere,
         }
         Ok(())
+    }
+
+    async fn show_all(&mut self, bus: &Bus, which: impl Fn(&Running) -> bool) {
+        let ids: Vec<ActivityId> = self.running.iter().filter(|(_, r)| which(r)).map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            let _ = self.show(bus, &id).await;
+        }
+        self.tell_docks(bus).await;
     }
 
     async fn end(&mut self, bus: &Bus, id: ActivityId, running: Running, end: ActivityEnd, reply: Reply<()>) {
@@ -345,6 +508,7 @@ impl Worker {
             let _ = bus.end_job(path, if state == "done" { 0 } else { KILLED }).await;
         }
         match notification {
+            Some(_) if !bus.takes_notifications().await => reply.unsupported(Feature::LiveActivities),
             Some(n) => notify_rust::show(&self.app, self.events.clone(), id, n, reply),
             None => reply.ok(()),
         }
@@ -354,17 +518,12 @@ impl Worker {
         let header = signal.header();
         let member = header.member().map(|m| m.as_str()).unwrap_or_default();
         if member == "NameOwnerChanged" {
-            if header.sender().is_none_or(|s| s != "org.freedesktop.DBus") {
-                return;
+            if let Some((name, owner)) = owner_change(signal) {
+                self.owner_changed(bus, name, !owner.is_empty()).await;
             }
-            let Ok((name, _, owner)) = signal.body().deserialize::<(String, String, String)>() else { return };
-            return self.owner_changed(bus, &name, &owner).await;
-        }
-        let is_job = header.interface().is_some_and(|i| i == JOB);
-        if !bus.is_from(if is_job { JOBS } else { NOTIFICATIONS }, signal) {
             return;
         }
-        if is_job {
+        if header.interface().is_some_and(|i| i == JOB) {
             let job = |r: &Running| matches!((&r.shown, header.path()), (Shown::Job(job), Some(p)) if **job == *p);
             let action = match member {
                 "cancelRequested" => "cancel",
@@ -396,17 +555,16 @@ impl Worker {
         }
     }
 
-    async fn owner_changed(&mut self, bus: &mut Bus, name: &str, owner: &str) {
-        let Some(name) = [NOTIFICATIONS, JOBS].into_iter().find(|n| *n == name) else { return };
-        if owner.is_empty() {
-            bus.owners.remove(name);
+    async fn owner_changed(&mut self, bus: &mut Bus, name: &'static str, runs: bool) {
+        if runs {
+            bus.servers.insert(name);
         } else {
-            bus.owners.insert(name, owner.into());
+            bus.servers.remove(name);
         }
         let server = match bus.route {
             Route::Live => Some(NOTIFICATIONS),
             Route::Job => Some(JOBS),
-            Route::Launcher => None,
+            Route::Launcher | Route::Off => None,
         };
         // What the last owner showed went with it. A running notification keeps its id, which the
         // next one takes up.
@@ -417,10 +575,11 @@ impl Worker {
         } else {
             self.ended.clear();
         }
-        if owner.is_empty() {
-            if server == Some(name) {
-                bus.up = false;
-            }
+        if server == Some(name) && !runs {
+            bus.up = false;
+            return;
+        }
+        if !runs && !(bus.route == Route::Launcher && name == NOTIFICATIONS) {
             return;
         }
         // A live server that restarts can take the jobs' name first. The activities wait for its
@@ -429,11 +588,7 @@ impl Worker {
             return;
         }
         bus.find_route().await;
-        let ids: Vec<ActivityId> = self.running.keys().cloned().collect();
-        for id in ids {
-            let _ = self.show(bus, &id).await;
-        }
-        self.tell_docks(bus).await;
+        self.show_all(bus, |_| true).await;
     }
 
     /// A dock has one bar for the app: the mean of what has a measure.
@@ -465,28 +620,24 @@ impl Worker {
 }
 
 impl Command {
-    fn fail(self, e: zbus::Error) {
+    /// The answer without a session bus.
+    fn unsupported(self) {
         match self {
-            Self::Set(_, _, reply) | Self::End(_, _, reply) => reply.err(Error::platform(e)),
-            // Without a session bus nothing takes an activity.
+            Self::Set(_, reply) | Self::End(_, _, _, reply) => reply.unsupported(Feature::LiveActivities),
             Self::Reach(reply) => reply.ok(ActivityReach::Off),
         }
     }
 }
 
-async fn next(commands: &mut mpsc::UnboundedReceiver<Command>, mut bus: Option<&mut Bus>) -> Event {
+async fn next(commands: &mut Commands, mut bus: Option<&mut Bus>) -> Event {
     poll_fn(|cx| {
         // Signals first: a server's return comes before the update that wants it.
-        for signals in bus.iter_mut().flat_map(|b| &mut b.signals) {
-            while let Poll::Ready(signal) = Pin::new(&mut *signals).poll_next(cx) {
-                match signal {
-                    Some(Ok(signal)) => return Poll::Ready(Event::Signal(signal)),
-                    Some(Err(_)) => {}
-                    None => return Poll::Ready(Event::Disconnected),
-                }
-            }
+        if let Some(bus) = &mut bus
+            && let Poll::Ready(signal) = Pin::new(&mut bus.signals).poll_next(cx)
+        {
+            return Poll::Ready(signal.map_or(Event::Disconnected, Event::Signal));
         }
-        Pin::new(&mut *commands).poll_next(cx).map(|c| Event::Command(c.map(Box::new)))
+        commands.poll_next(cx).map(|c| Event::Command(c.map(Box::new)))
     })
     .await
 }
@@ -513,6 +664,11 @@ async fn notify(
     let reply =
         bus.conn.call_method(Some(NOTIFICATIONS), NOTIFICATIONS_PATH, Some(NOTIFICATIONS), "Notify", &body).await?;
     reply.body().deserialize()
+}
+
+/// Text as itself where it is read as markup: a file's name can hold a link or a picture.
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 fn phase(phase: ActivityPhase) -> &'static str {
@@ -586,19 +742,20 @@ async fn request_job(app: &AppIdentity, bus: &Bus, activity: &Activity) -> zbus:
     reply.body().deserialize()
 }
 
+/// Every key each time: Plasma keeps the last value of one that is left out.
 fn job_properties(activity: &Activity) -> Hints<'_> {
-    let mut properties: Hints = [
+    let (done, total) = match activity.progress {
+        ActivityProgress::Bytes { done, total } => (done, total),
+        _ => (0, 0),
+    };
+    [
         ("title", activity.title.as_str().into()),
-        ("infoMessage", activity.detail.as_deref().unwrap_or_default().into()),
+        // Plasma draws it as rich text.
+        ("infoMessage", escaped(activity.detail.as_deref().unwrap_or_default()).into()),
         ("suspended", (activity.phase == ActivityPhase::Paused).into()),
+        ("percent", percent(activity).unwrap_or_default().into()),
+        ("processedBytes", done.into()),
+        ("totalBytes", total.into()),
     ]
-    .into();
-    if let Some(percent) = percent(activity) {
-        properties.insert("percent", percent.into());
-    }
-    if let ActivityProgress::Bytes { done, total } = activity.progress {
-        properties.insert("processedBytes", done.into());
-        properties.insert("totalBytes", total.into());
-    }
-    properties
+    .into()
 }

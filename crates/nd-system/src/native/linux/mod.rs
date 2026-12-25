@@ -154,12 +154,12 @@ impl Backend for LinuxBackend {
         super::notify_rust::show(&self.app, self.emitter(), id, notification, reply)
     }
 
-    fn activity_set(&self, id: ActivityId, activity: Activity, reply: Reply<()>) {
-        self.activities.send(activities::Command::Set(id, activity, reply))
+    fn activity_set(&self, activity: Activity, reply: Reply<()>) {
+        self.activities.send(activities::Command::Set(activity, reply))
     }
 
     fn activity_end(&self, id: ActivityId, end: ActivityEnd, reply: Reply<()>) {
-        self.activities.send(activities::Command::End(id, end, reply))
+        self.activities.send(activities::Command::End(id, None, end, reply))
     }
 
     fn activity_reach(&self, reply: Reply<ActivityReach>) {
