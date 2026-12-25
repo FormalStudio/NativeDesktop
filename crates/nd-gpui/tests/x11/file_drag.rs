@@ -184,10 +184,18 @@ impl Server {
             .stdout(Stdio::piped())
             .spawn()
             .expect("Xwayland (the nd dev shell provides it)");
-        let mut display = String::new();
-        let _ = BufReader::new(xwayland.stdout.take().expect("piped")).read_line(&mut display);
-        let server = Self { xwayland, _weston: weston, display: format!(":{}", display.trim()) };
-        assert_ne!(server.display, ":", "Xwayland did not start");
+        let stdout = xwayland.stdout.take().expect("piped");
+        // Holds the process before anything below can panic.
+        let mut server = Self { xwayland, _weston: weston, display: String::new() };
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = BufReader::new(stdout).read_line(&mut line);
+            let _ = tell.send(line);
+        });
+        let display = told.recv_timeout(Duration::from_secs(20)).expect("Xwayland names its display in time");
+        assert!(!display.trim().is_empty(), "Xwayland did not start");
+        server.display = format!(":{}", display.trim());
         server
     }
 }
