@@ -27,6 +27,8 @@ struct Gallery {
     animated: bool,
     /// The segmented control shows icons in place of its titles.
     icons: bool,
+    /// The app took the first field out.
+    gone: bool,
     text: SharedString,
     secure: SharedString,
     search: SharedString,
@@ -53,6 +55,7 @@ impl Gallery {
             log,
             animated: false,
             icons: false,
+            gone: false,
             text: "".into(),
             secure: "".into(),
             search: "".into(),
@@ -98,14 +101,16 @@ impl Render for Gallery {
             .child(
                 row()
                     .access_key("N")
-                    .child(
-                        text_field("text")
-                            .text(self.text.clone())
-                            .placeholder("Name")
-                            .w(px(180.))
-                            .on_change(on!(cx, TextChanged, "text", |this, e| e.text, this.text = e.text.clone()))
-                            .on_submit(on!(cx, TextSubmitted, "submit", |this, e| e.text)),
-                    )
+                    .when(!self.gone, |row| {
+                        row.child(
+                            text_field("text")
+                                .text(self.text.clone())
+                                .placeholder("Name")
+                                .w(px(180.))
+                                .on_change(on!(cx, TextChanged, "text", |this, e| e.text, this.text = e.text.clone()))
+                                .on_submit(on!(cx, TextSubmitted, "submit", |this, e| e.text)),
+                        )
+                    })
                     .child(
                         secure_field("secure")
                             .text(self.secure.clone())
@@ -659,6 +664,137 @@ mod forms {
         assert_eq!(fluent.take(), ["search:"]);
     }
 
+    const PASTE: &str = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+    const ALL: &str = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+
+    /// Input that comes in one go is handled before the clipboard's answer, as it is on a desktop
+    /// while the owner takes its time.
+    fn copied(rig: &mut Rig, text: &str) {
+        let item = nd_gpui::gpui::ClipboardItem::new_string(text.into());
+        rig.cx.update(|cx| cx.write_to_clipboard(item));
+    }
+
+    fn key(name: &'static str) -> SyntheticInput {
+        SyntheticInput::Key(Keystroke::parse(name).expect("keystroke"))
+    }
+
+    fn press(rig: &Rig, id: &str, fx: f32, button: MouseButton) -> [SyntheticInput; 2] {
+        let b = rig.node(id).bounds.unwrap_or_else(|| panic!("{id} laid out"));
+        let at = Point { x: b.origin.x + b.size.width * fx, y: b.origin.y + b.size.height / 2. };
+        [PointerPhase::Down, PointerPhase::Up].map(|phase| SyntheticInput::Pointer {
+            phase,
+            at,
+            button,
+            click_count: 1,
+        })
+    }
+
+    pub fn typing_behind_a_paste_goes_behind_its_text() {
+        let mut rig = open();
+        copied(&mut rig, "from elsewhere");
+        rig.click("text");
+        rig.keys(&[PASTE, "space", "4"]);
+        assert_eq!(rig.take(), ["text:from elsewhere", "text:from elsewhere ", "text:from elsewhere 4"]);
+        quiet(&mut rig);
+        rig.keys(&[ALL, PASTE, "left", "x", "backspace", "backspace", "enter"]);
+        let log = rig.take();
+        assert_eq!(log.last().map(String::as_str), Some("submit:from elsewhee"), "{log:?}");
+        assert_eq!(log[0], "text:from elsewhere", "over the selection");
+        rig.keys(&[ALL, PASTE, "-", PASTE]);
+        assert_eq!(rig.take().last().map(String::as_str), Some("text:from elsewhere-from elsewhere"));
+        quiet(&mut rig);
+    }
+
+    /// A click behind a paste puts the caret where it was made in the text as it was, and a key in
+    /// another field goes there.
+    pub fn a_click_behind_a_paste_keeps_its_place() {
+        let mut rig = open();
+        copied(&mut rig, "PP");
+        rig.click("text");
+        rig.keys(&["a", "b", PASTE]);
+        assert_eq!(rig.take().last().map(String::as_str), Some("text:abPP"));
+        let start = press(&rig, "text", 0.02, MouseButton::Left);
+        rig.input([key(PASTE)].into_iter().chain(start).chain([key("x")]).collect());
+        assert_eq!(rig.take(), ["text:abPPPP", "text:xabPPPP"]);
+        let end = press(&rig, "text", 0.9, MouseButton::Left);
+        rig.input([key("end"), key(PASTE)].into_iter().chain(end).chain([key("y")]).collect());
+        assert_eq!(rig.take(), ["text:xabPPPPPP", "text:xabPPPPPPy"]);
+        let other = press(&rig, "nd", 0.5, MouseButton::Left);
+        rig.input([key(PASTE)].into_iter().chain(other).chain([key("z")]).collect());
+        let mut log = rig.take();
+        log.sort();
+        assert_eq!(log, ["nd:z", "text:xabPPPPPPyPP"]);
+        rig.keys(&["z"]);
+        assert_eq!(rig.take(), ["nd:zz"], "the paste took no focus");
+    }
+
+    /// An owner that never answers leaves the field, and its selection, as they were.
+    pub fn a_paste_without_an_answer_changes_nothing() {
+        let mut rig = open();
+        rig.click("text");
+        rig.keys(&["a", "b"]);
+        rig.take();
+        rig.keys(&[ALL, PASTE]);
+        assert_eq!(rig.take(), Vec::<String>::new());
+        rig.keys(&["c"]);
+        assert_eq!(rig.take(), ["text:c"], "the selection is still there");
+        rig.keys(&[PASTE, "d"]);
+        assert_eq!(rig.take(), ["text:cd"], "what was typed behind it goes in");
+    }
+
+    pub fn a_paste_into_a_field_that_is_gone_goes_nowhere() {
+        let mut rig = open();
+        copied(&mut rig, "late");
+        rig.click("text");
+        let (entity, window) = (rig.view.borrow().clone().expect("view"), rig.window);
+        rig.cx.update(|cx| {
+            rig.host.update(cx, |app| {
+                app.synthesize(window, &key(PASTE)).expect("posted");
+                app.synthesize(window, &key("x")).expect("posted");
+            });
+            rig.host.update(cx, |app| {
+                entity.update(app, |g, cx| {
+                    g.gone = true;
+                    cx.notify();
+                })
+            });
+            rig.host.draw(cx);
+        });
+        rig.settle();
+        assert_eq!(rig.take(), Vec::<String>::new());
+    }
+
+    /// The clear button and a pick from the list replace the text, so also one that is on its way.
+    pub fn a_button_behind_a_paste_replaces_its_text() {
+        let mut rig = open_in(Preset::Adwaita, WindowAppearance::Light, false);
+        copied(&mut rig, "PP");
+        rig.click("search");
+        rig.keys(&["a"]);
+        rig.take();
+        let clear = press(&rig, "search", clear_at(Preset::Adwaita), MouseButton::Left);
+        rig.input([key(PASTE)].into_iter().chain(clear).chain([key("b")]).collect());
+        assert_eq!(rig.take(), ["search:aPP", "search:", "search:b"]);
+        quiet(&mut rig);
+        rig.click_at("combo", 0.3, 0.5);
+        rig.keys(&[PASTE, "down", "down", "enter"]);
+        assert_eq!(rig.take(), ["combo:PP", "combo:Banana", "pick:1"]);
+        quiet(&mut rig);
+        assert_eq!(rig.read(|g| (g.search.to_string(), g.combo.to_string())), ("b".into(), "Banana".into()));
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn typing_behind_a_middle_click_goes_behind_its_text() {
+        let mut rig = open();
+        rig.click("text");
+        rig.keys(&["a", "b"]);
+        rig.take();
+        let item = nd_gpui::gpui::ClipboardItem::new_string("PP".into());
+        rig.cx.update(|cx| cx.write_to_primary(item));
+        let middle = press(&rig, "text", 0.02, MouseButton::Middle);
+        rig.input(middle.into_iter().chain([key("x")]).collect());
+        assert_eq!(rig.take(), ["text:PPab", "text:PPxab"]);
+    }
+
     pub fn text_area_takes_newlines() {
         let mut rig = open();
         rig.perform("area", SemanticAction::Focus).expect("focus");
@@ -1038,6 +1174,19 @@ fn main() {
         ("forms::typing_arrives_as_text_changed", forms::typing_arrives_as_text_changed),
         ("forms::an_app_write_replaces_the_text", forms::an_app_write_replaces_the_text),
         ("forms::secure_and_search_fields", forms::secure_and_search_fields),
+        ("forms::typing_behind_a_paste_goes_behind_its_text", forms::typing_behind_a_paste_goes_behind_its_text),
+        ("forms::a_click_behind_a_paste_keeps_its_place", forms::a_click_behind_a_paste_keeps_its_place),
+        ("forms::a_paste_without_an_answer_changes_nothing", forms::a_paste_without_an_answer_changes_nothing),
+        (
+            "forms::a_paste_into_a_field_that_is_gone_goes_nowhere",
+            forms::a_paste_into_a_field_that_is_gone_goes_nowhere,
+        ),
+        ("forms::a_button_behind_a_paste_replaces_its_text", forms::a_button_behind_a_paste_replaces_its_text),
+        #[cfg(target_os = "linux")]
+        (
+            "forms::typing_behind_a_middle_click_goes_behind_its_text",
+            forms::typing_behind_a_middle_click_goes_behind_its_text,
+        ),
         ("forms::text_area_takes_newlines", forms::text_area_takes_newlines),
         ("forms::combo_box_completes_and_picks", forms::combo_box_completes_and_picks),
         ("forms::nd_focus_gives_the_field_gpui_focus", forms::nd_focus_gives_the_field_gpui_focus),

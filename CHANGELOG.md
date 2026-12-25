@@ -791,6 +791,10 @@ and the one it moves to.
 - Touch works on Wayland: a tap clicks, a drag scrolls, a finger on a title bar moves its window and a
   double tap there is a double click, and a menu can be opened with one.
 - Hebrew points and Arabic vowel signs sit on their letters on Linux.
+- What is typed right behind a paste goes in behind its text, in text fields, the command palette and
+  terminals, also when the other app takes its time to hand the text over. On Wayland a paste from an
+  app that does not answer no longer freezes the window for four seconds: nothing is pasted, and the
+  log says so.
 
 ## v0.6.1
 

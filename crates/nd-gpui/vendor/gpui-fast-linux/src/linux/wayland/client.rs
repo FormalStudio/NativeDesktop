@@ -1980,6 +1980,16 @@ impl WaylandConnection {
         self.0.borrow_mut().clipboard.read()
     }
 
+    /// Reads a selection without blocking this thread on its owner, which can take seconds or be
+    /// on this thread.
+    pub(crate) fn read_selection_async(
+        &self,
+        primary: bool,
+        executor: &gpui::BackgroundExecutor,
+    ) -> gpui::Task<Option<gpui::ClipboardItem>> {
+        self.0.borrow().clipboard.read_async(primary, executor)
+    }
+
     pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {
         self.0
             .borrow_mut()

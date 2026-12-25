@@ -5,13 +5,13 @@ use std::{
 };
 
 use calloop::{LoopHandle, PostAction};
-use filedescriptor::Pipe;
+use filedescriptor::{FileDescriptor, Pipe};
 use strum::IntoEnumIterator;
 use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
 
 use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
-use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
+use gpui::{BackgroundExecutor, ClipboardEntry, ClipboardItem, Image, ImageFormat, Task, hash};
 
 /// Text mime types that we'll offer to other programs.
 pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
@@ -76,32 +76,56 @@ impl<T: ReceiveData> DataOffer<T> {
         self.mime_types.iter().any(|t| t == mime_type)
     }
 
-    fn read_bytes(&self, connection: &Connection, mime_type: &str) -> Option<Vec<u8>> {
+    /// Asks the owner for its text, or for its picture when it has no text.
+    fn request(&self, connection: &Connection) -> Option<Request> {
+        let text = self
+            .mime_types
+            .iter()
+            .find(|mime_type| ALLOWED_TEXT_MIME_TYPES.contains(&mime_type.as_str()));
+        let (mime_type, image) = match text {
+            Some(mime_type) => (mime_type.clone(), None),
+            None => {
+                let format =
+                    ImageFormat::iter().find(|format| self.has_mime_type(format.mime_type()))?;
+                (format.mime_type().to_string(), Some(format))
+            }
+        };
         let pipe = Pipe::new().unwrap();
-        self.inner.receive_data(mime_type.to_string(), unsafe {
+        self.inner.receive_data(mime_type, unsafe {
             BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
         });
-        let fd = pipe.read;
         drop(pipe.write);
-
         connection.flush().unwrap();
+        Some(Request {
+            fd: pipe.read,
+            image,
+        })
+    }
+}
 
-        match read_fd_with_timeout(fd, PIPE_READ_TIMEOUT) {
-            Ok(bytes) => Some(bytes),
+/// What the owner of a selection was asked to write to a pipe.
+struct Request {
+    fd: FileDescriptor,
+    /// The format of the picture that was asked for, or `None` for text.
+    image: Option<ImageFormat>,
+}
+
+impl Request {
+    /// Blocks until the owner is done, or has been silent for [`PIPE_READ_TIMEOUT`].
+    fn read(self) -> Option<ClipboardItem> {
+        let bytes = match read_fd_with_timeout(self.fd, PIPE_READ_TIMEOUT) {
+            Ok(bytes) => bytes,
             Err(err) => {
                 log::error!("error reading clipboard pipe: {err:?}");
-                None
+                return None;
             }
+        };
+        if let Some(format) = self.image {
+            let id = hash(&bytes);
+            return Some(ClipboardItem {
+                entries: vec![ClipboardEntry::Image(Image { format, bytes, id })],
+            });
         }
-    }
-
-    fn read_text(&self, connection: &Connection) -> Option<ClipboardItem> {
-        let mime_type = self.mime_types.iter().find(|&mime_type| {
-            ALLOWED_TEXT_MIME_TYPES
-                .iter()
-                .any(|&allowed| allowed == mime_type)
-        })?;
-        let bytes = self.read_bytes(connection, mime_type)?;
         let text_content = match String::from_utf8(bytes) {
             Ok(content) => content,
             Err(e) => {
@@ -116,23 +140,12 @@ impl<T: ReceiveData> DataOffer<T> {
         let result = text_content.replace("\r\n", "\n");
         Some(ClipboardItem::new_string(result))
     }
+}
 
-    fn read_image(&self, connection: &Connection) -> Option<ClipboardItem> {
-        for format in ImageFormat::iter() {
-            let mime_type = format.mime_type();
-            if !self.has_mime_type(mime_type) {
-                continue;
-            }
-
-            if let Some(bytes) = self.read_bytes(connection, mime_type) {
-                let id = hash(&bytes);
-                return Some(ClipboardItem {
-                    entries: vec![ClipboardEntry::Image(Image { format, bytes, id })],
-                });
-            }
-        }
-        None
-    }
+/// A selection as far as this thread can tell without waiting for its owner.
+enum Selection {
+    Known(Option<ClipboardItem>),
+    Asked(Request),
 }
 
 impl Clipboard {
@@ -191,39 +204,74 @@ impl Clipboard {
     }
 
     pub fn read(&mut self) -> Option<ClipboardItem> {
-        let offer = self.current_offer.as_ref()?;
-        if let Some(cached) = self.cached_read.clone() {
-            return Some(cached);
+        match self.selection(false) {
+            Selection::Known(item) => item,
+            Selection::Asked(request) => {
+                let item = request.read()?;
+                self.cached_read = Some(item.clone());
+                Some(item)
+            }
         }
-
-        if offer.has_mime_type(&self.self_mime) {
-            return self.contents.clone();
-        }
-
-        let item = offer
-            .read_text(&self.connection)
-            .or_else(|| offer.read_image(&self.connection))?;
-
-        self.cached_read = Some(item.clone());
-        Some(item)
     }
 
     pub fn read_primary(&mut self) -> Option<ClipboardItem> {
-        let offer = self.current_primary_offer.as_ref()?;
-        if let Some(cached) = self.cached_primary_read.clone() {
-            return Some(cached);
+        match self.selection(true) {
+            Selection::Known(item) => item,
+            Selection::Asked(request) => {
+                let item = request.read()?;
+                self.cached_primary_read = Some(item.clone());
+                Some(item)
+            }
         }
+    }
 
+    /// Asks the owner now and waits for its answer on `executor`'s threads.
+    pub fn read_async(
+        &self,
+        primary: bool,
+        executor: &BackgroundExecutor,
+    ) -> Task<Option<ClipboardItem>> {
+        match self.selection(primary) {
+            Selection::Known(item) => Task::ready(item),
+            Selection::Asked(request) => executor.spawn(async move { request.read() }),
+        }
+    }
+
+    fn selection(&self, primary: bool) -> Selection {
+        if primary {
+            self.selection_of(
+                self.current_primary_offer.as_ref(),
+                &self.cached_primary_read,
+                &self.primary_contents,
+            )
+        } else {
+            self.selection_of(
+                self.current_offer.as_ref(),
+                &self.cached_read,
+                &self.contents,
+            )
+        }
+    }
+
+    fn selection_of<T: ReceiveData>(
+        &self,
+        offer: Option<&DataOffer<T>>,
+        cached: &Option<ClipboardItem>,
+        own: &Option<ClipboardItem>,
+    ) -> Selection {
+        let Some(offer) = offer else {
+            return Selection::Known(None);
+        };
+        if cached.is_some() {
+            return Selection::Known(cached.clone());
+        }
         if offer.has_mime_type(&self.self_mime) {
-            return self.primary_contents.clone();
+            return Selection::Known(own.clone());
         }
-
-        let item = offer
-            .read_text(&self.connection)
-            .or_else(|| offer.read_image(&self.connection))?;
-
-        self.cached_primary_read = Some(item.clone());
-        Some(item)
+        match offer.request(&self.connection) {
+            Some(request) => Selection::Asked(request),
+            None => Selection::Known(None),
+        }
     }
 
     pub fn send_bytes(&self, fd: OwnedFd, bytes: Vec<u8>) {

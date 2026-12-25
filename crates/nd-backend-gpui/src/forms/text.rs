@@ -6,6 +6,10 @@
 //! replaces the copy (the app wrote it) and clamps the caret; the prop it already adopted leaves
 //! the copy alone, so an app feeding the reported text back moves nothing. An app write during
 //! IME composition waits until composition ends.
+//!
+//! A paste is in the text once the clipboard's owner has answered. What the user does to the field
+//! before that (`Later`) is held and done behind the paste, in order, so it ends as it would have
+//! with an owner that answers at once.
 
 use std::any::Any;
 use std::ops::Range;
@@ -14,6 +18,7 @@ use std::rc::Rc;
 use nd_adwaita::field;
 use nd_components::forms::*;
 use nd_core::NodeId;
+use nd_core::paste::Held;
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, App, Bounds, ClipboardItem, CursorStyle, ElementId, FocusHandle, GlobalElementId, InspectorElementId,
@@ -57,6 +62,67 @@ struct Step {
     open: bool,
 }
 
+/// Something the user did to the field. Its places are bytes in the text, and move with the edits
+/// made before its turn.
+enum Later {
+    /// `at` is where a middle click pastes; without it a paste replaces the selection.
+    Paste {
+        at: Option<usize>,
+        item: Option<ClipboardItem>,
+    },
+    Key(Keystroke),
+    /// Text from the input handler, over `range`, the composed text or the selection.
+    Insert {
+        range: Option<Range<usize>>,
+        text: String,
+    },
+    Mark {
+        range: Option<Range<usize>>,
+        text: String,
+        selected: Option<Range<usize>>,
+    },
+    Unmark,
+    Press {
+        at: usize,
+        clicks: usize,
+        extend: bool,
+    },
+    Drag(usize),
+    Toggle(Range<usize>),
+    /// The end of a drag, which gives the primary selection what is selected.
+    #[cfg(target_os = "linux")]
+    Offer,
+    Focus(bool),
+    /// The clear button, or a pick from the list with its index.
+    Set {
+        text: SharedString,
+        index: Option<usize>,
+    },
+}
+
+impl Later {
+    /// `old` in the text became `new_len` bytes. A place right behind it stays behind it.
+    fn shift(&mut self, old: &Range<usize>, new_len: usize) {
+        let moved = |at: &mut usize| {
+            if *at >= old.end {
+                *at = *at - old.len() + new_len;
+            } else if *at > old.start {
+                *at = old.start + new_len;
+            }
+        };
+        match self {
+            Later::Paste { at: Some(at), .. } | Later::Press { at, .. } | Later::Drag(at) => moved(at),
+            Later::Insert { range: Some(range), .. }
+            | Later::Mark { range: Some(range), .. }
+            | Later::Toggle(range) => {
+                moved(&mut range.start);
+                moved(&mut range.end);
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(crate) struct Editor {
     text: String,
     /// The prop text last adopted.
@@ -75,6 +141,8 @@ pub(crate) struct Editor {
     /// The theme colours styled runs name, and the column a text area keeps to.
     palette: Option<Palette>,
     max_measure: Option<Pixels>,
+    /// The app styles the area, and may take the formatting keys.
+    styled: bool,
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// The text composition replaced, and where: what undoing the composed text puts back.
@@ -118,6 +186,8 @@ pub(crate) struct Editor {
     had_focus: bool,
     /// Characters selected each time the field takes focus.
     select_on_focus: Option<Range<usize>>,
+    /// Pastes whose text is still to come, and what was done behind them.
+    held: Held<Later>,
 }
 
 impl Editor {
@@ -135,6 +205,7 @@ impl Editor {
             doc: Doc::new(),
             palette: None,
             max_measure: None,
+            styled: false,
             undo: Vec::new(),
             redo: Vec::new(),
             composing: None,
@@ -162,6 +233,7 @@ impl Editor {
             editing: false,
             had_focus: false,
             select_on_focus: None,
+            held: Held::default(),
         }
     }
 
@@ -185,6 +257,7 @@ impl Editor {
 
     /// Replaces `range` with `new` in the text and the paragraphs, nothing more.
     fn splice(&mut self, range: Range<usize>, new: &str) {
+        self.held.iter_mut().for_each(|later| later.shift(&range, new.len()));
         self.text.replace_range(range.clone(), new);
         if self.multiline {
             self.doc.edit(&self.text, range, new.len());
@@ -438,9 +511,12 @@ impl Editor {
     /// Focus came or went since the last build: taking it opens an edit session and selects
     /// `select_on_focus`, losing it ends the session.
     fn focus_moved(&mut self, focused: bool, cx: &mut App) {
-        if focused == std::mem::replace(&mut self.had_focus, focused) {
-            return;
+        if focused != std::mem::replace(&mut self.had_focus, focused) {
+            self.act(Later::Focus(focused), cx);
         }
+    }
+
+    fn focus_changed(&mut self, focused: bool, cx: &mut App) {
         if !focused {
             self.end_editing(cx);
             return;
@@ -458,7 +534,7 @@ impl Editor {
     /// prop's.
     pub fn commit(&mut self, cx: &mut App) {
         let Commit::Parse(parse) = &self.commit else { return };
-        if !std::mem::take(&mut self.dirty) {
+        if self.held.waits() || !std::mem::take(&mut self.dirty) {
             return;
         }
         match (parse(&self.text), &self.sink) {
@@ -672,7 +748,173 @@ impl Editor {
     /// Whether `ks` pastes, which `on_key` handles: the clipboard is read asynchronously.
     fn pastes(&self, ks: &Keystroke) -> bool {
         let shortcut = if cfg!(target_os = "macos") { ks.modifiers.platform } else { ks.modifiers.control };
-        self.marked.is_none() && shortcut && ks.key == "v"
+        self.marked.is_none() && self.held_mark().is_none() && shortcut && ks.key == "v"
+    }
+
+    /// Whether the field uses `ks`, for a key that is held and cannot be tried.
+    fn uses(&self, ks: &Keystroke) -> bool {
+        if self.held_mark().is_some() {
+            return false;
+        }
+        let m = ks.modifiers;
+        let shortcut = if cfg!(target_os = "macos") { m.platform } else { m.control };
+        match ks.key.as_str() {
+            "left" | "right" | "home" | "end" | "backspace" | "delete" | "enter" => true,
+            "up" | "down" => self.multiline,
+            "tab" => self.multiline && !shortcut && !m.alt,
+            "b" | "i" => self.multiline && self.styled && shortcut && !m.shift && !m.alt,
+            "z" => shortcut && !m.alt,
+            "y" => shortcut && !m.alt && !cfg!(target_os = "macos"),
+            "a" | "c" | "x" => shortcut,
+            _ => false,
+        }
+    }
+
+    /// The composed text that is held, where the input method takes it to be: at the caret.
+    fn held_mark(&self) -> Option<Range<usize>> {
+        let text = self.held.iter().rev().find_map(|later| match later {
+            Later::Mark { text, .. } => Some(text.as_str()),
+            Later::Insert { .. } | Later::Unmark => Some(""),
+            _ => None,
+        })?;
+        let start = self.offset_to_utf16(self.selected.start);
+        (!text.is_empty()).then(|| start..start + text.encode_utf16().count())
+    }
+
+    /// The bytes an input method names. The composed text goes by `None`, which finds it wherever
+    /// it is by the time the input has its turn.
+    fn named(&self, range: Option<Range<usize>>) -> Option<Range<usize>> {
+        range.filter(|r| self.held_mark().as_ref() != Some(r)).map(|r| self.utf16_to_range(&r))
+    }
+
+    /// Does `later` now, or behind the paste the field waits for.
+    fn act(&mut self, later: Later, cx: &mut App) {
+        if self.held.waits() { self.held.hold(later) } else { self.apply(later, cx) }
+    }
+
+    /// The clipboard's owner has answered, or not in time: the paste goes in, and what waited for
+    /// it behind it.
+    fn pasted(&mut self, read: u64, item: Option<ClipboardItem>, cx: &mut App) {
+        self.held.arrived(read, |later| {
+            if let Later::Paste { item: slot, .. } = later {
+                *slot = item;
+            }
+        });
+        while let Some(later) = self.held.next() {
+            self.apply(later, cx);
+        }
+    }
+
+    fn apply(&mut self, later: Later, cx: &mut App) {
+        // The app can have written a shorter text since.
+        let within = |this: &Self, at: usize| this.floor(at.min(this.text.len()));
+        let span = |this: &Self, r: Range<usize>| within(this, r.start)..within(this, r.end);
+        match later {
+            Later::Paste { item: None, .. } => {}
+            Later::Paste { at, item } => {
+                if let Some(at) = at {
+                    self.move_to(within(self, at));
+                }
+                self.paste(item, cx);
+            }
+            Later::Key(ks) => {
+                self.key(&ks, cx);
+            }
+            Later::Insert { range, text } => {
+                let range = range.map(|r| span(self, r)).or(self.marked.clone()).unwrap_or(self.selected.clone());
+                self.replace(range, &text, cx);
+            }
+            Later::Mark { range, text, selected } => {
+                let range = range.map(|r| span(self, r)).or(self.marked.clone()).unwrap_or(self.selected.clone());
+                self.mark(range, &text, selected);
+            }
+            Later::Unmark => {
+                if self.marked.take().is_some() {
+                    self.edited(cx);
+                }
+            }
+            Later::Press { at, clicks, extend } => {
+                let at = within(self, at);
+                if clicks >= 3 {
+                    self.selected = self.line_start(at)..self.line_end(at);
+                } else if clicks == 2 {
+                    let (start, end) = (self.previous_word(self.next_boundary(at)), self.next_word(at));
+                    self.selected = start..end.max(start);
+                } else if extend {
+                    self.select_to(at);
+                } else {
+                    self.move_to(at);
+                }
+            }
+            Later::Drag(at) => self.select_to(within(self, at)),
+            Later::Toggle(run) => {
+                self.toggle_task(span(self, run), cx);
+            }
+            #[cfg(target_os = "linux")]
+            Later::Offer => {
+                if !self.secure && !self.selected.is_empty() {
+                    let text = self.text[self.selected.clone()].to_owned();
+                    cx.write_to_primary(ClipboardItem::new_string(text));
+                }
+            }
+            Later::Focus(focused) => self.focus_changed(focused, cx),
+            Later::Set { text, index } => self.set(text, index, cx),
+        }
+    }
+
+    /// A control beside the text replaces it. The app hears that and writes the text back, except
+    /// behind a paste, whose own report could hide a text the app had before.
+    fn give(&mut self, text: SharedString, index: Option<usize>, cx: &mut App) {
+        if self.held.waits() {
+            self.held.hold(Later::Set { text, index });
+        } else {
+            self.report(text, index, cx);
+        }
+    }
+
+    fn report(&self, text: SharedString, index: Option<usize>, cx: &mut App) {
+        let Some(sink) = &self.sink else { return };
+        sink.send(TextChanged { text }, cx);
+        if let Some(index) = index {
+            sink.send(SelectChanged { index }, cx);
+        }
+    }
+
+    fn set(&mut self, text: SharedString, index: Option<usize>, cx: &mut App) {
+        // Steps from before would not fit the new text.
+        self.undo.clear();
+        self.redo.clear();
+        self.marked = None;
+        self.composing = None;
+        self.splice(0..self.text.len(), &text);
+        self.move_to(text.len());
+        self.report(text, index, cx);
+    }
+
+    /// Composes `text` over `range`. Composition is provisional: the app hears the text once it is
+    /// committed.
+    fn mark(&mut self, range: Range<usize>, text: &str, selected: Option<Range<usize>>) {
+        if !self.editable {
+            return;
+        }
+        if self.marked.is_none() {
+            let original = self.text[range.clone()].to_owned();
+            self.composing = Some((range.start, original));
+        }
+        self.splice(range.clone(), text);
+        self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
+        let caret = match selected {
+            Some(s) => {
+                let s = (s.start + range.start)..(s.end + range.start);
+                let start = self.utf16_to_offset(self.offset_to_utf16(range.start) + s.start - range.start);
+                let end = self.utf16_to_offset(self.offset_to_utf16(range.start) + s.end - range.start);
+                start..end
+            }
+            None => range.start + text.len()..range.start + text.len(),
+        };
+        self.selected = caret;
+        self.reversed = false;
+        self.reveal = true;
     }
 
     fn paste(&mut self, item: Option<ClipboardItem>, cx: &mut App) {
@@ -710,7 +952,7 @@ impl gpui::InputHandler for Input {
 
     fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
         let e = self.0.borrow();
-        e.marked.as_ref().map(|r| e.range_to_utf16_units(r))
+        e.held_mark().or_else(|| e.marked.as_ref().map(|r| e.range_to_utf16_units(r)))
     }
 
     fn text_for_range(
@@ -732,8 +974,8 @@ impl gpui::InputHandler for Input {
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut App) {
         let mut e = self.0.borrow_mut();
         e.picker_from = None;
-        let range = range.as_ref().map(|r| e.utf16_to_range(r)).or(e.marked.clone()).unwrap_or(e.selected.clone());
-        e.replace(range, text, cx);
+        let range = e.named(range);
+        e.act(Later::Insert { range, text: text.to_owned() }, cx);
         drop(e);
         window.refresh();
     }
@@ -744,41 +986,18 @@ impl gpui::InputHandler for Input {
         text: &str,
         selected: Option<Range<usize>>,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) {
         let mut e = self.0.borrow_mut();
-        if !e.editable {
-            return;
-        }
-        let range = range.as_ref().map(|r| e.utf16_to_range(r)).or(e.marked.clone()).unwrap_or(e.selected.clone());
-        if e.marked.is_none() {
-            let original = e.text[range.clone()].to_owned();
-            e.composing = Some((range.start, original));
-        }
-        e.splice(range.clone(), text);
-        e.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
-        // Composition is provisional: the app hears the text once it is committed.
-        let caret = match selected {
-            Some(s) => {
-                let s = (s.start + range.start)..(s.end + range.start);
-                let start = e.utf16_to_offset(e.offset_to_utf16(range.start) + s.start - range.start);
-                let end = e.utf16_to_offset(e.offset_to_utf16(range.start) + s.end - range.start);
-                start..end
-            }
-            None => range.start + text.len()..range.start + text.len(),
-        };
-        e.selected = caret;
-        e.reversed = false;
-        e.reveal = true;
+        let range = e.named(range);
+        e.act(Later::Mark { range, text: text.to_owned(), selected }, cx);
         drop(e);
         window.refresh();
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut App) {
         let mut e = self.0.borrow_mut();
-        if e.marked.take().is_some() {
-            e.edited(cx);
-        }
+        e.act(Later::Unmark, cx);
         drop(e);
         window.refresh();
     }
@@ -1194,8 +1413,11 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
             if event.click_count == 1
                 && !event.modifiers.shift
                 && let Some(run) = e.task_at(event.position)
-                && e.toggle_task(run, cx)
+                && (e.held.waits() || e.toggle_task(run.clone(), cx))
             {
+                if e.held.waits() {
+                    e.held.hold(Later::Toggle(run));
+                }
                 drop(e);
                 window.refresh();
                 return;
@@ -1204,17 +1426,7 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
             sink.take_focus(window, cx);
             let mut e = editor.borrow_mut();
             let at = e.offset_at(event.position);
-            if event.click_count >= 3 {
-                let (start, end) = (e.line_start(at), e.line_end(at));
-                e.selected = start..end;
-            } else if event.click_count == 2 {
-                let (start, end) = (e.previous_word(e.next_boundary(at)), e.next_word(at));
-                e.selected = start..end.max(start);
-            } else if event.modifiers.shift {
-                e.select_to(at);
-            } else {
-                e.move_to(at);
-            }
+            e.act(Later::Press { at, clicks: event.click_count, extend: event.modifiers.shift }, cx);
             e.selecting = true;
             drop(e);
             window.refresh();
@@ -1222,11 +1434,11 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
     };
     let moved = {
         let editor = editor.clone();
-        move |event: &MouseMoveEvent, window: &mut Window, _: &mut App| {
+        move |event: &MouseMoveEvent, window: &mut Window, cx: &mut App| {
             let mut e = editor.borrow_mut();
             if e.selecting && event.dragging() {
                 let at = e.offset_at(event.position);
-                e.select_to(at);
+                e.act(Later::Drag(at), cx);
                 drop(e);
                 window.refresh();
             }
@@ -1240,39 +1452,22 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
     #[cfg(target_os = "linux")]
     let selected = {
         let editor = editor.clone();
-        move |_: &gpui::MouseUpEvent, _: &mut Window, cx: &mut App| {
-            let e = editor.borrow();
-            if !e.secure && !e.selected.is_empty() {
-                cx.write_to_primary(ClipboardItem::new_string(e.text[e.selected.clone()].to_owned()));
-            }
-        }
+        move |_: &gpui::MouseUpEvent, _: &mut Window, cx: &mut App| editor.borrow_mut().act(Later::Offer, cx)
     };
     #[cfg(target_os = "linux")]
     let middle = {
         let (editor, sink) = (editor.clone(), ctl.sink.clone());
         move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
             crate::window_handle::keep(cx);
-            let (editor, sink, position) = (editor.clone(), sink.clone(), event.position);
             if cx.try_global::<crate::os::PrimaryPaste>().is_some_and(|p| !p.0) {
                 return;
             }
+            // Before the text is there, so what is typed behind the click goes to this field and
+            // a late answer takes the focus from no other.
+            sink.take_focus(window, cx);
+            let at = editor.borrow().offset_at(event.position);
             let read = cx.read_from_primary_async();
-            window
-                .spawn(cx, async move |cx| {
-                    let Some(text) = read.await.and_then(|item| item.text()) else { return };
-                    cx.update(|window, cx| {
-                        sink.take_focus(window, cx);
-                        let mut e = editor.borrow_mut();
-                        let at = e.offset_at(position);
-                        e.move_to(at);
-                        let range = e.selected.clone();
-                        e.replace(range, &text, cx);
-                        drop(e);
-                        window.refresh();
-                    })
-                    .ok();
-                })
-                .detach();
+            paste_from(&editor, Some(at), read, window, cx);
         }
     };
     let scrolled = {
@@ -1305,6 +1500,30 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
     chrome
 }
 
+/// Pastes what `read` gives, at `at` or over the selection. A field that is gone by then takes
+/// nothing.
+fn paste_from(
+    editor: &Rc<std::cell::RefCell<Editor>>,
+    at: Option<usize>,
+    read: impl Future<Output = Option<ClipboardItem>> + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let place = editor.borrow_mut().held.expect(Later::Paste { at, item: None });
+    let editor = Rc::downgrade(editor);
+    window
+        .spawn(cx, async move |cx| {
+            let item = read.await;
+            cx.update(|window, cx| {
+                let Some(editor) = editor.upgrade() else { return };
+                editor.borrow_mut().pasted(place, item, cx);
+                window.refresh();
+            })
+            .ok();
+        })
+        .detach();
+}
+
 pub(crate) fn on_key(
     editor: &Rc<std::cell::RefCell<Editor>>,
 ) -> impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static {
@@ -1313,17 +1532,8 @@ pub(crate) fn on_key(
         // On Linux the clipboard's owner can be a browser engine pumped from this thread, which a
         // blocking read would starve.
         if editor.borrow().pastes(&event.keystroke) {
-            let (editor, read) = (editor.clone(), cx.read_from_clipboard_async());
-            window
-                .spawn(cx, async move |cx| {
-                    let item = read.await.ok().flatten();
-                    cx.update(|window, cx| {
-                        editor.borrow_mut().paste(item, cx);
-                        window.refresh();
-                    })
-                    .ok();
-                })
-                .detach();
+            let read = cx.read_from_clipboard_async();
+            paste_from(&editor, None, async { read.await.ok().flatten() }, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1332,7 +1542,19 @@ pub(crate) fn on_key(
             cx.stop_propagation();
             return;
         }
-        if editor.borrow_mut().key(&event.keystroke, cx) {
+        let mut e = editor.borrow_mut();
+        if e.held.waits() {
+            let uses = e.uses(&event.keystroke);
+            // Escape ends the edit behind the paste, and what the field is in hears it now.
+            if uses || event.keystroke.key == "escape" {
+                e.held.hold(Later::Key(event.keystroke.clone()));
+            }
+            if uses {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if e.key(&event.keystroke, cx) {
             cx.stop_propagation();
             window.refresh();
         }
@@ -1349,17 +1571,16 @@ pub(crate) fn text_element(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f
     }
 }
 
-/// A clickable edge icon reporting `event`.
-fn edge_button<E: Clone + 'static>(
+/// A clickable edge icon.
+fn edge_button(
     ctl: &Ctl,
     key: &'static str,
     g: Glyph,
     label: SharedString,
-    event: E,
+    click: impl Fn(&mut App) + 'static,
     enabled: bool,
 ) -> impl IntoElement {
     let look = ctl.look;
-    let sink = ctl.sink.clone();
     let button = div()
         .id(key)
         .role(gpui::Role::Button)
@@ -1379,7 +1600,7 @@ fn edge_button<E: Clone + 'static>(
         .block_mouse_except_scroll()
         .cursor(look.cursor)
         .hover(move |s| s.bg(look.fill_hover))
-        .on_click(move |_, _, cx| sink.send(event.clone(), cx))
+        .on_click(move |_, _, cx| click(cx))
 }
 
 fn peek_button(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>) -> impl IntoElement {
@@ -1471,13 +1692,20 @@ pub(crate) fn text_field(
     if p.field == FieldStyle::Search && !query_trails {
         field = field.child(glyph(Glyph::Search, look.icon_size, look.secondary_text, look.glyph_stroke));
     }
+    let clicked = |edge: IconEdge| {
+        let sink = ctl.sink.clone();
+        move |cx: &mut App| sink.send(FieldIconClicked { edge }, cx)
+    };
     if let Some(icon) = &p.leading {
-        let event = FieldIconClicked { edge: IconEdge::Leading };
+        let event = clicked(IconEdge::Leading);
         field = field.child(edge_button(&ctl, "leading", Glyph::of(icon.icon), icon.label.clone(), event, p.enabled));
     }
     field = field.child(text_element(&ctl, &editor, &f));
     if p.field == FieldStyle::Search && !p.text.is_empty() && p.editable {
-        let clear = TextChanged { text: SharedString::default() };
+        let clear = {
+            let editor = editor.clone();
+            move |cx: &mut App| editor.borrow_mut().give(SharedString::default(), None, cx)
+        };
         field = field.child(edge_button(&ctl, "clear", Glyph::Clear, "Clear".into(), clear, p.enabled));
     }
     // PasswordBox's reveal button, while the field has focus and text: held, it shows the text.
@@ -1485,7 +1713,7 @@ pub(crate) fn text_field(
         field = field.child(peek_button(&ctl, &editor));
     }
     if let Some(icon) = &p.trailing {
-        let event = FieldIconClicked { edge: IconEdge::Trailing };
+        let event = clicked(IconEdge::Trailing);
         field = field.child(edge_button(&ctl, "trailing", Glyph::of(icon.icon), icon.label.clone(), event, p.enabled));
     }
     if p.field == FieldStyle::Search && query_trails {
@@ -1534,6 +1762,7 @@ pub(crate) fn text_area(
         e.submit_on_return = p.submit_on_return;
         e.accepts_media = p.accepts_media;
         e.doc.set_styler(p.styles.as_ref());
+        e.styled = p.styles.is_some();
         e.max_measure = p.max_measure.map(px);
         let palette = Palette::new(&b.theme());
         if e.palette.as_ref() != Some(&palette) {
@@ -1717,8 +1946,7 @@ fn picker_keys(
             Outcome::Pick(emoji) => {
                 e.picker = None;
                 e.picker_from = None;
-                let at = e.selected.clone();
-                e.replace(at, emoji, cx);
+                e.act(Later::Insert { range: None, text: emoji.to_owned() }, cx);
                 super::emoji::used(emoji);
             }
         }
@@ -1759,8 +1987,7 @@ fn emoji_popover(
             let mut e = editor.borrow_mut();
             e.picker = None;
             e.picker_from = None;
-            let at = e.selected.clone();
-            e.replace(at, emoji, cx);
+            e.act(Later::Insert { range: None, text: emoji.to_owned() }, cx);
             drop(e);
             super::emoji::used(emoji);
             window.refresh();
@@ -1821,15 +2048,14 @@ pub(crate) fn combo_box(
     let open = editor.borrow().open && p.enabled;
     let name = p.label.clone().or_else(|| p.tooltip.clone()).or_else(|| p.placeholder.clone()).unwrap_or_default();
     let pick = {
-        let (editor, sink, options) = (editor.clone(), ctl.sink.clone(), p.options.clone());
+        let (editor, options) = (editor.clone(), p.options.clone());
         Rc::new(move |index: usize, window: &mut Window, cx: &mut App| {
             let Some(option) = options.get(index) else { return };
             let mut e = editor.borrow_mut();
             e.open = false;
             e.highlight = None;
+            e.give(option.clone(), Some(index), cx);
             drop(e);
-            sink.send(TextChanged { text: option.clone() }, cx);
-            sink.send(SelectChanged { index }, cx);
             window.refresh();
         })
     };
@@ -2109,6 +2335,31 @@ mod tests {
         let out = recolor(vec![run(4), run(6)], 2..7, gpui::white());
         let parts: Vec<(usize, bool)> = out.iter().map(|r| (r.len, r.color == gpui::white())).collect();
         assert_eq!(parts, [(2, false), (2, true), (3, true), (3, false)]);
+    }
+
+    #[test]
+    fn composition_behind_a_paste_goes_behind_its_text() {
+        let text = nd_gpui::gpui_platform::current_platform(true).text_system();
+        let mut cx = gpui::HeadlessAppContext::new(text);
+        cx.update(|cx| {
+            let mut e = Editor::new(false, Commit::Text);
+            e.act(Later::Insert { range: None, text: "ab".into() }, cx);
+            let read = e.held.expect(Later::Paste { at: None, item: None });
+            e.act(Later::Mark { range: None, text: "k".into(), selected: None }, cx);
+            assert_eq!((e.text.as_str(), e.held_mark()), ("ab", Some(2..3)));
+            // The input method takes back what it believes it composed.
+            let range = e.named(e.held_mark());
+            e.act(Later::Insert { range, text: String::new() }, cx);
+            assert_eq!(e.held_mark(), None);
+            e.act(Later::Mark { range: None, text: "ka".into(), selected: None }, cx);
+            e.act(Later::Insert { range: None, text: "\u{304b}".into() }, cx);
+            // A range in the text as the input method sees it, before the paste.
+            let range = e.named(Some(0..1));
+            e.act(Later::Insert { range, text: "A".into() }, cx);
+            e.pasted(read, Some(ClipboardItem::new_string("PP".into())), cx);
+            assert_eq!(e.text, "AbPP\u{304b}");
+            assert!(e.marked.is_none() && !e.held.waits());
+        });
     }
 
     #[test]

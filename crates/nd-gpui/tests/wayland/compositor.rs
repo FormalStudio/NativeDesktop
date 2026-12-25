@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::io::Write;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
@@ -20,6 +21,10 @@ use wayland_server::protocol::{
     wl_buffer::{self, WlBuffer},
     wl_callback::WlCallback,
     wl_compositor::{self, WlCompositor},
+    wl_data_device::WlDataDevice,
+    wl_data_device_manager::{self, WlDataDeviceManager},
+    wl_data_offer::{self, WlDataOffer},
+    wl_data_source::WlDataSource,
     wl_keyboard::WlKeyboard,
     wl_pointer::{self, WlPointer},
     wl_region::WlRegion,
@@ -88,6 +93,13 @@ struct State {
     withheld: Vec<WlCallback>,
     withhold: bool,
     serial: u32,
+    data_devices: Vec<WlDataDevice>,
+}
+
+/// Text that another application has on the clipboard, and how long it takes to answer.
+struct Copied {
+    text: &'static str,
+    after: Duration,
 }
 
 #[derive(Default)]
@@ -110,6 +122,7 @@ impl Compositor {
             handle.create_global::<State, WlShm, ()>(1, ());
             handle.create_global::<State, WlSeat, ()>(5, ());
             handle.create_global::<State, XdgWmBase, ()>(6, ());
+            handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
             if cfg!(feature = "fast") {
                 handle.create_global::<State, WlSubcompositor, ()>(1, ());
             }
@@ -195,6 +208,26 @@ impl Compositor {
                 touch.frame();
             }
         });
+    }
+
+    /// Puts the text of another application on the clipboard. It answers a paste after a while.
+    pub fn copy(&self, text: &'static str, after: Duration) {
+        let (sender, receiver) = mpsc::channel();
+        self.command(move |state| {
+            let device = state.data_devices.last();
+            if let Some(device) = device {
+                let client = device.client().expect("the client");
+                let handle = DisplayHandle::from(device.handle().upgrade().expect("the display"));
+                let offer = client
+                    .create_resource::<WlDataOffer, _, State>(&handle, device.version(), Copied { text, after })
+                    .expect("an offer");
+                device.data_offer(&offer);
+                offer.offer("text/plain;charset=utf-8".into());
+                device.selection(Some(&offer));
+            }
+            let _ = sender.send(device.is_some());
+        });
+        assert!(receiver.recv().expect("the compositor runs"), "the client has a data device");
     }
 
     /// Whether the client has placed a subsurface there.
@@ -302,6 +335,7 @@ global! {
     WlSeat => |seat| seat.capabilities(wl_seat::Capability::Pointer | wl_seat::Capability::Touch);
     XdgWmBase => |_base| {};
     WlSubcompositor => |_subcompositor| {};
+    WlDataDeviceManager => |_manager| {};
 }
 
 macro_rules! requests {
@@ -357,6 +391,21 @@ requests! {
         wl_seat::Request::GetTouch { id } => state.touches.push(init.init(id, ())),
         _ => {}
     };
+    WlDataDeviceManager, () => |state, _manager, request, _data, init| match request {
+        wl_data_device_manager::Request::CreateDataSource { id } => drop(init.init(id, ())),
+        wl_data_device_manager::Request::GetDataDevice { id, .. } => state.data_devices.push(init.init(id, ())),
+        _ => {}
+    };
+    WlDataOffer, Copied => |_state, _offer, request, copied, _init| {
+        if let wl_data_offer::Request::Receive { fd, .. } = request {
+            let Copied { text, after } = *copied;
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                // A reader that gave up has closed its end.
+                let _ = File::from(fd).write_all(text.as_bytes());
+            });
+        }
+    };
     WlSubcompositor, () => |state, _subcompositor, request, _data, init| {
         if let wl_subcompositor::Request::GetSubsurface { id, surface, .. } = request {
             state.children.push((surface, init.init(id, ()), (0, 0)));
@@ -403,6 +452,8 @@ impl Dispatch<WlBuffer, BufferData> for State {
 }
 
 requests! {
+    WlDataDevice, () => |_state, _device, _request, _data, _init| {};
+    WlDataSource, () => |_state, _source, _request, _data, _init| {};
     WlRegion, () => |_state, _region, _request, _data, _init| {};
     WlCallback, () => |_state, _callback, _request, _data, _init| {};
     WlPointer, () => |_state, _pointer, _request, _data, _init| {};

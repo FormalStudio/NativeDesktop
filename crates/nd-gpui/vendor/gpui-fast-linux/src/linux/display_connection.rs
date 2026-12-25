@@ -199,6 +199,10 @@ impl DisplayConnection {
         match self {
             #[cfg(feature = "x11")]
             DisplayConnection::X11(connection) => connection.read_selection_async(primary, executor),
+            #[cfg(feature = "wayland")]
+            DisplayConnection::Wayland(connection) => {
+                connection.read_selection_async(primary, executor)
+            }
             _ if primary => gpui::Task::ready(self.read_from_primary()),
             _ => gpui::Task::ready(self.read_from_clipboard()),
         }
