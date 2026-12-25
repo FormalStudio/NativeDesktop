@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
-Date: Fri, 25 Dec 2026 13:12:31 +0000
+Date: Fri, 25 Dec 2026 14:11:00 +0000
 Subject: [PATCH] gpui_linux: hand a window to another process
 
 An app that has another program open a window for it had no way to say over which of its windows,
@@ -9,7 +9,7 @@ and WindowOptions::activation_token takes one.
 
 ---
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index a24085ec..29b9c3f0 100644
+index 2715931c..ff208d3c 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
 @@ -70,7 +70,9 @@ use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xd
@@ -88,7 +88,7 @@ index a24085ec..29b9c3f0 100644
      }
  }
  
-@@ -1844,6 +1872,7 @@ impl WaylandConnection {
+@@ -1865,6 +1893,7 @@ impl WaylandConnection {
  
          let appearance = state.common.borrow().appearance;
          let compositor_gpu = state.compositor_gpu.take();
@@ -96,7 +96,7 @@ index a24085ec..29b9c3f0 100644
  
          let (window, surface_id) = WaylandWindow::new(
              handle,
-@@ -1860,7 +1889,7 @@ impl WaylandConnection {
+@@ -1881,7 +1910,7 @@ impl WaylandConnection {
          )?;
  
          if window.0.toplevel().is_some() {
@@ -105,7 +105,7 @@ index a24085ec..29b9c3f0 100644
          }
          state.windows.insert(surface_id, window.0.clone());
  
-@@ -2236,6 +2265,7 @@ delegate_noop!(WaylandClientStatePtr: ignore zxdg_importer_v2::ZxdgImporterV2);
+@@ -2257,6 +2286,7 @@ delegate_noop!(WaylandClientStatePtr: ignore zxdg_importer_v2::ZxdgImporterV2);
  // `destroyed` (the parent went away) needs no answer: the compositor has already dropped the
  // relationship, and the child is left a toplevel of its own.
  delegate_noop!(WaylandClientStatePtr: ignore zxdg_imported_v2::ZxdgImportedV2);
@@ -113,7 +113,7 @@ index a24085ec..29b9c3f0 100644
  
  impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
      fn event(
-@@ -2495,6 +2525,21 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for WaylandClientStatePtr {
+@@ -2516,6 +2546,21 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for WaylandClientStatePtr {
      }
  }
  
@@ -135,7 +135,7 @@ index a24085ec..29b9c3f0 100644
  impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
      for WaylandClientStatePtr
  {
-@@ -2519,6 +2564,7 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
+@@ -2540,6 +2585,7 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
                  PendingActivation::Path(path) => {
                      reveal_path_internal(executor, path.clone(), Some(token), environment)
                  }
@@ -144,7 +144,7 @@ index a24085ec..29b9c3f0 100644
                      let activation = state.globals.activation.clone();
                      if let (Some(window), Some(activation)) =
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index eb7366d0..28db7903 100644
+index e82aebb1..b233f3b3 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -10,7 +10,11 @@ use std::{
@@ -188,7 +188,7 @@ index eb7366d0..28db7903 100644
      layer_shell::{Anchor, LayerShellNotSupportedError},
      popup::PopupOptions,
      point, px, size,
-@@ -638,6 +644,7 @@ impl WaylandSurfaceState {
+@@ -640,6 +646,7 @@ impl WaylandSurfaceState {
              decoration,
              dialog,
              imported,
@@ -196,7 +196,7 @@ index eb7366d0..28db7903 100644
          }))
      }
  }
-@@ -656,6 +663,8 @@ pub struct WaylandXdgSurfaceState {
+@@ -658,6 +665,8 @@ pub struct WaylandXdgSurfaceState {
      decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
      dialog: Option<XdgDialogV1>,
      imported: Option<zxdg_imported_v2::ZxdgImportedV2>,
@@ -205,7 +205,7 @@ index eb7366d0..28db7903 100644
  }
  
  pub struct WaylandLayerSurfaceState {
-@@ -868,6 +877,7 @@ impl WaylandSurfaceState {
+@@ -870,6 +879,7 @@ impl WaylandSurfaceState {
                  decoration: _decoration,
                  dialog,
                  imported,
@@ -213,7 +213,7 @@ index eb7366d0..28db7903 100644
              }) => {
                  // drop the dialog before toplevel so compositor can explicitly unapply it's effects
                  if let Some(dialog) = dialog {
-@@ -876,6 +886,9 @@ impl WaylandSurfaceState {
+@@ -878,6 +888,9 @@ impl WaylandSurfaceState {
                  if let Some(imported) = imported {
                      imported.destroy();
                  }
@@ -223,7 +223,7 @@ index eb7366d0..28db7903 100644
  
                  // The role object (toplevel) must always be destroyed before the xdg_surface.
                  // See https://wayland.app/protocols/xdg-shell#xdg_surface:request:destroy
-@@ -2517,6 +2530,48 @@ impl PlatformWindow for WaylandWindow {
+@@ -2541,6 +2554,48 @@ impl PlatformWindow for WaylandWindow {
  
      fn request_attention(&self) {}
  
@@ -379,7 +379,7 @@ index f334a674..703dbf39 100644
              assert_eq!(ForeignParent::from_portal(none), None, "{none:?}");
          }
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 7d941d43..518b1188 100644
+index a4049c23..e8e921f3 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -1734,6 +1734,7 @@ impl Window {
@@ -398,7 +398,7 @@ index 7d941d43..518b1188 100644
                  parent,
                  is_movable,
                  app_owns_titlebar_drag,
-@@ -7486,6 +7488,13 @@ impl Window {
+@@ -7489,6 +7491,13 @@ impl Window {
          self.platform_window.request_attention();
      }
  
