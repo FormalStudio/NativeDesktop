@@ -1,6 +1,6 @@
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{self, PipeWriter};
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Duration;
 
@@ -8,11 +8,14 @@ use crash_handler::{CrashContext, CrashHandler};
 use minidump_writer::crash_context::ipc;
 use minidump_writer::minidump_writer::MinidumpWriter;
 
+pub use super::unix::Line;
+use super::unix::{is_orphan_of, look_for_exit};
+
 /// How long either side waits for the other's part of a context, which follows its request at
 /// once.
 const HANDOVER: Duration = Duration::from_secs(5);
 
-/// A real exception, as opposed to the simulated ones panics and hangs dump through.
+/// crash-handler gives every exception, and a `SIGABRT` of any origin, what caused it.
 pub fn is_real_crash(cx: &CrashContext) -> bool {
     cx.exception.is_some()
 }
@@ -35,7 +38,7 @@ impl Sender {
         ipc::Client::create(&port_name(app)).map(Self).map_err(io::Error::other)
     }
 
-    pub fn send(&self, _requests: &PipeWriter, cx: &CrashContext) -> io::Result<()> {
+    pub fn send(&self, _line: &Line, cx: &CrashContext) -> io::Result<()> {
         // The answer comes over the line, also for a context that did not arrive, so neither the
         // port's own acknowledgement nor a failure here ends the request.
         let _ = self.0.send_crash_context(cx, Some(HANDOVER), None);
@@ -54,7 +57,7 @@ impl Receiver {
         Ok(Self { port, app })
     }
 
-    pub fn receive(&mut self, _requests: &mut File) -> io::Result<CrashContext> {
+    pub fn receive(&mut self, _line: &Line) -> io::Result<CrashContext> {
         let received = self.port.try_recv_crash_context(Some(HANDOVER)).map_err(io::Error::other)?;
         let received = received.ok_or(io::ErrorKind::TimedOut)?;
         // Any process of the session can look the port up.
@@ -71,6 +74,13 @@ pub fn write_minidump(cx: CrashContext, file: &mut File) -> Result<(), String> {
 
 /// Returns once the process `app`, this one's parent, is gone.
 pub fn wait_for_exit(app: u32) -> io::Result<()> {
+    if watch(app).is_err() {
+        look_for_exit(app);
+    }
+    Ok(())
+}
+
+fn watch(app: u32) -> io::Result<()> {
     // SAFETY: takes no argument.
     let fd = unsafe { libc::kqueue() };
     if fd < 0 {
@@ -92,8 +102,7 @@ pub fn wait_for_exit(app: u32) -> io::Result<()> {
         return if error.raw_os_error() == Some(libc::ESRCH) { Ok(()) } else { Err(error) };
     }
     // The app may have ended before the call above, and its number be another process's by now.
-    // SAFETY: getppid has no preconditions.
-    if unsafe { libc::getppid() } as u32 != app {
+    if is_orphan_of(app) {
         return Ok(());
     }
     let mut event = exit;

@@ -1,13 +1,94 @@
+use std::ffi::{OsStr, c_void};
 use std::fs::File;
-use std::io::{self, PipeWriter, Read, Write};
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::process::Command;
 
 use crash_handler::{CrashContext, CrashEventResult, CrashHandler, ExceptionCode};
 use minidump_writer::minidump_writer::MinidumpWriter;
-use windows::Win32::Foundation::WAIT_OBJECT_0;
-use windows::Win32::System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, INFINITE, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_DUP_HANDLE, PROCESS_SYNCHRONIZE,
+    WaitForSingleObject,
+};
 
-/// Simulated exceptions carry crash-handler's own `User` code.
+/// One end of the two pipes between the app and its helper.
+pub struct Line {
+    from: File,
+    to: File,
+}
+
+/// The helper's end, in the app. It has to stay open until the helper answered for the first
+/// time: the helper copies it out of the app. An inheritable handle would go to every process the
+/// app starts at that moment.
+pub struct Theirs {
+    requests: PipeReader,
+    answers: PipeWriter,
+}
+
+impl Line {
+    pub fn pair() -> io::Result<(Self, Theirs)> {
+        let (requests, to) = io::pipe()?;
+        let (from, answers) = io::pipe()?;
+        Ok((Self { from: file(from), to: file(to) }, Theirs { requests, answers }))
+    }
+
+    /// The end that [`Theirs::hand_over`] named to this process.
+    pub fn take(name: &OsStr, app: u32) -> io::Result<Self> {
+        let app = open(app, PROCESS_DUP_HANDLE)?;
+        let copy = |value: &str| -> io::Result<File> {
+            let value: usize = value.parse().map_err(io::Error::other)?;
+            let mut copy = HANDLE::default();
+            // SAFETY: fills a handle on this stack. The one copied is a number to this process.
+            unsafe {
+                let theirs = HANDLE(value as *mut c_void);
+                DuplicateHandle(raw(&app), theirs, GetCurrentProcess(), &mut copy, 0, false, DUPLICATE_SAME_ACCESS)?;
+                Ok(File::from_raw_handle(copy.0))
+            }
+        };
+        let (requests, answers) = name.to_str().and_then(|n| n.split_once(':')).ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(Self { from: copy(requests)?, to: copy(answers)? })
+    }
+}
+
+impl Theirs {
+    /// Names this end to the process `command` starts.
+    pub fn hand_over(&self, command: &mut Command) {
+        let value = |handle: HANDLE| handle.0 as usize;
+        command.arg(format!("{}:{}", value(raw(&self.requests)), value(raw(&self.answers))));
+    }
+}
+
+impl Read for &Line {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&self.from).read(buf)
+    }
+}
+
+impl Write for &Line {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&self.to).write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn file(end: impl Into<OwnedHandle>) -> File {
+    end.into().into()
+}
+
+fn raw(handle: &impl AsRawHandle) -> HANDLE {
+    HANDLE(handle.as_raw_handle())
+}
+
+fn open(process: u32, rights: PROCESS_ACCESS_RIGHTS) -> io::Result<OwnedHandle> {
+    // SAFETY: takes no pointer, and the handle it makes belongs to nobody else.
+    unsafe { Ok(OwnedHandle::from_raw_handle(OpenProcess(rights, false, process)?.0)) }
+}
+
+/// Simulated exceptions carry crash-handler's own `User` code, which the system raises for nothing.
 pub fn is_real_crash(cx: &CrashContext) -> bool {
     cx.exception_code != ExceptionCode::User as i32
 }
@@ -25,11 +106,11 @@ impl Sender {
         Ok(Self)
     }
 
-    pub fn send(&self, mut requests: &PipeWriter, cx: &CrashContext) -> io::Result<()> {
-        requests.write_all(&(cx.exception_pointers as u64).to_le_bytes())?;
-        requests.write_all(&cx.exception_code.to_le_bytes())?;
-        requests.write_all(&cx.process_id.to_le_bytes())?;
-        requests.write_all(&cx.thread_id.to_le_bytes())
+    pub fn send(&self, mut line: &Line, cx: &CrashContext) -> io::Result<()> {
+        line.write_all(&(cx.exception_pointers as u64).to_le_bytes())?;
+        line.write_all(&cx.exception_code.to_le_bytes())?;
+        line.write_all(&cx.process_id.to_le_bytes())?;
+        line.write_all(&cx.thread_id.to_le_bytes())
     }
 }
 
@@ -40,12 +121,12 @@ impl Receiver {
         Ok(Self)
     }
 
-    pub fn receive(&mut self, requests: &mut File) -> io::Result<CrashContext> {
+    pub fn receive(&mut self, mut line: &Line) -> io::Result<CrashContext> {
         let mut pointers = [0; 8];
-        requests.read_exact(&mut pointers)?;
+        line.read_exact(&mut pointers)?;
         let mut number = || {
             let mut bytes = [0; 4];
-            requests.read_exact(&mut bytes).map(|()| bytes)
+            line.read_exact(&mut bytes).map(|()| bytes)
         };
         Ok(CrashContext {
             exception_pointers: u64::from_le_bytes(pointers) as usize as *const _,
@@ -63,11 +144,9 @@ pub fn write_minidump(cx: CrashContext, file: &mut File) -> Result<(), String> {
 /// Returns once the process `app` is gone. Should its number be another process's by now, the
 /// end of the line has already told the helper.
 pub fn wait_for_exit(app: u32) -> io::Result<()> {
-    // SAFETY: takes no pointer, and the handle it makes belongs to nobody else.
-    let process = unsafe { OwnedHandle::from_raw_handle(OpenProcess(PROCESS_SYNCHRONIZE, false, app)?.0) };
-    let handle = windows::Win32::Foundation::HANDLE(std::os::windows::io::AsRawHandle::as_raw_handle(&process));
+    let process = open(app, PROCESS_SYNCHRONIZE)?;
     // SAFETY: the handle is open for as long as `process` lives.
-    if unsafe { WaitForSingleObject(handle, INFINITE) } == WAIT_OBJECT_0 {
+    if unsafe { WaitForSingleObject(raw(&process), INFINITE) } == WAIT_OBJECT_0 {
         Ok(())
     } else {
         Err(io::Error::last_os_error())

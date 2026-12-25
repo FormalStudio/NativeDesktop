@@ -1,33 +1,132 @@
 //! An app that does nothing but keep a crash helper, for the tests: `nd-diag-probe <data dir>`.
-//! It does what each line of its input says and ends with it.
+//! It does what each line of its input says and ends with it, or does the one thing its second
+//! argument says. `ND_PROBE_FIRST` names what its `main` does before it gets to its diagnostics,
+//! in the helper too.
 
 use std::io::BufRead;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Long enough for a helper on a busy machine.
+const UP: Duration = Duration::from_secs(20);
 
 fn main() {
-    // An app may print before it gets to its diagnostics, and does so in its helper as well.
+    let first = std::env::var("ND_PROBE_FIRST").unwrap_or_default();
+    begin(&first);
     println!("starting");
+    let mut args = std::env::args_os().skip(1);
     let mut config = nd_diag::Config::new("probe", "1.2.3", "test");
-    config.data_dir = std::env::args_os().nth(1).expect("a data dir").into();
+    config.data_dir = args.next().expect("a data dir").into();
     let diag = nd_diag::init(config).expect("diagnostics");
     // The helper starts in the background. Once a report comes with a minidump it is there.
-    while !diag.report_issue("is it up").expect("a report").join("minidump.dmp").exists() {
+    let start = Instant::now();
+    while first != "hang" && !report(diag) {
+        assert!(start.elapsed() < UP, "no helper");
         std::thread::sleep(Duration::from_millis(50));
     }
     println!("ready");
+    if let Some(what) = args.next() {
+        return act(diag, what.to_str().expect("utf-8"));
+    }
     for line in std::io::stdin().lock().lines() {
-        match line.expect("a line").as_str() {
-            // SAFETY: it is not, which is the point.
-            "crash" => unsafe { std::ptr::null_mut::<u32>().write_volatile(1) },
-            // A copy of this process that runs no other program keeps every descriptor open.
-            #[cfg(unix)]
-            "fork" => match unsafe { libc::fork() } {
-                0 => loop {
-                    unsafe { libc::pause() };
-                },
-                copy => println!("{copy}"),
-            },
-            other => panic!("{other}?"),
+        act(diag, &line.expect("a line"));
+    }
+}
+
+fn report(diag: &nd_diag::Diag) -> bool {
+    diag.report_issue("is it up").expect("a report").join("minidump.dmp").exists()
+}
+
+fn begin(what: &str) {
+    match what {
+        "" => {}
+        "read" => {
+            std::io::stdin().lock().read_line(&mut String::new()).expect("a line");
         }
+        "hang" => {
+            if std::env::args().nth(1).is_some_and(|a| a == "--nd-crash-handler") {
+                std::thread::sleep(Duration::from_secs(600));
+            }
+        }
+        // SAFETY: nothing else in this process uses the two yet.
+        #[cfg(unix)]
+        "close" => unsafe {
+            libc::close(0);
+            libc::close(1);
+        },
+        #[cfg(unix)]
+        "redirect" => {
+            use std::os::fd::AsRawFd;
+            let log = tempfile_for_output();
+            // SAFETY: takes no pointer, and both are open.
+            assert!(unsafe { libc::dup2(log.as_raw_fd(), 1) } >= 0);
+        }
+        #[cfg(target_os = "linux")]
+        "no-pidfd" => refuse_pidfd_open(),
+        other => panic!("{other}?"),
+    }
+}
+
+#[cfg(unix)]
+fn tempfile_for_output() -> std::fs::File {
+    let path = std::env::temp_dir().join(format!("nd-diag-probe-{}.log", std::process::id()));
+    let file = std::fs::File::create(&path).expect("a file");
+    std::fs::remove_file(path).expect("its name");
+    file
+}
+
+/// What a sandbox with a list of system calls does to one it does not know. It holds for the
+/// helper as well.
+#[cfg(target_os = "linux")]
+fn refuse_pidfd_open() {
+    let op = |code: u32, k: u32, jf: u8| libc::sock_filter { code: code as u16, jt: 0, jf, k };
+    let mut filter = [
+        op(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        op(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, libc::SYS_pidfd_open as u32, 1),
+        op(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32, 0),
+        op(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ALLOW, 0),
+    ];
+    let program = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_mut_ptr() };
+    // SAFETY: the kernel copies the program, which lives on this stack until then.
+    unsafe {
+        assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
+        assert_eq!(libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &raw const program), 0);
+        assert_eq!(libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0), -1);
+    }
+}
+
+fn crash() {
+    // SAFETY: it is not, which is the point.
+    unsafe { std::ptr::null_mut::<u32>().write_volatile(1) }
+}
+
+fn act(diag: &nd_diag::Diag, what: &str) {
+    match what {
+        "crash" => crash(),
+        "report" => println!("{}", report(diag)),
+        // A copy of this process that runs no other program keeps every descriptor open.
+        #[cfg(unix)]
+        "fork" => match unsafe { libc::fork() } {
+            0 => loop {
+                unsafe { libc::pause() };
+            },
+            copy => println!("{copy}"),
+        },
+        #[cfg(unix)]
+        "fork and crash" => match unsafe { libc::fork() } {
+            0 => crash(),
+            copy => {
+                let mut status = 0;
+                // SAFETY: fills an int on this stack.
+                unsafe { libc::waitpid(copy, &mut status, 0) };
+                println!("{}", libc::WIFSIGNALED(status));
+            }
+        },
+        // SAFETY: takes no pointer.
+        #[cfg(unix)]
+        "default sigpipe" => unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+            println!("done");
+        },
+        other => panic!("{other}?"),
     }
 }

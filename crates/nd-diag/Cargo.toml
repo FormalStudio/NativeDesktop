@@ -25,7 +25,6 @@ crash-handler = "0.8.1"
 libc = "0.2.190"
 logroller = "0.1.12"
 minidump-writer = "0.13.0"
-nd-helper.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading"] }

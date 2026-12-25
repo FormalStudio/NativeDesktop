@@ -69,7 +69,7 @@ native widget's macOS module (checked by `nd check`, 15.4).
 | `nd-system` | Dialogs, clipboard, notifications, recents, credentials, audio + spectrum, tray, media session, open/reveal, single instance | nd-platform |
 | `nd-ipc` | JSON lines over unix socket / named pipe, typed contracts, reconnect ladder | nd-core, tokio |
 | `nd-data` | SQLite on its own thread, async `query/mutate/transaction` | nd-core, rusqlite |
-| `nd-diag` | tracing facade, flight recorder, incident bundles, retention, crash helper, profiler HUD | nd-core, nd-helper, crash-handler, minidump-writer, tracing-tracy |
+| `nd-diag` | tracing facade, flight recorder, incident bundles, retention, crash helper, profiler HUD | nd-core, crash-handler, minidump-writer, tracing-tracy |
 | `nd-automation` | In-app automation server over the semantic tree: input, waitFor, dialog scripts, capture | nd-ui, nd-diag, nd-system |
 | `nd-update` | Velopack with our signed feed source; compiled out on Nix and web | nd-config, velopack, ed25519-dalek |
 | `nd-test` | Test harness, tiers 1-3, locators | nd, nd-automation, ndshell |

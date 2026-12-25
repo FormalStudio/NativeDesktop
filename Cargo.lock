@@ -5388,7 +5388,6 @@ dependencies = [
  "logroller",
  "minidump-writer",
  "nd-core",
- "nd-helper",
  "serde",
  "serde_json",
  "tempfile",

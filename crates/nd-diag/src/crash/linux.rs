@@ -1,14 +1,18 @@
 use std::fs::File;
-use std::io::{self, PipeWriter, Read, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use crash_handler::{CrashContext, CrashEventResult, CrashHandler};
 use minidump_writer::CrashContextExt;
 use minidump_writer::minidump_writer::MinidumpWriterConfig;
 
-/// A real signal; a simulated one is sent by the process itself (`SI_USER`).
+pub use super::unix::Line;
+use super::unix::{is_orphan_of, look_for_exit};
+
+/// By the signal, since one that another process sent carries `SI_USER` as a simulated one does.
+/// crash-handler catches no `SIGUSR1`.
 pub fn is_real_crash(cx: &CrashContext) -> bool {
-    cx.siginfo.ssi_code != 0
+    cx.siginfo.ssi_signo != libc::SIGUSR1 as u32
 }
 
 pub fn simulate(handler: &CrashHandler) -> bool {
@@ -23,8 +27,8 @@ impl Sender {
         Ok(Self)
     }
 
-    pub fn send(&self, mut requests: &PipeWriter, cx: &CrashContext) -> io::Result<()> {
-        requests.write_all(cx.as_bytes())
+    pub fn send(&self, mut line: &Line, cx: &CrashContext) -> io::Result<()> {
+        line.write_all(cx.as_bytes())
     }
 }
 
@@ -35,9 +39,9 @@ impl Receiver {
         Ok(Self)
     }
 
-    pub fn receive(&mut self, requests: &mut File) -> io::Result<CrashContext> {
+    pub fn receive(&mut self, mut line: &Line) -> io::Result<CrashContext> {
         let mut bytes = [0; size_of::<CrashContext>()];
-        requests.read_exact(&mut bytes)?;
+        line.read_exact(&mut bytes)?;
         CrashContext::from_bytes(&bytes).ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 }
@@ -48,8 +52,16 @@ pub fn write_minidump(cx: CrashContext, file: &mut File) -> Result<(), String> {
     writer.write(file).map(drop).map_err(|e| e.to_string())
 }
 
-/// Returns once the process `app`, this one's parent, is gone.
+/// Returns once the process `app`, this one's parent, is gone. A sandbox or an old kernel may
+/// have no `pidfd_open`.
 pub fn wait_for_exit(app: u32) -> io::Result<()> {
+    if watch(app).is_err() {
+        look_for_exit(app);
+    }
+    Ok(())
+}
+
+fn watch(app: u32) -> io::Result<()> {
     // SAFETY: takes no pointer.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, app as libc::pid_t, 0) };
     if fd < 0 {
@@ -59,8 +71,7 @@ pub fn wait_for_exit(app: u32) -> io::Result<()> {
     // SAFETY: the descriptor was just made and belongs to nobody else.
     let process = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
     // The app may have ended before the call above, and its number be another process's by now.
-    // SAFETY: getppid has no preconditions.
-    if unsafe { libc::getppid() } as u32 != app {
+    if is_orphan_of(app) {
         return Ok(());
     }
     let mut poll = libc::pollfd { fd: process.as_raw_fd(), events: libc::POLLIN, revents: 0 };

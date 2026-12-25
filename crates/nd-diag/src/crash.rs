@@ -1,20 +1,23 @@
 //! Native crash capture: the app re-launches itself as a helper (`<exe> --nd-crash-handler <app's
-//! pid> <diagnostics dir>`) and installs crash-handler's exception port, which asks the helper for
-//! a dump of the whole process. A crash dumps into a new `-crash` bundle, filled from the snapshot
-//! the app last wrote; a panic or a hang asks for a dump into the bundle it already wrote.
+//! pid> <line> <diagnostics dir>`) and installs crash-handler's exception port, which asks the
+//! helper for a dump of the whole process. A crash dumps into a new `-crash` bundle, filled from
+//! the snapshot the app last wrote; a panic or a hang asks for a dump into the bundle it already
+//! wrote.
 //!
-//! Requests go over the helper's standard input and each is answered with one byte on its
-//! standard output. A request is the length of a bundle's path (4 bytes, 0 for a crash), the path,
-//! and the crash context, which `sys` carries its own way on each system. Between requests both
-//! threads of the helper wait in the kernel without a timeout: one for the next request, one for
-//! the app's end.
+//! Requests go over a line of their own, whose end in the helper the arguments name: the helper
+//! runs the app's own `main` up to [`crate::init`], which may do as it likes with the standard
+//! input and output. A request is the length of a bundle's path (4 bytes, 0 for a crash), the
+//! path, and the crash context, which `sys` carries its own way on each system. The helper says
+//! one byte once it is ready and one after each request. Between requests both threads of the
+//! helper wait in the kernel without a timeout: one for the next request, one for the app's end.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use crash_handler::{CrashContext, CrashEventResult, CrashHandler};
 use serde_json::json;
@@ -30,35 +33,37 @@ mod sys;
 #[cfg(windows)]
 #[path = "crash/windows.rs"]
 mod sys;
+#[cfg(unix)]
+#[path = "crash/unix.rs"]
+mod unix;
+
+use sys::Line;
 
 pub const ARG: &str = "--nd-crash-handler";
 pub const SNAPSHOT: &str = ".snapshot.json";
-/// What the helper says once it waits for requests. An app that prints before it gets to
-/// [`crate::init`] does so in the helper too, so this is looked for among other output.
-const READY: &[u8] = b"\0nd-crash-handler ready\0";
+/// How long the helper may take to be ready. What the app's `main` does first may hold it up.
+const READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Exit status after a native crash was dumped. The process exits itself rather than letting
 /// the OS crash reporter take over and show its dialog.
 const CRASH_EXIT: i32 = 70;
 
-/// The app's end of the line to the helper. crash-handler runs one crash event at a time, so
-/// requests never mix.
-struct Line {
-    requests: PipeWriter,
-    answers: PipeReader,
+/// Who asks the helper. crash-handler runs one crash event at a time, so requests never mix.
+struct Asker {
+    line: Line,
     contexts: sys::Sender,
 }
 
-impl Line {
+impl Asker {
     /// Asks for a dump into `dir`, or into a new crash bundle, and waits until it is written.
     /// Neither allocates nor frees: it runs in a crashed process.
     fn request(&self, dir: Option<&Path>, cx: &CrashContext) -> io::Result<bool> {
         let dir = dir.map_or(&[][..], |dir| dir.as_os_str().as_encoded_bytes());
-        let mut requests = &self.requests;
-        requests.write_all(&(dir.len() as u32).to_le_bytes())?;
-        requests.write_all(dir)?;
-        self.contexts.send(requests, cx)?;
+        let mut line = &self.line;
+        line.write_all(&(dir.len() as u32).to_le_bytes())?;
+        line.write_all(dir)?;
+        self.contexts.send(line, cx)?;
         let mut dumped = [0];
-        (&self.answers).read_exact(&mut dumped)?;
+        line.read_exact(&mut dumped)?;
         Ok(dumped[0] != 0)
     }
 }
@@ -76,18 +81,27 @@ impl CrashClient {
     /// Spawns the helper and waits until it is ready, so callers run it off the main thread.
     pub fn start(diagnostics: &Path) -> io::Result<Self> {
         let app = std::process::id();
-        let (theirs, requests) = io::pipe()?;
-        let (mut answers, answering) = io::pipe()?;
-        let helper = Command::new(std::env::current_exe()?)
-            .arg(ARG)
-            .arg(app.to_string())
-            .arg(diagnostics)
-            .stdin(theirs)
-            .stdout(answering)
-            .stderr(Stdio::null())
-            .spawn()?;
-        wait_until_ready(&mut answers)?;
-        let line = Line { requests, answers, contexts: sys::Sender::new(app)? };
+        let (line, theirs) = Line::pair()?;
+        let mut command = Command::new(std::env::current_exe()?);
+        command.arg(ARG).arg(app.to_string());
+        theirs.hand_over(&mut command);
+        command.arg(diagnostics).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut helper = command.spawn()?;
+        // The line ends with the helper only once this process holds no copy of its end. Windows
+        // needs that copy until the helper is ready.
+        #[cfg(unix)]
+        drop(theirs);
+        let line = match ready(line) {
+            Ok(line) => line,
+            Err(e) => {
+                let _ = helper.kill();
+                let _ = helper.wait();
+                return Err(e);
+            }
+        };
+        #[cfg(windows)]
+        drop(theirs);
+        let asker = Asker { line, contexts: sys::Sender::new(app)? };
         let target = Arc::new(Mutex::new(None::<PathBuf>));
         let next = target.clone();
         // SAFETY: the closure runs in a signal handler or on an exception thread, with the
@@ -96,12 +110,17 @@ impl CrashClient {
         // for simulated crashes alone, whose caller has let go of its lock.
         let handler = CrashHandler::attach(unsafe {
             crash_handler::make_crash_event(move |cx: &CrashContext| {
+                // A forked copy of the app has this handler and the line too. Its crash is not the
+                // app's, whose helper goes on: it ends the way it would without a handler.
+                if std::process::id() != app {
+                    return CrashEventResult::Handled(false);
+                }
                 if sys::is_real_crash(cx) {
-                    let _ = line.request(None, cx);
+                    let _ = asker.request(None, cx);
                     libc::_exit(CRASH_EXIT);
                 }
                 let dir = next.lock().unwrap_or_else(|e| e.into_inner());
-                let dumped = dir.as_deref().map(|dir| line.request(Some(dir), cx));
+                let dumped = dir.as_deref().map(|dir| asker.request(Some(dir), cx));
                 CrashEventResult::Handled(matches!(dumped, Some(Ok(true))))
             })
         })
@@ -113,25 +132,30 @@ impl CrashClient {
     pub fn dump_into(&self, dir: &Path) -> bool {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         *self.target.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_owned());
-        sys::simulate(&self.handler)
+        let dumped = sys::simulate(&self.handler);
+        *self.target.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        dumped
     }
 }
 
-fn wait_until_ready(answers: &mut impl Read) -> io::Result<()> {
-    let mut last = [0; READY.len()];
-    while last != READY {
-        last.rotate_left(1);
-        answers.read_exact(&mut last[READY.len() - 1..])?;
-    }
-    Ok(())
+/// Gives `line` back once the helper has said that it is ready.
+fn ready(line: Line) -> io::Result<Line> {
+    let (tell, told) = mpsc::channel();
+    std::thread::Builder::new().name("nd-crash-ready".into()).spawn(move || {
+        let said = (&line).read_exact(&mut [0]);
+        let _ = tell.send(said.map(|()| line));
+    })?;
+    told.recv_timeout(READY_TIMEOUT).unwrap_or_else(|_| {
+        Err(io::Error::new(io::ErrorKind::TimedOut, format!("not ready after {} s", READY_TIMEOUT.as_secs())))
+    })
 }
 
 /// The next request's bundle, `None` for a crash. An error is the end of the line.
-fn read_target(requests: &mut File) -> io::Result<Option<PathBuf>> {
+fn read_target(mut line: &Line) -> io::Result<Option<PathBuf>> {
     let mut len = [0; 4];
-    requests.read_exact(&mut len)?;
+    line.read_exact(&mut len)?;
     let mut dir = vec![0; u32::from_le_bytes(len) as usize];
-    requests.read_exact(&mut dir)?;
+    line.read_exact(&mut dir)?;
     // SAFETY: the bytes are `as_encoded_bytes` of a path in the app, which is this executable.
     Ok((!dir.is_empty()).then(|| unsafe { OsString::from_encoded_bytes_unchecked(dir) }.into()))
 }
@@ -166,8 +190,9 @@ fn dump(diagnostics: &Path, target: Option<PathBuf>, cx: io::Result<CrashContext
 
 /// The helper's side, run by the re-launched executable. Returns, or exits the process, once the
 /// app is gone or has crashed.
-pub fn run_helper(app: u32, diagnostics: &Path) {
-    let Ok((mut requests, mut answers)) = nd_helper::take_lines() else { return };
+pub fn run_helper(app: u32, line: &OsStr, diagnostics: &Path) {
+    let Ok(line) = Line::take(line, app) else { return };
+    let mut answers = &line;
     let Ok(mut contexts) = sys::Receiver::new(app) else { return };
     let dumping = Arc::new(Mutex::new(()));
     let busy = dumping.clone();
@@ -179,13 +204,13 @@ pub fn run_helper(app: u32, diagnostics: &Path) {
             std::process::exit(0);
         }
     });
-    if answers.write_all(READY).is_err() {
+    if answers.write_all(&[1]).is_err() {
         return;
     }
-    while let Ok(target) = read_target(&mut requests) {
+    while let Ok(target) = read_target(&line) {
         let _busy = dumping.lock();
         let crash = target.is_none();
-        let dumped = dump(diagnostics, target, contexts.receive(&mut requests)).unwrap_or(false);
+        let dumped = dump(diagnostics, target, contexts.receive(&line)).unwrap_or(false);
         if answers.write_all(&[u8::from(dumped)]).is_err() || crash {
             return;
         }

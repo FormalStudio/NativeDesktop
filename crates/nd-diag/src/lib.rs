@@ -217,11 +217,11 @@ pub fn init(config: Config) -> Option<&'static Diag> {
 #[cfg(not(target_arch = "wasm32"))]
 fn init_native(config: Config) -> Option<&'static Diag> {
     let args: Vec<_> = std::env::args_os().collect();
-    if let [_, arg, app, dir] = &args[..]
+    if let [_, arg, app, line, dir] = &args[..]
         && arg == crash::ARG
     {
         if let Some(app) = app.to_str().and_then(|app| app.parse().ok()) {
-            crash::run_helper(app, Path::new(dir));
+            crash::run_helper(app, line, Path::new(dir));
         }
         std::process::exit(0);
     }
