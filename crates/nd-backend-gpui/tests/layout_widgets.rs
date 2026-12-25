@@ -76,6 +76,8 @@ enum Kind {
     /// A header bar of controls: a button, a path that takes taps, a card the user drags and a
     /// search field, with a slider in the middle.
     Handle,
+    /// A drag region of the app's own, with a part that takes taps.
+    Region,
     /// A header bar with a view switcher of two views, the first one shown.
     Views,
     /// A window's chrome: a titled toolbar over a sidebar with a source list and the content.
@@ -271,6 +273,12 @@ impl Render for Scene {
                     .flexible_space()
                     .persistent_search(search_field("find", &search).w(px(200.)));
                 return scaffold().toolbar(bar).content(text("Body")).into_any_element();
+            }
+            Kind::Region => {
+                let log = self.log.clone();
+                let path = div().id("path").w(px(100.)).h(px(28.));
+                let path = path.on_tap(move |_, _, _| log.borrow_mut().clicks.push("path"));
+                return nd_ui::drag_region().id("region").w_full().h(px(46.)).child(path).into_any_element();
             }
             Kind::Views => {
                 let log = self.log.clone();
@@ -789,6 +797,21 @@ impl Opened {
         settle(&mut self.cx, &self.host);
     }
 
+    fn finger(&mut self, phase: gpui::TouchPhase, at: Point) {
+        self.touch(phase, at);
+        settle(&mut self.cx, &self.host);
+    }
+
+    /// [`Self::finger`] with no time for a frame after it.
+    fn touch(&mut self, phase: gpui::TouchPhase, at: Point) {
+        use nd_gpui::gpui::{PlatformInput, TouchEvent, TouchId, point, px};
+        let handle = self.host.window_handle(self.window).expect("gpui window");
+        let event = TouchEvent { id: TouchId(1), phase, position: point(px(at.x), px(at.y)), ..Default::default() };
+        self.cx.update(|cx| {
+            let _ = handle.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::Touch(event), cx));
+        });
+    }
+
     fn drag(&mut self, from: Point, (dx, dy): (f32, f32)) {
         let to = Point { x: from.x + dx, y: from.y + dy };
         self.input(vec![SyntheticInput::Drag { from, to, steps: 8 }]);
@@ -1104,6 +1127,64 @@ mod gate_m6 {
         let body = Point { x: 300., y: 300. };
         o.drag(body, (40., 0.));
         assert_eq!(asked.moves.take(), 0, "the content is no handle");
+    }
+
+    /// The window moves while the finger is still down, or the compositor has nothing to follow.
+    #[cfg(target_os = "linux")]
+    pub fn gpui_a_finger_drags_the_window_by_its_header() {
+        use gpui::TouchPhase::{Cancelled, Ended, Moved, Started};
+        let (mut o, asked) = open_handle();
+        let new = o.centre("new");
+        o.finger(Started, new);
+        o.finger(Moved, Point { x: new.x + 3., ..new });
+        o.finger(Ended, Point { x: new.x + 3., ..new });
+        assert_eq!((o.clicks(), asked.moves.take()), (vec!["new"], 0), "a tap clicks");
+        for at in [new, empty(&o)] {
+            o.finger(Started, at);
+            assert_eq!(asked.moves.take(), 0);
+            for by in [20., 40.] {
+                o.finger(Moved, Point { x: at.x + by, ..at });
+            }
+            assert_eq!(asked.moves.take(), 1, "one move, before the finger is lifted");
+            o.finger(Cancelled, at);
+            assert_eq!((o.clicks(), asked.moves.take()), (vec![], 0));
+        }
+        let body = Point { x: 300., y: 300. };
+        o.finger(Started, body);
+        o.finger(Moved, Point { x: 340., ..body });
+        o.finger(Cancelled, body);
+        assert_eq!(asked.moves.take(), 0, "the content is no handle");
+        o.click(new);
+        assert_eq!((o.clicks(), asked.moves.take()), (vec!["new"], 0), "the mouse clicks as before");
+    }
+
+    /// A tap is a press and its lift in one event, and two of them on the bar itself are a double click.
+    #[cfg(target_os = "linux")]
+    pub fn gpui_a_finger_double_taps_the_header() {
+        use gpui::TouchPhase::{Ended, Started};
+        let taps = |o: &mut Opened, asked: &Asked, at: Point, count: usize| {
+            for _ in 0..count {
+                o.touch(Started, at);
+                o.touch(Ended, at);
+            }
+            settle(&mut o.cx, &o.host);
+            // Past GPUI's interval, so the next tap is a first one.
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            (o.clicks().len(), asked.actions.take().len(), asked.moves.take())
+        };
+        let (mut o, asked) = open_handle();
+        let at = empty(&o);
+        assert_eq!(taps(&mut o, &asked, at, 1), (0, 0, 0), "one tap");
+        assert_eq!(taps(&mut o, &asked, at, 2), (0, 1, 0), "a double tap");
+        assert_eq!(taps(&mut o, &asked, at, 2), (0, 1, 0), "and another");
+        let new = o.centre("new");
+        assert_eq!(taps(&mut o, &asked, new, 2), (2, 0, 0), "a button hears both");
+
+        let asked = Asked::default();
+        let mut o = open_under(asked.clone(), Kind::Region, Preset::Adwaita, Scheme::Light, 800.);
+        let (region, path) = (o.centre("region"), o.centre("path"));
+        assert_eq!(taps(&mut o, &asked, region, 2), (0, 1, 0), "a region of the app's");
+        assert_eq!(taps(&mut o, &asked, path, 2), (2, 0, 0), "what takes taps in it hears both");
     }
 
     /// The button a window move took the press from is drawn at rest again.
@@ -2787,6 +2868,13 @@ fn main() {
             "gate_m6::gpui_a_header_control_clicks_or_drags_the_window",
             gate_m6::gpui_a_header_control_clicks_or_drags_the_window,
         ),
+        #[cfg(target_os = "linux")]
+        (
+            "gate_m6::gpui_a_finger_drags_the_window_by_its_header",
+            gate_m6::gpui_a_finger_drags_the_window_by_its_header,
+        ),
+        #[cfg(target_os = "linux")]
+        ("gate_m6::gpui_a_finger_double_taps_the_header", gate_m6::gpui_a_finger_double_taps_the_header),
         #[cfg(target_os = "linux")]
         ("gate_m6::gpui_a_window_drag_lets_go_of_the_button", gate_m6::gpui_a_window_drag_lets_go_of_the_button),
         #[cfg(target_os = "linux")]

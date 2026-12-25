@@ -365,6 +365,8 @@ cmd_gate() {
   (cd "$root" && cargo nextest run --profile fast --workspace)
   say "5/6 each patch's own tests"
   cmd_patch_tests
+  # The one patch whose test goes through a window that gpui-fast has a port of its own for.
+  [ "$(uname -s)" != Linux ] || (cd "$root" && cargo test -q -p nd-gpui --features platform,fast --test touch)
   say "6/6 raw GPUI window builds"
   (cd "$root" && cargo build -q -p nd-gpui --example raw_window --features platform)
   say "gate passed for gpui-pre $version + $(queue | wc -l | tr -d ' ') patch(es)"
