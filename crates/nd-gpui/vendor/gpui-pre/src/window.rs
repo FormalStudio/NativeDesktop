@@ -2848,6 +2848,9 @@ impl Window {
     /// once it is visible. The window draws as often as the compositor asks for frames, and one that
     /// asks for none of a hidden window leaves it with the last picture from before. A surface role's
     /// compositor can ask for them; that of an ordinary window may not. (Wayland only)
+    ///
+    /// A window with a role of its own, visible or not, gives its buffers back whenever it has drawn
+    /// nothing for a while. Its compositor goes on showing the last picture, prewarmed or not.
     pub fn set_prewarmed(&self, prewarmed: bool) {
         self.platform_window.set_prewarmed(prewarmed);
     }
