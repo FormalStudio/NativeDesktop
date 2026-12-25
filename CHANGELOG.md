@@ -119,6 +119,10 @@ and the one it moves to.
   delete them, only once `answer.taken()` was called. A drop whose target is gone, or whose files
   come too late, is given back, and so is one that only `FileDrop` or a text area heard of.
 
+- A file's name in a notification can no longer put a link or an image in it on Linux. The body and the
+  subtitle are escaped for servers that read them as markup, so an app that sent markup itself now
+  shows its tags.
+
 - On GPUI backends a drop goes to the row, tab or element outlined when the button goes up, also when
   the list scrolls or changes at that moment. A quick drop, let go before the outline shows, goes to
   what is under the pointer while nothing there moves or is about to change. Any other release where

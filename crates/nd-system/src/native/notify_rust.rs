@@ -5,6 +5,13 @@
 use crate::backend::{Emitter, Reply};
 use crate::{AppIdentity, Error, Notification, NotificationId, SystemEvent};
 
+/// `text` as itself in a notification's body where the server reads that as markup: a file's name
+/// can hold a link or an image. The spec has only the body as markup, never the summary.
+#[cfg(target_os = "linux")]
+pub fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 pub fn show(app: &AppIdentity, events: Emitter, id: NotificationId, n: Notification, reply: Reply<()>) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -27,7 +34,10 @@ pub fn show(app: &AppIdentity, events: Emitter, id: NotificationId, n: Notificat
             // The spec has no subtitle; it leads the body instead.
             let body = [n.subtitle.as_deref(), n.body.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n");
             if !body.is_empty() {
-                native.body(&body);
+                // A server that does not answer may read markup all the same.
+                let markup =
+                    notify_rust::get_capabilities().map_or(true, |c| c.iter().any(|name| name == "body-markup"));
+                native.body(&if markup { escaped(&body) } else { body });
             }
             native.action("default", "");
             if n.silent {
