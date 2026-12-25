@@ -92,12 +92,10 @@ struct Gst {
     structure_get_int: unsafe extern "C" fn(Obj, *const c_char, *mut c_int) -> c_int,
     value_list_get_size: unsafe extern "C" fn(Obj) -> c_uint,
     value_list_get_value: unsafe extern "C" fn(Obj, c_uint) -> Obj,
-    filename_to_uri: unsafe extern "C" fn(*const c_char, *mut *mut GError) -> *mut c_char,
     uri_is_valid: unsafe extern "C" fn(*const c_char) -> c_int,
     object_set: unsafe extern "C" fn(Obj, *const c_char, ...),
     value_get_float: unsafe extern "C" fn(Obj) -> f32,
     error_free: unsafe extern "C" fn(*mut GError),
-    free: unsafe extern "C" fn(*mut c_void),
 }
 
 fn gst() -> Result<&'static Gst> {
@@ -144,12 +142,10 @@ impl Gst {
             structure_get_int: sym(&gst, "gst_structure_get_int")?,
             value_list_get_size: sym(&gst, "gst_value_list_get_size")?,
             value_list_get_value: sym(&gst, "gst_value_list_get_value")?,
-            filename_to_uri: sym(&gst, "gst_filename_to_uri")?,
             uri_is_valid: sym(&gst, "gst_uri_is_valid")?,
             object_set: sym(&gobject, "g_object_set")?,
             value_get_float: sym(&gobject, "g_value_get_float")?,
             error_free: sym(&glib, "g_error_free")?,
-            free: sym(&glib, "g_free")?,
             _libs: [gst, gobject, glib],
         };
         let mut error = ptr::null_mut();
@@ -402,16 +398,33 @@ impl Audio {
 
     fn start(&self, id: PlayerId, options: PlayOptions) -> Result<()> {
         let gst = gst()?;
-        let uri = uri(gst, &options.source)?;
         let playbin =
             gst.make(c"playbin").ok_or_else(|| Error::Platform("audio unavailable: no playbin element".into()))?;
         let guard = match &options.source {
-            // SAFETY: a new playbin.
-            AudioSource::Path(_) => Some(unsafe { nd_media::Guard::new(playbin.as_ptr()) }.map_err(Error::Platform)?),
-            AudioSource::Url(_) => None,
+            // SAFETY: a new playbin, let go of here when the file is not played.
+            AudioSource::Path(path) => match unsafe { nd_media::Guard::open(playbin.as_ptr(), path) } {
+                Ok(guard) => Some(guard),
+                Err(why) => {
+                    unsafe { (gst.object_unref)(playbin.as_ptr()) };
+                    return Err(Error::Invalid(why));
+                }
+            },
+            AudioSource::Url(url) => {
+                let url = CString::new(url.as_str()).ok().filter(|url| {
+                    // SAFETY: a NUL-terminated string.
+                    unsafe { (gst.uri_is_valid)(url.as_ptr()) != 0 }
+                });
+                let Some(url) = url else {
+                    unsafe { (gst.object_unref)(playbin.as_ptr()) };
+                    return Err(Error::Invalid("invalid audio url".into()));
+                };
+                // SAFETY: `uri` is a string property; the list ends with null.
+                unsafe {
+                    (gst.object_set)(playbin.as_ptr(), c"uri".as_ptr(), url.as_ptr(), ptr::null::<c_char>());
+                }
+                None
+            }
         };
-        // SAFETY: `uri` is a gchararray property; the list ends with null.
-        unsafe { (gst.object_set)(playbin.as_ptr(), c"uri".as_ptr(), uri.as_ptr(), ptr::null::<c_char>()) };
         let spectrum = if options.spectrum { gst.make(c"spectrum") } else { None };
         if let Some(spectrum) = spectrum {
             // SAFETY: each value has its property's C type; playbin takes its own reference to
@@ -497,37 +510,5 @@ impl Audio {
             AudioControl::SetVolume(volume) => pipeline.set_volume(volume),
         }
         Ok(())
-    }
-}
-
-fn uri(gst: &Gst, source: &AudioSource) -> Result<CString> {
-    let invalid = |what: String| Error::Invalid(what);
-    match source {
-        AudioSource::Path(path) => {
-            if !path.exists() {
-                return Err(invalid(format!("audio file not found: {}", path.display())));
-            }
-            nd_media::check_file(path).map_err(Error::Invalid)?;
-            let path = std::path::absolute(path).map_err(Error::platform)?;
-            let c = CString::new(path.as_os_str().as_encoded_bytes())
-                .map_err(|_| invalid(format!("bad path: {}", path.display())))?;
-            let mut error = ptr::null_mut();
-            // SAFETY: a NUL-terminated path; the result is a g_malloc'd string.
-            let raw = unsafe { (gst.filename_to_uri)(c.as_ptr(), &mut error) };
-            if raw.is_null() {
-                return Err(Error::Platform(gst.take_error(error)));
-            }
-            let uri = unsafe { CStr::from_ptr(raw) }.to_owned();
-            unsafe { (gst.free)(raw.cast()) };
-            Ok(uri)
-        }
-        AudioSource::Url(url) => {
-            let c = CString::new(url.as_str()).map_err(|_| invalid(format!("invalid audio url: {url}")))?;
-            // SAFETY: a NUL-terminated string.
-            if unsafe { (gst.uri_is_valid)(c.as_ptr()) } == 0 {
-                return Err(invalid(format!("invalid audio url: {url}")));
-            }
-            Ok(c)
-        }
     }
 }

@@ -44,6 +44,8 @@ pub(crate) fn spawn(
         .arg0("nd-helper")
         .env_clear()
         .envs(KEPT.iter().filter_map(|name| Some((name, std::env::var_os(name)?))))
+        // GStreamer's converters compile themselves as they start, and a confined helper makes no code.
+        .env("ORC_CODE", "backup")
         .current_dir("/")
         // A group of its own: the terminal's interrupt is for the app.
         .process_group(0)

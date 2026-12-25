@@ -18,6 +18,9 @@ and the one it moves to.
   URL still takes any plugin. Subtitles inside a local file are not drawn, and a file with more than
   64 tracks or 4 video tracks is refused. Playback runs in the app's own process and is not
   sandboxed.
+- `nd::preview::poster` takes one picture of a local video, scaled and upright, without a player on
+  screen. The helper decodes it in its sandbox. Linux only so far.
+- Voice messages play on Linux: AMR, and CAF with Opus, AAC or uncompressed sound in it.
 - A click on a segmented control or selector bar no longer shows the keyboard's focus ring.
 - The cells of an inset table line up with their headers in the Fluent and macOS looks.
 - Local video and audio plays only from a real recording, and never makes the player open a

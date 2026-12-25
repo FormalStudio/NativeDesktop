@@ -242,7 +242,8 @@ fn a_helper_cannot_reach_anything_of_the_user() {
     let through: Vec<_> = answers.iter().filter(|(_, got)| !refused(got)).collect();
     assert!(through.is_empty(), "{through:#?}");
     let variables = attempt("variables").unwrap();
-    assert!(variables.split(' ').all(|v| v.starts_with("L") || v.starts_with("__CF")), "{variables}");
+    let known = |v: &str| v.starts_with("L") || v.starts_with("__CF") || v == "ORC_CODE";
+    assert!(variables.split(' ').all(known), "{variables}");
     #[cfg(target_os = "macos")]
     assert!(attempt("read /System/Library/CoreServices/SystemVersion.plist").is_ok());
 
