@@ -198,3 +198,54 @@ pub(crate) fn listing(held: &Held, name: &str, cancel: &Cancel) -> Result<Option
     let answer = helper.ask(held.message(&name)?, &bounds, || !cancel.is_cancelled()).ok_or("cancelled")??;
     Ok(answer.head::<Option<archive::Listing>>()?.and_then(archive::Listing::checked))
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
+
+    use super::*;
+
+    static BAD_AT_WORK: AtomicUsize = AtomicUsize::new(0);
+
+    fn open(_: Vec<u8>) -> Result<((), ()), String> {
+        Ok(((), ()))
+    }
+
+    fn draw(_: &mut (), is_bad: bool, _: u32, _: u32) -> Result<Vec<u8>, String> {
+        if is_bad {
+            BAD_AT_WORK.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        Ok(vec![7])
+    }
+
+    #[test]
+    fn a_page_that_waits_behind_bad_ones_is_drawn_and_not_charged_for_them() {
+        nd_helper::register("test", || serving(open, draw));
+        let held = Held::Bytes(Arc::from([0u8; 1]));
+        let (opened, ()) = Opened::open("test", held, &Cancel::default()).unwrap();
+        let reader = &opened.0.0;
+        let ask = |key: &str, is_bad: bool| {
+            let bounds = Bounds { deadline: Duration::from_millis(700), head: 64, body: 64 };
+            reader.ask(key, &Question::Draw { what: is_bad, width: 1, height: 1 }, &bounds)
+        };
+        std::thread::scope(|threads| {
+            let bad = threads.spawn(|| ask("bad", true));
+            let end = Instant::now() + Duration::from_secs(20);
+            while BAD_AT_WORK.load(Ordering::SeqCst) == 0 {
+                assert!(Instant::now() < end, "it is asked");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let others = [("worse", true), ("good", false), ("fine", false)];
+            let others = others.map(|(key, is_bad)| (is_bad, threads.spawn(move || ask(key, is_bad))));
+            assert_eq!(bad.join().unwrap().unwrap_err(), nd_helper::TOO_LONG);
+            for (is_bad, answer) in others {
+                let answer = answer.join().unwrap();
+                assert_eq!(answer, if is_bad { Err(nd_helper::TOO_LONG.to_owned()) } else { Ok(vec![7]) });
+            }
+        });
+        let charged = HashMap::from([("bad".to_owned(), 1), ("worse".to_owned(), 1)]);
+        assert_eq!(reader.state().lost, charged);
+    }
+}
