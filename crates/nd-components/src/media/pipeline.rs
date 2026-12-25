@@ -395,7 +395,17 @@ impl Decoded {
 pub type LoadResult = Result<Arc<Decoded>, String>;
 type Done = Box<dyn FnOnce(LoadResult) + Send>;
 /// Fetches a URL's bytes; tests swap in their own.
-pub type Fetch = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
+pub type Fetch = Arc<dyn Fn(&str) -> Result<Vec<u8>, FetchError> + Send + Sync>;
+
+/// Why a URL gave no bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FetchError {
+    /// Nothing answered: no network, no such host, a connection lost before a response. The picture
+    /// is fetched again when it comes back on screen.
+    NoAnswer(String),
+    /// The server answered, and not with a picture that can be taken.
+    Refused(String),
+}
 
 #[derive(Clone)]
 pub struct PipelineConfig {
@@ -433,31 +443,44 @@ impl Default for PipelineConfig {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn http_get(url: &str) -> Result<Vec<u8>, String> {
+const LARGEST_DOWNLOAD: u64 = 64 << 20;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn http_get(url: &str) -> Result<Vec<u8>, FetchError> {
     // Tile servers such as OpenStreetMap's refuse requests that do not name the application.
     let agent = format!("{} (NativeDesktop/{})", executable(), env!("CARGO_PKG_VERSION"));
-    let mut response = ureq::get(url).header("User-Agent", &agent).call().map_err(|e| e.to_string())?;
-    response.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(|e| e.to_string())
+    let mut response = ureq::get(url).header("User-Agent", &agent).call().map_err(|e| {
+        let is_answer = match &e {
+            // A certificate that was turned down comes as one of these.
+            ureq::Error::Io(e) => e.kind() == std::io::ErrorKind::InvalidData,
+            ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => false,
+            _ => true,
+        };
+        if is_answer { FetchError::Refused(e.to_string()) } else { FetchError::NoAnswer(e.to_string()) }
+    })?;
+    let body = response.body_mut().with_config().limit(LARGEST_DOWNLOAD);
+    body.read_to_vec().map_err(|e| FetchError::Refused(e.to_string()))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn http_get(url: &str) -> Result<Vec<u8>, String> {
-    Err(format!("{url}: the web backend fetches asynchronously, through the pipeline's queue"))
+fn http_get(url: &str) -> Result<Vec<u8>, FetchError> {
+    Err(FetchError::Refused(format!("{url}: the web backend fetches asynchronously, through the pipeline's queue")))
 }
 
 /// `fetch(url)` in the page, resolved against the page's own URL.
 #[cfg(target_arch = "wasm32")]
-async fn web_fetch(url: &str) -> Result<Vec<u8>, String> {
+async fn web_fetch(url: &str) -> Result<Vec<u8>, FetchError> {
     use wasm_bindgen::JsCast;
-    let window = web_sys::window().ok_or("no window")?;
-    let response =
-        wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url)).await.map_err(|e| format!("{url}: {e:?}"))?;
-    let response: web_sys::Response = response.dyn_into().map_err(|_| format!("{url}: not a Response"))?;
+    let refused = |why: String| FetchError::Refused(format!("{url}: {why}"));
+    let window = web_sys::window().ok_or_else(|| refused("no window".into()))?;
+    let response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url)).await;
+    let response = response.map_err(|e| FetchError::NoAnswer(format!("{url}: {e:?}")))?;
+    let response: web_sys::Response = response.dyn_into().map_err(|_| refused("not a Response".into()))?;
     if !response.ok() {
-        return Err(format!("{url}: HTTP {}", response.status()));
+        return Err(refused(format!("HTTP {}", response.status())));
     }
-    let buffer = response.array_buffer().map_err(|e| format!("{url}: {e:?}"))?;
-    let buffer = wasm_bindgen_futures::JsFuture::from(buffer).await.map_err(|e| format!("{url}: {e:?}"))?;
+    let buffer = response.array_buffer().map_err(|e| refused(format!("{e:?}")))?;
+    let buffer = wasm_bindgen_futures::JsFuture::from(buffer).await.map_err(|e| refused(format!("{e:?}")))?;
     Ok(js_sys::Uint8Array::new(&buffer).to_vec())
 }
 
@@ -469,19 +492,22 @@ enum Slot {
 /// Why a load failed.
 struct Failure {
     error: String,
-    /// The file was not there to be read, which says nothing about the file.
-    is_fetch: bool,
+    /// Its URL was not answered, which says nothing about the file.
+    is_unanswered: bool,
 }
 
 impl From<String> for Failure {
     fn from(error: String) -> Self {
-        Self { error, is_fetch: false }
+        Self { error, is_unanswered: false }
     }
 }
 
-impl Failure {
-    fn fetch(error: String) -> Self {
-        Self { error, is_fetch: true }
+impl From<FetchError> for Failure {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::NoAnswer(error) => Self { error, is_unanswered: true },
+            FetchError::Refused(error) => error.into(),
+        }
     }
 }
 
@@ -492,10 +518,10 @@ fn wait_after(tries: u32, error: &str) -> Duration {
     FIRST_RETRY.saturating_mul(4u32.saturating_pow(tries.saturating_sub(1))).min(LAST_RETRY)
 }
 
-/// Whether another helper is asked after `error`, with `lost` lost before it and `spent` on them all.
+/// Whether another helper is asked after `error`, with `lost` lost before it and time `left` for it.
 #[cfg(not(target_arch = "wasm32"))]
-fn is_asked_again(error: &str, lost: u32, spent: Duration) -> bool {
-    nd_helper::is_lost(error) && lost + 1 < HELPERS && spent < DEADLINE
+fn is_asked_again(error: &str, lost: u32, left: Duration) -> bool {
+    nd_helper::is_lost(error) && lost + 1 < HELPERS && !left.is_zero()
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -506,13 +532,13 @@ struct Job {
     /// The helpers that were lost over it, and when the next one is asked.
     lost: u32,
     due: Instant,
-    /// What its decodes have taken so far, of [`DEADLINE`].
-    spent: Duration,
+    /// What is left of [`DEADLINE`] for all its decodes together.
+    left: Duration,
 }
 
 impl Job {
-    fn new(request: DecodeRequest) -> Self {
-        Self { request, ready: None, lost: 0, due: Instant::now(), spent: Duration::ZERO }
+    fn new(request: DecodeRequest, left: Duration) -> Self {
+        Self { request, ready: None, lost: 0, due: Instant::now(), left }
     }
 }
 
@@ -564,6 +590,8 @@ struct State {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct Shared {
     config: PipelineConfig,
+    /// [`DEADLINE`], and less in a test.
+    deadline: Duration,
     state: Mutex<State>,
     work: [Condvar; 3],
 }
@@ -574,7 +602,11 @@ pub struct ImagePipeline(Arc<Shared>);
 
 impl ImagePipeline {
     pub fn new(config: PipelineConfig) -> Self {
-        Self(Arc::new(Shared { config, state: Mutex::default(), work: Default::default() }))
+        Self::with_deadline(config, DEADLINE)
+    }
+
+    fn with_deadline(config: PipelineConfig, deadline: Duration) -> Self {
+        Self(Arc::new(Shared { config, deadline, state: Mutex::default(), work: Default::default() }))
     }
 
     /// The process's pipeline, with [`PipelineConfig::default`].
@@ -646,11 +678,15 @@ impl ImagePipeline {
         }
     }
 
-    /// A picture of `request` comes on screen: one that could not be fetched is fetched by the next
+    /// A picture of `request` comes on screen: one whose URL was not answered is fetched by the next
     /// load, unless that failed less than [`FIRST_RETRY`] ago.
     pub fn comes_on_screen(&self, request: &DecodeRequest) {
-        if let Some(Slot::Failed { again, fetch_again: Some(at), .. }) = self.state().cache.get_mut(request) {
-            *again = *at;
+        if let Some(Slot::Failed { tries, again, fetch_again: Some(at), .. }) = self.state().cache.get_mut(request)
+            && *at < *again
+            && Instant::now() < *again
+        {
+            // One tried before its wait is over does not make the next wait longer.
+            (*tries, *again) = (tries.saturating_sub(1), *at);
         }
     }
 
@@ -712,7 +748,7 @@ impl ImagePipeline {
             }
             return;
         }
-        self.enqueue(&mut state, QUICK, Job::new(request));
+        self.enqueue(&mut state, QUICK, Job::new(request, self.0.deadline));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -788,7 +824,7 @@ impl ImagePipeline {
                         })
                         .map(Arc::new)
                         .map_err(Failure::from),
-                    Err(error) => Err(Failure::fetch(error)),
+                    Err(error) => Err(error.into()),
                 };
                 let waiters = {
                     let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -901,7 +937,7 @@ fn worker(shared: std::sync::Weak<Shared>, lane: usize) {
 #[cfg(not(target_arch = "wasm32"))]
 impl ImagePipeline {
     fn run(&self, job: Job, lane: usize) {
-        let Job { request, ready, lost, due, mut spent } = job;
+        let Job { request, ready, lost, due, mut left } = job;
         let wanted = || self.is_wanted(&request);
         let ready = match ready {
             _ if !wanted() => None,
@@ -911,35 +947,34 @@ impl ImagePipeline {
         let result = match ready {
             Some(Ok(ready)) if lane == QUICK && lane_of(&ready) != QUICK => {
                 let to = lane_of(&ready);
-                self.enqueue(&mut self.state(), to, Job { request, ready: Some(ready), lost, due, spent });
+                self.enqueue(&mut self.state(), to, Job { request, ready: Some(ready), lost, due, left });
                 return;
             }
             Some(Ok(ready)) => {
-                let left = DEADLINE.saturating_sub(spent);
                 let deadline = if lane == QUICK { left.min(HURRY) } else { left };
                 let started = Instant::now();
                 let decoded = ready.decode(&request, self.0.config.animation_budget, deadline, wanted);
-                spent += started.elapsed();
+                left = left.saturating_sub(started.elapsed());
                 decoded
             }
             Some(Err(why)) => return self.done(&request, Err(why)),
             None => None,
         };
         match result {
-            Some(Err(error)) if lane == QUICK && error == nd_helper::TOO_LONG && spent < DEADLINE => {
-                self.enqueue(&mut self.state(), SLOW, Job { request, ready: None, lost, due, spent });
+            Some(Err(error)) if lane == QUICK && error == nd_helper::TOO_LONG && !left.is_zero() => {
+                self.enqueue(&mut self.state(), SLOW, Job { request, ready: None, lost, due, left });
             }
-            Some(Err(error)) if is_asked_again(&error, lost, spent) => {
+            Some(Err(error)) if is_asked_again(&error, lost, left) => {
                 tracing::warn!("a picture is read once more: {error}");
                 let due = Instant::now() + NEXT_HELPER * 4u32.pow(lost);
-                self.enqueue(&mut self.state(), lane, Job { request, ready: None, lost: lost + 1, due, spent });
+                self.enqueue(&mut self.state(), lane, Job { request, ready: None, lost: lost + 1, due, left });
             }
             Some(result) => self.done(&request, result.map(Arc::new).map_err(Failure::from)),
             None => {
                 let mut state = self.state();
                 // Someone may have come to wait for it since.
                 if state.waiting.get(&request).is_some_and(|w| w.iter().any(|w| (w.wanted)())) {
-                    self.enqueue(&mut state, QUICK, Job::new(request));
+                    self.enqueue(&mut state, QUICK, Job::new(request, self.0.deadline));
                 } else {
                     let dropped = state.waiting.remove(&request);
                     drop(state);
@@ -969,7 +1004,7 @@ fn prepare(config: &PipelineConfig, request: &DecodeRequest) -> Result<Ready, Fa
         ImageSource::Drawn(drawn) => Ok(Ready::Drawn(drawn.clone())),
         #[cfg(not(target_arch = "wasm32"))]
         ImageSource::Path(path) | ImageSource::File { path, .. } => Ok(Ready::path(path)?),
-        source => Ok(Ready::bytes(bytes_of(config, source).map_err(Failure::fetch)?)?),
+        source => Ok(Ready::bytes(bytes_of(config, source)?)?),
     }
 }
 
@@ -988,14 +1023,14 @@ fn finish(config: &PipelineConfig, state: &mut State, request: &DecodeRequest, r
             state.sizes.insert(request.source.clone(), Some((image.source_width, image.source_height)));
             evict(config.memory_budget, state, now);
         }
-        Err(Failure { error, is_fetch }) => {
+        Err(Failure { error, is_unanswered }) => {
             let before = match state.cache.get(request) {
                 Some(Slot::Failed { tries, .. }) => *tries,
                 _ => 0,
             };
             let tries = before.saturating_add(1);
             let again = now + wait_after(tries, error);
-            let fetch_again = is_fetch.then_some(now + FIRST_RETRY);
+            let fetch_again = is_unanswered.then_some(now + FIRST_RETRY);
             state.cache.insert(request.clone(), Slot::Failed { error: error.clone(), tries, again, fetch_again });
         }
     }
@@ -1045,14 +1080,16 @@ fn disk_name(url: &str) -> String {
 }
 
 /// Reads the source's bytes, downloading a URL into the disk cache first.
-fn bytes_of(config: &PipelineConfig, source: &ImageSource) -> Result<Arc<[u8]>, String> {
+fn bytes_of(config: &PipelineConfig, source: &ImageSource) -> Result<Arc<[u8]>, Failure> {
     match source {
-        ImageSource::Path(path) | ImageSource::File { path, .. } => Err(format!("{}: is opened", path.display())),
+        ImageSource::Path(path) | ImageSource::File { path, .. } => {
+            Err(format!("{}: is opened", path.display()).into())
+        }
         ImageSource::Bytes { bytes, .. } => Ok(bytes.clone()),
-        ImageSource::Drawn(drawn) => Err(format!("{}: a drawn picture has no file", drawn.key)),
+        ImageSource::Drawn(drawn) => Err(format!("{}: a drawn picture has no file", drawn.key).into()),
         ImageSource::Turned(of, _) => bytes_of(config, of),
         ImageSource::Url(url) => {
-            let Some(dir) = &config.disk_dir else { return (config.fetch)(url).map(Arc::from) };
+            let Some(dir) = &config.disk_dir else { return Ok((config.fetch)(url)?.into()) };
             let path = dir.join(disk_name(url));
             if let Ok(bytes) = std::fs::read(&path) {
                 return Ok(Arc::from(bytes));
@@ -1074,16 +1111,96 @@ mod tests {
     use super::*;
 
     #[test]
-    fn helpers_lost_over_one_picture_share_one_deadline() {
+    fn a_picture_whose_helper_was_lost_is_read_again_only_while_there_is_time() {
         let second = Duration::from_secs(1);
         for error in [nd_helper::ENDED, nd_helper::GONE, nd_helper::NOT_STARTED] {
-            assert!(is_asked_again(error, 0, DEADLINE - second), "{error}");
-            assert!(!is_asked_again(error, 0, DEADLINE), "{error}");
+            assert!(is_asked_again(error, 0, second), "{error}");
+            assert!(!is_asked_again(error, 0, Duration::ZERO), "{error}");
             assert!(!is_asked_again(error, HELPERS - 1, second), "{error}");
         }
         for error in [nd_helper::ENDED_LATE, nd_helper::TOO_LONG] {
             assert!(!is_asked_again(error, 0, second), "{error}");
             assert!(wait_after(1, error) > Duration::from_secs(60), "{error}");
         }
+    }
+
+    /// Each start takes most of the deadline, so the second one is past it.
+    #[test]
+    fn helpers_lost_over_one_picture_share_one_deadline() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let pipeline = ImagePipeline::with_deadline(PipelineConfig::default(), Duration::from_millis(300));
+        let starts = Arc::new(AtomicU32::new(0));
+        let counted = starts.clone();
+        let source = ImageSource::drawn("slow start", (8, 8), move |_, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(200));
+            Err(nd_helper::NOT_STARTED.to_owned())
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        pipeline.load(DecodeRequest::at(source, 8., 8., 1., ImageFit::Cover), move |r| tx.send(r.is_err()).unwrap());
+        assert!(rx.recv_timeout(Duration::from_secs(20)).unwrap());
+        assert!(starts.load(Ordering::SeqCst) <= 2, "{starts:?}");
+    }
+
+    #[test]
+    fn coming_back_on_screen_does_not_make_the_wait_longer() {
+        let pipeline = ImagePipeline::new(PipelineConfig::default());
+        let request = DecodeRequest::at(ImageSource::url("https://example.com/a"), 8., 8., 1., ImageFit::Cover);
+        let fail = || {
+            let failed = Err(FetchError::NoAnswer("offline".into()).into());
+            finish(pipeline.config(), &mut pipeline.state(), &request, &failed);
+        };
+        for _ in 0..8 {
+            fail();
+            // Two places that show it.
+            pipeline.comes_on_screen(&request);
+            pipeline.comes_on_screen(&request);
+        }
+        fail();
+        let wait = pipeline.retry_in(&request).unwrap();
+        assert!(wait <= FIRST_RETRY * 4, "{wait:?}");
+        fail();
+        let wait = pipeline.retry_in(&request).unwrap();
+        assert!(wait > FIRST_RETRY * 4, "a wait that was sat out: {wait:?}");
+    }
+
+    /// What `answer` sends to the first request, until it is cut off.
+    fn got(answer: impl FnOnce(&mut std::net::TcpStream) + Send + 'static) -> Result<Vec<u8>, FetchError> {
+        use std::io::Read;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut line, _) = server.accept().unwrap();
+            let _ = line.read(&mut [0; 4096]);
+            answer(&mut line);
+        });
+        http_get(&url)
+    }
+
+    #[test]
+    fn only_a_server_that_does_not_answer_is_an_outage() {
+        use std::io::Write;
+        let answered = |got: Result<Vec<u8>, FetchError>| matches!(got, Err(FetchError::Refused(_)));
+        for status in ["404 Not Found", "503 Service Unavailable"] {
+            let head = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            assert!(answered(got(move |line| line.write_all(head.as_bytes()).unwrap())), "{status}");
+        }
+        let too_large = got(|line| {
+            let _ = line.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+            let part = vec![0; 1 << 20];
+            for _ in 0..=LARGEST_DOWNLOAD >> 20 {
+                if line.write_all(&part).is_err() {
+                    break;
+                }
+            }
+        });
+        assert!(answered(too_large), "too large");
+        let cut_short = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc";
+        assert!(answered(got(|line| line.write_all(cut_short).unwrap())), "cut short");
+        let hangs_up = got(|_| ());
+        assert!(matches!(hangs_up, Err(FetchError::NoAnswer(_))), "{hangs_up:?}");
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let nobody = http_get(&format!("http://{nobody}/a"));
+        assert!(matches!(nobody, Err(FetchError::NoAnswer(_))), "{nobody:?}");
     }
 }
