@@ -33,6 +33,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use nd_core::paths::{app_cache_dir, executable};
+#[cfg(not(target_arch = "wasm32"))]
+use nd_core::time::UNIX_EPOCH;
 use nd_core::time::{Duration, Instant};
 use nd_ui::prelude::SharedString;
 
@@ -195,10 +197,18 @@ impl fmt::Debug for ImageSource {
     }
 }
 
+/// Names one state of the file at `path`, by its size and the time it was last written. 0 on the web,
+/// which has no files.
+#[cfg(target_arch = "wasm32")]
+pub fn file_stamp(_: impl AsRef<Path>) -> u64 {
+    0
+}
+
 /// Names one state of the file at `path`, by its size and the time it was last written.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn file_stamp(path: impl AsRef<Path>) -> u64 {
     let Ok(about) = std::fs::metadata(path) else { return 0 };
-    let written = about.modified().ok().and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok());
+    let written = about.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
     let written = written.map_or(0, |t| t.as_nanos() as u64);
     fnv1a_bytes(&[written.to_le_bytes(), about.len().to_le_bytes()].concat())
 }
