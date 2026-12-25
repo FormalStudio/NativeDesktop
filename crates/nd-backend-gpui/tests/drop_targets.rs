@@ -1189,8 +1189,10 @@ impl Rig {
     /// one takes a drop, is the look's.
     fn folder_below(&mut self, kind: &str, y: f32) -> (f32, String) {
         let mut found: Option<(String, f32, f32)> = None;
-        for y in (0..70).map(|step| y + step as f32) {
-            self.drag_over((40., y));
+        self.drag_over((40., y));
+        // Fine enough for the middle: the bands are 10 points and up.
+        for y in (0..24).map(|step| y + 3. * step as f32) {
+            self.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Pending { position: point(px(40.), px(y)) })]);
             match (&mut found, self.outlined(kind)) {
                 (None, Some(folder)) => found = Some((folder, y, y)),
                 (Some((folder, _, end)), Some(on)) if *folder == on => *end = y,
@@ -1290,17 +1292,20 @@ const SETTLED: Duration = Duration::from_millis(200);
 /// A folder the pointer came to just before the button went up gets the files, though no frame came to
 /// outline it, however many are drawn before nd hears of the release.
 fn a_quick_drop_lands_on_the_folder_under_the_pointer() {
-    for (kind, draws) in VIEWS.into_iter().flat_map(|kind| [(kind, 0), (kind, 1), (kind, 6)]) {
+    for kind in VIEWS {
         let mut r = open_views(kind);
         let (y, folder) = r.folder_below(kind, 100.);
-        r.drag_over((40., 60.));
-        assert_ne!(r.outlined(kind).as_ref(), Some(&folder), "{kind}");
-        std::thread::sleep(SETTLED);
-        let position = point(px(40.), px(y));
-        r.drawn_first(vec![FileDropEvent::Pending { position }, FileDropEvent::Submit { position }], draws);
-        assert_eq!(r.landed(), [folder], "{kind}, {draws} draws");
-        assert!(r.fallback.borrow().is_empty());
-        assert_eq!(r.outlined(kind), None, "{kind}: the drag is over");
+        for draws in [0, 1, 6] {
+            r.drag_over((40., 60.));
+            assert_ne!(r.outlined(kind).as_ref(), Some(&folder), "{kind}");
+            r.take();
+            std::thread::sleep(SETTLED);
+            let position = point(px(40.), px(y));
+            r.drawn_first(vec![FileDropEvent::Pending { position }, FileDropEvent::Submit { position }], draws);
+            assert_eq!(r.landed(), [folder.as_str()], "{kind}, {draws} draws");
+            assert!(r.fallback.borrow().is_empty());
+            assert_eq!(r.outlined(kind), None, "{kind}: the drag is over");
+        }
     }
 
     let mut r = open_views("column");
