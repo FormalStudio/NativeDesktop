@@ -4,9 +4,10 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use nd::prelude::*;
-use nd::preview::{Content, Data, Event, Form, Item, ItemAction, OPEN, Preview};
+use nd::preview::{Content, Data, Event, Form, Item, ItemAction, Kind, OPEN, PosterTask, Preview, kind_of};
 
 actions!(preview, [Look]);
 
@@ -51,6 +52,7 @@ pub struct Files {
     pane: Entity<Preview>,
     window: Entity<Preview>,
     // docs:end state
+    poster: Option<PosterTask>,
 }
 
 impl Files {
@@ -68,7 +70,7 @@ impl Files {
         });
         // docs:end new
         let selected = items.first().map(|i| i.id.clone()).unwrap_or_default();
-        let mut this = Self { items, selected: SharedString::default(), pane, window };
+        let mut this = Self { items, selected: SharedString::default(), pane, window, poster: None };
         this.select(selected, cx);
         this
     }
@@ -79,11 +81,39 @@ impl Files {
             return;
         }
         let item = self.items.iter().find(|i| i.id == id).cloned();
+        self.poster = item.as_ref().and_then(|item| Self::poster(item, cx));
         self.pane.update(cx, |p, cx| p.set_items(item, cx));
         self.selected = id;
         cx.notify();
     }
     // docs:end select
+
+    // docs:begin poster
+    /// A video's own picture stands in for it where it does not play: beside the current item.
+    fn poster(item: &Item, cx: &mut Context<Self>) -> Option<PosterTask> {
+        let Content::Ready(data) = &item.content else { return None };
+        if kind_of(&item.name, &item.mime, &[]) != Kind::Video || item.stand_in.is_some() {
+            return None;
+        }
+        let (me, id) = (cx.weak_entity(), item.id.clone());
+        Some(nd::preview::poster(data.clone(), Duration::ZERO, 1024, move |poster, cx| {
+            let Ok(poster) = poster else { return };
+            let _ = me.update(cx, |files, cx| {
+                if let Some(item) = files.items.iter_mut().find(|i| i.id == id) {
+                    item.stand_in = Some(poster.image(format!("poster/{id}")));
+                    item.pixels = Some(poster.film);
+                    item.duration = poster.duration;
+                    let items = files.items.clone();
+                    files.window.update(cx, |p, cx| {
+                        if p.window_id().is_some() {
+                            p.set_items(items, cx);
+                        }
+                    });
+                }
+            });
+        }))
+    }
+    // docs:end poster
 
     // docs:begin events
     fn heard(&mut self, event: &Event, cx: &mut Context<Self>) {

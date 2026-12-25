@@ -61,6 +61,8 @@ pub(crate) fn widen(pipe: RawFd) {
 pub(crate) fn watch(_: u64) {}
 
 pub(crate) fn confine() -> Result<(), String> {
+    // Where memory runs out, the kernel is to end this and not the app.
+    let _ = std::fs::write("/proc/self/oom_score_adj", "500");
     // A kernel without Landlock has the list of calls alone.
     let _ = lock_files();
     let filter = filter().map_err(|e| e.to_string())?;

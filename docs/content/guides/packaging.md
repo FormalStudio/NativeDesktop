@@ -89,10 +89,12 @@ nearly the same text: the dot of an `i` or `j` touches the stem at some small si
 
 An app that shows files with [`nd::preview`](preview.md), or pictures in formats nd doesn't decode
 itself, loads the host's `libheif.so.1` for AVIF, and for JPEG XL the first of `libjxl.so.0.13` down
-to `libjxl.so.0.9` (`libheif` and `libjxl` on Arch). Video and audio need GStreamer's base, good, bad and libav plugins
-(`gst-plugins-base`, `gst-plugins-good`, `gst-plugins-bad` and `gst-libav` on Arch). The bad ones hold
-the parsers that VP9 and AV1 need. `libarchive.so.13` lists 7z and
-RAR archives. All of these are optional: without one, the preview shows such a file's icon.
+to `libjxl.so.0.9` (`libheif` and `libjxl` on Arch). Video and audio need GStreamer's base, good,
+bad and libav plugins (`gst-plugins-base`, `gst-plugins-good`, `gst-plugins-bad` and `gst-libav` on
+Arch). The bad ones hold the parsers that VP9 and AV1 need, the good ones the parser and the
+decoders of AMR, the base ones the decoder of Opus, and `gst-libav` that of AAC. `libarchive.so.13`
+lists 7z and RAR archives. All of these are optional: without one, the preview shows such a file's
+icon.
 
 ## Windows
 

@@ -78,9 +78,23 @@ impl Gst {
         !pipeline.is_null() && self.runs(pipeline, PLAYING, EOS, || false)
     }
 
+    /// Whether a guard hands `file` to a player, which is not run.
+    fn opens(&self, file: &Path) -> bool {
+        // SAFETY: as above.
+        unsafe {
+            let make: extern "C" fn(*const c_char, *const c_char) -> Object =
+                *self.gst.get(b"gst_element_factory_make").unwrap();
+            let unref: extern "C" fn(Object) = *self.gst.get(b"gst_object_unref").unwrap();
+            let playbin = make(c"playbin".as_ptr(), std::ptr::null());
+            let is_open = Guard::open(playbin, file).is_ok();
+            unref(playbin);
+            is_open
+        }
+    }
+
     /// Plays `file` with a guard: whether its first picture or sound came, why it was refused, and
     /// the plugins that read it.
-    fn plays(&self, file: &Path, state: c_int) -> (bool, Option<&'static str>, BTreeSet<String>) {
+    fn plays(&self, file: &Path, state: c_int) -> (bool, Option<String>, BTreeSet<String>) {
         self.plays_through(file, state, None)
     }
 
@@ -90,7 +104,7 @@ impl Gst {
         file: &Path,
         state: c_int,
         filter: Option<&CStr>,
-    ) -> (bool, Option<&'static str>, BTreeSet<String>) {
+    ) -> (bool, Option<String>, BTreeSet<String>) {
         type Handler = extern "C" fn(Object, Object, *mut c_void);
         // SAFETY: as above, and `USED` outlives the pipeline.
         unsafe {
@@ -104,9 +118,11 @@ impl Gst {
             USED.lock().unwrap().clear();
             FILMS.store(0, Ordering::SeqCst);
             SOUNDS.store(0, Ordering::SeqCst);
-            let guard = Guard::new(playbin).unwrap();
+            let guard = match Guard::open(playbin, file) {
+                Ok(guard) => guard,
+                Err(why) => return (false, Some(why), BTreeSet::new()),
+            };
             connect(playbin, c"element-setup".as_ptr(), used, null_mut(), null_mut(), 0);
-            let uri = CString::new(format!("file://{}", file.display())).unwrap();
             let end = std::ptr::null::<c_char>();
             for sink in [c"video-sink", c"audio-sink"] {
                 set(playbin, sink.as_ptr(), make(c"fakesink".as_ptr(), std::ptr::null()), end);
@@ -114,10 +130,9 @@ impl Gst {
             if let Some(filter) = filter {
                 set(playbin, c"audio-filter".as_ptr(), make(filter.as_ptr(), std::ptr::null()), end);
             }
-            set(playbin, c"uri".as_ptr(), uri.as_ptr(), end);
             let wanted = if state == PAUSED { ASYNC_DONE } else { EOS };
             let came = self.runs(playbin, state, wanted, || guard.refusal().is_some());
-            (came, guard.refusal(), USED.lock().unwrap().clone())
+            (came, guard.refusal().map(str::to_owned), USED.lock().unwrap().clone())
         }
     }
 }
@@ -178,6 +193,9 @@ fn common_films_and_songs_play_and_nothing_else_is_decoded() {
     let dir = tempfile::tempdir().unwrap();
     let at = |name: &str| dir.path().join(name);
 
+    // First, while little has been taken for anything else.
+    long_lists_take_little(g, dir.path());
+
     const TAG: &[u8] = b"ID3\x04\0\0\0\0\0\0";
     let mut scream = [&b"IMPMsong"[..], &[0; 184]].concat();
     scream[0x28..0x2c].copy_from_slice(&[0x14, 2, 0, 2]);
@@ -213,7 +231,7 @@ fn common_films_and_songs_play_and_nothing_else_is_decoded() {
         assert!(!g.plays(&at("large.avi"), PAUSED).0);
         std::fs::write(at("grows.avi"), claims(&small, 5, 20_000)).unwrap();
         let (came, why, _) = g.plays(&at("grows.avi"), PLAYING);
-        assert!(!came && why.is_some_and(|why| why.contains("large")), "{came} {why:?}");
+        assert!(!came && why.as_ref().is_some_and(|why| why.contains("large")), "{came} {why:?}");
         assert!(peak() < before + 100, "{} MB, {before} before", peak());
     }
 
@@ -225,7 +243,7 @@ fn common_films_and_songs_play_and_nothing_else_is_decoded() {
         let before = peak();
         std::fs::write(at("grows.webm"), film).unwrap();
         let (came, why, _) = g.plays(&at("grows.webm"), PLAYING);
-        assert!(!came && why.is_some_and(|why| why.contains("large")), "{came} {why:?}");
+        assert!(!came && why.as_ref().is_some_and(|why| why.contains("large")), "{came} {why:?}");
         assert!(peak() < before + 100, "{} MB, {before} before", peak());
     }
 
@@ -265,6 +283,8 @@ fn common_films_and_songs_play_and_nothing_else_is_decoded() {
     tracks_are_counted(g, dir.path());
     size_headers_are_read(g, dir.path());
 
+    voices_play(g, dir.path());
+
     // Its subtitles would be drawn by a plugin that `playbin` picks past `autoplug-select`.
     let ass = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/ass.mkv");
     let (came, why, used) = g.plays(Path::new(ass), PLAYING);
@@ -273,6 +293,147 @@ fn common_films_and_songs_play_and_nothing_else_is_decoded() {
     // One off the list that came some other way.
     let (_, why, _) = g.plays_through(&at("a.wav"), PAUSED, Some(c"audioecho"));
     assert!(why.is_some());
+}
+
+/// A chunk of a CAF file that says it is `said` bytes long.
+fn chunk(kind: &[u8; 4], said: i64, body: &[u8]) -> Vec<u8> {
+    [&kind[..], &said.to_be_bytes(), body].concat()
+}
+
+/// What a CAF file starts with, for sound of `kind`: its rate, and the numbers behind the kind.
+fn caf(rate: f64, kind: &[u8; 4], numbers: [u32; 5]) -> Vec<u8> {
+    let desc = [&rate.to_be_bytes()[..], kind, &numbers.map(u32::to_be_bytes).concat()].concat();
+    [&b"caff\0\x01\0\0"[..], &chunk(b"desc", 32, &desc)].concat()
+}
+
+/// A CAF lists each packet, and here no two in a row are alike. The app's own process reads it.
+fn long_lists_take_little(g: &Gst, dir: &Path) {
+    let file = dir.join("long.caf");
+    for (count, most, is_fine) in [(4usize << 20, 40, false), (1 << 20, 130, true)] {
+        let counts = [&(count as i64).to_be_bytes()[..], &[0; 16]].concat();
+        let list = [counts, [1, 1, 1, 2].repeat(count / 2)].concat();
+        let sound = [vec![0; 4], vec![0xf8; count]].concat();
+        let parts = [
+            caf(48_000., b"opus", [0, 0, 0, 1, 0]),
+            chunk(b"pakt", list.len() as i64, &list),
+            chunk(b"data", sound.len() as i64, &sound),
+        ];
+        std::fs::write(&file, parts.concat()).unwrap();
+        drop((list, sound, parts));
+        // Has the kernel count the most from here on.
+        std::fs::write("/proc/self/clear_refs", "5").unwrap();
+        let before = peak();
+        assert_eq!(g.opens(&file), is_fine, "{count}");
+        assert!(peak() < before + most, "{count}: {} MB, {before} before", peak());
+    }
+}
+
+fn voices_play(g: &Gst, dir: &Path) {
+    let at = |name: &str| dir.join(name);
+    let sound = "audiotestsrc num-buffers=80 ! audioconvert ! audioresample";
+    for (name, description) in [
+        ("s16be.caf", format!("{sound} ! audio/x-raw,rate=44100,channels=2,format=S16BE ! avmux_caf")),
+        ("nb.amr", format!("{sound} ! audio/x-raw,rate=8000,channels=1 ! amrnbenc")),
+    ] {
+        if !g.makes(&description, &at(name)) {
+            eprintln!("{name}: not made here");
+            continue;
+        }
+        if name == "nb.amr" {
+            let frames = std::fs::read(at(name)).unwrap();
+            std::fs::write(at(name), [b"#!AMR\n", &frames[..]].concat()).unwrap();
+        }
+        let (came, why, used) = g.plays(&at(name), PLAYING);
+        assert!(came && why.is_none(), "{name}: {why:?} {used:?}");
+        assert_eq!((FILMS.load(Ordering::SeqCst), SOUNDS.load(Ordering::SeqCst) <= 1), (0, true), "{name}");
+        eprintln!("played {name} with {used:?}");
+    }
+    // Frames of the lowest rate, 17 bytes behind the one that says so.
+    let frame = [&[0x04][..], &[0; 17]].concat();
+    std::fs::write(at("wb.amr"), [b"#!AMR-WB\n", &frame.repeat(100)[..]].concat()).unwrap();
+    let (came, why, used) = g.plays(&at("wb.amr"), PLAYING);
+    assert!(came && why.is_none(), "AMR-WB: {why:?} {used:?}");
+
+    // Silence, a packet of 20 ms each in Opus and of 1024 samples in AAC, and the lengths of them.
+    let packed = |rate: f64, kind: &[u8; 4], channels: u32, samples: u32, packet: &[u8]| {
+        let sizes = [packet.len() as u8].repeat(100);
+        let counts = [&100i64.to_be_bytes()[..], &(100 * i64::from(samples)).to_be_bytes(), &[0; 8]].concat();
+        let sound = [&[0; 4][..], &packet.repeat(100)].concat();
+        [
+            caf(rate, kind, [0, 0, samples, channels, 0]),
+            chunk(b"pakt", 24 + sizes.len() as i64, &[counts, sizes].concat()),
+            chunk(b"data", sound.len() as i64, &sound),
+        ]
+        .concat()
+    };
+    let plainly = |flags: u32, bits: u32| {
+        let sound = [0; 4 + 48_000];
+        [caf(48_000., b"lpcm", [flags, bits / 4, 1, 2, bits]), chunk(b"data", sound.len() as i64, &sound)].concat()
+    };
+    for (name, file) in [
+        ("Opus", packed(48_000., b"opus", 1, 960, &[0xf8, 0xff, 0xfe])),
+        ("AAC", packed(44_100., b"aac ", 2, 1024, &[0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c])),
+        ("s16le", plainly(2, 16)),
+        ("s24le", plainly(2, 24)),
+        ("s32le", plainly(2, 32)),
+        ("f32le", plainly(3, 32)),
+        ("s24be", plainly(0, 24)),
+        ("f64be", plainly(1, 64)),
+    ] {
+        std::fs::write(at("made.caf"), file).unwrap();
+        let (came, why, used) = g.plays(&at("made.caf"), PLAYING);
+        assert!(came && why.is_none() && FILMS.load(Ordering::SeqCst) == 0, "{name}: {why:?} {used:?}");
+    }
+
+    let silence = [0; 40_000];
+    let data = |said: i64| chunk(b"data", said, &[&[0; 4][..], &silence].concat());
+    let plain = [2, 2, 1, 1, 16];
+    let told = silence.len() as i64 + 4;
+    for (name, file, is_fine) in [
+        ("as it is", [caf(8000., b"lpcm", plain), data(told)].concat(), true),
+        ("while it is made", [caf(8000., b"lpcm", plain), data(-1)].concat(), true),
+        ("cut off", [caf(8000., b"lpcm", plain), data(i64::MAX)].concat(), true),
+        ("a length below zero", [caf(8000., b"lpcm", plain), data(-2)].concat(), false),
+        (
+            "a chunk past the end",
+            [caf(8000., b"lpcm", plain), chunk(b"free", i64::MAX, &[]), data(told)].concat(),
+            false,
+        ),
+        ("no sound in it", caf(8000., b"lpcm", plain), false),
+        ("65535 channels", [caf(8000., b"lpcm", [2, 131_070, 1, 65_535, 16]), data(told)].concat(), false),
+        ("channels past counting", [caf(8000., b"lpcm", [2, 0, 1, u32::MAX, 16]), data(told)].concat(), false),
+        ("bits past counting", [caf(8000., b"lpcm", [2, 2, 1, 8, 0x2000_0000]), data(told)].concat(), false),
+        ("a rate past any", [caf(1e300, b"lpcm", plain), data(told)].concat(), false),
+        ("a rate that is none", [caf(f64::NAN, b"lpcm", plain), data(told)].concat(), false),
+        ("2 GHz", [caf(2e9, b"lpcm", plain), data(told)].concat(), false),
+        (
+            "more packets than there are",
+            [
+                caf(48_000., b"opus", [0, 0, 960, 1, 0]),
+                chunk(b"pakt", 24, &[&i64::MAX.to_be_bytes()[..], &[0; 16]].concat()),
+                data(told),
+            ]
+            .concat(),
+            false,
+        ),
+        (
+            "packets past the sound",
+            [
+                caf(48_000., b"opus", [0, 0, 960, 1, 0]),
+                chunk(b"pakt", 32, &[&2i64.to_be_bytes()[..], &[0; 16], &[0x8f, 0xff, 0xff, 0x7f].repeat(2)].concat()),
+                data(told),
+            ]
+            .concat(),
+            false,
+        ),
+        ("one of ProRes", [caf(8000., b"apcn", plain), data(told)].concat(), false),
+    ] {
+        let before = peak();
+        std::fs::write(at("odd.caf"), file).unwrap();
+        let (came, why, used) = g.plays(&at("odd.caf"), PAUSED);
+        assert_eq!((came, why.is_none()), (is_fine, is_fine), "{name}: {why:?} {used:?}");
+        assert!(peak() < before + 50, "{name}: {} MB, {before} before", peak());
+    }
 }
 
 fn tracks_are_counted(g: &Gst, dir: &Path) {
@@ -294,7 +455,7 @@ fn tracks_are_counted(g: &Gst, dir: &Path) {
         let (came, why, used) = g.plays(&at("many.mkv"), PLAYING);
         let decoders = (FILMS.load(Ordering::SeqCst), SOUNDS.load(Ordering::SeqCst));
         assert_eq!(came, is_fine, "{films} {sounds} {texts}: {why:?} {decoders:?} {used:?}");
-        assert!(is_fine || why.is_some_and(|why| why.contains("many")), "{why:?}");
+        assert!(is_fine || why.as_ref().is_some_and(|why| why.contains("many")), "{why:?}");
         assert!(decoders.0 <= 1 && decoders.1 <= 8, "{decoders:?}");
         assert!(peak() < before + 100, "{} MB, {before} before", peak());
     }
@@ -345,7 +506,7 @@ fn size_headers_are_read(g: &Gst, dir: &Path) {
         std::fs::write(at("two.h264"), film).unwrap();
         let before = peak();
         let (_, why, _) = g.plays(&at("two.h264"), PLAYING);
-        assert!(why.is_some_and(|why| why.contains("large")), "{name}: {why:?}");
+        assert!(why.as_ref().is_some_and(|why| why.contains("large")), "{name}: {why:?}");
         assert!(peak() < before + 100, "{} MB, {before} before", peak());
     }
 }

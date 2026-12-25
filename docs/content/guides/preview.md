@@ -57,6 +57,28 @@ its zoom and its playback. If the item is gone, the one now in its place becomes
 An app with a long list can hand over only the items around the current one and set
 `set_place(Some((3, 120)))` for the footer.
 
+## A picture of a video
+
+`nd::preview::poster` takes one picture of a video, for a thumbnail, a message or an item's
+`stand_in`:
+
+<!-- docs:snippet examples/preview/src/lib.rs#poster -->
+
+It is the key frame nearest to the time you give, or the first frame at zero, turned upright and
+scaled to fit the side you give, 4096 pixels at the most. `Poster` has the pixels as RGBA, the size
+of the video and its duration. `poster.image(key)` is an `ImageSource` for `image()`.
+
+- The call returns at once, and the closure runs on the UI thread. Drop the `PosterTask` to give up.
+- nd keeps nothing. Keep the picture yourself, by the file's path and its time of change.
+- Three videos are read at a time, and the others wait. Ask for what is on screen.
+- On a thread of your own, `nd_preview::poster` does the same and blocks.
+
+The helper decodes the video, in the sandbox [below](#files-from-strangers) and with the limits that
+hold for playback. It uses no graphics card. A video that is too large, holds too many tracks or
+can't be read within 15 seconds gives a `Trouble`. The helper finds GStreamer's plugins where the
+app does, by the same `GST_PLUGIN_*` variables, and keeps its registry in the app's cache folder. This works on Linux. On macOS, Windows and the web
+the answer is `Trouble::Unsupported`.
+
 ## Events and actions
 
 The preview does nothing to files. It tells the app what the user asked for:
@@ -133,9 +155,9 @@ Animated AVIF shows its first frame. Office documents and EPUB have no preview. 
 The preview is safe to point at a file that came from someone else, such as an attachment:
 
 - A second process, the helper, reads the file: pictures of every format, PDF files, fonts,
-  archives, a song's tags, text, Markdown, and tables. It has a memory limit and a deadline, and it
-  ends when the item changes. If it fails, the preview says why, and offers **Try again** where that
-  can help.
+  archives, a song's tags, a video's poster, text, Markdown, and tables. It has a memory limit and a
+  deadline, and it ends when the item changes. If it fails, the preview says why, and offers **Try
+  again** where that can help.
 - The helper runs in a sandbox. It gets the one file, already open, and can't open another of the
   user's, connect to anything, or start a program. It sees none of the app's own environment
   variables. On Linux that is seccomp and Landlock, on macOS a sandbox profile, and on Windows an
@@ -157,10 +179,12 @@ a picture is. On the web everything runs in the page.
 **Video and audio are not sandboxed.** They play in the platform's player, inside the app's own
 process and with the app's rights, and a video or a song opens as soon as it shows, before anyone
 presses play. On Linux GStreamer gets only its plugins for common formats: MP4 and MOV, Matroska and
-WebM, AVI, Ogg, FLV, MPEG, MP3, AAC, FLAC, Opus, Vorbis, WAV and AIFF, with H.264, HEVC, VP8, VP9,
-AV1 and MPEG-4 video. It plays no picture larger than 8192 by 4352, refuses a
-file with more than 64 tracks, and does not draw the subtitles inside a file. An app that shows files
-from strangers and must not trust a media decoder can hand those files over without a preview.
+WebM, AVI, Ogg, FLV, MPEG, MP3, AAC, FLAC, Opus, Vorbis, WAV, AIFF, AMR and CAF, with H.264, HEVC,
+VP8, VP9, AV1 and MPEG-4 video. It plays no picture larger than 8192 by 4352, refuses a file with
+more than 64 tracks, and does not draw the subtitles inside a file. CAF plays with Opus, AAC or
+uncompressed sound in it, up to 8 channels. AMR plays from a file of its own, and stays silent as
+the sound of a video. An app that shows files from strangers and must not trust a media decoder can
+hand those files over without a preview.
 
 The helper is the app's own executable, started again. `Application::run` handles that. What `main`
 does before that call runs in the helper too, so do what must happen once inside `run`.
