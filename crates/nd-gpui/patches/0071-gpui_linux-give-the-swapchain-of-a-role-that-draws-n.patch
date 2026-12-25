@@ -1,14 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
 Date: Fri, 25 Dec 2026 00:52:19 +0000
-Subject: [PATCH 71/71] gpui_linux: give the swapchain of a role that draws
- nothing back
+Subject: [PATCH] gpui_linux: give the swapchain of a role that draws nothing
+ back
 
 ---
  crates/gpui/src/window.rs                     |  3 ++
- crates/gpui_linux/src/linux/wayland/client.rs | 27 ++++++++++++++--
- crates/gpui_linux/src/linux/wayland/window.rs | 32 ++++++++++++++++---
- 3 files changed, 55 insertions(+), 7 deletions(-)
+ crates/gpui_linux/src/linux/wayland/client.rs | 27 +++++++++++--
+ crates/gpui_linux/src/linux/wayland/window.rs | 39 ++++++++++++++++---
+ 3 files changed, 61 insertions(+), 8 deletions(-)
 
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
 index 7d941d43fa..a4049c23e5 100644
@@ -84,7 +84,7 @@ index 770a8f9e0e..612cce230f 100644
          self.0.upgrade().unwrap().borrow().serial_tracker.get(kind)
      }
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index eb7366d00a..8631f4cb01 100644
+index eb7366d00a..e82aebb14a 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -77,9 +77,9 @@ pub(crate) struct Callbacks {
@@ -117,7 +117,25 @@ index eb7366d00a..8631f4cb01 100644
              tiling: Tiling::default(),
              window_bounds: options.bounds,
              in_progress_configure: None,
-@@ -1940,7 +1943,7 @@ impl WaylandWindowStatePtr {
+@@ -1030,11 +1033,16 @@ impl WaylandWindowState {
+     }
+ 
+     /// Whether the window waits to be visible before it draws again: it is hidden and has no
+-    /// swapchain, before its first frame or after `release_hidden_swapchain`.
++    /// swapchain, before its first frame or after `release_hidden_swapchain`. One that had none
++    /// because it was at rest draws for as long as any other after it was hidden.
+     fn is_dormant(&self) -> bool {
+         self.visibility == WindowVisibility::Hidden
+             && !self.prewarmed
+             && self.can_go_without_buffer()
++            && (!self.presentation.has_presented()
++                || self
++                    .hidden_since
++                    .is_some_and(|since| since.elapsed() >= UNUSED_SWAPCHAIN_LIFETIME))
+             && self
+                 .renderer
+                 .as_ref()
+@@ -1940,7 +1948,7 @@ impl WaylandWindowStatePtr {
              || !state.can_go_without_buffer()
              || state
                  .hidden_since
@@ -126,7 +144,7 @@ index eb7366d00a..8631f4cb01 100644
          {
              return;
          }
-@@ -1953,6 +1956,22 @@ impl WaylandWindowStatePtr {
+@@ -1953,6 +1961,22 @@ impl WaylandWindowStatePtr {
          }
      }
  
@@ -149,7 +167,7 @@ index eb7366d00a..8631f4cb01 100644
      // Returns `true` if the popup should be closed.
      pub fn handle_popup_event(&self, event: xdg_popup::Event) -> bool {
          match event {
-@@ -2722,6 +2741,11 @@ impl PlatformWindow for WaylandWindow {
+@@ -2722,6 +2746,11 @@ impl PlatformWindow for WaylandWindow {
          if renderer.draw(scene) {
              state.presentation = PresentationState::Presented;
              self.0.frame_loop.set(FrameLoop::AwaitingCallback);

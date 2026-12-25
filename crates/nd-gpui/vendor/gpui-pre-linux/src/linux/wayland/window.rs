@@ -1033,11 +1033,16 @@ impl WaylandWindowState {
     }
 
     /// Whether the window waits to be visible before it draws again: it is hidden and has no
-    /// swapchain, before its first frame or after `release_hidden_swapchain`.
+    /// swapchain, before its first frame or after `release_hidden_swapchain`. One that had none
+    /// because it was at rest draws for as long as any other after it was hidden.
     fn is_dormant(&self) -> bool {
         self.visibility == WindowVisibility::Hidden
             && !self.prewarmed
             && self.can_go_without_buffer()
+            && (!self.presentation.has_presented()
+                || self
+                    .hidden_since
+                    .is_some_and(|since| since.elapsed() >= UNUSED_SWAPCHAIN_LIFETIME))
             && self
                 .renderer
                 .as_ref()
