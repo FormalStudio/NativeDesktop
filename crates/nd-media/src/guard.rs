@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use libloading::Library;
 
-use crate::sizes::Reader;
+use crate::sizes::{Reader, TOO_LARGE as ANY_SIZE};
 
 type Object = *mut c_void;
 type Handler = unsafe extern "C" fn();
@@ -715,7 +715,7 @@ unsafe extern "C" fn measured(_: Object, info: *mut c_void, watch: *mut c_void) 
             let caps = api.caps_set(info);
             if !caps.is_null() {
                 let mut new = api.reader(caps);
-                largest = if api.is_too_large(caps) { i64::MAX } else { new.largest(&[]) };
+                largest = if api.is_too_large(caps) { ANY_SIZE } else { new.largest(&[]) };
                 // Only a file that is a bare stream of AV1 comes in the layout without lengths.
                 if api.format(caps) == "video/x-av1" {
                     let layout = read((api.string)((api.structure)(caps, 0), c"stream-format".as_ptr()));
@@ -729,7 +729,11 @@ unsafe extern "C" fn measured(_: Object, info: *mut c_void, watch: *mut c_void) 
             watch.state.is_shown.store(true, Ordering::SeqCst);
             let mut read = |buffer| {
                 let bytes = api.bytes(buffer);
-                let reader = reader.as_mut()?;
+                // Of a format nothing told of.
+                let Some(reader) = reader.as_mut() else {
+                    largest = ANY_SIZE;
+                    return None;
+                };
                 largest = largest.max(reader.largest(&bytes));
                 reader.index(&bytes).filter(|_| watch.is_libvpx)
             };
