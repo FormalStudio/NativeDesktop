@@ -7,6 +7,9 @@ pub(crate) struct Reader {
     codec: Codec,
     /// Bytes of the length in front of each NAL unit. `None` in a stream of start codes.
     framed: Option<usize>,
+    /// There is no record of those lengths, or start codes came in their place, so a decoder looks for
+    /// start codes whatever the caps say.
+    is_vague: bool,
     /// What an MPEG-2 sequence extension adds to.
     base: (i64, i64),
     sequence: Option<Sequence>,
@@ -42,13 +45,14 @@ impl Reader {
             "video/x-av1" => Codec::Av1,
             _ => Codec::Other,
         };
-        let mut reader = Self { codec, framed: None, base: (0, 0), sequence: None, largest: 0 };
+        let mut reader = Self { codec, framed: None, is_vague: false, base: (0, 0), sequence: None, largest: 0 };
         match codec {
             Codec::H264 | Codec::H265 => {
                 reader.framed = reader.record(private);
                 if reader.framed.is_none() {
                     reader.units(private);
                     reader.framed = (layout != "byte-stream").then_some(4);
+                    reader.is_vague = true;
                 }
             }
             Codec::Av1 => reader.obus(private.get(4..).unwrap_or_default()),
@@ -86,8 +90,9 @@ impl Reader {
             }
             Codec::Jpeg => {
                 for at in data.windows(10) {
+                    // F7 is that of JPEG-LS, which libavcodec reads as well.
                     let is_frame =
-                        at[0] == 0xff && matches!(at[1], 0xc0..=0xcf) && !matches!(at[1], 0xc4 | 0xc8 | 0xcc);
+                        at[0] == 0xff && matches!(at[1], 0xc0..=0xcf | 0xf7) && !matches!(at[1], 0xc4 | 0xc8 | 0xcc);
                     if is_frame && usize::from(at[2]) << 8 | usize::from(at[3]) == 8 + 3 * usize::from(at[9]) {
                         let side = |i: usize| i64::from(u16::from_be_bytes([at[i], at[i + 1]]));
                         self.found(side(5), side(7));
@@ -151,14 +156,18 @@ impl Reader {
 
     fn access_unit(&mut self, data: &[u8]) {
         // libavcodec takes what starts with a start code for a stream of them, whatever it was told.
-        if self.framed.is_none() || matches!(data, [0, 0, 0, 0 | 1, ..] | [0, 0, 1, ..]) {
+        self.is_vague |= matches!(data, [0, 0, 0, 0 | 1, ..] | [0, 0, 1, ..]);
+        if self.is_vague {
             self.units(data);
         }
         let Some(size) = self.framed else { return };
         self.framed_units(data, size);
         // It also reads a decoder record in place of a picture.
         if self.codec == Codec::H264 && data.len() > 6 && data[0] == 1 && data[2] == 0 && data[4] & 0xfc == 0xfc {
-            self.record(data);
+            // One that changes the length of the lengths leaves two ways to read what follows.
+            if self.record(data) != Some(size) {
+                self.largest = i64::MAX;
+            }
         }
     }
 
@@ -714,6 +723,16 @@ mod tests {
         };
         assert_eq!(of("video/x-h264", 0, "avc", &record(&[&small]), &[]), 64 * 64);
         assert_eq!(of("video/x-h264", 0, "avc", &record(&[&large, &small]), &[]), LARGE);
+        // The same, and lengths of one byte from there on.
+        let mut other = record(&[&small]);
+        other[4] = 0xfc;
+        assert_eq!(of("video/x-h264", 0, "avc", &record(&[&small]), &other), i64::MAX);
+        // No record at all where the caps promise one.
+        let late = [&[9, 0x10][..], &stream(std::slice::from_ref(&large))].concat();
+        assert_eq!(of("video/x-h264", 0, "avc", &[0, 0], &late), LARGE);
+        let mut reader = Reader::new("video/x-h264", 0, "avc", &record(&[&small]));
+        reader.largest(&stream(std::slice::from_ref(&small)));
+        assert_eq!(reader.largest(&late), LARGE);
         let two = [&(large.len() as u16).to_be_bytes()[..], &large].concat();
         assert_eq!(of("video/x-h264", 0, "avc", &record(&[&small]), &two), LARGE);
         assert_eq!(of("video/x-h264", 0, "avc", &record(&[&small]), &record(&[&large])), LARGE);
@@ -735,11 +754,14 @@ mod tests {
         let vol = vol.put(1, 0).put(1, 1).put(13, 8000).put(1, 1).put(13, 8176).put(1, 1).bytes(&[0, 0, 1, 0x20]);
         assert_eq!(of("video/x-xvid", 0, "", &[], &vol), 8000 * 8176);
         assert_eq!(of("video/mpeg", 4, "", &vol, &[]), 8000 * 8176);
-        let jpeg = |side: u16| {
+        let jpeg = |marker: u8, side: u16| {
             let [a, b] = side.to_be_bytes();
-            [&[0xff, 0xc2, 0, 17, 8, a, b, a, b, 3][..], &[0; 9]].concat()
+            [&[0xff, marker, 0, 17, 8, a, b, a, b, 3][..], &[0; 9]].concat()
         };
-        assert_eq!(of("image/jpeg", 0, "", &[], &[jpeg(64), jpeg(20_000), jpeg(64)].concat()), 20_000 * 20_000);
+        for marker in [0xc2, 0xf7] {
+            let film = [jpeg(0xc0, 64), jpeg(marker, 20_000), jpeg(0xc0, 64)].concat();
+            assert_eq!(of("image/jpeg", 0, "", &[], &film), 20_000 * 20_000);
+        }
         let vp8 = [0x10, 0, 0, 0x9d, 1, 0x2a, 0xff, 0x3f, 0xff, 0x3f];
         assert_eq!(of("video/x-vp8", 0, "", &[], &vp8), 16383 * 16383);
     }
