@@ -96,14 +96,22 @@ pub(crate) fn pointer_position(
     if let Some(surface) = surface {
         input.focused = Some(surface.clone());
     }
-    input
-        .focused
-        .as_ref()
-        .and_then(|id| input.surfaces.get(id))
+    match input.focused.clone() {
+        Some(surface) => position + surface_origin(state, &surface),
+        None => position,
+    }
+}
+
+/// Where a surface's own coordinates begin in its window.
+pub(crate) fn surface_origin(state: &WaylandClientState, surface: &ObjectId) -> Point<Pixels> {
+    state
+        .fast_composition_input_surfaces
+        .surfaces
+        .get(surface)
         .and_then(|surface| surface.native.as_ref()?.upgrade())
-        .map_or(position, |native| {
+        .map_or(Point::default(), |native| {
             let native = native.borrow();
-            position + native.bounds.to_pixels(native.scale.get()).origin
+            native.bounds.to_pixels(native.scale.get()).origin
         })
 }
 

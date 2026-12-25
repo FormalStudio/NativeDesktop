@@ -826,6 +826,15 @@ pub(crate) fn tab_bar_at(
                     }
                 })
                 .when(bar.menus, |e| e.on_mouse_down(MouseButton::Right, menu_press(&on_input, i)))
+                // A Fluent strip scrolls with the finger.
+                .when(fluent.is_none(), |e| {
+                    e.on_scroll(|event, _, cx| {
+                        if crate::window_handle::finger_drags(event) {
+                            cx.stop_propagation();
+                            crate::window_handle::keep(cx);
+                        }
+                    })
+                })
                 .when_some(tab.closable.then_some(()), |e, ()| {
                     e.on_mouse_down(MouseButton::Middle, |_, _, cx| crate::window_handle::keep(cx))
                         .on_mouse_up(MouseButton::Middle, move |_, window, cx| on_input(BarInput::Close(i), window, cx))
@@ -946,17 +955,10 @@ pub(crate) fn tab_bar_at(
             .on_mouse_down(MouseButton::Left, crate::window_handle::press_bar)
             .child(crate::window_handle::window_handle());
     } else if bar.drag_region {
-        bar_row = bar_row.window_control_area(WindowControlArea::Drag).on_mouse_down(
-            MouseButton::Left,
-            |event: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                if event.click_count >= 2 {
-                    window.zoom_window();
-                } else {
-                    crate::render::start_window_move(window);
-                }
-            },
-        );
+        bar_row = bar_row
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, crate::render::press_title_bar)
+            .on_scroll(crate::render::pan_title_bar);
     }
     measured(bar_row, sink.as_ref(), |l, r| l.bar = Some(r))
 }

@@ -1311,6 +1311,7 @@ impl Inner {
                         .child(crate::window_handle::window_handle())
                 } else {
                     bar.on_mouse_down(gpui::MouseButton::Left, crate::render::press_title_bar)
+                        .on_scroll(crate::render::pan_title_bar)
                 }
             })
             .child(div().min_w_0().truncate().when(!window.is_window_active(), |d| d.opacity(0.5)).child(title))

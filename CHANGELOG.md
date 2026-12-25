@@ -813,6 +813,9 @@ and the one it moves to.
 - `tab_strip` with `TabStyle::Strip` on GPUI backends: the strip is the header's surface and the
   selected tab takes the content's surface and joins the content below it, with the bottom line
   under the other tabs only. A group window's own tab bar keeps libadwaita's look.
+- Touch works on Wayland: a tap clicks, a drag scrolls, a finger on a title bar moves its window and a
+  double tap there is a double click, and a menu can be opened with one.
+- Hebrew points and Arabic vowel signs sit on their letters on Linux.
 
 ## v0.6.1
 

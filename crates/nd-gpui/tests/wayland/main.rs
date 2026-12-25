@@ -3,18 +3,19 @@
 //! lavapipe does (`VK_DRIVER_FILES`), so it shows nothing and needs no GPU.
 #![cfg(all(target_os = "linux", not(feature = "fast")))]
 
+#[allow(dead_code)]
 mod compositor;
+mod harness;
 
 use std::cell::{Cell, RefCell};
-use std::process::Command;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use compositor::Compositor;
+use harness::{alone, app, sleep, until};
 use nd_gpui::gpui::{
-    AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, IntoElement, Pixels, QuitMode, Render, Rgba,
-    Size, Styled as _, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, WindowVisibility, div, px, rgb,
-    size,
+    AnyWindowHandle, AppContext as _, AsyncApp, Bounds, Context, IntoElement, Pixels, Render, Rgba, Size, Styled as _,
+    Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, WindowVisibility, div, px, rgb, size,
 };
 use nd_gpui::gpui_linux::{SurfaceRoleEvents, SurfaceRoleObject, surface_role};
 use wayland_client::Proxy as _;
@@ -24,61 +25,6 @@ const GREEN: [u8; 3] = [0, 255, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
 /// Past the 10 seconds a hidden window keeps its swapchain.
 const PAST_RELEASE: Duration = Duration::from_millis(11_500);
-
-/// Runs `test` in a process of its own, as an application has one connection, named by the
-/// environment, and one main thread.
-fn alone(name: &str, test: impl FnOnce(Compositor)) {
-    const CHILD: &str = "ND_WAYLAND_TEST_SOCKET";
-    if std::env::var_os(CHILD).is_none() {
-        let output = Command::new(std::env::current_exe().expect("this test"))
-            .args([name, "--exact", "--nocapture"])
-            .env(CHILD, "1")
-            .output()
-            .expect("the test's process");
-        let text = [output.stdout, output.stderr].concat();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&text));
-        return;
-    }
-    let (compositor, socket) = Compositor::start();
-    let socket = std::os::fd::IntoRawFd::into_raw_fd(socket);
-    // SAFETY: the process runs this one test, and nothing reads the environment beside it.
-    unsafe {
-        std::env::set_var("WAYLAND_SOCKET", socket.to_string());
-        std::env::set_var("WAYLAND_DISPLAY", "the-socket-counts");
-        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
-        std::env::remove_var("DISPLAY");
-    }
-    test(compositor);
-}
-
-fn app(name: &str, test: impl AsyncFnOnce(Compositor, &mut AsyncApp) + 'static) {
-    alone(name, |compositor| {
-        let finished = Rc::new(Cell::new(false));
-        let done = finished.clone();
-        nd_gpui::gpui_platform::application().run(move |cx: &mut App| {
-            cx.set_quit_mode(QuitMode::Explicit);
-            cx.spawn(async move |cx| {
-                test(compositor, cx).await;
-                done.set(true);
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        });
-        assert!(finished.get(), "the application quit before the test was done");
-    });
-}
-
-async fn sleep(cx: &AsyncApp, time: Duration) {
-    cx.background_executor().timer(time).await;
-}
-
-async fn until(cx: &AsyncApp, what: &str, mut condition: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !condition() {
-        assert!(start.elapsed() < Duration::from_secs(30), "never happened: {what}");
-        sleep(cx, Duration::from_millis(5)).await;
-    }
-}
 
 struct Fill(Rgba);
 
