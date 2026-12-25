@@ -108,7 +108,7 @@ fn notifications(live: bool, shown: &Log<Notified>) -> Connection {
 
 #[derive(Clone, Debug)]
 enum JobCall {
-    Request { app: String, capabilities: i32, hints: Hints },
+    Request { sender: String, app: String, capabilities: i32, hints: Hints },
     Update(Hints),
     Terminate(u32),
 }
@@ -124,11 +124,13 @@ impl Jobs {
         app: String,
         capabilities: i32,
         hints: Hints,
+        #[zbus(header)] header: zbus::message::Header<'_>,
         #[zbus(object_server)] objects: &zbus::ObjectServer,
     ) -> OwnedObjectPath {
         let path = {
             let mut calls = self.0.lock().unwrap();
-            calls.push(JobCall::Request { app, capabilities, hints });
+            let sender = header.sender().unwrap().to_string();
+            calls.push(JobCall::Request { sender, app, capabilities, hints });
             OwnedObjectPath::try_from(format!("/jobs/JobView_{}", calls.len())).unwrap()
         };
         objects.at(&path, Job(self.0.clone())).await.unwrap();
@@ -232,7 +234,7 @@ fn activities_reach_each_kind_of_desktop_and_come_back_with_it() {
         let calls = job_log.lock().unwrap();
         (calls.len() >= 2).then(|| calls.clone())
     });
-    let [JobCall::Request { app, capabilities, hints }, JobCall::Update(update)] = &calls[..] else {
+    let [JobCall::Request { app, capabilities, hints, .. }, JobCall::Update(update)] = &calls[..] else {
         panic!("{calls:?}")
     };
     assert_eq!((app.as_str(), *capabilities), (APP_ID, 3));
@@ -243,9 +245,15 @@ fn activities_reach_each_kind_of_desktop_and_come_back_with_it() {
     assert_eq!(*update["totalBytes"], Value::from(100u64));
     eventually("the bar goes", || (!docked()?.2).then_some(()));
     assert_eq!(reach(), ActivityReach::Progress);
-    // Anyone on the bus can send a signal, and only Plasma's counts.
+    // Only Plasma's signals count, whether another sends to everyone or to the app alone.
     let stranger = Connection::session().unwrap();
-    stranger.emit_signal(None::<()>, "/jobs/JobView_1", "org.kde.JobViewV3", "cancelRequested", &()).unwrap();
+    let app = job_log.lock().unwrap().iter().find_map(|c| match c {
+        JobCall::Request { sender, .. } => Some(sender.clone()),
+        _ => None,
+    });
+    for to in [None, app.as_deref()] {
+        stranger.emit_signal(to, "/jobs/JobView_1", "org.kde.JobViewV3", "cancelRequested", &()).unwrap();
+    }
     assert_eq!(reach(), ActivityReach::Progress);
     for (signal, action) in
         [("suspendRequested", "pause"), ("resumeRequested", "resume"), ("cancelRequested", "cancel")]

@@ -116,6 +116,8 @@ struct Running {
 struct Bus {
     conn: Connection,
     signals: Vec<MessageStream>,
+    /// Who has each server's name now: the only sender whose signals count.
+    owners: HashMap<&'static str, String>,
     route: Route,
     /// Whether the server of `route` has its name. While it does not, updates are kept for its
     /// return.
@@ -157,7 +159,6 @@ impl Bus {
         let rules = [
             owner(NOTIFICATIONS)?,
             owner(JOBS)?,
-            // The bus holds back what others broadcast in a server's name.
             signal().sender(NOTIFICATIONS)?.interface(NOTIFICATIONS)?.path(NOTIFICATIONS_PATH)?.build(),
             signal().sender(JOBS)?.interface(JOB)?.build(),
         ];
@@ -165,27 +166,37 @@ impl Bus {
         for rule in rules {
             signals.push(MessageStream::for_match_rule(rule, &conn, None).await?);
         }
-        let mut bus = Self { conn, signals, route: Route::Launcher, up: true };
-        bus.find_route().await?;
+        let mut bus = Self { conn, signals, owners: HashMap::new(), route: Route::Launcher, up: true };
+        let names = zbus::fdo::DBusProxy::new(&bus.conn).await?;
+        for server in [NOTIFICATIONS, JOBS] {
+            match names.get_name_owner(BusName::try_from(server)?).await {
+                Ok(owner) => _ = bus.owners.insert(server, owner.to_string()),
+                Err(zbus::fdo::Error::NameHasNoOwner(_)) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        bus.find_route().await;
         Ok(bus)
     }
 
-    async fn has_owner(&self, name: &str) -> zbus::Result<bool> {
-        let name = BusName::try_from(name)?;
-        Ok(zbus::fdo::DBusProxy::new(&self.conn).await?.name_has_owner(name).await?)
+    /// Whether the signal comes from who has the name `from`. A signal sent to this connection alone
+    /// passes no match rule, so the rules above do not keep others' out.
+    fn is_from(&self, from: &str, signal: &Message) -> bool {
+        let header = signal.header();
+        let sender = header.sender().map(|s| s.as_str());
+        sender.is_some() && sender == self.owners.get(from).map(String::as_str)
     }
 
     /// Asks no server that does not run, since the question would start it.
-    async fn find_route(&mut self) -> zbus::Result<()> {
-        self.route = if self.has_owner(NOTIFICATIONS).await? && self.is_live().await {
+    async fn find_route(&mut self) {
+        self.route = if self.owners.contains_key(NOTIFICATIONS) && self.is_live().await {
             Route::Live
-        } else if self.has_owner(JOBS).await? {
+        } else if self.owners.contains_key(JOBS) {
             Route::Job
         } else {
             Route::Launcher
         };
         self.up = true;
-        Ok(())
     }
 
     async fn is_live(&self) -> bool {
@@ -343,10 +354,17 @@ impl Worker {
         let header = signal.header();
         let member = header.member().map(|m| m.as_str()).unwrap_or_default();
         if member == "NameOwnerChanged" {
+            if header.sender().is_none_or(|s| s != "org.freedesktop.DBus") {
+                return;
+            }
             let Ok((name, _, owner)) = signal.body().deserialize::<(String, String, String)>() else { return };
             return self.owner_changed(bus, &name, &owner).await;
         }
-        if header.interface().is_some_and(|i| i == JOB) {
+        let is_job = header.interface().is_some_and(|i| i == JOB);
+        if !bus.is_from(if is_job { JOBS } else { NOTIFICATIONS }, signal) {
+            return;
+        }
+        if is_job {
             let job = |r: &Running| matches!((&r.shown, header.path()), (Shown::Job(job), Some(p)) if **job == *p);
             let action = match member {
                 "cancelRequested" => "cancel",
@@ -379,6 +397,12 @@ impl Worker {
     }
 
     async fn owner_changed(&mut self, bus: &mut Bus, name: &str, owner: &str) {
+        let Some(name) = [NOTIFICATIONS, JOBS].into_iter().find(|n| *n == name) else { return };
+        if owner.is_empty() {
+            bus.owners.remove(name);
+        } else {
+            bus.owners.insert(name, owner.into());
+        }
         let server = match bus.route {
             Route::Live => Some(NOTIFICATIONS),
             Route::Job => Some(JOBS),
@@ -404,9 +428,7 @@ impl Worker {
         if !bus.up && bus.route == Route::Live && name == JOBS {
             return;
         }
-        if bus.find_route().await.is_err() {
-            return;
-        }
+        bus.find_route().await;
         let ids: Vec<ActivityId> = self.running.keys().cloned().collect();
         for id in ids {
             let _ = self.show(bus, &id).await;
