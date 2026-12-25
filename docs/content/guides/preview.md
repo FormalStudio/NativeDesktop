@@ -76,8 +76,8 @@ of the video and its duration. `poster.image(key)` is an `ImageSource` for `imag
 The helper decodes the video, in the sandbox [below](#files-from-strangers) and with the limits that
 hold for playback. It uses no graphics card. A video that is too large, holds too many tracks or
 can't be read within 15 seconds gives a `Trouble`. The helper finds GStreamer's plugins where the
-app does, by the same `GST_PLUGIN_*` variables, and keeps its registry in the app's cache folder. This works on Linux. On macOS, Windows and the web
-the answer is `Trouble::Unsupported`.
+app does, by the same `GST_PLUGIN_*` variables, and keeps its registry in the app's cache folder.
+This works on Linux. On macOS, Windows and the web the answer is `Trouble::Unsupported`.
 
 ## Events and actions
 
@@ -186,5 +186,7 @@ uncompressed sound in it, up to 8 channels. AMR plays from a file of its own, an
 the sound of a video. An app that shows files from strangers and must not trust a media decoder can
 hand those files over without a preview.
 
-The helper is the app's own executable, started again. `Application::run` handles that. What `main`
-does before that call runs in the helper too, so do what must happen once inside `run`.
+The helper is the app's own executable, started again, and `Application::new` takes over in it. What
+`main` does before that call runs in the helper too, so make the `Application` first. A thread that
+was started earlier, a tokio runtime's for example, can end the helper, and the file it was reading
+doesn't show.

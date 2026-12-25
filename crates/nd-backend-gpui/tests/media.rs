@@ -16,11 +16,11 @@ use std::time::Duration;
 use nd_backend_gpui::GpuiHost;
 use nd_components::forms::{PastedImage, TextChanged, TextSubmitted, text_area};
 use nd_components::{
-    Attachment, BubbleSide, ChatMessage, ComposerEvent, Draft, Icon, ImageFit, ImageLoaded, ImageSource, ImageZoomed,
-    LyricClicked, LyricLine, Lyrics, LyricsFollowChanged, NowPlaying, Person, PlaybackClock, Reaction, RunPosition,
-    SeekPhase, Seeked, ShelfArrows, ShelfHandle, ShelfScrolled, TransportLayout, ZoomTo, avatar, avatar_group,
-    chat_bubble, chat_row, composer, icon_button, image, image_placeholder, image_view, lyrics_view, player_bar,
-    seek_bar, shelf,
+    Attachment, BubbleSide, ChatMessage, ComposerEvent, Draft, Icon, ImageFailed, ImageFit, ImageLoaded, ImageSource,
+    ImageZoomed, LyricClicked, LyricLine, Lyrics, LyricsFollowChanged, NowPlaying, Person, PlaybackClock, Reaction,
+    RunPosition, SeekPhase, Seeked, ShelfArrows, ShelfHandle, ShelfScrolled, TransportLayout, ZoomTo, avatar,
+    avatar_group, chat_bubble, chat_row, composer, icon_button, image, image_placeholder, image_view, lyrics_view,
+    player_bar, seek_bar, shelf,
 };
 use nd_gpui::gpui::{HeadlessAppContext, Modifiers, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase};
 use nd_gpui::gpui::{WindowAppearance, point as gpoint, px as gpx};
@@ -302,6 +302,22 @@ impl Render for Whole {
                 .items_center()
                 .child(div().flex_1().h_full().min_w_0().relative().child(layer.child(picture))),
         )
+    }
+}
+
+/// A picture whose file may not be there yet.
+struct Late {
+    log: Log,
+    path: PathBuf,
+}
+
+impl Render for Late {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let (loaded, failed) = (self.log.clone(), self.log.clone());
+        image(ImageSource::path(&self.path))
+            .size(px(64.))
+            .on_load(move |_: &ImageLoaded, _, _| loaded.borrow_mut().push("loaded".into()))
+            .on_error(move |_: &ImageFailed, _, _| failed.borrow_mut().push("failed".into()))
     }
 }
 
@@ -862,6 +878,30 @@ mod media {
         assert!(rig.take().iter().any(|l| l == "fitted:false"));
     }
 
+    /// A picture whose load failed shows once it can be read, with nothing else changed on screen.
+    pub fn a_picture_that_failed_is_asked_for_again() {
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("late.png");
+        let _ = std::fs::remove_file(&path);
+        let mut cx = headless();
+        let log: Log = Rc::default();
+        let late = Late { log: log.clone(), path: path.clone() };
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("late").size(size(px(100.), px(100.)));
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| late)).id());
+            })
+        });
+        let mut rig = Rig { cx, host, window: window.expect("window"), log, view: Rc::default() };
+        rig.settle_until("the failure", |r| !r.log.borrow().is_empty());
+        std::fs::write(&path, png(8, 8, [0, 255, 0], [0, 255, 0])).expect("png");
+        rig.settle_until("the picture", |r| {
+            r.cx.advance_clock(Duration::from_millis(100));
+            r.log.borrow().len() > 1
+        });
+        assert_eq!(*rig.log.borrow(), ["failed", "loaded"]);
+    }
+
     pub fn image_placeholder_has_its_final_size_and_loads_once() {
         let mut rig = open();
         let b = rig.node("img-test").bounds.expect("laid out");
@@ -1251,6 +1291,7 @@ fn main() {
             "media::an_image_view_zooms_about_the_pointer_and_pans",
             media::an_image_view_zooms_about_the_pointer_and_pans,
         ),
+        ("media::a_picture_that_failed_is_asked_for_again", media::a_picture_that_failed_is_asked_for_again),
         (
             "media::image_placeholder_has_its_final_size_and_loads_once",
             media::image_placeholder_has_its_final_size_and_loads_once,

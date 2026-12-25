@@ -62,7 +62,7 @@ fn work(
             return;
         }
         Err(e) => {
-            let _ = started.send(Err(e));
+            let _ = started.send(Err(format!("{NOT_STARTED}: {e}")));
             return;
         }
     };

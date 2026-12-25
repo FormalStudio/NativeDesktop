@@ -246,6 +246,28 @@ fn a_failure_is_remembered_instead_of_retried_at_once() {
 }
 
 #[test]
+fn what_failed_is_tried_again_soon_and_then_less_often() {
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let counted = fetches.clone();
+    let p = pipeline(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Err("offline".into())
+    });
+    let source = ImageSource::url("https://example.com/later");
+    let request = DecodeRequest::at(source, 8., 8., 1., ImageFit::Cover);
+    assert_eq!(p.retry_in(&request), None);
+    let fail = || {
+        assert_eq!(load(&p, request.clone()).unwrap_err(), "offline");
+        p.retry_in(&request).unwrap()
+    };
+    let first = fail();
+    std::thread::sleep(first);
+    let second = fail();
+    assert_eq!(fetches.load(Ordering::SeqCst), 2);
+    assert!(first <= Duration::from_secs(1) && second > first && second <= Duration::from_secs(4), "{second:?}");
+}
+
+#[test]
 fn memory_evicts_least_recent_but_never_what_was_just_shown() {
     let p = ImagePipeline::new(PipelineConfig {
         memory_budget: 2 * 32 * 32 * 4,

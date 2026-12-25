@@ -35,6 +35,7 @@ unicode-segmentation = "1.13.3"
 ureq = "3.4"
 # Pure-Rust HEIC (iPhone photos); the system libheif and ffmpeg on many distros carry no HEVC.
 heic-rs = "0.1.5"
+tracing = "0.1.44"
 
 # Images on the web come through the page's `fetch`.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
