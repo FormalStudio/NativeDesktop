@@ -1,6 +1,7 @@
 //! Audio playback with a spectrum through GStreamer's `playbin`, loaded with `dlopen` at the
 //! first play so a system without GStreamer still runs: play then answers "audio unavailable".
-//! No GLib main loop runs in an nd app, so each pipeline's bus is popped by its own thread.
+//! No GLib main loop runs in an nd app, so each player has a thread, which opens its source and pops
+//! its pipeline's bus.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
@@ -271,7 +272,7 @@ impl Pipeline {
         }
     }
 
-    fn watch(self: Arc<Self>) {
+    fn watch(&self) {
         let gst = self.gst;
         let mask = MESSAGE_EOS | MESSAGE_ERROR | MESSAGE_STATE_CHANGED | MESSAGE_ELEMENT;
         loop {
@@ -374,29 +375,107 @@ impl Pipeline {
     }
 }
 
+/// A player from the moment it is asked for.
+enum Player {
+    /// Its thread opens the source, which takes a while for some files. What it is told meanwhile
+    /// waits here.
+    Opening(Vec<(AudioControl, Reply<()>)>),
+    Open(Arc<Pipeline>),
+}
+
+type Players = Mutex<HashMap<PlayerId, Player>>;
+
 pub struct Audio {
     events: Mutex<Emitter>,
-    players: Mutex<HashMap<PlayerId, Arc<Pipeline>>>,
+    players: Arc<Players>,
 }
 
 impl Audio {
     pub fn new() -> Self {
-        Self { events: Mutex::new(Emitter::detached()), players: Mutex::default() }
+        Self { events: Mutex::new(Emitter::detached()), players: Arc::default() }
     }
 
     pub fn set_emitter(&self, events: Emitter) {
         *self.events.lock().expect("audio emitter") = events;
     }
 
+    /// Returns at once: the player's own thread opens the source and answers.
     pub fn play(&self, id: PlayerId, options: PlayOptions, reply: Reply<()>) {
-        reply.send(self.start(id, options));
+        let events = self.events.lock().expect("audio emitter").clone();
+        let players = self.players.clone();
+        self.players.lock().expect("audio players").insert(id, Player::Opening(Vec::new()));
+        let started = std::thread::Builder::new()
+            .name(format!("nd-audio-{}", id.0))
+            .spawn(move || run(&players, id, &options, events, reply));
+        if started.is_err() {
+            self.players.lock().expect("audio players").remove(&id);
+        }
     }
 
     pub fn control(&self, id: PlayerId, control: AudioControl, reply: Reply<()>) {
-        reply.send(self.apply(id, control));
+        let mut players = self.players.lock().expect("audio players");
+        let pipeline = match players.get_mut(&id) {
+            None => return reply.err(Error::NotFound),
+            Some(Player::Opening(waiting)) => return waiting.push((control, reply)),
+            Some(Player::Open(pipeline)) => pipeline.clone(),
+        };
+        if control == AudioControl::Stop {
+            players.remove(&id);
+        }
+        drop(players);
+        reply.send(pipeline.apply(control));
     }
+}
 
-    fn start(&self, id: PlayerId, options: PlayOptions) -> Result<()> {
+/// A player's thread, until the player is stopped.
+fn run(players: &Players, id: PlayerId, options: &PlayOptions, events: Emitter, reply: Reply<()>) {
+    let pipeline = match Pipeline::open(id, options, events) {
+        Ok(pipeline) => Arc::new(pipeline),
+        Err(error) => {
+            let player = players.lock().expect("audio players").remove(&id);
+            reply.err(error);
+            if let Some(Player::Opening(waiting)) = player {
+                waiting.into_iter().for_each(|(_, reply)| reply.err(Error::NotFound));
+            }
+            return;
+        }
+    };
+    if pipeline.set_state(STATE_PLAYING) == STATE_CHANGE_FAILURE {
+        let mut track = pipeline.track.lock().expect("audio track");
+        pipeline.fail(&mut track, "playback failed to start".into());
+    }
+    reply.ok(());
+    // In the order it came in: what is told from now on waits behind this too.
+    let mut is_stopped = false;
+    loop {
+        let waiting = {
+            let mut players = players.lock().expect("audio players");
+            match players.get_mut(&id) {
+                Some(Player::Opening(waiting)) if !waiting.is_empty() => std::mem::take(waiting),
+                _ if is_stopped => {
+                    players.remove(&id);
+                    break;
+                }
+                _ => {
+                    players.insert(id, Player::Open(pipeline.clone()));
+                    break;
+                }
+            }
+        };
+        for (control, reply) in waiting {
+            if is_stopped {
+                reply.err(Error::NotFound);
+                continue;
+            }
+            is_stopped = control == AudioControl::Stop;
+            reply.send(pipeline.apply(control));
+        }
+    }
+    pipeline.watch();
+}
+
+impl Pipeline {
+    fn open(id: PlayerId, options: &PlayOptions, events: Emitter) -> Result<Self> {
         let gst = gst()?;
         let playbin =
             gst.make(c"playbin").ok_or_else(|| Error::Platform("audio unavailable: no playbin element".into()))?;
@@ -447,67 +526,49 @@ impl Audio {
         }
         // SAFETY: a pipeline always has a bus; this is a new reference.
         let bus = NonNull::new(unsafe { (gst.element_get_bus)(playbin.as_ptr()) }).expect("playbin has a bus");
-        let pipeline = Arc::new(Pipeline {
+        let pipeline = Self {
             id,
             gst,
             playbin: Handle(playbin),
             guard,
             spectrum: spectrum.map(Handle),
             bus: Handle(bus),
-            events: self.events.lock().expect("audio emitter").clone(),
+            events,
             track: Mutex::default(),
-        });
+        };
         pipeline.set_volume(options.volume);
-
-        let watcher = pipeline.clone();
-        std::thread::Builder::new()
-            .name(format!("nd-audio-{}", id.0))
-            .spawn(move || watcher.watch())
-            .map_err(Error::platform)?;
-        self.players.lock().expect("audio players").insert(id, pipeline.clone());
-        if pipeline.set_state(STATE_PLAYING) == STATE_CHANGE_FAILURE {
-            let mut track = pipeline.track.lock().expect("audio track");
-            pipeline.fail(&mut track, "playback failed to start".into());
-        }
-        Ok(())
+        Ok(pipeline)
     }
 
-    fn apply(&self, id: PlayerId, control: AudioControl) -> Result<()> {
-        let pipeline = if control == AudioControl::Stop {
-            self.players.lock().expect("audio players").remove(&id)
-        } else {
-            self.players.lock().expect("audio players").get(&id).cloned()
-        }
-        .ok_or(Error::NotFound)?;
-        let mut track = pipeline.track.lock().expect("audio track");
+    fn apply(&self, control: AudioControl) -> Result<()> {
+        let mut track = self.track.lock().expect("audio track");
         match control {
             AudioControl::Pause => {
-                pipeline.set_state(STATE_PAUSED);
+                self.set_state(STATE_PAUSED);
                 track.started = true;
-                pipeline.emit(pipeline.state(AudioState::Paused, None));
+                self.emit(self.state(AudioState::Paused, None));
             }
             AudioControl::Resume => {
-                pipeline.set_state(STATE_PLAYING);
+                self.set_state(STATE_PLAYING);
                 track.started = true;
-                pipeline.emit(pipeline.state(AudioState::Playing, None));
+                self.emit(self.state(AudioState::Playing, None));
             }
             AudioControl::Stop => {
-                let event = pipeline.state(AudioState::Stopped, None);
-                pipeline.set_state(STATE_NULL);
+                let event = self.state(AudioState::Stopped, None);
+                self.set_state(STATE_NULL);
                 track.stopped = true;
-                pipeline.emit(event);
+                self.emit(event);
             }
             AudioControl::Seek(to) => {
                 let ns = i64::try_from(to.as_nanos()).unwrap_or(i64::MAX);
                 // SAFETY: a live element.
-                let ok = unsafe {
-                    (pipeline.gst.element_seek_simple)(pipeline.playbin.ptr(), FORMAT_TIME, SEEK_FLUSH_KEY_UNIT, ns)
-                };
+                let ok =
+                    unsafe { (self.gst.element_seek_simple)(self.playbin.ptr(), FORMAT_TIME, SEEK_FLUSH_KEY_UNIT, ns) };
                 if ok == 0 {
                     return Err(Error::Platform(format!("audio: cannot seek to {to:?}")));
                 }
             }
-            AudioControl::SetVolume(volume) => pipeline.set_volume(volume),
+            AudioControl::SetVolume(volume) => self.set_volume(volume),
         }
         Ok(())
     }

@@ -68,6 +68,8 @@ pub use pool::Pool;
 #[doc(hidden)]
 #[cfg(not(target_arch = "wasm32"))]
 pub use process::set_program;
+#[cfg(unix)]
+pub use sys::give;
 #[cfg(target_arch = "wasm32")]
 pub use web::{Helper, Pool};
 

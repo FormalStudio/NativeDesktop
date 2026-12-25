@@ -78,6 +78,20 @@ impl Gst {
         !pipeline.is_null() && self.runs(pipeline, PLAYING, EOS, || false)
     }
 
+    /// Whether a guard hands `file` to a player, which is not run.
+    fn opens(&self, file: &Path) -> bool {
+        // SAFETY: as above.
+        unsafe {
+            let make: extern "C" fn(*const c_char, *const c_char) -> Object =
+                *self.gst.get(b"gst_element_factory_make").unwrap();
+            let unref: extern "C" fn(Object) = *self.gst.get(b"gst_object_unref").unwrap();
+            let playbin = make(c"playbin".as_ptr(), std::ptr::null());
+            let is_open = Guard::open(playbin, file).is_ok();
+            unref(playbin);
+            is_open
+        }
+    }
+
     /// Plays `file` with a guard: whether its first picture or sound came, why it was refused, and
     /// the plugins that read it.
     fn plays(&self, file: &Path, state: c_int) -> (bool, Option<String>, BTreeSet<String>) {
@@ -178,6 +192,9 @@ fn common_films_and_songs_play_and_nothing_else_is_decoded() {
     };
     let dir = tempfile::tempdir().unwrap();
     let at = |name: &str| dir.path().join(name);
+
+    // First, while little has been taken for anything else.
+    long_lists_take_little(g, dir.path());
 
     const TAG: &[u8] = b"ID3\x04\0\0\0\0\0\0";
     let mut scream = [&b"IMPMsong"[..], &[0; 184]].concat();
@@ -289,6 +306,28 @@ fn caf(rate: f64, kind: &[u8; 4], numbers: [u32; 5]) -> Vec<u8> {
     [&b"caff\0\x01\0\0"[..], &chunk(b"desc", 32, &desc)].concat()
 }
 
+/// A CAF lists each packet, and here no two in a row are alike. The app's own process reads it.
+fn long_lists_take_little(g: &Gst, dir: &Path) {
+    let file = dir.join("long.caf");
+    for (count, most, is_fine) in [(4usize << 20, 40, false), (1 << 20, 130, true)] {
+        let counts = [&(count as i64).to_be_bytes()[..], &[0; 16]].concat();
+        let list = [counts, [1, 1, 1, 2].repeat(count / 2)].concat();
+        let sound = [vec![0; 4], vec![0xf8; count]].concat();
+        let parts = [
+            caf(48_000., b"opus", [0, 0, 0, 1, 0]),
+            chunk(b"pakt", list.len() as i64, &list),
+            chunk(b"data", sound.len() as i64, &sound),
+        ];
+        std::fs::write(&file, parts.concat()).unwrap();
+        drop((list, sound, parts));
+        // Has the kernel count the most from here on.
+        std::fs::write("/proc/self/clear_refs", "5").unwrap();
+        let before = peak();
+        assert_eq!(g.opens(&file), is_fine, "{count}");
+        assert!(peak() < before + most, "{count}: {} MB, {before} before", peak());
+    }
+}
+
 fn voices_play(g: &Gst, dir: &Path) {
     let at = |name: &str| dir.join(name);
     let sound = "audiotestsrc num-buffers=80 ! audioconvert ! audioresample";
@@ -363,6 +402,7 @@ fn voices_play(g: &Gst, dir: &Path) {
         ("no sound in it", caf(8000., b"lpcm", plain), false),
         ("65535 channels", [caf(8000., b"lpcm", [2, 131_070, 1, 65_535, 16]), data(told)].concat(), false),
         ("channels past counting", [caf(8000., b"lpcm", [2, 0, 1, u32::MAX, 16]), data(told)].concat(), false),
+        ("bits past counting", [caf(8000., b"lpcm", [2, 2, 1, 8, 0x2000_0000]), data(told)].concat(), false),
         ("a rate past any", [caf(1e300, b"lpcm", plain), data(told)].concat(), false),
         ("a rate that is none", [caf(f64::NAN, b"lpcm", plain), data(told)].concat(), false),
         ("2 GHz", [caf(2e9, b"lpcm", plain), data(told)].concat(), false),

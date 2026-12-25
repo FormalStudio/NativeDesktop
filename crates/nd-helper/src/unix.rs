@@ -1,6 +1,8 @@
 //! Starting a helper and talking to it on Linux and macOS. Questions go over a socket, which a
 //! file can go along with, answers come back over a pipe.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufWriter, IoSlice, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -24,6 +26,18 @@ const STACK: libc::rlim_t = 8 << 20;
 /// app are found, and the language of a message.
 const KEPT: [&str; 4] = ["LANG", "LC_ALL", "LC_CTYPE", "LD_LIBRARY_PATH"];
 
+static GIVEN: Mutex<BTreeMap<&str, Vec<(&str, OsString)>>> = Mutex::new(BTreeMap::new());
+
+/// Has the helpers of `service` that start from now on run with `variables` as well, which other
+/// services' do not get.
+pub fn give(service: &'static str, variables: Vec<(&'static str, OsString)>) {
+    GIVEN.lock().unwrap_or_else(|e| e.into_inner()).insert(service, variables);
+}
+
+fn given(service: &str) -> Vec<(&'static str, OsString)> {
+    GIVEN.lock().unwrap_or_else(|e| e.into_inner()).get(service).cloned().unwrap_or_default()
+}
+
 pub(crate) struct Child {
     id: u32,
     /// Gone once it was waited for, when its number may be another process's.
@@ -44,8 +58,7 @@ pub(crate) fn spawn(
         .arg0("nd-helper")
         .env_clear()
         .envs(KEPT.iter().filter_map(|name| Some((name, std::env::var_os(name)?))))
-        // GStreamer's converters compile themselves as they start, and a confined helper makes no code.
-        .env("ORC_CODE", "backup")
+        .envs(given(args[1]))
         .current_dir("/")
         // A group of its own: the terminal's interrupt is for the app.
         .process_group(0)

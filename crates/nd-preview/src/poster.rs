@@ -1,10 +1,14 @@
 //! One picture of a video, taken in the helper by the same guarded player that shows videos.
 
+#[cfg(target_os = "linux")]
+use std::ffi::OsString;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use nd_components::ImageSource;
 use nd_components::media::{NO_PICTURE, NOT_OPENED};
+#[cfg(target_os = "linux")]
+use nd_core::paths::{app_cache_dir, executable};
 use nd_helper::{Bounds, Message, Pool};
 use serde::{Deserialize, Serialize};
 
@@ -69,11 +73,14 @@ struct Answer {
 /// for a thread that is not the UI's, until it is done or `cancel` ends it. Nothing is kept: the
 /// caller caches what it gets.
 ///
+/// One that was cancelled is [`Trouble::Ended`], which says nothing of the file.
+///
 /// The helper decodes it, in the sandbox and under the limits that hold for playback. An app
 /// without a helper gets none, and neither do macOS, Windows and the web:
 /// [`Trouble::Unsupported`].
 pub fn poster(data: &Data, at: Duration, side: u32, cancel: &Cancel) -> Result<Poster, Trouble> {
-    take(data, at, side.clamp(1, LONGEST), cancel).map_err(|error| Trouble::of(&error))
+    take(data, at, side.clamp(1, LONGEST), cancel)
+        .map_err(|error| if cancel.is_cancelled() { Trouble::Ended } else { Trouble::of(&error) })
 }
 
 fn take(data: &Data, at: Duration, side: u32, cancel: &Cancel) -> Result<Poster, String> {
@@ -81,6 +88,8 @@ fn take(data: &Data, at: Duration, side: u32, cancel: &Cancel) -> Result<Poster,
         return Err(NO_PICTURE.into());
     }
     reader::serve();
+    #[cfg(target_os = "linux")]
+    nd_helper::give(POSTER, variables());
     let _turn = Turn::wait(cancel)?;
     let held = Held::open(data).map_err(|e| format!("{NOT_OPENED}: {e}"))?.ok_or(NO_PICTURE)?;
     let (head, _) = held.head(nd_media::HEAD).map_err(|e| format!("{NOT_OPENED}: {e}"))?;
@@ -101,6 +110,30 @@ fn take(data: &Data, at: Duration, side: u32, cancel: &Cancel) -> Result<Poster,
     }
     let answer = answer?;
     checked(answer.head()?, answer.body, side).ok_or_else(|| "the helper sent no picture".into())
+}
+
+/// What the helper needs to find GStreamer's plugins where the app does. The registry, which is what
+/// GStreamer knows of them, is written again whenever they differ, so the helper has one of its own
+/// and never writes the user's.
+#[cfg(target_os = "linux")]
+fn variables() -> Vec<(&'static str, OsString)> {
+    const PLUGINS: [&str; 6] = [
+        "GST_PLUGIN_PATH",
+        "GST_PLUGIN_PATH_1_0",
+        "GST_PLUGIN_SYSTEM_PATH",
+        "GST_PLUGIN_SYSTEM_PATH_1_0",
+        "GST_PLUGIN_SCANNER",
+        "GST_PLUGIN_SCANNER_1_0",
+    ];
+    let registry = app_cache_dir(&executable()).join("gstreamer.bin");
+    let own = [
+        ("GST_REGISTRY", registry.into_os_string()),
+        // GStreamer's converters compile themselves as they start, and a confined helper makes no
+        // code.
+        ("ORC_CODE", "backup".into()),
+    ];
+    let told = PLUGINS.into_iter().filter_map(|name| Some((name, std::env::var_os(name)?)));
+    told.chain(own).collect()
 }
 
 /// The poster in an answer, when it is one no larger than was asked for.

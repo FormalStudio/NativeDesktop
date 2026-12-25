@@ -32,6 +32,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
+use nd_core::paths::{app_cache_dir, executable};
 use nd_core::time::{Duration, Instant};
 use nd_ui::prelude::SharedString;
 
@@ -402,24 +403,17 @@ impl Default for PipelineConfig {
         Self {
             memory_budget: 64 << 20,
             animation_budget: 48 << 20,
-            disk_dir: Some(nd_core::paths::app_cache_dir(&app_name()).join("images")),
+            disk_dir: Some(app_cache_dir(&executable()).join("images")),
             workers: 3,
             fetch: Arc::new(http_get),
         }
     }
 }
 
-fn app_name() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "nd".into())
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn http_get(url: &str) -> Result<Vec<u8>, String> {
     // Tile servers such as OpenStreetMap's refuse requests that do not name the application.
-    let agent = format!("{} (NativeDesktop/{})", app_name(), env!("CARGO_PKG_VERSION"));
+    let agent = format!("{} (NativeDesktop/{})", executable(), env!("CARGO_PKG_VERSION"));
     let mut response = ureq::get(url).header("User-Agent", &agent).call().map_err(|e| e.to_string())?;
     response.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(|e| e.to_string())
 }

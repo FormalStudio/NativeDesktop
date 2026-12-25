@@ -75,7 +75,8 @@ of the video and its duration. `poster.image(key)` is an `ImageSource` for `imag
 
 The helper decodes the video, in the sandbox [below](#files-from-strangers) and with the limits that
 hold for playback. It uses no graphics card. A video that is too large, holds too many tracks or
-can't be read within 15 seconds gives a `Trouble`. This works on Linux. On macOS, Windows and the web
+can't be read within 15 seconds gives a `Trouble`. The helper finds GStreamer's plugins where the
+app does, by the same `GST_PLUGIN_*` variables, and keeps its registry in the app's cache folder. This works on Linux. On macOS, Windows and the web
 the answer is `Trouble::Unsupported`.
 
 ## Events and actions

@@ -17,8 +17,8 @@ const CHANNELS: u32 = 8;
 const RATES: std::ops::RangeInclusive<u32> = 1000..=384_000;
 /// Chunks in front of the last one that counts.
 const CHUNKS: usize = 1000;
-/// Packets that are listed: a day of AAC or six hours of Opus are fewer.
-const PACKETS: u64 = 4 << 20;
+/// Packets that are listed: about six hours of AAC, or of Opus in the usual packets of 20 ms.
+const PACKETS: u64 = 1 << 20;
 /// Bytes of one, more than AAC with eight channels or the longest packet of Opus has.
 const PACKET: u64 = 64 << 10;
 const COOKIE: u64 = 4096;
@@ -133,11 +133,11 @@ impl Sound {
             table.frames.clear();
         }
         // Those a cut-off recording has.
-        let mut used = 0;
+        let mut used = 0u64;
         let whole = table.sizes.iter().take_while(|n| {
-            let fits = used + u64::from(**n) <= size;
-            used += if fits { u64::from(**n) } else { 0 };
-            fits
+            let with = used.checked_add(u64::from(**n)).filter(|with| *with <= size);
+            used = with.unwrap_or(used);
+            with.is_some()
         });
         let count = whole.count();
         table.sizes.truncate(count);
@@ -178,10 +178,6 @@ impl Sound {
     /// The same for sound that is not packed.
     fn plain(&self, size: u64) -> Option<(Vec<u8>, u64)> {
         let (is_float, is_little) = (self.flags & 1 != 0, self.flags & 2 != 0);
-        let frame = self.channels * self.bits / 8;
-        if self.packet != frame || self.frames != 1 {
-            return None;
-        }
         let name = match (is_float, self.bits) {
             (false, 16) if is_little => b"sowt",
             (false, 16) => b"twos",
@@ -191,6 +187,10 @@ impl Sound {
             (true, 64) => b"fl64",
             _ => return None,
         };
+        let frame = self.channels.checked_mul(self.bits)? / 8;
+        if self.packet != frame || self.frames != 1 {
+            return None;
+        }
         let count = size / u64::from(frame);
         let all = u32::try_from(count).ok().filter(|n| *n > 0)?;
         let piece = u64::from(self.rate / 10).max(count.div_ceil(PIECES));
@@ -205,7 +205,7 @@ impl Sound {
         let order = atom(b"enda", &[&u16::from(is_little).to_be_bytes()]);
         let wave = atom(b"wave", &[&atom(b"frma", &[name]), &order, &atom(&[0; 4], &[])]);
         let entry = self.plain_entry(name, &wave);
-        let used = count * u64::from(frame);
+        let used = count.checked_mul(u64::from(frame))?;
         let sizes = [frame, all].map(u32::to_be_bytes).concat();
         Some((self.head(&entry, &[(all, 1)], &sizes, &runs, &starts, used), used))
     }
@@ -247,29 +247,30 @@ impl Sound {
         size: u64,
     ) -> Vec<u8> {
         let word = |n: u32| n.to_be_bytes();
-        let frames = times.iter().map(|(count, each)| u64::from(*count) * u64::from(*each)).sum::<u64>();
+        let lengths = times.iter().map(|(count, each)| u64::from(*count) * u64::from(*each));
+        let frames = lengths.fold(0, u64::saturating_add);
         let long = u32::try_from(frames).unwrap_or(u32::MAX);
         const SQUARE: [u32; 9] = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000];
         let square = SQUARE.map(word).concat();
         let clock = [word(self.rate), word(long)].concat();
-        let list = |rows: &[Vec<u8>]| [&[0; 4], &word(rows.len() as u32)[..], &rows.concat()].concat();
+        const ONE: [u8; 8] = 1u64.to_be_bytes();
+        let times = table(b"stts", times.iter().map(|(n, each)| [*n, *each]));
+        let runs = table(b"stsc", runs.iter().map(|(first, n)| [*first, *n, 1]));
         let build = |from: u64| {
-            let times: Vec<_> = times.iter().map(|(n, each)| [word(*n), word(*each)].concat()).collect();
-            let runs: Vec<_> = runs.iter().map(|(first, n)| [word(*first), word(*n), word(1)].concat()).collect();
-            let starts: Vec<_> = starts.iter().map(|at| (at + from).to_be_bytes().to_vec()).collect();
-            let table = atom(
+            let starts = starts.iter().map(|at| at + from).map(|at| [(at >> 32) as u32, at as u32]);
+            let tables = atom(
                 b"stbl",
                 &[
-                    &atom(b"stsd", &[&list(&[entry.to_vec()])]),
-                    &atom(b"stts", &[&list(&times)]),
-                    &atom(b"stsc", &[&list(&runs)]),
+                    &atom(b"stsd", &[&ONE, entry]),
+                    &times,
+                    &runs,
                     &atom(b"stsz", &[&[0; 4], sizes]),
-                    &atom(b"co64", &[&list(&starts)]),
+                    &table(b"co64", starts),
                 ],
             );
             let own = atom(b"url ", &[&word(1)]);
-            let data = atom(b"dinf", &[&atom(b"dref", &[&list(&[own])])]);
-            let info = atom(b"minf", &[&atom(b"smhd", &[&[0; 8]]), &data, &table]);
+            let data = atom(b"dinf", &[&atom(b"dref", &[&ONE, &own])]);
+            let info = atom(b"minf", &[&atom(b"smhd", &[&[0; 8]]), &data, &tables]);
             let media = atom(
                 b"mdia",
                 &[
@@ -330,6 +331,18 @@ fn atom(name: &[u8; 4], parts: &[&[u8]]) -> Vec<u8> {
     atom.extend(name);
     parts.iter().for_each(|part| atom.extend(*part));
     atom
+}
+
+/// An atom that lists `rows`, in one piece: there may be a million of them.
+fn table<const N: usize>(name: &[u8; 4], rows: impl ExactSizeIterator<Item = [u32; N]>) -> Vec<u8> {
+    let length = 16 + rows.len() * N * 4;
+    let mut table = Vec::with_capacity(length);
+    table.extend((length as u32).to_be_bytes());
+    table.extend(name);
+    table.extend([0; 4]);
+    table.extend((rows.len() as u32).to_be_bytes());
+    rows.for_each(|row| table.extend(row.iter().flat_map(|n| n.to_be_bytes())));
+    table
 }
 
 /// A descriptor of MPEG-4, with its length in four bytes.

@@ -142,5 +142,5 @@ fn a_poster_nobody_waits_for_is_given_up() {
     let cancel = Cancel::default();
     cancel.cancel();
     let data = Data::Bytes { key: "a".into(), bytes: b"RIFF\0\0\0\0AVI ".to_vec().into() };
-    assert!(poster(&data, Duration::ZERO, 64, &cancel).is_err());
+    assert_eq!(poster(&data, Duration::ZERO, 64, &cancel), Err(Trouble::Ended));
 }

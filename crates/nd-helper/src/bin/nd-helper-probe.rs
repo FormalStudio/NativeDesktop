@@ -70,10 +70,12 @@ fn main() {
     });
     nd_helper::register("mutter", || Box::new(|_| Err("bad\n\u{1b}[31m".repeat(100_000))));
     #[cfg(unix)]
-    nd_helper::register("escape", || {
-        let _ = HOME.set(escape::home());
-        Box::new(|m| Ok(Message::new(&escape::attempt(&m.head::<String>()?), Vec::new())))
-    });
+    for service in ["escape", "escape-given"] {
+        nd_helper::register(service, || {
+            let _ = HOME.set(escape::home());
+            Box::new(|m| Ok(Message::new(&escape::attempt(&m.head::<String>()?), Vec::new())))
+        });
+    }
     nd_helper::enter();
     // An app with a helper at work, for a test to end.
     if let Ok(helper) = nd_helper::Helper::start("sleep", 1 << 30) {
