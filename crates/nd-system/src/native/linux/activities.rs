@@ -157,8 +157,9 @@ impl Bus {
         let rules = [
             owner(NOTIFICATIONS)?,
             owner(JOBS)?,
-            signal().interface(NOTIFICATIONS)?.path(NOTIFICATIONS_PATH)?.build(),
-            signal().interface(JOB)?.build(),
+            // The bus holds back what others broadcast in a server's name.
+            signal().sender(NOTIFICATIONS)?.interface(NOTIFICATIONS)?.path(NOTIFICATIONS_PATH)?.build(),
+            signal().sender(JOBS)?.interface(JOB)?.build(),
         ];
         let mut signals = Vec::new();
         for rule in rules {

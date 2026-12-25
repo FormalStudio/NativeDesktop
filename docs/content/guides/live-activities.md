@@ -32,7 +32,7 @@ An activity has a kind, a title, and optionally:
 | `.progress(..)` | How far it is, see below |
 | `.phase(..)` | `Running`, `Paused`, or `NeedsUser` when it waits for an answer |
 | `.action(id, title)` | A button. The first two show |
-| `.private()` | A locked screen shows only the app's name and the progress |
+| `.private()` | On a locked screen, only the app's name and the progress show. `Live` desktops alone do this |
 
 `ActivityProgress` is a `Fraction`, `Bytes`, a `Step`, or `Working` when there's no measure.
 `Until` and `Since` hold a time, and the desktop counts from there, so a timer needs one call and
@@ -61,6 +61,8 @@ activity's, and it carries the notification's `data`.
 
 - Where there's no place at all, `set` and `end` fail with `Error::Unsupported`, and
   `nd::platform::has(Feature::LiveActivities)` is false. Show the end with `notifications()` there.
+- `.private()` has no effect where `reach()` isn't `Live`. Leave out what a locked screen must not
+  show there.
 - Plasma has only buttons of its own. An action with the id `cancel` becomes its Cancel button,
   and `pause` or `resume` its Pause button, if the activity has them when it starts.
 - A dock has one bar for an app. With several activities it shows their mean.

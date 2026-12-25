@@ -20,7 +20,8 @@ The answer is a `CapturePrivacy`:
 - `Shown`: captures show it, because the app asked for that.
 - `Unsupported`: captures show it, and nd can't change that on this system.
 
-Tell the user that a window is hidden only when the answer is `Hidden`. To ask ahead of time, call
+Tell the user that a window is hidden only when the answer is `Hidden`, and ask once the window is
+open: while it opens, the answer is only what the system can do. To ask ahead of time, call
 `nd::platform::has(Feature::PrivateWindows)`.
 
 ## What it covers

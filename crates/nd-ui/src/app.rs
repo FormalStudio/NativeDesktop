@@ -915,7 +915,8 @@ impl App {
     /// of it, so that an app does not promise what the system does not keep. It takes effect before
     /// the call returns. Popovers and menus are part of the window; a window over it, as a floating
     /// one is, has a setting of its own. The tabs of a drawn group are one window to the system,
-    /// which hides it while any of them is private.
+    /// which hides it while any of them is private. For a window that is still opening the answer
+    /// is what the system can do; ask again once it is open before you promise anything.
     pub fn set_window_private(&mut self, id: WindowId, private: bool) -> crate::CapturePrivacy {
         if !self.windows.contains_key(&id) && !self.opening.contains_key(&id) {
             return crate::CapturePrivacy::Unsupported;

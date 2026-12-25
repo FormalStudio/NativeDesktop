@@ -243,6 +243,10 @@ fn activities_reach_each_kind_of_desktop_and_come_back_with_it() {
     assert_eq!(*update["totalBytes"], Value::from(100u64));
     eventually("the bar goes", || (!docked()?.2).then_some(()));
     assert_eq!(reach(), ActivityReach::Progress);
+    // Anyone on the bus can send a signal, and only Plasma's counts.
+    let stranger = Connection::session().unwrap();
+    stranger.emit_signal(None::<()>, "/jobs/JobView_1", "org.kde.JobViewV3", "cancelRequested", &()).unwrap();
+    assert_eq!(reach(), ActivityReach::Progress);
     for (signal, action) in
         [("suspendRequested", "pause"), ("resumeRequested", "resume"), ("cancelRequested", "cancel")]
     {

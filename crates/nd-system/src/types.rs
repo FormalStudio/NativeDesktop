@@ -282,7 +282,8 @@ pub struct Activity {
     /// Buttons; the first two are shown. KDE has only buttons of its own: Cancel for the id
     /// `cancel` and Pause for `pause` or `resume`, if the activity has them when it starts.
     pub actions: Vec<NotificationAction>,
-    /// A locked screen shows the app's name and the progress, and nothing more.
+    /// A locked screen shows the app's name and the progress, and nothing more. Only a system with
+    /// [`ActivityReach::Live`] knows this; elsewhere leave out what a locked screen must not show.
     pub private: bool,
 }
 
