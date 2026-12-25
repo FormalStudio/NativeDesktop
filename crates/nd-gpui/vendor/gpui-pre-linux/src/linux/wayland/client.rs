@@ -93,7 +93,7 @@ use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
 
 use super::{
     display::{WaylandDisplay, refresh_interval_from_millihertz},
-    window::{HIDDEN_SWAPCHAIN_LIFETIME, ImeInput, ResizeEdgeWaylandExt as _, WaylandWindowStatePtr},
+    window::{UNUSED_SWAPCHAIN_LIFETIME, ImeInput, ResizeEdgeWaylandExt as _, WaylandWindowStatePtr},
 };
 
 use crate::linux::{
@@ -1062,7 +1062,7 @@ impl WaylandClientStatePtr {
         }
     }
 
-    /// Has the window let go of its swapchain after [`HIDDEN_SWAPCHAIN_LIFETIME`], if it is
+    /// Has the window let go of its swapchain after [`UNUSED_SWAPCHAIN_LIFETIME`], if it is
     /// still hidden then.
     pub fn schedule_swapchain_release(&self, surface_id: &ObjectId) {
         let Some(client) = self.try_get_client() else {
@@ -1072,12 +1072,33 @@ impl WaylandClientStatePtr {
         let surface_id = surface_id.clone();
         let this = self.clone();
         if let Err(err) = state.loop_handle.insert_source(
-            Timer::from_duration(HIDDEN_SWAPCHAIN_LIFETIME),
+            Timer::from_duration(UNUSED_SWAPCHAIN_LIFETIME),
             move |_, _, _| {
                 if let Some(window) = this.window(&surface_id) {
                     window.release_hidden_swapchain();
                 }
                 TimeoutAction::Drop
+            },
+        ) {
+            log::error!("Failed to schedule a swapchain release: {err}");
+        }
+    }
+
+    /// Has the window let go of its swapchain once it has drawn nothing for
+    /// [`UNUSED_SWAPCHAIN_LIFETIME`].
+    pub fn schedule_idle_swapchain_release(&self, surface_id: &ObjectId) {
+        let Some(client) = self.try_get_client() else {
+            return;
+        };
+        let state = client.borrow();
+        let surface_id = surface_id.clone();
+        let this = self.clone();
+        if let Err(err) = state.loop_handle.insert_source(
+            Timer::from_duration(UNUSED_SWAPCHAIN_LIFETIME),
+            move |_, _, _| {
+                this.window(&surface_id)
+                    .and_then(|window| window.release_idle_swapchain())
+                    .map_or(TimeoutAction::Drop, TimeoutAction::ToDuration)
             },
         ) {
             log::error!("Failed to schedule a swapchain release: {err}");

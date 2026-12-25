@@ -103,11 +103,14 @@ and the one it moves to.
   From this version on, `nd upgrade` moves such a crate itself.
 
 - An app on Linux takes less memory per window: its windows share one glyph and image atlas and one
-  set of pipelines, and a window allocates its path textures once it draws a path.
+  set of pipelines, and a window allocates its path textures once it draws a path. Its buffer for what
+  it draws starts at 64 KB, not 2 MB, and the app's first texture for colour images at 1 MB, not 4 MB.
 
 - On Wayland a window hidden for 10 seconds gives its buffers back and draws again when it is
   visible. A window with `window.set_prewarmed(true)` keeps them, so it shows a picture at once: a new
   one if the compositor asked for frames meanwhile, otherwise the one from before.
+  A window with a role of its own gives them back whenever it has drawn nothing for 10 seconds, and
+  its compositor goes on showing the last picture.
 
 - `nd_gpui::gpui_linux::surface_role` opens a GPUI window whose Wayland surface role is the app's
   own protocol object, for a shell with a protocol of its own.

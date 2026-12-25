@@ -320,9 +320,16 @@ impl WgpuAtlasTextures {
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
     ) -> &mut WgpuAtlasTexture {
-        const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
-            width: DevicePixels(1024),
-            height: DevicePixels(1024),
+        // A colour texture is four times as large as one for text, and an app with a few icons needs
+        // a corner of it.
+        let first = self.storage[kind].textures.iter().flatten().next().is_none();
+        let side = match kind {
+            AtlasTextureKind::Polychrome if first => 512,
+            _ => 1024,
+        };
+        let default_atlas_size = Size {
+            width: DevicePixels(side),
+            height: DevicePixels(side),
         };
         let max_texture_size = self.max_texture_size as i32;
         let max_atlas_size = Size {
@@ -330,7 +337,7 @@ impl WgpuAtlasTextures {
             height: DevicePixels(max_texture_size),
         };
 
-        let size = min_size.min(&max_atlas_size).max(&DEFAULT_ATLAS_SIZE);
+        let size = min_size.min(&max_atlas_size).max(&default_atlas_size);
         let format = match kind {
             AtlasTextureKind::Monochrome => wgpu::TextureFormat::R8Unorm,
             AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => self.color_texture_format,
@@ -602,8 +609,8 @@ mod tests {
             height: DevicePixels(64),
         };
         let big = Size {
-            width: DevicePixels(700),
-            height: DevicePixels(700),
+            width: DevicePixels(350),
+            height: DevicePixels(350),
         };
 
         let make_key = |image_id: usize| {
@@ -633,6 +640,33 @@ mod tests {
         atlas.remove(&big_key_a);
         let tile_b = insert(big_key_b, big);
         assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_first_colour_texture_is_small() -> anyhow::Result<()> {
+        let (device, queue) = test_device_and_queue()?;
+        let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
+        let side = |image_id: usize, side: i32| -> anyhow::Result<u32> {
+            let key = AtlasKey::Image(RenderImageParams {
+                image_id: ImageId(image_id),
+                frame_index: 0,
+            });
+            let size = Size {
+                width: DevicePixels(side),
+                height: DevicePixels(side),
+            };
+            let bytes = vec![0u8; (side * side * 4) as usize];
+            let tile = atlas
+                .get_or_insert_with(key, &mut || Ok(Some((size, Cow::Borrowed(&bytes)))))?
+                .expect("callback returns Some");
+            let info = atlas
+                .get_texture_info(tile.texture_id)
+                .expect("the tile is in a texture");
+            Ok(info.view.texture().width())
+        };
+        assert_eq!(side(1, 64)?, 512);
+        assert_eq!(side(2, 480)?, 1024);
         Ok(())
     }
 
