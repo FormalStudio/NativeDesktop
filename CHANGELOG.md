@@ -145,7 +145,9 @@ and the one it moves to.
   files any more, gets no drop.
 
 - After a list, a table or a grid was scrolled, a click, a middle click, a swipe or a pinch on a row could
-  go to a row that had left the view, and do nothing. Only what the window drew last takes input.
+  go to a row that had left the view, and do nothing. Only what the window drew last takes input. A
+  press beside a scrolled list closes the light-dismiss cover it is on, and ends editing in a field that
+  was scrolled out of the list.
 
 - `Dropped::action` says whether the app that files come from agreed to a move or a copy, so a trash can
   leave files alone that may only be copied. Control pressed or let go right before the release now

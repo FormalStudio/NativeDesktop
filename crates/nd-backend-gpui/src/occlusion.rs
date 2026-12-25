@@ -134,10 +134,13 @@ impl Spot {
     /// Its place among what is painted at `at`: none where it is clipped away, under a surface that
     /// covers it, or not in its window's last paint.
     pub(crate) fn reached(&self, at: gpui::Point<Pixels>) -> Option<u64> {
-        let there = self.clipped.contains(&at) && !self.covered(at) && {
-            PAINTED.with(|p| p.borrow().get(&self.window).is_some_and(|p| p.draw == self.draw))
-        };
-        there.then_some(self.order)
+        (self.shows(at) && !self.covered(at)).then_some(self.order)
+    }
+
+    /// Whether its window's last paint had it at `at`, not clipped away there.
+    pub(crate) fn shows(&self, at: gpui::Point<Pixels>) -> bool {
+        self.clipped.contains(&at)
+            && PAINTED.with(|p| p.borrow().get(&self.window).is_some_and(|p| p.draw == self.draw))
     }
 
     /// Whether a surface painted after it, and not a pane in it, is at `at`.

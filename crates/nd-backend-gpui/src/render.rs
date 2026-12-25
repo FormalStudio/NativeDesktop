@@ -259,6 +259,11 @@ impl Layouts {
         self.spots.remove(&node);
     }
 
+    /// See [`crate::occlusion::Spot::shows`].
+    pub(crate) fn shows(&self, node: NodeId, at: Point) -> bool {
+        self.spots.get(&node).is_some_and(|spot| spot.shows(gpui::point(px(at.x), px(at.y))))
+    }
+
     /// See [`crate::occlusion::Spot::reached`].
     pub(crate) fn reached(&self, node: NodeId, at: Point) -> Option<u64> {
         self.spots.get(&node)?.reached(gpui::point(px(at.x), px(at.y)))

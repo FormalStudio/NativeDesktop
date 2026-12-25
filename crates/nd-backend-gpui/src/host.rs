@@ -1761,15 +1761,11 @@ impl Inner {
                     return;
                 }
                 let at = point_of(event.position);
-                let inside =
-                    unclaimed.form_drawn.borrow().iter().filter(|(_, d)| d.focus == focused).any(|(node, _)| {
-                        unclaimed.drawn_bounds(*node).is_some_and(|b| {
-                            at.x >= b.origin.x
-                                && at.y >= b.origin.y
-                                && at.x < b.origin.x + b.size.width
-                                && at.y < b.origin.y + b.size.height
-                        })
-                    });
+                let inside = unclaimed
+                    .form_drawn
+                    .borrow()
+                    .iter()
+                    .any(|(node, d)| d.focus == focused && unclaimed.laid.borrow().shows(*node, at));
                 if inside {
                     return;
                 }

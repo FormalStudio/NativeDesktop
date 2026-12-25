@@ -754,7 +754,8 @@ impl Build<'_> {
                     let at = Point { x: event.position.x.as_f32(), y: event.position.y.as_f32() };
                     let on_scrim = {
                         let state = backend.state.borrow();
-                        on_scrim(&state.nodes, &|n| backend.drawn_bounds(n), id, at, &|n| backend.image_view_rect(n))
+                        let shown = |n| backend.bounds(n).filter(|_| backend.laid.borrow().shows(n, at));
+                        on_scrim(&state.nodes, &shown, id, at, &|n| backend.image_view_rect(n))
                     };
                     if event.button == gpui::MouseButton::Left && on_scrim {
                         backend.swallow_release(*window_id);
