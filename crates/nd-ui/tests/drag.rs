@@ -382,9 +382,9 @@ fn a_spring_loaded_target_opens_after_the_delay_and_not_before() {
     cx.drain_events();
     assert_eq!(take(&log), ["recipes Entered"]);
     frames(&mut cx, SPRING_LOAD_DELAY - 0.2);
-    drag_from(&mut cx, card, GesturePhase::Changed, start, Point { x: 250., y: 135. });
+    drag_from(&mut cx, card, GesturePhase::Changed, start, Point { x: 247., y: 135. });
     cx.drain_events();
-    assert!(take(&log).is_empty(), "moving inside the folder keeps its time; not open yet");
+    assert!(take(&log).is_empty(), "a hand that shakes keeps its time; not open yet");
     assert!(cx.needs_frame(), "the clock runs while it waits");
     frames(&mut cx, 0.3);
     assert_eq!(take(&log), ["card opens recipes"]);
@@ -398,6 +398,22 @@ fn a_spring_loaded_target_opens_after_the_delay_and_not_before() {
     assert_eq!(take(&log), ["recipes Exited", "journal Entered"]);
     frames(&mut cx, 0.2);
     assert_eq!(take(&log), ["card opens journal"]);
+}
+
+#[test]
+fn a_slow_drag_across_a_folder_opens_it_only_where_it_rests() {
+    let (mut cx, log, w) = open_nested();
+    for step in 1..=40 {
+        cx.drag_moved(w, Point { x: 50. + step as f32 * 3., y: 50. });
+        cx.drain_events();
+        frames(&mut cx, 0.1);
+    }
+    assert!(take(&log).is_empty(), "four seconds over the folder, and never at rest");
+    // The last start of the time is at most two steps back.
+    frames(&mut cx, SPRING_LOAD_DELAY - 0.4);
+    assert!(take(&log).is_empty());
+    frames(&mut cx, 0.5);
+    assert_eq!(take(&log), ["opens 0"]);
 }
 
 #[test]

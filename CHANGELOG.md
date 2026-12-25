@@ -162,7 +162,9 @@ and the one it moves to.
 - `list(..).on_spring_load` opens the folder a drag rests on, on every platform; Trove uses it on
   Linux, macOS and Windows. As in Files, a drag at rest opens one folder: the next needs the pointer
   to move over eight points first, and a drop lands on the row that came under the pointer. The
-  delay is half a second on Adwaita. Spring-loaded `div`s and source lists follow the same rule.
+  delay is half a second on Adwaita and starts over once the pointer has moved over eight points, so
+  a slow drag across a folder opens nothing. Spring-loaded `div`s and source lists follow the same
+  rule.
 
 - A list with `.drop_on` takes no drop on a row the drag carries, and does not open it. A file
   manager's folder dropped on itself, or on another folder dragged with it, stays where it is.

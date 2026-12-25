@@ -9,7 +9,7 @@
 //!
 //! A source that lifts (`.lift_on_drag()`) has the backend carry a picture of it under the
 //! pointer for the whole drag ([`DragPreview`]). A target that springs (`.on_spring_load`)
-//! hears [`SpringLoaded`] once a drag has stayed over it, or over one place in it, for
+//! hears [`SpringLoaded`] once a drag has rested on it, or on one place in it, for
 //! [`SPRING_LOAD_DELAY`]: the frames of a drag over such a target keep the clock running. A drag
 //! held near the edge of a scroll view scrolls it on the same frames.
 //!
@@ -266,7 +266,7 @@ pub enum DragOutcome {
     Outside { screen: Point },
 }
 
-/// A drag stayed over a target that springs for [`SPRING_LOAD_DELAY`]: open what is under
+/// A drag rested on a target that springs for [`SPRING_LOAD_DELAY`]: open what is under
 /// it (a folder) so the drag can go on inside. `slot` is where in a widget target it is, as
 /// [`DragOver`] has it.
 #[derive(Clone, Debug, PartialEq)]
@@ -275,12 +275,13 @@ pub struct SpringLoaded {
     pub slot: Option<DropSlot>,
 }
 
-/// How long a drag stays over a spring-loaded target before it opens, in seconds. GNOME opens it
+/// How long a drag rests on a spring-loaded target before it opens, in seconds. GNOME opens it
 /// after half a second, as Files does.
 pub const SPRING_LOAD_DELAY: f64 = 0.7;
 
-/// How far the pointer moves, along either axis, without a target that came under it by itself
-/// getting to open: GTK's drag threshold, which Files asks for.
+/// How far the pointer moves, along either axis, and still rests: GTK's drag threshold, which Files
+/// asks for. Past it the time to open a target starts over, so a slow drag across a folder opens
+/// nothing, and a target that came under the pointer by itself gets to open.
 const SPRING_LOAD_SLACK: f32 = 8.;
 
 /// What the picture a drag carries does, for [`Backend::drag_preview`](crate::backend::Backend::drag_preview).
@@ -368,6 +369,8 @@ struct Dwell {
     /// The first frame after the drag came over it. The clock only runs on frames, so the time
     /// when the drag arrived can be the last frame of an idle window, long gone.
     since: Option<f64>,
+    /// Where the pointer came to rest, in screen points.
+    at: Point,
     sprung: bool,
 }
 
@@ -507,7 +510,7 @@ impl App {
     }
 
     /// A frame of the running drag: looks again at what is under a still pointer, and opens a
-    /// spring-loaded target the drag has stayed over long enough.
+    /// spring-loaded target the drag has rested on long enough.
     pub(crate) fn drag_frame(&mut self) {
         let now = self.now();
         let scrolling = self.drag.as_ref().and_then(|s| s.scrolling);
@@ -1007,15 +1010,17 @@ impl App {
             if let Some(session) = self.drag.as_mut() {
                 session.slot = slot.clone();
                 let on = slot.as_ref().and_then(|s| s.on.clone());
-                let same = session.dwell.as_ref().is_some_and(|d| d.node == node && d.on == on);
+                let at = session.screen.unwrap_or(position);
+                let same = session.dwell.as_ref().filter(|d| d.node == node && d.on == on);
+                let (stays, rests) = (same.is_some(), same.is_some_and(|d| d.sprung || is_shake(d.at, at)));
                 // Between the rows of a widget there is nothing to open.
                 if !springs || session.unnamed || slot.is_some() && on.is_none() {
                     session.dwell = None;
-                } else if !same {
-                    if look != Look::Moved && session.unmoved.is_none() {
+                } else if !rests {
+                    if !stays && look != Look::Moved && session.unmoved.is_none() {
                         session.unmoved = session.screen;
                     }
-                    session.dwell = Some(Dwell { node, on, since: None, sprung: false });
+                    session.dwell = Some(Dwell { node, on, since: None, at, sprung: false });
                 }
             }
             self.events()
