@@ -189,6 +189,21 @@ impl Rig {
         self.input(window, vec![SyntheticInput::Drag { from, to, steps: 12 }]);
     }
 
+    /// A finger that drags sideways and is then taken away.
+    #[cfg(target_os = "linux")]
+    fn finger(&mut self, window: WindowId, from: Point) {
+        use gpui::{PlatformInput, TouchEvent, TouchId, TouchPhase, point, px};
+        let handle = self.handle(window);
+        for (phase, by) in [(TouchPhase::Started, 0.), (TouchPhase::Moved, 30.), (TouchPhase::Cancelled, 30.)] {
+            let position = point(px(from.x + by), px(from.y));
+            let event = TouchEvent { id: TouchId(1), phase, position, ..Default::default() };
+            self.cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::Touch(event), cx));
+            });
+            self.settle();
+        }
+    }
+
     fn tab(&self, window: WindowId, tab: WindowId) -> Rect {
         let g = self.group(window);
         let i = g.tabs.iter().position(|t| *t == tab).expect("tab in group");
@@ -499,6 +514,10 @@ mod gate_m6 {
         assert_eq!(moves.0.take(), 1, "the tab strip");
         r.drag(group.selected, center(&tab), Point { x: center(&tab).x + 30., ..center(&tab) });
         assert_eq!(moves.0.take(), 0, "a tab keeps its drag");
+        r.finger(group.selected, at);
+        assert_eq!(moves.0.take(), 1, "the tab strip under a finger");
+        r.finger(group.selected, center(&tab));
+        assert_eq!(moves.0.take(), 0, "a tab keeps the finger too");
     }
 
     pub fn the_tab_bar_replaces_the_automatic_header() {

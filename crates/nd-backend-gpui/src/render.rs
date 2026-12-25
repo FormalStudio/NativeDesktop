@@ -1624,6 +1624,7 @@ impl<'a> Build<'a> {
                 start_window_move(window);
             }
         })
+        .on_scroll(pan_title_bar)
         .children(children)
         .into_any_element()
     }
@@ -1996,6 +1997,14 @@ pub(crate) fn press_title_bar(event: &gpui::MouseDownEvent, window: &mut gpui::W
     if event.click_count >= 2 {
         window.zoom_window();
     } else {
+        start_window_move(window);
+    }
+}
+
+/// A finger dragged over a title bar moves the window.
+pub(crate) fn pan_title_bar(event: &gpui::ScrollEvent, window: &mut gpui::Window, cx: &mut App) {
+    if crate::window_handle::finger_drags(event) {
+        cx.stop_propagation();
         start_window_move(window);
     }
 }

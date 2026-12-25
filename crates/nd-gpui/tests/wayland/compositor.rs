@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use wayland_protocols::xdg::shell::server::{
-    xdg_popup::XdgPopup,
+    xdg_popup::{self, XdgPopup},
     xdg_positioner::XdgPositioner,
     xdg_surface::{self, XdgSurface},
     xdg_toplevel::{self, XdgToplevel},
@@ -26,6 +26,8 @@ use wayland_server::protocol::{
     wl_seat::{self, WlSeat},
     wl_shm::{self, WlShm},
     wl_shm_pool::{self, WlShmPool},
+    wl_subcompositor::{self, WlSubcompositor},
+    wl_subsurface::{self, WlSubsurface},
     wl_surface::{self, WlSurface},
     wl_touch::WlTouch,
 };
@@ -60,6 +62,7 @@ struct Log {
     surfaces: HashMap<u32, Surface>,
     /// The size of each buffer the client holds now.
     buffers: HashMap<ObjectId, (u32, u32)>,
+    grabs: Vec<u32>,
 }
 
 type Command = Box<dyn FnOnce(&mut State) + Send>;
@@ -78,6 +81,10 @@ struct State {
     /// Whether the newest toplevel still waits for the configure its first commit asks for.
     unconfigured: bool,
     pointers: Vec<WlPointer>,
+    touches: Vec<WlTouch>,
+    /// The serial of the finger that is down.
+    down: Option<u32>,
+    children: Vec<(WlSurface, WlSubsurface, (i32, i32))>,
     withheld: Vec<WlCallback>,
     withhold: bool,
     serial: u32,
@@ -103,6 +110,9 @@ impl Compositor {
             handle.create_global::<State, WlShm, ()>(1, ());
             handle.create_global::<State, WlSeat, ()>(5, ());
             handle.create_global::<State, XdgWmBase, ()>(6, ());
+            if cfg!(feature = "fast") {
+                handle.create_global::<State, WlSubcompositor, ()>(1, ());
+            }
             handle.insert_client(server, Arc::new(NoData)).expect("client");
             let mut state = State { log: shared, serial: 100, ..Default::default() };
             loop {
@@ -161,6 +171,55 @@ impl Compositor {
             }
         });
     }
+
+    /// Does something with a finger on the newest toplevel. Its id is that of the finger before.
+    pub fn finger(&self, does: Finger) {
+        self.command(move |state| {
+            let toplevel = state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface");
+            state.down = match does {
+                Finger::Down(serial, ..) | Finger::DownOnChild(serial, ..) => Some(serial),
+                Finger::Motion(..) => state.down,
+                Finger::Up(_) | Finger::Cancel => None,
+            };
+            for touch in &state.touches {
+                match does {
+                    Finger::Down(serial, x, y) => touch.down(serial, 0, toplevel, 0, x, y),
+                    Finger::DownOnChild(serial, at, x, y) => {
+                        let child = state.children.iter().find(|child| child.2 == at).expect("a subsurface there");
+                        touch.down(serial, 0, &child.0, 0, x, y);
+                    }
+                    Finger::Motion(x, y) => touch.motion(0, 0, x, y),
+                    Finger::Up(serial) => touch.up(serial, 0, 0),
+                    Finger::Cancel => touch.cancel(),
+                }
+                touch.frame();
+            }
+        });
+    }
+
+    /// Whether the client has placed a subsurface there.
+    pub fn has_child(&self, at: (i32, i32)) -> bool {
+        let (sender, receiver) = mpsc::channel();
+        self.command(move |state| {
+            let _ = sender.send(state.children.iter().any(|child| child.2 == at));
+        });
+        receiver.recv().expect("the compositor runs")
+    }
+
+    /// The serials that moved a window, which takes a finger that is still down, or had a popup take the input.
+    pub fn grabs(&self) -> Vec<u32> {
+        self.log.lock().expect("log").grabs.clone()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Finger {
+    Down(u32, f64, f64),
+    /// On the subsurface that was placed there.
+    DownOnChild(u32, (i32, i32), f64, f64),
+    Motion(f64, f64),
+    Up(u32),
+    Cancel,
 }
 
 impl State {
@@ -240,8 +299,9 @@ global! {
         shm.format(wl_shm::Format::Argb8888);
         shm.format(wl_shm::Format::Xrgb8888);
     };
-    WlSeat => |seat| seat.capabilities(wl_seat::Capability::Pointer);
+    WlSeat => |seat| seat.capabilities(wl_seat::Capability::Pointer | wl_seat::Capability::Touch);
     XdgWmBase => |_base| {};
+    WlSubcompositor => |_subcompositor| {};
 }
 
 macro_rules! requests {
@@ -294,8 +354,16 @@ requests! {
     WlSeat, () => |state, _seat, request, _data, init| match request {
         wl_seat::Request::GetPointer { id } => state.pointers.push(init.init(id, ())),
         wl_seat::Request::GetKeyboard { id } => drop(init.init(id, ())),
-        wl_seat::Request::GetTouch { id } => drop(init.init(id, ())),
+        wl_seat::Request::GetTouch { id } => state.touches.push(init.init(id, ())),
         _ => {}
+    };
+    WlSubcompositor, () => |state, _subcompositor, request, _data, init| {
+        if let wl_subcompositor::Request::GetSubsurface { id, surface, .. } = request {
+            state.children.push((surface, init.init(id, ()), (0, 0)));
+        }
+    };
+    WlSubsurface, () => |state, subsurface, request, _data, _init| if let wl_subsurface::Request::SetPosition { x, y } = request {
+        state.children.iter_mut().filter(|child| child.1 == *subsurface).for_each(|child| child.2 = (x, y));
     };
     XdgWmBase, () => |_state, _base, request, _data, init| match request {
         xdg_wm_base::Request::GetXdgSurface { id, surface } => drop(init.init(id, surface)),
@@ -340,7 +408,14 @@ requests! {
     WlPointer, () => |_state, _pointer, _request, _data, _init| {};
     WlKeyboard, () => |_state, _keyboard, _request, _data, _init| {};
     WlTouch, () => |_state, _touch, _request, _data, _init| {};
-    XdgToplevel, () => |_state, _toplevel, _request, _data, _init| {};
-    XdgPopup, () => |_state, _popup, _request, _data, _init| {};
+    XdgToplevel, () => |state, _toplevel, request, _data, _init| match request {
+        xdg_toplevel::Request::Move { serial, .. } if state.down == Some(serial) => {
+            state.log.lock().expect("log").grabs.push(serial);
+        }
+        _ => {}
+    };
+    XdgPopup, () => |state, _popup, request, _data, _init| if let xdg_popup::Request::Grab { serial, .. } = request {
+        state.log.lock().expect("log").grabs.push(serial);
+    };
     XdgPositioner, () => |_state, _positioner, _request, _data, _init| {};
 }

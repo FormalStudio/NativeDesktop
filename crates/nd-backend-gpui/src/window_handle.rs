@@ -11,7 +11,7 @@ use nd_core::{NodeId, WindowId};
 use nd_gesture::{KeyModifiers, PointerPhase};
 use nd_gpui::gpui::{
     self, App, DispatchPhase, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, PlatformInput, Styled, TitlebarGesture, canvas, point, px,
+    Pixels, PlatformInput, ScrollEvent, Styled, TitlebarGesture, canvas, point, px,
 };
 
 use crate::host::{Inner, point_of};
@@ -54,6 +54,7 @@ pub(crate) fn handle_of(node: Option<NodeId>) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, window, _| {
+            let under = hitbox.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 let takes = matches!(event.button, MouseButton::Left | MouseButton::Right | MouseButton::Middle);
                 if phase == DispatchPhase::Capture && takes && hitbox.is_hovered(window) {
@@ -62,10 +63,23 @@ pub(crate) fn handle_of(node: Option<NodeId>) -> impl IntoElement {
                     cx.default_global::<Held>().press = Some(press);
                 }
             });
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture && finger_drags(event) && under.is_hovered(window) {
+                    let window = window.window_handle().window_id();
+                    let press = Press { window, node, button: MouseButton::Left, at: event.position };
+                    cx.default_global::<Held>().press = Some(press);
+                }
+            });
         },
     )
     .absolute()
     .inset_0()
+}
+
+/// Whether a finger has just passed GPUI's slop. A press of one is a mouse press only once it is lifted, too late for the
+/// compositor to follow it.
+pub(crate) fn finger_drags(event: &ScrollEvent) -> bool {
+    event.source == gpui::ScrollSource::Touch && event.touch_phase == gpui::TouchPhase::Started
 }
 
 /// The control under the press takes it whole: neither a window move nor a title bar action follows.
@@ -92,7 +106,7 @@ pub(crate) fn listen(inner: &Rc<Inner>, id: WindowId) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |_, (), window, _| {
-            let pressed = inner.clone();
+            let (pressed, finger) = (inner.clone(), inner.clone());
             window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture {
                     return;
@@ -131,6 +145,19 @@ pub(crate) fn listen(inner: &Rc<Inner>, id: WindowId) -> impl IntoElement {
                         }
                     });
                 }
+            });
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || !finger_drags(event) {
+                    return;
+                }
+                keep(cx);
+                // After the controls have seen it: one may scroll with the finger, and keeps it.
+                let inner = finger.clone();
+                window.defer(cx, move |window, cx| {
+                    if let Some(inner) = inner.upgrade() {
+                        drag(&inner, id, window, cx);
+                    }
+                });
             });
             window.on_mouse_event(|event: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture && event.button == MouseButton::Left {

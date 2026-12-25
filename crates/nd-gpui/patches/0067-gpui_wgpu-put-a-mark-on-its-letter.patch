@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Thu, 24 Dec 2026 20:55:37 +0000
+Subject: [PATCH] gpui_wgpu: put a mark on its letter
+
+The shaper's offsets were dropped, so Hebrew points and Arabic vowel signs all stood on the
+baseline beside or in their letter.
+
+---
+diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
+index 0d897195b9..ebd5b8802b 100644
+--- a/crates/gpui_wgpu/src/cosmic_text_system.rs
++++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
+@@ -1062,7 +1062,11 @@ impl CosmicTextSystemState {
+ 
+             let shaped_glyph = ShapedGlyph {
+                 id: GlyphId(glyph.glyph_id as u32),
+-                position: point(glyph.x.into(), glyph.y.into()),
++                // The offsets, in ems and upwards, are what puts a mark on its letter.
++                position: point(
++                    (glyph.x + glyph.x_offset * glyph.font_size).into(),
++                    (glyph.y - glyph.y_offset * glyph.font_size).into(),
++                ),
+                 index: glyph.start,
+                 is_emoji,
+             };

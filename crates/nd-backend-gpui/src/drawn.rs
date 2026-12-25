@@ -1832,7 +1832,7 @@ impl Build<'_> {
             row.on_mouse_down(MouseButton::Left, crate::window_handle::press_bar)
                 .child(crate::window_handle::handle_of(Some(id)))
         } else {
-            row.on_mouse_down(MouseButton::Left, crate::render::press_title_bar)
+            row.on_mouse_down(MouseButton::Left, crate::render::press_title_bar).on_scroll(crate::render::pan_title_bar)
         };
         let row = div()
             .w_full()

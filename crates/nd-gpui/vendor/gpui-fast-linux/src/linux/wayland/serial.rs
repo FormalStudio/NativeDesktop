@@ -6,6 +6,7 @@ pub(crate) enum SerialKind {
     DataDevice,
     InputMethod,
     MouseEnter,
+    /// A button pressed or a finger put down.
     MousePress,
     KeyPress,
 }
