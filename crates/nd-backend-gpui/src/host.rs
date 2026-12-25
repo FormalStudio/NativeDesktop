@@ -1006,6 +1006,7 @@ impl Inner {
         };
         let opened = self.app.try_borrow().ok().and_then(|app| app.window(id).map(|w| w.options().clone()));
         options.focus = opened.as_ref().is_none_or(|o| o.activate);
+        options.activation_token = opened.as_ref().and_then(|o| o.activation_token.clone());
         let takes_file_moves = opened.as_ref().is_some_and(|o| o.takes_file_moves);
         options.window_min_size = opened.as_ref().and_then(|o| o.min_size);
         if opened.as_ref().is_some_and(|o| o.kind == nd_ui::WindowKind::Popup) {

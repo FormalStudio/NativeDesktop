@@ -54,7 +54,7 @@ blocking = "=1.6.2"
 gpui_wgpu.workspace = true
 raw-window-handle = "0.6"
 wayland-client = { version = "0.31", features = ["system"] }
-wayland-protocols = { version = "0.32", features = ["server"] }
+wayland-protocols = { version = "0.32", features = ["server", "staging", "unstable"] }
 wayland-server = "0.31"
 
 [[test]]
@@ -64,6 +64,11 @@ required-features = ["platform"]
 [[test]]
 name = "touch"
 path = "tests/wayland/touch.rs"
+required-features = ["platform"]
+
+[[test]]
+name = "handover"
+path = "tests/wayland/handover.rs"
 required-features = ["platform"]
 
 [[test]]

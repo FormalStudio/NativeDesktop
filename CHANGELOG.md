@@ -14,6 +14,12 @@ and the one it moves to.
 - `nd::preview`, behind the `preview` feature, shows a file in a window, a pane or over a window's
   content: pictures with zoom and pan, video and audio with their controls, PDF, Markdown, source,
   tables, archives and fonts. See the File preview guide and `examples/preview`.
+- `quick_look` works on Linux: files open in the desktop's viewer (`org.dwerg.FilePreview1`), or in
+  `nd::preview` in the app where there is none. `on_quick_look` hears which file the user went to and
+  when the preview closed. It reports nothing on macOS yet.
+- `Div::drag_out_files` lets any element carry files out of the window, and `nd::preview` uses it.
+  `WindowOptions::activated_by` opens a window with an activation token from another program, and
+  `App::on_window_closed` runs once a window is gone.
 - Files from strangers can't take an app down through its pictures or `nd::preview`. Every picture,
   PDF, font, archive, song tag and text is read in a helper process with a memory limit, a deadline
   and a sandbox: it opens no file, reaches no network and starts no program. The helper is the

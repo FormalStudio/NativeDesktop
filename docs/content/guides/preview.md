@@ -98,6 +98,26 @@ stays until the user dismisses it, the action works, or another item comes.
 `reload` reads the current item's file again after it changed. The old content stays until the new
 content is ready.
 
+## The desktop's own preview
+
+`nd::system::quick_look(window, items, index, cx)` shows files in the preview that the system has, so
+Space looks the same in every app:
+
+| System | Shows them in |
+| --- | --- |
+| macOS | Quick Look |
+| Linux, where a program owns `org.dwerg.FilePreview` | That program, over your window. D-Bus starts it |
+| Other Linux desktops | `nd::preview` in a window of the app, with the `preview` feature |
+| Windows, web, and Linux without the feature | Nothing. It returns `false` |
+
+A second call shows the new files in the same preview. `close_quick_look()` closes it, and it closes
+with your window. `quick_look_open()` tells whether it is open. On Linux `on_quick_look(cx, ..)` hears
+`QuickLookEvent::Moved` when the user goes to another file, so that your list can follow, and
+`QuickLookEvent::Closed`.
+
+A program that shows files for others opens its window with `nd::preview::open_for`. It takes the other
+program's window and its activation token, which both come over D-Bus.
+
 ## Keys and gestures
 
 | Input | Does |
@@ -127,6 +147,9 @@ turning by more than 45 degrees turn a picture. Videos don't zoom.
 | Pinch | Yes | Yes | XI 2.4 | Yes |
 | Swipe between items | Yes | Yes | Yes | Yes |
 | Turn | Yes | Yes | XI 2.4 | No |
+
+A drag from a picture that fits, a song, a video or a file's icon carries the file out of the window,
+where `nd::platform::has(Feature::DragFilesOut)`. Content from `Data::Bytes` has no file to carry.
 
 With reduced motion, items change without sliding, and zoom steps don't animate.
 

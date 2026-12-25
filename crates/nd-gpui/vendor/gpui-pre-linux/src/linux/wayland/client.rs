@@ -70,7 +70,9 @@ use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xd
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
 };
-use wayland_protocols::xdg::foreign::zv2::client::{zxdg_imported_v2, zxdg_importer_v2};
+use wayland_protocols::xdg::foreign::zv2::client::{
+    zxdg_exported_v2, zxdg_exporter_v2, zxdg_imported_v2, zxdg_importer_v2,
+};
 use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
@@ -273,6 +275,7 @@ pub struct Globals {
     pub gesture_manager: Option<zwp_pointer_gestures_v1::ZwpPointerGesturesV1>,
     pub dialog: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
     pub foreign_importer: Option<zxdg_importer_v2::ZxdgImporterV2>,
+    pub foreign_exporter: Option<zxdg_exporter_v2::ZxdgExporterV2>,
     pub system_bell: Option<xdg_system_bell_v1::XdgSystemBellV1>,
     pub toplevel_tag: Option<xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1>,
     pub presentation: Option<wp_presentation::WpPresentation>,
@@ -329,6 +332,7 @@ impl Globals {
             gesture_manager: globals.bind(&qh, 1..=3, ()).ok(),
             dialog: globals.bind(&qh, dialog_v..=dialog_v, ()).ok(),
             foreign_importer: globals.bind(&qh, 1..=1, ()).ok(),
+            foreign_exporter: globals.bind(&qh, 1..=1, ()).ok(),
             system_bell: globals.bind(&qh, 1..=1, ()).ok(),
             toplevel_tag: globals.bind(&qh, 1..=1, ()).ok(),
             presentation: globals.bind(&qh, 1..=1, ()).ok(),
@@ -922,6 +926,24 @@ pub(crate) enum PendingActivation {
     Path(PathBuf),
     /// A window from ourselves to raise.
     Window(ObjectId),
+    /// Another process that opens a window for us.
+    HandOver(Answer),
+}
+
+/// Waits for the one string an object is made to tell.
+pub(crate) struct Answer(std::sync::Mutex<Option<futures::channel::oneshot::Sender<String>>>);
+
+impl Answer {
+    pub(crate) fn new() -> (Self, futures::channel::oneshot::Receiver<String>) {
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        (Self(std::sync::Mutex::new(Some(sender))), receiver)
+    }
+
+    fn give(&self, answer: String) {
+        if let Some(sender) = self.0.lock().unwrap().take() {
+            sender.send(answer).ok();
+        }
+    }
 }
 
 impl WaylandClientState {
@@ -932,14 +954,20 @@ impl WaylandClientState {
             || self.wl_keyboard.is_none() && self.mouse_focused_window.is_some()
     }
 
-    fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
-        let Some(startup_activation_token) = self.startup_activation_token.take() else {
+    /// Activates a window that opens with the token it was given, or the one the app was started
+    /// with.
+    fn consume_activation_token(
+        &mut self,
+        surface: &wl_surface::WlSurface,
+        given: Option<String>,
+    ) {
+        let Some(token) = given.or_else(|| self.startup_activation_token.take()) else {
             return;
         };
         let Some(activation) = self.globals.activation.as_ref() else {
             return;
         };
-        activation.activate(startup_activation_token, surface);
+        activation.activate(token, surface);
     }
 }
 
@@ -1844,6 +1872,7 @@ impl WaylandConnection {
 
         let appearance = state.common.borrow().appearance;
         let compositor_gpu = state.compositor_gpu.take();
+        let activation_token = params.activation_token.clone();
 
         let (window, surface_id) = WaylandWindow::new(
             handle,
@@ -1860,7 +1889,7 @@ impl WaylandConnection {
         )?;
 
         if window.0.toplevel().is_some() {
-            state.consume_startup_activation_token(&window.0.surface());
+            state.consume_activation_token(&window.0.surface(), activation_token);
         }
         state.windows.insert(surface_id, window.0.clone());
 
@@ -2236,6 +2265,7 @@ delegate_noop!(WaylandClientStatePtr: ignore zxdg_importer_v2::ZxdgImporterV2);
 // `destroyed` (the parent went away) needs no answer: the compositor has already dropped the
 // relationship, and the child is left a toplevel of its own.
 delegate_noop!(WaylandClientStatePtr: ignore zxdg_imported_v2::ZxdgImportedV2);
+delegate_noop!(WaylandClientStatePtr: ignore zxdg_exporter_v2::ZxdgExporterV2);
 
 impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
     fn event(
@@ -2495,6 +2525,21 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for WaylandClientStatePtr {
     }
 }
 
+impl Dispatch<zxdg_exported_v2::ZxdgExportedV2, Answer> for WaylandClientStatePtr {
+    fn event(
+        _: &mut Self,
+        _: &zxdg_exported_v2::ZxdgExportedV2,
+        event: <zxdg_exported_v2::ZxdgExportedV2 as Proxy>::Event,
+        answer: &Answer,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_exported_v2::Event::Handle { handle } = event {
+            answer.give(handle);
+        }
+    }
+}
+
 impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
     for WaylandClientStatePtr
 {
@@ -2519,6 +2564,7 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
                 PendingActivation::Path(path) => {
                     reveal_path_internal(executor, path.clone(), Some(token), environment)
                 }
+                PendingActivation::HandOver(answer) => answer.give(token),
                 PendingActivation::Window(window) => {
                     let activation = state.globals.activation.clone();
                     if let (Some(window), Some(activation)) =

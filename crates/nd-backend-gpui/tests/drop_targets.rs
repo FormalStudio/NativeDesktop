@@ -382,6 +382,51 @@ fn rows_carry_files_out_of_the_window() {
     assert!(!dragging(&r));
 }
 
+/// A picture whose file a drag carries out, beside one that has none.
+struct Carried;
+
+impl Render for Carried {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let place = || div().w(px(100.)).h(px(100.));
+        h_flex()
+            .size_full()
+            .child(place().drag_out_files(["/tmp/picture.png"]))
+            .child(place().drag_out_files(Vec::<PathBuf>::new()))
+    }
+}
+
+fn an_element_carries_its_files_out() {
+    let mut cx = headless();
+    let mut opened = None;
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+            let options = WindowOptions::main("carried").size(size(px(300.), px(200.)));
+            opened = Some(app.open_window(options, |_, cx| cx.new(|_| Carried)).id());
+        })
+    });
+    frames(&mut cx, &host, 6);
+    let handle = host.window_handle(opened.expect("window")).expect("gpui window");
+    for (x, drags) in [(20., true), (120., false)] {
+        let mut send = |event: PlatformInput| {
+            cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, cx| window.dispatch_event(event, cx));
+            });
+            frames(&mut cx, &host, 2);
+            cx.update(|cx| cx.has_active_drag())
+        };
+        let button = MouseButton::Left;
+        let modifiers = Modifiers::none();
+        let at = |x: f32| point(px(x), px(50.));
+        let down = MouseDownEvent { button, position: at(x), modifiers, click_count: 1, first_mouse: false };
+        assert!(!send(PlatformInput::MouseDown(down)), "a press alone is no drag");
+        let moved = |x| MouseMoveEvent { position: at(x), pressed_button: Some(button), modifiers };
+        assert_eq!(send(PlatformInput::MouseMove(moved(x + 12.))), drags);
+        assert!(!host.read(|app| app.is_dragging()), "the app's own drops are not asked");
+        let up = MouseUpEvent { button, position: at(x + 12.), modifiers, click_count: 1 };
+        assert!(!send(PlatformInput::MouseUp(up)));
+    }
+}
+
 /// Three rows in a sidebar's list that takes files.
 struct Slots {
     onto: bool,
@@ -1862,6 +1907,7 @@ fn main() {
         ("gpui_drops::files_land_on_rows_items_and_tabs", files_land_on_rows_items_and_tabs),
         ("gpui_drops::rows_drag_out_with_the_selection", rows_drag_out_with_the_selection),
         ("gpui_drops::rows_carry_files_out_of_the_window", rows_carry_files_out_of_the_window),
+        ("gpui_drops::an_element_carries_its_files_out", an_element_carries_its_files_out),
         ("gpui_drops::drag_over_a_list_marks_the_slot", drag_over_a_list_marks_the_slot),
         ("gpui_drops::a_waiting_drop_keeps_its_target", a_waiting_drop_keeps_its_target),
         ("gpui_drops::a_drop_says_whether_it_copies", a_drop_says_whether_it_copies),

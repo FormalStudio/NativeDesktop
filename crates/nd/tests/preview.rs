@@ -8,7 +8,7 @@ use nd::components::media::{ImageViewProps, VideoProps, ZoomTo};
 use nd::core::WindowId;
 use nd::prelude::gpui::Keystroke;
 use nd::prelude::*;
-use nd::preview::{Content, Data, Event, Form, Item, ItemAction, Preview};
+use nd::preview::{Arrow, Content, Data, Event, Form, Item, ItemAction, Preview};
 use nd::test::{TestApp, by_test_id, click, text};
 
 struct Main;
@@ -371,4 +371,16 @@ fn a_long_list_draws_only_the_rows_in_view() {
     let (_, id, _) = window(&mut cx, vec![bytes("a.md", long.as_bytes())]);
     let drawn = text(&mut cx, id).matches("entry ").count();
     assert!((1..400).contains(&drawn), "{drawn}");
+}
+
+#[test]
+fn the_arrows_ask_an_app_that_has_one_file_at_a_time() {
+    let mut cx = TestApp::new();
+    let (p, id, heard) = window(&mut cx, vec![film("a.mp4")]);
+    p.update(&mut cx, |p, _| p.set_arrows_ask(true));
+    for key in ["right", "left", "down", "up"] {
+        press(&mut cx, id, key);
+    }
+    let asked = [Arrow::Right, Arrow::Left, Arrow::Down, Arrow::Up].map(Event::Arrow);
+    assert_eq!(*heard.borrow(), asked);
 }

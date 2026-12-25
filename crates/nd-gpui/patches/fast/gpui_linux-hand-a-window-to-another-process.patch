@@ -1,0 +1,404 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
+index 70752f2d..7d02bad3 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
+@@ -71,7 +71,9 @@ use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xd
+ use wayland_protocols::xdg::decoration::zv1::client::{
+     zxdg_decoration_manager_v1, zxdg_toplevel_decoration_v1,
+ };
+-use wayland_protocols::xdg::foreign::zv2::client::{zxdg_imported_v2, zxdg_importer_v2};
++use wayland_protocols::xdg::foreign::zv2::client::{
++    zxdg_exported_v2, zxdg_exporter_v2, zxdg_imported_v2, zxdg_importer_v2,
++};
+ use wayland_protocols::xdg::shell::client::{
+     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
+ };
+@@ -274,6 +276,7 @@ pub struct Globals {
+     pub gesture_manager: Option<zwp_pointer_gestures_v1::ZwpPointerGesturesV1>,
+     pub dialog: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
+     pub foreign_importer: Option<zxdg_importer_v2::ZxdgImporterV2>,
++    pub foreign_exporter: Option<zxdg_exporter_v2::ZxdgExporterV2>,
+     pub system_bell: Option<xdg_system_bell_v1::XdgSystemBellV1>,
+     pub toplevel_tag: Option<xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1>,
+     pub presentation: Option<wp_presentation::WpPresentation>,
+@@ -330,6 +333,7 @@ impl Globals {
+             gesture_manager: globals.bind(&qh, 1..=3, ()).ok(),
+             dialog: globals.bind(&qh, dialog_v..=dialog_v, ()).ok(),
+             foreign_importer: globals.bind(&qh, 1..=1, ()).ok(),
++            foreign_exporter: globals.bind(&qh, 1..=1, ()).ok(),
+             system_bell: globals.bind(&qh, 1..=1, ()).ok(),
+             toplevel_tag: globals.bind(&qh, 1..=1, ()).ok(),
+             presentation: globals.bind(&qh, 1..=1, ()).ok(),
+@@ -925,6 +929,24 @@ pub(crate) enum PendingActivation {
+     Path(PathBuf),
+     /// A window from ourselves to raise.
+     Window(ObjectId),
++    /// Another process that opens a window for us.
++    HandOver(Answer),
++}
++
++/// Waits for the one string an object is made to tell.
++pub(crate) struct Answer(std::sync::Mutex<Option<futures::channel::oneshot::Sender<String>>>);
++
++impl Answer {
++    pub(crate) fn new() -> (Self, futures::channel::oneshot::Receiver<String>) {
++        let (sender, receiver) = futures::channel::oneshot::channel();
++        (Self(std::sync::Mutex::new(Some(sender))), receiver)
++    }
++
++    fn give(&self, answer: String) {
++        if let Some(sender) = self.0.lock().unwrap().take() {
++            sender.send(answer).ok();
++        }
++    }
+ }
+ 
+ impl WaylandClientState {
+@@ -935,14 +957,20 @@ impl WaylandClientState {
+             || self.wl_keyboard.is_none() && self.mouse_focused_window.is_some()
+     }
+ 
+-    fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
+-        let Some(startup_activation_token) = self.startup_activation_token.take() else {
++    /// Activates a window that opens with the token it was given, or the one the app was started
++    /// with.
++    fn consume_activation_token(
++        &mut self,
++        surface: &wl_surface::WlSurface,
++        given: Option<String>,
++    ) {
++        let Some(token) = given.or_else(|| self.startup_activation_token.take()) else {
+             return;
+         };
+         let Some(activation) = self.globals.activation.as_ref() else {
+             return;
+         };
+-        activation.activate(startup_activation_token, surface);
++        activation.activate(token, surface);
+     }
+ }
+ 
+@@ -1824,6 +1852,7 @@ impl WaylandConnection {
+ 
+         let appearance = state.common.borrow().appearance;
+         let compositor_gpu = state.compositor_gpu.take();
++        let activation_token = params.activation_token.clone();
+ 
+         let (window, surface_id) = WaylandWindow::new(
+             handle,
+@@ -1839,7 +1868,7 @@ impl WaylandConnection {
+         )?;
+ 
+         if window.0.toplevel().is_some() {
+-            state.consume_startup_activation_token(&window.0.surface());
++            state.consume_activation_token(&window.0.surface(), activation_token);
+         }
+         state.windows.insert(surface_id, window.0.clone());
+ 
+@@ -2213,6 +2242,7 @@ delegate_noop!(WaylandClientStatePtr: ignore zxdg_importer_v2::ZxdgImporterV2);
+ // `destroyed` (the parent went away) needs no answer: the compositor has already dropped the
+ // relationship, and the child is left a toplevel of its own.
+ delegate_noop!(WaylandClientStatePtr: ignore zxdg_imported_v2::ZxdgImportedV2);
++delegate_noop!(WaylandClientStatePtr: ignore zxdg_exporter_v2::ZxdgExporterV2);
+ 
+ impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
+     fn event(
+@@ -2472,6 +2502,21 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for WaylandClientStatePtr {
+     }
+ }
+ 
++impl Dispatch<zxdg_exported_v2::ZxdgExportedV2, Answer> for WaylandClientStatePtr {
++    fn event(
++        _: &mut Self,
++        _: &zxdg_exported_v2::ZxdgExportedV2,
++        event: <zxdg_exported_v2::ZxdgExportedV2 as Proxy>::Event,
++        answer: &Answer,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        if let zxdg_exported_v2::Event::Handle { handle } = event {
++            answer.give(handle);
++        }
++    }
++}
++
+ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
+     for WaylandClientStatePtr
+ {
+@@ -2496,6 +2541,7 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
+                 PendingActivation::Path(path) => {
+                     reveal_path_internal(executor, path.clone(), Some(token), environment)
+                 }
++                PendingActivation::HandOver(answer) => answer.give(token),
+                 PendingActivation::Window(window) => {
+                     let activation = state.globals.activation.clone();
+                     if let (Some(window), Some(activation)) =
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
+index 4b6d7eca..d9d54659 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
+@@ -10,7 +10,11 @@ use std::{
+ 
+ use calloop::ping::Ping;
+ use collections::{FxHashMap, HashMap};
+-use futures::channel::oneshot::Receiver;
++use futures::{
++    FutureExt as _,
++    channel::oneshot::Receiver,
++    future::{BoxFuture, Shared},
++};
+ 
+ use raw_window_handle as rwh;
+ use wayland_backend::client::ObjectId;
+@@ -22,7 +26,7 @@ use wayland_client::{
+ use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1;
+ use wayland_protocols::wp::viewporter::client::wp_viewport;
+ use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1;
+-use wayland_protocols::xdg::foreign::zv2::client::zxdg_imported_v2;
++use wayland_protocols::xdg::foreign::zv2::client::{zxdg_exported_v2, zxdg_imported_v2};
+ use wayland_protocols::xdg::shell::client::xdg_popup;
+ use wayland_protocols::xdg::shell::client::xdg_positioner;
+ use wayland_protocols::xdg::shell::client::xdg_surface;
+@@ -35,14 +39,16 @@ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
+ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
+ 
+ use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::SerialKind};
+-use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
++use crate::linux::{
++    Answer, Globals, Output, PendingActivation, WaylandClientStatePtr, get_window,
++};
+ use gpui::{
+     AnyWindowHandle, Bounds, Capslock, ClientFrame, Corners, Decorations, DevicePixels, ExternalDragPayload,
+     ForeignParent, FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
+     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
+     PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
+     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
+-    WindowKind, WindowParams, WindowVisibility,
++    WindowHandover, WindowKind, WindowParams, WindowVisibility,
+     layer_shell::{Anchor, LayerShellNotSupportedError},
+     popup::PopupOptions,
+     px, size,
+@@ -585,6 +591,7 @@ impl WaylandSurfaceState {
+             decoration,
+             dialog,
+             imported,
++            exported: None,
+         }))
+     }
+ }
+@@ -603,6 +610,8 @@ pub struct WaylandXdgSurfaceState {
+     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
+     dialog: Option<XdgDialogV1>,
+     imported: Option<zxdg_imported_v2::ZxdgImportedV2>,
++    /// Kept while the window is open: destroying it takes the handle back from who has it.
++    exported: Option<(zxdg_exported_v2::ZxdgExportedV2, Shared<Receiver<String>>)>,
+ }
+ 
+ pub struct WaylandLayerSurfaceState {
+@@ -813,6 +822,7 @@ impl WaylandSurfaceState {
+                 decoration: _decoration,
+                 dialog,
+                 imported,
++                exported,
+             }) => {
+                 // drop the dialog before toplevel so compositor can explicitly unapply it's effects
+                 if let Some(dialog) = dialog {
+@@ -821,6 +831,9 @@ impl WaylandSurfaceState {
+                 if let Some(imported) = imported {
+                     imported.destroy();
+                 }
++                if let Some((exported, _)) = exported {
++                    exported.destroy();
++                }
+ 
+                 // The role object (toplevel) must always be destroyed before the xdg_surface.
+                 // See https://wayland.app/protocols/xdg-shell#xdg_surface:request:destroy
+@@ -2342,6 +2355,48 @@ impl PlatformWindow for WaylandWindow {
+ 
+     fn request_attention(&self) {}
+ 
++    fn hand_over(&self) -> BoxFuture<'static, WindowHandover> {
++        let mut state = self.borrow_mut();
++        let state = &mut *state;
++        let parent = match (&mut state.surface_state, &state.globals.foreign_exporter) {
++            (WaylandSurfaceState::Xdg(xdg), Some(exporter)) => {
++                let (_, handle) = xdg.exported.get_or_insert_with(|| {
++                    let (answer, handle) = Answer::new();
++                    let exported =
++                        exporter.export_toplevel(&state.surface, &state.globals.qh, answer);
++                    (exported, handle.shared())
++                });
++                Some(handle.clone())
++            }
++            _ => None,
++        };
++        let token = state.globals.activation.as_ref().and_then(|activation| {
++            let context = state.client.activation_context()?;
++            let (answer, granted) = Answer::new();
++            let token = activation
++                .get_activation_token(&state.globals.qh, PendingActivation::HandOver(answer));
++            token.set_serial(context.serial.as_raw(), &state.globals.seat);
++            token.set_surface(&context.requesting_surface);
++            token.commit();
++            Some(granted)
++        });
++        async move {
++            let parent = match parent {
++                Some(handle) => handle.await.ok().map(ForeignParent::Wayland),
++                None => None,
++            };
++            let activation_token = match token {
++                Some(token) => token.await.ok(),
++                None => None,
++            };
++            WindowHandover {
++                parent,
++                activation_token,
++            }
++        }
++        .boxed()
++    }
++
+     fn is_active(&self) -> bool {
+         self.borrow().activity.active()
+     }
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
+index 584f63f7..6034500a 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
+@@ -1627,6 +1627,16 @@ impl PlatformWindow for X11Window {
+         set_wm_hints_urgency(&self.0.xcb, self.0.x_window, true);
+     }
+ 
++    fn hand_over(&self) -> futures::future::BoxFuture<'static, gpui::WindowHandover> {
++        let parent = Some(ForeignParent::X11(self.0.x_window));
++        Box::pin(async move {
++            gpui::WindowHandover {
++                parent,
++                activation_token: None,
++            }
++        })
++    }
++
+     fn is_active(&self) -> bool {
+         self.0.state.borrow().active
+     }
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
+index 85d9b017..5a8632d9 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
+@@ -1361,6 +1361,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn activate(&self);
+     /// Requests that the operating system draw attention to this window.
+     fn request_attention(&self) {}
++    /// See [`Window::hand_over`].
++    fn hand_over(&self) -> futures::future::BoxFuture<'static, WindowHandover> {
++        Box::pin(async { WindowHandover::default() })
++    }
+     fn is_active(&self) -> bool;
+     /// The current [`WindowVisibility`]. Read once when the window is created;
+     /// afterwards changes arrive through [`Self::on_visibility_change`].
+@@ -2747,6 +2751,11 @@ pub struct WindowOptions {
+     /// windows: a file chooser over the app that asked for it.
+     pub foreign_parent: Option<ForeignParent>,
+ 
++    /// The token another process got for the window it asks for, as
++    /// [`WindowHandover::activation_token`] is one: the window opens with the focus that process
++    /// may give away. Only Wayland reads it.
++    pub activation_token: Option<String>,
++
+     /// The app's own window that a [`WindowKind::Floating`] or [`WindowKind::Dialog`] window is a
+     /// child of, in place of the focused one (Linux). On Windows it owns a floating window.
+     pub parent: Option<AnyWindowHandle>,
+@@ -2844,6 +2853,9 @@ pub struct WindowParams {
+     #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
+     pub foreign_parent: Option<ForeignParent>,
+ 
++    #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
++    pub activation_token: Option<String>,
++
+     #[cfg_attr(
+         not(any(target_os = "linux", target_os = "freebsd", target_os = "windows")),
+         allow(dead_code)
+@@ -2945,6 +2957,7 @@ impl Default for WindowOptions {
+             show: true,
+             kind: WindowKind::Normal,
+             foreign_parent: None,
++            activation_token: None,
+             parent: None,
+             is_movable: true,
+             app_owns_titlebar_drag: false,
+@@ -3003,6 +3016,26 @@ impl ForeignParent {
+             .filter(|id| *id != 0)
+             .map(Self::X11)
+     }
++
++    /// The form [`from_portal`](Self::from_portal) reads.
++    pub fn to_portal(&self) -> String {
++        match self {
++            Self::Wayland(handle) => format!("wayland:{handle}"),
++            Self::X11(xid) => format!("x11:{xid:x}"),
++        }
++    }
++}
++
++/// What another process needs to open a window over one of this app's; see
++/// [`Window::hand_over`].
++#[derive(Clone, Debug, Default, PartialEq, Eq)]
++pub struct WindowHandover {
++    /// The window, for the other process's [`WindowOptions::foreign_parent`]. It holds until the
++    /// window closes.
++    pub parent: Option<ForeignParent>,
++    /// The right to take the focus from the last key or button pressed in this app, for
++    /// [`WindowOptions::activation_token`]. It works once.
++    pub activation_token: Option<String>,
+ }
+ 
+ #[cfg(test)]
+@@ -3023,6 +3056,12 @@ mod foreign_parent_tests {
+             ForeignParent::from_portal("x11:0x3c00007"),
+             Some(ForeignParent::X11(0x3c00007))
+         );
++        for portal in ["wayland:5f1e-aa", "x11:3c00007"] {
++            assert_eq!(
++                ForeignParent::from_portal(portal).map(|parent| parent.to_portal()),
++                Some(portal.into())
++            );
++        }
+         for none in ["", "wayland:", "x11:", "x11:0", "x11:zz", "mir:1"] {
+             assert_eq!(ForeignParent::from_portal(none), None, "{none:?}");
+         }
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/window.rs b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+index aa5a22d8..9fd69dad 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+@@ -1759,6 +1759,7 @@ impl Window {
+             show,
+             kind,
+             foreign_parent,
++            activation_token,
+             parent,
+             is_movable,
+             app_owns_titlebar_drag,
+@@ -1795,6 +1796,7 @@ impl Window {
+                 titlebar,
+                 kind,
+                 foreign_parent,
++                activation_token,
+                 parent,
+                 is_movable,
+                 app_owns_titlebar_drag,
+@@ -7458,6 +7460,13 @@ impl Window {
+         self.platform_window.request_attention();
+     }
+ 
++    /// What another process needs to open a window over this one and give it the focus. Only
++    /// Linux has it; call it while the key or button that asks for the window is handled. What
++    /// the display server does not give is `None`.
++    pub fn hand_over(&self) -> impl Future<Output = crate::WindowHandover> + Send + use<> {
++        self.platform_window.hand_over()
++    }
++
+     /// Minimize the current window at the platform level.
+     pub fn minimize_window(&self) {
+         self.platform_window.minimize();

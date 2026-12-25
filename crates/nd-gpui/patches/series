@@ -71,3 +71,4 @@
 0080-gpui_linux-read-a-Wayland-selection-off-the-main-thr.patch
 0081-gpui_linux-end-a-selection-read-whose-answer-has-no-.patch
 0082-gpui-say-whether-the-clipboard-took-a-copy.patch
+0083-gpui_linux-hand-a-window-to-another-process.patch

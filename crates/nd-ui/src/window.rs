@@ -63,6 +63,9 @@ pub struct WindowOptions {
     /// app that asked for it: the compositor places it over the parent and keeps it there.
     /// Read on Linux; elsewhere the window opens on its own.
     pub parent: Option<ForeignParent>,
+    /// The token the app that asked for this window got for it from the display server
+    /// (xdg-activation), which lets it open with the focus. Read under Wayland.
+    pub activation_token: Option<String>,
     /// With a `parent`, the parent takes no input until this window closes.
     pub modal: bool,
     /// Files dropped from other apps may be moved, not only copied, and the drop's modifiers say
@@ -99,6 +102,7 @@ impl WindowOptions {
             activate: true,
             origin: None,
             parent: None,
+            activation_token: None,
             modal: false,
             takes_file_moves: false,
             private: false,
@@ -108,6 +112,12 @@ impl WindowOptions {
     /// Opens as the child of `parent`, a window of another app; see [`WindowOptions::parent`].
     pub fn child_of(mut self, parent: ForeignParent) -> Self {
         self.parent = Some(parent);
+        self
+    }
+
+    /// Opens with the focus `token` gives; see [`WindowOptions::activation_token`].
+    pub fn activated_by(mut self, token: impl Into<String>) -> Self {
+        self.activation_token = Some(token.into());
         self
     }
 

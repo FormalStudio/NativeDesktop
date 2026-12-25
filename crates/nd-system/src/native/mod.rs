@@ -18,6 +18,8 @@ mod windows;
 mod windows_images;
 
 #[cfg(target_os = "linux")]
+pub use linux::file_preview;
+#[cfg(target_os = "linux")]
 pub use linux::images::decode as decode_image;
 #[cfg(target_os = "macos")]
 pub use mac::images::decode as decode_image;

@@ -161,6 +161,14 @@ impl ItemAction {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrow {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
 /// What a preview tells its app. It arrives after the update that caused it, so its handler may
 /// change the preview.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,6 +179,8 @@ pub enum Event {
     Retry(SharedString),
     /// The [`ItemAction`] called `action` was pressed for `item`.
     Action { item: SharedString, action: SharedString },
+    /// An arrow key, for an app that turned on [`Preview::set_arrows_ask`](super::Preview::set_arrows_ask).
+    Arrow(Arrow),
     /// The platform has no way to play this item.
     CannotPlay(SharedString),
     /// The preview's window closed, or a preview over a window's content asks to be taken away.

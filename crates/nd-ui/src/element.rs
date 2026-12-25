@@ -303,6 +303,8 @@ pub struct DivProps {
     pub glides: bool,
     /// The access key of the first control inside (`.access_key("S")`).
     pub access_key: Option<SharedString>,
+    /// The files a drag of the node carries out of the window (see [`Div::drag_out_files`]).
+    pub files_out: Vec<std::path::PathBuf>,
 }
 
 /// What an element inside a hero shows of its flight (see [`Div::hero_part`]). Its opacity
@@ -418,6 +420,7 @@ pub struct Div {
     motion: Option<MotionSpec>,
     drag: crate::drag::DragSpec,
     access_key: Option<SharedString>,
+    files_out: Vec<std::path::PathBuf>,
 }
 
 #[track_caller]
@@ -474,6 +477,7 @@ impl Div {
             motion: None,
             drag: crate::drag::DragSpec::default(),
             access_key: None,
+            files_out: Vec::new(),
         }
     }
 
@@ -860,6 +864,15 @@ impl Div {
         self
     }
 
+    /// A press on the element that leaves the window carries these files, whole paths, to
+    /// whatever takes them: a file manager, a mail. Inside the window it does nothing, so the
+    /// element can be dragged as something of the app's as well. Only where
+    /// `nd::platform::has(Feature::DragFilesOut)`.
+    pub fn drag_out_files(mut self, paths: impl IntoIterator<Item = impl Into<std::path::PathBuf>>) -> Self {
+        self.files_out = paths.into_iter().map(Into::into).collect();
+        self
+    }
+
     /// The drag this element started is over: dropped, cancelled or released outside the app.
     pub fn on_drag_end(self, handler: impl Fn(&crate::DragEnded, &mut Window, &mut App) + 'static) -> Self {
         self.on(handler)
@@ -964,6 +977,7 @@ impl IntoElement for Div {
                 inert: false,
                 glides: self.motion.as_ref().is_some_and(|m| m.layout.is_some()),
                 access_key: self.access_key,
+                files_out: self.files_out,
             }),
             layout: self.style,
             measured: false,

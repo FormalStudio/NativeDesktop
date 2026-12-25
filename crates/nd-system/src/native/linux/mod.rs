@@ -6,6 +6,7 @@
 
 mod activities;
 mod audio;
+pub mod file_preview;
 pub(super) mod images;
 mod mpris;
 mod tray;

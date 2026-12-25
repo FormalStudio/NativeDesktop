@@ -9,6 +9,16 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use wayland_protocols::xdg::activation::v1::server::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::{self, XdgActivationV1},
+};
+use wayland_protocols::xdg::foreign::zv2::server::{
+    zxdg_exported_v2::ZxdgExportedV2,
+    zxdg_exporter_v2::{self, ZxdgExporterV2},
+    zxdg_imported_v2::{self, ZxdgImportedV2},
+    zxdg_importer_v2::{self, ZxdgImporterV2},
+};
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
     xdg_positioner::XdgPositioner,
@@ -68,6 +78,21 @@ struct Log {
     /// The size of each buffer the client holds now.
     buffers: HashMap<ObjectId, (u32, u32)>,
     grabs: Vec<u32>,
+    handover: Handover,
+}
+
+/// What the client asked for to have a window opened over another's. Surfaces are protocol ids.
+#[derive(Clone, Debug, Default)]
+pub struct Handover {
+    /// The surfaces exported, whose handles are `window-<id>`, and how many are exported now.
+    pub exported: Vec<u32>,
+    pub exports: usize,
+    /// The serial and the surface of each token asked for, which is `token-<serial>`.
+    pub tokens: Vec<(u32, u32)>,
+    /// The tokens windows were activated with.
+    pub activated: Vec<(String, u32)>,
+    /// The handles imported, each with the surface made its child.
+    pub children: Vec<(String, u32)>,
 }
 
 type Command = Box<dyn FnOnce(&mut State) + Send>;
@@ -116,6 +141,9 @@ impl Compositor {
             handle.create_global::<State, WlShm, ()>(1, ());
             handle.create_global::<State, WlSeat, ()>(5, ());
             handle.create_global::<State, XdgWmBase, ()>(6, ());
+            handle.create_global::<State, ZxdgExporterV2, ()>(1, ());
+            handle.create_global::<State, ZxdgImporterV2, ()>(1, ());
+            handle.create_global::<State, XdgActivationV1, ()>(1, ());
             handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
             if cfg!(feature = "fast") {
                 handle.create_global::<State, WlSubcompositor, ()>(1, ());
@@ -252,6 +280,10 @@ impl Compositor {
         receiver.recv().expect("the compositor runs")
     }
 
+    pub fn handover(&self) -> Handover {
+        self.log.lock().expect("log").handover.clone()
+    }
+
     /// The serials that moved a window, which takes a finger that is still down, or had a popup take the input.
     pub fn grabs(&self) -> Vec<u32> {
         self.log.lock().expect("log").grabs.clone()
@@ -348,6 +380,9 @@ global! {
     WlSeat => |seat| seat.capabilities(wl_seat::Capability::Pointer | wl_seat::Capability::Touch);
     XdgWmBase => |_base| {};
     WlSubcompositor => |_subcompositor| {};
+    ZxdgExporterV2 => |_exporter| {};
+    ZxdgImporterV2 => |_importer| {};
+    XdgActivationV1 => |_activation| {};
     WlDataDeviceManager => |_manager| {};
 }
 
@@ -477,4 +512,66 @@ requests! {
         state.log.lock().expect("log").grabs.push(serial);
     };
     XdgPositioner, () => |_state, _positioner, _request, _data, _init| {};
+}
+
+/// The serial and the surface a token is asked for with.
+type Asked = Mutex<(u32, u32)>;
+
+requests! {
+    ZxdgExporterV2, () => |state, _exporter, request, _data, init| {
+        if let zxdg_exporter_v2::Request::ExportToplevel { id, surface } = request {
+            let surface = surface.id().protocol_id();
+            init.init(id, ()).handle(format!("window-{surface}"));
+            let handover = &mut state.log.lock().expect("log").handover;
+            handover.exported.push(surface);
+            handover.exports += 1;
+        }
+    };
+    ZxdgImporterV2, () => |_state, _importer, request, _data, init| {
+        if let zxdg_importer_v2::Request::ImportToplevel { id, handle } = request {
+            init.init(id, handle);
+        }
+    };
+    ZxdgImportedV2, String => |state, _imported, request, handle, _init| {
+        if let zxdg_imported_v2::Request::SetParentOf { surface } = request {
+            let child = (handle.clone(), surface.id().protocol_id());
+            state.log.lock().expect("log").handover.children.push(child);
+        }
+    };
+    XdgActivationV1, () => |state, _activation, request, _data, init| match request {
+        xdg_activation_v1::Request::GetActivationToken { id } => drop(init.init(id, Asked::default())),
+        xdg_activation_v1::Request::Activate { token, surface } => {
+            state.log.lock().expect("log").handover.activated.push((token, surface.id().protocol_id()));
+        }
+        _ => {}
+    };
+    XdgActivationTokenV1, Asked => |state, token, request, asked, _init| {
+        let mut asked = asked.lock().expect("token");
+        match request {
+            xdg_activation_token_v1::Request::SetSerial { serial, .. } => asked.0 = serial,
+            xdg_activation_token_v1::Request::SetSurface { surface } => asked.1 = surface.id().protocol_id(),
+            xdg_activation_token_v1::Request::Commit => {
+                token.done(format!("token-{}", asked.0));
+                state.log.lock().expect("log").handover.tokens.push(*asked);
+            }
+            _ => {}
+        }
+    };
+}
+
+impl Dispatch<ZxdgExportedV2, ()> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZxdgExportedV2,
+        _: <ZxdgExportedV2 as Resource>::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, _: &ZxdgExportedV2, _: &()) {
+        state.log.lock().expect("log").handover.exports -= 1;
+    }
 }

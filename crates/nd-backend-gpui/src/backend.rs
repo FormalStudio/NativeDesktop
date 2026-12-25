@@ -370,6 +370,22 @@ impl GpuiBackend {
         .detach();
     }
 
+    /// What another program needs to open a window over `window` and give it the focus, asked of
+    /// the display server on the next turn. Empty for a window that is not there. Call it while
+    /// the key or press that wants the other window is handled.
+    pub fn hand_over(&self, window: WindowId) -> impl Future<Output = gpui::WindowHandover> + Send + use<> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        if let (Some(app), Some(handle)) = (self.async_app(), self.window_handle(window)) {
+            app.spawn(async move |cx| {
+                if let Ok(handover) = handle.update(cx, |_, window, _| window.hand_over()) {
+                    let _ = tx.send(handover.await);
+                }
+            })
+            .detach();
+        }
+        async move { rx.await.unwrap_or_default() }
+    }
+
     /// Schedules the host's pump, which delivers the events nodes queued, from outside a GPUI
     /// update (a browser engine's callback).
     pub fn wake(&self) {

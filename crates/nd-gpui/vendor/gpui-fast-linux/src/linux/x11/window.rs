@@ -1627,6 +1627,16 @@ impl PlatformWindow for X11Window {
         set_wm_hints_urgency(&self.0.xcb, self.0.x_window, true);
     }
 
+    fn hand_over(&self) -> futures::future::BoxFuture<'static, gpui::WindowHandover> {
+        let parent = Some(ForeignParent::X11(self.0.x_window));
+        Box::pin(async move {
+            gpui::WindowHandover {
+                parent,
+                activation_token: None,
+            }
+        })
+    }
+
     fn is_active(&self) -> bool {
         self.0.state.borrow().active
     }

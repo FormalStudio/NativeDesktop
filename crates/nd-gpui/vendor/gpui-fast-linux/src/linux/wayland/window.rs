@@ -10,7 +10,11 @@ use std::{
 
 use calloop::ping::Ping;
 use collections::{FxHashMap, HashMap};
-use futures::channel::oneshot::Receiver;
+use futures::{
+    FutureExt as _,
+    channel::oneshot::Receiver,
+    future::{BoxFuture, Shared},
+};
 
 use raw_window_handle as rwh;
 use wayland_backend::client::ObjectId;
@@ -22,7 +26,7 @@ use wayland_client::{
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1;
-use wayland_protocols::xdg::foreign::zv2::client::zxdg_imported_v2;
+use wayland_protocols::xdg::foreign::zv2::client::{zxdg_exported_v2, zxdg_imported_v2};
 use wayland_protocols::xdg::shell::client::xdg_popup;
 use wayland_protocols::xdg::shell::client::xdg_positioner;
 use wayland_protocols::xdg::shell::client::xdg_surface;
@@ -35,14 +39,16 @@ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::SerialKind};
-use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
+use crate::linux::{
+    Answer, Globals, Output, PendingActivation, WaylandClientStatePtr, get_window,
+};
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, ClientFrame, Corners, Decorations, DevicePixels, ExternalDragPayload,
     ForeignParent, FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
     PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
-    WindowKind, WindowParams, WindowVisibility,
+    WindowHandover, WindowKind, WindowParams, WindowVisibility,
     layer_shell::{Anchor, LayerShellNotSupportedError},
     popup::PopupOptions,
     px, size,
@@ -585,6 +591,7 @@ impl WaylandSurfaceState {
             decoration,
             dialog,
             imported,
+            exported: None,
         }))
     }
 }
@@ -603,6 +610,8 @@ pub struct WaylandXdgSurfaceState {
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     dialog: Option<XdgDialogV1>,
     imported: Option<zxdg_imported_v2::ZxdgImportedV2>,
+    /// Kept while the window is open: destroying it takes the handle back from who has it.
+    exported: Option<(zxdg_exported_v2::ZxdgExportedV2, Shared<Receiver<String>>)>,
 }
 
 pub struct WaylandLayerSurfaceState {
@@ -813,6 +822,7 @@ impl WaylandSurfaceState {
                 decoration: _decoration,
                 dialog,
                 imported,
+                exported,
             }) => {
                 // drop the dialog before toplevel so compositor can explicitly unapply it's effects
                 if let Some(dialog) = dialog {
@@ -820,6 +830,9 @@ impl WaylandSurfaceState {
                 }
                 if let Some(imported) = imported {
                     imported.destroy();
+                }
+                if let Some((exported, _)) = exported {
+                    exported.destroy();
                 }
 
                 // The role object (toplevel) must always be destroyed before the xdg_surface.
@@ -2341,6 +2354,48 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn request_attention(&self) {}
+
+    fn hand_over(&self) -> BoxFuture<'static, WindowHandover> {
+        let mut state = self.borrow_mut();
+        let state = &mut *state;
+        let parent = match (&mut state.surface_state, &state.globals.foreign_exporter) {
+            (WaylandSurfaceState::Xdg(xdg), Some(exporter)) => {
+                let (_, handle) = xdg.exported.get_or_insert_with(|| {
+                    let (answer, handle) = Answer::new();
+                    let exported =
+                        exporter.export_toplevel(&state.surface, &state.globals.qh, answer);
+                    (exported, handle.shared())
+                });
+                Some(handle.clone())
+            }
+            _ => None,
+        };
+        let token = state.globals.activation.as_ref().and_then(|activation| {
+            let context = state.client.activation_context()?;
+            let (answer, granted) = Answer::new();
+            let token = activation
+                .get_activation_token(&state.globals.qh, PendingActivation::HandOver(answer));
+            token.set_serial(context.serial.as_raw(), &state.globals.seat);
+            token.set_surface(&context.requesting_surface);
+            token.commit();
+            Some(granted)
+        });
+        async move {
+            let parent = match parent {
+                Some(handle) => handle.await.ok().map(ForeignParent::Wayland),
+                None => None,
+            };
+            let activation_token = match token {
+                Some(token) => token.await.ok(),
+                None => None,
+            };
+            WindowHandover {
+                parent,
+                activation_token,
+            }
+        }
+        .boxed()
+    }
 
     fn is_active(&self) -> bool {
         self.borrow().activity.active()

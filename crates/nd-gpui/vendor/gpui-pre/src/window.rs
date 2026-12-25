@@ -1734,6 +1734,7 @@ impl Window {
             show,
             kind,
             foreign_parent,
+            activation_token,
             parent,
             is_movable,
             app_owns_titlebar_drag,
@@ -1770,6 +1771,7 @@ impl Window {
                 titlebar,
                 kind,
                 foreign_parent,
+                activation_token,
                 parent,
                 is_movable,
                 app_owns_titlebar_drag,
@@ -7484,6 +7486,13 @@ impl Window {
     /// Requests that the operating system draw attention to this window.
     pub fn request_attention(&self) {
         self.platform_window.request_attention();
+    }
+
+    /// What another process needs to open a window over this one and give it the focus. Only
+    /// Linux has it; call it while the key or button that asks for the window is handled. What
+    /// the display server does not give is `None`.
+    pub fn hand_over(&self) -> impl Future<Output = crate::WindowHandover> + Send + use<> {
+        self.platform_window.hand_over()
     }
 
     /// Minimize the current window at the platform level.
