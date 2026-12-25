@@ -48,6 +48,7 @@ pub struct TestBackend {
     performed: Vec<(NodeId, SemanticAction)>,
     haptics: Vec<nd_gesture::Haptic>,
     commands: Vec<(WindowId, crate::backend::WindowCommand)>,
+    private: HashSet<WindowId>,
     windows: HashMap<WindowId, Rect>,
     previews: Vec<(NodeId, crate::DragPreview)>,
     settled: Vec<bool>,
@@ -82,6 +83,7 @@ impl TestBackend {
             performed: Vec::new(),
             haptics: Vec::new(),
             commands: Vec::new(),
+            private: HashSet::new(),
             windows: HashMap::new(),
             previews: Vec::new(),
             settled: Vec::new(),
@@ -171,6 +173,11 @@ impl TestBackend {
     /// Window commands received, oldest first.
     pub fn window_commands(&self) -> &[(WindowId, crate::backend::WindowCommand)] {
         &self.commands
+    }
+
+    /// Whether the app keeps `window` out of captures.
+    pub fn is_private(&self, window: WindowId) -> bool {
+        self.private.contains(&window)
     }
 
     /// Behaves like AppKit, which has no native window until a later turn: here
@@ -545,6 +552,16 @@ impl Backend for TestBackend {
 
     fn window_command(&mut self, window: WindowId, command: crate::backend::WindowCommand) {
         self.commands.push((window, command));
+    }
+
+    fn set_window_private(&mut self, window: WindowId, private: bool) -> crate::CapturePrivacy {
+        if private {
+            self.private.insert(window);
+            crate::CapturePrivacy::Hidden
+        } else {
+            self.private.remove(&window);
+            crate::CapturePrivacy::Shown
+        }
     }
 
     fn perform(&mut self, node: NodeId, action: &SemanticAction) -> Result<(), ActionError> {

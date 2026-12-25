@@ -189,6 +189,13 @@ date = "2026-10-22"
 light = "windows-light.png"
 dark = "windows-dark.png"
 
+[preview.linux]
+hash = "df698fea1fc56a09"
+captured_on = "Arch Linux, GNOME 51.2"
+date = "2026-12-24"
+light = "linux-light.png"
+dark = "linux-dark.png"
+
 [scroll.macos]
 hash = "f0f74a78aecccb6d"
 captured_on = "macOS 27.0"

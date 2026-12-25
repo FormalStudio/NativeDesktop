@@ -37,9 +37,9 @@ pub use drag::{
 };
 pub use element::{
     AnyElement, Bezel, Button, ButtonProps, ButtonVariant, ClickEvent, DispatchProps, Div, DivProps, HeroFrom,
-    HeroPart, HoverChanged, InteractiveElement, IntoElement, Key, NativeElement, ParentElement, PressChanged, Resized,
-    RootProps, Scope, ScrollbarPolicy, Text, TextProps, WindowControls, WindowControlsProps, button, deferred, div,
-    drag_region, h_flex, rich_text, text, v_flex, window_controls,
+    HeroPart, HoverChanged, InteractiveElement, IntoElement, Key, NativeElement, ParentElement, PointerMoved,
+    PressChanged, Resized, RootProps, Scope, ScrollbarPolicy, Text, TextProps, WindowControls, WindowControlsProps,
+    button, deferred, div, drag_region, h_flex, rich_text, text, v_flex, window_controls,
 };
 pub use layout::with_titlebar_insets;
 pub use nd_core::semantic::{Role, SemanticNode, SemanticTree, SemanticWindow};
@@ -65,8 +65,8 @@ pub use styled_text::{
 };
 pub use surface::{InputCounts, SurfaceProps, SurfaceSource, native_surface};
 pub use window::{
-    ForeignParent, Titlebar, TitlebarInsets, Window, WindowHandle, WindowKind, WindowOptions, centred_over,
-    title_bar_on_a_display,
+    CapturePrivacy, ForeignParent, Titlebar, TitlebarInsets, Window, WindowHandle, WindowKind, WindowOptions,
+    centred_over, title_bar_on_a_display,
 };
 
 /// What an app imports: the vocabulary plus GPUI's geometry and colour helpers.

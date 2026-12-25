@@ -3,6 +3,8 @@
 
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+use nd::system::{ActivityId, ActivityProgress};
 use nd::system::{MediaCommand, System, SystemEvent};
 use nd::test::{TestApp, click, text};
 
@@ -45,4 +47,40 @@ fn every_button_reaches_its_service() {
     settle(&mut cx);
     let shown = text(&mut cx, window);
     assert!(shown.contains("nd-system-demo://hello") && shown.contains("Next"), "{shown}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_shows_how_far_it_is_until_it_ends() {
+    let mut cx = TestApp::new();
+    let (sys, fake) = System::fake();
+    let window = system_demo::open(&mut cx, sys).id();
+    let copy = ActivityId("copy".into());
+    let progress = || fake.state().activities.get(&copy).map(|a| a.progress);
+
+    click(&mut cx, window, "copy-on");
+    assert_eq!(progress(), Some(ActivityProgress::Bytes { done: 1_000_000, total: 4_000_000 }));
+    click(&mut cx, window, "copy-on");
+    eventually("the second quarter", || {
+        progress() == Some(ActivityProgress::Bytes { done: 2_000_000, total: 4_000_000 })
+    });
+    click(&mut cx, window, "copy-done");
+    assert_eq!(progress(), None);
+
+    click(&mut cx, window, "copy-on");
+    fake.emit(SystemEvent::Activity { id: copy.clone(), action: Some("cancel".into()) });
+    settle(&mut cx);
+    assert_eq!(progress(), None);
+    assert!(text(&mut cx, window).contains("activity: cancelled"));
+}
+
+#[test]
+fn the_window_hides_from_captures_and_comes_back() {
+    let mut cx = TestApp::new();
+    let window = system_demo::open(&mut cx, System::fake().0).id();
+    click(&mut cx, window, "private");
+    let shown = text(&mut cx, window);
+    assert!(shown.contains("captures: ") && shown.contains("Show in captures"), "{shown}");
+    click(&mut cx, window, "private");
+    assert!(text(&mut cx, window).contains("Hide from captures"));
 }

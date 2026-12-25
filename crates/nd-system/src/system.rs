@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use futures_channel::oneshot;
 
+use crate::activity::{Activities, Pace};
 use crate::backend::{AudioControl, Backend, Emitter, Reply};
 use crate::bus::{Bus, Events};
 use crate::fake::{FakeBackend, FakeHandle};
@@ -20,16 +21,17 @@ use crate::{
 /// request (a dialog stays open).
 pub type Pending<T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
 
-struct Inner {
-    backend: Box<dyn Backend>,
-    bus: Arc<Bus>,
+pub(crate) struct Inner {
+    pub(crate) backend: Box<dyn Backend>,
+    pub(crate) bus: Arc<Bus>,
+    pub(crate) activities: Pace,
     script: Option<DialogScript>,
     next_id: AtomicU64,
 }
 
 /// The app's OS services. Cheap to clone, `Send` and `Sync`.
 #[derive(Clone)]
-pub struct System(Arc<Inner>);
+pub struct System(pub(crate) Arc<Inner>);
 
 static NATIVE: OnceLock<System> = OnceLock::new();
 static APP: OnceLock<AppIdentity> = OnceLock::new();
@@ -81,7 +83,13 @@ impl System {
         let bus = Arc::new(Bus::new());
         backend.attach(Emitter(Arc::downgrade(&bus)));
         let script = DialogScript::from_env();
-        System(Arc::new(Inner { backend: Box::new(backend), bus, script, next_id: AtomicU64::new(1) }))
+        System(Arc::new(Inner {
+            backend: Box::new(backend),
+            bus,
+            activities: Pace::default(),
+            script,
+            next_id: AtomicU64::new(1),
+        }))
     }
 
     /// Services over a [`FakeBackend`], and the handle that scripts and inspects it.
@@ -98,7 +106,7 @@ impl System {
         System(Arc::new(Inner { script, ..inner }))
     }
 
-    fn call<T: Send + 'static>(&self, f: impl FnOnce(&dyn Backend, Reply<T>)) -> Pending<T> {
+    pub(crate) fn call<T: Send + 'static>(&self, f: impl FnOnce(&dyn Backend, Reply<T>)) -> Pending<T> {
         let (reply, rx) = Reply::new();
         f(&*self.0.backend, reply);
         Box::pin(answer(rx))
@@ -167,6 +175,10 @@ impl System {
 
     pub fn notifications(&self) -> Notifications<'_> {
         Notifications(self)
+    }
+
+    pub fn activities(&self) -> Activities<'_> {
+        Activities(self)
     }
 
     pub fn recent_documents(&self) -> RecentDocuments<'_> {

@@ -137,8 +137,10 @@ icons! {
     Lock "lock" ["lock"] '\u{E72E}';
     Mail "mail" ["envelope"] '\u{E715}';
     MapPin "map-pin" ["mappin"] '\u{E81D}';
+    Maximize "maximize" ["arrow.up.left.and.arrow.down.right"] '\u{E740}';
     Menu "menu" ["line.3.horizontal"] '\u{E700}';
     MicVocal "mic-vocal" ["music.mic"] '\u{E720}';
+    Minimize "minimize" ["arrow.down.right.and.arrow.up.left"] '\u{E73F}';
     Minus "minus" ["minus"] '\u{E738}';
     Moon "moon" ["moon.fill"] '\u{E708}';
     Music "music" ["music.note"] '\u{E8D6}';
@@ -156,6 +158,7 @@ icons! {
     Repeat "repeat" ["repeat"] '\u{E8EE}';
     Repeat1 "repeat-1" ["repeat.1"] '\u{E8ED}';
     Reply "reply" ["arrowshape.turn.up.left"] '\u{E97A}';
+    RotateCcw "rotate-ccw" ["rotate.left"] '\u{E7AD}';
     RotateCw "rotate-cw" ["arrow.clockwise"] '\u{E72C}';
     Search "search" ["magnifyingglass"] '\u{E721}';
     Send "send" ["paperplane.fill"] '\u{E724}';

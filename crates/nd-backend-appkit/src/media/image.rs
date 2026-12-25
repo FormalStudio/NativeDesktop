@@ -89,6 +89,8 @@ pub(crate) struct SlotState {
     blur: Cell<f32>,
     animate: Cell<bool>,
     request: RefCell<Option<DecodeRequest>>,
+    /// Held while the slot waits for `request`.
+    waiting: RefCell<Option<Arc<()>>>,
     decoded: RefCell<Option<Arc<Decoded>>>,
     frames: RefCell<Vec<Option<CFRetained<CGImage>>>>,
     shown: Cell<Option<usize>>,
@@ -115,6 +117,7 @@ impl ImageSlot {
             blur: Cell::new(0.),
             animate: Cell::new(true),
             request: RefCell::new(None),
+            waiting: RefCell::new(None),
             decoded: RefCell::new(None),
             frames: RefCell::new(Vec::new()),
             shown: Cell::new(None),
@@ -168,6 +171,7 @@ impl ImageSlot {
             let keep = source.is_some() && s.shown.get().is_some();
             *s.source.borrow_mut() = source;
             *s.request.borrow_mut() = None;
+            *s.waiting.borrow_mut() = None;
             if keep {
                 s.replace();
             } else {
@@ -199,6 +203,7 @@ impl ImageSlot {
             return;
         }
         *s.request.borrow_mut() = Some(request.clone());
+        *s.waiting.borrow_mut() = None;
         let pipeline = ImagePipeline::global();
         if let Some(decoded) = pipeline.get(&request) {
             s.show(&request, Ok(decoded));
@@ -206,12 +211,19 @@ impl ImageSlot {
         }
         let id = s.id;
         let req = request.clone();
-        pipeline.load(request, move |result| {
-            DispatchQueue::main().exec_async(move || {
-                let Some(slot) = SLOTS.with(|s| s.borrow().get(&id).and_then(Weak::upgrade)) else { return };
-                slot.show(&req, result);
-            });
-        });
+        let waiting = Arc::new(());
+        let wanted = Arc::downgrade(&waiting);
+        *s.waiting.borrow_mut() = Some(waiting);
+        pipeline.load_while(
+            request,
+            move || wanted.strong_count() > 0,
+            move |result| {
+                DispatchQueue::main().exec_async(move || {
+                    let Some(slot) = SLOTS.with(|s| s.borrow().get(&id).and_then(Weak::upgrade)) else { return };
+                    slot.show(&req, result);
+                });
+            },
+        );
     }
 }
 

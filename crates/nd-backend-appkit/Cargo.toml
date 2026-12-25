@@ -9,6 +9,7 @@ links = "nd-swift-appkit"
 
 [dependencies]
 nd-core.workspace = true
+nd-media.workspace = true
 nd-gesture.workspace = true
 nd-ui.workspace = true
 nd-gpui.workspace = true
@@ -26,7 +27,7 @@ objc2-app-kit = "0.3.2"
 objc2-quartz-core = "0.3.2"
 objc2-core-foundation = "0.3.2"
 objc2-core-graphics = "0.3.2"
-objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-core-media", "objc2-quartz-core", "AVAnimation", "AVPlayer", "AVPlayerItem", "AVPlayerLayer"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-core-media", "objc2-quartz-core", "AVAnimation", "AVAsset", "AVPlayer", "AVPlayerItem", "AVPlayerLayer"] }
 objc2-core-media = "0.3.2"
 objc2-web-kit = "0.3.2"
 block2 = "0.6.2"

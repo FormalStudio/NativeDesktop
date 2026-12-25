@@ -148,6 +148,7 @@ unsafe fn create(source: &str, events: Sender<u32>) -> Result<Engine, String> {
 
 fn run(source: &str, commands: &Receiver<Command>, shared: &Shared) -> Result<(), String> {
     let (tx, events) = channel();
+    nd_media::check(source)?;
     // SAFETY: COM and Media Foundation are started on this thread (`open`).
     let mut engine = unsafe { create(source, tx)? };
     loop {
@@ -177,6 +178,8 @@ impl Engine {
                 Command::Playing(true) => e.Play().map_err(hr("play"))?,
                 Command::Playing(false) => e.Pause().map_err(hr("pause"))?,
                 Command::Muted(muted) => e.SetMuted(muted).map_err(hr("mute"))?,
+                // The engine's volume is a linear gain; loudness is heard as about its cube root.
+                Command::Volume(volume) => e.SetVolume(f64::from(volume).powi(3)).map_err(hr("volume"))?,
                 Command::Looping(looping) => {
                     self.looping = looping;
                     e.SetLoop(looping).map_err(hr("loop"))?

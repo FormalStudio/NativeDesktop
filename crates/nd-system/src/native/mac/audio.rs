@@ -55,11 +55,14 @@ struct Spectrum {
 }
 
 pub fn play(mtm: MainThreadMarker, id: PlayerId, options: PlayOptions) -> Result<()> {
+    let mut asset_options = None;
     let url = match &options.source {
         AudioSource::Path(path) => {
             if !path.exists() {
                 return Err(Error::Invalid(format!("audio file not found: {}", path.display())));
             }
+            nd_media::check_file(path).map_err(Error::Invalid)?;
+            asset_options = Some(nd_media::options_for_file());
             super::file_url(path)
         }
         AudioSource::Url(url) => NSURL::URLWithString(&NSString::from_str(url))
@@ -67,8 +70,8 @@ pub fn play(mtm: MainThreadMarker, id: PlayerId, options: PlayOptions) -> Result
             .ok_or_else(|| Error::Invalid(format!("invalid audio url: {url}")))?,
     };
 
-    // SAFETY: no options dictionary; the item and player are created on the main thread.
-    let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+    // SAFETY: the options are for this class; the item and player are created on the main thread.
+    let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, asset_options.as_deref()) };
     let item = unsafe { AVPlayerItem::playerItemWithAsset(&asset, mtm) };
     let player = unsafe { AVPlayer::playerWithPlayerItem(Some(&item), mtm) };
     unsafe { player.setVolume(options.volume.clamp(0., 1.)) };

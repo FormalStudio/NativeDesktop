@@ -204,6 +204,8 @@ enum Deferred {
     /// The element id to focus.
     Focus(String),
     Close,
+    /// Tied to no window.
+    Call(Box<dyn FnOnce(&mut App)>),
 }
 
 /// How deep actions dispatched by actions go before it is a loop. One action may dispatch any
@@ -524,6 +526,7 @@ impl App {
                 self.focus_now(window, &id);
             }
             Some((_, Deferred::Close)) => self.close_now(window),
+            Some((_, Deferred::Call(f))) => f(self),
             None => {}
         }
         true
@@ -576,6 +579,9 @@ impl App {
         let mut window = Window::new(id, &options);
         let root = self.alloc_node();
         self.opening.insert(id, Opening::default());
+        if options.private {
+            self.set_window_private(id, true);
+        }
         let entity = build(&mut window, self);
         let opening = self.opening.remove(&id).unwrap_or_default();
         let tree = Tree::new(id, root, window.viewport_size(), entity.clone().into(), self.bindings.clone());
@@ -745,6 +751,12 @@ impl App {
         Some((node, frame.or_else(|| self.backend.layout_frame(node))))
     }
 
+    /// Where the element given `.id(id)` is drawn, in the window content's coordinates: what a
+    /// pointer event's position counts from it with. `None` until it is laid out.
+    pub fn bounds_of(&self, window: WindowId, id: &str) -> Option<nd_core::Rect> {
+        self.backend.probe(self.node_with_id(window, id)?.0).bounds
+    }
+
     /// Moves the window's focus to the element given `.id(id)`, or to its first focusable
     /// descendant when it is not focusable itself. False when none is mounted or nothing there
     /// takes focus. Inside an action listener the request waits for the listener to finish, and
@@ -908,6 +920,19 @@ impl App {
         self.backend.set_window_title(id, &title);
     }
 
+    /// Keeps the window out of screen shares and recordings, or lets it back in, and says what came
+    /// of it, so that an app does not promise what the system does not keep. It takes effect before
+    /// the call returns. Popovers and menus are part of the window; a window over it, as a floating
+    /// one is, has a setting of its own. The tabs of a drawn group are one window to the system,
+    /// which hides it while any of them is private. For a window that is still opening the answer
+    /// is what the system can do; ask again once it is open before you promise anything.
+    pub fn set_window_private(&mut self, id: WindowId, private: bool) -> crate::CapturePrivacy {
+        if !self.windows.contains_key(&id) && !self.opening.contains_key(&id) {
+            return crate::CapturePrivacy::Unsupported;
+        }
+        self.backend.set_window_private(id, private)
+    }
+
     /// Asks for a content size for an open window, no smaller than its
     /// [`WindowOptions::min_size`]. The top-left corner stays put. A window the OS sizes
     /// (maximized, tiled or fullscreen) keeps its size. [`Window::viewport_size`] follows once
@@ -1016,6 +1041,13 @@ impl App {
         assert!(self.moved.insert(id), "{id:?} is rendered in two windows");
         let frame = self.frames;
         self.windows.get_mut(&window)?.tree.as_mut()?.lift(id, frame)
+    }
+
+    /// Calls `f` once no entity is being updated any more, or now when none is: for telling an
+    /// app's handler what happened, which may well update the entity that tells it.
+    pub fn defer(&mut self, f: impl FnOnce(&mut App) + 'static) {
+        self.deferred.push_back((WindowId(0), Deferred::Call(Box::new(f))));
+        self.flush_effects();
     }
 
     /// Closes the window, and the [`Floating`](crate::WindowKind::Floating) ones over it.

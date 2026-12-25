@@ -14,6 +14,7 @@ settings = ["dep:nd-settings", "dep:serde_json"]
 nd-settings = { path = "../nd-settings", optional = true }
 serde_json = { workspace = true, optional = true }
 nd-core.workspace = true
+nd-helper.workspace = true
 nd-icons.workspace = true
 nd-gpui.workspace = true
 nd-ui.workspace = true
@@ -21,7 +22,9 @@ nd-macros.workspace = true
 nd-theme.workspace = true
 serde.workspace = true
 # The image pipeline decodes off the main thread at display size; GPUI already links it.
-image = { version = "0.25", default-features = false, features = ["gif", "webp", "png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "dds", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tiff", "webp"] }
+# Converts pictures with a colour profile to sRGB; `image` already links it.
+moxcms = "0.8"
 # SVG images; GPUI already links it.
 resvg = { version = "0.46.0", default-features = false }
 base64 = "0.22.1"
@@ -31,12 +34,12 @@ unicode-segmentation = "1.13.3"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = "3.4"
 # Pure-Rust HEIC (iPhone photos); the system libheif and ffmpeg on many distros carry no HEVC.
-heic-rs = "0.1"
+heic-rs = "0.1.5"
 
 # Images on the web come through the page's `fetch`.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3.106"
-heic-rs = { version = "0.1", default-features = false, features = ["std"] }
+heic-rs = { version = "0.1.5", default-features = false, features = ["std"] }
 wasm-bindgen = "0.2.129"
 wasm-bindgen-futures = "0.4.79"
 web-sys = { version = "0.3.106", features = ["Window", "Response"] }
@@ -46,3 +49,4 @@ nd-ui = { workspace = true, features = ["test-support"] }
 schemars = "1.2.3"
 serde_json.workspace = true
 tempfile = "3"
+flate2 = "1.1"

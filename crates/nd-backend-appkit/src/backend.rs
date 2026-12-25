@@ -1171,6 +1171,7 @@ impl Backend for AppKitBackend {
                 let view = NdLayerView::new(mtm, &ViewLook::of_div(div, state.expose));
                 view.set_gestures(gesture_host(div, emit(), &state.wake));
                 view.set_hover_target(div.tracks_hover.then(|| (emit(), state.wake.clone())));
+                view.set_move_target(div.tracks_pointer.then(|| (emit(), state.wake.clone())));
                 view.set_press_target(div.active.is_some().then(|| (emit(), state.wake.clone())));
                 if div.gestures.scroll.any() {
                     state.scrolls.insert(
@@ -1417,6 +1418,9 @@ impl Backend for AppKitBackend {
                 v.set_props(&ViewLook::of_div(div, expose));
                 if old.tracks_hover != div.tracks_hover {
                     v.set_hover_target(div.tracks_hover.then(|| (events.emitter(node), wake.clone())));
+                }
+                if old.tracks_pointer != div.tracks_pointer {
+                    v.set_move_target(div.tracks_pointer.then(|| (events.emitter(node), wake.clone())));
                 }
                 if old.active.is_some() != div.active.is_some() {
                     v.set_press_target(div.active.is_some().then(|| (events.emitter(node), wake.clone())));

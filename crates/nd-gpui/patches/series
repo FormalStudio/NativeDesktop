@@ -71,3 +71,6 @@
 0069-gpui_wgpu-start-a-window-s-instance-buffer-at-64-KB.patch
 0070-gpui_wgpu-make-an-app-s-first-colour-texture-a-small.patch
 0071-gpui_linux-give-the-swapchain-of-a-role-that-draws-n.patch
+0080-gpui_linux-read-a-Wayland-selection-off-the-main-thr.patch
+0081-gpui_linux-end-a-selection-read-whose-answer-has-no-.patch
+0082-gpui-say-whether-the-clipboard-took-a-copy.patch

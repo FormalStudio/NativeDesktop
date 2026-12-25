@@ -16,7 +16,7 @@ pub mod prelude {
     pub use nd_gpui::gpui;
     pub use nd_gpui::gpui::{Action, Bounds, EventEmitter, FocusHandle, Font, KeyBinding, Point, Size, actions};
 
-    pub use nd_ui::{Bezel, ButtonVariant, ForeignParent, Titlebar, WindowKind};
+    pub use nd_ui::{Bezel, ButtonVariant, CapturePrivacy, ForeignParent, Titlebar, WindowKind};
 
     #[cfg(feature = "settings-ui")]
     pub use crate::AppSettings;
@@ -289,8 +289,17 @@ impl Application {
     /// Runs the app on the platform host and returns when it quits. Where no host is linked
     /// yet (everything but macOS until M2) this returns [`Error::NoBackend`] without calling
     /// `init`. Diagnostics (logs, incident bundles, crash and hang capture) start first; in the
-    /// copy of the executable launched as the crash helper this never returns.
+    /// copies of the executable launched as the crash helper, or as one that reads a file
+    /// ([`nd_helper`]), this never returns.
     pub fn run<R>(self, init: impl FnOnce(&mut nd_ui::App) -> R + 'static) -> Result {
+        nd_components::set_system_decoder(|bytes, most| {
+            let nd_system::DecodedImage { width, height, rgba, icc } = nd_system::decode_image(bytes, most)?;
+            Ok(nd_components::SystemImage { width, height, rgba, icc })
+        });
+        nd_components::media::serve_pictures();
+        #[cfg(feature = "preview")]
+        nd_preview::serve();
+        nd_helper::enter();
         install_webview(&self.manifest);
         #[cfg(all(target_os = "macos", feature = "gpui"))]
         if std::env::var_os("ND_BACKEND").is_some_and(|v| v == "gpui") {

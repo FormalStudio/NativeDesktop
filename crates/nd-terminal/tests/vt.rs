@@ -242,6 +242,26 @@ mod gate_m9_terminal {
     }
 
     #[test]
+    fn input_behind_a_paste_waits_for_its_text() {
+        let s = session(20, 3);
+        let first = s.expect_paste();
+        s.commit_text(" 4");
+        assert!(s.key(&KeyInput::press(Key::ArrowUp, Mods::empty())), "the key is taken");
+        let second = s.expect_paste();
+        s.paste("three");
+        s.feed(b"\x1b[6n");
+        assert_eq!(s.take_output(), b"\x1b[1;1R", "a query is answered, the input is not sent");
+        s.finish_paste(second, Some("two".into()));
+        assert!(s.take_output().is_empty(), "the first paste is still to come");
+        s.finish_paste(first, Some("one".into()));
+        assert_eq!(s.take_output(), b"one 4\x1b[Atwothree");
+        let lost = s.expect_paste();
+        s.commit_text("x");
+        s.finish_paste(lost, None);
+        assert_eq!(s.take_output(), b"x");
+    }
+
+    #[test]
     fn reports_focus_when_asked() {
         let s = session(20, 3);
         s.set_focused(true);

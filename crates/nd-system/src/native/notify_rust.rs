@@ -5,6 +5,12 @@
 use crate::backend::{Emitter, Reply};
 use crate::{AppIdentity, Error, Notification, NotificationId, SystemEvent};
 
+/// The spec has no subtitle; it leads the body instead.
+#[cfg(target_os = "linux")]
+pub fn body(n: &Notification) -> String {
+    [n.subtitle.as_deref(), n.body.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n")
+}
+
 pub fn show(app: &AppIdentity, events: Emitter, id: NotificationId, n: Notification, reply: Reply<()>) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -24,8 +30,7 @@ pub fn show(app: &AppIdentity, events: Emitter, id: NotificationId, n: Notificat
         {
             use notify_rust::Hint;
             native.hint(Hint::DesktopEntry(app.id.clone()));
-            // The spec has no subtitle; it leads the body instead.
-            let body = [n.subtitle.as_deref(), n.body.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n");
+            let body = body(&n);
             if !body.is_empty() {
                 native.body(&body);
             }

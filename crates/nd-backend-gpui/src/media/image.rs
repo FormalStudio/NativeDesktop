@@ -97,6 +97,32 @@ impl Picture {
         }
     }
 
+    /// Shows `decoded`, another size of `source`, until the size that is asked for next is here.
+    pub fn stand_in(
+        this: &Rc<RefCell<Picture>>,
+        source: &ImageSource,
+        decoded: Arc<Decoded>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        let mut p = this.borrow_mut();
+        p.source = Some(source.clone());
+        p.show(decoded, window, cx);
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    pub fn shown_width(&self) -> Option<u32> {
+        self.shown.as_ref().map(|d| d.width)
+    }
+
+    /// The size of the file the picture on screen came from.
+    pub fn source_size(&self) -> Option<(u32, u32)> {
+        self.shown.as_ref().map(|d| (d.source_width, d.source_height))
+    }
+
     fn show(&mut self, decoded: Arc<Decoded>, window: &mut gpui::Window, cx: &mut gpui::App) {
         if self.shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, &decoded)) {
             return;
@@ -168,12 +194,19 @@ impl Picture {
             return;
         }
         let (tx, rx) = oneshot::channel();
-        pipeline.load(request.clone(), move |result| {
-            let _ = tx.send(result);
-        });
+        let waiting = Arc::new(());
+        let wanted = Arc::downgrade(&waiting);
+        pipeline.load_while(
+            request.clone(),
+            move || wanted.strong_count() > 0,
+            move |result| {
+                let _ = tx.send(result);
+            },
+        );
         let weak: Weak<RefCell<Picture>> = Rc::downgrade(this);
         let handle = window.window_handle();
         p.loading = Some(cx.spawn(async move |cx| {
+            let _waiting = waiting;
             let Ok(result) = rx.await else { return };
             let _ = handle.update(cx, |_, window, cx| {
                 let Some(this) = weak.upgrade() else { return };
@@ -270,7 +303,10 @@ pub(crate) fn picture(image: Arc<RenderImage>, fit: ImageFit, corners: &StyleRef
         ImageFit::Contain => ObjectFit::Contain,
     });
     el.style().corner_radii = corners.corner_radii.clone();
-    el.into_any_element()
+    // GPUI gives an image element its picture's aspect. In the flow of a parent whose height is
+    // a share of its own parent's, that aspect decides the height, and a tall picture runs out
+    // of the box. Out of the flow both sides are the parent's.
+    div().relative().size_full().child(el.absolute().top_0().left_0()).into_any_element()
 }
 
 pub(super) fn image(

@@ -452,6 +452,25 @@ mod quick_look {
         assert_eq!(cx.backend().window_commands(), [(window, asked)], "once open, the platform resizes it");
     }
 
+    #[test]
+    fn a_private_window_is_out_of_captures_until_the_app_lets_it_back_in() {
+        let mut cx = TestApp::new();
+        let options = WindowOptions::main("vault").private();
+        let vault = cx.open_window_with(options, |_, cx| cx.new(|_| Detail)).id();
+        assert!(cx.backend().is_private(vault));
+        assert_eq!(cx.set_window_private(vault, false), CapturePrivacy::Shown);
+        assert!(!cx.backend().is_private(vault));
+        assert_eq!(cx.set_window_private(vault, true), CapturePrivacy::Hidden);
+
+        let decided = App::open_window(&mut cx, WindowOptions::main("late").private(), |window, cx| {
+            assert_eq!(cx.set_window_private(window.id(), false), CapturePrivacy::Shown);
+            cx.new(|_| Detail)
+        });
+        assert!(!cx.backend().is_private(decided.id()), "what the content's build decided holds");
+        cx.close_window(vault);
+        assert_eq!(cx.set_window_private(vault, true), CapturePrivacy::Unsupported);
+    }
+
     /// The window is not among the open ones until its content is built.
     #[test]
     fn a_size_and_title_set_while_the_content_is_built_reach_the_window() {
@@ -505,4 +524,39 @@ mod quick_look {
         assert_eq!(at(Rect::new(1500., 700., 400., 380.), 900., 700.), (1020., 380.), "kept on the display");
         assert_eq!(at(Rect::new(1920., 0., 1280., 800.), 1400., 900.), (1920., 0.), "larger than it: its corner shows");
     }
+}
+
+#[test]
+fn a_deferred_call_runs_once_no_entity_is_being_updated() {
+    let mut cx = TestApp::new();
+    let (_a, _b, page) = two_shelves(&mut cx);
+    let log = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (inner, target) = (log.clone(), page.clone());
+    page.update(&mut cx, |p, cx| {
+        let after = inner.clone();
+        cx.defer(move |cx| target.update(cx, |p, _| after.borrow_mut().push(p.count)));
+        p.count = 7;
+        inner.borrow_mut().push(0);
+    });
+    cx.flush_effects();
+    assert_eq!(*log.borrow(), [0, 7], "after the update that asked, seeing what it left");
+}
+
+struct Named;
+
+impl Render for Named {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().child(div().child(text("inner")).id("inner"))
+    }
+}
+
+#[test]
+fn bounds_of_counts_from_the_window_and_only_for_what_is_mounted() {
+    let mut cx = TestApp::new();
+    let window = cx.open_window(WINDOW, |_, cx| cx.new(|_| Named)).id();
+    let node = cx.node_with_id(window, "inner").expect("mounted").0;
+    let drawn = Rect::new(30., 40., 50., 20.);
+    cx.backend_mut().set_probe(node, nd_ui::semantics::Probe { bounds: Some(drawn), ..Default::default() });
+    assert_eq!(cx.bounds_of(window, "inner"), Some(drawn));
+    assert_eq!(cx.bounds_of(window, "gone"), None);
 }

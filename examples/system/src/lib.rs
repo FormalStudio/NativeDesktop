@@ -7,17 +7,22 @@ use std::time::Duration;
 
 use nd::prelude::*;
 use nd::system::{
-    AudioEvent, ClipboardImage, MediaCommand, MessageLevel, MessageOptions, Notification, NowPlaying, OpenOptions,
-    PlayOptions, PlaybackState, Player, SaveOptions, System, SystemEvent, Tray, TrayIcon, TrayId, TrayMenuItem,
+    Activity, ActivityEnd, ActivityId, ActivityKind, ActivityProgress, AudioEvent, ClipboardImage, MediaCommand,
+    MessageLevel, MessageOptions, Notification, NowPlaying, OpenOptions, PlayOptions, PlaybackState, Player,
+    SaveOptions, System, SystemEvent, Tray, TrayIcon, TrayId, TrayMenuItem,
 };
 
 const SECRET_SERVICE: &str = "dev.formalsnake.system-demo";
 const TRAY: &str = "system-demo";
+const COPY: &str = "copy";
+const COPY_SIZE: u64 = 4_000_000;
 
 pub struct SystemDemo {
     sys: System,
     log: Vec<String>,
     tray: bool,
+    copied: u64,
+    private: bool,
     player: Option<Player>,
     playing: PlaybackState,
     spectrum: Vec<f32>,
@@ -29,11 +34,13 @@ pub fn app() -> Application {
 
 pub fn open(cx: &mut App, sys: System) -> WindowHandle<SystemDemo> {
     let events = sys.clone();
-    let handle = cx.open_window(WindowOptions::main("main").title("System").size(size(px(760.), px(640.))), |_, cx| {
+    let handle = cx.open_window(WindowOptions::main("main").title("System").size(size(px(760.), px(720.))), |_, cx| {
         cx.new(|_| SystemDemo {
             sys,
             log: Vec::new(),
             tray: false,
+            copied: 0,
+            private: false,
             player: None,
             playing: PlaybackState::Stopped,
             spectrum: Vec::new(),
@@ -114,6 +121,13 @@ impl SystemDemo {
                 self.tray = false;
                 nd::system::spawn(self.sys.tray().remove(TrayId(TRAY.into())), |_, _| {});
             }
+            // docs:begin activity-events
+            SystemEvent::Activity { id, action: Some(action) } if action == "cancel" => {
+                self.note("activity: cancelled");
+                self.copied = 0;
+                nd::system::spawn(self.sys.activities().end(id.clone(), ActivityEnd::Cancelled), |_, _| {});
+            }
+            // docs:end activity-events
             other => self.note(format!("{other:?}")),
         }
     }
@@ -210,6 +224,30 @@ impl SystemDemo {
                 self.run(cx, "notify", sys.notifications().show(n));
                 // docs:end notify
             }
+            // docs:begin activity
+            Action::CopyOn => {
+                self.copied = (self.copied + COPY_SIZE / 4).min(COPY_SIZE);
+                let copy = Activity::new(COPY, ActivityKind::Task, "Copying holiday.mov")
+                    .detail("To the backup disk")
+                    .progress(ActivityProgress::Bytes { done: self.copied, total: COPY_SIZE })
+                    .action("cancel", "Cancel");
+                self.run(cx, "activity", sys.activities().set(copy));
+            }
+            Action::CopyDone => {
+                self.copied = 0;
+                let done = ActivityEnd::Done(Notification::new("Copied holiday.mov").body("It's on the backup disk."));
+                self.run(cx, "activity ended", sys.activities().end(ActivityId(COPY.into()), done));
+            }
+            // docs:end activity
+            Action::Reach => self.run(cx, "activities reach", sys.activities().reach()),
+            // docs:begin private
+            Action::Private => {
+                self.private = !self.private;
+                let captures = cx.set_window_private(window.id(), self.private);
+                self.note(format!("captures: {captures:?}"));
+                cx.notify();
+            }
+            // docs:end private
             // docs:begin credentials
             Action::Remember => self.run(cx, "remember", sys.credentials().set(SECRET_SERVICE, "demo", "hunter2")),
             Action::Recall => self.run(cx, "recall", sys.credentials().get(SECRET_SERVICE, "demo")),
@@ -310,6 +348,10 @@ enum Action {
     PasteImage,
     PasteFiles,
     Notify,
+    CopyOn,
+    CopyDone,
+    Reach,
+    Private,
     Remember,
     Recall,
     Forget,
@@ -337,6 +379,15 @@ impl Render for SystemDemo {
         let tray_row = nd::platform::has(nd::platform::Feature::Tray)
             .then(|| self.row(cx, "Tray", vec![("tray", tray_label, Action::Tray)]).into_any_element());
         // docs:end has
+        let activity_row = nd::platform::has(nd::platform::Feature::LiveActivities).then(|| {
+            let buttons = vec![
+                ("copy-on", "Copy a quarter", Action::CopyOn),
+                ("copy-done", "Finish", Action::CopyDone),
+                ("reach", "What shows?", Action::Reach),
+            ];
+            self.row(cx, "Activity", buttons).into_any_element()
+        });
+        let private_label = if self.private { "Show in captures" } else { "Hide from captures" };
         scaffold().toolbar(toolbar().title("System")).content(
             v_flex()
                 .size_full()
@@ -369,6 +420,8 @@ impl Render for SystemDemo {
                     ],
                 ))
                 .child(self.row(cx, "Notify", vec![("notify", "Show notification", Action::Notify)]))
+                .children(activity_row)
+                .child(self.row(cx, "Window", vec![("private", private_label, Action::Private)]))
                 .child(self.row(
                     cx,
                     "Keychain",

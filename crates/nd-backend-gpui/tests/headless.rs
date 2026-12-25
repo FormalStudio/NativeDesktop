@@ -9,11 +9,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nd_backend_gpui::{GpuiHost, OsHooks};
+use nd_backend_gpui::{GpuiHost, Look, OsHooks};
 use nd_gpui::gpui::{self, HeadlessAppContext};
 use nd_ui::prelude::*;
 use nd_ui::semantics::{MouseButton, PointerPhase, SemanticAction, SyntheticInput};
-use nd_ui::{ForeignParent, KeyBinding, Keystroke, Role, SemanticNode, TitlebarInsets, WindowId};
+use nd_ui::{CapturePrivacy, ForeignParent, KeyBinding, Keystroke, Role, SemanticNode, TitlebarInsets, WindowId};
 
 gpui::actions!(test, [Bump]);
 
@@ -68,6 +68,7 @@ impl Render for Scaled {
 /// button are.
 struct RowWithButton {
     hovered: Rc<Cell<bool>>,
+    moves: Rc<Cell<u32>>,
     row_taps: Rc<Cell<u32>>,
     clicks: Rc<Cell<u32>>,
 }
@@ -75,12 +76,14 @@ struct RowWithButton {
 impl Render for RowWithButton {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let (hovered, row_taps, clicks) = (self.hovered.clone(), self.row_taps.clone(), self.clicks.clone());
+        let moves = self.moves.clone();
         v_flex().size_full().p(px(20.)).child(
             h_flex()
                 .id("row")
                 .w(px(240.))
                 .h(px(40.))
                 .on_hover(move |over: &bool, _, _| hovered.set(*over))
+                .on_pointer_move(move |_, _| moves.set(moves.get() + 1))
                 .on_tap(move |_: &nd_ui::TapEvent, _, _| row_taps.set(row_taps.get() + 1))
                 .child(div().flex_1())
                 .child(button("close", "Close").on_click(move |_: &ClickEvent, _, _| clicks.set(clicks.get() + 1))),
@@ -140,6 +143,25 @@ type AskedFor = (gpui::WindowKind, Option<gpui::ForeignParent>, bool);
 impl OsHooks for Asked {
     fn window_options(&self, _: WindowId, options: &mut gpui::WindowOptions) {
         self.0.borrow_mut().push((options.kind.clone(), options.foreign_parent.clone(), options.is_resizable));
+    }
+}
+
+/// Keeps what each window's captures were told (hidden or not), and how often before any window drew.
+#[derive(Clone, Default)]
+struct Captures(Rc<std::cell::RefCell<Vec<(gpui::WindowId, bool)>>>, Rc<Cell<Option<usize>>>);
+
+impl OsHooks for Captures {
+    fn capture_privacy(&self, window: &gpui::Window) -> Option<nd_backend_gpui::os::SetPrivate> {
+        let (told, id) = (self.0.clone(), window.window_handle().window_id());
+        Some(Rc::new(move |private| {
+            told.borrow_mut().push((id, private));
+            if private { CapturePrivacy::Hidden } else { CapturePrivacy::Shown }
+        }))
+    }
+
+    fn window_overlay(&self, _: WindowId, _: Look, _: f32, _: &mut gpui::Window) -> Option<gpui::AnyElement> {
+        self.1.set(self.1.get().or(Some(self.0.borrow().len())));
+        None
     }
 }
 
@@ -270,13 +292,17 @@ mod gate_m2 {
         let mut cx = headless();
         let (hovered, row_taps, clicks) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
         let (h, t, c) = (hovered.clone(), row_taps.clone(), clicks.clone());
+        let moves = Rc::new(Cell::new(0));
+        let m = moves.clone();
         let mut window = None;
         let host = cx.update(|cx| {
             GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
                 let options = WindowOptions::main("row").title("Row").size(size(px(320.), px(120.)));
                 window = Some(
-                    app.open_window(options, |_, cx| cx.new(|_| RowWithButton { hovered: h, row_taps: t, clicks: c }))
-                        .id(),
+                    app.open_window(options, |_, cx| {
+                        cx.new(|_| RowWithButton { hovered: h, moves: m, row_taps: t, clicks: c })
+                    })
+                    .id(),
                 );
             })
         });
@@ -294,10 +320,13 @@ mod gate_m2 {
         let row = by_test_id(&host, window, "row").bounds.expect("row");
         pointer(&mut cx, PointerPhase::Move, nd_ui::Point { x: row.origin.x + 10., y: row.origin.y + 20. });
         assert!(hovered.get(), "the pointer over the row hovers it");
+        let over_row = moves.get();
+        assert!(over_row > 0, "and the row hears it move");
         let b = node(&host, window, |n| n.role == Role::Button).bounds.expect("button");
         let at = nd_ui::Point { x: b.origin.x + b.size.width / 2., y: b.origin.y + b.size.height / 2. };
         pointer(&mut cx, PointerPhase::Move, at);
         assert!(hovered.get(), "the row stays hovered with the pointer over its own button");
+        assert!(moves.get() > over_row, "and hears it move there too");
         pointer(&mut cx, PointerPhase::Down, at);
         pointer(&mut cx, PointerPhase::Up, at);
         assert_eq!(clicks.get(), 1, "the button took the click");
@@ -630,6 +659,41 @@ mod gate_m2 {
         assert_eq!(reported.get(), Some(Some(origin)));
     }
 
+    pub fn private_windows_are_hidden_before_they_draw() {
+        let mut cx = headless();
+        let captures = Captures::default();
+        let mut ids = Vec::new();
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).hooks(captures.clone()).start(cx, |app| {
+                for name in ["a", "b"] {
+                    let mut options = WindowOptions::main(name).tab_group("tabs");
+                    options.private = name == "a";
+                    ids.push(app.open_window(options, |_, cx| cx.new(|_| TitleRow)).id());
+                }
+            })
+        });
+        settle(&mut cx, &host);
+        let (a, b) = (ids[0], ids[1]);
+        let handle = host.window_handle(a).expect("a").window_id();
+        assert_eq!(host.window_handle(b).expect("b").window_id(), handle, "two tabs of one window");
+        let told = |captures: &Captures| std::mem::take(&mut *captures.0.borrow_mut());
+        let opened = told(&captures);
+        assert!(!opened.is_empty() && opened.iter().all(|t| *t == (handle, true)), "{opened:?}");
+        assert!(captures.1.get().is_some_and(|told| told > 0), "it was hidden after its first draw");
+
+        let mut set = |window, private| {
+            let answer = cx.update(|cx| host.update(cx, |app| app.set_window_private(window, private)));
+            (answer, told(&captures).last().copied())
+        };
+        assert_eq!(set(b, true), (CapturePrivacy::Hidden, Some((handle, true))));
+        assert_eq!(set(a, false), (CapturePrivacy::Hidden, Some((handle, true))), "the other tab is private");
+        assert_eq!(set(b, false), (CapturePrivacy::Shown, Some((handle, false))));
+        assert_eq!(set(b, true), (CapturePrivacy::Hidden, Some((handle, true))));
+        cx.update(|cx| host.update(cx, |app| app.close_window(b)));
+        settle(&mut cx, &host);
+        assert_eq!(told(&captures).last(), Some(&(handle, false)), "the private tab has closed");
+    }
+
     pub fn titlebar_insets_come_from_the_os_hooks() {
         let mut cx = headless();
         let mut window = None;
@@ -735,7 +799,12 @@ mod gate_m2 {
             GpuiHost::builder().quit_when_empty(false).hooks(ClientDecorated).start(cx, |app| {
                 let options = |id: &'static str| WindowOptions::main(id).size(size(px(400.), px(200.)));
                 let bare = |_: &mut Window, cx: &mut nd_ui::App| {
-                    cx.new(|_| RowWithButton { hovered: Rc::default(), row_taps: Rc::default(), clicks: Rc::default() })
+                    cx.new(|_| RowWithButton {
+                        hovered: Rc::default(),
+                        moves: Rc::default(),
+                        row_taps: Rc::default(),
+                        clicks: Rc::default(),
+                    })
                 };
                 let observed = changes.clone();
                 windows.push(
@@ -889,7 +958,12 @@ mod gate_m2 {
             GpuiHost::builder().quit_when_empty(false).hooks(ClientDecorated).start(cx, |app| {
                 let options = WindowOptions::main("main").size(size(px(400.), px(200.)));
                 let bare = |_: &mut Window, cx: &mut nd_ui::App| {
-                    cx.new(|_| RowWithButton { hovered: Rc::default(), row_taps: Rc::default(), clicks: Rc::default() })
+                    cx.new(|_| RowWithButton {
+                        hovered: Rc::default(),
+                        moves: Rc::default(),
+                        row_taps: Rc::default(),
+                        clicks: Rc::default(),
+                    })
                 };
                 id = Some(app.open_window(options.min_size(size(px(300.), px(150.))), bare).id());
             })
@@ -2554,6 +2628,7 @@ fn main() {
             "gate_m2::resizing_a_centred_window_reports_its_origin",
             gate_m2::resizing_a_centred_window_reports_its_origin,
         ),
+        ("gate_m2::private_windows_are_hidden_before_they_draw", gate_m2::private_windows_are_hidden_before_they_draw),
         ("gate_m2::titlebar_insets_come_from_the_os_hooks", gate_m2::titlebar_insets_come_from_the_os_hooks),
         (
             "gate_m2::embedded_controls_inherit_the_title_rows_opacity",

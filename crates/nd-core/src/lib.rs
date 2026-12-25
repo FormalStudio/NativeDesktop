@@ -3,6 +3,7 @@
 pub mod clock;
 pub mod geometry;
 mod ids;
+pub mod paste;
 pub mod paths;
 pub mod platform;
 pub mod semantic;

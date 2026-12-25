@@ -178,8 +178,9 @@ impl DisplayConnection {
         dispatch!(self, connection => connection.write_to_primary(item), headless => ())
     }
 
-    pub(crate) fn write_to_clipboard(&self, item: ClipboardItem) {
-        dispatch!(self, connection => connection.write_to_clipboard(item), headless => ())
+    /// Whether the clipboard took it.
+    pub(crate) fn write_to_clipboard(&self, item: ClipboardItem) -> bool {
+        dispatch!(self, connection => connection.write_to_clipboard(item), headless => false)
     }
 
     pub(crate) fn read_from_primary(&self) -> Option<ClipboardItem> {
@@ -199,6 +200,10 @@ impl DisplayConnection {
         match self {
             #[cfg(feature = "x11")]
             DisplayConnection::X11(connection) => connection.read_selection_async(primary, executor),
+            #[cfg(feature = "wayland")]
+            DisplayConnection::Wayland(connection) => {
+                connection.read_selection_async(primary, executor)
+            }
             _ if primary => gpui::Task::ready(self.read_from_primary()),
             _ => gpui::Task::ready(self.read_from_clipboard()),
         }

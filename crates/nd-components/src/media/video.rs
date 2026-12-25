@@ -1,5 +1,5 @@
 //! `video(source)`: a playing video inside the window, from a file path or URL. The app owns
-//! play state: `playing`, `muted`, `looping` and seeks are props, and the node reports when the
+//! play state: `playing`, `muted`, `volume`, `looping` and seeks are props, and the node reports when the
 //! media is ready, where playback is (about once a second, which a `seek_bar`'s clock
 //! extrapolates between), when it ends and when it fails. Size it with the style; `fit` crops or letterboxes
 //! the picture into that box.
@@ -24,6 +24,8 @@ pub struct VideoProps {
     pub source: Option<SharedString>,
     pub playing: bool,
     pub muted: bool,
+    /// 0 to 1, as it is heard: half is half as loud. Kept while `muted`.
+    pub volume: f32,
     /// Starts again from the beginning at the end, without reporting [`VideoEnded`].
     pub looping: bool,
     pub fit: ImageFit,
@@ -83,6 +85,7 @@ pub fn video(source: impl Into<SharedString>) -> Video {
         source: Some(source.into()),
         playing: false,
         muted: false,
+        volume: 1.,
         looping: false,
         fit: ImageFit::Contain,
         seek: None,
@@ -107,6 +110,12 @@ impl Video {
 
     pub fn muted(mut self, muted: bool) -> Self {
         self.0.props_mut().muted = muted;
+        self
+    }
+
+    /// 0 to 1, as it is heard.
+    pub fn volume(mut self, volume: f32) -> Self {
+        self.0.props_mut().volume = volume.clamp(0., 1.);
         self
     }
 

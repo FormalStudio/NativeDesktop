@@ -1,0 +1,354 @@
+//! What a small file may cost: hostile pictures against the pipeline's bounds, with every byte
+//! this process allocates counted.
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::io::{Cursor, Write};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::time::{Duration, Instant};
+
+use image::{ImageFormat, Rgba, RgbaImage};
+use nd_components::media::pipeline::{PipelineConfig, decode};
+use nd_components::*;
+
+struct Counting;
+
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: hands every call to the system's allocator and only counts beside it.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        PEAK.fetch_max(LIVE.fetch_add(layout.size(), SeqCst) + layout.size(), SeqCst);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size(), SeqCst);
+        unsafe { System.dealloc(at, layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+/// The tests take turns, for a count to be of one of them.
+fn alone() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What `f` returns and the most memory held during it, in megabytes.
+fn cost<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let before = LIVE.load(SeqCst);
+    PEAK.store(before, SeqCst);
+    let out = f();
+    (out, PEAK.load(SeqCst).saturating_sub(before) >> 20)
+}
+
+fn whole(bytes: Vec<u8>) -> DecodeRequest {
+    DecodeRequest::at(ImageSource::bytes("a", bytes), 0., 0., 1., ImageFit::Contain)
+}
+
+fn boxed(bytes: Vec<u8>, side: f32) -> DecodeRequest {
+    DecodeRequest::at(ImageSource::bytes("a", bytes), side, side, 1., ImageFit::Contain)
+}
+
+fn pipeline() -> ImagePipeline {
+    ImagePipeline::new(PipelineConfig { disk_dir: None, workers: 2, ..PipelineConfig::default() })
+}
+
+fn load(p: &ImagePipeline, request: DecodeRequest) -> Result<Arc<Decoded>, String> {
+    let (tx, rx) = mpsc::channel();
+    p.load(request, move |r| {
+        let _ = tx.send(r);
+    });
+    rx.recv_timeout(Duration::from_secs(60)).expect("the pipeline answers")
+}
+
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    RgbaImage::from_pixel(w, h, Rgba([9, 9, 9, 255])).write_to(&mut Cursor::new(&mut out), ImageFormat::Png).unwrap();
+    out
+}
+
+/// A PNG that claims `w` by `h` pixels and holds none.
+fn png_claiming(w: u32, h: u32) -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |name: &[u8], data: &[u8]| {
+        let body = [name, data].concat();
+        let crc = !body.iter().fold(!0u32, |crc, b| {
+            (0..8).fold(crc ^ u32::from(*b), |c, _| if c & 1 == 1 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 })
+        });
+        out.extend((data.len() as u32).to_be_bytes());
+        out.extend(body);
+        out.extend(crc.to_be_bytes());
+    };
+    chunk(b"IHDR", &[&w.to_be_bytes()[..], &h.to_be_bytes(), &[8, 6, 0, 0, 0]].concat());
+    chunk(b"IDAT", &[0x78, 0x9c, 3, 0, 0, 0, 0, 1]);
+    chunk(b"IEND", &[]);
+    out
+}
+
+/// A GIF with a canvas of `side` squared and `frames` frames of one pixel each.
+fn gif(side: u16, frames: usize) -> Vec<u8> {
+    let mut out = b"GIF89a".to_vec();
+    out.extend([side.to_le_bytes(), side.to_le_bytes()].concat());
+    out.extend([0x80, 0, 0, 200, 0, 0, 0, 0, 200]);
+    for _ in 0..frames {
+        out.extend([0x21, 0xf9, 4, 0, 5, 0, 0, 0]);
+        out.extend([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0]);
+    }
+    out.push(0x3b);
+    out
+}
+
+#[test]
+fn a_header_that_claims_too_much_is_refused_before_memory_is_taken() {
+    let _alone = alone();
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    set_system_decoder(|bytes, _| {
+        // No bytes are asked for once, to have its libraries loaded.
+        ASKED.fetch_or(!bytes.is_empty(), SeqCst);
+        Err("no".into())
+    });
+    let p = pipeline();
+    for bytes in [
+        b"P6\n4000000 4000000\n255\n".to_vec(),
+        b"P5\n4000000 4000000\n255\n".to_vec(),
+        b"farbfeld\0\x3d\x09\0\0\x3d\x09\0".to_vec(),
+        png_claiming(30_000, 30_000),
+        png_claiming(u32::MAX >> 1, u32::MAX >> 1),
+    ] {
+        let ((direct, loaded), most) = cost(|| {
+            let request = whole(bytes.clone());
+            (decode(&bytes, &request, 1 << 20), load(&p, request))
+        });
+        assert!(direct.is_err() && loaded.is_err());
+        assert!(most < 32, "{most} MB for {} bytes", bytes.len());
+    }
+    let error = load(&p, boxed(png_claiming(30_000, 30_000), 64.)).unwrap_err();
+    assert_eq!(error, "too large to show");
+    let mut huge = png_claiming(40_000, 40_000);
+    huge.truncate(100);
+    assert!(load(&p, boxed(huge, 128.)).is_err());
+    assert!(!ASKED.load(SeqCst), "a size refused is not tried again by the system");
+}
+
+#[test]
+fn an_animation_holds_one_frame_at_a_time() {
+    let _alone = alone();
+    let bytes = gif(300, 60);
+    let request = boxed(bytes.clone(), 64.);
+    let (decoded, most) = cost(|| decode(&bytes, &request, 1 << 20).unwrap());
+    assert!(decoded.is_animated());
+    assert_eq!(decoded.loop_duration().as_millis(), 60 * 50);
+    // A frame is 0.4 MB: the decoder's canvas, its copy and the one being scaled. All are 21 MB.
+    assert!(most < 6, "{most} MB");
+
+    let bytes = gif(8000, 3);
+    let request = boxed(bytes.clone(), 64.);
+    let (decoded, most) = cost(|| decode(&bytes, &request, 1 << 20).unwrap());
+    assert_eq!(decoded.frames.len(), 1, "one too large to play is a still");
+    assert!(most < 600, "{most} MB");
+}
+
+#[test]
+fn a_compressed_svg_inside_an_svg_is_not_expanded() {
+    use base64::Engine;
+    let _alone = alone();
+    let mut inner = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    inner.write_all(br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">"#).unwrap();
+    for _ in 0..100 {
+        inner.write_all(&vec![b' '; 1 << 20]).unwrap();
+    }
+    inner.write_all(br#"<rect width="8" height="8" fill="red"/></svg>"#).unwrap();
+    let inner = base64::engine::general_purpose::STANDARD.encode(inner.finish().unwrap());
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="8" height="8"><image width="8" height="8" xlink:href="data:image/svg+xml;base64,{inner}"/></svg>"#
+    );
+    let p = pipeline();
+    let request = whole(svg.into_bytes());
+    let ((size, loaded), most) = cost(|| (p.intrinsic_size(&request.source), load(&p, request.clone())));
+    assert_eq!(size, Some((8, 8)));
+    assert!(loaded.unwrap().frames[0].rgba.iter().all(|b| *b == 0), "nothing of it is drawn");
+    assert!(most < 64, "{most} MB");
+}
+
+#[test]
+fn an_embedded_picture_is_drawn_when_it_is_small_and_not_when_it_claims_to_be_huge() {
+    use base64::Engine;
+    let _alone = alone();
+    let svg = |picture: Vec<u8>| {
+        let data = base64::engine::general_purpose::STANDARD.encode(picture);
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><image width="8" height="8" href="data:image/png;base64,{data}"/></svg>"#
+        )
+        .into_bytes()
+    };
+    let drawn = |bytes: Vec<u8>| {
+        let (d, most) = cost(|| decode(&bytes, &whole(bytes.clone()), 1 << 20).unwrap());
+        assert!(most < 32, "{most} MB");
+        d.frames[0].rgba.iter().any(|b| *b != 0)
+    };
+    assert!(drawn(svg(png(8, 8))));
+    assert!(!drawn(svg(png_claiming(20_000, 20_000))));
+}
+
+#[test]
+fn the_size_of_an_svg_is_read_without_drawing_it() {
+    let _alone = alone();
+    let mut svg = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><defs><g id="a0"><path d="M0 0h9v9z"/></g>"#,
+    );
+    for i in 1..=5 {
+        svg += &format!(r#"<g id="a{i}">{}</g>"#, format!(r##"<use href="#a{}"/>"##, i - 1).repeat(10));
+    }
+    svg += r##"</defs><use href="#a5"/></svg>"##;
+    let started = Instant::now();
+    assert_eq!(pipeline().intrinsic_size(&ImageSource::bytes("n", svg.into_bytes())), Some((40, 20)));
+    assert!(started.elapsed() < Duration::from_millis(100), "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_picture_asked_for_larger_than_memory_allows_is_drawn_smaller() {
+    let _alone = alone();
+    let asked = Arc::new(Mutex::new((0, 0)));
+    let seen = asked.clone();
+    let source = ImageSource::drawn("page", (800, 1100), move |w, h| {
+        *seen.lock().unwrap() = (w, h);
+        Ok(vec![0; w as usize * h as usize * 4])
+    });
+    let page = load(&pipeline(), DecodeRequest::at(source, 12_800., 17_600., 2., ImageFit::Contain)).unwrap();
+    assert_eq!((page.width, page.height), *asked.lock().unwrap());
+    assert!(page.bytes() <= 257 << 20 && page.width > 6000, "{} x {}", page.width, page.height);
+}
+
+#[test]
+fn a_large_picture_that_is_turned_has_a_stand_in_at_once() {
+    let _alone = alone();
+    let p = pipeline();
+    let (w, h) = (3001usize, 2000usize);
+    let source = ImageSource::drawn("wide", (w as u32, h as u32), |w, h| {
+        // Its left edge is lit.
+        Ok((0..w * h).flat_map(|i| if i % w < 60 { [255; 4] } else { [0, 0, 0, 255] }).collect())
+    });
+    let request = |s: ImageSource| DecodeRequest::at(s, 0., 0., 1., ImageFit::Contain);
+    assert_eq!(load(&p, request(source.clone())).unwrap().bytes(), w * h * 4);
+    let turned = p.best(&source.turned(1)).expect("a stand-in");
+    assert_eq!((turned.width, turned.height), (1000, 1501));
+    assert_eq!((turned.source_width, turned.source_height), (2000, 3001));
+    assert_eq!(turned.frames[0].rgba[..4], [255; 4], "clockwise, the left edge is on top");
+}
+
+#[test]
+fn slow_pictures_do_not_hold_up_the_others() {
+    let _alone = alone();
+    let p = pipeline();
+    let (release, wait) = mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    let mut slow = Vec::new();
+    for i in 0..8 {
+        let wait = wait.clone();
+        let source = ImageSource::drawn(format!("slow{i}"), (8, 8), move |w, h| {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(30));
+            Ok(vec![0; (w * h * 4) as usize])
+        });
+        let (tx, rx) = mpsc::channel();
+        p.load(DecodeRequest::at(source, 8., 8., 1., ImageFit::Contain), move |r| {
+            let _ = tx.send(r.is_ok());
+        });
+        slow.push(rx);
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    load(&p, whole(png(20, 20))).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    drop(release);
+    for rx in slow {
+        assert_eq!(rx.recv_timeout(Duration::from_secs(20)), Ok(true));
+    }
+}
+
+#[test]
+fn a_callback_that_panics_costs_no_thread() {
+    let _alone = alone();
+    let p = pipeline();
+    for i in 0..8 {
+        let source = ImageSource::bytes(format!("panic{i}"), png(8 + i, 8));
+        p.load(DecodeRequest::at(source, 8., 8., 1., ImageFit::Contain), |_| panic!("the app's own mistake"));
+    }
+    load(&p, whole(png(20, 20))).expect("the threads are still there");
+}
+
+#[test]
+fn a_progressive_jpeg_counts_what_it_keeps_until_its_last_scan() {
+    let _alone = alone();
+    let mut bytes = Vec::new();
+    image::RgbImage::new(8, 8).write_to(&mut Cursor::new(&mut bytes), ImageFormat::Jpeg).unwrap();
+    let frame = bytes.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
+    bytes[frame + 1] = 0xc2;
+    let side = 12_000_u16.to_be_bytes();
+    bytes[frame + 5..frame + 9].copy_from_slice(&[side, side].concat());
+    let (error, most) = cost(|| decode(&bytes, &boxed(bytes.clone(), 64.), 1 << 20).unwrap_err());
+    assert_eq!(error, "too large to show");
+    assert!(most < 32, "{most} MB");
+}
+
+#[test]
+fn what_nobody_waits_for_is_not_decoded() {
+    let _alone = alone();
+    let p = pipeline();
+    let drawn = Arc::new(AtomicUsize::new(0));
+    let request = |drawn: &Arc<AtomicUsize>| {
+        let drawn = drawn.clone();
+        let source = ImageSource::drawn("page", (8, 8), move |w, h| {
+            drawn.fetch_add(1, SeqCst);
+            Ok(vec![0; (w * h * 4) as usize])
+        });
+        DecodeRequest::at(source, 8., 8., 1., ImageFit::Contain)
+    };
+    let (tx, rx) = mpsc::channel::<()>();
+    p.load_while(
+        request(&drawn),
+        || false,
+        move |_| {
+            let _ = tx.send(());
+        },
+    );
+    let answer = rx.recv_timeout(Duration::from_secs(20));
+    assert_eq!(answer, Err(mpsc::RecvTimeoutError::Disconnected), "its callback is let go of");
+    assert_eq!(drawn.load(SeqCst), 0);
+    load(&p, request(&drawn)).expect("asked for again it is decoded");
+}
+
+#[test]
+fn a_file_that_changed_is_another_picture() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.png");
+    let p = pipeline();
+    let size = || {
+        let d = load(&p, DecodeRequest::at(ImageSource::file(&path), 0., 0., 1., ImageFit::Contain)).unwrap();
+        (d.width, d.height)
+    };
+    std::fs::write(&path, png(10, 10)).unwrap();
+    assert_eq!(size(), (10, 10));
+    std::fs::write(&path, png(30, 20)).unwrap();
+    assert_eq!(size(), (30, 20));
+    assert_eq!(ImageSource::file(&path), ImageSource::file(&path));
+}
+
+#[test]
+fn a_file_past_a_gigabyte_is_not_read() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.png");
+    std::fs::write(&path, png(10, 10)).unwrap();
+    // The rest is a hole, which takes no space.
+    std::fs::File::options().write(true).open(&path).unwrap().set_len((1 << 30) + 1).unwrap();
+    let request = DecodeRequest::at(ImageSource::path(&path), 0., 0., 1., ImageFit::Contain);
+    let (loaded, most) = cost(|| load(&pipeline(), request));
+    assert!(loaded.unwrap_err().contains("too large"));
+    assert!(most < 64, "{most} MB");
+}
