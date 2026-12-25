@@ -1477,6 +1477,9 @@ impl Tree {
                 drag: el.drag,
             },
         );
+        if let Some(name) = self.drop_destination(id) {
+            app.backend.drop_name(id, Some(name));
+        }
         let children: Vec<AnyElement> = el.children.into_iter().map(|c| c.resolve(window, app)).collect();
         let idents = idents(&children);
         let slots = children.into_iter().zip(idents).map(|(c, i)| self.mount(c, i, id, depth, window, app)).collect();
@@ -1744,10 +1747,15 @@ impl Tree {
             self.taffy.set_style(self.nodes[&n].taffy, style).expect("taffy node");
             self.needs_layout = true;
         }
+        let named = self.drop_destination(n);
         let node = self.nodes.get_mut(&n).expect("node");
         node.handlers = el.handlers;
         node.dispatch = el.dispatch;
         node.drag = el.drag;
+        let name = self.drop_destination(n);
+        if name != named {
+            app.backend.drop_name(n, name);
+        }
         self.bind_dispatch(n);
         self.reconcile_children(n, el.children, depth, window, app);
     }

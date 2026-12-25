@@ -205,9 +205,9 @@ pub struct DropRelease {
     pub seen: Vec<(NodeId, Option<crate::DropSlot>)>,
     /// Else the drop goes to this node, or this place in it: it was marked.
     pub marked: Option<(NodeId, Option<crate::DropSlot>)>,
-    /// The node outlined as a whole, marked or not, and the name it was drawn with
-    /// ([`Div::drop_destination`](crate::Div::drop_destination)). It takes no drop under another one.
-    pub outlined: Option<(NodeId, Option<SharedString>)>,
+    /// The nodes on screen that name where their drops go, each with the name it was painted with
+    /// ([`Backend::drop_name`]). One that goes by another name now takes no drop as a whole.
+    pub names: Vec<(NodeId, SharedString)>,
 }
 
 /// A window-level request from the app, outside any transaction.
@@ -395,9 +395,13 @@ pub trait Backend: Any {
     /// the keys decide, and once the drag is over.
     fn drop_action(&mut self, _action: Option<(WindowId, crate::DropAction)>) {}
 
-    /// Outlines the node, which a drag would drop on as a whole, and nothing else. With it comes the
-    /// name of where its drops go.
-    fn drop_outline(&mut self, _node: Option<(NodeId, Option<SharedString>)>) {}
+    /// Outlines the node, which a drag would drop on as a whole, and nothing else.
+    fn drop_outline(&mut self, _node: Option<NodeId>) {}
+
+    /// Names where drops on `node` go ([`Div::drop_destination`](crate::Div::drop_destination)). A
+    /// backend whose paints come after its transactions keeps the name each paint had, for
+    /// [`DropRelease::names`].
+    fn drop_name(&mut self, _node: NodeId, _name: Option<SharedString>) {}
 
     /// What the app that files over `window` come from agreed to, with these keys held. `None` where
     /// the platform does not say.

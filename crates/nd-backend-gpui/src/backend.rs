@@ -905,7 +905,19 @@ impl Backend for GpuiBackend {
         self.drop_action.set(action);
     }
 
-    fn drop_outline(&mut self, node: Option<(NodeId, Option<gpui::SharedString>)>) {
+    fn drop_name(&mut self, node: NodeId, name: Option<gpui::SharedString>) {
+        // The name counts once painted, which nothing else may ask for.
+        if let Some(window) = self.window_of(node) {
+            self.state.borrow_mut().dirty.insert(window);
+        }
+        let names = &mut self.laid.borrow_mut().names;
+        match name {
+            Some(name) => names.insert(node, name),
+            None => names.remove(&node),
+        };
+    }
+
+    fn drop_outline(&mut self, node: Option<NodeId>) {
         let changed = self.laid.borrow().outlined != node;
         self.laid.borrow_mut().outlined = node;
         if changed {
@@ -955,7 +967,7 @@ impl Backend for GpuiBackend {
         Some(DropRelease {
             seen: released.seen.into_iter().filter_map(|place| self.drop_place(place)).collect(),
             marked: released.marked.and_then(|place| self.drop_place(place)),
-            outlined: released.outlined,
+            names: released.names,
         })
     }
 
@@ -1230,8 +1242,8 @@ impl GpuiBackend {
     /// or a source list's row by its index in there. For tests.
     pub fn drop_mark(&self) -> Option<(NodeId, Option<usize>)> {
         let laid = self.laid.borrow();
-        if let Some((node, ..)) = laid.outline_shown.as_ref().filter(|(_, shown, _)| laid.on_screen(*shown)) {
-            return Some((*node, None));
+        if let Some((node, _)) = laid.outline_shown.filter(|(_, shown)| laid.on_screen(*shown)) {
+            return Some((node, None));
         }
         let state = self.state.borrow();
         let row = self.lists.borrow().iter().find_map(|(node, p)| {
@@ -1346,9 +1358,15 @@ impl GpuiBackend {
                 marked = Some(((inside, shown.order), place));
             }
         };
-        let outline = laid.outline_shown.as_ref().filter(|(_, shown, _)| laid.on_screen(*shown));
+        let outline = laid.outline_shown.filter(|(_, shown)| laid.on_screen(*shown));
+        let names: HashMap<NodeId, gpui::SharedString> = laid
+            .names_shown
+            .iter()
+            .filter(|(_, (shown, _))| laid.on_screen(*shown))
+            .map(|(node, (_, name))| (*node, name.clone()))
+            .collect();
         // In a window about to change, a drop goes only where a name says that it is still the same.
-        let named = |node: NodeId| outline.is_some_and(|(shown, _, name)| *shown == node && name.is_some());
+        let named = |node: NodeId| names.contains_key(&node);
         let scrolls = laid.drag_scrolls.iter().any(|(w, frame)| {
             points.iter().any(|(window, at, _)| window == w && crate::tab_bar::contains(frame, at.x, at.y))
         });
@@ -1438,16 +1456,15 @@ impl GpuiBackend {
             let (at, painted) = place(*node).filter(|_| hit && !widget(node))?;
             (inside(*node, at) && rests(*node, painted)).then_some(Place::Whole(*node))
         }));
-        if let Some((node, shown, _)) = outline
-            && !lists.contains_key(node)
-            && let Some((at, painted)) = place(*node)
-            && (painted || named(*node))
-            && inside(*node, at)
+        if let Some((node, shown)) = outline
+            && !lists.contains_key(&node)
+            && let Some((at, painted)) = place(node)
+            && (painted || named(node))
+            && inside(node, at)
         {
-            mark(true, *shown, Place::Whole(*node));
+            mark(true, shown, Place::Whole(node));
         }
-        let outlined = outline.map(|(node, _, name)| (*node, name.clone()));
-        Released { seen, marked: marked.map(|(_, place)| place), outlined }
+        Released { seen, marked: marked.map(|(_, place)| place), names: names.into_iter().collect() }
     }
 
     /// A place among the rows, tabs or items there are now. One that has gone, or a slot between ones

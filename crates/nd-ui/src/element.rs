@@ -892,11 +892,13 @@ impl Div {
     }
 
     /// Names where a drop here goes, such as a folder's path. The handler must drop to the name it is
-    /// given in [`Dropped::destination`](crate::Dropped::destination), the one that was outlined, and
-    /// never look up where the window is: that can have changed since the user saw the outline.
+    /// given in [`Dropped::destination`](crate::Dropped::destination), the one on screen, and never look
+    /// up where the window is: that can have changed since the user saw it.
     ///
-    /// A drop on an outlined element whose window waits to be drawn again lands only with a name, and
-    /// only if the element still has that name. An empty name is none.
+    /// The element takes a drop only under the name it was last painted with, outlined or not. An element
+    /// whose destination can change must have a name: without one, nd takes it to lead to one place, and
+    /// it gets drops while its window waits to be drawn again, unless it is outlined
+    /// ([`Div::outline_drops`]). An empty name is none.
     pub fn drop_destination(mut self, id: impl Into<SharedString>) -> Self {
         self.drag.destination = Some(id.into());
         self

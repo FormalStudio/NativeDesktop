@@ -75,6 +75,8 @@ whether the outlined target still leads to the same place, so the drop does noth
 says where it goes: `.drop_destination(path)` on the view of a folder, on an element or a list. While
 the name is the one outlined, the drop lands. In the handler, drop into `e.destination`, which is that
 name. Never look up the folder the window is in: it can have changed since the user saw the outline.
+A target that has a name and no outline takes a drop only under the name on screen too. With neither, nd
+takes it to lead to one place, as a drop zone over the whole window does, and the drop lands.
 
 Files dragged in from a file manager are a `DragItem` of kind `DragItem::FILES` whose `ids` are the
 paths, so a target taking `DragItem::FILES` takes them with the same hover and the same `Dropped`.

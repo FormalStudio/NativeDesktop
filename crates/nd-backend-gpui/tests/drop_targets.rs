@@ -1987,6 +1987,7 @@ fn a_zone_takes_drops_on_the_sidebar_in_it() {
 struct Inner {
     dir: Rc<RefCell<String>>,
     name: Option<&'static str>,
+    outline: bool,
     accepts: bool,
     log: Log,
 }
@@ -1994,9 +1995,12 @@ struct Inner {
 impl Render for Inner {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let (dir, log) = (self.dir.clone(), self.log.clone());
-        let mut folder = div().id("open").flex_1().outline_drops().on_drop(move |e: &Dropped, _, _| {
+        let mut folder = div().id("open").flex_1().on_drop(move |e: &Dropped, _, _| {
             log.borrow_mut().push(format!("{} in {}", e.destination.as_deref().unwrap_or("?"), dir.borrow()));
         });
+        if self.outline {
+            folder = folder.outline_drops();
+        }
         if self.accepts {
             folder = folder.accepts_drops([DragItem::FILES]);
         }
@@ -2044,9 +2048,10 @@ fn open_root<V: Render>(
 /// The list a [`Rig`] asks for, where the window shows none.
 struct Held(ListState<u32>);
 
-/// The window is somewhere else by the time a drop on its outlined folder is handled: the drop goes to
-/// the folder that was outlined, by name, or nowhere.
-fn a_drop_goes_to_the_folder_that_was_outlined() {
+/// The window is somewhere else by the time a drop on its folder is handled: the drop goes to the
+/// folder that was on screen, by name, or nowhere. Without a name or an outline, the folder is one
+/// place.
+fn a_drop_goes_to_the_folder_that_was_on_screen() {
     #[derive(Clone, Copy, Debug)]
     enum Now {
         /// The same folder view, not drawn anew.
@@ -2057,12 +2062,13 @@ fn a_drop_goes_to_the_folder_that_was_outlined() {
     use Now::*;
     const HERE: Option<&str> = Some("/here");
     // The name drawn, whether the window shows another path, what became of the folder.
-    let cases: [(Option<&str>, bool, Now, &[&str]); 13] = [
+    let cases: [(Option<&str>, bool, Now, &[&str]); 14] = [
         (HERE, true, Same, &["/here in /there"]),
         (None, true, Same, &[]),
         (None, true, Named(None), &[]),
         (Some(""), true, Same, &[]),
         (Some(""), true, Named(Some("")), &[]),
+        (None, false, Named(HERE), &[]),
         (HERE, false, Named(HERE), &["/here in /here"]),
         (HERE, true, Named(HERE), &["/here in /there"]),
         // Nothing the window shows changes with these, only what a drop does.
@@ -2073,15 +2079,17 @@ fn a_drop_goes_to_the_folder_that_was_outlined() {
         (HERE, true, Named(None), &[]),
         (HERE, true, NoFiles, &[]),
     ];
-    for (name, moved, now, lands) in cases {
-        let what = format!("drawn as {name:?}, path changed: {moved}, now {now:?}");
+    for ((name, moved, now, lands), outline) in cases.into_iter().flat_map(|c| [(c, true), (c, false)]) {
+        let one_place = !outline && matches!((name, now), (None | Some(""), Same | Named(None | Some(""))));
+        let lands = if one_place { &["? in /there"] } else { lands };
+        let what = format!("outlined: {outline}, drawn as {name:?}, path changed: {moved}, now {now:?}");
         let (mut r, view) = open_root(Log::default(), WindowOptions::main("open"), move |cx, log| {
             let dir = Rc::new(RefCell::new("/here".to_string()));
-            let inner = cx.new(|_| Inner { dir: dir.clone(), name, accepts: true, log });
+            let inner = cx.new(|_| Inner { dir: dir.clone(), name, outline, accepts: true, log });
             Outer { dir, inner }
         });
         r.drag_over((40., 120.));
-        assert!(r.host.backend().drop_mark().is_some(), "{what}: outlined");
+        assert_eq!(r.host.backend().drop_mark().is_some(), outline, "{what}");
         let handle = r.host.window_handle(r.window).expect("gpui window");
         undrawn(&mut r.cx, |cx| {
             r.host.update(cx, |app| {
@@ -2105,6 +2113,36 @@ fn a_drop_goes_to_the_folder_that_was_outlined() {
         });
         frames(&mut r.cx, &r.host, 3);
         assert_eq!(r.take(), lands, "{what}");
+    }
+}
+
+/// A folder that got another name under a still pointer takes drops under that one once it is painted,
+/// also where the window looks as before.
+fn a_folder_renamed_under_the_pointer_takes_drops_once_drawn() {
+    for outline in [true, false] {
+        let (mut r, view) = open_root(Log::default(), WindowOptions::main("open"), move |cx, log| {
+            let dir = Rc::new(RefCell::new("/here".to_string()));
+            let inner = cx.new(|_| Inner { dir: dir.clone(), name: Some("/here"), outline, accepts: true, log });
+            Outer { dir, inner }
+        });
+        r.drag_over((40., 120.));
+        r.cx.update(|cx| {
+            r.host.update(cx, |app| {
+                let inner = view.read(app).inner.clone();
+                inner.update(app, |inner, cx| {
+                    inner.name = Some("/there");
+                    cx.notify();
+                })
+            })
+        });
+        // `frames` would draw the window whether or not the name asked for it.
+        for _ in 0..6 {
+            r.cx.run_until_parked();
+            r.cx.update(|cx| r.host.pump(cx));
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Submit { position: point(px(40.), px(120.)) })]);
+        assert_eq!(r.take(), ["/there in /here"], "outlined: {outline}");
     }
 }
 
@@ -2186,7 +2224,11 @@ fn main() {
             "gpui_drops::a_drop_on_an_outline_lands_unless_its_folder_changed",
             a_drop_on_an_outline_lands_unless_its_folder_changed,
         ),
-        ("gpui_drops::a_drop_goes_to_the_folder_that_was_outlined", a_drop_goes_to_the_folder_that_was_outlined),
+        ("gpui_drops::a_drop_goes_to_the_folder_that_was_on_screen", a_drop_goes_to_the_folder_that_was_on_screen),
+        (
+            "gpui_drops::a_folder_renamed_under_the_pointer_takes_drops_once_drawn",
+            a_folder_renamed_under_the_pointer_takes_drops_once_drawn,
+        ),
         ("gpui_drops::a_drop_has_the_keys_of_its_release", a_drop_has_the_keys_of_its_release),
         ("gpui_drops::a_drag_scrolls_a_source_list_in_every_look", a_drag_scrolls_a_source_list_in_every_look),
         (

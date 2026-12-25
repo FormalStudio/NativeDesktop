@@ -28,7 +28,6 @@ use nd_theme::{NativeTheme, Scheme, Theme, ThemeRefinement, ThemeRegistry};
 use nd_ui::backend::{AvailableSpace, Backend, Constraint, NodeKind, Props, PropsPatch, SurfaceOp};
 use nd_ui::events::EventQueue;
 use nd_ui::overlay::Overlay;
-use nd_ui::prelude::SharedString;
 use nd_ui::surface::NativeSurface;
 use nd_ui::{
     Button, ButtonProps, DivProps, OverlayProps, RootProps, SurfaceProps, WindowControls, WindowControlsProps,
@@ -1875,12 +1874,12 @@ impl Backend for AppKitBackend {
         self.0.try_borrow().ok()?.agreed_action
     }
 
-    fn drop_outline(&mut self, node: Option<(NodeId, Option<SharedString>)>) {
+    fn drop_outline(&mut self, node: Option<NodeId>) {
         let Ok(mut state) = self.0.try_borrow_mut() else { return };
         if let Some(ring) = state.drop_ring.take() {
             ring.removeFromSuperview();
         }
-        let Some(view) = node.and_then(|(n, _)| state.nodes.get(&n)).and_then(Native::view).map(|v| v.retain()) else {
+        let Some(view) = node.and_then(|n| state.nodes.get(&n)).and_then(Native::view).map(|v| v.retain()) else {
             return;
         };
         let Some(content) = view.window().and_then(|w| w.contentView()) else { return };

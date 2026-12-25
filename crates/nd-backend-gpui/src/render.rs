@@ -77,10 +77,13 @@ pub(crate) struct Layouts {
     /// asked for. Splits, panes, header rows and scroll extents are built from the last frame's
     /// layout, so a frame that changes the layout still shows them where they were.
     pub settling: bool,
-    /// The element a drag would drop on as a whole, and its name for where that goes.
-    pub outlined: Option<(NodeId, Option<SharedString>)>,
+    /// The element a drag would drop on as a whole.
+    pub outlined: Option<NodeId>,
     /// The one a paint outlined.
-    pub outline_shown: Option<(NodeId, Shown, Option<SharedString>)>,
+    pub outline_shown: Option<(NodeId, Shown)>,
+    /// What elements call the place their drops go to, and what they did in their last paint.
+    pub names: HashMap<NodeId, SharedString>,
+    pub names_shown: HashMap<NodeId, (Shown, SharedString)>,
     /// What the screen showed at the release of a drag that nd has yet to hear of. No frame of nd's
     /// runs until then: it would scroll, open or replace what the drop is on.
     pub release: Option<Released>,
@@ -182,8 +185,8 @@ pub(crate) struct Released {
     pub seen: Vec<Place>,
     /// What was marked.
     pub marked: Option<Place>,
-    /// The element outlined, and the name it was drawn with.
-    pub outlined: Option<(NodeId, Option<SharedString>)>,
+    /// See [`nd_ui::backend::DropRelease::names`].
+    pub names: Vec<(NodeId, SharedString)>,
 }
 
 /// Somewhere to drop, by what is there rather than where that was.
@@ -254,7 +257,9 @@ impl Layouts {
     }
 
     pub(crate) fn forget(&mut self, node: NodeId) {
-        self.outline_shown.take_if(|(shown, ..)| *shown == node);
+        self.outline_shown.take_if(|(shown, _)| *shown == node);
+        self.names.remove(&node);
+        self.names_shown.remove(&node);
         self.nodes.remove(&node);
         self.spots.remove(&node);
     }
@@ -388,15 +393,24 @@ impl gpui::Element for Tracked {
         cx: &mut App,
     ) {
         let spot = crate::occlusion::spot(self.node, window, bounds);
-        self.laid.borrow_mut().spots.insert(self.node, spot);
+        {
+            let mut laid = self.laid.borrow_mut();
+            laid.spots.insert(self.node, spot);
+            match laid.names.get(&self.node).cloned() {
+                Some(name) => {
+                    let shown = laid.shown(window);
+                    laid.names_shown.insert(self.node, (shown, name));
+                }
+                None => drop(laid.names_shown.remove(&self.node)),
+            }
+        }
         self.inner.paint(window, cx);
         if let Some(color) = self.ring {
             window.paint_quad(drop_ring(bounds, color, px(6.)));
             let mut laid = self.laid.borrow_mut();
-            let outlined = laid.outlined.clone().filter(|(node, _)| *node == self.node);
-            laid.outline_shown = outlined.map(|(node, name)| (node, laid.shown(window), name));
+            laid.outline_shown = laid.outlined.filter(|n| *n == self.node).map(|n| (n, laid.shown(window)));
         } else {
-            self.laid.borrow_mut().outline_shown.take_if(|(shown, ..)| *shown == self.node);
+            self.laid.borrow_mut().outline_shown.take_if(|(shown, _)| *shown == self.node);
         }
     }
 }
@@ -968,8 +982,7 @@ impl<'a> Build<'a> {
             return element;
         }
         let glides = !self.ghost && node.props.downcast_ref::<DivProps>().is_some_and(|d| d.glides);
-        let ring = (self.backend.laid.borrow().outlined.as_ref().is_some_and(|(node, _)| *node == id))
-            .then(|| self.top().theme.accent);
+        let ring = (self.backend.laid.borrow().outlined == Some(id)).then(|| self.top().theme.accent);
         let tracked = Tracked {
             node: id,
             inner: element,

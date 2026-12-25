@@ -554,8 +554,8 @@ impl Backend for TestBackend {
         self.drop_action = action.map(|(_, action)| action);
     }
 
-    fn drop_outline(&mut self, node: Option<(NodeId, Option<nd_gpui::gpui::SharedString>)>) {
-        self.outlined = node.map(|(node, _)| node);
+    fn drop_outline(&mut self, node: Option<NodeId>) {
+        self.outlined = node;
     }
 
     fn agreed_action(&self, _window: WindowId, _modifiers: nd_gesture::KeyModifiers) -> Option<crate::DropAction> {
