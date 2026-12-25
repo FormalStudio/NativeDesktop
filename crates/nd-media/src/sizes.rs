@@ -59,6 +59,10 @@ impl Reader {
             Codec::H264 | Codec::H265 => {
                 reader.framed = reader.record(private);
                 if reader.framed.is_none() {
+                    // libde265, and libavcodec before 6.1, take any of these for an hvcC, whatever its version.
+                    if codec == Codec::H265 && matches!(private, [a, b, c, _, ..] if *a > 0 || *b > 0 || *c > 1) {
+                        reader.refuse();
+                    }
                     reader.coded_units(private);
                     reader.framed = (!matches!(layout, "" | "byte-stream")).then_some(4);
                     reader.is_vague = true;
@@ -811,6 +815,10 @@ mod tests {
             record.extend([kind, 0, 1]);
             record.extend(sized(&large));
             assert_eq!(of("video/x-h265", 0, "hvc1", &record, &[]), LARGE);
+            record[0] = 2;
+            assert_eq!(of("video/x-h265", 0, "hvc1", &record, &[]), TOO_LARGE);
+            assert_eq!(of("video/x-h265", 0, "hvc1", &record[..22], &[]), TOO_LARGE);
+            record[0] = 1;
             record.pop();
             assert_eq!(of("video/x-h265", 0, "hvc1", &record, &[]), TOO_LARGE);
         }

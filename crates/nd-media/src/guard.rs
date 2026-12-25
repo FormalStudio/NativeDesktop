@@ -431,8 +431,11 @@ impl Api {
             (self.int)(first, c"mpegversion".as_ptr(), &mut version);
             let private = (self.value)(first, c"codec_data".as_ptr());
             let private = if private.is_null() { Vec::new() } else { self.bytes((self.boxed)(private)) };
+            let mut divx = 0;
+            (self.int)(first, c"divxversion".as_ptr(), &mut divx);
             Reader::new(
-                read((self.name)(first)),
+                // DivX 3 has no size in the stream, and no start codes that hold.
+                if divx == 3 { "" } else { read((self.name)(first)) },
                 version,
                 read((self.string)(first, c"stream-format".as_ptr())),
                 &private,
