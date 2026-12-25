@@ -668,6 +668,11 @@ impl GpuiBackend {
             .map_err(|e| not_actionable(format!("GPUI window busy or gone: {e}")))
     }
 
+    /// The bounds of `node` if its window's last draw had it.
+    pub(crate) fn drawn_bounds(&self, node: NodeId) -> Option<Rect> {
+        self.bounds(node).filter(|_| self.laid.borrow().drawn(node))
+    }
+
     fn center(&self, node: NodeId) -> Result<(WindowId, Point), ActionError> {
         let window = self.window_of(node).ok_or_else(|| not_actionable(format!("{node:?} is not in a window")))?;
         let b = self.bounds(node).ok_or_else(|| not_actionable(format!("{node:?} has not been laid out")))?;
@@ -1502,8 +1507,7 @@ impl GpuiBackend {
                 return;
             }
             let Some(root) = state.windows.get(&id).and_then(|w| w.root) else { return };
-            let bounds = self.bounds.borrow();
-            f(&self.gestures, (&state.nodes, &bounds, root))
+            f(&self.gestures, (&state.nodes, &|n| self.drawn_bounds(n), root))
         };
         let (queued, scrolled) = crate::gestures::deliver(self, outputs);
         if queued {

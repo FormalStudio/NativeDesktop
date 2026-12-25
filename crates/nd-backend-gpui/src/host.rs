@@ -1763,7 +1763,7 @@ impl Inner {
                 let at = point_of(event.position);
                 let inside =
                     unclaimed.form_drawn.borrow().iter().filter(|(_, d)| d.focus == focused).any(|(node, _)| {
-                        unclaimed.bounds(*node).is_some_and(|b| {
+                        unclaimed.drawn_bounds(*node).is_some_and(|b| {
                             at.x >= b.origin.x
                                 && at.y >= b.origin.y
                                 && at.x < b.origin.x + b.size.width

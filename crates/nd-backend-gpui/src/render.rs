@@ -243,6 +243,11 @@ impl Layouts {
         self.nodes.get(&node).is_some_and(|l| l.held.is_none() && self.still(l.rest))
     }
 
+    /// Whether the last draw of its window had `node`.
+    pub(crate) fn drawn(&self, node: NodeId) -> bool {
+        self.nodes.get(&node).is_some_and(|l| self.on_screen(l.rest.shown))
+    }
+
     /// `Backend::layout_frame`.
     pub(crate) fn frame(&self, node: NodeId) -> Option<Rect> {
         self.nodes.get(&node).map(|l| l.frame)

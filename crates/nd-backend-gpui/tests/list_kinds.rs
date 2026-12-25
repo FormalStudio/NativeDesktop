@@ -1163,8 +1163,128 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
     }
 }
 
+/// Rows that take a tap and a middle click, in each kind of virtual list and in a plain scroll view.
+struct Rows {
+    list: ListState<u32>,
+    kind: &'static str,
+    log: Rc<RefCell<Vec<String>>>,
+}
+
+impl Render for Rows {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let (log, tiles) = (self.log.clone(), self.kind == "grid");
+        // Heights differ, so that rows scrolled out are left lying anywhere over those that show.
+        let row = move |row: u32| {
+            let (tap, middle) = (log.clone(), log.clone());
+            div()
+                .id(format!("row-{row}"))
+                .w_full()
+                .h(px(if tiles {
+                    60.
+                } else if row.is_multiple_of(3) {
+                    90.
+                } else {
+                    30.
+                }))
+                .flex_none()
+                .on_tap(move |_, _, _| tap.borrow_mut().push(format!("tap {row}")))
+                .on_middle_click(move |_, _, _| middle.borrow_mut().push(format!("middle {row}")))
+        };
+        match self.kind {
+            "list" => list("rows", &self.list, move |r: u32, _, _| row(r)).into_any_element(),
+            "grid" => grid("rows", &self.list, (px(100.), px(60.)), move |r: u32, _, _| row(r)).into_any_element(),
+            "table" => {
+                let columns = vec![column("name", "Name").width(150.)];
+                table("rows", &self.list, columns, move |r: u32, _, _, _| row(r)).into_any_element()
+            }
+            _ => v_flex().id("rows").size_full().overflow_y_scroll().children((0..60).map(row)).into_any_element(),
+        }
+    }
+}
+
+/// A row scrolled out of view stays in the tree, and takes nothing where it last was.
+fn a_row_scrolled_away_takes_no_input() {
+    let mut lost = Vec::new();
+    for kind in ["list", "table", "grid", "scroll view"] {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let l = log.clone();
+        let (mut cx, host, window, view) = open(320., move |cx| {
+            let mut state = ListState::new(cx);
+            state.set_items(0..60, cx);
+            Rows { list: state, kind, log: l }
+        });
+        let wheel = |cx: &mut HeadlessAppContext, y: f32| {
+            let event = ScrollEvent {
+                position: point(px(60.), px(150.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            };
+            let handle = host.window_handle(window).expect("gpui window");
+            cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::Scroll(event), cx));
+            });
+            frames(cx, &host, 6);
+        };
+        let mut hit = 0;
+        // Down and back up, so rows leave on both sides.
+        for (step, dy) in [-70., -110., -130., -90., 60., 120., 140.].into_iter().enumerate() {
+            wheel(&mut cx, dy);
+            for y in [60., 110., 160., 210., 260.] {
+                // What the user sees at the pointer.
+                let shown: Vec<u32> = match kind {
+                    "scroll view" => host.read(|app| {
+                        let tree = app.semantic_window(window).expect("window");
+                        let over = |b: nd_ui::Rect| b.origin.y <= y && y < b.origin.y + b.size.height;
+                        tree.root
+                            .iter()
+                            .filter(|n| n.bounds.is_some_and(over))
+                            .filter_map(|n| n.test_id.as_ref()?.strip_prefix("row-")?.parse().ok())
+                            .collect()
+                    }),
+                    _ => {
+                        let (_, rows) = painted(&host);
+                        let over = |b: &nd_ui::Rect| {
+                            (b.origin.x..b.origin.x + b.size.width).contains(&60.)
+                                && (b.origin.y..b.origin.y + b.size.height).contains(&y)
+                        };
+                        let list = host.read(|app| view.read(app).list.clone());
+                        rows.iter().filter(|(_, b)| over(b)).filter_map(|(r, _)| list.key_of(*r)).collect()
+                    }
+                };
+                let Some(row) = shown.first() else { continue };
+                click(&mut cx, &host, window, 60., y);
+                middle_click(&mut cx, &host, window, 60., y);
+                frames(&mut cx, &host, 1);
+                let got = std::mem::take(&mut *log.borrow_mut());
+                if got != [format!("tap {row}"), format!("middle {row}")] {
+                    lost.push(format!("{kind}, step {step}: row {row} is at {y}, and {got:?}"));
+                }
+                hit += 1;
+            }
+        }
+        assert!(hit > 20, "{kind}: {hit} rows were clicked");
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+fn middle_click(cx: &mut HeadlessAppContext, host: &GpuiHost, window: WindowId, x: f32, y: f32) {
+    let handle = host.window_handle(window).expect("gpui window");
+    let (position, modifiers, button) = (point(px(x), px(y)), Modifiers::default(), MouseButton::Middle);
+    let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+    let up = MouseUpEvent { button, position, modifiers, click_count: 1 };
+    cx.update(|cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        });
+    });
+}
+
 fn main() {
-    let tests: [(&str, fn()); 18] = [
+    let tests: [(&str, fn()); 19] = [
+        ("gate_m5::gpui_kinds::a_row_scrolled_away_takes_no_input", a_row_scrolled_away_takes_no_input),
         ("inset_cells_start_under_their_titles_on_every_look", inset_cells_start_under_their_titles_on_every_look),
         (
             "gate_m5::gpui_kinds::a_column_scrolls_into_view_in_the_frame_that_adds_it",

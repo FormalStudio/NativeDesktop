@@ -144,6 +144,9 @@ and the one it moves to.
   drop there rather than look the folder up. A target that has another name by the release, or takes no
   files any more, gets no drop.
 
+- After a list, a table or a grid was scrolled, a click, a middle click, a swipe or a pinch on a row could
+  go to a row that had left the view, and do nothing. Only what the window drew last takes input.
+
 - `Dropped::action` says whether the app that files come from agreed to a move or a copy, so a trash can
   leave files alone that may only be copied. Control pressed or let go right before the release now
   reaches the drop.
