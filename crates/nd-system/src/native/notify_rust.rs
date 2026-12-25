@@ -5,11 +5,17 @@
 use crate::backend::{Emitter, Reply};
 use crate::{AppIdentity, Error, Notification, NotificationId, SystemEvent};
 
-/// `text` as itself in a notification's body where the server reads that as markup: a file's name
-/// can hold a link or an image. The spec has only the body as markup, never the summary.
+/// `text` as itself where a notification's body is read as markup: a file's name can hold a link or
+/// an image. The spec has only the body as markup, never the summary.
 #[cfg(target_os = "linux")]
 pub fn escaped(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The spec has no subtitle; it leads the body instead.
+#[cfg(target_os = "linux")]
+pub fn body(n: &Notification) -> String {
+    [n.subtitle.as_deref(), n.body.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n")
 }
 
 pub fn show(app: &AppIdentity, events: Emitter, id: NotificationId, n: Notification, reply: Reply<()>) {
@@ -31,8 +37,7 @@ pub fn show(app: &AppIdentity, events: Emitter, id: NotificationId, n: Notificat
         {
             use notify_rust::Hint;
             native.hint(Hint::DesktopEntry(app.id.clone()));
-            // The spec has no subtitle; it leads the body instead.
-            let body = [n.subtitle.as_deref(), n.body.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n");
+            let body = body(&n);
             if !body.is_empty() {
                 // A server that does not answer may read markup all the same.
                 let markup =

@@ -353,6 +353,12 @@ pub trait Backend: Any {
     /// The window's title changed after it opened (a native tab shows it as the tab's title).
     fn set_window_title(&mut self, _window: WindowId, _title: &str) {}
 
+    /// Keeps the window out of captures from now on, or lets it back in. A window the platform has
+    /// yet to open is out of them from its first frame.
+    fn set_window_private(&mut self, _window: WindowId, _private: bool) -> crate::CapturePrivacy {
+        crate::CapturePrivacy::Unsupported
+    }
+
     /// Plays `haptic` on the trackpad, timed to the next drawn frame. A no-op where the OS has no
     /// haptics (everything but macOS).
     fn haptic(&mut self, _haptic: nd_gesture::Haptic) {}

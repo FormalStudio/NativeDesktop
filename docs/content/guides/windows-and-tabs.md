@@ -21,6 +21,7 @@ window, and in-window tabs, where the tabs are one view.
 | `.size(..)`, `.min_size(..)` | The initial and minimum content size |
 | `.titlebar(Titlebar::Custom)` | Content runs under a transparent title bar, and you draw the row |
 | `.kind(..)` | `Normal`, `Sheet { parent }`, `Floating { parent }`, or `Settings` |
+| `.private()` | Keeps the window out of screen shares and recordings (see [private windows](private-windows.md)) |
 | `.tab_group(..)` | Opens the window as a tab of a group (see [window tabs](#window-tabs)) |
 
 Sheets and the settings window have helpers, so you don't build the options by hand.
@@ -71,6 +72,9 @@ switcher.
 maximized or fullscreen window on every GPUI backend. The compositor decides which point stays
 fixed. `viewport_size()` changes when the platform has resized the window, and the root view
 renders again.
+
+`cx.set_window_private(id, private)` hides the window from screen shares and recordings, or lets it
+back in, and answers whether the system does it. See [private windows](private-windows.md).
 
 ## Several windows
 

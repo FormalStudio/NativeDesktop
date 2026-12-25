@@ -29,6 +29,15 @@ pub use nd_backend_gpui;
 #[cfg(windows)]
 pub use windows::Win32::Foundation::HWND;
 
+/// Leaves the window out of every capture, or lets it back in. Before Windows 10 2004 a capture has
+/// a black window in its place.
+#[cfg(windows)]
+pub(crate) fn set_capture_excluded(hwnd: HWND, excluded: bool) -> windows::core::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+    // SAFETY: a call on a handle; one that is gone returns an error.
+    unsafe { SetWindowDisplayAffinity(hwnd, if excluded { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }) }
+}
+
 /// Windows' "Animation effects" (Settings, Accessibility, Visual effects): whether apps animate
 /// their client area, as WinUI's controls ask before they do.
 #[cfg(windows)]

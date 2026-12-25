@@ -8,14 +8,16 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
+use nd_core::platform::Feature;
 use nd_core::{NodeId, Point, Rect, Size, WindowId};
 use nd_gpui::gpui::{self, AnyWindowHandle, AsyncApp};
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
 use nd_ui::backend::{Backend, Constraint, DropRelease, NodeKind, Props, PropsPatch, SurfaceOp};
 use nd_ui::events::EventQueue;
 use nd_ui::semantics::{ActionError, Capture, Paint, Probe, SemanticAction, SyntheticInput, WindowState};
-use nd_ui::{App, Button, ButtonProps, ClickEvent, InputCounts, SurfaceProps};
+use nd_ui::{App, Button, ButtonProps, CapturePrivacy, ClickEvent, InputCounts, SurfaceProps};
 
+use crate::os::SetPrivate;
 use crate::render::{Place, Released};
 use crate::virtual_list::ListDrop;
 
@@ -35,6 +37,8 @@ pub(crate) struct WindowRecord {
     pub state: WindowState,
     /// What a toolbar with no title of its own shows.
     pub title: nd_gpui::gpui::SharedString,
+    /// The app keeps it out of captures.
+    pub private: bool,
 }
 
 /// Drawn controls the user focused, by window, waiting for the host's next pump.
@@ -84,6 +88,8 @@ pub(crate) struct State {
     pub activation_listener: Option<ActivationListener>,
     /// What each window painted in its last build.
     pub paints: HashMap<WindowId, Vec<Paint>>,
+    /// How each GPUI window is kept out of captures, where the OS can, and whether it is.
+    set_private: HashMap<AnyWindowHandle, (SetPrivate, bool)>,
     /// The app keeps running with no window open (it has a tray item).
     pub outlive_windows: bool,
     /// The app asked to quit; the host's next pump does.
@@ -240,6 +246,7 @@ impl GpuiBackend {
                 file_drop_listener: None,
                 activation_listener: None,
                 paints: HashMap::new(),
+                set_private: HashMap::new(),
                 outlive_windows: false,
                 quit: false,
             })),
@@ -482,7 +489,31 @@ impl GpuiBackend {
     }
 
     pub(crate) fn set_window_handle(&self, window: WindowId, handle: AnyWindowHandle) {
-        self.state.borrow_mut().windows.entry(window).or_default().handle = Some(handle);
+        let before = self.state.borrow_mut().windows.entry(window).or_default().handle.replace(handle);
+        self.apply_privacy(handle);
+        if let Some(before) = before.filter(|b| *b != handle) {
+            self.apply_privacy(before);
+        }
+    }
+
+    pub(crate) fn add_window_privacy(&self, handle: AnyWindowHandle, set: SetPrivate) {
+        self.state.borrow_mut().set_private.insert(handle, (set, false));
+    }
+
+    /// Hides a GPUI window from captures while any app window it shows is private: a group window
+    /// has its tabs' titles in its bar.
+    fn apply_privacy(&self, handle: AnyWindowHandle) -> CapturePrivacy {
+        let (set, private) = {
+            let mut state = self.state.borrow_mut();
+            let private = state.windows.values().any(|w| w.handle == Some(handle) && w.private);
+            let Some((set, hidden)) = state.set_private.get_mut(&handle) else { return CapturePrivacy::Unsupported };
+            if !private && !*hidden {
+                return CapturePrivacy::Shown;
+            }
+            *hidden = private;
+            (set.clone(), private)
+        };
+        set(private)
     }
 
     pub(crate) fn set_window_state(&self, window: WindowId, window_state: WindowState) {
@@ -499,9 +530,16 @@ impl GpuiBackend {
         self.header_rows.borrow_mut().remove(&window);
         self.into_view.borrow_mut().retain(|(w, _)| *w != window);
         let mut state = self.state.borrow_mut();
-        state.windows.remove(&window);
+        let handle = state.windows.remove(&window).and_then(|w| w.handle);
         state.dirty.remove(&window);
         state.paints.remove(&window);
+        let Some(handle) = handle else { return };
+        if state.windows.values().any(|w| w.handle == Some(handle)) {
+            drop(state);
+            self.apply_privacy(handle);
+        } else {
+            state.set_private.remove(&handle);
+        }
     }
 
     /// Whether nothing waits for the next pump to run it.
@@ -994,6 +1032,22 @@ impl Backend for GpuiBackend {
             state.dirty.insert(window);
         }
         self.wake();
+    }
+
+    fn set_window_private(&mut self, window: WindowId, private: bool) -> CapturePrivacy {
+        let handle = {
+            let mut state = self.state.borrow_mut();
+            let record = state.windows.entry(window).or_default();
+            record.private = private;
+            record.handle
+        };
+        match handle {
+            Some(handle) => self.apply_privacy(handle),
+            // The host opens it with this.
+            None if !nd_core::platform::has(Feature::PrivateWindows) => CapturePrivacy::Unsupported,
+            None if private => CapturePrivacy::Hidden,
+            None => CapturePrivacy::Shown,
+        }
     }
 
     fn set_quit_when_windows_close(&mut self, quit: bool) {

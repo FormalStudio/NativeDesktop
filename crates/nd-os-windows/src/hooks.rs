@@ -17,12 +17,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use nd_backend_gpui::os::SetPrivate;
 use nd_backend_gpui::{ChromeContext, Look, OsHooks};
 use nd_core::WindowId;
 use nd_gpui::gpui::{
     self, AnyElement, IntoElement, ParentElement, Styled, WindowAppearance, WindowBackgroundAppearance, canvas, div, px,
 };
-use nd_ui::TitlebarInsets;
+use nd_ui::{CapturePrivacy, TitlebarInsets};
 
 use crate::backdrop::{self, Backdrop};
 use crate::caption::{
@@ -147,6 +148,18 @@ impl OsHooks for WindowsHooks {
                 .detach();
         });
         self.chrome.borrow_mut().insert(window, Rc::new(chrome));
+    }
+
+    fn capture_privacy(&self, gpui_window: &gpui::Window) -> Option<SetPrivate> {
+        let hwnd = crate::chrome::hwnd_of(gpui_window).ok()?;
+        Some(Rc::new(move |private| match crate::set_capture_excluded(hwnd, private) {
+            Ok(()) if private => CapturePrivacy::Hidden,
+            Ok(()) => CapturePrivacy::Shown,
+            Err(e) => {
+                eprintln!("nd: the window's display affinity: {e}");
+                CapturePrivacy::Unsupported
+            }
+        }))
     }
 
     fn titlebar_insets(&self, window: WindowId, gpui_window: &gpui::Window) -> Option<TitlebarInsets> {

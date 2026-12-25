@@ -112,6 +112,14 @@ fn button_from_code(code: usize) -> Option<CaptionButton> {
     }
 }
 
+pub(crate) fn hwnd_of(window: &impl HasWindowHandle) -> Result<HWND, String> {
+    let handle = window.window_handle().map_err(|e| format!("window handle: {e}"))?;
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return Err("not a Win32 window".into());
+    };
+    Ok(HWND(win32.hwnd.get() as *mut _))
+}
+
 /// The chrome of one window. Dropping it removes the subclass.
 pub struct Chrome {
     hwnd: HWND,
@@ -122,11 +130,7 @@ impl Chrome {
     /// Installs on the window behind `window` (a GPUI `Window`, a winit window, any
     /// `raw-window-handle` source).
     pub fn install(window: &impl HasWindowHandle, layout: CaptionLayout) -> Result<Self, String> {
-        let handle = window.window_handle().map_err(|e| format!("window handle: {e}"))?;
-        let RawWindowHandle::Win32(win32) = handle.as_raw() else {
-            return Err("not a Win32 window".into());
-        };
-        Self::install_hwnd(HWND(win32.hwnd.get() as *mut _), layout)
+        Self::install_hwnd(hwnd_of(window)?, layout)
     }
 
     pub fn install_hwnd(hwnd: HWND, layout: CaptionLayout) -> Result<Self, String> {
