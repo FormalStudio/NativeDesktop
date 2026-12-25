@@ -34,8 +34,10 @@ const PIXELS: u64 = 1 << 30;
 static HELPERS: Pool = Pool::new(SERVICE, MEMORY);
 
 /// What a picture that ought to be done at once may take before it goes to the slow ones.
-const HURRY: std::time::Duration = std::time::Duration::from_secs(1);
-const DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(super) const HURRY: std::time::Duration = std::time::Duration::from_secs(1);
+/// What it may take in all, however many helpers are lost over it.
+pub(super) const DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The largest picture file that is read, well past any camera's raw file.
 const LARGEST_FILE: u64 = 1 << 30;
@@ -119,19 +121,19 @@ impl Ready {
         Ok(Ready::File { file: File::Bytes(bytes), quick })
     }
 
-    /// The picture as `request` wants it, `None` once `wanted` says nobody waits for it. One in a
-    /// `hurry` is given up early, as [`nd_helper::TOO_LONG`].
+    /// The picture as `request` wants it, `None` once `wanted` says nobody waits for it. A file's
+    /// is given up after `deadline`, as [`nd_helper::TOO_LONG`].
     pub(super) fn decode(
         self,
         request: &DecodeRequest,
         animation_budget: usize,
-        hurry: bool,
+        deadline: std::time::Duration,
         wanted: impl Fn() -> bool,
     ) -> Option<Result<Decoded, String>> {
         let upright = before_turn(request);
         let decoded = match self {
             Ready::Drawn(drawn) => formats::guarded(|| draw(&drawn, &upright)),
-            Ready::File { file, .. } => ask(file, &upright, animation_budget, hurry, wanted)?,
+            Ready::File { file, .. } => ask(file, &upright, animation_budget, deadline, wanted)?,
         };
         Some(decoded.and_then(|decoded| formats::guarded(|| finished(decoded, request))))
     }
@@ -224,7 +226,7 @@ fn ask(
     file: File,
     request: &DecodeRequest,
     animation_budget: usize,
-    hurry: bool,
+    deadline: std::time::Duration,
     wanted: impl Fn() -> bool,
 ) -> Option<Result<Decoded, String>> {
     serve_pictures();
@@ -242,11 +244,7 @@ fn ask(
             File::Bytes(bytes) => Message::new(&head, bytes.to_vec()),
         }
     };
-    let bounds = Bounds {
-        deadline: if hurry { HURRY } else { DEADLINE },
-        head: 256 << 10,
-        body: (most_pixels(request) * 4).max(animation_budget as u64),
-    };
+    let bounds = Bounds { deadline, head: 256 << 10, body: (most_pixels(request) * 4).max(animation_budget as u64) };
     let answer = HELPERS.ask(question, &bounds, wanted)?;
     Some(answer.and_then(|m| checked(m.head()?, &m.body, request).ok_or_else(|| "the helper sent no picture".into())))
 }

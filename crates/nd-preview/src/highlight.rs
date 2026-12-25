@@ -106,6 +106,10 @@ fn token_of(stack: &ScopeStack) -> Token {
 
 /// The lines of `text`, marked by the language `name` (a file's name or a language's) stands for.
 pub(crate) fn highlight(text: &str, name: &str) -> Vec<Line> {
+    highlight_within(BUDGET, text, name)
+}
+
+fn highlight_within(budget: Duration, text: &str, name: &str) -> Vec<Line> {
     let plain = |line: &str| vec![Run { text: line.to_owned(), token: Token::Text }];
     let first = text.lines().next().unwrap_or_default();
     let Some(syntax) = syntax_for(name, first).filter(|s| s.name != "Plain Text") else {
@@ -141,7 +145,7 @@ pub(crate) fn highlight(text: &str, name: &str) -> Vec<Line> {
     };
     let mut lines = Vec::new();
     for line in text.split_inclusive('\n') {
-        spent = spent || started.elapsed() > BUDGET;
+        spent = spent || started.elapsed() > budget;
         let marked = if spent { None } else { line_of(line) };
         // A syntax that fails on one line has lost its place for the rest.
         spent |= marked.is_none();
@@ -153,6 +157,11 @@ pub(crate) fn highlight(text: &str, name: &str) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a deadline, which a busy machine would miss.
+    fn highlight(text: &str, name: &str) -> Vec<Line> {
+        highlight_within(Duration::MAX, text, name)
+    }
 
     fn token(lines: &[Line], text: &str) -> Token {
         lines.iter().flatten().find(|r| r.text.contains(text)).unwrap_or_else(|| panic!("{text} in {lines:?}")).token
@@ -177,6 +186,13 @@ mod tests {
         let json = highlight("{\"key\": \"value\"}", "a.json");
         assert_eq!(token(&json, "value"), Token::String);
         assert_eq!(token(&json, "key"), Token::Tag);
+    }
+
+    #[test]
+    fn past_its_time_the_rest_is_plain_and_whole() {
+        let lines = highlight_within(Duration::ZERO, "fn a() {}\nfn b() {}\n", "main.rs");
+        assert_eq!(lines.len(), 2);
+        assert_eq!((lines[1][0].text.as_str(), lines[1][0].token), ("fn b() {}", Token::Text));
     }
 
     #[test]

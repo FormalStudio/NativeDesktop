@@ -50,7 +50,7 @@ pub(crate) fn spawn(
     _memory: u64,
     is_confined: impl Fn(&Arc<Child>, &mut Output) -> bool,
 ) -> Result<(Arc<Child>, Input, Output), String> {
-    let failed = |e: io::Error| format!("no helper: {e}");
+    let failed = |e: io::Error| e.to_string();
     let (input, theirs) = UnixStream::pair().map_err(failed)?;
     let mut command = Command::new(program);
     command
@@ -78,7 +78,7 @@ pub(crate) fn spawn(
     if !is_confined(&child, &mut output) {
         child.kill();
         child.wait();
-        return Err("the helper could not be confined".to_owned());
+        return Err("it could not be confined".to_owned());
     }
     Ok((child, input, output))
 }

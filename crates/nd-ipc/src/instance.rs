@@ -115,9 +115,9 @@ impl Drop for Primary {
 
 /// Becomes the primary instance or forwards `launch` to it. Must run inside a tokio runtime.
 ///
-/// For nd-diag's crash helper and nd-helper's this takes no lock and forwards nothing: it returns a [`Primary`]
-/// that never receives a launch, so the app goes on into `Application::run`, where the
-/// helper runs and exits.
+/// For nd-diag's crash helper and nd-helper's this takes no lock and forwards nothing: it returns a
+/// [`Primary`] that never receives a launch, so the app goes on to where the helper runs and exits:
+/// `Application::new` for nd-helper's, `Application::run` for the crash helper.
 pub async fn acquire(endpoint: &Endpoint, launch: &Launch) -> Result<Instance, Error> {
     if launch.args.first().is_some_and(|a| a == CRASH_HELPER_ARG || a == FILE_HELPER_ARG) {
         let (_, launches) = mpsc::channel(1);

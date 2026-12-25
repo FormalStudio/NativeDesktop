@@ -17,8 +17,13 @@ and the one it moves to.
 - Files from strangers can't take an app down through its pictures or `nd::preview`. Every picture,
   PDF, font, archive, song tag and text is read in a helper process with a memory limit, a deadline
   and a sandbox: it opens no file, reaches no network and starts no program. The helper is the
-  app's own executable, run again through `Application::run`, so what `main` does before that call
-  runs in the helper as well.
+  app's own executable, run again, and `Application::new` takes over in it. Make the `Application`
+  first in `main`, before a tokio runtime or any other thread: what runs earlier runs in the helper
+  as well and can end it.
+- A picture that fails to load is tried again while it is on screen, after a second and then less and
+  less often. One whose server did not answer is also tried again when it comes back on screen;
+  `PipelineConfig::fetch` says so with `FetchError`. One whose helper is lost is read by another at
+  once. `RETRY_AFTER` is gone.
 - A local video or song plays on Linux only with GStreamer's plugins for common formats, up to 8192
   by 4352 pixels. Game music, MIDI, Theora, ProRes, WMV and the like no longer play from a file; a
   URL still takes any plugin. Subtitles inside a local file are not drawn, and a file with more than

@@ -1,6 +1,7 @@
 //! The readers that run in a helper process ([`nd_helper`]): what a file makes them do is bounded
 //! by its memory limit and its deadline, and what they find is checked here before it is used.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -26,7 +27,7 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(15);
 pub(crate) static TAGGERS: Pool = Pool::new(TAGS, 256 << 20);
 pub(crate) static WRITERS: Pool = Pool::new(TEXT, MEMORY);
 
-/// A document whose helper ended this often is not tried again.
+/// A part of a document that ended this many helpers is not drawn again. The others are.
 const TRIES: u32 = 3;
 const MAX_BYTES: u64 = 256 << 20;
 const CLOSED: &str = "closed";
@@ -92,16 +93,23 @@ struct Reader {
     service: &'static str,
     held: Held,
     closed: AtomicBool,
-    helper: Mutex<(Option<Helper>, u32)>,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    helper: Option<Helper>,
+    /// The helpers each part has ended, by its picture's key.
+    lost: HashMap<String, u32>,
 }
 
 impl Opened {
     /// Opens `held` with `service`, which says what it found.
     pub fn open<A: DeserializeOwned>(service: &'static str, held: Held, cancel: &Cancel) -> Result<(Self, A), String> {
-        let reader = Reader { service, held, closed: AtomicBool::new(false), helper: Mutex::new((None, 0)) };
+        let reader = Reader { service, held, closed: AtomicBool::new(false), state: Mutex::default() };
         let opened = Self(Arc::new(Owner(Arc::new(reader))));
         let (helper, about) = opened.0.0.start(|| !cancel.is_cancelled())?;
-        opened.0.0.helper().0 = Some(helper);
+        opened.0.0.state().helper = Some(helper);
         Ok((opened, about.head()?))
     }
 
@@ -112,17 +120,17 @@ impl Opened {
         D: Serialize + Clone + Send + Sync + 'static,
     {
         let reader: Weak<Reader> = Arc::downgrade(&self.0.0);
-        ImageSource::drawn(key, size, move |width, height| {
+        ImageSource::drawn(key.clone(), size, move |width, height| {
             let reader = reader.upgrade().ok_or(CLOSED)?;
             let bounds = Bounds { deadline: DEADLINE, head: 1024, body: u64::from(width) * u64::from(height) * 4 };
-            reader.ask(&Question::Draw { what: what.clone(), width, height }, &bounds)
+            reader.ask(&key, &Question::Draw { what: what.clone(), width, height }, &bounds)
         })
     }
 }
 
 impl Reader {
-    fn helper(&self) -> MutexGuard<'_, (Option<Helper>, u32)> {
-        self.helper.lock().unwrap_or_else(|e| e.into_inner())
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn is_open(&self) -> bool {
@@ -131,7 +139,7 @@ impl Reader {
 
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        if let Some(helper) = self.helper().0.take() {
+        if let Some(helper) = self.state().helper.take() {
             helper.stop();
         }
     }
@@ -143,36 +151,43 @@ impl Reader {
         Ok((helper, answer))
     }
 
-    fn ask<D: Serialize>(&self, question: &Question<D>, bounds: &Bounds) -> Result<Vec<u8>, String> {
-        let helper = {
-            let mut slot = self.helper();
-            if slot.1 >= TRIES {
+    /// The helper that has the document open, started if there is none.
+    fn running(&self) -> Result<Helper, String> {
+        if let Some(helper) = self.state().helper.clone() {
+            return Ok(helper);
+        }
+        // Without the lock, for `close` not to wait on a slow start.
+        let (helper, _) = self.start(|| self.is_open())?;
+        let mut state = self.state();
+        if !self.is_open() {
+            return Err(CLOSED.to_owned());
+        }
+        Ok(state.helper.get_or_insert(helper).clone())
+    }
+
+    fn ask<D: Serialize>(&self, key: &str, question: &Question<D>, bounds: &Bounds) -> Result<Vec<u8>, String> {
+        loop {
+            if self.state().lost.get(key).is_some_and(|lost| *lost >= TRIES) {
                 return Err(nd_helper::TOO_LONG.to_owned());
             }
-            let running = slot.0.clone();
-            match running {
-                Some(helper) => helper,
-                None => {
-                    // The lock is let go of, for `close` not to wait on a slow start.
-                    drop(slot);
-                    let (helper, _) = self.start(|| self.is_open())?;
-                    slot = self.helper();
-                    if !self.is_open() {
-                        return Err(CLOSED.to_owned());
-                    }
-                    slot.0.get_or_insert(helper).clone()
+            let helper = self.running()?;
+            let answer = helper.ask(Message::new(question, Vec::new()), bounds, || self.is_open()).ok_or(CLOSED)?;
+            if answer.is_err() && !helper.is_alive() {
+                let mut state = self.state();
+                if state.helper.as_ref().is_some_and(|h| h.is_same(&helper)) {
+                    state.helper = None;
                 }
+                if !self.is_open() {
+                    return Err(CLOSED.to_owned());
+                }
+                // Another part ended it while this one waited for its turn.
+                if answer.as_ref().is_err_and(|e| e == nd_helper::GONE) {
+                    continue;
+                }
+                *state.lost.entry(key.to_owned()).or_default() += 1;
             }
-        };
-        let answer = helper.ask(Message::new(question, Vec::new()), bounds, || self.is_open()).ok_or(CLOSED)?;
-        // One that was stopped or crashed is replaced for the next question.
-        if answer.is_err() && !helper.is_alive() {
-            let mut slot = self.helper();
-            if slot.0.as_ref().is_some_and(|h| h.is_same(&helper)) {
-                *slot = (None, slot.1 + 1);
-            }
+            return answer.map(|m| m.body);
         }
-        answer.map(|m| m.body)
     }
 }
 
@@ -182,4 +197,55 @@ pub(crate) fn listing(held: &Held, name: &str, cancel: &Cancel) -> Result<Option
     let bounds = Bounds { deadline: DEADLINE, head: 16 << 20, body: 0 };
     let answer = helper.ask(held.message(&name)?, &bounds, || !cancel.is_cancelled()).ok_or("cancelled")??;
     Ok(answer.head::<Option<archive::Listing>>()?.and_then(archive::Listing::checked))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
+
+    use super::*;
+
+    static BAD_AT_WORK: AtomicUsize = AtomicUsize::new(0);
+
+    fn open(_: Vec<u8>) -> Result<((), ()), String> {
+        Ok(((), ()))
+    }
+
+    fn draw(_: &mut (), is_bad: bool, _: u32, _: u32) -> Result<Vec<u8>, String> {
+        if is_bad {
+            BAD_AT_WORK.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        Ok(vec![7])
+    }
+
+    #[test]
+    fn a_page_that_waits_behind_bad_ones_is_drawn_and_not_charged_for_them() {
+        nd_helper::register("test", || serving(open, draw));
+        let held = Held::Bytes(Arc::from([0u8; 1]));
+        let (opened, ()) = Opened::open("test", held, &Cancel::default()).unwrap();
+        let reader = &opened.0.0;
+        let ask = |key: &str, is_bad: bool| {
+            let bounds = Bounds { deadline: Duration::from_millis(700), head: 64, body: 64 };
+            reader.ask(key, &Question::Draw { what: is_bad, width: 1, height: 1 }, &bounds)
+        };
+        std::thread::scope(|threads| {
+            let bad = threads.spawn(|| ask("bad", true));
+            let end = Instant::now() + Duration::from_secs(20);
+            while BAD_AT_WORK.load(Ordering::SeqCst) == 0 {
+                assert!(Instant::now() < end, "it is asked");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let others = [("worse", true), ("good", false), ("fine", false)];
+            let others = others.map(|(key, is_bad)| (is_bad, threads.spawn(move || ask(key, is_bad))));
+            assert_eq!(bad.join().unwrap().unwrap_err(), nd_helper::TOO_LONG);
+            for (is_bad, answer) in others {
+                let answer = answer.join().unwrap();
+                assert_eq!(answer, if is_bad { Err(nd_helper::TOO_LONG.to_owned()) } else { Ok(vec![7]) });
+            }
+        });
+        let charged = HashMap::from([("bad".to_owned(), 1), ("worse".to_owned(), 1)]);
+        assert_eq!(reader.state().lost, charged);
+    }
 }

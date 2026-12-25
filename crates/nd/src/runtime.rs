@@ -211,8 +211,27 @@ pub struct Application {
     setup: Vec<Setup>,
 }
 
+/// Makes this executable able to read files as a helper ([`nd_helper`]). In one it never returns.
+fn enter_helper() {
+    nd_components::set_system_decoder(|bytes, most| {
+        let nd_system::DecodedImage { width, height, rgba, icc } = nd_system::decode_image(bytes, most)?;
+        Ok(nd_components::SystemImage { width, height, rgba, icc })
+    });
+    nd_components::media::serve_pictures();
+    #[cfg(feature = "preview")]
+    nd_preview::serve();
+    nd_helper::enter();
+}
+
 impl Application {
+    /// The first thing `main` does. In a copy of the executable that was started to read a file
+    /// ([`nd_helper`]) this never returns, and what ran before it has run in that copy as well: a
+    /// thread it started, a tokio runtime's too, can end the copy and lose the file it reads.
     pub fn new(manifest: Manifest) -> Self {
+        // Not in every process: a test makes an `Application` too, and is no helper's executable.
+        if nd_helper::is_helper() {
+            enter_helper();
+        }
         Self { manifest, theme: None, patterns: crate::chrome::Patterns::default(), setup: Vec::new() }
     }
 
@@ -289,17 +308,9 @@ impl Application {
     /// Runs the app on the platform host and returns when it quits. Where no host is linked
     /// yet (everything but macOS until M2) this returns [`Error::NoBackend`] without calling
     /// `init`. Diagnostics (logs, incident bundles, crash and hang capture) start first; in the
-    /// copies of the executable launched as the crash helper, or as one that reads a file
-    /// ([`nd_helper`]), this never returns.
+    /// copy of the executable launched as the crash helper this never returns.
     pub fn run<R>(self, init: impl FnOnce(&mut nd_ui::App) -> R + 'static) -> Result {
-        nd_components::set_system_decoder(|bytes, most| {
-            let nd_system::DecodedImage { width, height, rgba, icc } = nd_system::decode_image(bytes, most)?;
-            Ok(nd_components::SystemImage { width, height, rgba, icc })
-        });
-        nd_components::media::serve_pictures();
-        #[cfg(feature = "preview")]
-        nd_preview::serve();
-        nd_helper::enter();
+        enter_helper();
         install_webview(&self.manifest);
         #[cfg(all(target_os = "macos", feature = "gpui"))]
         if std::env::var_os("ND_BACKEND").is_some_and(|v| v == "gpui") {

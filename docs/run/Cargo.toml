@@ -12,6 +12,7 @@ nd = { path = "../../crates/nd" }
 hello = { path = "../../examples/hello" }
 gallery = { path = "../../examples/gallery" }
 overrides = { path = "../../examples/overrides" }
+preview = { path = "../../examples/preview" }
 scroll-bench = { path = "../../examples/scroll" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

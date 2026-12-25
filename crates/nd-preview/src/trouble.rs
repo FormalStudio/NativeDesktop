@@ -26,7 +26,8 @@ impl Trouble {
             NO_PICTURE => Trouble::Unsupported,
             LOCKED => Trouble::Locked,
             nd_helper::TOO_LONG => Trouble::TooLong,
-            nd_helper::ENDED | nd_helper::NOT_STARTED => Trouble::Ended,
+            nd_helper::ENDED_LATE => Trouble::Ended,
+            e if nd_helper::is_lost(e) => Trouble::Ended,
             e if e.starts_with(NOT_OPENED) => Trouble::NotOpened,
             _ => Trouble::Damaged,
         }

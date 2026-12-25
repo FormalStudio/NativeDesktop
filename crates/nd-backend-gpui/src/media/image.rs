@@ -34,12 +34,14 @@ pub(crate) struct Picture {
     /// The aspect `frames` were cropped to.
     crop: Option<f32>,
     loading: Option<Task<()>>,
+    /// Asks again for what failed, once the pipeline takes it again.
+    retry: Option<Task<()>>,
     tick: Option<Task<()>>,
     started: Option<Instant>,
     /// The source changed since `shown` was decoded: the next decode restarts the clock.
     replaced: bool,
-    /// The source whose outcome the app heard.
-    reported: Option<ImageSource>,
+    /// The source whose outcome the app heard, and whether it loaded.
+    reported: Option<(ImageSource, bool)>,
     /// The node's events; `None` for pictures inside another widget (an avatar).
     sink: Option<Sink>,
     app: Option<AsyncApp>,
@@ -136,12 +138,13 @@ impl Picture {
         self.started.get_or_insert_with(Instant::now);
     }
 
-    /// Tells the app once per source how its load ended.
+    /// Tells the app once per source how its load ended, and once more if it loads after all.
     fn report(&mut self, result: Result<&Decoded, &str>, cx: &mut gpui::App) {
-        if self.reported == self.source {
+        let Some(source) = self.source.clone() else { return };
+        if self.reported.as_ref().is_some_and(|(of, loaded)| *of == source && (*loaded || result.is_err())) {
             return;
         }
-        self.reported = self.source.clone();
+        self.reported = Some((source, result.is_ok()));
         let Some(sink) = &self.sink else { return };
         match result {
             Ok(d) => {
@@ -149,6 +152,32 @@ impl Picture {
             }
             Err(e) => sink.send(ImageFailed { error: e.to_owned() }, cx),
         }
+    }
+
+    /// Hears that `request` failed, and has it asked for again once the pipeline takes it again.
+    fn fail(
+        &mut self,
+        this: &Rc<RefCell<Picture>>,
+        request: DecodeRequest,
+        error: &str,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
+        self.loading = None;
+        self.report(Err(error), cx);
+        let Some(wait) = ImagePipeline::global().retry_in(&request) else { return };
+        let (weak, handle) = (Rc::downgrade(this), window.window_handle());
+        self.retry = Some(cx.spawn(async move |cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = handle.update(cx, |_, window, _| {
+                let Some(this) = weak.upgrade() else { return };
+                let mut p = this.borrow_mut();
+                if p.wanted.as_ref() == Some(&request) {
+                    p.wanted = None;
+                    window.refresh();
+                }
+            });
+        }));
     }
 
     /// The decode for `request`: on screen now when the pipeline holds it, else asked of the
@@ -171,7 +200,7 @@ impl Picture {
             p.source = source;
         }
         let Some(request) = request else {
-            p.wanted = None;
+            (p.wanted, p.retry) = (None, None);
             return;
         };
         if p.wanted.as_ref() == Some(&request) {
@@ -180,8 +209,9 @@ impl Picture {
             }
             return;
         }
-        p.wanted = Some(request.clone());
+        (p.wanted, p.retry) = (Some(request.clone()), None);
         let pipeline = ImagePipeline::global();
+        pipeline.comes_on_screen(&request);
         if let Some(decoded) = pipeline.get(&request) {
             p.loading = None;
             p.report(Ok(&decoded), cx);
@@ -189,8 +219,7 @@ impl Picture {
             return;
         }
         if let Some(error) = pipeline.failed(&request) {
-            p.loading = None;
-            p.report(Err(&error), cx);
+            p.fail(this, request, &error, window, cx);
             return;
         }
         let (tx, rx) = oneshot::channel();
@@ -220,9 +249,7 @@ impl Picture {
                         p.report(Ok(&decoded), cx);
                         p.show(decoded, window, cx);
                     }
-                    Err(error) => {
-                        p.report(Err(&error), cx);
-                    }
+                    Err(error) => p.fail(&this, request, &error, window, cx),
                 }
                 window.refresh();
             });

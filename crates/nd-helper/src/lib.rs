@@ -21,9 +21,9 @@
 //!
 //! # Use
 //!
-//! A service is registered by name ([`register`]) before [`enter`], which `nd::Application::run`
-//! calls first: in a helper it serves until its input ends and exits, in the app it notes that
-//! this executable can be started as one.
+//! A service is registered by name ([`register`]) before [`enter`]: in a helper it serves until its
+//! input ends and exits, in the app it notes that this executable can be started as one.
+//! `nd::Application::new` calls it in a helper and `nd::Application::run` in the app.
 //!
 //! An executable that never calls [`enter`] (a test, a tool) runs its services on a thread, with
 //! the deadline and nothing else; a thread past its deadline is let go of and runs on until its
@@ -80,9 +80,27 @@ pub const ARG: &str = "--nd-helper";
 pub const TOO_LONG: &str = "this file takes too long to read";
 /// The error of a question whose helper ended before it answered.
 pub const ENDED: &str = "the helper ended on this file";
+/// The same of a helper that had been at the question for [`SOON`] or longer.
+pub const ENDED_LATE: &str = "the helper ended on this file after a while";
+/// The error of a question that was not asked, since another one's had ended the helper.
+pub const GONE: &str = "the helper was gone before this file";
+/// A helper lost sooner than this may have been lost to something else than the file.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const SOON: Duration = Duration::from_secs(1);
 
-/// The error of a question for which no helper came up.
+/// How the error of a question starts for which no helper came up.
 pub const NOT_STARTED: &str = "the helper did not start";
+
+/// Whether `error` says that the helper was lost before the question or soon after it. That may be
+/// the file's doing or not, so a new helper may do better.
+pub fn is_lost(error: &str) -> bool {
+    error == ENDED || error == GONE || error.starts_with(NOT_STARTED)
+}
+
+/// Whether `error` is of a file that kept a helper busy to no end, which another would cost as much.
+pub fn is_slow(error: &str) -> bool {
+    error == TOO_LONG || error == ENDED_LATE
+}
 
 /// Longer than any error a reader gives.
 const LONGEST_ERROR: usize = 300;
@@ -115,7 +133,7 @@ impl Message {
 /// What an answer may take: anything past it is not read, and the helper that sent it is ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
-    /// How long the question may take, the start of a helper for it included.
+    /// How long the question may take, once there is a helper for it.
     pub deadline: Duration,
     /// The most bytes of the answer's head and body.
     pub head: u64,
@@ -192,9 +210,15 @@ pub fn register(name: &'static str, service: Service) {
     services().insert(name, service);
 }
 
+/// Whether this process was started as a helper.
+pub fn is_helper() -> bool {
+    cfg!(any(target_os = "linux", target_os = "macos", windows)) && std::env::args_os().nth(1).is_some_and(|a| a == ARG)
+}
+
 /// Serves and exits in a process started as a helper; elsewhere notes that this executable can
 /// be started as one. Before anything else in the app's process: what ran earlier has run in the
-/// helper as well, which finds neither the user's directories nor the app's in its environment.
+/// helper as well, which finds neither the user's directories nor the app's in its environment. A
+/// thread that was started earlier runs on in the sandbox without its files, and may end the helper.
 pub fn enter() {
     #[cfg(not(target_arch = "wasm32"))]
     process::enter();
