@@ -52,6 +52,7 @@ pub struct TestBackend {
     previews: Vec<(NodeId, crate::DragPreview)>,
     settled: Vec<bool>,
     outlined: Option<NodeId>,
+    drop_action: Option<crate::DropAction>,
     slots: HashMap<NodeId, crate::DropSlot>,
     release: Option<crate::backend::DropRelease>,
     drag_stale: bool,
@@ -86,6 +87,7 @@ impl TestBackend {
             previews: Vec::new(),
             settled: Vec::new(),
             outlined: None,
+            drop_action: None,
             slots: HashMap::new(),
             release: None,
             drag_stale: false,
@@ -107,6 +109,11 @@ impl TestBackend {
     /// Whether the files of each drop from outside were taken, since the last call.
     pub fn take_settled(&mut self) -> Vec<bool> {
         std::mem::take(&mut self.settled)
+    }
+
+    /// What a drop where the drag is does whatever the keys.
+    pub fn drop_action(&self) -> Option<crate::DropAction> {
+        self.drop_action
     }
 
     /// The element outlined as what a drag would drop on.
@@ -527,6 +534,10 @@ impl Backend for TestBackend {
 
     fn drag_scroll(&mut self, _window: WindowId, _at: nd_core::Point, _seconds: f64) -> bool {
         self.drag_scrolls
+    }
+
+    fn drop_action(&mut self, action: Option<(WindowId, crate::DropAction)>) {
+        self.drop_action = action.map(|(_, action)| action);
     }
 
     fn drop_outline(&mut self, node: Option<NodeId>) {

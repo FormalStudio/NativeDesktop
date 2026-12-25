@@ -119,6 +119,13 @@ and the one it moves to.
   delete them, only once `answer.taken()` was called. A drop whose target is gone, or whose files
   come too late, is given back, and so is one that only `FileDrop` or a text area heard of.
 
+- `.drop_action(|item| Some(DropAction::Move))` on a drop target, a list, a source list or a tab strip
+  says what a drop there does whatever keys are held, as on a trash. With Control held over one, the
+  pointer and the app the files came from said that they would be copied.
+
+- `WindowOptions::takes_file_moves()` works on Windows. Files dragged over a window there were always
+  shown as copied, whatever the app did with them, and Control was not reported.
+
 - A file's name in a notification can no longer put a link or an image in it on Linux. The body and the
   subtitle are escaped for servers that read them as markup, so an app that sent markup itself now
   shows its tags.

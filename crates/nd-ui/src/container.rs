@@ -54,6 +54,16 @@ impl<P: AnyProps> ContainerElement<P> {
         self
     }
 
+    /// What a drop of the item on the slot does whatever keys are held; see
+    /// [`Div::drop_action`](crate::Div::drop_action).
+    pub fn drop_action(
+        mut self,
+        f: impl Fn(&crate::DragItem, Option<&crate::DropSlot>) -> Option<crate::DropAction> + 'static,
+    ) -> Self {
+        self.drag.action = Some(Rc::new(f));
+        self
+    }
+
     /// Outlined while a drag would land on none of its items; see
     /// [`Div::outline_drops`](crate::Div::outline_drops).
     pub fn outline_drops(mut self) -> Self {

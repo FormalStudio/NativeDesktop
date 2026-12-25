@@ -89,11 +89,16 @@ have ten seconds from the release to arrive; `files.if_lost(|window, cx| ..)` ru
 `modifiers` then say what was asked for: `control` for a copy, which is also what a source that only
 lets its files be copied gives. The other app may delete files it hears were moved, so it hears that
 only once `answer.taken()` is called: call it when your move is done, and drop the answer when the
-files stay or you copied them on your own account. It never hears it of a drop with something left
-out. No answer within ten seconds counts as files that
-stayed, and so does a drop that only `FileDrop` or a text area heard of. A plain `.on_drop` handler
-takes the files by running. Without `takes_file_moves()` a drop on Wayland is always a copy to the
-other app, and its `modifiers` are empty.
+files stay or you copied them on your own account. A target that does the same whatever keys are
+held says so: `.drop_action(|item| Some(DropAction::Move))` on a trash. The pointer and the other
+app then show a move under Control too, and `modifiers` hold no Control. `None` leaves it to the
+keys. Lists, source lists and tab strips have `drop_action` too, with the row or slot the drag is
+on. The other app never hears of a move when something of the drop was left out. No answer within
+ten seconds counts as files that stayed, and so does a drop that only `FileDrop` or a text area
+heard of. A plain `.on_drop` handler takes the files by running. Without `takes_file_moves()` a drop
+on Wayland and Windows is always a copy to the other app, and its `modifiers` are empty. On Windows
+the other app sees the move while the files are dragged and hears after the drop that it has nothing
+to delete, whatever the answer.
 
 Lists, source lists and tab strips take drops on their parts. A list's drop names the row under
 the pointer (see [virtualization](virtualization.md)). `source_list(..).drops_onto_rows()` lands

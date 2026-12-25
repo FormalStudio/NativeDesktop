@@ -1136,12 +1136,14 @@ pub struct List<K: RowKey> {
     drop_on: Option<DropOnFn<K>>,
     drop_whole: bool,
     refuses: Option<RefusesFn<K>>,
+    drop_action: Option<DropActionFn<K>>,
     on_drop: Option<DropHandler<K>>,
     on_spring_load: Option<Handler<K>>,
 }
 
 type DragIdFn<K> = Rc<dyn Fn(&K) -> Option<SharedString>>;
 type DragFileFn<K> = Rc<dyn Fn(&K) -> Option<PathBuf>>;
+type DropActionFn<K> = Rc<dyn Fn(&nd_ui::DragItem, Option<&K>) -> Option<nd_ui::DropAction>>;
 type DropOnFn<K> = Rc<dyn Fn(&K) -> bool>;
 
 fn build<K: RowKey>(id: SharedString, state: &ListState<K>, kind: ListKind, renderer: Renderer<K>) -> List<K> {
@@ -1170,6 +1172,7 @@ fn build<K: RowKey>(id: SharedString, state: &ListState<K>, kind: ListKind, rend
         drop_on: None,
         drop_whole: false,
         refuses: None,
+        drop_action: None,
         on_drop: None,
         on_spring_load: None,
     }
@@ -1408,6 +1411,16 @@ impl<K: RowKey> List<K> {
         self
     }
 
+    /// What a drop of the item on the row, or on none (`None`), does whatever keys are held; see
+    /// [`Div::drop_action`](nd_ui::Div::drop_action).
+    pub fn drop_action(
+        mut self,
+        f: impl Fn(&nd_ui::DragItem, Option<&K>) -> Option<nd_ui::DropAction> + 'static,
+    ) -> Self {
+        self.drop_action = Some(Rc::new(f));
+        self
+    }
+
     pub fn on_drop(mut self, f: impl Fn(&RowDropped<K>, &mut Window, &mut App) + 'static) -> Self {
         self.on_drop = Some(DropHandler::Known(Rc::new(f)));
         self
@@ -1474,6 +1487,9 @@ impl<K: RowKey> IntoElement for List<K> {
             if let Some(refuses) = self.refuses {
                 d = d.refuses_drops(move |item| refuses(item, None));
             }
+            if let Some(action) = self.drop_action {
+                d = d.drop_action(move |item| action(item, None));
+            }
             d = match self.on_drop {
                 Some(DropHandler::Known(f)) => {
                     d.on(move |e: &nd_ui::Dropped, window, cx| match row_dropped(&state, e) {
@@ -1525,6 +1541,10 @@ impl<K: RowKey> IntoElement for List<K> {
         }
         if self.drop_whole {
             el = el.outline_drops();
+        }
+        if let Some(action) = self.drop_action {
+            let s = state.clone();
+            el = el.drop_action(move |item, slot| action(item, slot.and_then(|slot| s.key_on(slot)).as_ref()));
         }
         let own = self.drag.filter(|_| self.drop_on.is_some());
         if own.is_some() || self.refuses.is_some() {

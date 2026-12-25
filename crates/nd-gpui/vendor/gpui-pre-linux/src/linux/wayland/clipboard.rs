@@ -7,7 +7,10 @@ use std::{
 use calloop::{LoopHandle, PostAction};
 use filedescriptor::Pipe;
 use strum::IntoEnumIterator;
-use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
+use wayland_client::{
+    Connection,
+    protocol::{wl_data_device_manager::DndAction, wl_data_offer::WlDataOffer},
+};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
 
 use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
@@ -58,6 +61,8 @@ impl ReceiveData for ZwpPrimarySelectionOfferV1 {
 pub(crate) struct DataOffer<T: ReceiveData> {
     pub inner: T,
     mime_types: Vec<String>,
+    /// What the source of a drag lets be done with it.
+    pub source_actions: DndAction,
 }
 
 impl<T: ReceiveData> DataOffer<T> {
@@ -65,6 +70,7 @@ impl<T: ReceiveData> DataOffer<T> {
         Self {
             inner: offer,
             mime_types: Vec::new(),
+            source_actions: DndAction::empty(),
         }
     }
 

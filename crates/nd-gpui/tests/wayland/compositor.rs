@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::io::Write as _;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
@@ -20,6 +21,10 @@ use wayland_server::protocol::{
     wl_buffer::{self, WlBuffer},
     wl_callback::WlCallback,
     wl_compositor::{self, WlCompositor},
+    wl_data_device::WlDataDevice,
+    wl_data_device_manager::{self, DndAction, WlDataDeviceManager},
+    wl_data_offer::{self, WlDataOffer},
+    wl_data_source::WlDataSource,
     wl_keyboard::WlKeyboard,
     wl_pointer::{self, WlPointer},
     wl_region::WlRegion,
@@ -63,6 +68,10 @@ struct Log {
     /// The size of each buffer the client holds now.
     buffers: HashMap<ObjectId, (u32, u32)>,
     grabs: Vec<u32>,
+    /// What the drag's source and target agree on now.
+    action: Option<DndAction>,
+    /// What the source of the last drop heard was done.
+    finished: Option<DndAction>,
 }
 
 type Command = Box<dyn FnOnce(&mut State) + Send>;
@@ -88,6 +97,18 @@ struct State {
     withheld: Vec<WlCallback>,
     withhold: bool,
     serial: u32,
+    data_devices: Vec<WlDataDevice>,
+    drag: Option<Drag>,
+    /// Control is held.
+    control: bool,
+}
+
+/// Files another app drags over the newest toplevel.
+struct Drag {
+    offer: WlDataOffer,
+    source: DndAction,
+    target: DndAction,
+    preferred: DndAction,
 }
 
 #[derive(Default)]
@@ -110,6 +131,7 @@ impl Compositor {
             handle.create_global::<State, WlShm, ()>(1, ());
             handle.create_global::<State, WlSeat, ()>(5, ());
             handle.create_global::<State, XdgWmBase, ()>(6, ());
+            handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
             if cfg!(feature = "fast") {
                 handle.create_global::<State, WlSubcompositor, ()>(1, ());
             }
@@ -197,6 +219,45 @@ impl Compositor {
         });
     }
 
+    /// Drags a file of another app, which lets `source` be done with it, onto the newest toplevel.
+    pub fn drag_file(&self, source: DndAction) {
+        self.command(move |state| {
+            let toplevel = state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface");
+            let device = state.data_devices.last().expect("a data device");
+            let handle = device.handle().upgrade().expect("the display");
+            let client = device.client().expect("the client");
+            let offer = client.create_resource::<WlDataOffer, _, State>(&handle.into(), 3, ()).expect("an offer");
+            device.data_offer(&offer);
+            offer.offer("text/uri-list".into());
+            offer.source_actions(source);
+            state.serial += 1;
+            device.enter(state.serial, toplevel, 20., 20., Some(&offer));
+            state.log.lock().expect("log").action = None;
+            state.drag = Some(Drag { offer, source, target: DndAction::empty(), preferred: DndAction::empty() });
+        });
+    }
+
+    pub fn hold_control(&self, control: bool) {
+        self.command(move |state| {
+            state.control = control;
+            state.agree();
+        });
+    }
+
+    pub fn drop_file(&self) {
+        self.command(|state| state.data_devices.last().expect("a data device").drop());
+    }
+
+    /// What the source and the target of the drag agree on.
+    pub fn drag_action(&self) -> Option<DndAction> {
+        self.log.lock().expect("log").action
+    }
+
+    /// What the source of the last drop heard was done, once.
+    pub fn take_finished(&self) -> Option<DndAction> {
+        self.log.lock().expect("log").finished.take()
+    }
+
     /// Whether the client has placed a subsurface there.
     pub fn has_child(&self, at: (i32, i32)) -> bool {
         let (sender, receiver) = mpsc::channel();
@@ -223,6 +284,22 @@ pub enum Finger {
 }
 
 impl State {
+    /// As Mutter agrees: Control takes a copy where both sides let it, and otherwise the target's wish.
+    fn agree(&mut self) {
+        let Some(drag) = &self.drag else { return };
+        let both = drag.source & drag.target;
+        let action = if self.control && both.contains(DndAction::Copy) {
+            DndAction::Copy
+        } else if both.contains(drag.preferred) {
+            drag.preferred
+        } else {
+            both
+        };
+        if self.log.lock().expect("log").action.replace(action) != Some(action) {
+            drag.offer.action(action);
+        }
+    }
+
     fn configure(&mut self, width: i32, height: i32, suspended: bool) {
         self.serial += 1;
         let (surface, toplevel) = self.toplevels.last().expect("a toplevel");
@@ -301,6 +378,7 @@ global! {
     };
     WlSeat => |seat| seat.capabilities(wl_seat::Capability::Pointer | wl_seat::Capability::Touch);
     XdgWmBase => |_base| {};
+    WlDataDeviceManager => |_manager| {};
     WlSubcompositor => |_subcompositor| {};
 }
 
@@ -357,6 +435,28 @@ requests! {
         wl_seat::Request::GetTouch { id } => state.touches.push(init.init(id, ())),
         _ => {}
     };
+    WlDataDeviceManager, () => |state, _manager, request, _data, init| match request {
+        wl_data_device_manager::Request::GetDataDevice { id, .. } => state.data_devices.push(init.init(id, ())),
+        wl_data_device_manager::Request::CreateDataSource { id } => drop(init.init(id, ())),
+        _ => {}
+    };
+    WlDataOffer, () => |state, offer, request, _data, _init| match request {
+        wl_data_offer::Request::Receive { fd, .. } => {
+            File::from(fd).write_all(b"file:///tmp/a%20file\r\n").expect("the client reads it");
+        }
+        wl_data_offer::Request::SetActions { dnd_actions, preferred_action } => {
+            if let Some(drag) = state.drag.as_mut().filter(|drag| drag.offer == *offer) {
+                drag.target = dnd_actions.into_result().expect("known actions");
+                drag.preferred = preferred_action.into_result().expect("a known action");
+                state.agree();
+            }
+        }
+        wl_data_offer::Request::Finish => {
+            let mut log = state.log.lock().expect("log");
+            log.finished = log.action;
+        }
+        _ => {}
+    };
     WlSubcompositor, () => |state, _subcompositor, request, _data, init| {
         if let wl_subcompositor::Request::GetSubsurface { id, surface, .. } = request {
             state.children.push((surface, init.init(id, ()), (0, 0)));
@@ -403,6 +503,8 @@ impl Dispatch<WlBuffer, BufferData> for State {
 }
 
 requests! {
+    WlDataDevice, () => |_state, _device, _request, _data, _init| {};
+    WlDataSource, () => |_state, _source, _request, _data, _init| {};
     WlRegion, () => |_state, _region, _request, _data, _init| {};
     WlCallback, () => |_state, _callback, _request, _data, _init| {};
     WlPointer, () => |_state, _pointer, _request, _data, _init| {};

@@ -1,0 +1,468 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
+index 816ec144..5c48bb18 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
+@@ -113,7 +113,7 @@ use crate::linux::{
+ };
+ use gpui::{
+     AnyWindowHandle, Bounds, Capslock, CursorStyle, DevicePixels, ExternalDragPayload,
+-    FileDragPaths, FileDropEvent, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
++    FileDragPaths, FileDropAction, FileDropEvent, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
+     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
+     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ResizeEdge, ScrollDelta,
+@@ -502,6 +502,8 @@ struct DragState<DataOffer = wl_data_offer::WlDataOffer, Window = WaylandWindowS
+     window: Option<Window>,
+     /// The window under the drag moves files, and says whether it took them.
+     takes_moves: bool,
++    /// What a drop where the drag is does, whatever the keys.
++    action: Option<FileDropAction>,
+     position: Point<Pixels>,
+     /// The keys the action agreed on with the source stands for.
+     modifiers: Modifiers,
+@@ -531,6 +533,27 @@ impl DraggedFiles {
+     }
+ }
+ 
++/// The actions to agree on with a source that lets `source` be done, and the preferred one. Of two
++/// the compositor picks Copy over the preferred one while Control is held, so an `action` that no
++/// key changes goes alone.
++fn offered_actions(
++    source: DndAction,
++    takes_moves: bool,
++    action: Option<FileDropAction>,
++) -> (DndAction, DndAction) {
++    let only = match action {
++        _ if !takes_moves => return (DndAction::Copy, DndAction::Copy),
++        Some(FileDropAction::Copy) => DndAction::Copy,
++        Some(FileDropAction::Move) => DndAction::Move,
++        None => DndAction::empty(),
++    };
++    if !only.is_empty() && source.contains(only) {
++        (only, only)
++    } else {
++        (DndAction::Copy | DndAction::Move, DndAction::Move)
++    }
++}
++
+ /// The keys `action` stands for in a window that `takes_moves`: any other only ever copies.
+ fn keys_of_action(action: DndAction, takes_moves: bool) -> Modifiers {
+     Modifiers {
+@@ -573,6 +596,7 @@ where
+         let deadline = Deadline::default();
+         self.position = position;
+         self.takes_moves = takes_moves;
++        self.action = None;
+         self.modifiers = Modifiers::default();
+         self.uri_read_generation = self.uri_read_generation.wrapping_add(1);
+         self.reading = Some(Reading {
+@@ -584,6 +608,24 @@ where
+         (self.uri_read_generation, deadline)
+     }
+ 
++    /// What a drop on the window `is_window` knows does now. Returns the offer to tell, if that is
++    /// news and the drop still to come.
++    fn set_action(
++        &mut self,
++        is_window: impl FnOnce(&Window) -> bool,
++        action: Option<FileDropAction>,
++    ) -> Option<DataOffer> {
++        if self.dropped || !self.takes_moves || self.action == action {
++            return None;
++        }
++        let reading = self.reading.as_ref();
++        let reading = reading.map(|reading| (&reading.data_offer, &reading.window));
++        let entered = self.data_offer.as_ref().zip(self.window.as_ref());
++        let (data_offer, _) = reading.or(entered).filter(|(_, over)| is_window(over))?;
++        self.action = action;
++        Some(data_offer.clone())
++    }
++
+     /// Another drag begins: what an earlier one still waited for does not come.
+     fn supersede(&mut self) -> Option<(Window, PlatformInput)> {
+         if let Some((data_offer, _)) = self.unsettled.take() {
+@@ -928,6 +970,16 @@ pub(crate) enum PendingActivation {
+ }
+ 
+ impl WaylandClientState {
++    /// Tells the source of the drag over a window what a drop there does.
++    fn offer_actions(&self, data_offer: &wl_data_offer::WlDataOffer) {
++        let mut offers = self.data_offers.iter();
++        let source = offers.find(|offer| offer.inner.id() == data_offer.id());
++        let source = source.map_or(DndAction::empty(), |offer| offer.source_actions);
++        let (actions, preferred) =
++            offered_actions(source, self.drag.takes_moves, self.drag.action);
++        data_offer.set_actions(actions, preferred);
++    }
++
+     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
+         let Some(startup_activation_token) = self.startup_activation_token.take() else {
+             return;
+@@ -1045,6 +1097,20 @@ impl WaylandClientStatePtr {
+         client.borrow_mut().drag.settle(settles, taken);
+     }
+ 
++    /// What a drop on the window does where the drag is now, or `None` where the keys decide.
++    pub fn set_file_drop_action(
++        &self,
++        window: &WaylandWindowStatePtr,
++        action: Option<FileDropAction>,
++    ) {
++        let client = self.get_client();
++        let mut state = client.borrow_mut();
++        let over = |over: &WaylandWindowStatePtr| over.ptr_eq(window);
++        if let Some(data_offer) = state.drag.set_action(over, action) {
++            state.offer_actions(&data_offer);
++        }
++    }
++
+     pub fn start_external_drag(
+         &self,
+         surface: &wl_surface::WlSurface,
+@@ -1568,6 +1634,7 @@ impl WaylandConnection {
+                 modifiers: Modifiers::default(),
+                 uri_read_generation: 0,
+                 takes_moves: false,
++                action: None,
+                 reading: None,
+                 dropped: false,
+                 left_out: 0,
+@@ -4031,12 +4098,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                     );
+                     let awaited = state.drag.awaited();
+ 
+-                    // The compositor picks Copy over the preferred one while Control is held.
+-                    if takes_moves {
+-                        data_offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Move);
+-                    } else {
+-                        data_offer.set_actions(DndAction::Copy, DndAction::Copy);
+-                    }
++                    state.offer_actions(&data_offer);
+ 
+                     let list = receive_offer(&data_offer, FILE_LIST_MIME_TYPE);
+ 
+@@ -4142,6 +4204,17 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
+         let client = this.get_client();
+         let mut state = client.borrow_mut();
+ 
++        if let wl_data_offer::Event::SourceActions {
++            source_actions: WEnum::Value(actions),
++        } = event
++        {
++            let mut offers = state.data_offers.iter_mut();
++            if let Some(offer) = offers.find(|offer| offer.inner.id() == data_offer.id()) {
++                offer.source_actions = actions;
++            }
++            return;
++        }
++
+         if let wl_data_offer::Event::Action {
+             dnd_action: WEnum::Value(action),
+         } = event
+@@ -4571,6 +4644,7 @@ mod tests {
+             modifiers: Modifiers::default(),
+             uri_read_generation: 0,
+             takes_moves: false,
++            action: None,
+             reading: None,
+             dropped: false,
+             left_out: 0,
+@@ -4750,6 +4824,48 @@ mod tests {
+         assert_eq!(heard(drag.handle_drop()), ["B held 1 2 copy"]);
+     }
+ 
++    #[test]
++    fn a_target_that_only_moves_offers_no_copy() {
++        let (copy, both) = (DndAction::Copy, DndAction::Copy | DndAction::Move);
++        let moves = Some(FileDropAction::Move);
++        assert_eq!(offered_actions(both, true, None), (both, DndAction::Move));
++        assert_eq!(
++            offered_actions(both, true, moves),
++            (DndAction::Move, DndAction::Move)
++        );
++        assert_eq!(
++            offered_actions(both, true, Some(FileDropAction::Copy)),
++            (copy, copy)
++        );
++        // Nothing would be left to agree on, and the drop would go nowhere.
++        assert_eq!(offered_actions(copy, true, moves), (both, DndAction::Move));
++        assert_eq!(offered_actions(both, false, moves), (copy, copy));
++    }
++
++    #[test]
++    fn the_action_of_a_drag_is_told_once_and_not_after_its_drop() {
++        let moves = Some(FileDropAction::Move);
++        let told = |offer: Option<FakeDataOffer>| offer.map(|offer| offer.name);
++        let mut drag = drag_state();
++        assert_eq!(told(drag.set_action(|_| true, moves)), None);
++        let (generation, _) =
++            drag.begin_uri_read(Point::default(), FakeDataOffer::new("A"), "A", true);
++        assert_eq!(told(drag.set_action(|over| *over == "B", moves)), None);
++        assert_eq!(told(drag.set_action(|over| *over == "A", moves)), Some("A"));
++        assert_eq!(told(drag.set_action(|_| true, moves)), None);
++        drag.complete_uri_read(generation, a_file());
++        assert_eq!(told(drag.set_action(|_| true, None)), Some("A"));
++        drag.handle_drop();
++        assert_eq!(told(drag.set_action(|_| true, moves)), None);
++
++        drag.begin_uri_read(Point::default(), FakeDataOffer::new("B"), "B", true);
++        drag.set_action(|_| true, moves);
++        drag.handle_drop();
++        assert_eq!(told(drag.set_action(|_| true, None)), None);
++        drag.begin_uri_read(Point::default(), FakeDataOffer::new("C"), "C", true);
++        assert_eq!(told(drag.set_action(|_| true, moves)), Some("C"));
++    }
++
+     #[test]
+     fn only_the_held_button_ends_a_press_on_the_frame() {
+         let (left, right) = (MouseButton::Left, MouseButton::Right);
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
+index b4ecfcfc..317d8806 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
+@@ -7,7 +7,10 @@ use std::{
+ use calloop::{LoopHandle, PostAction};
+ use filedescriptor::Pipe;
+ use strum::IntoEnumIterator;
+-use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
++use wayland_client::{
++    Connection,
++    protocol::{wl_data_device_manager::DndAction, wl_data_offer::WlDataOffer},
++};
+ use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
+ 
+ use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
+@@ -58,6 +61,8 @@ impl ReceiveData for ZwpPrimarySelectionOfferV1 {
+ pub(crate) struct DataOffer<T: ReceiveData> {
+     pub inner: T,
+     mime_types: Vec<String>,
++    /// What the source of a drag lets be done with it.
++    pub source_actions: DndAction,
+ }
+ 
+ impl<T: ReceiveData> DataOffer<T> {
+@@ -65,6 +70,7 @@ impl<T: ReceiveData> DataOffer<T> {
+         Self {
+             inner: offer,
+             mime_types: Vec::new(),
++            source_actions: DndAction::empty(),
+         }
+     }
+ 
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
+index 4b6d7eca..bf136d8a 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
+@@ -2657,6 +2657,11 @@ impl PlatformWindow for WaylandWindow {
+         self.borrow_mut().takes_file_moves = takes;
+     }
+ 
++    fn set_file_drop_action(&self, action: Option<gpui::FileDropAction>) {
++        let client = self.borrow().client.clone();
++        client.set_file_drop_action(&self.0, action);
++    }
++
+     fn settle_file_drop(&self, taken: bool) {
+         let client = self.borrow().client.clone();
+         client.settle_file_drop(&self.0, taken);
+diff --git a/crates/nd-gpui/vendor/gpui-fast-windows/src/window.rs b/crates/nd-gpui/vendor/gpui-fast-windows/src/window.rs
+index b27aa389..ae00e334 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-windows/src/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-windows/src/window.rs
+@@ -93,6 +93,46 @@ pub struct WindowsWindowState {
+     hwnd: HWND,
+     pub(crate) a11y: RefCell<Option<A11yState>>,
+     pub mouse_position: Cell<Point<Pixels>>,
++    file_drag: FileDrag,
++}
++
++/// The files another app drags over the window.
++#[derive(Default)]
++struct FileDrag {
++    takes_moves: Cell<bool>,
++    /// What a drop where the drag is does, whatever the keys.
++    action: Cell<Option<FileDropAction>>,
++    /// The window has heard that the drop is to copy, as [`FileDropEvent::Modifiers`] says it.
++    copies: Cell<bool>,
++}
++
++impl FileDrag {
++    /// What a drop does now, of what the source `allowed`.
++    fn effect(&self, allowed: DROPEFFECT, keys: MODIFIERKEYS_FLAGS) -> DROPEFFECT {
++        let copies = match self.action.get() {
++            _ if !self.takes_moves.get() => return DROPEFFECT_COPY,
++            Some(action) => action == FileDropAction::Copy,
++            None => keys.contains(MK_CONTROL) && !keys.contains(MK_SHIFT),
++        };
++        let wanted = if copies {
++            [DROPEFFECT_COPY, DROPEFFECT_MOVE]
++        } else {
++            [DROPEFFECT_MOVE, DROPEFFECT_COPY]
++        };
++        let effect = wanted.into_iter().find(|effect| allowed.contains(*effect));
++        effect.unwrap_or(DROPEFFECT_NONE)
++    }
++
++    /// The keys `effect` stands for, when that is news to the window.
++    fn keys(&self, effect: DROPEFFECT) -> Option<PlatformInput> {
++        let copies = self.takes_moves.get() && effect == DROPEFFECT_COPY;
++        let modifiers = Modifiers {
++            control: copies,
++            ..Modifiers::default()
++        };
++        (self.copies.replace(copies) != copies)
++            .then_some(PlatformInput::FileDrop(FileDropEvent::Modifiers(modifiers)))
++    }
+ }
+ 
+ pub(crate) struct WindowsWindowInner {
+@@ -198,6 +238,7 @@ impl WindowsWindowState {
+             direct_manipulation,
+             a11y: RefCell::new(None),
+             mouse_position: Cell::new(Point::default()),
++            file_drag: FileDrag::default(),
+         })
+     }
+ 
+@@ -1028,6 +1069,14 @@ impl PlatformWindow for WindowsWindow {
+         self.state.callbacks.should_close.set(Some(callback));
+     }
+ 
++    fn set_takes_file_moves(&self, takes: bool) {
++        self.state.file_drag.takes_moves.set(takes);
++    }
++
++    fn set_file_drop_action(&self, action: Option<FileDropAction>) {
++        self.state.file_drag.action.set(action);
++    }
++
+     fn on_close(&self, callback: Box<dyn FnOnce()>) {
+         self.state.callbacks.close.set(Some(callback));
+     }
+@@ -1191,7 +1240,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+     fn DragEnter(
+         &self,
+         pdataobj: windows::core::Ref<IDataObject>,
+-        _grfkeystate: MODIFIERKEYS_FLAGS,
++        grfkeystate: MODIFIERKEYS_FLAGS,
+         pt: &POINTL,
+         pdweffect: *mut DROPEFFECT,
+     ) -> windows::core::Result<()> {
+@@ -1206,7 +1255,12 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+             };
+             let cursor_position = POINT { x: pt.x, y: pt.y };
+             if idata_obj.QueryGetData(&config as _) == S_OK {
+-                *pdweffect = DROPEFFECT_COPY;
++                let drag = &self.0.state.file_drag;
++                drag.action.set(None);
++                *pdweffect = drag.effect(*pdweffect, grfkeystate);
++                if let Some(keys) = drag.keys(*pdweffect) {
++                    self.handle_drag_drop(keys);
++                }
+                 let Some(mut idata) = idata_obj.GetData(&config as _).log_err() else {
+                     return Ok(());
+                 };
+@@ -1248,16 +1302,23 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+ 
+     fn DragOver(
+         &self,
+-        _grfkeystate: MODIFIERKEYS_FLAGS,
++        grfkeystate: MODIFIERKEYS_FLAGS,
+         pt: &POINTL,
+         pdweffect: *mut DROPEFFECT,
+     ) -> windows::core::Result<()> {
+         let mut cursor_position = POINT { x: pt.x, y: pt.y };
++        let drag = &self.0.state.file_drag;
++        let effect = unsafe {
++            *pdweffect = drag.effect(*pdweffect, grfkeystate);
++            *pdweffect
++        };
++        if let Some(keys) = drag.keys(effect) {
++            self.handle_drag_drop(keys);
++        }
+         unsafe {
+-            *pdweffect = DROPEFFECT_COPY;
+             self.0
+                 .drop_target_helper
+-                .DragOver(&cursor_position, *pdweffect)
++                .DragOver(&cursor_position, effect)
+                 .log_err();
+             ScreenToClient(self.0.hwnd, &mut cursor_position)
+                 .ok()
+@@ -1289,17 +1350,27 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
+     fn Drop(
+         &self,
+         pdataobj: windows::core::Ref<IDataObject>,
+-        _grfkeystate: MODIFIERKEYS_FLAGS,
++        grfkeystate: MODIFIERKEYS_FLAGS,
+         pt: &POINTL,
+         pdweffect: *mut DROPEFFECT,
+     ) -> windows::core::Result<()> {
+         let idata_obj = pdataobj.ok()?;
+         let mut cursor_position = POINT { x: pt.x, y: pt.y };
++        let drag = &self.0.state.file_drag;
++        let effect = unsafe { drag.effect(*pdweffect, grfkeystate) };
++        if let Some(keys) = drag.keys(effect) {
++            self.handle_drag_drop(keys);
++        }
+         unsafe {
+-            *pdweffect = DROPEFFECT_COPY;
++            // A source deletes what it hears was moved, and the window moves the files itself.
++            *pdweffect = if effect == DROPEFFECT_MOVE {
++                DROPEFFECT_NONE
++            } else {
++                effect
++            };
+             self.0
+                 .drop_target_helper
+-                .Drop(idata_obj, &cursor_position, *pdweffect)
++                .Drop(idata_obj, &cursor_position, effect)
+                 .log_err();
+             ScreenToClient(self.0.hwnd, &mut cursor_position)
+                 .ok()
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
+index c013a18b..83a555c6 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
+@@ -818,6 +818,15 @@ pub enum TitlebarGesture {
+     MiddleClick,
+ }
+ 
++/// What is done with files dropped on a window; see [`crate::Window::set_file_drop_action`].
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum FileDropAction {
++    /// The files stay where they are.
++    Copy,
++    /// The files are gone from where they were.
++    Move,
++}
++
+ /// Which part of the window to resize
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum ResizeEdge {
+@@ -1471,6 +1480,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+         false
+     }
+     fn set_takes_file_moves(&self, _takes: bool) {}
++    fn set_file_drop_action(&self, _action: Option<FileDropAction>) {}
+     fn settle_file_drop(&self, _taken: bool) {}
+     fn start_window_resize(&self, _edge: ResizeEdge) {}
+     fn set_exclusive_zone(&self, _zone: Pixels) {}
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/window.rs b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+index aa5a22d8..7d4d6354 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+@@ -3434,6 +3434,13 @@ impl Window {
+         self.platform_window.set_takes_file_moves(takes);
+     }
+ 
++    /// What a drop where the files over this window are now does, whatever keys are held, or `None`
++    /// where the keys decide. The pointer and the source show it. A window that takes no file moves
++    /// always copies, and one drag's action is not the next one's (Wayland and Windows).
++    pub fn set_file_drop_action(&self, action: Option<crate::FileDropAction>) {
++        self.platform_window.set_file_drop_action(action);
++    }
++
+     /// Whether the files last dropped on this window were `taken`. The app they come from can
+     /// delete what it hears was moved, and hears it only of files that were.
+     pub fn settle_file_drop(&self, taken: bool) {

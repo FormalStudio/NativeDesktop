@@ -68,3 +68,4 @@
 0066-gpui_windows-say-when-the-pointer-has-left-the-windo.patch
 0067-gpui_wgpu-put-a-mark-on-its-letter.patch
 0068-gpui_linux-take-touch-on-Wayland.patch
+0069-gpui-say-what-a-drop-target-does-with-the-files.patch

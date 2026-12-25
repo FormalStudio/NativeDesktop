@@ -878,6 +878,15 @@ impl Div {
         self
     }
 
+    /// What a drop of the item does here whatever keys are held, or `None` where the keys decide: a
+    /// trash always moves. The pointer and the app the files come from then show it, and the drop's
+    /// modifiers ask for nothing else. Read in windows that
+    /// [take file moves](crate::WindowOptions::takes_file_moves), on Wayland and Windows.
+    pub fn drop_action(mut self, f: impl Fn(&crate::DragItem) -> Option<crate::DropAction> + 'static) -> Self {
+        self.drag.action = Some(Rc::new(move |item, _| f(item)));
+        self
+    }
+
     /// While a drag it takes is over the element, it is outlined as what the drop lands on.
     pub fn outline_drops(mut self) -> Self {
         self.drag.outline = true;
@@ -1155,6 +1164,15 @@ impl<P: AnyProps> NativeElement<P> {
     /// The widget takes no drop of the item on the slot, nor springs open there.
     pub fn refuses_drops(mut self, f: impl Fn(&crate::DragItem, Option<&crate::DropSlot>) -> bool + 'static) -> Self {
         self.drag.refuses = Some(Rc::new(f));
+        self
+    }
+
+    /// What a drop of the item on the slot does whatever keys are held; see [`Div::drop_action`].
+    pub fn drop_action(
+        mut self,
+        f: impl Fn(&crate::DragItem, Option<&crate::DropSlot>) -> Option<crate::DropAction> + 'static,
+    ) -> Self {
+        self.drag.action = Some(Rc::new(f));
         self
     }
 

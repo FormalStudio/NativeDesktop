@@ -83,6 +83,16 @@ impl DropSlot {
     }
 }
 
+/// What a target does with what is dropped on it, whatever keys are held: see
+/// [`Div::drop_action`](crate::Div::drop_action).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropAction {
+    /// The files stay where they are.
+    Copy,
+    /// The files are gone from where they were, to another folder or to the trash.
+    Move,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DragOverPhase {
     Entered,
@@ -321,6 +331,9 @@ pub struct DragSource {
 /// Whether an item stays off the target, or off a slot of one that has slots.
 pub(crate) type Refuses = Rc<dyn Fn(&DragItem, Option<&DropSlot>) -> bool>;
 
+/// What a target, or a slot of one that has slots, does with an item where the keys have no say.
+pub(crate) type ActsOn = Rc<dyn Fn(&DragItem, Option<&DropSlot>) -> Option<DropAction>>;
+
 /// What a node does in drags: the item it drags as, and the kinds it takes.
 #[derive(Clone, Default)]
 pub(crate) struct DragSpec {
@@ -331,6 +344,7 @@ pub(crate) struct DragSpec {
     /// It hears [`SpringLoaded`].
     pub springs: bool,
     pub refuses: Option<Refuses>,
+    pub action: Option<ActsOn>,
     /// The backend outlines it while a drag would drop on it as a whole.
     pub outline: bool,
 }
@@ -915,6 +929,7 @@ impl App {
     }
 
     fn end(&mut self, session: Session, outcome: DragOutcome) {
+        self.backend.drop_action(None);
         self.events().push(session.source, Box::new(DragEnded { item: session.item, outcome }));
     }
 
@@ -940,6 +955,11 @@ impl App {
                 && self.windows.get(w).and_then(|s| s.tree.as_ref()).is_some_and(|t| t.outlines(*n))
         });
         self.backend.drop_outline(whole.map(|(_, node)| node));
+        let action = onto.and_then(|(w, n)| {
+            let tree = self.windows.get(&w)?.tree.as_ref()?;
+            Some((w, tree.drop_action(n, &item, slot.as_ref())?))
+        });
+        self.backend.drop_action(action);
         let Some(session) = self.drag.as_mut() else { return };
         let same_place = session.over == onto
             && match (&session.slot, &slot) {

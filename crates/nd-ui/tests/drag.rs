@@ -1031,6 +1031,58 @@ fn files_without_a_name_yet_show_where_they_land() {
     }
 }
 
+/// A folder, where the keys decide, a trash that always moves, and an archive that only copies images.
+struct Places;
+
+impl Render for Places {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let place = |id: &'static str| {
+            div().id(id).w_full().h(px(100.)).accepts_drops([DragItem::FILES]).on_drop(|_: &Dropped, _, _| ())
+        };
+        let trash = place("trash").refuses_drops(|item| item.id == "/fixed");
+        v_flex()
+            .size_full()
+            .child(place("folder"))
+            .child(trash.drop_action(|_| Some(DropAction::Move)))
+            .child(place("archive").drop_action(|item| item.id.ends_with(".iso").then_some(DropAction::Copy)))
+    }
+}
+
+#[test]
+fn a_target_says_what_a_drop_does_while_the_drag_is_over_it() {
+    let mut cx = TestApp::new();
+    let w = cx.open_window(SIZE, |_, cx| cx.new(|_| Places)).id();
+    cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
+    let at = |y: f32| Point { x: 5., y };
+    let (folder, trash, archive) = (at(50.), at(150.), at(250.));
+    let action = |cx: &TestApp| cx.backend().drop_action();
+
+    cx.begin_external_drag(w, DragItem::new(DragItem::FILES, "/a.iso"));
+    for (place, does) in [
+        (trash, Some(DropAction::Move)),
+        (folder, None),
+        (archive, Some(DropAction::Copy)),
+        (trash, Some(DropAction::Move)),
+    ] {
+        cx.drag_moved(w, place);
+        assert_eq!(action(&cx), does, "at {place:?}");
+    }
+    assert!(cx.drag_released(w, trash));
+    assert_eq!(action(&cx), None, "the drag is over");
+
+    cx.begin_external_drag(w, DragItem::new(DragItem::FILES, "/fixed"));
+    cx.drag_moved(w, trash);
+    assert_eq!(action(&cx), None, "refused");
+    cx.drag_moved(w, archive);
+    assert_eq!(action(&cx), None, "the keys decide for this one");
+    cx.cancel_drag();
+
+    cx.await_external_drag(w, trash, KeyModifiers::default());
+    assert_eq!(action(&cx), Some(DropAction::Move), "before the files have a name");
+    cx.forget_awaited_drag();
+    assert_eq!(action(&cx), None, "they left");
+}
+
 /// One folder outlined as a whole, and one that takes nothing it is part of.
 struct Whole;
 

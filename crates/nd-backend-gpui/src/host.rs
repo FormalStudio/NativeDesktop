@@ -676,6 +676,7 @@ impl Inner {
                 let _ = handle.update(cx, |_, window, _| window.settle_file_drop(taken));
             }
         }
+        self.tell_drop_action(cx);
         self.sync_windows(cx);
         // Those sent to the windows it just opened.
         self.window_commands(cx);
@@ -2094,6 +2095,30 @@ fn file_item(paths: &[std::path::PathBuf], left_out: usize) -> nd_ui::DragItem {
     let item =
         nd_ui::DragItem::many(nd_ui::DragItem::FILES, paths.iter().filter_map(|p| p.to_str().map(str::to_owned)));
     nd_ui::DragItem { left_out: left_out + paths.len() - item.ids.len(), ..item }
+}
+
+impl Inner {
+    /// Tells the window under a drag what a drop there does, and the one it left that the keys decide.
+    fn tell_drop_action(&self, cx: &mut gpui::App) {
+        let action = self.backend.drop_action.get();
+        let told = self.backend.told_action.replace(action);
+        if told == action {
+            return;
+        }
+        let left = told.map(|(window, _)| window).filter(|left| action.is_none_or(|(window, _)| window != *left));
+        let now = action.map(|(window, action)| {
+            let action = match action {
+                nd_ui::DropAction::Copy => gpui::FileDropAction::Copy,
+                nd_ui::DropAction::Move => gpui::FileDropAction::Move,
+            };
+            (window, Some(action))
+        });
+        for (window, action) in left.map(|window| (window, None)).into_iter().chain(now) {
+            if let Some(handle) = self.backend.window_handle(window) {
+                let _ = handle.update(cx, |_, window, _| window.set_file_drop_action(action));
+            }
+        }
+    }
 }
 
 /// Ends an outside file drag on its release, and brings the files of one released before they were

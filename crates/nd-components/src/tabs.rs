@@ -217,6 +217,15 @@ impl TabStrip {
         TabStrip(self.0.refuses_drops(f))
     }
 
+    /// What a drop of the item on the slot does whatever keys are held; see
+    /// [`Div::drop_action`](nd_ui::Div::drop_action).
+    pub fn drop_action(
+        self,
+        f: impl Fn(&nd_ui::DragItem, Option<&nd_ui::DropSlot>) -> Option<nd_ui::DropAction> + 'static,
+    ) -> Self {
+        TabStrip(self.0.drop_action(f))
+    }
+
     /// A drag was dropped on the strip; its `slot` names the tab under it.
     pub fn on_drop(self, f: impl Fn(&nd_ui::Dropped, &mut Window, &mut App) + 'static) -> Self {
         TabStrip(self.0.on(f))

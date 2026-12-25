@@ -152,6 +152,9 @@ pub struct GpuiBackend {
     pub(crate) files_left_out: Rc<Cell<usize>>,
     /// Whether the files dropped on a window were taken, for the app they come from.
     pub(crate) settled_drops: Rc<RefCell<Vec<(WindowId, bool)>>>,
+    /// What a drop where the drag is does, and what its window was last told.
+    pub(crate) drop_action: Rc<Cell<Option<(WindowId, nd_ui::DropAction)>>>,
+    pub(crate) told_action: Rc<Cell<Option<(WindowId, nd_ui::DropAction)>>>,
     /// Presenter state of each `nd-virtual` list, by its node.
     pub(crate) lists: crate::virtual_list::Presenters,
     /// Gesture recognition and scroll physics per window.
@@ -259,6 +262,8 @@ impl GpuiBackend {
             held_at: Rc::default(),
             files_left_out: Rc::default(),
             settled_drops: Rc::default(),
+            drop_action: Rc::default(),
+            told_action: Rc::default(),
             menu_bar: Rc::default(),
             lists: Rc::default(),
             gestures: crate::gestures::Gestures::default(),
@@ -839,6 +844,10 @@ impl Backend for GpuiBackend {
 
     fn settle_file_drop(&mut self, window: WindowId, taken: bool) {
         self.settled_drops.borrow_mut().push((window, taken));
+    }
+
+    fn drop_action(&mut self, action: Option<(WindowId, nd_ui::DropAction)>) {
+        self.drop_action.set(action);
     }
 
     fn drop_outline(&mut self, node: Option<NodeId>) {

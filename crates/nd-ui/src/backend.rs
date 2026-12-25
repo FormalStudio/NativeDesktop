@@ -381,6 +381,10 @@ pub trait Backend: Any {
         false
     }
 
+    /// What a drop on the target under the drag does whatever the keys, and in which window. `None` where
+    /// the keys decide, and once the drag is over.
+    fn drop_action(&mut self, _action: Option<(WindowId, crate::DropAction)>) {}
+
     /// Outlines `node`, which a drag would drop on as a whole, and nothing else.
     fn drop_outline(&mut self, _node: Option<NodeId>) {}
 
