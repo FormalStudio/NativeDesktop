@@ -591,6 +591,27 @@ mod forms {
         rig.keys(&["space"]);
         assert!(ring(&rig), "no ring after a key");
         rig.take();
+
+        for preset in [Preset::Adwaita, Preset::MacOs] {
+            let mut rig = open_in(preset, WindowAppearance::Light, false);
+            // The group's own border, halfway down its left edge.
+            let edge = |rig: &Rig| {
+                let b = rig.node("seg").bounds.expect("seg laid out");
+                let capture = rig.host.job(|app| app.capture(rig.window)).expect("capture");
+                let image = image::load_from_memory(&capture.png).expect("png").to_rgb8();
+                let scale = image.width() as f32 / SIZE.0;
+                let (x, y) = ((b.origin.x + 1.) * scale, (b.origin.y + b.size.height / 2.) * scale);
+                *image.get_pixel(x as u32, y as u32)
+            };
+            // Away from the first segment, so only a ring changes that edge from here.
+            rig.click_at("seg", 0.83, 0.5);
+            let clicked = edge(&rig);
+            rig.keys(&["left"]);
+            assert_ne!(edge(&rig), clicked, "{preset:?}: a key brings no ring, or a click did");
+            rig.click_at("seg", 0.83, 0.5);
+            assert_eq!(edge(&rig), clicked, "{preset:?}: the ring stays after a click");
+            rig.take();
+        }
     }
 
     pub fn typing_arrives_as_text_changed() {

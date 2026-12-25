@@ -277,6 +277,8 @@ pub struct DivProps {
     pub hover: Option<StyleRefinement>,
     /// Pointer enter and exit are reported as [`HoverChanged`].
     pub tracks_hover: bool,
+    /// Pointer movement over the node is reported as [`PointerMoved`].
+    pub tracks_pointer: bool,
     /// Names a hover group: descendants with a matching `group_hover` change while the pointer
     /// is anywhere over this node.
     pub group: Option<SharedString>,
@@ -356,6 +358,10 @@ pub struct HoverChanged {
     pub hovered: bool,
 }
 
+/// The pointer moved over a node that listens with `.on_pointer_move`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointerMoved;
+
 /// A press on a node with an `.active` pose began (`pressed`) or ended: the button came up, or
 /// the press turned into a drag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -402,6 +408,7 @@ pub struct Div {
     transform: Transform,
     hover: Option<StyleRefinement>,
     tracks_hover: bool,
+    tracks_pointer: bool,
     group: Option<SharedString>,
     group_hover: Option<(SharedString, StyleRefinement)>,
     active: Option<Pose>,
@@ -457,6 +464,7 @@ impl Div {
             transform: Transform::default(),
             hover: None,
             tracks_hover: false,
+            tracks_pointer: false,
             group: None,
             group_hover: None,
             active: None,
@@ -534,6 +542,13 @@ impl Div {
     pub fn on_hover(mut self, handler: impl Fn(&bool, &mut Window, &mut App) + 'static) -> Self {
         self.tracks_hover = true;
         self.on(move |e: &HoverChanged, window, cx| handler(&e.hovered, window, cx))
+    }
+
+    /// Called each time the pointer moves over the element or anything in it: what controls laid
+    /// over a video listen for to come back.
+    pub fn on_pointer_move(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.tracks_pointer = true;
+        self.on(move |_: &PointerMoved, window, cx| handler(window, cx))
     }
 
     /// Makes the element a hover group named `name`: while the pointer is over it, descendants
@@ -939,6 +954,7 @@ impl IntoElement for Div {
                 transform: self.transform,
                 hover: self.hover,
                 tracks_hover: self.tracks_hover,
+                tracks_pointer: self.tracks_pointer,
                 group: self.group,
                 group_hover: self.group_hover,
                 active: self.active,

@@ -4,6 +4,7 @@
 //! Everything D-Bus runs on zbus's own executor threads, never the app's.
 
 mod audio;
+pub(super) mod images;
 mod mpris;
 
 mod tray;

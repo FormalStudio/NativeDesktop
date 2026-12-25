@@ -1,0 +1,374 @@
+//! Tier 1: a preview's keys, list and controls over the recording backend.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use nd::components::media::{ImageViewProps, VideoProps, ZoomTo};
+use nd::core::WindowId;
+use nd::prelude::gpui::Keystroke;
+use nd::prelude::*;
+use nd::preview::{Content, Data, Event, Form, Item, ItemAction, Preview};
+use nd::test::{TestApp, by_test_id, click, text};
+
+struct Main;
+
+impl Render for Main {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full()
+    }
+}
+
+struct Pane(Entity<Preview>);
+
+impl Render for Pane {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+const ROOM: nd::core::Size = nd::core::Size { width: 1200., height: 800. };
+
+type Heard = Rc<RefCell<Vec<Event>>>;
+
+fn bytes(name: &str, bytes: &[u8]) -> Item {
+    Item::new(
+        name.to_owned(),
+        name.to_owned(),
+        Content::Ready(Data::Bytes { key: name.into(), bytes: Arc::from(bytes) }),
+    )
+}
+
+fn notes(name: &str) -> Item {
+    bytes(name, b"# Title\n\nSome *text*.\n")
+}
+
+fn film(name: &str) -> Item {
+    bytes(name, b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom")
+}
+
+fn picture(name: &str) -> Item {
+    bytes(name, b"\x89PNG\r\n\x1a\n")
+}
+
+fn preview(cx: &mut TestApp, form: Form, items: Vec<Item>) -> (Entity<Preview>, Heard) {
+    // The test's clock stands still, and a motion with it.
+    cx.set_reduce_motion(true);
+    let heard = Heard::default();
+    let sink = heard.clone();
+    let preview = cx.new(|cx| Preview::new(form, cx));
+    preview.update(cx, |p, cx| {
+        p.on_event(move |e, _| sink.borrow_mut().push(e.clone()));
+        p.set_actions([ItemAction::copy(), ItemAction::open(Some("Viewer"))], cx);
+        p.set_items(items, cx);
+        p.read_now(cx);
+    });
+    (preview, heard)
+}
+
+fn window(cx: &mut TestApp, items: Vec<Item>) -> (Entity<Preview>, WindowId, Heard) {
+    let main = cx.open_window(ROOM, |_, cx| cx.new(|_| Main)).id();
+    let (p, heard) = preview(cx, Form::Window, items);
+    nd::preview::open(&p, main, cx);
+    cx.run_until_idle();
+    let id = p.read(cx).window_id().expect("a window");
+    heard.borrow_mut().clear();
+    (p, id, heard)
+}
+
+fn pane(cx: &mut TestApp, items: Vec<Item>) -> (Entity<Preview>, WindowId, Heard) {
+    let (p, heard) = preview(cx, Form::Pane, items);
+    let root = p.clone();
+    let id = cx.open_window(ROOM, move |_, cx| cx.new(|_| Pane(root))).id();
+    cx.run_until_idle();
+    let key: SharedString = format!("nd-preview-{:?}", p.entity_id()).into();
+    assert!(cx.focus_id(id, &key), "the pane takes the keys");
+    cx.run_until_idle();
+    heard.borrow_mut().clear();
+    (p, id, heard)
+}
+
+fn press(cx: &mut TestApp, window: WindowId, key: &'static str) {
+    let _ = cx.dispatch_keystroke(window, &Keystroke::parse(key).expect("a key"));
+    cx.run_until_idle();
+}
+
+fn current(p: &Entity<Preview>, cx: &TestApp) -> String {
+    p.read(cx).current().map(|i| i.id.to_string()).unwrap_or_default()
+}
+
+fn player(cx: &TestApp) -> VideoProps {
+    let found = cx.backend().find(|_, props| props.downcast_ref::<VideoProps>().is_some());
+    assert_eq!(found.len(), 1, "one player, none for the items beside it");
+    cx.backend().props(found[0]).and_then(|p| p.downcast_ref::<VideoProps>()).cloned().expect("a player")
+}
+
+#[test]
+fn space_and_escape_close_the_window() {
+    for key in ["space", "escape", "secondary-w"] {
+        let mut cx = TestApp::new();
+        let (_, id, heard) = window(&mut cx, vec![film("a.mp4")]);
+        press(&mut cx, id, key);
+        assert!(cx.window(id).is_none(), "{key}");
+        assert_eq!(*heard.borrow(), [Event::Close], "{key}");
+    }
+}
+
+#[test]
+fn space_plays_and_pauses_in_a_pane_and_nothing_plays_before() {
+    let mut cx = TestApp::new();
+    let (p, id, _) = pane(&mut cx, vec![film("a.mp4")]);
+    assert!(!player(&cx).playing, "a selected video stays quiet");
+    press(&mut cx, id, "space");
+    assert!(p.read(&cx).is_playing() && player(&cx).playing);
+    press(&mut cx, id, "k");
+    assert!(!player(&cx).playing);
+    press(&mut cx, id, "escape");
+    assert!(cx.window(id).is_some());
+}
+
+#[test]
+fn a_click_in_a_pane_leaves_the_keyboard_where_it_was() {
+    let mut cx = TestApp::new();
+    let (p, id, _) = pane(&mut cx, vec![film("a.mp4")]);
+    let mute = cx.node_with_id(id, "nd-preview-mute").map(|(node, _)| node).expect("a control");
+    assert!(cx.focus(id, mute));
+    nd::test::click(&mut cx, id, "nd-preview-play");
+    cx.run_until_idle();
+    assert!(p.read(&cx).is_playing());
+    assert_eq!(cx.focused(id), Some(mute));
+}
+
+#[test]
+fn arrows_move_through_a_list_and_seek_a_lone_video() {
+    let mut cx = TestApp::new();
+    let (p, id, heard) = window(&mut cx, vec![film("a.mp4"), notes("b.md")]);
+    press(&mut cx, id, "left");
+    assert_eq!(current(&p, &cx), "a.mp4", "the first is the end of the way");
+    press(&mut cx, id, "right");
+    assert_eq!(current(&p, &cx), "b.md");
+    assert_eq!(*heard.borrow(), [Event::Current("b.md".into())]);
+    press(&mut cx, id, "up");
+    assert_eq!(current(&p, &cx), "a.mp4", "a document in a list holds no arrow back");
+
+    let mut cx = TestApp::new();
+    let (_, id, _) = window(&mut cx, vec![film("a.mp4").duration(std::time::Duration::from_secs(60))]);
+    assert!(player(&cx).playing, "the window plays what it opens on");
+    press(&mut cx, id, "p");
+    press(&mut cx, id, "right");
+    assert_eq!(player(&cx).seek.map(|(_, at)| at.round()), Some(5.));
+    press(&mut cx, id, "left");
+    assert_eq!(player(&cx).seek.map(|(_, at)| at.round()), Some(0.));
+}
+
+#[test]
+fn the_current_item_stays_by_its_id_while_the_list_changes() {
+    let mut cx = TestApp::new();
+    let (p, _, heard) = window(&mut cx, vec![notes("a.md"), notes("b.md")]);
+    p.update(&mut cx, |p, cx| p.show("b.md", cx));
+    cx.run_until_idle();
+    heard.borrow_mut().clear();
+    p.update(&mut cx, |p, cx| p.set_items([notes("0.md"), notes("a.md"), notes("b.md"), notes("c.md")], cx));
+    cx.run_until_idle();
+    assert_eq!(current(&p, &cx), "b.md");
+    assert!(heard.borrow().is_empty(), "nothing changed for the app");
+    p.update(&mut cx, |p, cx| p.set_items([notes("0.md"), notes("a.md"), notes("c.md")], cx));
+    cx.run_until_idle();
+    assert_eq!(current(&p, &cx), "c.md", "the one now in its place");
+    assert_eq!(*heard.borrow(), [Event::Current("c.md".into())]);
+}
+
+#[test]
+fn an_item_on_its_way_waits_and_one_that_failed_is_tried_again() {
+    let mut cx = TestApp::new();
+    let away = |content| vec![Item::new("a", "a.jpg", content).pixels(400, 300)];
+    let (p, id, heard) = window(&mut cx, away(Content::Loading(None)));
+    press(&mut cx, id, "secondary-c");
+    assert!(heard.borrow().is_empty(), "nothing to copy yet");
+    p.update(&mut cx, |p, cx| p.set_items(away(Content::Failed("No connection".into())), cx));
+    let why = nd::test::tree(&mut cx, id).iter().any(|n| n.value.as_deref() == Some("No connection"));
+    assert!(why, "it says why");
+    click(&mut cx, id, "nd-preview-retry");
+    assert_eq!(*heard.borrow(), [Event::Retry("a".into())]);
+}
+
+#[test]
+fn a_file_that_fails_says_why_and_can_be_read_again_where_that_may_help() {
+    let mut cx = TestApp::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.md");
+    let (p, id, _) = window(&mut cx, vec![Item::new("a", "a.md", Content::Ready(Data::Path(path.clone())))]);
+    assert!(text(&mut cx, id).contains("This file can\u{2019}t be opened"));
+    std::fs::write(&path, "Back again").unwrap();
+    click(&mut cx, id, "nd-preview-again-a");
+    p.update(&mut cx, |p, cx| p.read_now(cx));
+    cx.run_until_idle();
+    assert!(text(&mut cx, id).contains("Back again"));
+    p.update(&mut cx, |p, cx| p.set_items([bytes("b.pdf", b"%PDF-1.4 and no more")], cx));
+    p.update(&mut cx, |p, cx| p.read_now(cx));
+    cx.run_until_idle();
+    assert!(text(&mut cx, id).contains("This file is damaged"));
+    assert!(by_test_id(&mut cx, id, "nd-preview-again-b.pdf").is_none(), "it stays damaged");
+}
+
+#[test]
+fn actions_run_from_the_keys_and_the_buttons() {
+    let mut cx = TestApp::new();
+    let (p, id, heard) = window(&mut cx, vec![notes("a.md")]);
+    let action = |name: &str| Event::Action { item: "a.md".into(), action: name.to_owned().into() };
+    press(&mut cx, id, "enter");
+    press(&mut cx, id, "secondary-c");
+    click(&mut cx, id, "nd-preview-copy");
+    assert_eq!(*heard.borrow(), [action("open"), action("copy"), action("copy")]);
+    assert!(text(&mut cx, id).contains("Open with Viewer"));
+    p.update(&mut cx, |p, cx| p.confirm("copy", "Copied", cx));
+    let button = by_test_id(&mut cx, id, "nd-preview-copy").expect("the button");
+    assert_eq!(button.name, "Copied");
+}
+
+#[test]
+fn source_shows_for_the_session_and_only_where_there_is_some() {
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, vec![notes("a.md"), film("b.mp4")]);
+    let mode = |cx: &mut TestApp| by_test_id(cx, id, "nd-preview-mode");
+    let node = mode(&mut cx).expect("Markdown has a source").id;
+    cx.emit(node, SelectChanged { index: 1 });
+    cx.run_until_idle();
+    assert_eq!(mode(&mut cx).and_then(|m| m.value), Some("Source".to_owned()));
+    press(&mut cx, id, "right");
+    assert!(mode(&mut cx).is_none(), "a video has none");
+    p.update(&mut cx, |p, cx| p.set_items([notes("c.md")], cx));
+    p.update(&mut cx, |p, cx| p.read_now(cx));
+    cx.run_until_idle();
+    assert_eq!(mode(&mut cx).and_then(|m| m.value), Some("Source".to_owned()));
+}
+
+#[test]
+fn zoom_keys_reach_the_picture() {
+    let mut cx = TestApp::new();
+    let (_, id, _) = window(&mut cx, vec![picture("a.png")]);
+    let asked = |cx: &TestApp| {
+        let found = cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some());
+        cx.backend().props(found[0]).and_then(|p| p.downcast_ref::<ImageViewProps>()).and_then(|p| p.zoom)
+    };
+    assert_eq!(asked(&cx), None, "it opens fitted");
+    for (n, (key, to)) in
+        [("+", ZoomTo::In), ("-", ZoomTo::Out), ("1", ZoomTo::Actual), ("0", ZoomTo::Fit)].into_iter().enumerate()
+    {
+        press(&mut cx, id, key);
+        assert_eq!(asked(&cx), Some((n as u64 + 1, to)), "{key}");
+    }
+}
+
+#[test]
+fn a_mute_holds_from_one_video_to_the_next() {
+    let mut cx = TestApp::new();
+    let (_, id, _) = window(&mut cx, vec![film("a.mp4"), film("b.mp4")]);
+    press(&mut cx, id, "m");
+    assert!(player(&cx).muted);
+    press(&mut cx, id, "right");
+    assert!(player(&cx).muted);
+}
+
+#[test]
+fn tab_walks_the_controls_and_space_is_theirs_there() {
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, vec![film("a.mp4"), film("b.mp4")]);
+    let button = |cx: &TestApp, key: &str| cx.node_with_id(id, key).map(|(node, _)| node).expect("a control");
+    let (play, mute) = (button(&cx, "nd-preview-play"), button(&cx, "nd-preview-mute"));
+    let mut seen = Vec::new();
+    for _ in 0..12 {
+        press(&mut cx, id, "tab");
+        seen.push(cx.focused(id));
+    }
+    for control in [play, mute] {
+        assert!(seen.contains(&Some(control)), "Tab reaches it: {seen:?}");
+    }
+    assert!(cx.focus(id, mute));
+    press(&mut cx, id, "space");
+    assert!(cx.window(id).is_some() && player(&cx).muted, "Space is the button's, and closes nothing");
+    assert_eq!(current(&p, &cx), "a.mp4");
+}
+
+#[test]
+fn shift_and_up_or_down_change_the_volume() {
+    let mut cx = TestApp::new();
+    let (_, id, _) = window(&mut cx, vec![film("a.mp4"), film("b.mp4")]);
+    press(&mut cx, id, "shift-down");
+    assert!((player(&cx).volume - 0.9).abs() < 1e-4);
+    press(&mut cx, id, "shift-up");
+    assert_eq!(player(&cx).volume, 1.);
+}
+
+#[test]
+fn a_changed_file_is_read_again_and_its_old_content_stays_until_then() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let (doc, pic) = (dir.path().join("a.md"), dir.path().join("b.png"));
+    std::fs::write(&doc, "# First\n").expect("a file");
+    std::fs::write(&pic, b"\x89PNG\r\n\x1a\n").expect("a file");
+    let item = |path: &std::path::Path| {
+        let name = path.file_name().expect("a name").to_string_lossy().into_owned();
+        Item::new(name.clone(), name, Content::Ready(Data::Path(path.to_path_buf())))
+    };
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, vec![item(&doc), item(&pic)]);
+    assert!(text(&mut cx, id).contains("First"));
+    std::fs::write(&doc, "# Second\n").expect("a file");
+    p.update(&mut cx, |p, cx| p.reload(cx));
+    cx.run_until_idle();
+    assert!(text(&mut cx, id).contains("First"), "no blank view while the file is read");
+    p.update(&mut cx, |p, cx| p.read_now(cx));
+    cx.run_until_idle();
+    let now = text(&mut cx, id);
+    assert!(now.contains("Second") && !now.contains("First"), "{now}");
+
+    press(&mut cx, id, "right");
+    let source = |cx: &TestApp| {
+        let found = cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some());
+        cx.backend().props(found[0]).and_then(|p| p.downcast_ref::<ImageViewProps>()).map(|p| p.source.clone())
+    };
+    let was = source(&cx);
+    std::fs::write(&pic, b"\x89PNG\r\n\x1a\nmore").expect("a file");
+    p.update(&mut cx, |p, cx| p.reload(cx));
+    cx.run_until_idle();
+    assert_eq!(source(&cx), was, "the old picture stays");
+    p.update(&mut cx, |p, cx| p.read_now(cx));
+    cx.run_until_idle();
+    assert_ne!(source(&cx), was, "the same path with new bytes is another picture");
+}
+
+#[test]
+fn a_failed_action_says_so_until_it_is_dismissed_or_works() {
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, vec![notes("a.md"), notes("b.md")]);
+    let shown = |cx: &mut TestApp| text(cx, id).contains("The disk is full");
+    let fail = |cx: &mut TestApp| {
+        p.update(cx, |p, cx| p.fail("copy", "The disk is full", cx));
+        cx.run_until_idle();
+    };
+    p.update(&mut cx, |p, cx| p.confirm("copy", "Copied", cx));
+    fail(&mut cx);
+    assert!(shown(&mut cx));
+    let button = by_test_id(&mut cx, id, "nd-preview-copy").expect("the button");
+    assert_eq!(button.name, "Copy", "it does not say that it worked too");
+    let banner = by_test_id(&mut cx, id, "nd-preview-failed").expect("a banner").id;
+    cx.emit(banner, nd::components::BannerActionClicked);
+    cx.run_until_idle();
+    assert!(!shown(&mut cx));
+    fail(&mut cx);
+    p.update(&mut cx, |p, cx| p.confirm("copy", "Copied", cx));
+    cx.run_until_idle();
+    assert!(!shown(&mut cx));
+    fail(&mut cx);
+    press(&mut cx, id, "right");
+    assert!(!shown(&mut cx), "another item has not failed");
+}
+
+#[test]
+fn a_long_list_draws_only_the_rows_in_view() {
+    let mut cx = TestApp::new();
+    let long: String = (0..16_000).map(|i| format!("- entry {i}\n")).collect();
+    let (_, id, _) = window(&mut cx, vec![bytes("a.md", long.as_bytes())]);
+    let drawn = text(&mut cx, id).matches("entry ").count();
+    assert!((1..400).contains(&drawn), "{drawn}");
+}

@@ -10,6 +10,7 @@
 pub(crate) mod chat;
 mod equalizer;
 pub(crate) mod image;
+mod image_view;
 mod lyrics;
 mod seek;
 mod shelf;
@@ -19,7 +20,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use nd_components::media::{
-    AvatarKind, ChatBubbleKind, EqualizerKind, ImageKind, LyricsKind, SeekBarKind, ShelfKind, VideoKind,
+    AvatarKind, ChatBubbleKind, EqualizerKind, ImageKind, ImageViewKind, LyricsKind, SeekBarKind, ShelfKind, VideoKind,
 };
 use nd_ui::prelude::Hsla;
 use objc2::rc::Retained;
@@ -33,6 +34,7 @@ use crate::look::Color;
 
 pub(crate) fn register() {
     crate::custom::register::<ImageKind>(image::ImageWidget);
+    crate::custom::register::<ImageViewKind>(image_view::ImageViewWidget);
     crate::custom::register::<AvatarKind>(chat::AvatarWidget);
     crate::custom::register::<ChatBubbleKind>(chat::BubbleWidget);
     crate::custom::register::<SeekBarKind>(seek::SeekWidget);

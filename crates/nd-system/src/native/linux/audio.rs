@@ -209,6 +209,8 @@ struct Pipeline {
     id: PlayerId,
     gst: &'static Gst,
     playbin: Handle,
+    /// For a local file.
+    guard: Option<nd_media::Guard>,
     spectrum: Option<Handle>,
     bus: Handle,
     events: Emitter,
@@ -285,6 +287,12 @@ impl Pipeline {
                     self.handle(&mut track, message);
                 }
                 unsafe { (gst.mini_object_unref)(message.cast()) };
+            }
+            let refusal = self.guard.as_ref().and_then(nd_media::Guard::refusal);
+            if let Some(why) = refusal.filter(|_| !track.stopped) {
+                self.set_state(STATE_NULL);
+                self.fail(&mut track, why.into());
+                return;
             }
             if track.stopped {
                 return;
@@ -397,6 +405,11 @@ impl Audio {
         let uri = uri(gst, &options.source)?;
         let playbin =
             gst.make(c"playbin").ok_or_else(|| Error::Platform("audio unavailable: no playbin element".into()))?;
+        let guard = match &options.source {
+            // SAFETY: a new playbin.
+            AudioSource::Path(_) => Some(unsafe { nd_media::Guard::new(playbin.as_ptr()) }.map_err(Error::Platform)?),
+            AudioSource::Url(_) => None,
+        };
         // SAFETY: `uri` is a gchararray property; the list ends with null.
         unsafe { (gst.object_set)(playbin.as_ptr(), c"uri".as_ptr(), uri.as_ptr(), ptr::null::<c_char>()) };
         let spectrum = if options.spectrum { gst.make(c"spectrum") } else { None };
@@ -425,6 +438,7 @@ impl Audio {
             id,
             gst,
             playbin: Handle(playbin),
+            guard,
             spectrum: spectrum.map(Handle),
             bus: Handle(bus),
             events: self.events.lock().expect("audio emitter").clone(),
@@ -493,6 +507,7 @@ fn uri(gst: &Gst, source: &AudioSource) -> Result<CString> {
             if !path.exists() {
                 return Err(invalid(format!("audio file not found: {}", path.display())));
             }
+            nd_media::check_file(path).map_err(Error::Invalid)?;
             let path = std::path::absolute(path).map_err(Error::platform)?;
             let c = CString::new(path.as_os_str().as_encoded_bytes())
                 .map_err(|_| invalid(format!("bad path: {}", path.display())))?;

@@ -14,7 +14,7 @@ default = ["runtime"]
 # optional and comes in with `runtime`. Off macOS the GPUI backend arrives through the OS crate
 # (`nd-os-linux`, `nd-os-windows`, `nd-os-web` re-export it); on macOS only `gpui` brings it, so
 # AppKit apps never link `gpui_macos`. One dependency key cannot be optional per target.
-runtime = ["dep:nd-core", "dep:nd-ui", "dep:nd-virtual", "dep:nd-diag", "dep:nd-gpui", "dep:nd-macros", "dep:nd-backend-appkit", "dep:nd-automation", "dep:nd-theme", "dep:nd-components", "dep:nd-icons", "dep:nd-settings", "dep:nd-update", "dep:nd-system", "dep:futures-channel", "dep:nd-os-linux", "dep:nd-os-windows", "dep:nd-os-web", "dep:serde", "dep:serde_json"]
+runtime = ["dep:nd-core", "dep:nd-ui", "dep:nd-virtual", "dep:nd-diag", "dep:nd-gpui", "dep:nd-macros", "dep:nd-backend-appkit", "dep:nd-automation", "dep:nd-theme", "dep:nd-components", "dep:nd-helper", "dep:nd-icons", "dep:nd-settings", "dep:nd-update", "dep:nd-system", "dep:futures-channel", "dep:nd-os-linux", "dep:nd-os-windows", "dep:nd-os-web", "dep:serde", "dep:serde_json"]
 build = ["dep:toml", "dep:image", "dep:embed-resource"]
 # `settings_form::<T>()` over nd-settings' schema.
 settings-ui = ["runtime", "nd-components/settings"]
@@ -26,6 +26,8 @@ audit = ["test", "gpui", "nd-gpui/platform", "nd-gpui/test-support", "dep:nd-adw
 gpui = ["dep:nd-backend-gpui", "nd-terminal?/gpui", "nd-webview?/gpui"]
 # `nd::terminal`: the libghostty-vt terminal widget (nd-terminal).
 terminal = ["runtime", "dep:nd-terminal"]
+# `nd::preview`: a file preview in a window, a pane or over a window's content (nd-preview).
+preview = ["runtime", "dep:nd-preview"]
 # `nd::webview`: web pages in a window (nd-webview): WKWebView on macOS, Chromium on Linux, where
 # no OS engine embeds in a GPUI window (nd-os-linux brings nd-cef).
 webview = ["runtime", "dep:nd-webview", "nd-os-linux?/cef"]
@@ -45,6 +47,7 @@ nd-macros = { workspace = true, optional = true }
 nd-automation = { workspace = true, optional = true, features = ["server"] }
 nd-theme = { workspace = true, optional = true }
 nd-components = { workspace = true, optional = true }
+nd-helper = { workspace = true, optional = true }
 # The audit knows the inks of GNOME's buttons.
 nd-adwaita = { workspace = true, optional = true }
 nd-icons = { workspace = true, optional = true }
@@ -59,13 +62,14 @@ nd-terminal = { workspace = true, optional = true }
 nd-system = { workspace = true, optional = true }
 futures-channel = { version = "0.3.34", optional = true }
 nd-webview = { workspace = true, optional = true }
+nd-preview = { workspace = true, optional = true }
 nd-cef = { workspace = true, optional = true }
 # A Swift widget's props cross to Swift as JSON (`nd::native`).
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
-nd = { path = ".", features = ["audit"] }
+nd = { path = ".", features = ["audit", "preview"] }
 tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]

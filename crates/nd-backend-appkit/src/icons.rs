@@ -25,11 +25,11 @@ pub(crate) fn symbol(lucide: &str) -> Option<Retained<NSImage>> {
 pub(crate) fn picture(source: &nd_components::ImageSource) -> Option<Retained<NSImage>> {
     use nd_components::ImageSource;
     match source {
-        ImageSource::Path(path) => {
+        ImageSource::Path(path) | ImageSource::File { path, .. } => {
             NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&path.to_string_lossy()))
         }
         ImageSource::Bytes { bytes, .. } => NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes)),
-        ImageSource::Url(_) => None,
+        ImageSource::Url(_) | ImageSource::Drawn(_) | ImageSource::Turned(..) => None,
     }
 }
 
