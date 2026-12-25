@@ -834,6 +834,9 @@ and the one it moves to.
   log says so.
 - Ctrl+X keeps the text when the clipboard did not take it, as on Wayland in a window that has lost the
   focus. What was typed behind it while a paste was waiting is then dropped.
+- The crash helper of an app sleeps until the app crashes, hangs, panics or ends. It woke up 100 times
+  a second for as long as the app ran, and quit after the first hang bundle or issue report, so a crash
+  after that left no `-crash` bundle.
 
 ## v0.6.1
 

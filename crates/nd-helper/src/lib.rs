@@ -200,6 +200,13 @@ pub fn enter() {
     process::enter();
 }
 
+/// Standard input and output of a process started as a helper, for its line to the app alone:
+/// whatever a library prints from now on goes where errors go. Once per process.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn take_lines() -> io::Result<(File, File)> {
+    sys::take_lines()
+}
+
 /// Whether this is a helper that the network is open to, which only Windows has and only where it
 /// starts no AppContainer. It leaves files to readers written in Rust.
 pub fn is_weak() -> bool {
