@@ -132,8 +132,10 @@ pub fn field_measure(window: &gpui::Window) -> impl Fn(&str) -> f32 + use<> {
 pub enum PaletteInput {
     Key(PaletteKey),
     Insert(String),
-    /// The clipboard's text, once its owner has answered.
-    Paste,
+    /// The clipboard's text, once its owner has answered. `repeat` is the key held down.
+    Paste {
+        repeat: bool,
+    },
     Backspace,
     Delete,
     /// A caret key; `true` extends the selection (Shift).
@@ -541,7 +543,7 @@ fn palette_at(
         card = card.on_key_down(move |event, window, cx| {
             if pastes(&event.keystroke) {
                 cx.stop_propagation();
-                on_input(PaletteInput::Paste, window, cx);
+                on_input(PaletteInput::Paste { repeat: event.is_held }, window, cx);
             } else if let Some(input) = palette_input(&event.keystroke) {
                 cx.stop_propagation();
                 on_input(input, window, cx);
@@ -2310,7 +2312,8 @@ impl Build<'_> {
                 let mut d = drawn.borrow_mut();
                 let Drawn::Palette(p) = &mut *d else { return };
                 match input {
-                    PaletteInput::Paste => p.held.expect(None),
+                    PaletteInput::Paste { repeat: true } if p.held.waits() => return,
+                    PaletteInput::Paste { .. } => p.held.expect(None),
                     // These close the palette as the user sees it now, whatever is on its way.
                     PaletteInput::Key(PaletteKey::Escape) | PaletteInput::Click(_) | PaletteInput::Cancel => {
                         p.held.clear();
@@ -2388,7 +2391,7 @@ impl Build<'_> {
                     let events = match input {
                         PaletteInput::Key(key) => p.model.key(key).unwrap_or_default(),
                         PaletteInput::Insert(text) => p.model.insert(&text),
-                        PaletteInput::Paste => return,
+                        PaletteInput::Paste { .. } => return,
                         PaletteInput::Backspace => p.model.backspace(),
                         PaletteInput::Delete => p.model.delete_forward(),
                         PaletteInput::Caret(to, extend) => p.model.move_caret(to, extend),

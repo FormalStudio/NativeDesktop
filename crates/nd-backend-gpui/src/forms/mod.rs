@@ -93,6 +93,8 @@ pub(crate) struct Sink {
     pointer: Rc<Cell<bool>>,
     node: NodeId,
     window: WindowId,
+    /// The GPUI window that showed the control last.
+    pub shown: gpui::AnyWindowHandle,
     platform_focus: PlatformFocus,
 }
 
@@ -226,6 +228,7 @@ impl Build<'_> {
             pointer,
             node: id,
             window: self.window_id,
+            shown: window.window_handle(),
             platform_focus: self.backend.platform_focus.clone(),
         };
         let ctl = Ctl {

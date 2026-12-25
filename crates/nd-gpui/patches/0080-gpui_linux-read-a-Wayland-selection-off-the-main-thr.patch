@@ -4,11 +4,13 @@ Date: Fri, 25 Dec 2026 01:37:10 +0000
 Subject: [PATCH] gpui_linux: read a Wayland selection off the main thread
 
 The async reads waited for the owner on the main thread, up to four seconds for one that says nothing.
+What the application itself copied is there at once.
 ---
  .../src/linux/display_connection.rs           |   4 +
- crates/gpui_linux/src/linux/wayland/client.rs |  10 ++
- .../gpui_linux/src/linux/wayland/clipboard.rs | 162 ++++++++++++------
- 3 files changed, 119 insertions(+), 57 deletions(-)
+ crates/gpui_linux/src/linux/platform.rs       |   3 +-
+ crates/gpui_linux/src/linux/wayland/client.rs |  12 ++
+ .../gpui_linux/src/linux/wayland/clipboard.rs | 172 ++++++++++++------
+ 4 files changed, 133 insertions(+), 58 deletions(-)
 
 diff --git a/crates/gpui_linux/src/linux/display_connection.rs b/crates/gpui_linux/src/linux/display_connection.rs
 index 15cb320cda..e3a4f90751 100644
@@ -25,11 +27,41 @@ index 15cb320cda..e3a4f90751 100644
              _ if primary => gpui::Task::ready(self.read_from_primary()),
              _ => gpui::Task::ready(self.read_from_clipboard()),
          }
+diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
+index a5da1eea02..6bcedb7ed8 100644
+--- a/crates/gpui_linux/src/linux/platform.rs
++++ b/crates/gpui_linux/src/linux/platform.rs
+@@ -1180,7 +1180,8 @@ impl Platform for LinuxPlatform {
+             .connection
+             .borrow()
+             .read_selection_async(false, &self.background_executor());
+-        self.foreground_executor().spawn(async move { Ok(read.await) })
++        self.foreground_executor()
++            .spawn(async move { Ok(read.await) })
+     }
+ 
+     fn read_from_primary_async(&self) -> Task<Option<ClipboardItem>> {
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index 770a8f9e0e..2f5cd09063 100644
+index 770a8f9e0e..d98d13744e 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
-@@ -2001,6 +2001,16 @@ impl WaylandConnection {
+@@ -1964,6 +1964,7 @@ impl WaylandConnection {
+             }
+             data_source.offer(state.clipboard.self_mime());
+             primary_selection.set_selection(Some(&data_source), serial.as_raw());
++            state.clipboard.claimed_primary();
+         }
+     }
+ 
+@@ -1990,6 +1991,7 @@ impl WaylandConnection {
+             }
+             data_source.offer(state.clipboard.self_mime());
+             data_device.set_selection(Some(&data_source), serial.as_raw());
++            state.clipboard.claimed();
+         }
+     }
+ 
+@@ -2001,6 +2003,16 @@ impl WaylandConnection {
          self.0.borrow_mut().clipboard.read()
      }
  
@@ -47,7 +79,7 @@ index 770a8f9e0e..2f5cd09063 100644
          self.0
              .borrow_mut()
 diff --git a/crates/gpui_linux/src/linux/wayland/clipboard.rs b/crates/gpui_linux/src/linux/wayland/clipboard.rs
-index b4ecfcfc75..49b85867ba 100644
+index b4ecfcfc75..f6c415d929 100644
 --- a/crates/gpui_linux/src/linux/wayland/clipboard.rs
 +++ b/crates/gpui_linux/src/linux/wayland/clipboard.rs
 @@ -5,13 +5,13 @@ use std::{
@@ -111,7 +143,7 @@ index b4ecfcfc75..49b85867ba 100644
 +}
 +
 +impl Request {
-+    /// Blocks until the owner is done, or has been silent for [`PIPE_READ_TIMEOUT`].
++    /// Blocks until the owner is done, or has taken too long.
 +    fn read(self) -> Option<ClipboardItem> {
 +        let bytes = match read_fd_with_timeout(self.fd, PIPE_READ_TIMEOUT) {
 +            Ok(bytes) => bytes,
@@ -168,7 +200,24 @@ index b4ecfcfc75..49b85867ba 100644
  }
  
  impl Clipboard {
-@@ -191,39 +204,74 @@ impl Clipboard {
+@@ -160,6 +173,16 @@ impl Clipboard {
+         self.primary_contents = Some(item);
+     }
+ 
++    /// The selection is ours. The offer from before stands until the compositor tells of the new
++    /// one, and a paste must not ask that offer's owner.
++    pub fn claimed(&mut self) {
++        self.cached_read = self.contents.clone();
++    }
++
++    pub fn claimed_primary(&mut self) {
++        self.cached_primary_read = self.primary_contents.clone();
++    }
++
+     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
+         self.cached_read = None;
+         self.current_offer = data_offer;
+@@ -191,39 +214,74 @@ impl Clipboard {
      }
  
      pub fn read(&mut self) -> Option<ClipboardItem> {
@@ -242,12 +291,12 @@ index b4ecfcfc75..49b85867ba 100644
 +        cached: &Option<ClipboardItem>,
 +        own: &Option<ClipboardItem>,
 +    ) -> Selection {
-+        let Some(offer) = offer else {
-+            return Selection::Known(None);
-+        };
 +        if cached.is_some() {
 +            return Selection::Known(cached.clone());
 +        }
++        let Some(offer) = offer else {
++            return Selection::Known(None);
++        };
          if offer.has_mime_type(&self.self_mime) {
 -            return self.primary_contents.clone();
 +            return Selection::Known(own.clone());

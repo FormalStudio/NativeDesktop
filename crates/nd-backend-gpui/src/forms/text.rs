@@ -8,8 +8,9 @@
 //! IME composition waits until composition ends.
 //!
 //! A paste is in the text once the clipboard's owner has answered. What the user does to the field
-//! before that (`Later`) is held and done behind the paste, in order, so it ends as it would have
-//! with an owner that answers at once.
+//! before that (`Later`), and what the app writes, is held and done behind the paste, in order and
+//! with the app's answer to each in between, so it ends as it would have with an owner that answers
+//! at once.
 
 use std::any::Any;
 use std::ops::Range;
@@ -70,6 +71,12 @@ enum Later {
         at: Option<usize>,
         item: Option<ClipboardItem>,
     },
+    /// A paste behind a copy that is held too: what it pastes is on the clipboard, or is the primary
+    /// selection, once the copy has had its turn.
+    Read {
+        at: Option<usize>,
+        primary: bool,
+    },
     Key(Keystroke),
     /// Text from the input handler, over `range`, the composed text or the selection.
     Insert {
@@ -98,9 +105,37 @@ enum Later {
         text: SharedString,
         index: Option<usize>,
     },
+    /// The app's own text.
+    Write(SharedString),
+}
+
+/// What [`Editor::replay`] came to.
+enum Replayed {
+    /// Nothing is left, or what is left waits for a read.
+    Nothing,
+    Input,
+    /// A paste whose read, with this number, is to be started now.
+    Read {
+        place: u64,
+        primary: bool,
+    },
 }
 
 impl Later {
+    /// Whether it puts something on the clipboard, or makes it the primary selection.
+    fn copies(&self, primary: bool) -> bool {
+        match self {
+            Later::Key(ks) => {
+                let m = ks.modifiers;
+                let shortcut = if cfg!(target_os = "macos") { m.platform } else { m.control };
+                !primary && shortcut && matches!(ks.key.as_str(), "c" | "x")
+            }
+            #[cfg(target_os = "linux")]
+            Later::Offer => primary,
+            _ => false,
+        }
+    }
+
     /// `old` in the text became `new_len` bytes. A place right behind it stays behind it.
     fn shift(&mut self, old: &Range<usize>, new_len: usize) {
         let moved = |at: &mut usize| {
@@ -111,7 +146,10 @@ impl Later {
             }
         };
         match self {
-            Later::Paste { at: Some(at), .. } | Later::Press { at, .. } | Later::Drag(at) => moved(at),
+            Later::Paste { at: Some(at), .. }
+            | Later::Read { at: Some(at), .. }
+            | Later::Press { at, .. }
+            | Later::Drag(at) => moved(at),
             Later::Insert { range: Some(range), .. }
             | Later::Mark { range: Some(range), .. }
             | Later::Toggle(range) => {
@@ -188,6 +226,8 @@ pub(crate) struct Editor {
     select_on_focus: Option<Range<usize>>,
     /// Pastes whose text is still to come, and what was done behind them.
     held: Held<Later>,
+    /// Held input is having its turn, so what the app writes now answers it.
+    replaying: bool,
 }
 
 impl Editor {
@@ -234,6 +274,7 @@ impl Editor {
             had_focus: false,
             select_on_focus: None,
             held: Held::default(),
+            replaying: false,
         }
     }
 
@@ -242,10 +283,27 @@ impl Editor {
         if self.synced.as_ref() == Some(prop) || self.marked.is_some() {
             return;
         }
+        let waits = self.held.waits() && !self.replaying;
+        if waits && self.held_mark().is_some() {
+            return;
+        }
         self.synced = Some(prop.clone());
+        // The text the field already has is the app's echo of an edit from before the paste.
+        if waits && (self.text != prop.as_ref() || self.held.iter().any(|l| matches!(l, Later::Write(_)))) {
+            match self.held.iter_mut().last() {
+                Some(Later::Write(last)) => *last = prop.clone(),
+                _ => self.held.hold(Later::Write(prop.clone())),
+            }
+            return;
+        }
+        self.adopt(prop);
+    }
+
+    fn adopt(&mut self, prop: &SharedString) {
         self.dirty = false;
         if self.text != prop.as_ref() {
             let (old, new_len) = nd_ui::styled_text::changed_range(&self.text, prop);
+            self.held.iter_mut().for_each(|later| later.shift(&old, new_len));
             self.text = prop.to_string();
             self.doc.edit(&self.text, old, new_len);
             self.undo.clear();
@@ -534,7 +592,7 @@ impl Editor {
     /// prop's.
     pub fn commit(&mut self, cx: &mut App) {
         let Commit::Parse(parse) = &self.commit else { return };
-        if self.held.waits() || !std::mem::take(&mut self.dirty) {
+        if !std::mem::take(&mut self.dirty) {
             return;
         }
         match (parse(&self.text), &self.sink) {
@@ -792,16 +850,30 @@ impl Editor {
         if self.held.waits() { self.held.hold(later) } else { self.apply(later, cx) }
     }
 
-    /// The clipboard's owner has answered, or not in time: the paste goes in, and what waited for
-    /// it behind it.
-    fn pasted(&mut self, read: u64, item: Option<ClipboardItem>, cx: &mut App) {
+    /// The clipboard's owner has answered, or not in time.
+    fn arrived(&mut self, read: u64, item: Option<ClipboardItem>) {
         self.held.arrived(read, |later| {
             if let Later::Paste { item: slot, .. } = later {
                 *slot = item;
             }
         });
-        while let Some(later) = self.held.next() {
-            self.apply(later, cx);
+    }
+
+    /// Does the next thing that is held and waits for no read.
+    fn replay(&mut self, cx: &mut App) -> Replayed {
+        let next = self.held.next();
+        self.replaying = next.is_some();
+        match next {
+            None => Replayed::Nothing,
+            Some(Later::Read { at, primary }) => {
+                let place = self.held.expect_next(Later::Paste { at, item: None });
+                self.replaying = false;
+                Replayed::Read { place, primary }
+            }
+            Some(later) => {
+                self.apply(later, cx);
+                Replayed::Input
+            }
         }
     }
 
@@ -810,7 +882,7 @@ impl Editor {
         let within = |this: &Self, at: usize| this.floor(at.min(this.text.len()));
         let span = |this: &Self, r: Range<usize>| within(this, r.start)..within(this, r.end);
         match later {
-            Later::Paste { item: None, .. } => {}
+            Later::Paste { item: None, .. } | Later::Read { .. } => {}
             Later::Paste { at, item } => {
                 if let Some(at) = at {
                     self.move_to(within(self, at));
@@ -859,6 +931,20 @@ impl Editor {
             }
             Later::Focus(focused) => self.focus_changed(focused, cx),
             Later::Set { text, index } => self.set(text, index, cx),
+            Later::Write(text) => {
+                let known = self.synced.as_ref() == Some(&text);
+                self.adopt(&text);
+                // The app has since taken what the field reported of the input in front of this.
+                if !known {
+                    match self.commit {
+                        Commit::Text => self.report(text, None, cx),
+                        Commit::Parse(_) => {
+                            self.dirty = true;
+                            self.commit(cx);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1334,7 +1420,10 @@ pub(crate) fn prepare(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fi
     e.options = f.options.clone();
     e.completes = f.completes;
     if !ctl.focused {
-        e.commit(cx);
+        // What is held can be a Return, or text for the commit.
+        if !e.held.waits() {
+            e.commit(cx);
+        }
         e.open = false;
         e.selecting = false;
     }
@@ -1466,8 +1555,7 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
             // a late answer takes the focus from no other.
             sink.take_focus(window, cx);
             let at = editor.borrow().offset_at(event.position);
-            let read = cx.read_from_primary_async();
-            paste_from(&editor, Some(at), read, window, cx);
+            paste(&editor, Some(at), true, cx);
         }
     };
     let scrolled = {
@@ -1500,28 +1588,76 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
     chrome
 }
 
-/// Pastes what `read` gives, at `at` or over the selection. A field that is gone by then takes
-/// nothing.
-fn paste_from(
-    editor: &Rc<std::cell::RefCell<Editor>>,
-    at: Option<usize>,
-    read: impl Future<Output = Option<ClipboardItem>> + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let place = editor.borrow_mut().held.expect(Later::Paste { at, item: None });
+/// Pastes the clipboard, or the primary selection, at `at` or over the selection.
+fn paste(editor: &Rc<std::cell::RefCell<Editor>>, at: Option<usize>, primary: bool, cx: &mut App) {
+    let mut e = editor.borrow_mut();
+    // The read in front of the copy goes on to this one.
+    if e.held.iter().any(|later| later.copies(primary)) {
+        return e.held.hold(Later::Read { at, primary });
+    }
+    drop(e);
+    let read = read_selection(primary, cx);
+    paste_from(editor, at, read, cx);
+}
+
+type Read = std::pin::Pin<Box<dyn Future<Output = Option<ClipboardItem>>>>;
+
+fn read_selection(primary: bool, cx: &mut App) -> Read {
+    #[cfg(target_os = "linux")]
+    if primary {
+        return Box::pin(cx.read_from_primary_async());
+    }
+    let _ = primary;
+    let read = cx.read_from_clipboard_async();
+    Box::pin(async move { read.await.ok().flatten() })
+}
+
+/// Pastes what `read` gives. A field that is gone by then takes nothing. The field can outlive the
+/// window it is in now, and be in another one when the answer comes.
+fn paste_from(editor: &Rc<std::cell::RefCell<Editor>>, at: Option<usize>, read: Read, cx: &mut App) {
+    let mut place = editor.borrow_mut().held.expect(Later::Paste { at, item: None });
     let editor = Rc::downgrade(editor);
-    window
-        .spawn(cx, async move |cx| {
-            let item = read.await;
-            cx.update(|window, cx| {
-                let Some(editor) = editor.upgrade() else { return };
-                editor.borrow_mut().pasted(place, item, cx);
-                window.refresh();
-            })
-            .ok();
-        })
-        .detach();
+    cx.spawn(async move |cx| {
+        let mut read = read;
+        loop {
+            let mut answer = Some(read.await);
+            // An update each, at whose end the app hears of the input, and a draw before the next, as
+            // GPUI draws before a key: Return behind a paste can clear the field for what follows.
+            read = loop {
+                let replayed = cx.update(|cx| {
+                    let editor = editor.upgrade()?;
+                    let shown = editor.borrow().sink.as_ref().map(|sink| sink.shown);
+                    let window = |cx: &mut App, f: fn(&mut Window, &mut App)| {
+                        if let Some(shown) = shown {
+                            let _ = shown.update(cx, |_, window, cx| f(window, cx));
+                        }
+                    };
+                    window(cx, |window, cx| window.draw(cx).clear(cx));
+                    let mut e = editor.borrow_mut();
+                    if let Some(item) = answer.take() {
+                        e.arrived(place, item);
+                    }
+                    let replayed = e.replay(cx);
+                    drop(e);
+                    window(cx, |window, _| window.refresh());
+                    Some(match replayed {
+                        Replayed::Nothing => return None,
+                        Replayed::Input => None,
+                        Replayed::Read { place: next, primary } => {
+                            place = next;
+                            Some(read_selection(primary, cx))
+                        }
+                    })
+                });
+                match replayed {
+                    None => return,
+                    Some(None) => {}
+                    Some(Some(read)) => break read,
+                }
+            };
+        }
+    })
+    .detach();
 }
 
 pub(crate) fn on_key(
@@ -1532,8 +1668,10 @@ pub(crate) fn on_key(
         // On Linux the clipboard's owner can be a browser engine pumped from this thread, which a
         // blocking read would starve.
         if editor.borrow().pastes(&event.keystroke) {
-            let read = cx.read_from_clipboard_async();
-            paste_from(&editor, None, async { read.await.ok().flatten() }, window, cx);
+            // Ctrl+V held down against a slow owner asks it once.
+            if !event.is_held || !editor.borrow().held.waits() {
+                paste(&editor, None, false, cx);
+            }
             cx.stop_propagation();
             return;
         }
@@ -2356,9 +2494,113 @@ mod tests {
             // A range in the text as the input method sees it, before the paste.
             let range = e.named(Some(0..1));
             e.act(Later::Insert { range, text: "A".into() }, cx);
-            e.pasted(read, Some(ClipboardItem::new_string("PP".into())), cx);
+            e.arrived(read, Some(ClipboardItem::new_string("PP".into())));
+            while !matches!(e.replay(cx), Replayed::Nothing) {}
             assert_eq!(e.text, "AbPP\u{304b}");
             assert!(e.marked.is_none() && !e.held.waits());
+        });
+    }
+
+    struct Nothing;
+
+    impl gpui::Render for Nothing {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    type Shared = Rc<std::cell::RefCell<Editor>>;
+
+    fn typed(editor: &Shared, text: &str, cx: &mut gpui::HeadlessAppContext) {
+        cx.update(|cx| editor.borrow_mut().act(Later::Insert { range: None, text: text.into() }, cx));
+    }
+
+    /// A field with "ab" that waits for a paste, and what answers it.
+    fn waiting(
+        cx: &mut gpui::HeadlessAppContext,
+    ) -> (Shared, futures::channel::oneshot::Sender<Option<ClipboardItem>>, gpui::WindowHandle<Nothing>) {
+        use gpui::AppContext as _;
+        let window = cx.open_window(size(px(100.), px(100.)), |_, cx| cx.new(|_| Nothing)).expect("a window");
+        let editor = Rc::new(std::cell::RefCell::new(Editor::new(false, Commit::Text)));
+        typed(&editor, "ab", cx);
+        let (answer, read) = futures::channel::oneshot::channel();
+        window
+            .update(cx, |_, _, cx| paste_from(&editor, None, Box::pin(async { read.await.ok().flatten() }), cx))
+            .expect("the window");
+        (editor, answer, window)
+    }
+
+    fn headless() -> gpui::HeadlessAppContext {
+        gpui::HeadlessAppContext::new(nd_gpui::gpui_platform::current_platform(true).text_system())
+    }
+
+    #[test]
+    fn a_paste_that_is_given_up_lets_the_input_behind_it_go_on() {
+        let mut cx = headless();
+        let (editor, answer, _) = waiting(&mut cx);
+        typed(&editor, "x", &mut cx);
+        cx.run_until_parked();
+        assert_eq!((editor.borrow().text.as_str(), editor.borrow().held.waits()), ("ab", true));
+        answer.send(None).expect("the paste waits");
+        cx.run_until_parked();
+        assert_eq!((editor.borrow().text.as_str(), editor.borrow().held.waits()), ("abx", false));
+        typed(&editor, "y", &mut cx);
+        assert_eq!(editor.borrow().text, "abxy");
+    }
+
+    /// The field can be in another window by then.
+    #[test]
+    fn a_paste_outlives_the_window_it_was_made_in() {
+        let mut cx = headless();
+        let (editor, answer, window) = waiting(&mut cx);
+        typed(&editor, "x", &mut cx);
+        window.update(&mut cx, |_, window, _| window.remove_window()).expect("the window");
+        cx.run_until_parked();
+        let _ = answer.send(Some(ClipboardItem::new_string("PP".into())));
+        cx.run_until_parked();
+        assert_eq!((editor.borrow().text.as_str(), editor.borrow().held.waits()), ("abPPx", false));
+    }
+
+    #[test]
+    fn a_held_down_paste_waits_for_one_answer() {
+        let mut cx = headless();
+        let (editor, _answer, window) = waiting(&mut cx);
+        let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+        let press = |is_held| KeyDownEvent {
+            keystroke: Keystroke::parse(paste).expect("keystroke"),
+            is_held,
+            prefer_character_input: false,
+        };
+        window
+            .update(&mut cx, |_, window, cx| {
+                let key = on_key(&editor);
+                key(&press(true), window, cx);
+                key(&press(true), window, cx);
+                assert_eq!(editor.borrow().held.iter().count(), 1);
+                key(&press(false), window, cx);
+                assert_eq!(editor.borrow().held.iter().count(), 2, "pressed again, it is another paste");
+            })
+            .expect("the window");
+    }
+
+    #[test]
+    fn return_behind_a_paste_commits_a_parsed_field() {
+        let mut cx = headless();
+        cx.update(|cx| {
+            let parsed = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let log = parsed.clone();
+            let parse = move |text: &str| {
+                log.borrow_mut().push(text.to_owned());
+                None
+            };
+            let mut e = Editor::new(false, Commit::Parse(Rc::new(parse)));
+            let read = e.held.expect(Later::Paste { at: None, item: None });
+            for key in ["enter", "left"] {
+                e.act(Later::Key(Keystroke::parse(key).expect("keystroke")), cx);
+            }
+            e.arrived(read, Some(ClipboardItem::new_string("112233".into())));
+            while !matches!(e.replay(cx), Replayed::Nothing) {}
+            assert_eq!(*parsed.borrow(), ["112233"]);
         });
     }
 

@@ -528,7 +528,10 @@ impl TerminalElement {
                 return;
             }
             if clipboard_shortcut(e) == Some("paste") {
-                paste(&state, &emit, &wake, window, cx);
+                // Held down against a slow owner, it asks once.
+                if !e.is_held || !state.session().awaits_paste() {
+                    paste(&state, &emit, &wake, window, cx);
+                }
                 cx.stop_propagation();
             } else if key_down(&state, e, cx) {
                 cx.stop_propagation();

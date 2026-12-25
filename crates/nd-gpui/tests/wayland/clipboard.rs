@@ -9,8 +9,8 @@ mod harness;
 use std::time::{Duration, Instant};
 
 use compositor::Compositor;
-use harness::{app, sleep};
-use nd_gpui::gpui::AsyncApp;
+use harness::{app, sleep, until};
+use nd_gpui::gpui::{AppContext as _, AsyncApp, ClipboardItem, Context, Empty, IntoElement, Render, Window};
 
 /// What a paste gives, how long that took, and the longest the application stood still meanwhile.
 async fn paste(cx: &mut AsyncApp) -> (Option<String>, Duration, Duration) {
@@ -53,5 +53,44 @@ fn a_paste_that_gets_no_answer_ends_without_text() {
         assert!(still < Duration::from_millis(1500), "stood still for {still:?}");
         copied(&compositor, cx, "the next", Duration::ZERO).await;
         assert_eq!(paste(cx).await.0.as_deref(), Some("the next"));
+    });
+}
+
+#[test]
+fn a_paste_whose_answer_has_no_end_gives_up() {
+    app("a_paste_whose_answer_has_no_end_gives_up", async |compositor, cx| {
+        compositor.drip("drip", Duration::from_millis(200));
+        sleep(cx, Duration::from_millis(200)).await;
+        let (text, took, _) = paste(cx).await;
+        assert_eq!(text, None);
+        assert!(took < Duration::from_secs(16), "{took:?}");
+    });
+}
+
+struct Nothing;
+
+impl Render for Nothing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+/// The compositor has not said yet that the selection changed hands.
+#[test]
+fn a_paste_right_behind_a_copy_gives_the_copy() {
+    app("a_paste_right_behind_a_copy_gives_the_copy", async |compositor, cx| {
+        let window = cx.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| Nothing))).expect("a window");
+        until(cx, "the first picture", || (1..200).any(|id| compositor.surface(id).pictures > 0)).await;
+        copied(&compositor, cx, "old", Duration::ZERO).await;
+        compositor.press(490);
+        sleep(cx, Duration::from_millis(200)).await;
+        let read = cx.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("own".into()));
+            cx.read_from_clipboard_async()
+        });
+        assert_eq!(read.await.expect("a clipboard").and_then(|item| item.text()).as_deref(), Some("own"));
+        copied(&compositor, cx, "newer", Duration::ZERO).await;
+        assert_eq!(paste(cx).await.0.as_deref(), Some("newer"));
+        window.update(cx, |_, window, _| window.remove_window()).expect("the window");
     });
 }

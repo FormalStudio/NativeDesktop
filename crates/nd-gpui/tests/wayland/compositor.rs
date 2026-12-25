@@ -7,7 +7,7 @@ use std::io::Write;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
@@ -100,6 +100,8 @@ struct State {
 struct Copied {
     text: &'static str,
     after: Duration,
+    /// It writes the text again after as long, for twenty seconds.
+    again: bool,
 }
 
 #[derive(Default)]
@@ -212,6 +214,15 @@ impl Compositor {
 
     /// Puts the text of another application on the clipboard. It answers a paste after a while.
     pub fn copy(&self, text: &'static str, after: Duration) {
+        self.offer(Copied { text, after, again: false });
+    }
+
+    /// [`Compositor::copy`], of an application that goes on answering for longer than anyone waits.
+    pub fn drip(&self, text: &'static str, every: Duration) {
+        self.offer(Copied { text, after: every, again: true });
+    }
+
+    fn offer(&self, copied: Copied) {
         let (sender, receiver) = mpsc::channel();
         self.command(move |state| {
             let device = state.data_devices.last();
@@ -219,7 +230,7 @@ impl Compositor {
                 let client = device.client().expect("the client");
                 let handle = DisplayHandle::from(device.handle().upgrade().expect("the display"));
                 let offer = client
-                    .create_resource::<WlDataOffer, _, State>(&handle, device.version(), Copied { text, after })
+                    .create_resource::<WlDataOffer, _, State>(&handle, device.version(), copied)
                     .expect("an offer");
                 device.data_offer(&offer);
                 offer.offer("text/plain;charset=utf-8".into());
@@ -398,11 +409,17 @@ requests! {
     };
     WlDataOffer, Copied => |_state, _offer, request, copied, _init| {
         if let wl_data_offer::Request::Receive { fd, .. } = request {
-            let Copied { text, after } = *copied;
+            let Copied { text, after, again } = *copied;
             std::thread::spawn(move || {
-                std::thread::sleep(after);
-                // A reader that gave up has closed its end.
-                let _ = File::from(fd).write_all(text.as_bytes());
+                let mut pipe = File::from(fd);
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(20) {
+                    std::thread::sleep(after);
+                    // A reader that gave up has closed its end.
+                    if pipe.write_all(text.as_bytes()).is_err() || !again {
+                        return;
+                    }
+                }
             });
         }
     };

@@ -583,6 +583,11 @@ impl TerminalSession {
         PendingPaste(self.0.state.borrow_mut().held.expect(Input::Paste(None)))
     }
 
+    /// Whether input is held behind a paste.
+    pub fn awaits_paste(&self) -> bool {
+        self.0.state.borrow().held.waits()
+    }
+
     /// Pastes `text`, or nothing when there is none, and sends the input that was held behind it.
     pub fn finish_paste(&self, paste: PendingPaste, text: Option<String>) {
         self.0.state.borrow_mut().held.arrived(paste.0, |held| *held = Input::Paste(text));

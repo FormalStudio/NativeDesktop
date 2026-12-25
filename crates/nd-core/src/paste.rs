@@ -30,6 +30,13 @@ impl<T> Held<T> {
         self.reads
     }
 
+    /// [`Held::expect`], for a paste in front of what is held.
+    pub fn expect_next(&mut self, paste: T) -> u64 {
+        self.reads += 1;
+        self.queue.push_front((Some(self.reads), paste));
+        self.reads
+    }
+
     /// Puts input behind what is held.
     pub fn hold(&mut self, input: T) {
         self.queue.push_back((None, input));

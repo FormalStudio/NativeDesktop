@@ -1180,7 +1180,8 @@ impl Platform for LinuxPlatform {
             .connection
             .borrow()
             .read_selection_async(false, &self.background_executor());
-        self.foreground_executor().spawn(async move { Ok(read.await) })
+        self.foreground_executor()
+            .spawn(async move { Ok(read.await) })
     }
 
     fn read_from_primary_async(&self) -> Task<Option<ClipboardItem>> {
@@ -1353,16 +1354,23 @@ impl Deadline {
     }
 }
 
-/// Reads to the end of the pipe, which may stay silent for `timeout` at a time.
+/// Reads to the end of the pipe, which may stay silent for `timeout` at a time. An owner that sends
+/// a little at a time has to come to an end as well.
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn read_fd_with_timeout(
     fd: filedescriptor::FileDescriptor,
     timeout: Duration,
 ) -> Result<Vec<u8>> {
+    const LONGEST: Duration = Duration::from_secs(10);
+    let end = Instant::now() + LONGEST;
     read_fd(fd, timeout, |silent| {
         anyhow::ensure!(
             !silent,
             "timed out waiting for data on pipe after {timeout:?}"
+        );
+        anyhow::ensure!(
+            Instant::now() < end,
+            "the data on the pipe did not end within {LONGEST:?}"
         );
         Ok(())
     })

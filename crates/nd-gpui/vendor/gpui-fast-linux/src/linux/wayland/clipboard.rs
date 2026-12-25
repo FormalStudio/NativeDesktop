@@ -111,7 +111,7 @@ struct Request {
 }
 
 impl Request {
-    /// Blocks until the owner is done, or has been silent for [`PIPE_READ_TIMEOUT`].
+    /// Blocks until the owner is done, or has taken too long.
     fn read(self) -> Option<ClipboardItem> {
         let bytes = match read_fd_with_timeout(self.fd, PIPE_READ_TIMEOUT) {
             Ok(bytes) => bytes,
@@ -171,6 +171,16 @@ impl Clipboard {
 
     pub fn set_primary(&mut self, item: ClipboardItem) {
         self.primary_contents = Some(item);
+    }
+
+    /// The selection is ours. The offer from before stands until the compositor tells of the new
+    /// one, and a paste must not ask that offer's owner.
+    pub fn claimed(&mut self) {
+        self.cached_read = self.contents.clone();
+    }
+
+    pub fn claimed_primary(&mut self) {
+        self.cached_primary_read = self.primary_contents.clone();
     }
 
     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
@@ -259,12 +269,12 @@ impl Clipboard {
         cached: &Option<ClipboardItem>,
         own: &Option<ClipboardItem>,
     ) -> Selection {
-        let Some(offer) = offer else {
-            return Selection::Known(None);
-        };
         if cached.is_some() {
             return Selection::Known(cached.clone());
         }
+        let Some(offer) = offer else {
+            return Selection::Known(None);
+        };
         if offer.has_mime_type(&self.self_mime) {
             return Selection::Known(own.clone());
         }

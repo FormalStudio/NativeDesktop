@@ -29,6 +29,8 @@ struct Gallery {
     icons: bool,
     /// The app took the first field out.
     gone: bool,
+    /// The app empties the first field when it is submitted.
+    chat: bool,
     text: SharedString,
     secure: SharedString,
     search: SharedString,
@@ -56,6 +58,7 @@ impl Gallery {
             animated: false,
             icons: false,
             gone: false,
+            chat: false,
             text: "".into(),
             secure: "".into(),
             search: "".into(),
@@ -108,7 +111,15 @@ impl Render for Gallery {
                                 .placeholder("Name")
                                 .w(px(180.))
                                 .on_change(on!(cx, TextChanged, "text", |this, e| e.text, this.text = e.text.clone()))
-                                .on_submit(on!(cx, TextSubmitted, "submit", |this, e| e.text)),
+                                .on_submit(on!(
+                                    cx,
+                                    TextSubmitted,
+                                    "submit",
+                                    |this, e| e.text,
+                                    if this.chat {
+                                        this.text = "".into();
+                                    }
+                                )),
                         )
                     })
                     .child(
@@ -710,6 +721,19 @@ mod forms {
         })
     }
 
+    fn change(rig: &mut Rig, f: impl FnOnce(&mut Gallery)) {
+        let entity = rig.view.borrow().clone().expect("view");
+        rig.cx.update(|cx| {
+            rig.host.update(cx, |app| {
+                entity.update(app, |g, cx| {
+                    f(g);
+                    cx.notify();
+                })
+            })
+        });
+        rig.settle();
+    }
+
     pub fn typing_behind_a_paste_goes_behind_its_text() {
         let mut rig = open();
         copied(&mut rig, "from elsewhere");
@@ -724,6 +748,58 @@ mod forms {
         rig.keys(&[ALL, PASTE, "-", PASTE]);
         assert_eq!(rig.take().last().map(String::as_str), Some("text:from elsewhere-from elsewhere"));
         quiet(&mut rig);
+    }
+
+    /// The app's answer to a Return behind a paste comes before the next key.
+    pub fn a_submit_behind_a_paste_empties_the_field_for_what_follows() {
+        let mut rig = open();
+        change(&mut rig, |g| g.chat = true);
+        copied(&mut rig, "PP");
+        rig.click("text");
+        rig.keys(&[PASTE, "enter", "m", "o"]);
+        assert_eq!(rig.take(), ["text:PP", "submit:PP", "text:m", "text:mo"]);
+        assert_eq!(rig.read(|g| g.text.clone()), "mo");
+        quiet(&mut rig);
+    }
+
+    /// The second paste pastes what the cut in front of it took, which had to wait as well.
+    pub fn a_paste_behind_a_held_cut_pastes_the_cut() {
+        let mut rig = open();
+        copied(&mut rig, "OLD");
+        rig.click("text");
+        rig.keys(&["h", "i"]);
+        rig.take();
+        rig.keys(&[PASTE, ALL, if cfg!(target_os = "macos") { "cmd-x" } else { "ctrl-x" }, PASTE, "!"]);
+        assert_eq!(rig.take(), ["text:hiOLD", "text:", "text:hiOLD", "text:hiOLD!"]);
+        quiet(&mut rig);
+    }
+
+    /// What the app writes while a paste waits is written behind it and the keys before it.
+    pub fn an_app_write_behind_a_paste_keeps_its_place() {
+        let mut rig = open();
+        copied(&mut rig, "PP");
+        rig.click("text");
+        rig.keys(&["a", "b"]);
+        rig.take();
+        let (entity, window) = (rig.view.borrow().clone().expect("view"), rig.window);
+        rig.cx.update(|cx| {
+            rig.host.update(cx, |app| {
+                app.synthesize(window, &key(PASTE)).expect("posted");
+                app.synthesize(window, &key("4")).expect("posted");
+            });
+            rig.host.update(cx, |app| {
+                entity.update(app, |g, cx| {
+                    g.text = "zzzz".into();
+                    cx.notify();
+                })
+            });
+            rig.host.draw(cx);
+        });
+        rig.settle();
+        assert_eq!(rig.take(), ["text:abPP", "text:abPP4", "text:zzzz"]);
+        assert_eq!(rig.read(|g| g.text.clone()), "zzzz");
+        rig.keys(&["y"]);
+        assert_eq!(rig.take(), ["text:zzzzy"]);
     }
 
     /// A click behind a paste puts the caret where it was made in the text as it was, and a key in
@@ -814,6 +890,18 @@ mod forms {
         let middle = press(&rig, "text", 0.02, MouseButton::Middle);
         rig.input(middle.into_iter().chain([key("x")]).collect());
         assert_eq!(rig.take(), ["text:PPab", "text:PPxab"]);
+        // The word a double click selects behind a paste is what the middle click after it pastes.
+        copied(&mut rig, "OLD");
+        rig.keys(&["end"]);
+        let mut word = press(&rig, "text", 0.02, MouseButton::Left);
+        for part in &mut word {
+            if let SyntheticInput::Pointer { click_count, .. } = part {
+                *click_count = 2;
+            }
+        }
+        let middle = press(&rig, "text", 0.02, MouseButton::Middle);
+        rig.input([key(PASTE)].into_iter().chain(word).chain(middle).collect());
+        assert_eq!(rig.take(), ["text:PPxabOLD", "text:PPxabOLDPPxabOLD"]);
     }
 
     pub fn text_area_takes_newlines() {
@@ -1195,6 +1283,12 @@ fn main() {
         ("forms::typing_arrives_as_text_changed", forms::typing_arrives_as_text_changed),
         ("forms::an_app_write_replaces_the_text", forms::an_app_write_replaces_the_text),
         ("forms::secure_and_search_fields", forms::secure_and_search_fields),
+        (
+            "forms::a_submit_behind_a_paste_empties_the_field_for_what_follows",
+            forms::a_submit_behind_a_paste_empties_the_field_for_what_follows,
+        ),
+        ("forms::a_paste_behind_a_held_cut_pastes_the_cut", forms::a_paste_behind_a_held_cut_pastes_the_cut),
+        ("forms::an_app_write_behind_a_paste_keeps_its_place", forms::an_app_write_behind_a_paste_keeps_its_place),
         ("forms::typing_behind_a_paste_goes_behind_its_text", forms::typing_behind_a_paste_goes_behind_its_text),
         ("forms::a_click_behind_a_paste_keeps_its_place", forms::a_click_behind_a_paste_keeps_its_place),
         ("forms::a_paste_without_an_answer_changes_nothing", forms::a_paste_without_an_answer_changes_nothing),

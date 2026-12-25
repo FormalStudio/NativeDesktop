@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Fri, 25 Dec 2026 03:51:32 +0000
+Subject: [PATCH] gpui_linux: end a selection read whose answer has no end
+
+The four seconds a pipe may be silent began again with every chunk, so an owner that sends a little at a
+time held the reader for as long as it liked.
+---
+ crates/gpui_linux/src/linux/platform.rs | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
+index 6bcedb7ed8..70663bcd32 100644
+--- a/crates/gpui_linux/src/linux/platform.rs
++++ b/crates/gpui_linux/src/linux/platform.rs
+@@ -1354,17 +1354,24 @@ impl Deadline {
+     }
+ }
+ 
+-/// Reads to the end of the pipe, which may stay silent for `timeout` at a time.
++/// Reads to the end of the pipe, which may stay silent for `timeout` at a time. An owner that sends
++/// a little at a time has to come to an end as well.
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(super) fn read_fd_with_timeout(
+     fd: filedescriptor::FileDescriptor,
+     timeout: Duration,
+ ) -> Result<Vec<u8>> {
++    const LONGEST: Duration = Duration::from_secs(10);
++    let end = Instant::now() + LONGEST;
+     read_fd(fd, timeout, |silent| {
+         anyhow::ensure!(
+             !silent,
+             "timed out waiting for data on pipe after {timeout:?}"
+         );
++        anyhow::ensure!(
++            Instant::now() < end,
++            "the data on the pipe did not end within {LONGEST:?}"
++        );
+         Ok(())
+     })
+ }
