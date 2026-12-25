@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use nd_gpui::gpui::{SharedString, px};
-use nd_ui::backend::{DropDestination, DropRelease};
+use nd_ui::backend::DropRelease;
 use nd_ui::test_app::TestApp;
 use nd_ui::*;
 
@@ -1140,44 +1140,101 @@ fn a_target_is_outlined_only_while_it_takes_the_drop() {
 }
 
 /// A folder that is outlined, named or not.
-struct Named(Option<&'static str>);
+struct Named {
+    name: Option<&'static str>,
+    accepts: bool,
+    log: Log,
+}
+
+impl Named {
+    fn open(name: Option<&'static str>, accepts: bool) -> (TestApp, Log, WindowId) {
+        let mut cx = TestApp::new();
+        let log = Log::default();
+        let l = log.clone();
+        let w = cx.open_window(SIZE, |_, cx| cx.new(|_| Named { name, accepts, log: l })).id();
+        cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
+        (cx, log, w)
+    }
+}
 
 impl Render for Named {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let folder = div().id("folder").size_full().accepts_drops([DragItem::FILES]).outline_drops();
-        let folder = folder.on_drop(|_: &Dropped, _, _| ());
-        match self.0 {
+        let log = self.log.clone();
+        let mut folder = div()
+            .id("folder")
+            .size_full()
+            .outline_drops()
+            .drop_action(|_| Some(DropAction::Move))
+            .on_drop(move |e: &Dropped, _, _| log.borrow_mut().push(format!("{:?} {:?}", e.destination, e.action)));
+        if self.accepts {
+            folder = folder.accepts_drops([DragItem::FILES]);
+        }
+        match self.name {
             Some(name) => folder.drop_destination(name),
             None => folder,
         }
     }
 }
 
-/// A target marked in a window that changed since takes the drop if it still leads where it was drawn
-/// as leading.
+/// The element outlined takes the drop if it still takes files, under the name it was drawn with.
 #[test]
 fn a_release_misses_a_target_that_leads_elsewhere_now() {
-    for (name, drawn_for, lands) in [
-        (Some("/a"), Some(DropDestination::Named("/a".into())), true),
-        (Some("/b"), Some(DropDestination::Named("/a".into())), false),
-        (None, Some(DropDestination::Named("/a".into())), false),
-        (None, Some(DropDestination::Built(u64::MAX)), false),
-        (Some("/b"), None, true),
+    for (drawn, name, accepts, lands) in [
+        (Some("/a"), Some("/a"), true, true),
+        (Some("/a"), Some("/b"), true, false),
+        (Some("/a"), None, true, false),
+        (Some("/a"), Some(""), true, false),
+        (None, Some("/a"), true, false),
+        (None, Some(""), true, true),
+        (Some("/a"), Some("/a"), false, false),
     ] {
-        let mut cx = TestApp::new();
-        let w = cx.open_window(SIZE, |_, cx| cx.new(|_| Named(name))).id();
-        cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
+        for seen in [false, true] {
+            let (mut cx, log, w) = Named::open(name, accepts);
+            let at = Point { x: 5., y: 50. };
+            let folder = node(&cx, "folder");
+            cx.begin_external_drag(w, DragItem::new(DragItem::FILES, "/f"));
+            cx.drag_moved(w, at);
+            let what = format!("drawn as {drawn:?}, now {name:?}, accepts: {accepts}, seen: {seen}");
+            let place = (folder, None);
+            cx.backend_mut().set_drop_release(DropRelease {
+                seen: if seen { vec![place.clone()] } else { vec![] },
+                marked: (!seen).then_some(place),
+                outlined: Some((folder, drawn.map(Into::into))),
+            });
+            // A target that takes no files is not under the pointer for the drag, only marked.
+            let lands = lands && (accepts || !seen);
+            assert_eq!(cx.drag_released(w, at), lands, "{what}");
+            if accepts || !seen {
+                assert_eq!(cx.drag_refused(), !lands, "{what}: no drop on the window either");
+            }
+            cx.drain_events();
+            assert_eq!(take(&log).len(), usize::from(lands), "{what}");
+        }
+    }
+}
+
+/// A trash hears that the other app let its files only be copied, and a folder where it was drawn as
+/// leading.
+#[test]
+fn a_drop_names_its_destination_and_what_was_agreed() {
+    for (name, agreed, says) in [
+        (Some("/a"), Some(DropAction::Copy), r#"Some("/a") Some(Copy)"#),
+        (Some("/a"), Some(DropAction::Move), r#"Some("/a") Some(Move)"#),
+        (Some(""), None, "None None"),
+        (None, None, "None None"),
+    ] {
+        let (mut cx, log, w) = Named::open(name, true);
+        cx.backend_mut().set_agreed_action(agreed);
         let at = Point { x: 5., y: 50. };
-        let folder = node(&cx, "folder");
         cx.begin_external_drag(w, DragItem::new(DragItem::FILES, "/f"));
         cx.drag_moved(w, at);
-        let what = format!("{name:?}, drawn for {drawn_for:?}");
-        cx.backend_mut().set_drop_release(DropRelease {
-            marked: Some((folder, None)),
-            drawn_for,
-            ..Default::default()
-        });
-        assert_eq!(cx.drag_released(w, at), lands, "{what}");
-        assert_eq!(cx.drag_refused(), !lands, "{what}: no drop on the window either");
+        assert!(cx.drag_released(w, at));
+        cx.drain_events();
+        assert_eq!(take(&log), [says]);
+
+        cx.hold_drop(w, at, KeyModifiers::default());
+        cx.held_files(Some(DragItem::new(DragItem::FILES, "/f")), |_| panic!("no other target gets them"));
+        cx.drain_events();
+        assert_eq!(take(&log), [says], "files that came after the release");
     }
 }

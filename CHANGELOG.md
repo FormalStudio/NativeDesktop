@@ -138,9 +138,15 @@ and the one it moves to.
 - `WindowOptions::takes_file_moves()` works on Windows and X11. Files dragged over a window there were
   always reported as copied, whatever the app did with them, and Control was not reported.
 
-- A drop on an outlined target no longer does nothing because something else in the window was about to
-  be drawn again. `drop_destination` on an element or a list names where its drops go, such as a
-  folder's path, and keeps the drop when the target itself was rendered again with the same name.
+- `drop_destination` on an element or a list names where its drops go, such as a folder's path. A drop
+  on an outlined target with a name no longer does nothing because the window was about to be drawn
+  again, as long as the name stays the same. The handler gets it in `Dropped::destination` and must
+  drop there rather than look the folder up. A target that has another name by the release, or takes no
+  files any more, gets no drop.
+
+- `Dropped::action` says whether the app that files come from agreed to a move or a copy, so a trash can
+  leave files alone that may only be copied. Control pressed or let go right before the release now
+  reaches the drop.
 
 - Files dragged over a target on macOS whose `drop_action` is a move show a move, no longer a copy.
 

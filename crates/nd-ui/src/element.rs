@@ -879,19 +879,24 @@ impl Div {
     }
 
     /// What a drop of the item does here whatever keys are held, or `None` where the keys decide: a
-    /// trash always moves. The pointer and the app the files come from then show it, and the drop's
-    /// modifiers ask for nothing else. On Linux and Windows it is read in windows that
-    /// [take file moves](crate::WindowOptions::takes_file_moves). On macOS, Option leaves nothing but a
-    /// copy to show.
+    /// trash always moves. The pointer and the app the files come from then show it. On Linux and
+    /// Windows it is read in windows that [take file moves](crate::WindowOptions::takes_file_moves).
+    ///
+    /// The other app has the last word: one that lets its files only be copied is dropped from as a
+    /// copy, and the drop's `modifiers` hold Control then. On macOS, Option leaves nothing but a copy.
+    /// [`Dropped::action`](crate::Dropped::action) says what was agreed; a trash that hears `Copy`
+    /// leaves the files where they are and calls [`App::decline_drop`].
     pub fn drop_action(mut self, f: impl Fn(&crate::DragItem) -> Option<crate::DropAction> + 'static) -> Self {
         self.drag.action = Some(Rc::new(move |item, _| f(item)));
         self
     }
 
-    /// Names where a drop here goes, as a folder's path. The element can be drawn anew between the paint
-    /// that outlined it and the release; the drop still lands if the name is the same, and is refused if
-    /// it is not. With no name it is refused, since nd cannot tell where the new handler leads. The
-    /// handler takes the destination from the same render as the name.
+    /// Names where a drop here goes, such as a folder's path. The handler must drop to the name it is
+    /// given in [`Dropped::destination`](crate::Dropped::destination), the one that was outlined, and
+    /// never look up where the window is: that can have changed since the user saw the outline.
+    ///
+    /// A drop on an outlined element whose window waits to be drawn again lands only with a name, and
+    /// only if the element still has that name. An empty name is none.
     pub fn drop_destination(mut self, id: impl Into<SharedString>) -> Self {
         self.drag.destination = Some(id.into());
         self

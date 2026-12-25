@@ -56,6 +56,7 @@ pub struct TestBackend {
     drop_action: Option<crate::DropAction>,
     slots: HashMap<NodeId, crate::DropSlot>,
     release: Option<crate::backend::DropRelease>,
+    agreed: Option<crate::DropAction>,
     drag_stale: bool,
     drag_scrolls: bool,
     /// The windows opened so far, when the test opens them itself.
@@ -92,6 +93,7 @@ impl TestBackend {
             drop_action: None,
             slots: HashMap::new(),
             release: None,
+            agreed: None,
             drag_stale: false,
             drag_scrolls: false,
             hosted: None,
@@ -133,6 +135,11 @@ impl TestBackend {
     /// What the screen showed as the button of the drag goes up.
     pub fn set_drop_release(&mut self, release: crate::backend::DropRelease) {
         self.release = Some(release);
+    }
+
+    /// What the app that files are dragged from agreed to.
+    pub fn set_agreed_action(&mut self, action: Option<crate::DropAction>) {
+        self.agreed = action;
     }
 
     /// Whether a drag is held where it scrolls what is under it.
@@ -547,8 +554,12 @@ impl Backend for TestBackend {
         self.drop_action = action.map(|(_, action)| action);
     }
 
-    fn drop_outline(&mut self, node: Option<(NodeId, crate::backend::DropDestination)>) {
+    fn drop_outline(&mut self, node: Option<(NodeId, Option<nd_gpui::gpui::SharedString>)>) {
         self.outlined = node.map(|(node, _)| node);
+    }
+
+    fn agreed_action(&self, _window: WindowId, _modifiers: nd_gesture::KeyModifiers) -> Option<crate::DropAction> {
+        self.agreed
     }
 
     fn settle_file_drop(&mut self, _window: WindowId, taken: bool) {

@@ -1,15 +1,18 @@
 //! Files of another app over GPUI's X11 windows, on gpui-pre and on gpui-fast. The other app is a
-//! client of its own that speaks XDND. Needs an X server in `DISPLAY`, a rootful Xwayland or Xvfb.
+//! client of its own that speaks XDND. The X server is a rootful Xwayland on a headless Weston, both
+//! from the dev shell, never the one in `DISPLAY`.
 #![cfg(target_os = "linux")]
 
 use std::cell::{Cell, RefCell};
+use std::io::{BufRead as _, BufReader};
+use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use nd_gpui::gpui::{
     App, AppContext as _, AsyncApp, Context, DispatchPhase, ExternalPaths, FileDropAction, FileDropEvent,
-    InteractiveElement as _, IntoElement, ParentElement as _, QuitMode, Render, Styled as _, Window, WindowOptions,
-    canvas, div, rgb,
+    InteractiveElement as _, IntoElement, MouseUpEvent, ParentElement as _, QuitMode, Render, Styled as _, Window,
+    WindowOptions, canvas, div, rgb,
 };
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
@@ -25,12 +28,14 @@ use x11rb::wrapper::ConnectionExt as _;
 struct Target {
     /// The drop is to copy.
     copies: Rc<Cell<bool>>,
+    /// The release was to copy.
+    released: Rc<Cell<bool>>,
     drops: Rc<Cell<usize>>,
 }
 
 impl Render for Target {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (copies, drops) = (self.copies.clone(), self.drops.clone());
+        let (copies, released, drops) = (self.copies.clone(), self.released.clone(), self.drops.clone());
         div().size_full().bg(rgb(0xff0000)).on_drop(move |_: &ExternalPaths, _, _| drops.set(drops.get() + 1)).child(
             canvas(
                 |_, _, _| (),
@@ -41,6 +46,7 @@ impl Render for Target {
                         }
                         _ => {}
                     });
+                    window.on_mouse_event(move |event: &MouseUpEvent, _, _, _| released.set(event.modifiers.control));
                 },
             ),
         )
@@ -159,9 +165,56 @@ async fn until(cx: &AsyncApp, what: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
+/// An X server that shows nothing anywhere, gone with the value.
+struct Server {
+    xwayland: Child,
+    _weston: ndshell::weston::Weston,
+    display: String,
+}
+
+impl Server {
+    fn start() -> Self {
+        let weston = ndshell::weston::Weston::start(1280, 800).expect("a headless Weston");
+        // Xwayland makes the directory only where it runs as root.
+        let _ = std::fs::create_dir("/tmp/.X11-unix");
+        let mut xwayland = weston
+            .command("Xwayland")
+            .args(["-displayfd", "1", "-noreset", "-ac"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("Xwayland (the nd dev shell provides it)");
+        let mut display = String::new();
+        let _ = BufReader::new(xwayland.stdout.take().expect("piped")).read_line(&mut display);
+        let server = Self { xwayland, _weston: weston, display: format!(":{}", display.trim()) };
+        assert_ne!(server.display, ":", "Xwayland did not start");
+        server
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.xwayland.kill();
+        let _ = self.xwayland.wait();
+    }
+}
+
 #[test]
-#[ignore = "needs an X server in DISPLAY"]
 fn a_target_that_moves_says_so_whatever_the_source_asks() {
+    // The application gets a process of its own, with the server's name in its environment.
+    const CHILD: &str = "ND_X11_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let server = Server::start();
+        let output = Command::new(std::env::current_exe().expect("this test"))
+            .args(["a_target_that_moves_says_so_whatever_the_source_asks", "--exact", "--nocapture"])
+            .env(CHILD, "1")
+            .env("DISPLAY", &server.display)
+            .output()
+            .expect("the test's process");
+        let text = [output.stdout, output.stderr].concat();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&text));
+        return;
+    }
     // SAFETY: the process runs this one test, and nothing reads the environment beside it.
     unsafe {
         std::env::remove_var("WAYLAND_DISPLAY");
@@ -246,4 +299,23 @@ async fn drags(cx: &mut AsyncApp) {
     })
     .await;
     assert!(!target.copies.get());
+
+    // Each drag starts with what its own source asks, whatever the last one ended with.
+    does(None);
+    cx.background_executor().timer(Duration::from_millis(200)).await;
+    for (action, copies) in [("XdndActionMove", false), ("XdndActionCopy", true), ("XdndActionMove", false)] {
+        let before = target.drops.get();
+        source.read.set(false);
+        source.enter();
+        source.moved(action);
+        until(cx, "the files of the next drag", || source.told(action) && source.read.get()).await;
+        cx.background_executor().timer(Duration::from_millis(200)).await;
+        source.send("XdndDrop", [0, x11rb::CURRENT_TIME, 0, 0]);
+        until(cx, "its drop", || {
+            source.heard();
+            target.drops.get() > before && source.finished.get().is_some()
+        })
+        .await;
+        assert_eq!(target.released.get(), copies, "a source that shows {action}");
+    }
 }

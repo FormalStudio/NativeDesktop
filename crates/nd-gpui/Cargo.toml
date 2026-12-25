@@ -49,9 +49,10 @@ gpui_fast_linux = { workspace = true, optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 blocking = "=1.6.2"
 
-# tests/wayland opens GPUI's windows on a compositor of its own.
+# tests/wayland opens GPUI's windows on a compositor of its own, tests/x11 on an Xwayland.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui_wgpu.workspace = true
+ndshell.workspace = true
 raw-window-handle = "0.6"
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["server"] }

@@ -5,14 +5,14 @@
 
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use nd_core::platform::Feature;
 use nd_core::{NodeId, Point, Rect, Size, WindowId};
 use nd_gpui::gpui::{self, AnyWindowHandle, AsyncApp};
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
-use nd_ui::backend::{Backend, Constraint, DropDestination, DropRelease, NodeKind, Props, PropsPatch, SurfaceOp};
+use nd_ui::backend::{Backend, Constraint, DropRelease, NodeKind, Props, PropsPatch, SurfaceOp};
 use nd_ui::events::EventQueue;
 use nd_ui::semantics::{ActionError, Capture, Paint, Probe, SemanticAction, SyntheticInput, WindowState};
 use nd_ui::{App, Button, ButtonProps, CapturePrivacy, ClickEvent, InputCounts, SurfaceProps};
@@ -90,6 +90,8 @@ pub(crate) struct State {
     pub paints: HashMap<WindowId, Vec<Paint>>,
     /// How each GPUI window is kept out of captures, where the OS can, and whether it is.
     set_private: HashMap<AnyWindowHandle, (SetPrivate, bool)>,
+    /// The OS windows that take files of other apps to move them.
+    pub moves_files: HashSet<AnyWindowHandle>,
     /// The app keeps running with no window open (it has a tray item).
     pub outlive_windows: bool,
     /// The app asked to quit; the host's next pump does.
@@ -247,6 +249,7 @@ impl GpuiBackend {
                 activation_listener: None,
                 paints: HashMap::new(),
                 set_private: HashMap::new(),
+                moves_files: HashSet::new(),
                 outlive_windows: false,
                 quit: false,
             })),
@@ -539,6 +542,7 @@ impl GpuiBackend {
             self.apply_privacy(handle);
         } else {
             state.set_private.remove(&handle);
+            state.moves_files.remove(&handle);
         }
     }
 
@@ -880,6 +884,14 @@ impl Backend for GpuiBackend {
         self.state.borrow_mut().dirty.insert(window);
     }
 
+    fn agreed_action(&self, window: WindowId, modifiers: nd_ui::KeyModifiers) -> Option<nd_ui::DropAction> {
+        // GPUI has the keys say what was agreed, and on macOS it agrees to nothing but a copy.
+        let state = self.state.borrow();
+        let handle = state.windows.get(&window).and_then(|w| w.handle);
+        let moves = cfg!(not(target_os = "macos")) && handle.is_some_and(|h| state.moves_files.contains(&h));
+        Some(if moves && !modifiers.control { nd_ui::DropAction::Move } else { nd_ui::DropAction::Copy })
+    }
+
     fn settle_file_drop(&mut self, window: WindowId, taken: bool) {
         self.settled_drops.borrow_mut().push((window, taken));
     }
@@ -888,7 +900,7 @@ impl Backend for GpuiBackend {
         self.drop_action.set(action);
     }
 
-    fn drop_outline(&mut self, node: Option<(NodeId, DropDestination)>) {
+    fn drop_outline(&mut self, node: Option<(NodeId, Option<gpui::SharedString>)>) {
         let changed = self.laid.borrow().outlined != node;
         self.laid.borrow_mut().outlined = node;
         if changed {
@@ -938,7 +950,7 @@ impl Backend for GpuiBackend {
         Some(DropRelease {
             seen: released.seen.into_iter().filter_map(|place| self.drop_place(place)).collect(),
             marked: released.marked.and_then(|place| self.drop_place(place)),
-            drawn_for: released.drawn_for,
+            outlined: released.outlined,
         })
     }
 
@@ -1323,17 +1335,15 @@ impl GpuiBackend {
         };
         let mut seen = Vec::new();
         // The topmost under the pointer, else the topmost it strayed from.
-        let mut marked: Option<((bool, u64), Place, Option<DropDestination>)> = None;
-        let mut mark = |inside: bool, shown: crate::render::Shown, place: Place, drawn_for| {
-            if marked.as_ref().is_none_or(|(best, ..)| (inside, shown.order) > *best) {
-                marked = Some(((inside, shown.order), place, drawn_for));
+        let mut marked: Option<((bool, u64), Place)> = None;
+        let mut mark = |inside: bool, shown: crate::render::Shown, place: Place| {
+            if marked.as_ref().is_none_or(|(best, _)| (inside, shown.order) > *best) {
+                marked = Some(((inside, shown.order), place));
             }
         };
-        // Where a node was outlined as taking drops to, for one that may be another's by now.
-        let drawn_for = |node: NodeId, painted: bool| {
-            let outline = laid.outline_shown.as_ref().filter(|(shown, ..)| !painted && *shown == node);
-            outline.map(|(.., to)| to.clone())
-        };
+        let outline = laid.outline_shown.as_ref().filter(|(_, shown, _)| laid.on_screen(*shown));
+        // In a window about to change, a drop goes only where a name says that it is still the same.
+        let named = |node: NodeId| outline.is_some_and(|(shown, _, name)| *shown == node && name.is_some());
         let scrolls = laid.drag_scrolls.iter().any(|(w, frame)| {
             points.iter().any(|(window, at, _)| window == w && crate::tab_bar::contains(frame, at.x, at.y))
         });
@@ -1358,12 +1368,11 @@ impl GpuiBackend {
             }
             if let Some((drop, shown)) = &p.drop_shown
                 && laid.on_screen(*shown)
-                && let undrawn = drawn_for(*node, painted).filter(|_| drop.whole)
-                && (painted || drop.row.is_some() || undrawn.is_some())
+                && (painted || drop.row.is_some() || drop.whole && named(*node))
                 && !laid.covered(*node, at)
                 && drop.mark.holds(at, now.as_ref().map(|now| &now.mark))
             {
-                mark(now.is_some(), *shown, row(drop), undrawn);
+                mark(now.is_some(), *shown, row(drop));
             }
         }
         for (node, drawn) in self.drawn.borrow().iter() {
@@ -1388,7 +1397,7 @@ impl GpuiBackend {
                 && !laid.covered(*node, at)
                 && drop.mark.holds(at, now.as_ref())
             {
-                mark(now.is_some(), *shown, source(&drop.mark.slot), None);
+                mark(now.is_some(), *shown, source(&drop.mark.slot));
             }
         }
         let seam = self.tab_seam.borrow();
@@ -1408,7 +1417,7 @@ impl GpuiBackend {
                 && !laid.covered(*node, at)
                 && drop.holds(at, now.as_ref())
             {
-                mark(now.is_some(), *shown, Place::Tab { node: *node, slot: drop.slot.clone() }, None);
+                mark(now.is_some(), *shown, Place::Tab { node: *node, slot: drop.slot.clone() });
             }
         }
         // An element takes a drop as a whole. The widgets above say where in them.
@@ -1424,16 +1433,16 @@ impl GpuiBackend {
             let (at, painted) = place(*node).filter(|_| hit && !widget(node))?;
             (inside(*node, at) && rests(*node, painted)).then_some(Place::Whole(*node))
         }));
-        if let Some((node, shown, _)) = laid.outline_shown.clone()
-            && laid.on_screen(shown)
-            && !lists.contains_key(&node)
-            && let Some((at, painted)) = place(node)
-            && inside(node, at)
+        if let Some((node, shown, _)) = outline
+            && !lists.contains_key(node)
+            && let Some((at, painted)) = place(*node)
+            && (painted || named(*node))
+            && inside(*node, at)
         {
-            mark(true, shown, Place::Whole(node), drawn_for(node, painted));
+            mark(true, *shown, Place::Whole(*node));
         }
-        let (marked, drawn_for) = marked.map_or((None, None), |(_, place, to)| (Some(place), to));
-        Released { seen, marked, drawn_for }
+        let outlined = outline.map(|(node, _, name)| (*node, name.clone()));
+        Released { seen, marked: marked.map(|(_, place)| place), outlined }
     }
 
     /// A place among the rows, tabs or items there are now. One that has gone, or a slot between ones

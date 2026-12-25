@@ -266,7 +266,7 @@ index 4b6d7ecac7..bf136d8ac5 100644
          let client = self.borrow().client.clone();
          client.settle_file_drop(&self.0, taken);
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/client.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/client.rs
-index 6649e20a5d..71aba5f80b 100644
+index 6649e20a5d..8b55cdab66 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/client.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/client.rs
 @@ -60,10 +60,10 @@ use crate::linux::{
@@ -284,7 +284,7 @@ index 6649e20a5d..71aba5f80b 100644
      WindowVisibility, point, px,
  };
  use gpui_wgpu::{CompositorGpuHint, GpuContext};
-@@ -158,6 +158,40 @@ pub struct Xdnd {
+@@ -158,6 +158,41 @@ pub struct Xdnd {
      drag_type: u32,
      retrieved: bool,
      position: Point<Pixels>,
@@ -297,8 +297,9 @@ index 6649e20a5d..71aba5f80b 100644
 +    action: Option<FileDropAction>,
 +    /// What the source last heard a drop does.
 +    told: Option<FileDropAction>,
-+    /// The window has heard that the drop is to copy, as [`FileDropEvent::Modifiers`] says it.
-+    copies: bool,
++    /// Whether the window heard that the drop is to copy, as [`FileDropEvent::Modifiers`] says it.
++    /// `None` until this drag has said it: the window still goes by what the one before said.
++    copies: Option<bool>,
 +}
 +
 +impl Xdnd {
@@ -319,13 +320,13 @@ index 6649e20a5d..71aba5f80b 100644
 +            control: copies,
 +            ..Modifiers::default()
 +        };
-+        (std::mem::replace(&mut self.copies, copies) != copies)
++        (self.copies.replace(copies) != Some(copies))
 +            .then_some(PlatformInput::FileDrop(FileDropEvent::Modifiers(modifiers)))
 +    }
  }
  
  #[derive(Debug)]
-@@ -278,6 +312,22 @@ impl X11ClientStatePtr {
+@@ -278,6 +313,22 @@ impl X11ClientStatePtr {
          state.cursor_styles.remove(&x_window);
      }
  
@@ -348,7 +349,7 @@ index 6649e20a5d..71aba5f80b 100644
      pub fn update_ime_position(&self, bounds: Bounds<Pixels>) {
          let Some(client) = self.get_client() else {
              return;
-@@ -987,26 +1037,37 @@ impl X11Client {
+@@ -987,26 +1038,37 @@ impl X11Client {
                          )
                          .log_err();
                      }
@@ -393,7 +394,7 @@ index 6649e20a5d..71aba5f80b 100644
                      window
                          .handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
                      self.0.borrow_mut().xdnd_state = Xdnd::default();
-@@ -2597,6 +2658,25 @@ fn check_gtk_frame_extents_supported(
+@@ -2597,6 +2659,25 @@ fn check_gtk_frame_extents_supported(
      supported_atom_ids.contains(&atoms._GTK_FRAME_EXTENTS)
  }
  
@@ -419,7 +420,7 @@ index 6649e20a5d..71aba5f80b 100644
  fn xdnd_is_atom_supported(atom: u32, atoms: &XcbAtoms) -> bool {
      atom == atoms.TEXT
          || atom == atoms.STRING
-@@ -2639,12 +2719,13 @@ fn xdnd_send_finished(
+@@ -2639,12 +2720,13 @@ fn xdnd_send_finished(
      atoms: &XcbAtoms,
      source: xproto::Window,
      target: xproto::Window,
@@ -434,7 +435,7 @@ index 6649e20a5d..71aba5f80b 100644
          sequence: 0,
          response_type: xproto::CLIENT_MESSAGE_EVENT,
      };
-@@ -3220,6 +3301,35 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
+@@ -3220,6 +3302,36 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
  mod tests {
      use super::*;
  
@@ -450,6 +451,7 @@ index 6649e20a5d..71aba5f80b 100644
 +            ..Xdnd::default()
 +        };
 +        assert_eq!(drag.does(), FileDropAction::Copy, "a window that takes no moves");
++        assert_eq!(copies(&mut drag), Some(false), "not what the last drag asked for");
 +        assert_eq!(copies(&mut drag), None);
 +
 +        drag.takes_moves = true;
@@ -698,7 +700,7 @@ index 85d9b0170d..ca8e1f71f9 100644
      fn start_window_resize(&self, _edge: ResizeEdge) {}
      fn set_exclusive_zone(&self, _zone: Pixels) {}
 diff --git a/crates/nd-gpui/vendor/gpui-fast/src/window.rs b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
-index aa5a22d8d7..7d4d6354e8 100644
+index aa5a22d8d7..2e8275e4a7 100644
 --- a/crates/nd-gpui/vendor/gpui-fast/src/window.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
 @@ -3434,6 +3434,13 @@ impl Window {
@@ -707,7 +709,7 @@ index aa5a22d8d7..7d4d6354e8 100644
  
 +    /// What a drop where the files over this window are now does, whatever keys are held, or `None`
 +    /// where the keys decide. The pointer and the source show it. A window that takes no file moves
-+    /// always copies, and one drag's action is not the next one's (Wayland and Windows).
++    /// always copies, and one drag's action is not the next one's (Wayland, X11 and Windows).
 +    pub fn set_file_drop_action(&self, action: Option<crate::FileDropAction>) {
 +        self.platform_window.set_file_drop_action(action);
 +    }

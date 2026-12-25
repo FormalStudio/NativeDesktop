@@ -124,8 +124,16 @@ pub struct Dropped {
     pub local: Point,
     pub source_window: WindowId,
     pub slot: Option<DropSlot>,
+    /// The name the target goes by ([`Div::drop_destination`](crate::Div::drop_destination)): what
+    /// was outlined, so drop there. `None` for a drop on one of its items, which `slot` names.
+    pub destination: Option<SharedString>,
     /// Held at the release.
     pub modifiers: KeyModifiers,
+    /// What the other app that the files come from agreed to: `Copy` where it lets them only be
+    /// copied, whatever the target's [`drop_action`](crate::Div::drop_action) says, and in a window
+    /// that does not [take file moves](crate::WindowOptions::takes_file_moves). `None` for a drag of
+    /// this app's own.
+    pub action: Option<DropAction>,
 }
 
 /// What the app that dropped files hears of them: that they were taken, or, once every copy of this
@@ -429,6 +437,8 @@ pub(crate) struct Session {
     unseen: u8,
     /// Where the pointer was, in screen points, as what is under it began to change.
     rest: Option<Point>,
+    /// What is outlined as a whole, and its name.
+    outline: Option<(WindowId, NodeId, Option<SharedString>)>,
 }
 
 /// Whether a pointer that went from `a` to `b` can be a hand at rest.
@@ -467,6 +477,7 @@ impl App {
             stale: false,
             unseen: 0,
             rest: None,
+            outline: None,
         });
     }
 
@@ -530,6 +541,12 @@ impl App {
             if look || hit.map(|h| h.1) != self.drag.as_ref().and_then(|s| s.over).map(|o| o.1) {
                 self.hover(hit, if scrolled { Look::Scrolled } else { Look::Laid });
             }
+        }
+        // The target can have another name since the pointer came over it.
+        if let Some((window, node, name)) = self.drag.as_ref().and_then(|s| s.outline.clone())
+            && self.destination(window, node, None) != name
+        {
+            self.outline(Some((window, node)));
         }
         let delay = self.backend.spring_load_delay();
         let Some(session) = self.drag.as_mut().filter(|s| s.unmoved.is_none()) else { return };
@@ -613,17 +630,17 @@ impl App {
         let tree_of = |node: NodeId| {
             self.windows.iter().find_map(|(w, s)| s.tree.as_ref().filter(|t| !t.gone(node)).map(|tree| (*w, tree)))
         };
-        let same = |node: NodeId| {
-            release.drawn_for.as_ref().is_none_or(|drawn| {
-                tree_of(node).is_some_and(|(_, tree)| tree.drop_destination(node).as_ref() == Some(drawn))
-            })
-        };
         let node = under.as_ref().map(|(_, node, _)| *node);
-        let marked = release.marked.map(|(node, slot)| (node, slot, same(node)));
-        let seen = release.seen.into_iter().find(|(seen, _)| Some(*seen) == node);
-        if let Some((node, slot, same)) = seen.map(|(node, slot)| (node, slot, true)).or(marked) {
+        if let Some((node, slot)) = release.seen.into_iter().find(|(seen, _)| Some(*seen) == node).or(release.marked) {
+            // An item is itself wherever its list leads.
+            let whole = slot.as_ref().is_none_or(|slot| slot.on.is_none());
+            let outlined = release.outlined.filter(|(outlined, _)| whole && *outlined == node);
             return match tree_of(node) {
-                Some((w, tree)) if same && !tree.refuses(node, item, slot.as_ref()) => {
+                Some((w, tree))
+                    if outlined.is_none_or(|(_, name)| name == tree.drop_destination(node))
+                        && tree.accepts(node, &item.kind)
+                        && !tree.refuses(node, item, slot.as_ref()) =>
+                {
                     Ok((Some((w, node, slot)), true))
                 }
                 _ => Err(()),
@@ -633,6 +650,12 @@ impl App {
             Some((_, node, slot)) if slot.is_some() || tree_of(node).is_some_and(|(_, t)| t.outlines(node)) => Err(()),
             under => Ok((under, false)),
         }
+    }
+
+    /// What a drop on `node` calls the place it goes to.
+    fn destination(&self, window: WindowId, node: NodeId, slot: Option<&DropSlot>) -> Option<SharedString> {
+        let tree = self.windows.get(&window)?.tree.as_ref()?;
+        tree.drop_destination(node).filter(|_| slot.is_none_or(|slot| slot.on.is_none()))
     }
 
     /// Fixes the running drag on what its release drops on. Returns whether it is refused.
@@ -756,7 +779,10 @@ impl App {
         };
         let on = hit.ok().flatten().filter(|_| !refused).map(|(_, node, slot)| {
             let local = self.local(node, at);
-            let drop = Dropped { item, position: at, local, source_window: window, slot, modifiers };
+            let destination = self.destination(window, node, slot.as_ref());
+            let action = self.backend.agreed_action(window, modifiers);
+            let drop =
+                Dropped { item, position: at, local, source_window: window, slot, destination, modifiers, action };
             let held = DropHeld { drop, files: DropFiles::awaited() };
             self.events().push(node, Box::new(held.clone()));
             (node, held)
@@ -860,7 +886,9 @@ impl App {
                 local,
                 source_window: session.source_window,
                 slot: session.slot.clone(),
+                destination: self.destination(w, node, session.slot.as_ref()),
                 modifiers: session.modifiers,
+                action: session.external.then(|| self.backend.agreed_action(w, session.modifiers)).flatten(),
             };
             if session.external {
                 let answer = DropAnswer::new(Some((self.events().clone(), w, self.external_drags)));
@@ -946,6 +974,15 @@ impl App {
         self.events().push(session.source, Box::new(DragEnded { item: session.item, outcome }));
     }
 
+    /// Outlines what the drag would drop on as a whole, under the name it has now.
+    fn outline(&mut self, whole: Option<(WindowId, NodeId)>) {
+        let outline = whole.map(|(w, node)| (node, self.destination(w, node, None)));
+        self.backend.drop_outline(outline.clone());
+        if let Some(session) = self.drag.as_mut() {
+            session.outline = whole.zip(outline).map(|((w, _), (node, name))| (w, node, name));
+        }
+    }
+
     /// Moves the hover to `hit` (window, target, position, local), reporting the exit from the
     /// old target and the entry or move over the new one.
     fn hover(&mut self, hit: Option<(WindowId, NodeId, Point, Point)>, look: Look) {
@@ -967,11 +1004,7 @@ impl App {
             slot.as_ref().is_none_or(|s| s.on.is_none())
                 && self.windows.get(w).and_then(|s| s.tree.as_ref()).is_some_and(|t| t.outlines(*n))
         });
-        let outline = whole.and_then(|(w, node)| {
-            let tree = self.windows.get(&w)?.tree.as_ref()?;
-            Some((node, tree.drop_destination(node)?))
-        });
-        self.backend.drop_outline(outline);
+        self.outline(whole);
         let action = onto.and_then(|(w, n)| {
             let tree = self.windows.get(&w)?.tree.as_ref()?;
             Some((w, tree.drop_action(n, &item, slot.as_ref())?))

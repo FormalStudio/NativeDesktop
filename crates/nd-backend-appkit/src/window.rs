@@ -61,8 +61,9 @@ pub trait KeyRouter {
     }
     /// They left it again.
     fn files_left(&self) {}
-    /// Files dropped onto the window, at `at` in window points from the top left.
-    fn files_dropped(&self, _paths: Vec<std::path::PathBuf>, _at: (f32, f32)) {}
+    /// Files dropped onto the window, at `at` in window points from the top left. `agreed` is what
+    /// AppKit told the app they come from.
+    fn files_dropped(&self, _paths: Vec<std::path::PathBuf>, _at: (f32, f32), _agreed: nd_ui::DropAction) {}
     /// An nd drag is over the window at `at` (window points from the top left), or left it.
     /// Returns whether a target there takes it.
     fn drag_over(&self, _at: Option<(f32, f32)>) -> bool {
@@ -296,7 +297,11 @@ impl NdWindow {
     fn drop_files(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
         let paths = dropped_files(sender);
         let Some(router) = self.router().filter(|_| !paths.is_empty()) else { return false };
-        router.files_dropped(paths, self.drag_point(sender));
+        let agreed = match file_operation(router.drop_action(), sender.draggingSourceOperationMask()) {
+            NSDragOperation::Copy => nd_ui::DropAction::Copy,
+            _ => nd_ui::DropAction::Move,
+        };
+        router.files_dropped(paths, self.drag_point(sender), agreed);
         true
     }
 

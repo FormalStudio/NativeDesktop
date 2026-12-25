@@ -406,9 +406,14 @@ pub struct RowDropped<K> {
     /// ([`List::drop_on`]) has the slot before that row.
     pub index: usize,
     pub item: nd_ui::DragItem,
+    /// The list's [`List::drop_destination`] for a drop on no row; see
+    /// [`Dropped::destination`](nd_ui::Dropped::destination).
+    pub destination: Option<SharedString>,
     /// Held at the release: Control (Option on macOS) asks for a copy, Shift (Command on macOS)
     /// for a move.
     pub modifiers: nd_gesture::KeyModifiers,
+    /// See [`Dropped::action`](nd_ui::Dropped::action).
+    pub action: Option<nd_ui::DropAction>,
     /// From the list's top-left.
     pub local: nd_core::Point,
 }
@@ -1468,7 +1473,15 @@ fn row_dropped<K: RowKey>(state: &ListState<K>, e: &nd_ui::Dropped) -> Option<Ro
         _ => None,
     };
     let index = e.slot.as_ref().map_or_else(|| state.len(), |slot| slot.index);
-    Some(RowDropped { key, index, item: e.item.clone(), modifiers: e.modifiers, local: e.local })
+    Some(RowDropped {
+        destination: e.destination.clone().filter(|_| key.is_none()),
+        key,
+        index,
+        item: e.item.clone(),
+        modifiers: e.modifiers,
+        action: e.action,
+        local: e.local,
+    })
 }
 
 impl<K: RowKey> Styled for List<K> {

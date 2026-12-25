@@ -70,11 +70,11 @@ tab strips have `refuses_drops` too, with the row or slot the drag is on.
 What comes under a pointer at rest, because rows were added or the page changed, takes a drop only
 once the window shows it outlined. A release before that does nothing.
 
-A release can also fall between a change and the frame that shows it. The outlined target still takes
-the drop when the change was elsewhere. When the target's own view was rendered again, nd cannot tell
-whether its handler leads to the same place, so the drop does nothing unless the target says where it
-goes: `.drop_destination(path)` on the view of a folder, on an element or a list. With the same name
-as the one outlined the drop lands. Take the destination in the handler from that same render.
+A release can also fall between a change in the window and the frame that shows it. nd cannot tell
+whether the outlined target still leads to the same place, so the drop does nothing unless the target
+says where it goes: `.drop_destination(path)` on the view of a folder, on an element or a list. While
+the name is the one outlined, the drop lands. In the handler, drop into `e.destination`, which is that
+name. Never look up the folder the window is in: it can have changed since the user saw the outline.
 
 Files dragged in from a file manager are a `DragItem` of kind `DragItem::FILES` whose `ids` are the
 paths, so a target taking `DragItem::FILES` takes them with the same hover and the same `Dropped`.
@@ -97,15 +97,16 @@ lets its files be copied gives. The other app may delete files it hears were mov
 only once `answer.taken()` is called: call it when your move is done, and drop the answer when the
 files stay or you copied them on your own account. A target that does the same whatever keys are
 held says so: `.drop_action(|item| Some(DropAction::Move))` on a trash. The pointer and the other
-app then show a move under Control too, and `modifiers` hold no Control. `None` leaves it to the
-keys. Lists, source lists and tab strips have `drop_action` too, with the row or slot the drag is
-on. The other app never hears of a move when something of the drop was left out. No answer within
-ten seconds counts as files that stayed, and so does a drop that only `FileDrop` or a text area
-heard of. A plain `.on_drop` handler takes the files by running. Without `takes_file_moves()` a drop
-on Linux and Windows is always a copy to the other app, and its `modifiers` are empty. On Windows
-and X11 the other app sees the move while the files are dragged and hears after the drop that it has
-nothing to delete, whatever the answer. On macOS a target that moves shows it in any window, except
-while Option is held: AppKit then allows nothing but a copy.
+app then show a move under Control too. `None` leaves it to the keys. `e.action` says what was
+agreed: it is `Copy` where the source lets its files only be copied, and a trash then leaves them
+where they are and calls `cx.decline_drop()`. Lists, source lists and tab strips have `drop_action`
+too, with the row or slot the drag is on. The other app never hears of a move when something of the
+drop was left out. No answer within ten seconds counts as files that stayed, and so does a drop that
+only `FileDrop` or a text area heard of. A plain `.on_drop` handler takes the files by running.
+Without `takes_file_moves()` a drop on Linux and Windows is always a copy to the other app, and its
+`modifiers` are empty. On Windows and X11 the other app sees the move while the files are dragged
+and hears after the drop that it has nothing to delete, whatever the answer. On macOS a target that
+moves shows it in any window, except while Option is held: AppKit then allows nothing but a copy.
 
 Lists, source lists and tab strips take drops on their parts. A list's drop names the row under
 the pointer (see [virtualization](virtualization.md)). `source_list(..).drops_onto_rows()` lands

@@ -1056,6 +1056,9 @@ impl Inner {
         };
         let any: AnyWindowHandle = handle.into();
         self.backend.set_window_handle(id, any);
+        if takes_file_moves {
+            self.backend.state.borrow_mut().moves_files.insert(any);
+        }
         let weak = Rc::downgrade(self);
         let weak_appearance = weak.clone();
         let weak_close = weak.clone();
@@ -2189,10 +2192,13 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                 }
                 let external = std::mem::take(&mut *backend.external_drag.borrow_mut());
                 let window = external.over.unwrap_or(id);
+                // The keys can have changed since the pointer last moved.
+                let modifiers = crate::gestures::key_modifiers(&event.modifiers);
                 let at = point_of(event.position);
                 let listener = backend.state.borrow().file_drop_listener.clone();
                 let settled = backend.settled_drops.clone();
                 backend.defer(move |app| {
+                    app.set_drag_modifiers(modifiers);
                     if let Some((w, p, _)) = external.moved {
                         app.drag_moved(w, p);
                     }

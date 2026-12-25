@@ -28,6 +28,7 @@ use nd_theme::{NativeTheme, Scheme, Theme, ThemeRefinement, ThemeRegistry};
 use nd_ui::backend::{AvailableSpace, Backend, Constraint, NodeKind, Props, PropsPatch, SurfaceOp};
 use nd_ui::events::EventQueue;
 use nd_ui::overlay::Overlay;
+use nd_ui::prelude::SharedString;
 use nd_ui::surface::NativeSurface;
 use nd_ui::{
     Button, ButtonProps, DivProps, OverlayProps, RootProps, SurfaceProps, WindowControls, WindowControlsProps,
@@ -197,6 +198,8 @@ struct State {
     drop_ring: Option<Retained<NSView>>,
     /// What a drop where the drag is does, where the target there says it.
     drop_action: Option<(WindowId, nd_ui::DropAction)>,
+    /// What was agreed for the last files dropped.
+    agreed_action: Option<nd_ui::DropAction>,
     windows: HashMap<WindowId, WindowRecord>,
     open: Option<WindowId>,
     events: EventQueue,
@@ -272,6 +275,7 @@ impl AppKitBackend {
                 nodes: HashMap::new(),
                 drop_ring: None,
                 drop_action: None,
+                agreed_action: None,
                 windows: HashMap::new(),
                 open: None,
                 events: EventQueue::default(),
@@ -349,6 +353,12 @@ impl AppKitBackend {
     /// What a drop where the drag over `window` is does, where the target there says it.
     pub(crate) fn drop_action_in(&self, window: WindowId) -> Option<nd_ui::DropAction> {
         self.0.try_borrow().ok()?.drop_action.filter(|(over, _)| *over == window).map(|(_, action)| action)
+    }
+
+    pub(crate) fn agree(&self, action: nd_ui::DropAction) {
+        if let Ok(mut state) = self.0.try_borrow_mut() {
+            state.agreed_action = Some(action);
+        }
     }
 
     /// The scroll views of `overflow_*_scroll()` divs, by node, oldest first.
@@ -1861,7 +1871,11 @@ impl Backend for AppKitBackend {
         }
     }
 
-    fn drop_outline(&mut self, node: Option<(NodeId, nd_ui::backend::DropDestination)>) {
+    fn agreed_action(&self, _window: WindowId, _modifiers: nd_ui::KeyModifiers) -> Option<nd_ui::DropAction> {
+        self.0.try_borrow().ok()?.agreed_action
+    }
+
+    fn drop_outline(&mut self, node: Option<(NodeId, Option<SharedString>)>) {
         let Ok(mut state) = self.0.try_borrow_mut() else { return };
         if let Some(ring) = state.drop_ring.take() {
             ring.removeFromSuperview();

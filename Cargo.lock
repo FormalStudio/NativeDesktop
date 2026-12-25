@@ -5478,6 +5478,7 @@ dependencies = [
  "gpui-pre-linux",
  "gpui-pre-platform",
  "gpui-pre-wgpu",
+ "ndshell",
  "raw-window-handle",
  "taffy",
  "wayland-client",

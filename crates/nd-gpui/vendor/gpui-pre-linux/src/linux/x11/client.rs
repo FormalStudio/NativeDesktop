@@ -166,8 +166,9 @@ pub struct Xdnd {
     action: Option<FileDropAction>,
     /// What the source last heard a drop does.
     told: Option<FileDropAction>,
-    /// The window has heard that the drop is to copy, as [`FileDropEvent::Modifiers`] says it.
-    copies: bool,
+    /// Whether the window heard that the drop is to copy, as [`FileDropEvent::Modifiers`] says it.
+    /// `None` until this drag has said it: the window still goes by what the one before said.
+    copies: Option<bool>,
 }
 
 impl Xdnd {
@@ -188,7 +189,7 @@ impl Xdnd {
             control: copies,
             ..Modifiers::default()
         };
-        (std::mem::replace(&mut self.copies, copies) != copies)
+        (self.copies.replace(copies) != Some(copies))
             .then_some(PlatformInput::FileDrop(FileDropEvent::Modifiers(modifiers)))
     }
 }
@@ -3272,6 +3273,7 @@ mod tests {
             ..Xdnd::default()
         };
         assert_eq!(drag.does(), FileDropAction::Copy, "a window that takes no moves");
+        assert_eq!(copies(&mut drag), Some(false), "not what the last drag asked for");
         assert_eq!(copies(&mut drag), None);
 
         drag.takes_moves = true;

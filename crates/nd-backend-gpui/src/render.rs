@@ -17,11 +17,11 @@ use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, AnyElement, App, Bounds, ContentMask, Decorations, ElementId, FontFeatures, FontWeight, GlobalElementId,
     Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Refineable, StatefulInteractiveElement, StyleRefinement, Styled, WindowControlArea, div, px,
+    Pixels, Refineable, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, WindowControlArea, div, px,
 };
 use nd_theme::color::{over, with_alpha};
 use nd_theme::{Ground, Preset, Theme, ThemeRefinement, ThemeRegistry};
-use nd_ui::backend::{DropDestination, NodeKind};
+use nd_ui::backend::NodeKind;
 use nd_ui::overlay::Overlay;
 use nd_ui::semantics::{Paint, PaintKind};
 use nd_ui::surface::NativeSurface;
@@ -77,10 +77,10 @@ pub(crate) struct Layouts {
     /// asked for. Splits, panes, header rows and scroll extents are built from the last frame's
     /// layout, so a frame that changes the layout still shows them where they were.
     pub settling: bool,
-    /// The element a drag would drop on as a whole, and where that goes.
-    pub outlined: Option<(NodeId, DropDestination)>,
+    /// The element a drag would drop on as a whole, and its name for where that goes.
+    pub outlined: Option<(NodeId, Option<SharedString>)>,
     /// The one a paint outlined.
-    pub outline_shown: Option<(NodeId, Shown, DropDestination)>,
+    pub outline_shown: Option<(NodeId, Shown, Option<SharedString>)>,
     /// What the screen showed at the release of a drag that nd has yet to hear of. No frame of nd's
     /// runs until then: it would scroll, open or replace what the drop is on.
     pub release: Option<Released>,
@@ -182,8 +182,8 @@ pub(crate) struct Released {
     pub seen: Vec<Place>,
     /// What was marked.
     pub marked: Option<Place>,
-    /// Where that was drawn as going, in a window that has changed since.
-    pub drawn_for: Option<DropDestination>,
+    /// The element outlined, and the name it was drawn with.
+    pub outlined: Option<(NodeId, Option<SharedString>)>,
 }
 
 /// Somewhere to drop, by what is there rather than where that was.
@@ -383,8 +383,8 @@ impl gpui::Element for Tracked {
         if let Some(color) = self.ring {
             window.paint_quad(drop_ring(bounds, color, px(6.)));
             let mut laid = self.laid.borrow_mut();
-            let drawn_for = laid.outlined.clone().filter(|(node, _)| *node == self.node);
-            laid.outline_shown = drawn_for.map(|(node, to)| (node, laid.shown(window), to));
+            let outlined = laid.outlined.clone().filter(|(node, _)| *node == self.node);
+            laid.outline_shown = outlined.map(|(node, name)| (node, laid.shown(window), name));
         } else {
             self.laid.borrow_mut().outline_shown.take_if(|(shown, ..)| *shown == self.node);
         }

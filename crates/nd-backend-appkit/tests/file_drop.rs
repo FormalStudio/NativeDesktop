@@ -38,15 +38,17 @@ mod app {
         }
     }
 
-    struct Trash;
+    /// Logs what was agreed for the files it takes.
+    struct Trash(Rc<RefCell<Vec<Option<nd_ui::DropAction>>>>);
 
     impl Render for Trash {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let log = self.0.clone();
             div()
                 .size_full()
                 .accepts_drops([nd_ui::DragItem::FILES])
                 .drop_action(|_| Some(nd_ui::DropAction::Move))
-                .on_drop(|_: &nd_ui::Dropped, _, _| {})
+                .on_drop(move |e: &nd_ui::Dropped, _, _| log.borrow_mut().push(e.action))
         }
     }
 
@@ -103,12 +105,14 @@ mod app {
     pub fn run() -> ! {
         let mtm = MainThreadMarker::new().unwrap();
         let mut ids = Vec::new();
+        let agreed: Rc<RefCell<Vec<_>>> = Rc::default();
+        let trash = Trash(agreed.clone());
         let host = AppHost::new(|cx| {
             for title in ["First", "Second"] {
                 let handle = cx.open_window(WindowOptions::main(title).title(title), |_, cx| cx.new(|_| Empty));
                 ids.push(handle.id());
             }
-            ids.push(cx.open_window(WindowOptions::main("Trash"), |_, cx| cx.new(|_| Trash)).id());
+            ids.push(cx.open_window(WindowOptions::main("Trash"), |_, cx| cx.new(|_| trash)).id());
         });
         type Dropped = (WindowId, Vec<PathBuf>, (f32, f32));
         let drops: Rc<RefCell<Vec<Dropped>>> = Rc::default();
@@ -173,7 +177,11 @@ mod app {
                 };
                 check(operation == told, &format!("a target that moves, with {keys}, {step} ({operation:?})"));
             }
-            let _: () = unsafe { msg_send![&*trash, draggingExited: info] };
+            let _: bool = unsafe { msg_send![&*trash, performDragOperation: info] };
+            host.update(|app| app.drain_events());
+            let says = if told == NSDragOperation::Copy { nd_ui::DropAction::Copy } else { nd_ui::DropAction::Move };
+            let got = agreed.take();
+            check(got == [Some(says)], &format!("and with {keys} it hears what was agreed ({got:?})"));
         }
 
         let _ = std::fs::remove_file(&file);

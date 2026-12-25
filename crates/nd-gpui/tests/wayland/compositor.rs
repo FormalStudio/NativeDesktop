@@ -426,8 +426,8 @@ global! {
     };
     WlSeat => |seat| seat.capabilities(wl_seat::Capability::Pointer | wl_seat::Capability::Touch);
     XdgWmBase => |_base| {};
-    WlDataDeviceManager => |_manager| {};
     WlSubcompositor => |_subcompositor| {};
+    WlDataDeviceManager => |_manager| {};
 }
 
 macro_rules! requests {
@@ -484,8 +484,8 @@ requests! {
         _ => {}
     };
     WlDataDeviceManager, () => |state, _manager, request, _data, init| match request {
-        wl_data_device_manager::Request::GetDataDevice { id, .. } => state.data_devices.push(init.init(id, ())),
         wl_data_device_manager::Request::CreateDataSource { id } => drop(init.init(id, ())),
+        wl_data_device_manager::Request::GetDataDevice { id, .. } => state.data_devices.push(init.init(id, ())),
         _ => {}
     };
     WlDataOffer, () => |state, offer, request, _data, _init| match request {
