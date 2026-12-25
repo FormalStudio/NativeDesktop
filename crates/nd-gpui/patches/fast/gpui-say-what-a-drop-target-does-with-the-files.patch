@@ -1,5 +1,5 @@
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
-index 816ec144..5c48bb18 100644
+index 70752f2dce..8dd1c58bf0 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
 @@ -113,7 +113,7 @@ use crate::linux::{
@@ -95,10 +95,10 @@ index 816ec144..5c48bb18 100644
 +        data_offer.set_actions(actions, preferred);
 +    }
 +
-     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
-         let Some(startup_activation_token) = self.startup_activation_token.take() else {
-             return;
-@@ -1045,6 +1097,20 @@ impl WaylandClientStatePtr {
+     /// Whether a compositor lets this application set a selection now. A seat without a keyboard has
+     /// the pointer to go by.
+     fn has_selection_focus(&self) -> bool {
+@@ -1052,6 +1104,20 @@ impl WaylandClientStatePtr {
          client.borrow_mut().drag.settle(settles, taken);
      }
  
@@ -119,7 +119,7 @@ index 816ec144..5c48bb18 100644
      pub fn start_external_drag(
          &self,
          surface: &wl_surface::WlSurface,
-@@ -1568,6 +1634,7 @@ impl WaylandConnection {
+@@ -1575,6 +1641,7 @@ impl WaylandConnection {
                  modifiers: Modifiers::default(),
                  uri_read_generation: 0,
                  takes_moves: false,
@@ -127,7 +127,7 @@ index 816ec144..5c48bb18 100644
                  reading: None,
                  dropped: false,
                  left_out: 0,
-@@ -4031,12 +4098,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+@@ -4063,12 +4130,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                      );
                      let awaited = state.drag.awaited();
  
@@ -141,7 +141,7 @@ index 816ec144..5c48bb18 100644
  
                      let list = receive_offer(&data_offer, FILE_LIST_MIME_TYPE);
  
-@@ -4142,6 +4204,17 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
+@@ -4174,6 +4236,17 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
          let client = this.get_client();
          let mut state = client.borrow_mut();
  
@@ -159,7 +159,7 @@ index 816ec144..5c48bb18 100644
          if let wl_data_offer::Event::Action {
              dnd_action: WEnum::Value(action),
          } = event
-@@ -4571,6 +4644,7 @@ mod tests {
+@@ -4603,6 +4676,7 @@ mod tests {
              modifiers: Modifiers::default(),
              uri_read_generation: 0,
              takes_moves: false,
@@ -167,7 +167,7 @@ index 816ec144..5c48bb18 100644
              reading: None,
              dropped: false,
              left_out: 0,
-@@ -4750,6 +4824,48 @@ mod tests {
+@@ -4782,6 +4856,48 @@ mod tests {
          assert_eq!(heard(drag.handle_drop()), ["B held 1 2 copy"]);
      }
  
@@ -217,12 +217,12 @@ index 816ec144..5c48bb18 100644
      fn only_the_held_button_ends_a_press_on_the_frame() {
          let (left, right) = (MouseButton::Left, MouseButton::Right);
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
-index b4ecfcfc..317d8806 100644
+index 5676c87087..33f020dded 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
-@@ -7,7 +7,10 @@ use std::{
- use calloop::{LoopHandle, PostAction};
- use filedescriptor::Pipe;
+@@ -8,7 +8,10 @@ use calloop::{LoopHandle, PostAction};
+ use filedescriptor::{FileDescriptor, Pipe};
+ use futures::{FutureExt as _, future::Shared};
  use strum::IntoEnumIterator;
 -use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
 +use wayland_client::{
@@ -232,7 +232,7 @@ index b4ecfcfc..317d8806 100644
  use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
  
  use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
-@@ -58,6 +61,8 @@ impl ReceiveData for ZwpPrimarySelectionOfferV1 {
+@@ -65,6 +68,8 @@ impl ReceiveData for ZwpPrimarySelectionOfferV1 {
  pub(crate) struct DataOffer<T: ReceiveData> {
      pub inner: T,
      mime_types: Vec<String>,
@@ -241,7 +241,7 @@ index b4ecfcfc..317d8806 100644
  }
  
  impl<T: ReceiveData> DataOffer<T> {
-@@ -65,6 +70,7 @@ impl<T: ReceiveData> DataOffer<T> {
+@@ -72,6 +77,7 @@ impl<T: ReceiveData> DataOffer<T> {
          Self {
              inner: offer,
              mime_types: Vec::new(),
@@ -250,7 +250,7 @@ index b4ecfcfc..317d8806 100644
      }
  
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
-index 4b6d7eca..bf136d8a 100644
+index 4b6d7ecac7..bf136d8ac5 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
 @@ -2657,6 +2657,11 @@ impl PlatformWindow for WaylandWindow {
@@ -266,7 +266,7 @@ index 4b6d7eca..bf136d8a 100644
          let client = self.borrow().client.clone();
          client.settle_file_drop(&self.0, taken);
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/client.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/client.rs
-index 99b4f18b..35ff816c 100644
+index 6649e20a5d..71aba5f80b 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/client.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/client.rs
 @@ -60,10 +60,10 @@ use crate::linux::{
@@ -393,7 +393,7 @@ index 99b4f18b..35ff816c 100644
                      window
                          .handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
                      self.0.borrow_mut().xdnd_state = Xdnd::default();
-@@ -2596,6 +2657,25 @@ fn check_gtk_frame_extents_supported(
+@@ -2597,6 +2658,25 @@ fn check_gtk_frame_extents_supported(
      supported_atom_ids.contains(&atoms._GTK_FRAME_EXTENTS)
  }
  
@@ -419,7 +419,7 @@ index 99b4f18b..35ff816c 100644
  fn xdnd_is_atom_supported(atom: u32, atoms: &XcbAtoms) -> bool {
      atom == atoms.TEXT
          || atom == atoms.STRING
-@@ -2638,12 +2718,13 @@ fn xdnd_send_finished(
+@@ -2639,12 +2719,13 @@ fn xdnd_send_finished(
      atoms: &XcbAtoms,
      source: xproto::Window,
      target: xproto::Window,
@@ -434,7 +434,7 @@ index 99b4f18b..35ff816c 100644
          sequence: 0,
          response_type: xproto::CLIENT_MESSAGE_EVENT,
      };
-@@ -3219,6 +3300,35 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
+@@ -3220,6 +3301,35 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
  mod tests {
      use super::*;
  
@@ -471,7 +471,7 @@ index 99b4f18b..35ff816c 100644
      fn trackpad_xi2_scale_is_relative_to_the_previous_update() {
          let mut previous = 1.0;
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
-index 584f63f7..ceecc379 100644
+index 584f63f74d..ceecc37900 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
 @@ -49,6 +49,7 @@ x11rb::atom_manager! {
@@ -515,7 +515,7 @@ index 584f63f7..ceecc379 100644
          self.0.callbacks.borrow_mut().close = Some(callback);
      }
 diff --git a/crates/nd-gpui/vendor/gpui-fast-windows/src/window.rs b/crates/nd-gpui/vendor/gpui-fast-windows/src/window.rs
-index b27aa389..ae00e334 100644
+index b27aa3891e..ae00e33458 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-windows/src/window.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-windows/src/window.rs
 @@ -93,6 +93,46 @@ pub struct WindowsWindowState {
@@ -670,10 +670,10 @@ index b27aa389..ae00e334 100644
              ScreenToClient(self.0.hwnd, &mut cursor_position)
                  .ok()
 diff --git a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
-index c013a18b..83a555c6 100644
+index 85d9b0170d..ca8e1f71f9 100644
 --- a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
-@@ -818,6 +818,15 @@ pub enum TitlebarGesture {
+@@ -824,6 +824,15 @@ pub enum TitlebarGesture {
      MiddleClick,
  }
  
@@ -689,7 +689,7 @@ index c013a18b..83a555c6 100644
  /// Which part of the window to resize
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  pub enum ResizeEdge {
-@@ -1471,6 +1480,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -1477,6 +1486,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
          false
      }
      fn set_takes_file_moves(&self, _takes: bool) {}
@@ -698,7 +698,7 @@ index c013a18b..83a555c6 100644
      fn start_window_resize(&self, _edge: ResizeEdge) {}
      fn set_exclusive_zone(&self, _zone: Pixels) {}
 diff --git a/crates/nd-gpui/vendor/gpui-fast/src/window.rs b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
-index aa5a22d8..7d4d6354 100644
+index aa5a22d8d7..7d4d6354e8 100644
 --- a/crates/nd-gpui/vendor/gpui-fast/src/window.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
 @@ -3434,6 +3434,13 @@ impl Window {

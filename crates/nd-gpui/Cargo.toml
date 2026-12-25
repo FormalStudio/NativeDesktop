@@ -77,6 +77,11 @@ name = "x11_file_drag"
 path = "tests/x11/file_drag.rs"
 required-features = ["platform"]
 
+[[test]]
+name = "clipboard"
+path = "tests/wayland/clipboard.rs"
+required-features = ["platform"]
+
 # A bare GPUI window with no nd code: the e1504g baseline (docs/plan/baselines.md).
 [[example]]
 name = "raw_window"

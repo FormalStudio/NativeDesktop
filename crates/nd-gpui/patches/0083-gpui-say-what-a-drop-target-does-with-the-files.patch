@@ -8,10 +8,10 @@ moves offers the move alone. Windows and X11 reported a copy whatever the window
 the target and the keys too.
 
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index b8f279ced1..1190ebc0fe 100644
+index f334a67479..56022723c5 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -821,6 +821,15 @@ pub enum TitlebarGesture {
+@@ -827,6 +827,15 @@ pub enum TitlebarGesture {
      MiddleClick,
  }
  
@@ -27,7 +27,7 @@ index b8f279ced1..1190ebc0fe 100644
  /// Which part of the window to resize
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  pub enum ResizeEdge {
-@@ -1462,6 +1471,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -1468,6 +1477,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
          false
      }
      fn set_takes_file_moves(&self, _takes: bool) {}
@@ -54,7 +54,7 @@ index 7d941d43fa..fef7b40ffc 100644
      /// delete what it hears was moved, and hears it only of files that were.
      pub fn settle_file_drop(&self, taken: bool) {
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index 770a8f9e0e..7b57f412d8 100644
+index a24085eced..23a1cd181b 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
 @@ -112,7 +112,7 @@ use crate::linux::{
@@ -150,10 +150,10 @@ index 770a8f9e0e..7b57f412d8 100644
 +        data_offer.set_actions(actions, preferred);
 +    }
 +
-     fn consume_startup_activation_token(&mut self, surface: &wl_surface::WlSurface) {
-         let Some(startup_activation_token) = self.startup_activation_token.take() else {
-             return;
-@@ -1068,6 +1120,20 @@ impl WaylandClientStatePtr {
+     /// Whether a compositor lets this application set a selection now. A seat without a keyboard has
+     /// the pointer to go by.
+     fn has_selection_focus(&self) -> bool {
+@@ -1075,6 +1127,20 @@ impl WaylandClientStatePtr {
          client.borrow_mut().drag.settle(settles, taken);
      }
  
@@ -174,7 +174,7 @@ index 770a8f9e0e..7b57f412d8 100644
      pub fn start_external_drag(
          &self,
          surface: &wl_surface::WlSurface,
-@@ -1588,6 +1654,7 @@ impl WaylandConnection {
+@@ -1595,6 +1661,7 @@ impl WaylandConnection {
                  modifiers: Modifiers::default(),
                  uri_read_generation: 0,
                  takes_moves: false,
@@ -182,7 +182,7 @@ index 770a8f9e0e..7b57f412d8 100644
                  reading: None,
                  dropped: false,
                  left_out: 0,
-@@ -4034,12 +4101,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+@@ -4066,12 +4133,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                      );
                      let awaited = state.drag.awaited();
  
@@ -196,7 +196,7 @@ index 770a8f9e0e..7b57f412d8 100644
  
                      let list = receive_offer(&data_offer, FILE_LIST_MIME_TYPE);
  
-@@ -4145,6 +4207,17 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
+@@ -4177,6 +4239,17 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
          let client = this.get_client();
          let mut state = client.borrow_mut();
  
@@ -214,7 +214,7 @@ index 770a8f9e0e..7b57f412d8 100644
          if let wl_data_offer::Event::Action {
              dnd_action: WEnum::Value(action),
          } = event
-@@ -4574,6 +4647,7 @@ mod tests {
+@@ -4606,6 +4679,7 @@ mod tests {
              modifiers: Modifiers::default(),
              uri_read_generation: 0,
              takes_moves: false,
@@ -222,7 +222,7 @@ index 770a8f9e0e..7b57f412d8 100644
              reading: None,
              dropped: false,
              left_out: 0,
-@@ -4753,6 +4827,48 @@ mod tests {
+@@ -4785,6 +4859,48 @@ mod tests {
          assert_eq!(heard(drag.handle_drop()), ["B held 1 2 copy"]);
      }
  
@@ -272,12 +272,12 @@ index 770a8f9e0e..7b57f412d8 100644
      fn only_the_held_button_ends_a_press_on_the_frame() {
          let (left, right) = (MouseButton::Left, MouseButton::Right);
 diff --git a/crates/gpui_linux/src/linux/wayland/clipboard.rs b/crates/gpui_linux/src/linux/wayland/clipboard.rs
-index b4ecfcfc75..317d880636 100644
+index 5676c87087..33f020dded 100644
 --- a/crates/gpui_linux/src/linux/wayland/clipboard.rs
 +++ b/crates/gpui_linux/src/linux/wayland/clipboard.rs
-@@ -7,7 +7,10 @@ use std::{
- use calloop::{LoopHandle, PostAction};
- use filedescriptor::Pipe;
+@@ -8,7 +8,10 @@ use calloop::{LoopHandle, PostAction};
+ use filedescriptor::{FileDescriptor, Pipe};
+ use futures::{FutureExt as _, future::Shared};
  use strum::IntoEnumIterator;
 -use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
 +use wayland_client::{
@@ -287,7 +287,7 @@ index b4ecfcfc75..317d880636 100644
  use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
  
  use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
-@@ -58,6 +61,8 @@ impl ReceiveData for ZwpPrimarySelectionOfferV1 {
+@@ -65,6 +68,8 @@ impl ReceiveData for ZwpPrimarySelectionOfferV1 {
  pub(crate) struct DataOffer<T: ReceiveData> {
      pub inner: T,
      mime_types: Vec<String>,
@@ -296,7 +296,7 @@ index b4ecfcfc75..317d880636 100644
  }
  
  impl<T: ReceiveData> DataOffer<T> {
-@@ -65,6 +70,7 @@ impl<T: ReceiveData> DataOffer<T> {
+@@ -72,6 +77,7 @@ impl<T: ReceiveData> DataOffer<T> {
          Self {
              inner: offer,
              mime_types: Vec::new(),
@@ -321,7 +321,7 @@ index eb7366d00a..69f6f532b7 100644
          let client = self.borrow().client.clone();
          client.settle_file_drop(&self.0, taken);
 diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
-index 2c15524e51..5929709f30 100644
+index 2670869b16..5649f0d096 100644
 --- a/crates/gpui_linux/src/linux/x11/client.rs
 +++ b/crates/gpui_linux/src/linux/x11/client.rs
 @@ -59,10 +59,10 @@ use crate::linux::{
@@ -448,7 +448,7 @@ index 2c15524e51..5929709f30 100644
                      window
                          .handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
                      self.0.borrow_mut().xdnd_state = Xdnd::default();
-@@ -2559,6 +2620,25 @@ fn check_gtk_frame_extents_supported(
+@@ -2560,6 +2621,25 @@ fn check_gtk_frame_extents_supported(
      supported_atom_ids.contains(&atoms._GTK_FRAME_EXTENTS)
  }
  
@@ -474,7 +474,7 @@ index 2c15524e51..5929709f30 100644
  fn xdnd_is_atom_supported(atom: u32, atoms: &XcbAtoms) -> bool {
      atom == atoms.TEXT
          || atom == atoms.STRING
-@@ -2601,12 +2681,13 @@ fn xdnd_send_finished(
+@@ -2602,12 +2682,13 @@ fn xdnd_send_finished(
      atoms: &XcbAtoms,
      source: xproto::Window,
      target: xproto::Window,
@@ -489,7 +489,7 @@ index 2c15524e51..5929709f30 100644
          sequence: 0,
          response_type: xproto::CLIENT_MESSAGE_EVENT,
      };
-@@ -3178,6 +3259,35 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
+@@ -3179,6 +3260,35 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
  mod tests {
      use super::*;
  

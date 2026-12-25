@@ -131,6 +131,17 @@ mod gate_m9_terminal {
             let _ = o.cx.update(|cx| handle.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx)));
         }
         settle_until(&mut o, "cat's echo", || session.screen_text() == "hi\nhi");
+        let paste = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" };
+        // One update, so the keys come before the clipboard's answer.
+        o.cx.update(|cx| {
+            cx.write_to_clipboard(nd_gpui::gpui::ClipboardItem::new_string("from elsewhere".into()));
+            for key in [paste, "space", "4", "enter"] {
+                let keystroke = Keystroke::parse(key).expect("keystroke");
+                let _ = handle.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx));
+            }
+        });
+        settle_until(&mut o, "the paste", || session.screen_text().contains("elsewhere 4"));
+        assert_eq!(session.screen_text(), "hi\nhi\nfrom elsewhere 4\nfrom elsewhere 4");
     }
 }
 

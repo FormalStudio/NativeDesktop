@@ -587,6 +587,12 @@ pub trait Platform: 'static {
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem>;
     fn write_to_clipboard(&self, item: ClipboardItem);
+    /// Writes to the clipboard and says whether it took the item. Wayland lets only the application
+    /// with the keyboard focus write.
+    fn try_write_to_clipboard(&self, item: ClipboardItem) -> bool {
+        self.write_to_clipboard(item);
+        true
+    }
 
     /// Reads the clipboard, resolving once its contents are available.
     ///
