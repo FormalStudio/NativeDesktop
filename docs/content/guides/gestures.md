@@ -70,6 +70,12 @@ tab strips have `refuses_drops` too, with the row or slot the drag is on.
 What comes under a pointer at rest, because rows were added or the page changed, takes a drop only
 once the window shows it outlined. A release before that does nothing.
 
+A release can also fall between a change and the frame that shows it. The outlined target still takes
+the drop when the change was elsewhere. When the target's own view was rendered again, nd cannot tell
+whether its handler leads to the same place, so the drop does nothing unless the target says where it
+goes: `.drop_destination(path)` on the view of a folder, on an element or a list. With the same name
+as the one outlined the drop lands. Take the destination in the handler from that same render.
+
 Files dragged in from a file manager are a `DragItem` of kind `DragItem::FILES` whose `ids` are the
 paths, so a target taking `DragItem::FILES` takes them with the same hover and the same `Dropped`.
 `left_out` counts what the other app dragged along that is no local file or has a name that is not

@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use nd_gpui::gpui::{SharedString, px};
-use nd_ui::backend::DropRelease;
+use nd_ui::backend::{DropDestination, DropRelease};
 use nd_ui::test_app::TestApp;
 use nd_ui::*;
 
@@ -974,6 +974,7 @@ fn a_release_lands_on_what_was_at_rest_under_the_pointer() {
             let release = DropRelease {
                 seen: vec![(node, Some(row("a2", 1)))],
                 marked: marked.map(|on| (rows, Some(row(on, 1)))),
+                ..Default::default()
             };
             cx.backend_mut().set_drop_release(release);
             let lands = over || marked.is_some();
@@ -1135,5 +1136,48 @@ fn a_target_is_outlined_only_while_it_takes_the_drop() {
         cx.held_files(Some(DragItem::new(DragItem::FILES, file)), |_| panic!("no other target gets them"));
         cx.drain_events();
         assert_eq!(cx.backend_mut().take_settled(), [taken], "{file}, known after the release");
+    }
+}
+
+/// A folder that is outlined, named or not.
+struct Named(Option<&'static str>);
+
+impl Render for Named {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let folder = div().id("folder").size_full().accepts_drops([DragItem::FILES]).outline_drops();
+        let folder = folder.on_drop(|_: &Dropped, _, _| ());
+        match self.0 {
+            Some(name) => folder.drop_destination(name),
+            None => folder,
+        }
+    }
+}
+
+/// A target marked in a window that changed since takes the drop if it still leads where it was drawn
+/// as leading.
+#[test]
+fn a_release_misses_a_target_that_leads_elsewhere_now() {
+    for (name, drawn_for, lands) in [
+        (Some("/a"), Some(DropDestination::Named("/a".into())), true),
+        (Some("/b"), Some(DropDestination::Named("/a".into())), false),
+        (None, Some(DropDestination::Named("/a".into())), false),
+        (None, Some(DropDestination::Built(u64::MAX)), false),
+        (Some("/b"), None, true),
+    ] {
+        let mut cx = TestApp::new();
+        let w = cx.open_window(SIZE, |_, cx| cx.new(|_| Named(name))).id();
+        cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
+        let at = Point { x: 5., y: 50. };
+        let folder = node(&cx, "folder");
+        cx.begin_external_drag(w, DragItem::new(DragItem::FILES, "/f"));
+        cx.drag_moved(w, at);
+        let what = format!("{name:?}, drawn for {drawn_for:?}");
+        cx.backend_mut().set_drop_release(DropRelease {
+            marked: Some((folder, None)),
+            drawn_for,
+            ..Default::default()
+        });
+        assert_eq!(cx.drag_released(w, at), lands, "{what}");
+        assert_eq!(cx.drag_refused(), !lands, "{what}: no drop on the window either");
     }
 }

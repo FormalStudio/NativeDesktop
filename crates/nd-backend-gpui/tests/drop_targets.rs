@@ -972,6 +972,133 @@ fn outlined_in(host: &GpuiHost, list: &ListState<u32>, kind: &str) -> Option<Str
     Some(list.items().get(row? - usize::from(kind == "source list"))?.to_string())
 }
 
+/// A line of text beside a folder, in a view of its own.
+struct Status(u32);
+
+impl Render for Status {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().h(px(24.)).child(format!("{} items", self.0))
+    }
+}
+
+/// An open folder that takes files as a whole, as an element or as a list.
+struct Open {
+    list: ListState<u32>,
+    as_list: bool,
+    path: &'static str,
+    named: bool,
+    /// Shown above the folder.
+    free: u32,
+    status: Entity<Status>,
+    log: Log,
+}
+
+impl Render for Open {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let (log, path) = (self.log.clone(), self.path);
+        let folder = match self.as_list {
+            true => {
+                let mut l = list("open", &self.list, |row: u32, _, _| div().h(px(24.)).child(format!("Row {row}")))
+                    .flex_1()
+                    .accepts_drops([DragItem::FILES])
+                    .drop_on(|_| false)
+                    .drops_into_list()
+                    .on_drop(move |_: &RowDropped<u32>, _, _| log.borrow_mut().push(path.into()));
+                if self.named {
+                    l = l.drop_destination(path);
+                }
+                l.into_any_element()
+            }
+            false => {
+                let mut d = div()
+                    .id("open")
+                    .flex_1()
+                    .accepts_drops([DragItem::FILES])
+                    .outline_drops()
+                    .on_drop(move |_: &Dropped, _, _| log.borrow_mut().push(path.into()));
+                if self.named {
+                    d = d.drop_destination(path);
+                }
+                d.into_any_element()
+            }
+        };
+        let title = div().h(px(24.)).child(format!("{path}, {} GB free", self.free));
+        v_flex().size_full().child(title).child(folder).child(self.status.clone())
+    }
+}
+
+/// A drop on a folder outlined on screen lands while a change waits to be drawn, unless the folder may
+/// be another one by then.
+fn a_drop_on_an_outline_lands_unless_its_folder_changed() {
+    #[derive(Clone, Copy, Debug)]
+    enum Change {
+        Beside,
+        Redrawn,
+        Moved,
+    }
+    let changes = [
+        (Change::Beside, true, true),
+        (Change::Beside, false, true),
+        (Change::Redrawn, true, true),
+        (Change::Redrawn, false, false),
+        (Change::Moved, true, false),
+        (Change::Moved, false, false),
+    ];
+    for (as_list, (change, named, lands)) in [false, true].into_iter().flat_map(|l| changes.map(|c| (l, c))) {
+        let what = format!("list: {as_list}, named: {named}, {change:?}");
+        let mut cx = headless();
+        let log = Log::default();
+        let l = log.clone();
+        let mut opened = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("open").size(size(px(240.), px(200.)));
+                let handle = app.open_window(options, |_, cx| {
+                    let status = cx.new(|_| Status(3));
+                    cx.new(|cx| {
+                        let mut state = ListState::new(cx);
+                        state.set_items(0..3, cx);
+                        Open { list: state, as_list, path: "/here", named, free: 9, status, log: l }
+                    })
+                });
+                opened = Some((handle.id(), handle.root().clone()));
+            })
+        });
+        let (window, view) = opened.expect("window");
+        frames(&mut cx, &host, 6);
+        let to = (40., 120.);
+        let list = host.read(|app| view.read(app).list.clone());
+        let mut r = Rig { cx, host, window, list, log, fallback: Rc::default(), over: Rc::default() };
+        r.drag_over(to);
+        assert!(r.host.backend().drop_mark().is_some_and(|(_, row)| row.is_none()), "{what}: outlined");
+
+        let handle = r.host.window_handle(window).expect("gpui window");
+        undrawn(&mut r.cx, |cx| {
+            r.host.update(cx, |app| {
+                view.update(app, |view, cx| match change {
+                    Change::Beside => view.status.update(cx, |status, cx| {
+                        status.0 += 1;
+                        cx.notify();
+                    }),
+                    Change::Redrawn => {
+                        view.free -= 1;
+                        cx.notify();
+                    }
+                    Change::Moved => {
+                        view.path = "/there";
+                        cx.notify();
+                    }
+                })
+            });
+            let position = point(px(to.0), px(to.1));
+            let event = PlatformInput::FileDrop(FileDropEvent::Submit { position });
+            let _ = handle.update(cx, |_, window, cx| window.dispatch_event(event, cx));
+        });
+        frames(&mut r.cx, &r.host, 3);
+        assert_eq!(r.take(), if lands { vec!["/here"] } else { vec![] }, "{what}");
+    }
+}
+
 /// Folders in each of the views that take drops, all taller than the window.
 struct Views {
     kind: &'static str,
@@ -1876,6 +2003,10 @@ fn main() {
         (
             "gpui_drops::a_drop_while_the_list_scrolls_goes_to_the_outlined_folder",
             a_drop_while_the_list_scrolls_goes_to_the_outlined_folder,
+        ),
+        (
+            "gpui_drops::a_drop_on_an_outline_lands_unless_its_folder_changed",
+            a_drop_on_an_outline_lands_unless_its_folder_changed,
         ),
         ("gpui_drops::a_drag_scrolls_a_source_list_in_every_look", a_drag_scrolls_a_source_list_in_every_look),
         (

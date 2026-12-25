@@ -547,8 +547,8 @@ impl Backend for TestBackend {
         self.drop_action = action.map(|(_, action)| action);
     }
 
-    fn drop_outline(&mut self, node: Option<NodeId>) {
-        self.outlined = node;
+    fn drop_outline(&mut self, node: Option<(NodeId, crate::backend::DropDestination)>) {
+        self.outlined = node.map(|(node, _)| node);
     }
 
     fn settle_file_drop(&mut self, _window: WindowId, taken: bool) {

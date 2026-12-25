@@ -204,6 +204,18 @@ pub struct DropRelease {
     pub seen: Vec<(NodeId, Option<crate::DropSlot>)>,
     /// Else the drop goes to this node, or this place in it: it was marked.
     pub marked: Option<(NodeId, Option<crate::DropSlot>)>,
+    /// What the node marked was drawn as taking its drops to, where its window has changed since. It
+    /// takes this one only if that is where it still takes them.
+    pub drawn_for: Option<DropDestination>,
+}
+
+/// Where a node takes what is dropped on it, to tell whether that is still what the screen shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DropDestination {
+    /// The app named it: [`Div::drop_destination`](crate::Div::drop_destination).
+    Named(nd_gpui::gpui::SharedString),
+    /// Only its handlers know, which were new in this build of the element.
+    Built(u64),
 }
 
 /// A window-level request from the app, outside any transaction.
@@ -391,8 +403,8 @@ pub trait Backend: Any {
     /// the keys decide, and once the drag is over.
     fn drop_action(&mut self, _action: Option<(WindowId, crate::DropAction)>) {}
 
-    /// Outlines `node`, which a drag would drop on as a whole, and nothing else.
-    fn drop_outline(&mut self, _node: Option<NodeId>) {}
+    /// Outlines the node, which a drag would drop on as a whole, and nothing else.
+    fn drop_outline(&mut self, _node: Option<(NodeId, DropDestination)>) {}
 
     /// What was marked on screen as the button of the drag being released went up, once. `None`
     /// where the release arrives with nothing drawn since, and is resolved where the pointer is.

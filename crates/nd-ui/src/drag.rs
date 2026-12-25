@@ -346,6 +346,8 @@ pub(crate) struct DragSpec {
     pub springs: bool,
     pub refuses: Option<Refuses>,
     pub action: Option<ActsOn>,
+    /// What the app calls the place a drop here goes to.
+    pub destination: Option<SharedString>,
     /// The backend outlines it while a drag would drop on it as a whole.
     pub outline: bool,
 }
@@ -611,11 +613,19 @@ impl App {
         let tree_of = |node: NodeId| {
             self.windows.iter().find_map(|(w, s)| s.tree.as_ref().filter(|t| !t.gone(node)).map(|tree| (*w, tree)))
         };
+        let same = |node: NodeId| {
+            release.drawn_for.as_ref().is_none_or(|drawn| {
+                tree_of(node).is_some_and(|(_, tree)| tree.drop_destination(node).as_ref() == Some(drawn))
+            })
+        };
         let node = under.as_ref().map(|(_, node, _)| *node);
+        let marked = release.marked.map(|(node, slot)| (node, slot, same(node)));
         let seen = release.seen.into_iter().find(|(seen, _)| Some(*seen) == node);
-        if let Some((node, slot)) = seen.or(release.marked) {
+        if let Some((node, slot, same)) = seen.map(|(node, slot)| (node, slot, true)).or(marked) {
             return match tree_of(node) {
-                Some((w, tree)) if !tree.refuses(node, item, slot.as_ref()) => Ok((Some((w, node, slot)), true)),
+                Some((w, tree)) if same && !tree.refuses(node, item, slot.as_ref()) => {
+                    Ok((Some((w, node, slot)), true))
+                }
                 _ => Err(()),
             };
         }
@@ -957,7 +967,11 @@ impl App {
             slot.as_ref().is_none_or(|s| s.on.is_none())
                 && self.windows.get(w).and_then(|s| s.tree.as_ref()).is_some_and(|t| t.outlines(*n))
         });
-        self.backend.drop_outline(whole.map(|(_, node)| node));
+        let outline = whole.and_then(|(w, node)| {
+            let tree = self.windows.get(&w)?.tree.as_ref()?;
+            Some((node, tree.drop_destination(node)?))
+        });
+        self.backend.drop_outline(outline);
         let action = onto.and_then(|(w, n)| {
             let tree = self.windows.get(&w)?.tree.as_ref()?;
             Some((w, tree.drop_action(n, &item, slot.as_ref())?))

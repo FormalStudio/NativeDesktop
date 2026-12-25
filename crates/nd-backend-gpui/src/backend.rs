@@ -12,7 +12,7 @@ use nd_core::platform::Feature;
 use nd_core::{NodeId, Point, Rect, Size, WindowId};
 use nd_gpui::gpui::{self, AnyWindowHandle, AsyncApp};
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
-use nd_ui::backend::{Backend, Constraint, DropRelease, NodeKind, Props, PropsPatch, SurfaceOp};
+use nd_ui::backend::{Backend, Constraint, DropDestination, DropRelease, NodeKind, Props, PropsPatch, SurfaceOp};
 use nd_ui::events::EventQueue;
 use nd_ui::semantics::{ActionError, Capture, Paint, Probe, SemanticAction, SyntheticInput, WindowState};
 use nd_ui::{App, Button, ButtonProps, CapturePrivacy, ClickEvent, InputCounts, SurfaceProps};
@@ -888,8 +888,10 @@ impl Backend for GpuiBackend {
         self.drop_action.set(action);
     }
 
-    fn drop_outline(&mut self, node: Option<NodeId>) {
-        if std::mem::replace(&mut self.laid.borrow_mut().outlined, node) != node {
+    fn drop_outline(&mut self, node: Option<(NodeId, DropDestination)>) {
+        let changed = self.laid.borrow().outlined != node;
+        self.laid.borrow_mut().outlined = node;
+        if changed {
             let mut state = self.state.borrow_mut();
             let windows: Vec<WindowId> = state.windows.keys().copied().collect();
             state.dirty.extend(windows);
@@ -936,6 +938,7 @@ impl Backend for GpuiBackend {
         Some(DropRelease {
             seen: released.seen.into_iter().filter_map(|place| self.drop_place(place)).collect(),
             marked: released.marked.and_then(|place| self.drop_place(place)),
+            drawn_for: released.drawn_for,
         })
     }
 
@@ -1210,8 +1213,8 @@ impl GpuiBackend {
     /// or a source list's row by its index in there. For tests.
     pub fn drop_mark(&self) -> Option<(NodeId, Option<usize>)> {
         let laid = self.laid.borrow();
-        if let Some((node, _)) = laid.outline_shown.filter(|(_, shown)| laid.on_screen(*shown)) {
-            return Some((node, None));
+        if let Some((node, ..)) = laid.outline_shown.as_ref().filter(|(_, shown, _)| laid.on_screen(*shown)) {
+            return Some((*node, None));
         }
         let state = self.state.borrow();
         let row = self.lists.borrow().iter().find_map(|(node, p)| {
@@ -1320,11 +1323,16 @@ impl GpuiBackend {
         };
         let mut seen = Vec::new();
         // The topmost under the pointer, else the topmost it strayed from.
-        let mut marked: Option<((bool, u64), Place)> = None;
-        let mut mark = |inside: bool, shown: crate::render::Shown, place: Place| {
-            if marked.as_ref().is_none_or(|(best, _)| (inside, shown.order) > *best) {
-                marked = Some(((inside, shown.order), place));
+        let mut marked: Option<((bool, u64), Place, Option<DropDestination>)> = None;
+        let mut mark = |inside: bool, shown: crate::render::Shown, place: Place, drawn_for| {
+            if marked.as_ref().is_none_or(|(best, ..)| (inside, shown.order) > *best) {
+                marked = Some(((inside, shown.order), place, drawn_for));
             }
+        };
+        // Where a node was outlined as taking drops to, for one that may be another's by now.
+        let drawn_for = |node: NodeId, painted: bool| {
+            let outline = laid.outline_shown.as_ref().filter(|(shown, ..)| !painted && *shown == node);
+            outline.map(|(.., to)| to.clone())
         };
         let scrolls = laid.drag_scrolls.iter().any(|(w, frame)| {
             points.iter().any(|(window, at, _)| window == w && crate::tab_bar::contains(frame, at.x, at.y))
@@ -1350,11 +1358,12 @@ impl GpuiBackend {
             }
             if let Some((drop, shown)) = &p.drop_shown
                 && laid.on_screen(*shown)
-                && (painted || drop.row.is_some())
+                && let undrawn = drawn_for(*node, painted).filter(|_| drop.whole)
+                && (painted || drop.row.is_some() || undrawn.is_some())
                 && !laid.covered(*node, at)
                 && drop.mark.holds(at, now.as_ref().map(|now| &now.mark))
             {
-                mark(now.is_some(), *shown, row(drop));
+                mark(now.is_some(), *shown, row(drop), undrawn);
             }
         }
         for (node, drawn) in self.drawn.borrow().iter() {
@@ -1379,7 +1388,7 @@ impl GpuiBackend {
                 && !laid.covered(*node, at)
                 && drop.mark.holds(at, now.as_ref())
             {
-                mark(now.is_some(), *shown, source(&drop.mark.slot));
+                mark(now.is_some(), *shown, source(&drop.mark.slot), None);
             }
         }
         let seam = self.tab_seam.borrow();
@@ -1399,7 +1408,7 @@ impl GpuiBackend {
                 && !laid.covered(*node, at)
                 && drop.holds(at, now.as_ref())
             {
-                mark(now.is_some(), *shown, Place::Tab { node: *node, slot: drop.slot.clone() });
+                mark(now.is_some(), *shown, Place::Tab { node: *node, slot: drop.slot.clone() }, None);
             }
         }
         // An element takes a drop as a whole. The widgets above say where in them.
@@ -1415,15 +1424,16 @@ impl GpuiBackend {
             let (at, painted) = place(*node).filter(|_| hit && !widget(node))?;
             (inside(*node, at) && rests(*node, painted)).then_some(Place::Whole(*node))
         }));
-        if let Some((node, shown)) = laid.outline_shown
+        if let Some((node, shown, _)) = laid.outline_shown.clone()
             && laid.on_screen(shown)
             && !lists.contains_key(&node)
-            && let Some((at, true)) = place(node)
+            && let Some((at, painted)) = place(node)
             && inside(node, at)
         {
-            mark(true, shown, Place::Whole(node));
+            mark(true, shown, Place::Whole(node), drawn_for(node, painted));
         }
-        Released { seen, marked: marked.map(|(_, place)| place) }
+        let (marked, drawn_for) = marked.map_or((None, None), |(_, place, to)| (Some(place), to));
+        Released { seen, marked, drawn_for }
     }
 
     /// A place among the rows, tabs or items there are now. One that has gone, or a slot between ones

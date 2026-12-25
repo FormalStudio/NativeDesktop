@@ -132,6 +132,10 @@ and the one it moves to.
 - `WindowOptions::takes_file_moves()` works on Windows and X11. Files dragged over a window there were
   always reported as copied, whatever the app did with them, and Control was not reported.
 
+- A drop on an outlined target no longer does nothing because something else in the window was about to
+  be drawn again. `drop_destination` on an element or a list names where its drops go, such as a
+  folder's path, and keeps the drop when the target itself was rendered again with the same name.
+
 - Files dragged over a target on macOS whose `drop_action` is a move show a move, no longer a copy.
 
 - A file's name in a notification can no longer put a link or an image in it on Linux. The body and the

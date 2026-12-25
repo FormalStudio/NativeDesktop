@@ -1135,6 +1135,7 @@ pub struct List<K: RowKey> {
     accepts: Vec<SharedString>,
     drop_on: Option<DropOnFn<K>>,
     drop_whole: bool,
+    drop_destination: Option<SharedString>,
     refuses: Option<RefusesFn<K>>,
     drop_action: Option<DropActionFn<K>>,
     on_drop: Option<DropHandler<K>>,
@@ -1171,6 +1172,7 @@ fn build<K: RowKey>(id: SharedString, state: &ListState<K>, kind: ListKind, rend
         accepts: Vec::new(),
         drop_on: None,
         drop_whole: false,
+        drop_destination: None,
         refuses: None,
         drop_action: None,
         on_drop: None,
@@ -1404,6 +1406,13 @@ impl<K: RowKey> List<K> {
         self
     }
 
+    /// Names where a drop on the list as a whole goes; see
+    /// [`Div::drop_destination`](nd_ui::Div::drop_destination).
+    pub fn drop_destination(mut self, id: impl Into<SharedString>) -> Self {
+        self.drop_destination = Some(id.into());
+        self
+    }
+
     /// The list takes no drop of the item on the row, or on none (`None`), marks nothing there and
     /// springs nothing open.
     pub fn refuses_drops(mut self, f: impl Fn(&nd_ui::DragItem, Option<&K>) -> bool + 'static) -> Self {
@@ -1484,6 +1493,9 @@ impl<K: RowKey> IntoElement for List<K> {
             if self.drop_whole {
                 d = d.outline_drops();
             }
+            if let Some(destination) = self.drop_destination {
+                d = d.drop_destination(destination);
+            }
             if let Some(refuses) = self.refuses {
                 d = d.refuses_drops(move |item| refuses(item, None));
             }
@@ -1541,6 +1553,9 @@ impl<K: RowKey> IntoElement for List<K> {
         }
         if self.drop_whole {
             el = el.outline_drops();
+        }
+        if let Some(destination) = self.drop_destination {
+            el = el.drop_destination(destination);
         }
         if let Some(action) = self.drop_action {
             let s = state.clone();

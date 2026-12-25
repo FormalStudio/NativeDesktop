@@ -888,6 +888,15 @@ impl Div {
         self
     }
 
+    /// Names where a drop here goes, as a folder's path. The element can be drawn anew between the paint
+    /// that outlined it and the release; the drop still lands if the name is the same, and is refused if
+    /// it is not. With no name it is refused, since nd cannot tell where the new handler leads. The
+    /// handler takes the destination from the same render as the name.
+    pub fn drop_destination(mut self, id: impl Into<SharedString>) -> Self {
+        self.drag.destination = Some(id.into());
+        self
+    }
+
     /// While a drag it takes is over the element, it is outlined as what the drop lands on.
     pub fn outline_drops(mut self) -> Self {
         self.drag.outline = true;

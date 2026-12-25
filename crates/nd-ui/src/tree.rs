@@ -17,7 +17,9 @@ use nd_gpui::taffy::{self, TaffyTree, prelude::TaffyMaxContent};
 
 use crate::animation::{self, Animation, MotionSpec, MotionState, MotionTokens, Pose, Transform, Values};
 use crate::app::{AnyView, App, EntityId};
-use crate::backend::{AvailableSpace, Backend, BoundaryInsets, Constraint, NodeKind, Props, PropsPatch};
+use crate::backend::{
+    AvailableSpace, Backend, BoundaryInsets, Constraint, DropDestination, NodeKind, Props, PropsPatch,
+};
 use crate::canvas::{self, CanvasProps, PaintFn};
 use crate::dispatch::DispatchTree;
 use crate::element::{AnyElement, DispatchProps, DivProps, Element, Handler, HeroPart, Key, NodeElement, RootProps};
@@ -87,6 +89,8 @@ struct RNode {
     /// A canvas's paint closure; its props hold what it painted, for the size they name.
     paint: Option<PaintFn>,
     drag: crate::drag::DragSpec,
+    /// The app frame that `drag` and the handlers were built in.
+    built: u64,
 }
 
 /// The size a canvas lays out at before its first frame: its style's, when given in points.
@@ -484,6 +488,7 @@ impl Tree {
                 motion: None,
                 paint: None,
                 drag: crate::drag::DragSpec::default(),
+                built: 0,
             },
         );
         let mut dispatch = DispatchTree::new(bindings);
@@ -569,6 +574,11 @@ impl Tree {
 
     pub(crate) fn refuses(&self, node: NodeId, item: &crate::DragItem, slot: Option<&crate::DropSlot>) -> bool {
         self.nodes.get(&node).and_then(|n| n.drag.refuses.as_ref()).is_some_and(|refuses| refuses(item, slot))
+    }
+
+    pub(crate) fn drop_destination(&self, node: NodeId) -> Option<DropDestination> {
+        let node = self.nodes.get(&node)?;
+        Some(node.drag.destination.clone().map_or(DropDestination::Built(node.built), DropDestination::Named))
     }
 
     pub(crate) fn drop_action(
@@ -1466,6 +1476,7 @@ impl Tree {
                 motion,
                 paint: el.paint,
                 drag: el.drag,
+                built: self.drawn_in,
             },
         );
         let children: Vec<AnyElement> = el.children.into_iter().map(|c| c.resolve(window, app)).collect();
@@ -1739,6 +1750,7 @@ impl Tree {
         node.handlers = el.handlers;
         node.dispatch = el.dispatch;
         node.drag = el.drag;
+        node.built = self.drawn_in;
         self.bind_dispatch(n);
         self.reconcile_children(n, el.children, depth, window, app);
     }

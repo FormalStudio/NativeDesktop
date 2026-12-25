@@ -64,6 +64,13 @@ impl<P: AnyProps> ContainerElement<P> {
         self
     }
 
+    /// Names where a drop on the widget as a whole goes; see
+    /// [`Div::drop_destination`](crate::Div::drop_destination).
+    pub fn drop_destination(mut self, id: impl Into<SharedString>) -> Self {
+        self.drag.destination = Some(id.into());
+        self
+    }
+
     /// Outlined while a drag would land on none of its items; see
     /// [`Div::outline_drops`](crate::Div::outline_drops).
     pub fn outline_drops(mut self) -> Self {

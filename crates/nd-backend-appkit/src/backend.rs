@@ -1861,12 +1861,12 @@ impl Backend for AppKitBackend {
         }
     }
 
-    fn drop_outline(&mut self, node: Option<NodeId>) {
+    fn drop_outline(&mut self, node: Option<(NodeId, nd_ui::backend::DropDestination)>) {
         let Ok(mut state) = self.0.try_borrow_mut() else { return };
         if let Some(ring) = state.drop_ring.take() {
             ring.removeFromSuperview();
         }
-        let Some(view) = node.and_then(|n| state.nodes.get(&n)).and_then(Native::view).map(|v| v.retain()) else {
+        let Some(view) = node.and_then(|(n, _)| state.nodes.get(&n)).and_then(Native::view).map(|v| v.retain()) else {
             return;
         };
         let Some(content) = view.window().and_then(|w| w.contentView()) else { return };

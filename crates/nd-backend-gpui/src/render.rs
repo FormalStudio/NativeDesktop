@@ -21,7 +21,7 @@ use nd_gpui::gpui::{
 };
 use nd_theme::color::{over, with_alpha};
 use nd_theme::{Ground, Preset, Theme, ThemeRefinement, ThemeRegistry};
-use nd_ui::backend::NodeKind;
+use nd_ui::backend::{DropDestination, NodeKind};
 use nd_ui::overlay::Overlay;
 use nd_ui::semantics::{Paint, PaintKind};
 use nd_ui::surface::NativeSurface;
@@ -77,10 +77,10 @@ pub(crate) struct Layouts {
     /// asked for. Splits, panes, header rows and scroll extents are built from the last frame's
     /// layout, so a frame that changes the layout still shows them where they were.
     pub settling: bool,
-    /// The element a drag would drop on as a whole.
-    pub outlined: Option<NodeId>,
+    /// The element a drag would drop on as a whole, and where that goes.
+    pub outlined: Option<(NodeId, DropDestination)>,
     /// The one a paint outlined.
-    pub outline_shown: Option<(NodeId, Shown)>,
+    pub outline_shown: Option<(NodeId, Shown, DropDestination)>,
     /// What the screen showed at the release of a drag that nd has yet to hear of. No frame of nd's
     /// runs until then: it would scroll, open or replace what the drop is on.
     pub release: Option<Released>,
@@ -182,6 +182,8 @@ pub(crate) struct Released {
     pub seen: Vec<Place>,
     /// What was marked.
     pub marked: Option<Place>,
+    /// Where that was drawn as going, in a window that has changed since.
+    pub drawn_for: Option<DropDestination>,
 }
 
 /// Somewhere to drop, by what is there rather than where that was.
@@ -247,7 +249,7 @@ impl Layouts {
     }
 
     pub(crate) fn forget(&mut self, node: NodeId) {
-        self.outline_shown.take_if(|(shown, _)| *shown == node);
+        self.outline_shown.take_if(|(shown, ..)| *shown == node);
         self.nodes.remove(&node);
         self.spots.remove(&node);
     }
@@ -381,9 +383,10 @@ impl gpui::Element for Tracked {
         if let Some(color) = self.ring {
             window.paint_quad(drop_ring(bounds, color, px(6.)));
             let mut laid = self.laid.borrow_mut();
-            laid.outline_shown = Some((self.node, laid.shown(window)));
+            let drawn_for = laid.outlined.clone().filter(|(node, _)| *node == self.node);
+            laid.outline_shown = drawn_for.map(|(node, to)| (node, laid.shown(window), to));
         } else {
-            self.laid.borrow_mut().outline_shown.take_if(|(shown, _)| *shown == self.node);
+            self.laid.borrow_mut().outline_shown.take_if(|(shown, ..)| *shown == self.node);
         }
     }
 }
@@ -955,7 +958,8 @@ impl<'a> Build<'a> {
             return element;
         }
         let glides = !self.ghost && node.props.downcast_ref::<DivProps>().is_some_and(|d| d.glides);
-        let ring = (self.backend.laid.borrow().outlined == Some(id)).then(|| self.top().theme.accent);
+        let ring = (self.backend.laid.borrow().outlined.as_ref().is_some_and(|(node, _)| *node == id))
+            .then(|| self.top().theme.accent);
         let tracked = Tracked {
             node: id,
             inner: element,
