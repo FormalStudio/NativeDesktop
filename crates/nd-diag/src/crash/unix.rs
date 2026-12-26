@@ -399,6 +399,20 @@ mod tests {
         assert_eq!(said, b"");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_process_inherits_the_line_a_ready_helper_goes_on_over() {
+        let (line, theirs) = Line::pair().expect("a line");
+        let helper = Line::new(theirs.0.into()).expect("the helper's end");
+        let theirs = helper.say_ready().expect("ready");
+        let ours = line.until_ready().expect("the new line");
+        for end in [&ours, &theirs] {
+            // SAFETY: takes no pointer.
+            let flags = unsafe { libc::fcntl(end.socket.as_raw_fd(), libc::F_GETFD) };
+            assert_eq!(flags, libc::FD_CLOEXEC);
+        }
+    }
+
     #[test]
     fn a_request_nobody_takes_ends_at_its_limit() {
         let (line, _theirs) = line();
