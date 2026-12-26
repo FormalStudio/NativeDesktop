@@ -416,6 +416,11 @@ pub struct PrivateBus {
 
 impl PrivateBus {
     pub(crate) fn start(dir: &Path) -> Result<Self, String> {
+        // The dev shell's daemon looks for its session rules here only, and Ubuntu has them
+        // elsewhere.
+        if !Path::new("/etc/dbus-1/session.conf").exists() {
+            return Self::bare(dir);
+        }
         Self::spawn(dir, "--session")
     }
 
