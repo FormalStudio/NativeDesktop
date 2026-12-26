@@ -7,8 +7,10 @@ and the one it moves to.
 
 - On Linux a window with a header bar of its own no longer gets the desktop's title bar above it. It
   asks for client-side decorations, on Wayland and on X11, and a window without a header still asks
-  for the desktop's. The request follows a header that comes or goes. A desktop that draws its title
-  bar anyway keeps it, and nd then draws no window controls.
+  for the desktop's. The request follows a header that comes or goes, a sidebar's that folds away
+  included, and the window keeps its size. A header in a panel or in a page that does not show does
+  not count. A popup asks for neither. A desktop that draws its title bar anyway keeps it, and nd
+  then draws no window controls.
 - The help text of a `form_row`, and the help or error of a `form_field`, is the accessible
   description of the first control in it that shows, and an error marks that control invalid.
   `SemanticNode` has them as `description` and `invalid`.

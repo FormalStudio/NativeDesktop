@@ -126,7 +126,14 @@ pub(crate) fn hidden(node: &Node) -> bool {
 }
 
 pub(crate) fn invisible(node: &Node) -> bool {
-    node.props.downcast_ref::<DivProps>().is_some_and(|d| d.style.visibility == Some(gpui::Visibility::Hidden))
+    nd_ui::semantics::invisible(&node.props)
+}
+
+/// Whether nothing in `node`'s subtree is drawn, though it is built.
+pub(crate) fn shows_nothing(node: &Node) -> bool {
+    let style = node.props.downcast_ref::<DivProps>().map(|d| &d.style);
+    let style = style.or_else(|| Some(&node.props.downcast_ref::<nd_components::TitlebarProps>()?.style));
+    style.is_some_and(|s| s.visibility == Some(gpui::Visibility::Hidden) || s.display == Some(gpui::Display::None))
 }
 
 pub(crate) fn in_hidden(nodes: &HashMap<NodeId, Node>, mut at: NodeId) -> bool {

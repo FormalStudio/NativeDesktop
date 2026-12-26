@@ -85,7 +85,8 @@ impl LinuxHooks {
 
     fn plan(&self, window: WindowId, gpui_window: &gpui::Window) -> chrome::ChromePlan {
         let state = chrome_state(gpui_window, &self.desktop.borrow().layout);
-        let plan = chrome::plan(&state, self.metrics);
+        let popup = self.popups.borrow().contains(&window);
+        let plan = if popup { chrome::ChromePlan::default() } else { chrome::plan(&state, self.metrics) };
         if self.diag {
             let line = chrome::describe(&state, &plan);
             let mut reported = self.reported.borrow_mut();
@@ -230,9 +231,8 @@ impl OsHooks for LinuxHooks {
         }
     }
 
-    fn decorations(&self, window: WindowId, own_title_row: bool) -> Option<gpui::WindowDecorations> {
-        let popup = self.popups.borrow().contains(&window);
-        Some(requested_decorations(own_title_row && !popup))
+    fn decorations(&self, _: WindowId, own_title_row: bool) -> Option<gpui::WindowDecorations> {
+        Some(requested_decorations(own_title_row))
     }
 
     fn app_started(&self, cx: &mut gpui::App) {

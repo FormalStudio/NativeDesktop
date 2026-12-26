@@ -681,11 +681,13 @@ pub(crate) struct Build<'a> {
     covers: RefCell<HashMap<NodeId, Hsla>>,
     /// A group window's tab bar, placed under the first title row (toolbar or titlebar) built.
     pub(crate) under_title: RefCell<Option<crate::window_tabs::PlaceBar>>,
-    /// Building a panel over the window's content: a title row in there is the panel's, not one
-    /// the window's tab bar, controls and OS chrome go by.
+    /// Building a panel over the window's content, or something that does not show: a title row in
+    /// there is not one the window's tab bar, controls and OS chrome go by.
     pub(crate) in_panel: Cell<bool>,
     /// Bottom edge of the title rows (toolbar or titlebar) as last laid out, 0 without one.
     pub(crate) title_bottom: Cell<f32>,
+    /// Whether something built is the window's title row, or leaves room for its controls.
+    pub(crate) owns_title_row: Cell<bool>,
     pub(crate) placed_controls: Cell<bool>,
     /// The looks where the first title row leaves room for the window's leading and trailing
     /// controls.
@@ -752,6 +754,7 @@ impl<'a> Build<'a> {
             under_title: RefCell::default(),
             in_panel: Cell::default(),
             title_bottom: Cell::default(),
+            owns_title_row: Cell::default(),
             placed_controls: Cell::default(),
             ends: Cell::default(),
             split: RefCell::default(),
@@ -796,6 +799,7 @@ impl<'a> Build<'a> {
         if self.in_panel.get() {
             return;
         }
+        self.owns_title_row.set(true);
         let (leading, trailing) = self.ends.get();
         let look = |room: f32| (room > 0.).then(|| self.look());
         self.ends.set((leading.or_else(|| look(insets.leading)), trailing.or_else(|| look(insets.trailing))));
@@ -984,6 +988,17 @@ impl<'a> Build<'a> {
 
     pub fn node(&self, id: NodeId, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
         let node = &self.nodes[&id];
+        if !crate::gestures::shows_nothing(node) {
+            return self.shown_node(id, node, window, cx);
+        }
+        let (in_panel, placed) = (self.in_panel.replace(true), self.placed_controls.get());
+        let element = self.shown_node(id, node, window, cx);
+        self.in_panel.set(in_panel);
+        self.placed_controls.set(placed);
+        element
+    }
+
+    fn shown_node(&self, id: NodeId, node: &Node, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
         let element = self.scoped(node, || self.element(id, node, window, cx));
         if self.picture {
             return element;
@@ -1003,6 +1018,9 @@ impl<'a> Build<'a> {
         }
         .into_any_element();
         let title_row = crate::window_tabs::is_title_row(node) && !self.in_panel.get();
+        if title_row {
+            self.owns_title_row.set(true);
+        }
         if title_row && let Some(b) = self.backend.bounds.borrow().get(&id) {
             self.title_bottom.set(self.title_bottom.get().max(b.origin.y + b.size.height));
         }
@@ -2003,6 +2021,9 @@ impl<'a> Build<'a> {
     /// drawn buttons only under client-side decorations, for the actions the compositor offers.
     fn window_controls(&self, node: &Node, props: &WindowControlsProps, window: &mut gpui::Window) -> AnyElement {
         self.placed_controls.set(true);
+        if !self.in_panel.get() {
+            self.owns_title_row.set(true);
+        }
         let parent = |node: &Node| node.parent.and_then(|id| self.nodes.get(&id));
         let in_title_row = std::iter::successors(parent(node), |n| parent(n)).any(crate::window_tabs::is_title_row);
         let cx = ChromeContext {

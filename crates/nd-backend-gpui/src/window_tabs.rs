@@ -84,6 +84,8 @@ pub(crate) struct Surface {
     /// The GPUI window's bounds on screen as of its last draw.
     bounds: Option<Rect>,
     pub header_height: f32,
+    /// See [`crate::host::HostWindow`]'s.
+    pub decorations: Option<gpui::WindowDecorations>,
     layout: LayoutSink,
     /// The tab order `layout` was painted in.
     painted: Vec<WindowId>,
@@ -170,6 +172,7 @@ impl Groups {
                 touched: 0,
                 bounds: None,
                 header_height: 0.,
+                decorations: None,
                 layout: LayoutSink::default(),
                 painted: Vec::new(),
                 titles: HashMap::new(),
@@ -300,29 +303,14 @@ impl Inner {
         Some(false)
     }
 
-    /// Whether the app draws the window's title row. `None` before the window's first tree, and
-    /// while the app is busy.
+    /// Whether the app draws the window's title row. `None` before the window has drawn its first
+    /// tree, and while the app is busy.
     pub(crate) fn owns_title_row(&self, window: WindowId) -> Option<bool> {
         let app = self.app.try_borrow().ok()?;
         if app.window(window)?.options().titlebar == nd_ui::Titlebar::Custom {
             return Some(true);
         }
-        self.tree_has(window, |node| {
-            is_title_row(node)
-                || node.props.downcast_ref::<nd_ui::WindowControlsProps>().is_some()
-                || node.props.downcast_ref::<nd_ui::DivProps>().is_some_and(|d| d.titlebar_insets)
-        })
-    }
-
-    /// Wait for the first tree before reserving space for a header.
-    pub(crate) fn needs_title_bar(&self, window: WindowId) -> bool {
-        let owns = self.owns_title_row(window);
-        let mut windows = self.windows.borrow_mut();
-        let Some(host) = windows.get_mut(&window) else { return false };
-        if let Some(owns) = owns {
-            host.needs_title_bar = !owns;
-        }
-        host.needs_title_bar
+        self.windows.borrow().get(&window)?.owns_title_row
     }
 
     pub(crate) fn selected_tab(&self, surface: SurfaceId) -> Option<WindowId> {
@@ -399,6 +387,7 @@ impl Inner {
         let theme = self.backend.state.borrow().theme.window_theme(selected).clone();
         let look = TabLook::of(&theme);
         let shown = tabs.len() > 1;
+        // A row that folds away counts too, so the window keeps its size: the bar takes its place.
         let under_title = shown && self.tree_has(selected, is_title_row) == Some(true);
         let marks = Rc::new(Marks::default());
         let index = tabs.iter().position(|t| *t == selected);
@@ -436,8 +425,11 @@ impl Inner {
             highlight.take();
         }
         let size = if shown && !self.single_canvas {
-            let header =
-                if !under_title && self.hooks.title_bar(selected, window).is_some() { look.bar_height() } else { 0. };
+            let header = match self.hooks.title_bar(selected, window) {
+                Some(_) if window.decorations_pending() => self.header(selected),
+                Some(_) if !under_title => look.bar_height(),
+                _ => 0.,
+            };
             self.set_header(selected, header, window);
             Size { height: window.viewport_size().height.as_f32(), ..size }
         } else {
