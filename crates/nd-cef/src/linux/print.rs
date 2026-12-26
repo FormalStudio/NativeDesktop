@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::os::raw::c_int;
 
 use cef::*;
+use nd_dbus::RequestToken;
 use zbus::zvariant::{OwnedValue, Value};
 
 const PRINT: &str = "org.freedesktop.portal.Print";
@@ -81,16 +82,9 @@ fn setup_from(page: &HashMap<String, OwnedValue>, settings: &HashMap<String, Own
     }
 }
 
-/// A request's `handle_token`, unique in this process.
-fn new_token() -> String {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static NEXT: AtomicU32 = AtomicU32::new(1);
-    format!("nd_print_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
-}
-
 /// Calls `method` on the portal, whose options carry `token` as their `handle_token`, and waits
 /// for its answer: `Ok(None)` when the user cancelled.
-fn request<B>(method: &str, token: &str, body: &B) -> Result<Option<HashMap<String, OwnedValue>>, String>
+fn request<B>(method: &str, token: &RequestToken, body: &B) -> Result<Option<HashMap<String, OwnedValue>>, String>
 where
     B: serde::Serialize + zbus::zvariant::DynamicType,
 {
@@ -101,8 +95,8 @@ where
     .map_err(|e: zbus::Error| format!("{PRINT}.{method}: {e}"))
 }
 
-fn options(token: &str) -> HashMap<&'static str, Value<'_>> {
-    HashMap::from([("handle_token", Value::from(token)), ("modal", Value::from(true))])
+fn options(token: &RequestToken) -> HashMap<&'static str, Value<'_>> {
+    HashMap::from([("handle_token", Value::from(token.as_str())), ("modal", Value::from(true))])
 }
 
 /// The print dialog: `done` gets the chosen setup and the token for `Print`, or `None` when
@@ -110,7 +104,7 @@ fn options(token: &str) -> HashMap<&'static str, Value<'_>> {
 fn prepare(title: String, done: impl FnOnce(Option<(Setup, u32)>) + Send + 'static) {
     std::thread::spawn(move || {
         let empty: HashMap<&str, Value<'_>> = HashMap::new();
-        let token = new_token();
+        let token = RequestToken::new();
         let answer = request("PreparePrint", &token, &("", title.as_str(), &empty, &empty, options(&token)));
         let chosen = match answer {
             Ok(Some(results)) => {
@@ -139,7 +133,7 @@ fn print(title: String, pdf: String, token: u32, done: impl FnOnce(Result<(), St
     std::thread::spawn(move || {
         let result = std::fs::File::open(&pdf).map_err(|e| format!("{pdf}: {e}")).and_then(|file| {
             let fd = zbus::zvariant::Fd::from(&file);
-            let handle = new_token();
+            let handle = RequestToken::new();
             let mut options = options(&handle);
             options.insert("token", Value::from(token));
             request("Print", &handle, &("", title.as_str(), fd, options)).map(|_| ())
