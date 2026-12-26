@@ -5,9 +5,11 @@ and the one it moves to.
 
 ## Unreleased
 
-- On Wayland, a text field deletes what an input method takes back (`delete_surrounding_text`):
-  Backspace in Dwerg's emoji picker, or a word that an input method replaces. What a dead key shows
-  stays when the compositor answers a commit.
+- On Wayland, nd's own text fields, text areas and combo boxes delete what an input method takes back
+  (`delete_surrounding_text`): Backspace in Dwerg's emoji picker, or a word that an input method
+  replaces, as one step to undo. Web pages and terminals ignore it. What a dead key shows stays when
+  the compositor answers a commit.
+- Undoing text that an input method composed puts the caret back inside the text.
 
 - `System::activities()` shows work that goes on, such as a copy or a timer, outside the app's
   windows. On Linux it uses Dwerg's live activities, Plasma's jobs, or the dock's progress bar with

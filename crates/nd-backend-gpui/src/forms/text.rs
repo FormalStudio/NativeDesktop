@@ -89,6 +89,12 @@ enum Later {
         selected: Option<Range<usize>>,
     },
     Unmark,
+    /// [`Editor::surround`].
+    Surround {
+        before: usize,
+        after: usize,
+        text: Option<String>,
+    },
     Press {
         at: usize,
         clicks: usize,
@@ -197,6 +203,8 @@ pub(crate) struct Editor {
     /// Combo box suggestions and whether typed text completes from them.
     options: Vec<SharedString>,
     completes: bool,
+    /// The ending a suggestion added to what was typed, until the text changes.
+    suggested: Option<Range<usize>>,
     open: bool,
     highlight: Option<usize>,
     commit: Commit,
@@ -258,6 +266,7 @@ impl Editor {
             editable: true,
             options: Vec::new(),
             completes: false,
+            suggested: None,
             open: false,
             highlight: None,
             commit,
@@ -305,6 +314,7 @@ impl Editor {
             let (old, new_len) = nd_ui::styled_text::changed_range(&self.text, prop);
             self.held.iter_mut().for_each(|later| later.shift(&old, new_len));
             self.text = prop.to_string();
+            self.suggested = None;
             self.doc.edit(&self.text, old, new_len);
             self.undo.clear();
             self.redo.clear();
@@ -317,6 +327,7 @@ impl Editor {
     fn splice(&mut self, range: Range<usize>, new: &str) {
         self.held.iter_mut().for_each(|later| later.shift(&range, new.len()));
         self.text.replace_range(range.clone(), new);
+        self.suggested = None;
         if self.multiline {
             self.doc.edit(&self.text, range, new.len());
         }
@@ -490,26 +501,61 @@ impl Editor {
         Some(origin + self.position(self.cursor()))
     }
 
+    /// Replaces the composed text, or else the selection, with `text`, along with this many bytes on each
+    /// side of it. Without a text the selection stays, unless it is an ending that a combo box suggested: that
+    /// goes with what it followed. A character that is cut in half stays.
+    fn surround(&mut self, before: usize, after: usize, text: Option<&str>, cx: &mut App) {
+        fn whole(chars: impl Iterator<Item = char>, bytes: usize) -> usize {
+            chars
+                .scan(0, |end, c| {
+                    *end += c.len_utf8();
+                    (*end <= bytes).then_some(*end)
+                })
+                .last()
+                .unwrap_or(0)
+        }
+        let inner = self.marked.clone().unwrap_or(self.selected.clone());
+        let range = inner.start - whole(self.text[..inner.start].chars().rev(), before)
+            ..inner.end + whole(self.text[inner.end..].chars(), after);
+        if text.is_some() || self.marked.is_some() || self.suggested.as_ref() == Some(&inner) {
+            self.replace(range, text.unwrap_or_default(), cx);
+        } else if range != inner && self.editable {
+            let (kept, reversed) = (self.text[inner].to_owned(), self.reversed);
+            let start = range.start;
+            self.put(range, &kept, false, cx);
+            self.selected = start..start + kept.len();
+            self.reversed = reversed;
+        }
+    }
+
     /// Replaces `range` with `new`, leaving the caret after it, and reports the edit.
     fn replace(&mut self, range: Range<usize>, new: &str, cx: &mut App) {
+        self.put(range, new, self.completes, cx);
+    }
+
+    /// [`Editor::replace`], and whether a suggestion may complete the text.
+    fn put(&mut self, range: Range<usize>, new: &str, completes: bool, cx: &mut App) {
         if !self.editable {
             return;
         }
         let new = if self.multiline { new.to_owned() } else { new.replace(['\n', '\r'], " ") };
-        let selection = self.selected.clone();
+        let mut selection = self.selected.clone();
         let mut removed = self.text[range.clone()].to_owned();
-        // Composition ends: what it replaced is what undo puts back.
-        if let Some((at, original)) = self.composing.take()
-            && at == range.start
-        {
-            removed = original;
+        // Composition ends: undo puts back what it replaced, and the selection that was.
+        if let Some((at, original)) = self.composing.take() {
+            let composed = self.marked.clone().unwrap_or(at..at);
+            let ends = self.marked.is_some() || self.selected == composed;
+            if ends && range.start <= composed.start && composed.end <= range.end {
+                removed.replace_range(composed.start - range.start..composed.end - range.start, &original);
+                selection = composed.start..composed.start + original.len();
+            }
         }
         let changed = removed != new;
         self.splice(range.clone(), &new);
         let caret = range.start + new.len();
         self.move_to(caret);
         self.marked = None;
-        if self.completes && caret == self.text.len() && !new.is_empty() {
+        if completes && caret == self.text.len() && !new.is_empty() {
             self.complete();
         }
         if changed {
@@ -530,6 +576,7 @@ impl Editor {
         let start = option.char_indices().nth(typed_chars).map_or(option.len(), |(i, _)| i);
         self.text = option.to_string();
         self.selected = start..self.text.len();
+        self.suggested = Some(self.selected.clone());
         self.reversed = false;
     }
 
@@ -834,7 +881,7 @@ impl Editor {
     fn held_mark(&self) -> Option<Range<usize>> {
         let text = self.held.iter().rev().find_map(|later| match later {
             Later::Mark { text, .. } => Some(text.as_str()),
-            Later::Insert { .. } | Later::Unmark => Some(""),
+            Later::Insert { .. } | Later::Surround { .. } | Later::Unmark => Some(""),
             _ => None,
         })?;
         let start = self.offset_to_utf16(self.selected.start);
@@ -918,6 +965,7 @@ impl Editor {
                     self.edited(cx);
                 }
             }
+            Later::Surround { before, after, text } => self.surround(before, after, text.as_deref(), cx),
             Later::Press { at, clicks, extend } => {
                 let at = within(self, at);
                 if clicks >= 3 {
@@ -1090,6 +1138,22 @@ impl gpui::InputHandler for Input {
         let mut e = self.0.borrow_mut();
         let range = e.named(range);
         e.act(Later::Mark { range, text: text.to_owned(), selected }, cx);
+        drop(e);
+        window.refresh();
+    }
+
+    // Counted in the text as it is once the input has its turn, and here, so that a secure field shows it to nobody.
+    fn replace_surrounding_text(
+        &mut self,
+        before: usize,
+        after: usize,
+        text: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mut e = self.0.borrow_mut();
+        e.picker_from = None;
+        e.act(Later::Surround { before, after, text: text.map(str::to_owned) }, cx);
         drop(e);
         window.refresh();
     }
@@ -2474,6 +2538,9 @@ fn recolor(runs: Vec<TextRun>, range: Range<usize>, color: gpui::Hsla) -> Vec<Te
     }
     out
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod input_method;
 
 #[cfg(test)]
 mod tests {

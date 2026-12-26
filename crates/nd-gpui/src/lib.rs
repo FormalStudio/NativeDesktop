@@ -21,6 +21,9 @@ pub use gpui_linux;
 
 pub use taffy;
 
+/// Whether `gpui` is gpui-fast.
+pub const FAST: bool = cfg!(feature = "fast");
+
 /// The taffy surface `nd-ui`'s layout of retained backends uses. gpui-pre and gpui-fast both pin
 /// taffy 0.15; when their versions part again, this is where the difference goes.
 pub mod layout {

@@ -1,4 +1,5 @@
-//! What an input method does to the text of a field, on gpui-pre and on gpui-fast.
+//! What an input method does to the text of a field that leaves the counting to GPUI, on gpui-pre and on gpui-fast.
+//! nd's own fields have theirs in nd-backend-gpui.
 #![cfg(target_os = "linux")]
 
 #[allow(dead_code)]
@@ -54,6 +55,10 @@ impl EntityInputHandler for Field {
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
         Some(UTF16Selection { range: self.selected.clone(), reversed: false })
+    }
+
+    fn set_selected_text_range(&mut self, range: Range<usize>, _: &mut Window, _: &mut Context<Self>) {
+        self.selected = range;
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
@@ -164,6 +169,34 @@ fn an_input_method_takes_text_back() {
         window.update(cx, |field, _, _| field.selected = 1..1).expect("the window");
         compositor.compose(|input| input.delete_surrounding_text(1, 3));
         has("!").await;
+
+        // A selection stays, until something is written over it.
+        let holds = |text: &str, selected: Range<usize>| {
+            let set = move |field: &mut Field| {
+                field.text = text.encode_utf16().collect();
+                field.selected = selected;
+            };
+            window.update(&mut reader.clone(), |field, _, _| set(field)).expect("the window");
+        };
+        holds("aé🔥d", 1..4);
+        compositor.compose(|input| input.delete_surrounding_text(1, 1));
+        has("é🔥").await;
+        window.update(cx, |field, _, _| assert_eq!(field.selected, 0..3)).expect("the window");
+        holds("abcd", 1..3);
+        compositor.compose(|input| {
+            input.delete_surrounding_text(1, 0);
+            input.commit_string(Some("XY".into()));
+        });
+        has("XYd").await;
+        holds("abcd", 1..3);
+        compositor.compose(|input| {
+            input.delete_surrounding_text(1, 0);
+            input.preedit_string(Some("pq".into()), 2, 2);
+        });
+        has("pqd").await;
+        compositor.compose(|_| {});
+        has("d").await;
+        holds("!", 0..0);
 
         // A dead key shows what it waits with, and the answer to a commit leaves that.
         window

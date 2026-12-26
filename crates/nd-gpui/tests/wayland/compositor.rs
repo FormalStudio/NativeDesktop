@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
+use std::os::fd::AsFd as _;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
@@ -29,7 +30,7 @@ use wayland_server::protocol::{
     wl_data_device_manager::{self, DndAction, WlDataDeviceManager},
     wl_data_offer::{self, WlDataOffer},
     wl_data_source::WlDataSource,
-    wl_keyboard::WlKeyboard,
+    wl_keyboard::{self, WlKeyboard},
     wl_pointer::{self, WlPointer},
     wl_region::WlRegion,
     wl_seat::{self, WlSeat},
@@ -141,7 +142,7 @@ impl Compositor {
             handle.create_global::<State, XdgWmBase, ()>(6, ());
             handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
             handle.create_global::<State, ZwpTextInputManagerV3, ()>(1, ());
-            if cfg!(feature = "fast") {
+            if nd_gpui::FAST {
                 handle.create_global::<State, WlSubcompositor, ()>(1, ());
             }
             handle.insert_client(server, Arc::new(NoData)).expect("client");
@@ -240,6 +241,51 @@ impl Compositor {
             let toplevel = state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface");
             state.keyboards.iter().for_each(|keyboard| keyboard.enter(1, toplevel, Vec::new()));
             state.text_inputs.iter().for_each(|(input, _)| input.enter(toplevel));
+        });
+    }
+
+    /// Moves the keyboard and the input method between two toplevels, counted from the first. What the input method
+    /// did last, `pending`, gets no `done`.
+    pub fn refocus(&self, from: usize, to: usize, pending: impl Fn(&ZwpTextInputV3) + Send + 'static) {
+        self.command(move |state| {
+            let surface = |index: usize| state.toplevels[index].0.data::<WlSurface>().expect("its surface").clone();
+            let (from, to) = (surface(from), surface(to));
+            state.serial += 2;
+            for (input, _) in &state.text_inputs {
+                pending(input);
+                input.leave(&from);
+            }
+            for keyboard in &state.keyboards {
+                keyboard.leave(state.serial - 1, &from);
+                keyboard.enter(state.serial, &to, Vec::new());
+            }
+            state.text_inputs.iter().for_each(|(input, _)| input.enter(&to));
+        });
+    }
+
+    /// Gives the keyboard a layout, in xkb's text format.
+    pub fn keymap(&self, keymap: &str) {
+        let mut file = tempfile::tempfile().expect("a file");
+        file.write_all(&[keymap.as_bytes(), b"\0"].concat()).expect("the keymap");
+        let size = keymap.len() as u32 + 1;
+        self.command(move |state| {
+            let format = wl_keyboard::KeymapFormat::XkbV1;
+            state.keyboards.iter().for_each(|keyboard| keyboard.keymap(format, file.as_fd(), size));
+        });
+    }
+
+    /// Presses a key and lets it go, with these modifiers held around it.
+    pub fn key(&self, code: Option<u32>, modifiers: u32) {
+        self.command(move |state| {
+            for keyboard in &state.keyboards {
+                state.serial += 4;
+                keyboard.modifiers(state.serial - 3, modifiers, 0, 0, 0);
+                if let Some(code) = code {
+                    keyboard.key(state.serial - 2, 0, code, wl_keyboard::KeyState::Pressed);
+                    keyboard.key(state.serial - 1, 1, code, wl_keyboard::KeyState::Released);
+                }
+                keyboard.modifiers(state.serial, 0, 0, 0, 0);
+            }
         });
     }
 

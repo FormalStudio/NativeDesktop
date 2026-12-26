@@ -1186,6 +1186,10 @@ impl WaylandClientStatePtr {
         let mut state = client.borrow_mut();
         state.ime_enabled = Some(true);
         state.last_ime_cursor_rectangle = None;
+        // `enable` resets what waits for a `done`, which can have been meant for another window.
+        state.ime_pre_edit = None;
+        state.ime_commit = None;
+        state.ime_delete = None;
         let Some(text_input) = state.text_input.take() else {
             return;
         };
@@ -3098,14 +3102,13 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                 state.ime_delete = Some((before_length, after_length));
             }
             zwp_text_input_v3::Event::PreeditString { text, .. } => {
-                state.composing = true;
                 state.ime_pre_edit = text;
             }
             zwp_text_input_v3::Event::Done { serial } => {
                 let last_serial = state.serial_tracker.get(SerialKind::InputMethod);
                 state.serial_tracker.update(SerialKind::InputMethod, serial);
                 let commit = state.ime_commit.take();
-                let delete = state.ime_delete.take();
+                let delete = state.ime_delete.take().filter(|lengths| *lengths != (0, 0));
                 let composed = mem::take(&mut state.composing);
                 let Some(window) = state.keyboard_focused_window.clone() else {
                     return;
@@ -3114,11 +3117,13 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                 // The protocol's order, whatever order the events came in.
                 if let Some((before, after)) = delete {
                     drop(state);
-                    window.handle_ime(ImeInput::DeleteText);
-                    window.handle_ime(ImeInput::DeleteSurroundingText { before, after });
+                    window.handle_ime(ImeInput::ReplaceSurroundingText {
+                        before,
+                        after,
+                        text: commit,
+                    });
                     state = client.borrow_mut();
-                }
-                if let Some(commit_text) = commit {
+                } else if let Some(commit_text) = commit {
                     drop(state);
                     // IBus Intercepts keys like `a`, `b`, but those keys are needed for vim mode.
                     // We should only send ASCII characters to Zed, otherwise a user could remap a letter like `か` or `相`.
@@ -3138,7 +3143,7 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                     state = client.borrow_mut();
                 }
 
-                if let Some(text) = state.ime_pre_edit.take() {
+                if let Some(text) = state.ime_pre_edit.take().filter(|text| !text.is_empty()) {
                     state.composing = true;
                     drop(state);
                     window.handle_ime(ImeInput::SetMarkedText(text));
