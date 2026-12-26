@@ -460,17 +460,59 @@ fn headless(compositor: &Compositor, app: &Driver, window: u32) {
     until("the window asks", || asked(compositor, window) == Mode::ServerSide);
 }
 
-/// The configure comes before the answer to the round trip of the request.
+/// From every frame, with a header that comes or goes: the answer names the mode the window has, the
+/// other one or none, and the configure comes with it or later.
 #[test]
-fn a_configure_that_names_no_mode_is_an_answer() {
-    let name = "a_configure_that_names_no_mode_is_an_answer";
+fn only_a_configure_changes_the_frame() {
+    let name = "only_a_configure_changes_the_frame";
     on(name, Some(Decorates::AsAsked), true, |compositor, app, window| {
-        compositor.keep_modes(true);
-        headless(compositor, app, window);
-        until("nd's title bar comes on top", || dimensions(compositor, window) == (790, 607));
-        settle(compositor, window, app);
-        assert_eq!((app.insets(0), compositor.shown_children(window)), (NONE, 8));
-        assert_eq!((app.content(0), dimensions(compositor, window)), ((790, 560), (790, 607)));
+        compositor.hold_answers(true);
+        let look = || (app.content(0), dimensions(compositor, window), compositor.shown_children(window));
+        let configure = |size: (u32, u32)| {
+            let acked = compositor.surface(window).acked;
+            compositor.configure_state(window, size.0 as i32, size.1 as i32, &[State::Activated]);
+            until("the window takes the configure", || compositor.surface(window).acked != acked);
+            settle(compositor, window, app);
+        };
+        let check = |mode: Mode, header: bool, step: &str| {
+            let client = mode == Mode::ClientSide;
+            let height = if client && !header { 607 } else { 560 };
+            assert_eq!(look(), ((790, 560), (790, height), if client { 8 } else { 0 }), "{step}");
+            assert_eq!(app.insets(0) != NONE, client && header, "{step}");
+        };
+        let toggle = |header: bool| {
+            let asks = compositor.surface(window).asked.len();
+            app.header(0, header);
+            until("the window asks", || compositor.surface(window).asked.len() > asks);
+            settle(compositor, window, app);
+        };
+        until("the shadow shows", || compositor.shown_children(window) == 8);
+        configure((790, 560));
+        let (client, server) = (Mode::ClientSide, Mode::ServerSide);
+        for (had, header) in [(client, true), (client, false), (server, true), (server, false)] {
+            for (named, late) in [None, Some(client), Some(server)].into_iter().flat_map(|m| [(m, false), (m, true)]) {
+                let step = format!("{had:?}, header {header} goes over, named {named:?}, late {late}");
+                compositor.name_mode(window, had);
+                configure(dimensions(compositor, window));
+                check(had, header, &step);
+                let before = look();
+                toggle(!header);
+                assert_eq!(look(), before, "{step}: asked");
+                if let Some(mode) = named {
+                    compositor.name_mode(window, mode);
+                }
+                if late {
+                    settle(compositor, window, app);
+                    assert_eq!(look(), before, "{step}: named");
+                }
+                configure(before.1);
+                check(named.unwrap_or(had), !header, &step);
+                toggle(header);
+            }
+            compositor.name_mode(window, server);
+            configure(dimensions(compositor, window));
+            toggle(!header);
+        }
     });
 }
 

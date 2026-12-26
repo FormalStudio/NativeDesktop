@@ -195,7 +195,6 @@ struct State {
     decorates: Option<Decorates>,
     decorations: Vec<Decoration>,
     hold_answers: bool,
-    keep_modes: bool,
     /// The size and the states each toplevel was last given.
     configured: HashMap<ObjectId, (i32, i32, Vec<xdg_toplevel::State>)>,
     withheld: Vec<WlCallback>,
@@ -331,12 +330,6 @@ impl Compositor {
                 (0..state.decorations.len()).for_each(|at| state.answer(at));
             }
         });
-    }
-
-    /// Whether an answer leaves out a mode that stays, as the protocol lets it: every window then
-    /// keeps the mode it has.
-    pub fn keep_modes(&self, keep: bool) {
-        self.command(move |state| state.keep_modes = keep);
     }
 
     /// Names who decorates a window without the configure that makes it hold.
@@ -767,9 +760,7 @@ impl State {
         let Decoration { toplevel, .. } = &self.decorations[at];
         let Some((width, height, states)) = self.configured.get(&toplevel.id()).cloned() else { return };
         let toplevel = self.toplevels.iter().position(|(_, top)| top == toplevel).expect("a toplevel");
-        if !self.keep_modes {
-            self.decide(at);
-        }
+        self.decide(at);
         self.configure_at(toplevel, width, height, states);
     }
 

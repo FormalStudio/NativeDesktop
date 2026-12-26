@@ -21,7 +21,7 @@ use raw_window_handle as rwh;
 use wayland_backend::client::ObjectId;
 use wayland_client::WEnum;
 use wayland_client::{
-    Connection, Proxy,
+    Proxy,
     protocol::{wl_callback, wl_output, wl_seat, wl_surface},
 };
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1;
@@ -222,9 +222,6 @@ mod activity_tests {
     }
 }
 
-/// The user data of the round trip after a request for decorations: the window's surface.
-pub(crate) struct DecorationsSync(pub ObjectId);
-
 /// Configures in arrival order. Each one's `gpui::Configure` is made when it arrives, against
 /// what the window had committed then, so its place among the window's own resizes is fixed
 /// there. Throttling interactive resizes to one per frame holds back only applying it; a newer
@@ -383,15 +380,6 @@ struct InProgressConfigure {
     decorations: Option<WindowDecorations>,
 }
 
-/// The answer to the window's last request for decorations: the next configure, which need not name
-/// a mode that stays.
-#[derive(Default)]
-struct DecorationsAnswer {
-    awaited: bool,
-    /// The compositor has named a mode since the last request.
-    named: bool,
-}
-
 /// The floating size the window last committed with each height of its client titlebar, the newest
 /// last.
 #[derive(Default)]
@@ -442,7 +430,9 @@ pub struct WaylandWindowState {
     decorations: WindowDecorations,
     /// The compositor has said who decorates the window.
     decorations_configured: bool,
-    decorations_answer: DecorationsAnswer,
+    /// Whether no configure has come since the window last asked for decorations. Only that makes a
+    /// mode hold, and it need not name one that stays.
+    decorations_awaited: bool,
     in_progress_decorations: Option<WindowDecorations>,
     background_appearance: WindowBackgroundAppearance,
     fullscreen: bool,
@@ -1038,7 +1028,7 @@ impl WaylandWindowState {
             input_handler: None,
             decorations: WindowDecorations::Client,
             decorations_configured: false,
-            decorations_answer: DecorationsAnswer::default(),
+            decorations_awaited: false,
             in_progress_decorations: None,
             background_appearance: WindowBackgroundAppearance::Opaque,
             fullscreen: false,
@@ -1654,7 +1644,7 @@ impl WaylandWindowStatePtr {
                 state.decorations = decorations;
                 state.decorations_configured = true;
             }
-            redecorated |= std::mem::take(&mut state.decorations_answer.awaited);
+            redecorated |= std::mem::take(&mut state.decorations_awaited);
             let visibility_changed = state.visibility != configure.visibility;
             state.visibility = configure.visibility;
             if !configure.fullscreen && !configure.maximized {
@@ -1727,23 +1717,7 @@ impl WaylandWindowStatePtr {
                     return;
                 }
             };
-            let mut state = self.state.borrow_mut();
-            state.in_progress_decorations = Some(decorations);
-            state.decorations_answer.named = true;
-        }
-    }
-
-    /// The compositor has taken a request for decorations and all before it.
-    pub fn decorations_round_trip_done(&self) {
-        let mut state = self.state.borrow_mut();
-        let unchanged = state.in_progress_decorations.is_none_or(|mode| mode == state.decorations);
-        let answer = &mut state.decorations_answer;
-        // Hyprland names the mode the window has without a configure. Any other answer comes with the
-        // next configure.
-        if answer.named && unchanged && std::mem::take(&mut answer.awaited) {
-            drop(state);
-            self.appearance_changed();
-            self.request_redraw();
+            self.state.borrow_mut().in_progress_decorations = Some(decorations);
         }
     }
 
@@ -2950,7 +2924,7 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn decorations_pending(&self) -> bool {
-        self.borrow().decorations_answer.awaited
+        self.borrow().decorations_awaited
     }
 
     fn request_decorations(&self, decorations: WindowDecorations) {
@@ -2959,11 +2933,7 @@ impl PlatformWindow for WaylandWindow {
         match state.surface_state.decoration().as_ref() {
             Some(decoration) => {
                 decoration.set_mode(decorations.to_xdg());
-                if let Some(backend) = decoration.backend().upgrade() {
-                    let sync = DecorationsSync(state.surface.id());
-                    Connection::from_backend(backend).display().sync(&state.globals.qh, sync);
-                    state.decorations_answer = DecorationsAnswer { awaited: true, named: false };
-                }
+                state.decorations_awaited = true;
                 // The compositor can answer with the other mode, so the window keeps the one it has
                 // until then.
                 if state.decorations_configured {
