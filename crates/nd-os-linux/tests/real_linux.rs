@@ -282,7 +282,8 @@ mod gate_m2 {
         let mut command = weston.command(std::env::current_exe().unwrap());
         command.args(["--exact", "gate_m2::real_fixed_header_preserves_the_content_size", "--nocapture"]);
         let app = Probe::launch(command, &[("ND_FIXED_HEADER_PROBE", "1"), ("WAYLAND_DEBUG", "client")]);
-        assert!(app.wait_for(".attach(wl_buffer", Duration::from_secs(20)), "{}", app.log());
+        // The shadow's buffers come before the window's own geometry.
+        assert!(app.wait_for(".set_window_geometry(", Duration::from_secs(20)), "{}", app.log());
         for request in [".set_min_size(560, 467)", ".set_max_size(560, 467)", ".set_window_geometry(0, 0, 560, 467)"] {
             assert!(app.has(request), "missing {request}: {}", app.log());
         }
