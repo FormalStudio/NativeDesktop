@@ -12,6 +12,7 @@
 //!
 //! An executable that has no helper ([`nd_helper::enter`]) and the web decode in place.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::sync::Arc;
 

@@ -172,6 +172,7 @@ impl OpenedFile {
 pub struct FileVersion {
     path: Arc<Path>,
     stamp: FileStamp,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     file: Weak<File>,
 }
 

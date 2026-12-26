@@ -237,6 +237,13 @@ impl Page {
         }
     }
 
+    fn content(&self) -> Option<&Shown> {
+        match &self.state {
+            State::Ready(content) => Some(content),
+            _ => None,
+        }
+    }
+
     /// Whether what was read is what the item asks for now.
     fn is_answered(&self) -> bool {
         self.read.as_ref().is_some_and(|(asked, found)| match &self.asked.data {
@@ -258,7 +265,7 @@ impl Page {
 
 enum State {
     Reading,
-    Ready(Shown),
+    Ready(Box<Shown>),
     Failed(Trouble),
 }
 
@@ -677,9 +684,8 @@ impl Preview {
         if let (true, Ok(Shown::Image(source))) = (read.is_forced, &content) {
             crate::components::media::ImagePipeline::global().forget_failure(source);
         }
-        let is_shown = |now: &ImageSource| {
-            page.shown && matches!(&page.state, State::Ready(Shown::Image(source)) if source == now)
-        };
+        let is_shown =
+            |now: &ImageSource| page.shown && matches!(page.content(), Some(Shown::Image(source)) if source == now);
         let is_drawn = matches!(&content, Ok(Shown::Image(now)) if !is_shown(now));
         page.drawing = (is_current && is_drawn).then(Instant::now);
         page.file = file.filter(|_| is_drawn);
@@ -693,32 +699,32 @@ impl Preview {
             Some(cx.new(|cx| Document::new(body, folder, cx)))
         };
         // The document has what it draws; the page keeps only what kind it is.
-        page.state = match content {
-            Ok(Shown::Markdown(md, source)) => {
+        let shown = content.map(|content| match content {
+            Shown::Markdown(md, source) => {
                 page.document = document(Body::Markdown(md));
                 page.source = document(Body::Text(source));
-                State::Ready(Shown::Nothing)
+                Shown::Nothing
             }
-            Ok(Shown::Table(rows, source)) => {
+            Shown::Table(rows, source) => {
                 page.document = document(Body::Table(rows));
                 page.source = document(Body::Text(source));
-                State::Ready(Shown::Nothing)
+                Shown::Nothing
             }
-            Ok(Shown::Text(file)) => {
+            Shown::Text(file) => {
                 page.document = document(Body::Text(file));
-                State::Ready(Shown::Nothing)
+                Shown::Nothing
             }
-            Ok(Shown::Archive(listing)) => {
+            Shown::Archive(listing) => {
                 page.document = document(Body::Names(listing));
-                State::Ready(Shown::Nothing)
+                Shown::Nothing
             }
-            Ok(Shown::Pdf(pages)) => {
+            Shown::Pdf(pages) => {
                 page.document = document(Body::Pages(pages));
-                State::Ready(Shown::Nothing)
+                Shown::Nothing
             }
-            Ok(other) => State::Ready(other),
-            Err(trouble) => State::Failed(trouble),
-        };
+            other => other,
+        });
+        page.state = shown.map_or_else(State::Failed, |shown| State::Ready(Box::new(shown)));
         if is_current {
             self.sound = None;
             self.begin(cx);
@@ -741,10 +747,7 @@ impl Preview {
     }
 
     fn content(&self) -> Option<&Shown> {
-        match &self.page()?.state {
-            State::Ready(content) => Some(content),
-            _ => None,
-        }
+        self.page()?.content()
     }
 
     fn plays(&self) -> bool {
@@ -1285,7 +1288,7 @@ impl Preview {
             (Content::Ready(_), Some(State::Ready(content))) => {
                 let page = page.expect("its state is");
                 let document = page.source.clone().filter(|_| session(cx).source).or_else(|| page.document.clone());
-                match (document, content) {
+                match (document, &**content) {
                     (Some(document), _) => self.leaf(document, theme),
                     (None, Shown::Image(source)) => self.picture(item, page, source.clone(), current, cx),
                     (None, Shown::Font(specimen)) => {
@@ -1752,7 +1755,7 @@ impl Preview {
         let place = self.place.or((self.items.len() > 1).then_some((self.index + 1, self.items.len())));
         // The page itself says the facts where there is nothing else to show.
         let plain = self.page().is_some_and(|p| match &p.state {
-            State::Ready(Shown::Nothing) => p.document.is_none(),
+            State::Ready(content) => matches!(**content, Shown::Nothing) && p.document.is_none(),
             State::Failed(_) => true,
             _ => false,
         });
