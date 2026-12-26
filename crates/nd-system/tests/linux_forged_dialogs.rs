@@ -126,11 +126,12 @@ fn only_the_user_says_which_files_an_app_gets() {
         let args = std::fs::read_to_string(&args).unwrap();
         args.trim_end_matches('\0').split('\0').map(str::to_owned).collect::<Vec<_>>()
     };
-    zenity_says("printf '/tmp/a|b\\n/tmp/c\\n'");
-    assert_eq!(open(options).unwrap(), paths(&["/tmp/a|b", "/tmp/c"]));
+    // A name with a line break in it is one file.
+    zenity_says("printf '/tmp/a\\n/etc/b//\\n/tmp/c\\n\\n'");
+    assert_eq!(open(options).unwrap(), paths(&["/tmp/a\n/etc/b", "/tmp/c\n"]));
     let expected = [
         "--file-selection",
-        "--separator=\n",
+        "--separator=//\n",
         "--multiple",
         "--title=Pick",
         "--filename=/tmp/x y/",
@@ -142,6 +143,8 @@ fn only_the_user_says_which_files_an_app_gets() {
     assert_eq!(save(saves).unwrap(), Some("/tmp/n.txt".into()));
     let saved = ran_with();
     assert!(saved.contains(&"--save".into()) && saved.contains(&"--filename=/tmp/n.txt".into()), "{saved:?}");
+    zenity_says("printf '/tmp/n\\n/etc/b\\n'");
+    assert_eq!(save(SaveOptions::new()).unwrap(), Some("/tmp/n\n/etc/b".into()));
     zenity_says("exit 1");
     assert_eq!(open(OpenOptions::folder()).unwrap(), None);
     assert!(ran_with().contains(&"--directory".into()));

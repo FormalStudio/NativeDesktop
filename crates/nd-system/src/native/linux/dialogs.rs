@@ -18,6 +18,9 @@ use crate::{Error, FileFilter, OpenOptions, PickKind, Result, SaveOptions};
 const CHOOSER: &str = "org.freedesktop.portal.FileChooser";
 /// How long the bus and the portal may take for a call. What the user takes is not in it.
 const PORTAL_ANSWERS: Duration = Duration::from_secs(25);
+/// What zenity writes between paths. A name can hold a line break, but no path that a file chooser
+/// gives has two slashes in a row.
+const SEPARATOR: &str = "//\n";
 
 /// What both kinds of dialog have.
 #[derive(Default)]
@@ -108,7 +111,7 @@ impl Dialog {
 
     fn zenity(&self, args: &[&str], name: Option<&str>) -> std::result::Result<Option<Vec<PathBuf>>, String> {
         let mut command = Command::new("zenity");
-        command.args(["--file-selection", "--separator=\n"]).args(args);
+        command.args(["--file-selection", &format!("--separator={SEPARATOR}")]).args(args);
         if !self.title.is_empty() {
             command.arg(format!("--title={}", self.title));
         }
@@ -124,14 +127,27 @@ impl Dialog {
         }
         let done = command.stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
         match done.status.code() {
-            Some(0) => {
-                let paths = done.stdout.split(|b| *b == b'\n').filter(|path| !path.is_empty());
-                Ok(Some(paths.map(|path| OsString::from_vec(path.to_vec()).into()).collect()))
-            }
+            Some(0) => Ok(Some(zenity_paths(&done.stdout))),
             Some(1) => Ok(None),
             _ => Err(format!("{}: {}", done.status, String::from_utf8_lossy(&done.stderr).trim())),
         }
     }
+}
+
+fn zenity_paths(mut printed: &[u8]) -> Vec<PathBuf> {
+    printed = printed.strip_suffix(b"\n").unwrap_or(printed);
+    let mut paths = Vec::new();
+    while !printed.is_empty() {
+        let end = printed.windows(SEPARATOR.len()).position(|w| w == SEPARATOR.as_bytes());
+        let (path, rest) = match end {
+            Some(end) => (&printed[..end], &printed[end + SEPARATOR.len()..]),
+            None => (printed, &[][..]),
+        };
+        paths.push(PathBuf::from(OsString::from_vec(path.to_vec())));
+        printed = rest;
+    }
+    paths.retain(|path| path.has_root());
+    paths
 }
 
 fn globs(filter: &FileFilter) -> impl Iterator<Item = String> {
