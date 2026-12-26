@@ -5337,6 +5337,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tracing",
  "unicode-segmentation",
  "ureq",
  "wasm-bindgen",
@@ -5431,6 +5432,7 @@ dependencies = [
  "hello",
  "nd",
  "overrides",
+ "preview",
  "scroll-bench",
  "web-sys",
 ]

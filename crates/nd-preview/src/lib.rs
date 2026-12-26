@@ -7,7 +7,7 @@
 //! process ([`nd_helper`]) that can do nothing but read it and answer: PDF, fonts, archives,
 //! songs' tags, text of every sort, one picture of a video ([`poster()`]), and through
 //! [`nd_components::media`] pictures. What comes back is checked for its sizes and counts before it
-//! is used. An app gets the helper by calling [`serve`] before [`nd_helper::enter`]; `nd::Application::run` does.
+//! is used. An app gets the helper by calling [`serve`] before [`nd_helper::enter`]; `nd::Application::new` does.
 //!
 //! Two things stay in the app. Video and audio are played by the platform's player, which has
 //! its own process where the platform gives it one. And a Markdown document's pictures are found

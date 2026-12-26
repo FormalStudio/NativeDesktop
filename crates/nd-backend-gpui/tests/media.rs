@@ -16,11 +16,11 @@ use std::time::Duration;
 use nd_backend_gpui::GpuiHost;
 use nd_components::forms::{PastedImage, TextChanged, TextSubmitted, text_area};
 use nd_components::{
-    Attachment, BubbleSide, ChatMessage, ComposerEvent, Draft, Icon, ImageFit, ImageLoaded, ImageSource, ImageZoomed,
-    LyricClicked, LyricLine, Lyrics, LyricsFollowChanged, NowPlaying, Person, PlaybackClock, Reaction, RunPosition,
-    SeekPhase, Seeked, ShelfArrows, ShelfHandle, ShelfScrolled, TransportLayout, ZoomTo, avatar, avatar_group,
-    chat_bubble, chat_row, composer, icon_button, image, image_placeholder, image_view, lyrics_view, player_bar,
-    seek_bar, shelf,
+    Attachment, BubbleSide, ChatMessage, ComposerEvent, Draft, Icon, ImageFailed, ImageFit, ImageLoaded, ImageSource,
+    ImageZoomed, LyricClicked, LyricLine, Lyrics, LyricsFollowChanged, NowPlaying, Person, PlaybackClock, Reaction,
+    RunPosition, SeekPhase, Seeked, ShelfArrows, ShelfHandle, ShelfScrolled, TransportLayout, ZoomTo, avatar,
+    avatar_group, chat_bubble, chat_row, composer, icon_button, image, image_placeholder, image_view, lyrics_view,
+    player_bar, seek_bar, shelf,
 };
 use nd_gpui::gpui::{HeadlessAppContext, Modifiers, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase};
 use nd_gpui::gpui::{WindowAppearance, point as gpoint, px as gpx};
@@ -303,6 +303,47 @@ impl Render for Whole {
                 .child(div().flex_1().h_full().min_w_0().relative().child(layer.child(picture))),
         )
     }
+}
+
+/// A picture that may not be there yet.
+struct Late {
+    log: Log,
+    source: ImageSource,
+    on_screen: bool,
+}
+
+impl Render for Late {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let (loaded, failed) = (self.log.clone(), self.log.clone());
+        div().size_full().children(self.on_screen.then(|| {
+            image(self.source.clone())
+                .size(px(64.))
+                .on_load(move |_: &ImageLoaded, _, _| loaded.borrow_mut().push("loaded".into()))
+                .on_error(move |_: &ImageFailed, _, _| failed.borrow_mut().push("failed".into()))
+        }))
+    }
+}
+
+/// Opens [`Late`], once its picture has failed.
+fn open_late(source: ImageSource) -> (Rig, nd_ui::Entity<Late>) {
+    let mut cx = headless();
+    let log: Log = Rc::default();
+    let late = Late { log: log.clone(), source, on_screen: true };
+    let (mut window, mut view) = (None, None);
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+            let options = WindowOptions::main("late").size(size(px(100.), px(100.)));
+            let handle = app.open_window(options, |_, cx| {
+                let entity = cx.new(|_| late);
+                view = Some(entity.clone());
+                entity
+            });
+            window = Some(handle.id());
+        })
+    });
+    let mut rig = Rig { cx, host, window: window.expect("window"), log, view: Rc::default() };
+    rig.settle_until("the failure", |r| !r.log.borrow().is_empty());
+    (rig, view.expect("view"))
 }
 
 /// Opens [`Whole`] in a 400 by 220 window with a picture of `w` by `h`, once it is on screen.
@@ -862,6 +903,63 @@ mod media {
         assert!(rig.take().iter().any(|l| l == "fitted:false"));
     }
 
+    /// A picture whose load failed shows once it can be read, with nothing else changed on screen.
+    pub fn a_picture_that_failed_is_asked_for_again() {
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("late.png");
+        let _ = std::fs::remove_file(&path);
+        let (mut rig, _) = open_late(ImageSource::path(&path));
+        std::fs::write(&path, png(8, 8, [0, 255, 0], [0, 255, 0])).expect("png");
+        rig.settle_until("the picture", |r| {
+            r.cx.advance_clock(Duration::from_millis(100));
+            r.log.borrow().len() > 1
+        });
+        assert_eq!(*rig.log.borrow(), ["failed", "loaded"]);
+    }
+
+    /// Its server hangs up twice, after which it is left alone for four seconds. The clock of the
+    /// window stands still, so nothing but its return asks for it.
+    pub fn a_picture_that_was_not_answered_is_fetched_when_it_comes_back_on_screen() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        // The downloads of an earlier run stay in the cache.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a time").as_nanos();
+        let url = format!("http://{}/{now}.png", server.local_addr().expect("a port"));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for line in server.incoming() {
+                let mut line = line.expect("a connection");
+                let _ = line.read(&mut [0; 4096]);
+                if count.fetch_add(1, Ordering::SeqCst) >= 2 {
+                    let _ = line.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                    let _ = line.write_all(&png(8, 8, [0, 255, 0], [0, 255, 0]));
+                }
+            }
+        });
+        let (mut rig, view) = open_late(ImageSource::url(url));
+        rig.settle_until("the second fetch", |r| {
+            r.cx.advance_clock(Duration::from_millis(100));
+            asked.load(Ordering::SeqCst) == 2
+        });
+        let show = |rig: &mut Rig, on_screen: bool| {
+            rig.cx.update(|cx| {
+                rig.host.update(cx, |app| {
+                    view.update(app, |late, cx| {
+                        late.on_screen = on_screen;
+                        cx.notify();
+                    })
+                })
+            });
+            rig.settle();
+        };
+        show(&mut rig, false);
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        show(&mut rig, true);
+        rig.settle_until("the picture", |r| r.log.borrow().iter().any(|l| l == "loaded"));
+    }
+
     pub fn image_placeholder_has_its_final_size_and_loads_once() {
         let mut rig = open();
         let b = rig.node("img-test").bounds.expect("laid out");
@@ -1250,6 +1348,11 @@ fn main() {
         (
             "media::an_image_view_zooms_about_the_pointer_and_pans",
             media::an_image_view_zooms_about_the_pointer_and_pans,
+        ),
+        ("media::a_picture_that_failed_is_asked_for_again", media::a_picture_that_failed_is_asked_for_again),
+        (
+            "media::a_picture_that_was_not_answered_is_fetched_when_it_comes_back_on_screen",
+            media::a_picture_that_was_not_answered_is_fetched_when_it_comes_back_on_screen,
         ),
         (
             "media::image_placeholder_has_its_final_size_and_loads_once",

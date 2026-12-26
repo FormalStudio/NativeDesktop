@@ -118,7 +118,7 @@ pub(crate) fn spawn(
 ) -> Result<(Arc<Child>, Input, Output), String> {
     // SAFETY: a flag of this process. One that cannot start would show a message box otherwise.
     unsafe { SetErrorMode(THREAD_ERROR_MODE(GetErrorMode()) | SEM_FAILCRITICALERRORS) };
-    let mut why = "the helper could not be confined".to_owned();
+    let mut why = "it could not be confined".to_owned();
     let mut start = |cage: Cage| match launch(program, args, memory, cage) {
         Ok((child, input, mut output)) => {
             let child = Arc::new(child);
@@ -130,7 +130,7 @@ pub(crate) fn spawn(
             None
         }
         Err(e) => {
-            why = format!("no helper: {}", e.message());
+            why = e.message();
             None
         }
     };

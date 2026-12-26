@@ -13,7 +13,7 @@ use common::*;
 use image::codecs::gif::{GifEncoder, Repeat};
 use image::{Delay, Frame, ImageFormat, Rgba, RgbaImage};
 use nd_components::forms::{ImagesPasted, PastedImage, SliderChanged, TextAreaProps, TextSubmitted};
-use nd_components::media::pipeline::{EDGE_STEP, PipelineConfig, decode};
+use nd_components::media::pipeline::{EDGE_STEP, FetchError, PipelineConfig, decode};
 use nd_components::*;
 use nd_core::time::Instant;
 use nd_ui::prelude::*;
@@ -41,7 +41,7 @@ fn gif(w: u32, h: u32, frames: usize, delay_ms: u32) -> Vec<u8> {
     out
 }
 
-fn pipeline(fetch: impl Fn(&str) -> Result<Vec<u8>, String> + Send + Sync + 'static) -> ImagePipeline {
+fn pipeline(fetch: impl Fn(&str) -> Result<Vec<u8>, FetchError> + Send + Sync + 'static) -> ImagePipeline {
     ImagePipeline::new(PipelineConfig {
         memory_budget: 64 << 20,
         animation_budget: 48 << 20,
@@ -137,7 +137,7 @@ fn an_animation_over_budget_drops_frames_and_keeps_its_length() {
 
 #[test]
 fn the_header_gives_the_size_without_decoding() {
-    let p = pipeline(|_| Err("offline".into()));
+    let p = pipeline(|_| Err(FetchError::NoAnswer("offline".into())));
     let source = ImageSource::bytes("hdr", png(640, 480));
     assert_eq!(p.intrinsic_size(&source), Some((640, 480)));
     let dir = tempfile::tempdir().unwrap();
@@ -152,7 +152,7 @@ const TINY_HEIC: &[u8] = include_bytes!("fixtures/tiny.heic");
 #[test]
 fn heif_is_found_by_its_brand_and_decoded_with_its_size() {
     let source = ImageSource::bytes("no-extension", TINY_HEIC.to_vec());
-    let p = pipeline(|_| Err("offline".into()));
+    let p = pipeline(|_| Err(FetchError::NoAnswer("offline".into())));
     assert_eq!(p.intrinsic_size(&source), Some((64, 48)));
     let request = DecodeRequest { source, width: 0, height: 0, fit: ImageFit::Cover, tint: None, blur: 0 };
     let d = decode(TINY_HEIC, &request, 1 << 30).unwrap();
@@ -229,7 +229,7 @@ fn a_failure_is_remembered_instead_of_retried_at_once() {
     let counted = fetches.clone();
     let p = pipeline(move |_| {
         counted.fetch_add(1, Ordering::SeqCst);
-        Err("404".into())
+        Err(FetchError::Refused("404".into()))
     });
     let request = DecodeRequest {
         source: ImageSource::url("https://example.com/gone"),
@@ -246,12 +246,70 @@ fn a_failure_is_remembered_instead_of_retried_at_once() {
 }
 
 #[test]
+fn what_failed_is_tried_again_soon_and_then_less_often() {
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let counted = fetches.clone();
+    let p = pipeline(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Err(FetchError::NoAnswer("offline".into()))
+    });
+    let source = ImageSource::url("https://example.com/later");
+    let request = DecodeRequest::at(source, 8., 8., 1., ImageFit::Cover);
+    assert_eq!(p.retry_in(&request), None);
+    let fail = || {
+        assert_eq!(load(&p, request.clone()).unwrap_err(), "offline");
+        p.retry_in(&request).unwrap()
+    };
+    let first = fail();
+    std::thread::sleep(first);
+    let second = fail();
+    assert_eq!(fetches.load(Ordering::SeqCst), 2);
+    assert!(first <= Duration::from_secs(1) && second <= Duration::from_secs(4), "{first:?} {second:?}");
+    assert!(second > Duration::from_secs(2), "{second:?}");
+}
+
+#[test]
+fn what_could_not_be_fetched_is_fetched_when_it_comes_on_screen_again() {
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let counted = fetches.clone();
+    let p = pipeline(move |url| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        match url.rsplit('/').next() {
+            Some("broken") => Ok(b"no picture".to_vec()),
+            Some("gone") => Err(FetchError::Refused("404".into())),
+            _ => Err(FetchError::NoAnswer("offline".into())),
+        }
+    });
+    let of = |name: &str| {
+        let source = ImageSource::url(format!("https://example.com/{name}"));
+        DecodeRequest::at(source, 8., 8., 1., ImageFit::Cover)
+    };
+    let (away, broken, gone) = (of("away"), of("broken"), of("gone"));
+    for request in [&away, &broken, &gone] {
+        for _ in 0..2 {
+            load(&p, request.clone()).unwrap_err();
+            std::thread::sleep(p.retry_in(request).unwrap().min(Duration::from_millis(1100)));
+        }
+        assert!(p.failed(request).is_some());
+        p.comes_on_screen(request);
+    }
+    assert_eq!(fetches.load(Ordering::SeqCst), 6);
+    assert_eq!(p.failed(&away), None);
+    assert!(p.failed(&broken).is_some() && p.failed(&gone).is_some(), "the file's own fault");
+    load(&p, away.clone()).unwrap_err();
+    assert_eq!(fetches.load(Ordering::SeqCst), 7);
+    assert!(p.retry_in(&away).unwrap() <= Duration::from_secs(4), "the wait it had, and no longer one");
+    p.comes_on_screen(&away);
+    assert!(p.failed(&away).is_some(), "not at once after it failed");
+}
+
+#[test]
 fn memory_evicts_least_recent_but_never_what_was_just_shown() {
     let p = ImagePipeline::new(PipelineConfig {
         memory_budget: 2 * 32 * 32 * 4,
         disk_dir: None,
         workers: 1,
-        fetch: Arc::new(|_| Err("no".into())),
+        fetch: Arc::new(|_| Err(FetchError::Refused("no".into()))),
         ..PipelineConfig::default()
     });
     let req = |k: &str| DecodeRequest {
@@ -940,7 +998,7 @@ fn a_turned_picture_swaps_its_sides_and_a_full_turn_is_the_picture_itself() {
     let mut bytes = Vec::new();
     picture.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png).unwrap();
     let source = ImageSource::bytes("turn", bytes);
-    let p = pipeline(|_| Err("offline".into()));
+    let p = pipeline(|_| Err(FetchError::NoAnswer("offline".into())));
     let turned = source.clone().turned(1);
     assert_eq!(p.intrinsic_size(&turned), Some((2, 4)));
     let d = load(&p, whole(turned.clone())).unwrap();
@@ -955,7 +1013,7 @@ fn a_turned_picture_swaps_its_sides_and_a_full_turn_is_the_picture_itself() {
 fn a_drawn_picture_is_drawn_at_the_size_it_is_shown() {
     let source = ImageSource::drawn("page", (100, 50), |w, h| Ok(vec![7; (w * h * 4) as usize]));
     assert!(source.is_vector());
-    let p = pipeline(|_| Err("offline".into()));
+    let p = pipeline(|_| Err(FetchError::NoAnswer("offline".into())));
     assert_eq!(p.intrinsic_size(&source), Some((100, 50)));
     let request = DecodeRequest { width: 400, height: 400, ..whole(source) };
     let d = load(&p, request).unwrap();
@@ -977,7 +1035,7 @@ fn files_cut_short_or_scrambled_fail_and_take_nothing_with_them() {
         assert_eq!(decode(&out, &whole(ImageSource::bytes("x", vec![])), 1 << 24).unwrap().width, 40, "{format:?}");
         files.push(out);
     }
-    let p = pipeline(|_| Err("offline".into()));
+    let p = pipeline(|_| Err(FetchError::NoAnswer("offline".into())));
     let mut seed = 0x9e37_79b9_u32;
     for (n, file) in files.iter().enumerate() {
         for cut in 1..12 {
@@ -1030,7 +1088,7 @@ fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
     let dir = tempfile::tempdir().unwrap();
     let pipe = dir.path().join("photo.png");
     assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
-    let p = pipeline(|_| Err("no network".into()));
+    let p = pipeline(|_| Err(FetchError::NoAnswer("no network".into())));
     assert_eq!(p.intrinsic_size(&ImageSource::path(&pipe)), None);
     let failed = load(&p, DecodeRequest::at(ImageSource::path(&pipe), 0., 0., 1., ImageFit::Cover)).err().unwrap();
     assert!(failed.contains("not a plain file"), "{failed}");

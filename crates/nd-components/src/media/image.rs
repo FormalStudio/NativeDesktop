@@ -100,8 +100,9 @@ pub struct ImageLoaded {
     pub animated: bool,
 }
 
-/// The picture could not be loaded or decoded. It is not retried for
-/// [`RETRY_AFTER`](super::pipeline::RETRY_AFTER).
+/// The picture could not be loaded or decoded. While it is on screen it is tried again, after
+/// [`FIRST_RETRY`](super::pipeline::FIRST_RETRY) and then less and less often, and an [`ImageLoaded`]
+/// follows if that works.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageFailed {
     pub error: String,
