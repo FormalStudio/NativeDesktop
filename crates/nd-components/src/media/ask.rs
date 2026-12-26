@@ -24,6 +24,7 @@ use super::decode::NOT_OPENED;
 use super::decode::{HERE, LARGEST, MOST_FRAMES, NO_PICTURE, TOO_LARGE, before_turn, covered, draw, finished, read};
 use super::pipeline::{DecodeRequest, Decoded, Drawn, Frame, ImageFit, ImageSource, MIN_FRAME};
 use super::sniff::{self, HEAD, Nature, nature};
+use super::stamp::FileState;
 use super::{formats, svg};
 
 const SERVICE: &str = "picture";
@@ -64,9 +65,9 @@ pub(super) enum File {
 
 /// Opens a picture's file and reads its first bytes.
 #[cfg(not(target_arch = "wasm32"))]
-fn open(path: &Path) -> std::io::Result<(std::fs::File, Vec<u8>)> {
+fn open(path: &Path, state: Option<&FileState>) -> std::io::Result<(std::fs::File, Vec<u8>)> {
     use std::io::Read;
-    let file = nd_helper::open(path)?;
+    let file = state.map_or_else(|| nd_helper::open(path), |state| state.open(path))?;
     let mut head = Vec::new();
     (&file).take(HEAD as u64).read_to_end(&mut head)?;
     Ok((file, head))
@@ -74,11 +75,11 @@ fn open(path: &Path) -> std::io::Result<(std::fs::File, Vec<u8>)> {
 
 /// The picture's own size, from the first bytes of its file.
 #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
-pub(super) fn size_of_file(path: &Path) -> Option<(u32, u32)> {
+pub(super) fn size_of_file(path: &Path, state: Option<&FileState>) -> Option<(u32, u32)> {
     #[cfg(target_arch = "wasm32")]
     return None;
     #[cfg(not(target_arch = "wasm32"))]
-    sniff::size(&open(path).ok()?.1)
+    sniff::size(&open(path, state).ok()?.1)
 }
 
 /// Whether a file that starts with `head` belongs on the threads every picture shares, or an
@@ -109,9 +110,9 @@ impl Ready {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn path(path: &Path) -> Result<Self, String> {
+    pub(super) fn path(path: &Path, state: Option<&FileState>) -> Result<Self, String> {
         let about = |e: std::io::Error| format!("{NOT_OPENED}: {}: {e}", path.display());
-        let (file, head) = open(path).map_err(about)?;
+        let (file, head) = open(path, state).map_err(about)?;
         let quick = is_quick(&head, file.metadata().map_err(about)?.len())?;
         Ok(Ready::File { file: File::Open(file), quick })
     }

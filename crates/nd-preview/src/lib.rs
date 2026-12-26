@@ -42,6 +42,7 @@ pub use input::Cancel;
 pub use kind::{Kind, kind_of, mime_of};
 pub use markdown::{After, Align, Leaf, Markdown, Marker, Picture, Row, Space, Style, Within, Words, beside};
 pub use nd_components::ImageSource;
+pub use nd_components::media::{FileStamp, FileState};
 pub use pdf::Pages;
 pub use poster::{Poster, poster};
 pub use reader::serve;

@@ -40,12 +40,18 @@ impl Held {
         match data {
             Data::Bytes { bytes, .. } => Ok(Some(Held::Bytes(bytes.clone()))),
             #[cfg(target_arch = "wasm32")]
-            Data::Path(_) => Err(io::ErrorKind::Unsupported.into()),
+            Data::Path(_) | Data::File { .. } => Err(io::ErrorKind::Unsupported.into()),
             #[cfg(not(target_arch = "wasm32"))]
-            Data::Path(path) => match std::fs::metadata(path)?.is_file() {
-                true => nd_helper::open(path).map(Held::File).map(Some),
-                false => Ok(None),
-            },
+            Data::Path(path) | Data::File { path, .. } => {
+                if !std::fs::metadata(path)?.is_file() {
+                    return Ok(None);
+                }
+                let file = match data {
+                    Data::File { state, .. } => state.open(path),
+                    _ => nd_helper::open(path),
+                };
+                file.map(Held::File).map(Some)
+            }
         }
     }
 

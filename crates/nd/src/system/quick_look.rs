@@ -328,8 +328,9 @@ mod viewer {
                 }
                 preview::Event::Action { .. } => {
                     let content = preview.read(cx).current().map(|i| i.content.clone());
-                    if let Some(Content::Ready(Data::Path(path))) = content
-                        && let Err(e) = super::super::super::open_path(&path)
+                    if let Some(Content::Ready(data)) = content
+                        && let Some(path) = data.path()
+                        && let Err(e) = super::super::super::open_path(path)
                     {
                         eprintln!("nd: opening the previewed file: {e}");
                         return;

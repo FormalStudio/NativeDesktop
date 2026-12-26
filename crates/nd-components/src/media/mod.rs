@@ -22,6 +22,7 @@ pub mod pipeline;
 mod player_layout;
 mod shelf;
 mod sniff;
+mod stamp;
 mod svg;
 mod transport;
 mod video;
@@ -54,12 +55,13 @@ pub use lyrics::{
     RowKind as LyricRowKind, RowWord as LyricRowWord, SCROLL, SCROLL_CURVE, UNLIT_SCALE, anchor_y, bezier, depth_blur,
     depth_opacity, follow_offset, interlude_fill, lit_at, lyrics_view, row_depth, rows as lyric_rows, word_fill,
 };
-pub use pipeline::{DecodeRequest, Decoded, ImageFit, ImagePipeline, ImageSource, data_url_bytes, file_stamp};
+pub use pipeline::{DecodeRequest, Decoded, ImageFit, ImagePipeline, ImageSource, data_url_bytes};
 pub use player_layout::{HEADER_ART, PlayerLayout, PlayerLayoutState, WIDE_FROM, player_layout};
 pub use shelf::{
     Shelf, ShelfArrows, ShelfHandle, ShelfKind, ShelfProps, ShelfScroll, ShelfScrolled, scroll_target, shelf,
     snap_offset,
 };
+pub use stamp::{CHANGED, FileStamp, FileState};
 pub use transport::{
     NowPlaying, PILL, PillMetrics, PlayerBar, SEEK, SeekBar, SeekBarKind, SeekBarProps, SeekMetrics, SeekModel,
     SeekPhase, Seeked, TransportCommand, TransportLayout, player_bar, seek_bar, volume_icon,

@@ -13,9 +13,6 @@ pub struct Item {
     /// Empty when unknown: the name and the first bytes tell.
     pub mime: SharedString,
     pub content: Content,
-    /// Which state of its content this is, for an app that can tell one from another. What was read
-    /// belongs to the item in that state alone, and another version is read anew.
-    pub version: u64,
     /// A picture's or a video's size, so its place is there before it is.
     pub pixels: Option<(u32, u32)>,
     pub duration: Option<Duration>,
@@ -66,7 +63,6 @@ impl Item {
             name: name.into(),
             mime: SharedString::default(),
             content,
-            version: 0,
             pixels: None,
             duration: None,
             stand_in: None,
@@ -84,11 +80,6 @@ impl Item {
 
     pub fn mime(mut self, mime: impl Into<SharedString>) -> Self {
         self.mime = mime.into();
-        self
-    }
-
-    pub fn version(mut self, version: u64) -> Self {
-        self.version = version;
         self
     }
 
@@ -192,6 +183,9 @@ pub enum Event {
     Action { item: SharedString, action: SharedString },
     /// An arrow key or a swipe to the side, for an app that turned on [`Preview::set_arrows_ask`](super::Preview::set_arrows_ask).
     Arrow(Arrow),
+    /// The file of this item is in another state than its [`Data::File`] says, and too large to be read
+    /// in that one: the app looks at it again.
+    Changed(SharedString),
     /// The platform has no way to play this item.
     CannotPlay(SharedString),
     /// The preview's window closed, or a preview over a window's content asks to be taken away.

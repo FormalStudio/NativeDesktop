@@ -4,11 +4,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nd::components::media::{ImageViewProps, VideoProps, ZoomTo};
+use nd::components::media::{ImageLoaded, ImageViewProps, VideoProps, ZoomTo};
 use nd::core::WindowId;
 use nd::prelude::gpui::Keystroke;
 use nd::prelude::*;
-use nd::preview::{Arrow, Content, Data, Event, Form, Item, ItemAction, Preview};
+use nd::preview::{Arrow, Content, Data, Event, FileStamp, FileState, Form, Item, ItemAction, Preview};
 use nd::test::{TestApp, by_test_id, click, text};
 
 struct Main;
@@ -323,10 +323,11 @@ fn a_changed_file_is_read_again_and_its_old_content_stays_until_then() {
     assert!(now.contains("Second") && !now.contains("First"), "{now}");
 
     press(&mut cx, id, "right");
+    let view = |cx: &TestApp| cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some())[0];
     let source = |cx: &TestApp| {
-        let found = cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some());
-        cx.backend().props(found[0]).and_then(|p| p.downcast_ref::<ImageViewProps>()).map(|p| p.source.clone())
+        cx.backend().props(view(cx)).and_then(|p| p.downcast_ref::<ImageViewProps>()).map(|p| p.source.clone())
     };
+    cx.emit(view(&cx), ImageLoaded { width: 1, height: 1, animated: false });
     let was = source(&cx);
     std::fs::write(&pic, b"\x89PNG\r\n\x1a\nmore").expect("a file");
     p.update(&mut cx, |p, cx| p.reload(cx));
@@ -337,40 +338,106 @@ fn a_changed_file_is_read_again_and_its_old_content_stays_until_then() {
     assert_ne!(source(&cx), was, "the same path with new bytes is another picture");
 }
 
+/// An item of the file at `path` as it is now, to be read in any other state up to `most` bytes long.
+fn seen(path: &std::path::Path, most: u64) -> Item {
+    let state = FileState { stamp: FileStamp::at(path), most };
+    Item { content: Content::Ready(Data::File { path: path.to_path_buf(), state }), ..Item::file(path) }
+}
+
 #[test]
-fn what_was_read_belongs_to_one_version_of_the_item_beside_the_current_one_too() {
+fn what_was_read_belongs_to_one_state_of_the_file_beside_the_current_one_too() {
     let dir = tempfile::tempdir().expect("a folder");
     let paths = ["a.md", "b.md"].map(|name| dir.path().join(name));
-    let items = |versions: [u64; 2]| {
-        let of = |(path, version): (&std::path::PathBuf, u64)| Item::file(path.clone()).version(version);
-        paths.iter().zip(versions).map(of).collect::<Vec<_>>()
-    };
+    let items = || paths.iter().map(|path| seen(path, u64::MAX)).collect::<Vec<_>>();
     let write = |to: usize, words: &str| std::fs::write(&paths[to], words).expect("a file");
     write(0, "Alpha one");
     write(1, "Beta one");
     let mut cx = TestApp::new();
-    let (p, id, _) = window(&mut cx, items([1, 1]));
+    let (p, id, _) = window(&mut cx, items());
     let read = |cx: &mut TestApp| {
         p.update(cx, |p, cx| p.read_now(cx));
         cx.run_until_idle();
     };
 
-    write(1, "Beta two");
-    p.update(&mut cx, |p, cx| p.set_items(items([1, 2]), cx));
+    write(1, "Beta, second");
+    p.update(&mut cx, |p, cx| p.set_items(items(), cx));
     read(&mut cx);
     press(&mut cx, id, "right");
     let now = text(&mut cx, id);
-    assert!(now.contains("Beta two") && !now.contains("Beta one"), "{now}");
+    assert!(now.contains("Beta, second") && !now.contains("Beta one"), "{now}");
 
-    write(1, "Beta three");
-    p.update(&mut cx, |p, cx| p.set_items(items([1, 3]), cx));
+    write(1, "Beta, the third");
+    p.update(&mut cx, |p, cx| p.set_items(items(), cx));
     cx.run_until_idle();
-    assert!(text(&mut cx, id).contains("Beta two"), "no blank view while the file is read");
+    assert!(text(&mut cx, id).contains("Beta, second"), "no blank view while the file is read");
     press(&mut cx, id, "left");
     read(&mut cx);
     press(&mut cx, id, "right");
     let now = text(&mut cx, id);
-    assert!(now.contains("Beta three") && !now.contains("Beta two"), "{now}");
+    assert!(now.contains("Beta, the third") && !now.contains("Beta, second"), "{now}");
+}
+
+#[test]
+fn a_file_that_is_another_one_by_the_time_it_is_read_is_given_up_when_it_is_too_large() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("a.md");
+    let mut cx = TestApp::new();
+    let write = |words: &str| std::fs::write(&path, words).expect("a file");
+    write("As allowed");
+    let (p, id, heard) = window(&mut cx, vec![seen(&path, 20)]);
+    assert!(text(&mut cx, id).contains("As allowed"));
+    for (words, is_read) in [("Longer, as short allows", false), ("Short", true)] {
+        write("Looked at");
+        let item = seen(&path, 20);
+        write(words);
+        heard.borrow_mut().clear();
+        p.update(&mut cx, |p, cx| p.set_items([item], cx));
+        p.update(&mut cx, |p, cx| p.read_now(cx));
+        cx.run_until_idle();
+        assert_eq!(text(&mut cx, id).contains(words), is_read, "{words}");
+        let changed = [Event::Changed(path.to_string_lossy().into_owned().into())];
+        assert_eq!(*heard.borrow(), if is_read { &[][..] } else { &changed[..] }, "{words}");
+    }
+}
+
+/// A read, the drawing of its picture included, ends before the next one starts, and then the newest
+/// state is read alone.
+#[test]
+fn a_picture_that_changes_faster_than_it_is_drawn_still_shows() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("a.png");
+    let mut cx = TestApp::new();
+    let write =
+        |n: usize| std::fs::write(&path, [b"\x89PNG\r\n\x1a\n".as_slice(), &vec![0; n]].concat()).expect("a file");
+    write(1);
+    let first = seen(&path, u64::MAX);
+    let (p, _, _) = window(&mut cx, vec![first.clone()]);
+    let source = |cx: &TestApp| {
+        let node = cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some())[0];
+        let source =
+            cx.backend().props(node).and_then(|p| p.downcast_ref::<ImageViewProps>()).map(|p| p.source.clone());
+        (node, source.expect("a picture"))
+    };
+    let of = |item: &Item| match &item.content {
+        Content::Ready(data) => data.image(),
+        _ => unreachable!(),
+    };
+    let mut change = |cx: &mut TestApp, n| {
+        write(n);
+        let item = seen(&path, u64::MAX);
+        p.update(cx, |p, cx| p.set_items([item.clone()], cx));
+        p.update(cx, |p, cx| p.read_now(cx));
+        cx.run_until_idle();
+        item
+    };
+    change(&mut cx, 2);
+    let newest = change(&mut cx, 3);
+    let (node, now) = source(&cx);
+    assert_eq!(now, of(&first), "the first is on its way to the screen");
+    cx.emit(node, ImageLoaded { width: 1, height: 1, animated: false });
+    p.update(&mut cx, |p, cx| p.read_now(cx));
+    cx.run_until_idle();
+    assert_eq!(source(&cx).1, of(&newest));
 }
 
 #[test]

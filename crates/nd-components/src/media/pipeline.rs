@@ -35,8 +35,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use nd_core::paths::{app_cache_dir, executable};
-#[cfg(not(target_arch = "wasm32"))]
-use nd_core::time::UNIX_EPOCH;
 use nd_core::time::{Duration, Instant};
 use nd_ui::prelude::SharedString;
 
@@ -46,6 +44,7 @@ use super::ask::{DEADLINE, Ready, size_of_file};
 pub use super::decode::decode;
 use super::decode::{thinned, turn};
 use super::sniff;
+use super::stamp::FileState;
 
 /// Display-size decodes round the box up to a multiple of this many device pixels.
 pub const EDGE_STEP: u32 = 64;
@@ -72,7 +71,7 @@ pub enum ImageSource {
     /// A file as it was at one moment; see [`ImageSource::file`].
     File {
         path: Arc<Path>,
-        stamp: u64,
+        state: FileState,
     },
     /// `https:` or `http:`; downloaded once into the disk cache.
     Url(SharedString),
@@ -112,7 +111,7 @@ impl ImageSource {
     /// caches. It reads what the system says of the file, and nothing in it.
     pub fn file(path: impl AsRef<Path>) -> Self {
         let path = path.as_ref();
-        ImageSource::File { path: Arc::from(path), stamp: file_stamp(path) }
+        ImageSource::File { path: Arc::from(path), state: FileState::now(path) }
     }
 
     pub fn url(url: impl Into<SharedString>) -> Self {
@@ -169,7 +168,7 @@ impl ImageSource {
     pub fn key(&self) -> String {
         match self {
             ImageSource::Path(p) => format!("file:{}", p.display()),
-            ImageSource::File { path, stamp } => format!("file{stamp:016x}:{}", path.display()),
+            ImageSource::File { path, state } => format!("file{:016x}:{}", state.name(), path.display()),
             ImageSource::Url(u) => u.to_string(),
             ImageSource::Bytes { key, .. } => format!("bytes:{key}"),
             ImageSource::Drawn(drawn) => format!("drawn:{}", drawn.key),
@@ -182,7 +181,7 @@ impl PartialEq for ImageSource {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (ImageSource::Path(a), ImageSource::Path(b)) => a == b,
-            (ImageSource::File { path: a, stamp: x }, ImageSource::File { path: b, stamp: y }) => x == y && a == b,
+            (ImageSource::File { path: a, state: x }, ImageSource::File { path: b, state: y }) => x == y && a == b,
             (ImageSource::Url(a), ImageSource::Url(b)) => a == b,
             (ImageSource::Bytes { key: a, .. }, ImageSource::Bytes { key: b, .. }) => a == b,
             (ImageSource::Drawn(a), ImageSource::Drawn(b)) => a.key == b.key,
@@ -207,51 +206,6 @@ impl fmt::Debug for ImageSource {
             other => f.write_str(&other.key()),
         }
     }
-}
-
-/// Names one state of the file at `path`. 0 on the web, which has no files.
-#[cfg(target_arch = "wasm32")]
-pub fn file_stamp(_: impl AsRef<Path>) -> u64 {
-    0
-}
-
-/// Names one state of the file at `path`, by its size, the time it was last written and which file
-/// it is: one put in its place can have the size and time of the one before.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn file_stamp(path: impl AsRef<Path>) -> u64 {
-    let path = path.as_ref();
-    let Ok(about) = std::fs::metadata(path) else { return 0 };
-    let written = about.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
-    let written = written.map_or(0, |t| t.as_nanos() as u64);
-    let state: Vec<u8> =
-        [written, about.len()].into_iter().chain(which_file(path, &about)).flat_map(u64::to_le_bytes).collect();
-    fnv1a_bytes(&state)
-}
-
-/// Its device and number there, and when what is said of it changed last.
-#[cfg(unix)]
-fn which_file(_: &Path, about: &std::fs::Metadata) -> [u64; 4] {
-    use std::os::unix::fs::MetadataExt as _;
-    [about.dev(), about.ino(), about.ctime() as u64, about.ctime_nsec() as u64]
-}
-
-/// Its volume and number there, and when it was made. That time alone does not do: Windows gives a
-/// file put in the place of another the time of the one before.
-#[cfg(windows)]
-fn which_file(path: &Path, about: &std::fs::Metadata) -> [u64; 3] {
-    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
-    use std::os::windows::io::AsRawHandle as _;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
-
-    let mut found = BY_HANDLE_FILE_INFORMATION::default();
-    // No access is asked for, so it opens a file that another program holds as well.
-    if let Ok(file) = std::fs::File::options().access_mode(0).open(path) {
-        // SAFETY: the handle is open for the call, which writes to `found` alone.
-        let _ = unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut found) };
-    }
-    let number = u64::from(found.nFileIndexHigh) << 32 | u64::from(found.nFileIndexLow);
-    [found.dwVolumeSerialNumber.into(), number, about.creation_time()]
 }
 
 /// The bytes a `data:` URL carries: base64 when it says so, else percent-encoded text.
@@ -895,7 +849,8 @@ impl ImagePipeline {
         let size = match source {
             // On the web a path is fetched like a URL: unknown until it has loaded.
             ImageSource::Path(_) | ImageSource::File { .. } if cfg!(target_arch = "wasm32") => return None,
-            ImageSource::Path(p) | ImageSource::File { path: p, .. } => size_of_file(p),
+            ImageSource::Path(p) => size_of_file(p, None),
+            ImageSource::File { path, state } => size_of_file(path, Some(state)),
             ImageSource::Bytes { bytes, .. } => sniff::size(bytes),
             ImageSource::Drawn(drawn) => Some((drawn.width, drawn.height)),
             // Not remembered while the picture itself is not known.
@@ -905,7 +860,7 @@ impl ImagePipeline {
             ImageSource::Url(url) => {
                 let path = self.0.config.disk_dir.as_ref().map(|d| d.join(disk_name(url)));
                 match path {
-                    Some(p) if p.exists() => size_of_file(&p),
+                    Some(p) if p.exists() => size_of_file(&p, None),
                     // Not cached yet: unknown, and not remembered, so the next ask after the
                     // download answers.
                     _ => return None,
@@ -1032,7 +987,9 @@ fn prepare(config: &PipelineConfig, request: &DecodeRequest) -> Result<Ready, Fa
     match request.source.upright().0 {
         ImageSource::Drawn(drawn) => Ok(Ready::Drawn(drawn.clone())),
         #[cfg(not(target_arch = "wasm32"))]
-        ImageSource::Path(path) | ImageSource::File { path, .. } => Ok(Ready::path(path)?),
+        ImageSource::Path(path) => Ok(Ready::path(path, None)?),
+        #[cfg(not(target_arch = "wasm32"))]
+        ImageSource::File { path, state } => Ok(Ready::path(path, Some(state))?),
         source => Ok(Ready::bytes(bytes_of(config, source)?)?),
     }
 }

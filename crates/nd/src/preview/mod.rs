@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use nd_core::WindowId;
 use nd_preview::{Cancel, Content as Loaded, Tags};
-pub use nd_preview::{Data, Kind, Poster, Trouble, kind_of, mime_of};
+pub use nd_preview::{Data, FileStamp, FileState, Kind, Poster, Trouble, kind_of, mime_of};
 
 pub use self::item::{Arrow, COPY, Content, Event, Item, ItemAction, ItemIcon, OPEN, SAVE};
 
@@ -133,11 +133,17 @@ pub fn poster(
 
 /// An item's content as far as it is read, kept while the item is the current one or next to it.
 struct Page {
+    /// What it is to be of. The item says so.
     data: Data,
-    /// The item's [`version`](Item::version) that was read, or is being read.
-    version: u64,
     load: u64,
     reading: Option<Reading>,
+    /// The current picture was read and is not on screen yet.
+    drawing: bool,
+    /// What there is to read changed once that began. One read ends before the next one starts: a
+    /// file that is written faster than it is read would show nothing otherwise.
+    again: bool,
+    /// The file was in another state than `data` says, and was not read.
+    given_up: bool,
     state: State,
     document: Option<Entity<Document>>,
     /// The source of Markdown or a table.
@@ -264,7 +270,7 @@ impl Preview {
 
     /// Replaces the items. The current one stays by its id, with its zoom and playback; when it
     /// is gone the item now in its place is current. Changed content of an item is read again, and so
-    /// is an item in another [`version`](Item::version).
+    /// is a [`Data::File`] in another state.
     pub fn set_items(&mut self, items: impl IntoIterator<Item = Item>, cx: &mut Context<Self>) {
         let was = self.current().cloned();
         self.items = items.into_iter().collect();
@@ -302,7 +308,7 @@ impl Preview {
     }
 
     /// Reads the current item again: its file changed. What it held stays until the new content
-    /// is there.
+    /// is there. A read under way ends first.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(item) = self.current().cloned() else { return };
         if self.pages.contains_key(&item.id) {
@@ -408,23 +414,25 @@ impl Preview {
         self.index.saturating_sub(reach)..(self.index + reach + 1).min(self.items.len())
     }
 
-    /// Starts reading what is near and not read, and lets go of the rest. The current item in a new
-    /// version keeps what it shows until that is read, as in [`reload`](Self::reload).
+    /// Starts reading what is near and not read or given up, and lets go of the rest. The current item in a new
+    /// state keeps what it shows until that is read, as in [`reload`](Self::reload).
     fn read(&mut self, cx: &mut Context<Self>) {
         let near: Vec<Item> = self.items[self.near()].to_vec();
         let current = self.current().map(|i| i.id.clone());
         self.pages.retain(|id, page| {
             near.iter().any(|i| {
                 i.id == *id
-                    && (i.version == page.version || current.as_ref() == Some(id))
-                    && i.data().is_some_and(|data| same(data, &page.data))
+                    && i.data().is_some_and(|data| {
+                        let is_its_file = data.path().is_some() && data.path() == page.data.path();
+                        same(data, &page.data) || current.as_ref() == Some(id) && is_its_file
+                    })
             })
         });
         for item in near {
             let Some(data) = item.data().cloned() else { continue };
             if let Some(page) = self.pages.get_mut(&item.id) {
-                if page.version != item.version {
-                    page.version = item.version;
+                if page.given_up || !same(&page.data, &data) {
+                    page.data = data;
                     self.start(&item, cx);
                 }
                 continue;
@@ -433,9 +441,11 @@ impl Preview {
                 item.id.clone(),
                 Page {
                     data,
-                    version: item.version,
                     load: 0,
                     reading: None,
+                    drawing: false,
+                    again: false,
+                    given_up: false,
                     state: State::Reading,
                     document: None,
                     source: None,
@@ -449,17 +459,23 @@ impl Preview {
         }
     }
 
-    /// Reads `item` once the list has settled on it. A read of it under way is given up.
+    /// Reads `item` once the list has settled on it, and once the read under way has ended.
     fn start(&mut self, item: &Item, cx: &mut Context<Self>) {
         self.loads += 1;
         let (load, id) = (self.loads, item.id.clone());
         let Some(page) = self.pages.get_mut(&id) else { return };
+        page.again = page.reading.is_some() || page.drawing;
+        if page.again {
+            return;
+        }
+        page.given_up = false;
         let cancel = Cancel::default();
         (page.load, page.reading) = (load, Some(Reading(cancel.clone())));
-        let (data, name, mime) = (page.data.clone(), item.name.to_string(), item.mime.to_string());
+        let (name, mime) = (item.name.to_string(), item.mime.to_string());
         later(SETTLE, cx, move |this, cx| {
-            if this.pages.get(&id).is_some_and(|p| p.load == load) {
-                let me = cx.weak_entity();
+            if let Some(page) = this.pages.get_mut(&id).filter(|p| p.load == load && p.reading.is_some()) {
+                page.again = false;
+                let (me, data) = (cx.weak_entity(), page.data.clone());
                 off_the_ui(
                     move || nd_preview::load(&data, &name, &mime, &cancel),
                     move |loaded, cx| {
@@ -470,13 +486,23 @@ impl Preview {
         });
     }
 
+    /// The read of `id` has ended, and what it found is on screen where it is to be. What changed
+    /// meanwhile is read now.
+    fn ended(&mut self, id: &SharedString, cx: &mut Context<Self>) {
+        if self.pages.get(id).is_some_and(|p| p.again && p.reading.is_none() && !p.drawing)
+            && let Some(item) = self.items.iter().find(|i| i.id == *id).cloned()
+        {
+            self.start(&item, cx);
+        }
+    }
+
     /// Reads the item `id` once more after it failed.
     fn again(&mut self, id: &SharedString, cx: &mut Context<Self>) {
         let (Some(item), Some(page)) = (self.items.iter().find(|i| i.id == *id).cloned(), self.pages.get_mut(id))
         else {
             return;
         };
-        (page.state, page.shown) = (State::Reading, false);
+        (page.state, page.shown, page.drawing) = (State::Reading, false, false);
         crate::components::media::ImagePipeline::global().forget_failure(&page.data.image());
         self.start(&item, cx);
         cx.notify();
@@ -487,23 +513,32 @@ impl Preview {
     pub fn read_now(&mut self, cx: &mut Context<Self>) {
         let near: Vec<Item> = self.items[self.near()].to_vec();
         for item in near {
-            let waiting = self.pages.get(&item.id).filter(|p| p.reading.is_some());
-            if let Some((load, data)) = waiting.map(|p| (p.load, p.data.clone())) {
+            let waiting = self.pages.get_mut(&item.id).filter(|p| p.reading.is_some());
+            if let Some(page) = waiting {
+                page.again = false;
+                let (load, data) = (page.load, page.data.clone());
                 self.loaded(&item.id, load, nd_preview::load(&data, &item.name, &item.mime, &Cancel::default()), cx);
             }
         }
     }
 
     fn loaded(&mut self, id: &SharedString, load: u64, loaded: Result<Loaded, Trouble>, cx: &mut Context<Self>) {
-        let Some(page) = self.pages.get_mut(id).filter(|p| p.load == load) else { return };
+        let is_current = self.current().is_some_and(|i| i.id == *id);
+        let Some(page) = self.pages.get_mut(id).filter(|p| p.load == load && p.reading.is_some()) else { return };
         page.reading = None;
+        page.given_up = matches!(loaded, Err(Trouble::Changed));
+        if page.given_up {
+            self.emit(Event::Changed(id.clone()), cx);
+            return self.ended(id, cx);
+        }
+        let is_shown = |now: &ImageSource| {
+            page.shown && matches!(&page.state, State::Ready(Loaded::Image(source)) if source == now)
+        };
+        page.drawing = is_current && matches!(&loaded, Ok(Loaded::Image(now)) if !is_shown(now));
         (page.document, page.source) = (None, None);
         // The picture on screen stays until the new one is decoded.
         page.shown &= matches!(loaded, Ok(Loaded::Image(_) | Loaded::Font(_)));
-        let folder = match &page.data {
-            Data::Path(path) => path.parent().map(std::path::Path::to_path_buf),
-            Data::Bytes { .. } => None,
-        };
+        let folder = page.data.path().and_then(std::path::Path::parent).map(std::path::Path::to_path_buf);
         let mut document = |body: Body| {
             let folder = folder.clone();
             Some(cx.new(|cx| Document::new(body, folder, cx)))
@@ -535,10 +570,11 @@ impl Preview {
             Ok(other) => State::Ready(other),
             Err(trouble) => State::Failed(trouble),
         };
-        if self.current().is_some_and(|i| i.id == *id) {
+        if is_current {
             self.sound = None;
             self.begin(cx);
         }
+        self.ended(id, cx);
         cx.notify();
     }
 
@@ -746,11 +782,12 @@ impl Preview {
     }
 }
 
+/// Whether what was read of `a` is of `b` too.
 fn same(a: &Data, b: &Data) -> bool {
     match (a, b) {
         (Data::Bytes { key: a, .. }, Data::Bytes { key: b, .. }) => a == b,
-        (Data::Path(a), Data::Path(b)) => a == b,
-        _ => false,
+        (Data::Bytes { .. }, _) | (_, Data::Bytes { .. }) => false,
+        _ => a == b,
     }
 }
 
@@ -888,6 +925,7 @@ fn size_for(item: Option<&Item>, over: nd_core::Size) -> nd_core::Size {
 fn words_for(trouble: Trouble) -> &'static str {
     match trouble {
         Trouble::NotOpened => "This file can\u{2019}t be opened",
+        Trouble::Changed => "This file has changed",
         Trouble::TooLarge => "This file is too large to show",
         Trouble::Unsupported => "This kind of file isn\u{2019}t supported",
         Trouble::Damaged => "This file is damaged",
@@ -1051,7 +1089,7 @@ impl Preview {
     /// is for them.
     fn carried(&self, item: &Item) -> Option<std::path::PathBuf> {
         match item.data()? {
-            Data::Path(path) if !self.over_controls => Some(path.clone()),
+            data if !self.over_controls => data.path().map(std::path::Path::to_path_buf),
             _ => None,
         }
     }
@@ -1200,20 +1238,27 @@ impl Preview {
                 }
             }
         };
-        let loaded = on(|p| p.shown = true);
-        let failing = item.id.clone();
+        let loaded = on(|p| (p.shown, p.drawing) = (true, false));
+        let (shown, failing) = (item.id.clone(), item.id.clone());
         let zoomed = item.id.clone();
         let mut view = image_view(source.turned(page.quarters))
             .id(format!("nd-preview-picture-{}", item.id))
             .alt(item.name.clone())
             .on_load(cx.listener(move |this, _: &ImageLoaded, _, cx| {
                 loaded(this);
+                this.ended(&shown, cx);
                 cx.notify();
             }))
             .on_error(cx.listener(move |this, e: &ImageFailed, _, cx| {
+                let trouble = Trouble::of(&e.error);
                 if let Some(page) = this.pages.get_mut(&failing) {
-                    page.state = State::Failed(Trouble::of(&e.error));
+                    (page.drawing, page.given_up) = (false, trouble == Trouble::Changed);
+                    page.state = State::Failed(trouble);
                 }
+                if trouble == Trouble::Changed {
+                    this.emit(Event::Changed(failing.clone()), cx);
+                }
+                this.ended(&failing, cx);
                 cx.notify();
             }))
             .on_zoom(cx.listener(move |this, e: &ImageZoomed, _, cx| {

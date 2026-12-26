@@ -61,11 +61,7 @@ fn read(data: &Data, name: &str, mime: &str, cancel: &Cancel) -> Result<Content,
         Kind::Font => Content::Font(Specimen::open(held, data.key(), cancel)?),
         Kind::Archive => reader::listing(&held, name, cancel)?.map_or(Content::Nothing, Content::Archive),
         Kind::Markdown | Kind::Table | Kind::Text => {
-            let folder = match data {
-                Data::Path(path) => path.parent(),
-                Data::Bytes { .. } => None,
-            };
-            writing::read(&held, kind, name, folder, cancel)?
+            writing::read(&held, kind, name, data.path().and_then(|path| path.parent()), cancel)?
         }
         Kind::Other => Content::Nothing,
     })

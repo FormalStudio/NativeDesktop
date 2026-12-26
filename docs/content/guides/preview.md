@@ -44,7 +44,7 @@ The app owns the list. An `Item` has an id, a name, and its `Content`:
 | `Absent` | The stand-in, if there is one |
 | `Loading(Option<f32>)` | The stand-in under a spinner, or under a ring when the fraction is known |
 | `Failed(reason)` | The reason, and a button that sends `Event::Retry` |
-| `Ready(Data::Path(..))`, `Ready(Data::Bytes { .. })` | The file |
+| `Ready(Data::Path(..))`, `Ready(Data::File { .. })`, `Ready(Data::Bytes { .. })` | The file |
 
 `stand_in` is a thumbnail or a video's poster. With `pixels`, it takes the size the picture will
 have, so nothing moves when the picture arrives. `icon` (a picture, or an `Icon`) and `facts` show
@@ -98,9 +98,11 @@ stays until the user dismisses it, the action works, or another item comes.
 `reload` reads the current item's file again after it changed. The old content stays until the new
 content is ready.
 
-An app that can tell one state of a file from another says which one an item is with
-`Item::version(n)`. What was read belongs to that version alone. An item beside the current one is
-read again too when `set_items` gives it another.
+An app that looks at files before it shows them hands over `Data::File { path, state }`. `state` has
+the `FileStamp` the app found, and `most`, the bytes that may be read of any other state. What was
+read belongs to that state alone: an item beside the current one is read again too when `set_items`
+gives it another stamp. A file that is in another state by the time it is opened, and longer than
+`most`, is not read. `Event::Changed` says so, and the app looks at it again.
 
 ## The desktop's own preview
 

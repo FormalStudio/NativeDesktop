@@ -358,6 +358,23 @@ fn a_file_put_in_the_place_of_another_is_another_picture() {
 }
 
 #[test]
+fn a_file_rewritten_with_its_length_and_time_kept_has_another_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a");
+    std::fs::write(&path, "one").unwrap();
+    let (was, written) = (FileStamp::at(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap());
+    let mut file = std::fs::File::options().write(true).open(&path).unwrap();
+    assert_eq!(FileStamp::of(&file).unwrap(), was);
+    // Longer than the clock that files are stamped by takes to tick.
+    std::thread::sleep(Duration::from_millis(50));
+    std::io::Write::write_all(&mut file, b"two").unwrap();
+    file.set_modified(written).unwrap();
+    // Windows has no time that a program cannot set.
+    assert_eq!(FileStamp::at(&path).unwrap() != was, cfg!(unix));
+    assert!(FileStamp::at(dir.path()).is_some() && FileStamp::at(dir.path().join("none")).is_none());
+}
+
+#[test]
 fn a_file_past_a_gigabyte_is_not_read() {
     let _alone = alone();
     let dir = tempfile::tempdir().unwrap();

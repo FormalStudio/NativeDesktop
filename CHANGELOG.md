@@ -13,8 +13,9 @@ and the one it moves to.
   `[app]` does it for a whole app on Dwerg.
 - `nd::preview`, behind the `preview` feature, shows a file in a window, a pane or over a window's
   content: pictures with zoom and pan, video and audio with their controls, PDF, Markdown, source,
-  tables, archives and fonts. See the File preview guide and `examples/preview`. `Item::version`
-  says which state of a file an item is: what was read of another state is let go.
+  tables, archives and fonts. See the File preview guide and `examples/preview`. `Data::File`
+  is a file in the state an app has looked at (`FileStamp`): what was read of another state is let
+  go, and one that has grown past `FileState::most` meanwhile is not read.
 - `quick_look` works on Linux: files open in the desktop's viewer (`org.dwerg.FilePreview1`), or in
   `nd::preview` in the app where there is none. `on_quick_look` hears which file the user went to and
   when the preview closed. It reports nothing on macOS yet.
