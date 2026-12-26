@@ -8,7 +8,8 @@
 use nd_core::{NodeId, Point, Rect, WindowId};
 use nd_ui::Keystroke;
 use nd_ui::semantics::{
-    ActionError, Capture, MouseButton, PointerPhase, Probe, SemanticAction, SyntheticInput, WindowState,
+    ActionError, Capture, MouseButton, PointerPhase, Probe, SemanticAction, SyntheticInput, WidgetSemantics,
+    WindowState,
 };
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -210,6 +211,15 @@ impl AppKitBackend {
         let split = self.0.borrow().sidebar_toggle(node).map(|(_, s)| s.controller.clone());
         if let Some(split) = split {
             unsafe { split.toggleSidebar(None) };
+            return Ok(());
+        }
+        // SwiftUI's button of a form row is no view of the backend's.
+        if let Some(Native::FormRow(row, _)) = self.0.borrow().nodes.get(&node)
+            && let Some(event) = row.respond(&SemanticAction::Click)
+        {
+            let state = self.0.borrow();
+            state.events.emitter(node).emit_boxed(event?);
+            state.wake.wake();
             return Ok(());
         }
         let (button, app) = {

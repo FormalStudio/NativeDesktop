@@ -267,6 +267,8 @@ pub struct DivProps {
     /// and report the events through the queue (ARCHITECTURE.md 6.1).
     pub gestures: GestureSet,
     pub scrollbar_policy: ScrollbarPolicy,
+    /// See [`Div::fade_edges`].
+    pub fade_edges: bool,
     /// What the container is to the semantic tree when it is more than a group (a tab page, a
     /// split pane), with its accessible name.
     pub role: Option<(Role, SharedString)>,
@@ -408,6 +410,7 @@ pub struct Div {
     titlebar_insets: bool,
     gestures: GestureSet,
     scrollbar_policy: ScrollbarPolicy,
+    fade_edges: bool,
     role: Option<(Role, SharedString)>,
     transform: Transform,
     hover: Option<StyleRefinement>,
@@ -466,6 +469,7 @@ impl Div {
             titlebar_insets: false,
             gestures: GestureSet::default(),
             scrollbar_policy: ScrollbarPolicy::Automatic,
+            fade_edges: false,
             role: None,
             transform: Transform::default(),
             hover: None,
@@ -744,6 +748,13 @@ impl Div {
         self
     }
 
+    /// A vertical scroll view fades its content into the ground at an edge the content goes on past,
+    /// where nd draws the scroll view. AppKit's keep the system's own scroll edge effect.
+    pub fn fade_edges(mut self) -> Self {
+        self.fade_edges = true;
+        self
+    }
+
     pub fn overflow_scroll(self) -> Self {
         self.overflow_x_scroll().overflow_y_scroll()
     }
@@ -1001,6 +1012,7 @@ impl IntoElement for Div {
                 titlebar_insets: self.titlebar_insets,
                 gestures,
                 scrollbar_policy: self.scrollbar_policy,
+                fade_edges: self.fade_edges,
                 role: self.role,
                 transform: self.transform,
                 hover: self.hover,

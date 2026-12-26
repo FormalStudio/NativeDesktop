@@ -68,6 +68,10 @@ keep their text and focus.
 instead, for a window whose search is always in use. `.flexible_item(..)` takes the room the
 row leaves and gives it back first when the window narrows, down to its content's least width:
 a path bar, so the buttons after it never run under the inspector.
+`.sidebar_search(search_field(..))` puts the search over the sidebar, as in a settings window. On
+Linux it fills the sidebar's header. When the sidebar closes, the same field moves to the search bar
+under the content's header, which stays open while the field has text. macOS shows it over the
+sidebar, and Windows centers it in the title bar.
 
 On GPUI, `.on_collapse_change(..)` reports `collapsed: true` when the full sidebar closes
 and `false` when it docks again. If you pass that value back to `.collapsed(..)`,
@@ -183,6 +187,10 @@ the window has the system preferences layout: a toolbar of tabs over grouped row
 
 For settings that persist to a file, `settings_form` builds the whole window from a settings
 struct. For more information, see [settings and config](../guides/settings-and-config.md).
+
+A settings window of pages is a `scaffold` with a `source_list` in its sidebar, a
+`toolbar().sidebar_search(..)` over it, and a `form` per page. For rows that open a page or a
+dialog, and rows that expand, see [Components](../components/index.md#forms-and-controls).
 
 ## Glass
 

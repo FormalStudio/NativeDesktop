@@ -54,6 +54,11 @@ harness = false
 name = "nav_components"
 harness = false
 
+# Tier 2: a settings page's rows in the SwiftUI form, pressed for real.
+[[test]]
+name = "settings"
+harness = false
+
 # Tier 2: tabs, split, status page and the scaffold inspector mapped to AppKit's own classes.
 [[test]]
 name = "layout_widgets"

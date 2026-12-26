@@ -938,6 +938,7 @@ fn golden_tree() -> SourceTreeProps {
         drop_onto: false,
         row_menus: false,
         fit_rows: false,
+        fade_edges: false,
         editing: None,
         style: Default::default(),
     }

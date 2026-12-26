@@ -3,9 +3,11 @@
 mod common;
 
 use common::*;
-use nd_components::form::{FormProps, FormRowProps, FormSectionProps};
+use nd_components::form::{FormProps, FormRowProps, FormSectionProps, RowAction, RowSlot, RowSlotProps};
 use nd_components::forms::*;
-use nd_components::{ButtonExt, Icon, form, form_row, form_section};
+use nd_components::{
+    ButtonExt, Icon, RowActivated, RowExpanded, expander_row, form, form_row, form_section, icon_button,
+};
 use nd_theme::Preset;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{ActionError, SemanticAction};
@@ -311,14 +313,73 @@ fn disabled_switch_row_refuses() {
 }
 
 #[test]
-fn navigation_row_is_a_chevron_button_that_reports_activation() {
+fn navigation_row_is_one_button_that_reports_activation() {
     let mut rig = Rig::new(Rows::default(), rows_view);
-    let props = rig.props::<ButtonProps>("about");
-    assert_eq!((props.icon.is_some(), props.bezel, props.tooltip.as_deref()), (true, Bezel::Borderless, Some("About")));
-    assert_eq!(props.icon.as_deref(), Some(Icon::ChevronRight.lucide()));
+    let props = rig.props::<FormRowProps>("about");
+    assert_eq!((props.label.as_ref(), props.action), ("About", RowAction::Activate));
+    assert_eq!((rig.sem("about").role, rig.sem("about").name.as_str()), (Role::Button, "About"));
     rig.perform("about", SemanticAction::Click).unwrap();
     rig.perform("about", SemanticAction::Click).unwrap();
     assert_eq!(rig.state().opened, 2);
+}
+
+#[test]
+fn a_row_holds_what_is_beside_its_label_and_says_its_value() {
+    fn view(s: &Rows, cx: &mut Context<Host<Rows>>) -> AnyElement {
+        form_row("Wallpaper")
+            .id("wallpaper")
+            .help("Shown behind every window")
+            .leading(div().id("thumbnail").w(px(78.)).h(px(44.)))
+            .accessory(icon_button("source", Icon::Ellipsis).tooltip("Source"))
+            .value("Dunes")
+            .disabled(s.error)
+            .on_activate(cx.listener(|h, _: &RowActivated, _, cx| {
+                h.s.opened += 1;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+    let mut rig = Rig::new(Rows::default(), view);
+    let slots: Vec<_> = rig
+        .find_props::<RowSlotProps>()
+        .into_iter()
+        .map(|n| rig.cx.backend().props(n).unwrap().downcast_ref::<RowSlotProps>().unwrap().slot)
+        .collect();
+    assert_eq!(slots, [RowSlot::Leading, RowSlot::Accessory]);
+    let row = rig.sem("wallpaper");
+    assert_eq!((row.value.as_deref(), row.description.as_deref()), (Some("Dunes"), Some("Shown behind every window")));
+    assert_eq!(rig.sem("source").description, None, "the row's help is about the row");
+    rig.perform("source", SemanticAction::Click).unwrap();
+    assert_eq!(rig.state().opened, 0);
+    rig.perform("wallpaper", SemanticAction::Click).unwrap();
+    assert_eq!(rig.state().opened, 1);
+    rig.mutate(|s| s.error = true);
+    assert!(!rig.sem("wallpaper").enabled);
+    assert!(refused(rig.perform("wallpaper", SemanticAction::Click)));
+}
+
+#[test]
+fn an_expander_mounts_its_rows_while_it_is_open() {
+    fn view(s: &Rows, cx: &mut Context<Host<Rows>>) -> AnyElement {
+        expander_row("advanced", "Advanced")
+            .expanded(s.error)
+            .on_expand(cx.listener(|h, e: &RowExpanded, _, cx| {
+                h.s.opened += 1;
+                h.s.error = e.expanded;
+                cx.notify();
+            }))
+            .child(form_row("Fill mode").id("fill"))
+            .into_any_element()
+    }
+    let mut rig = Rig::new(Rows::default(), view);
+    let header = rig.sem("advanced");
+    assert_eq!((header.role, header.expanded), (Role::Button, Some(false)));
+    assert_eq!(rig.find_props::<FormRowProps>().len(), 1);
+    rig.perform("advanced", SemanticAction::Click).unwrap();
+    assert_eq!((rig.state().opened, rig.sem("advanced").expanded), (1, Some(true)));
+    assert_eq!(rig.find_props::<FormRowProps>().len(), 2);
+    rig.perform("advanced", SemanticAction::Click).unwrap();
+    assert_eq!((rig.state().opened, rig.find_props::<FormRowProps>().len()), (2, 1));
 }
 
 fn field_view(s: &Rows, _: &mut Context<Host<Rows>>) -> AnyElement {

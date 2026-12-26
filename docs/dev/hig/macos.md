@@ -80,6 +80,10 @@ in `system_colors.rs`; the source list and palette set fonts from them.
   `form.rs`). Switches in a form row are mini (`.controlSize(.mini)` on the hosted slot, 36 by 16 pt),
   as in System Settings; `Form.swift`, `forms/toggle.rs`. `NSSwitch` reports its regular size
   until it is in a window, so nd measures it in an offscreen one (`forms/mod.rs`). A standalone switch has its label before it.
+  A row that opens something is a SwiftUI `Button` under the row's content, and an expander is a
+  `DisclosureGroup`, with its triangle before the title. SwiftUI keeps a form's rows at most 704 pt
+  wide, so a wider `.clamp(..)` changes nothing. `.fade_edges()` is `.scrollEdgeEffectStyle(.soft)`,
+  from macOS 26.
 - [Lists and tables](https://developer.apple.com/design/human-interface-guidelines/lists-and-tables):
   multicolumn tables alternate row backgrounds (`usesAlternatingRowBackgroundColors`), single
   column lists do not. `virtual_list.rs`.

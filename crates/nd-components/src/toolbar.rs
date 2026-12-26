@@ -64,6 +64,9 @@ pub struct ToolbarItemProps {
     /// Takes the room the row leaves and gives it back first when the row is short (a path
     /// bar), down to the item's own least width.
     pub flexible: bool,
+    /// A search field that fills the sidebar's header while the sidebar is open, and is the
+    /// content header's search once it is shut.
+    pub sidebar_search: bool,
 }
 
 /// An item the OS draws and implements itself.
@@ -168,6 +171,15 @@ impl Toolbar {
     /// Windows and macOS keep it in the toolbar either way.
     pub fn persistent_search(self, field: impl IntoElement) -> Self {
         self.push(field, ToolbarItemProps { persistent: true, ..ToolbarItemProps::default() })
+    }
+
+    /// A `search_field` that heads the sidebar, such as a settings window's search. On Linux it
+    /// always shows there, as wide as the header leaves it, and once the sidebar shuts the same
+    /// field is behind the content header's search toggle, which stays open while it holds text.
+    /// macOS keeps it over the sidebar, and Windows centres it in the title bar.
+    pub fn sidebar_search(self, field: impl IntoElement) -> Self {
+        let place = ToolbarItemProps { leading: true, flexible: true, ..ToolbarItemProps::default() };
+        self.push(field, ToolbarItemProps { sidebar_search: true, ..place })
     }
 
     /// Takes the room the row leaves, and gives it back before any other item when the window

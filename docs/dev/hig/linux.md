@@ -111,7 +111,13 @@ Fills are the text colour (`currentColor`) at a share, so they work on any surfa
   no shade, as a toolbar view's top bar draws it. Opening focuses the field; the bar stays open
   while the field has text or focus, so Ctrl+F (focus) opens it; Esc or the toggle closes it
   and clears the field, as leaving search mode does. Not matched yet: the 250 ms revealer slide
-  and type-to-search. `drawn.rs` `search_toggle`, `search_bar`.
+  and type-to-search. `drawn.rs` `search_toggle`, `search_bar`. A `sidebar_search` fills the
+  sidebar's header instead, and has the toggle and the bar only while the sidebar is shut.
+- Preferences page ([AdwPreferencesPage](https://gnome.pages.gitlab.gnome.org/libadwaita/doc/main/class.PreferencesPage.html)):
+  sections in a 600 px clamp inside the scroller, 24 px apart, a bold title in the text colour
+  12 px above its boxed list, and a line 12 px in from both sides between rows. An activatable row
+  is one button with a chevron, a switch row turns its switch from anywhere on it, and an expander's
+  chevron turns over. `forms/settings.rs`.
 - Window controls: 24 px circles at 10/15/30% of the text colour (close included, never red),
   16 px symbolic icons. `nd-os-linux/src/hooks.rs` `window_controls`.
 

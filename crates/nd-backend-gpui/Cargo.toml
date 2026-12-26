@@ -111,6 +111,11 @@ harness = false
 name = "layout_widgets"
 harness = false
 
+# A settings window: the form's page and rows, the expander, edge fades, the sidebar's search.
+[[test]]
+name = "settings"
+harness = false
+
 # Tables, trees and grids on the GPUI presenter.
 [[test]]
 name = "list_kinds"

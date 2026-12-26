@@ -412,6 +412,45 @@ mod elements {
         assert_eq!(cx.backend().focused(), None);
     }
 
+    /// A header and what it shows, in a container that keeps the focus.
+    struct Disclosure {
+        open: bool,
+    }
+
+    impl Render for Disclosure {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let row = |name: &'static str| div().id(name).focusable().child(text(name));
+            let mut group = ContainerElement::new::<Disclosure>(Key::Id("group".into()), ());
+            group.dispatch_props().keep_focus();
+            div()
+                .child(row("before"))
+                .child(group.child(row("header")).when(self.open, |g| g.child(div().child(row("inside")))))
+                .child(row("after"))
+        }
+    }
+
+    #[test]
+    fn a_container_that_keeps_focus_has_it_when_its_focused_child_goes() {
+        let mut cx = TestApp::new();
+        let window = cx.open_window(WINDOW, |_, cx| cx.new(|_| Disclosure { open: true }));
+        let [after, header, inside] = ["after", "header", "inside"].map(|n| row_node(&cx, n));
+        let show = |cx: &mut TestApp, open| {
+            window.root().update(cx, |d, cx| {
+                d.open = open;
+                cx.notify();
+            });
+            cx.run_until_idle();
+        };
+        cx.focus(window.id(), inside);
+        show(&mut cx, false);
+        assert_eq!((cx.focused(window.id()), cx.backend().focused()), (Some(header), Some(header)));
+
+        show(&mut cx, true);
+        cx.focus(window.id(), after);
+        show(&mut cx, false);
+        assert_eq!(cx.focused(window.id()), Some(after), "focus elsewhere stays");
+    }
+
     #[test]
     fn platform_focus_changes_are_mirrored_without_a_focus_op() {
         let mut cx = TestApp::new();

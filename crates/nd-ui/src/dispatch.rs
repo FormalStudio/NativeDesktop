@@ -118,12 +118,20 @@ pub struct KeyRoles {
     /// Keeps Tab and Shift-Tab for itself while focused (an editor that indents with them);
     /// Control-Tab and Control-Shift-Tab move focus on instead.
     pub takes_tab: bool,
+    /// When the focused element in it goes, its first focusable one takes the focus.
+    pub keeps_focus: bool,
 }
 
 impl crate::element::DispatchProps {
     /// Keeps Tab and Shift-Tab while the element is focused ([`KeyRoles::takes_tab`]).
     pub fn take_tab(&mut self) {
         self.roles.takes_tab = true;
+    }
+
+    /// The element's first focusable descendant takes the focus of one in it that goes
+    /// ([`KeyRoles::keeps_focus`]).
+    pub fn keep_focus(&mut self) {
+        self.roles.keeps_focus = true;
     }
 }
 
@@ -250,8 +258,12 @@ impl<C: 'static> DispatchTree<C> {
         self.default_target = node;
     }
 
-    /// Removes `node` and its subtree. Focus inside it is cleared.
+    /// Removes `node` and its subtree. Focus inside it goes to what is left in the innermost element
+    /// around it that [keeps focus](KeyRoles::keeps_focus), and is cleared otherwise.
     pub fn remove(&mut self, node: NodeId) {
+        let had = self.focused;
+        let keeper = std::iter::successors(self.nodes.get(&node).and_then(|n| n.parent), |n| self.nodes.get(n)?.parent)
+            .find(|n| self.nodes.get(n).is_some_and(|n| n.roles.keeps_focus));
         if let Some(parent) = self.nodes.get(&node).and_then(|n| n.parent)
             && let Some(p) = self.nodes.get_mut(&parent)
         {
@@ -273,6 +285,12 @@ impl<C: 'static> DispatchTree<C> {
         }
         for n in removed_nodes {
             self.unmount_scope(n);
+        }
+        if had.is_some()
+            && self.focused.is_none()
+            && let Some(first) = keeper.and_then(|k| self.focus_order_in(Some(k)).first().copied())
+        {
+            self.set_focus(Some(first));
         }
     }
 

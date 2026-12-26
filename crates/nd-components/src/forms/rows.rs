@@ -6,13 +6,11 @@
 use nd_gpui::gpui::Refineable;
 use nd_ui::prelude::*;
 use nd_ui::semantics::ControlNote;
-use nd_ui::{Bezel, Scope, StyleRefinement};
+use nd_ui::{Scope, StyleRefinement};
 
 use super::display::{LabelTone, TextStyle, label};
 use super::toggle::{Switch, Toggled, switch};
-use crate::controls::ButtonExt;
-use crate::form::{FormRow, FormSection, form_row, form_section};
-use crate::icon::Icon;
+use crate::form::{FormRow, FormSection, RowAction, RowActivated, form_row, form_section};
 use crate::overrides::OnPlatform;
 
 /// A titled group of rows; `form_section` under its libadwaita name.
@@ -27,10 +25,6 @@ pub fn row(title: impl Into<SharedString>) -> FormRow {
     form_row(title)
 }
 
-/// The user activated a navigation row.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RowActivated;
-
 /// A row whose trailing control is a switch. The row's title names the switch for
 /// accessibility.
 pub struct SwitchRow {
@@ -38,7 +32,8 @@ pub struct SwitchRow {
     switch: Switch,
 }
 
-/// A titled row with a switch, controlled like [`switch`].
+/// A titled row with a switch, controlled like [`switch`]. On Linux a press anywhere on the row
+/// toggles it, as `AdwSwitchRow` does.
 #[track_caller]
 pub fn switch_row(id: impl Into<SharedString>, title: impl Into<SharedString>) -> SwitchRow {
     let id = id.into();
@@ -70,26 +65,21 @@ impl SwitchRow {
 
 impl IntoElement for SwitchRow {
     fn into_any_element(self) -> AnyElement {
-        self.row.child(self.switch).into_any_element()
+        let enabled = self.switch.props().enabled;
+        // AppKit's own key view loop decides whether Tab stops at a switch.
+        let switch = if cfg!(target_os = "macos") { self.switch } else { self.switch.focusable() };
+        self.row.action(if enabled { RowAction::Control } else { RowAction::None }).child(switch).into_any_element()
     }
 }
 
-/// A row that navigates somewhere: a disclosure chevron as its control, firing
-/// [`RowActivated`].
+/// A row that navigates somewhere: one button with a disclosure chevron, firing [`RowActivated`].
+#[track_caller]
 pub fn navigation_row(
     id: impl Into<SharedString>,
     title: impl Into<SharedString>,
     on_activate: impl Fn(&RowActivated, &mut Window, &mut App) + 'static,
 ) -> FormRow {
-    let id = id.into();
-    let title = title.into();
-    form_row(title.clone()).id(format!("{id}-row")).child(
-        button(id, "")
-            .icon(Icon::ChevronRight)
-            .bezel(Bezel::Borderless)
-            .tooltip(title)
-            .on_click(move |_: &ClickEvent, window, cx| on_activate(&RowActivated, window, cx)),
-    )
+    form_row(title).id(id).on_activate(on_activate)
 }
 
 /// Content at a readable width: up to `maximum` wide (600 points by default, libadwaita's

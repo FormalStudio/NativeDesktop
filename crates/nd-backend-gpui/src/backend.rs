@@ -805,6 +805,17 @@ impl Backend for GpuiBackend {
             }
         }
         state.nodes.get_mut(&node).expect("live node").props = patch.new.clone();
+        use nd_components::{FormRowProps, RowAction};
+        let opens = |props: &Props, open| {
+            props.downcast_ref::<FormRowProps>().is_some_and(|p| p.action == RowAction::Expand(open))
+        };
+        if opens(&patch.old, false) && opens(&patch.new, true) {
+            let window = state.open;
+            drop(state);
+            if let Some(window) = window {
+                self.reveal_in_form(window, node);
+            }
+        }
     }
 
     /// Drawn controls show their props every frame; the window repaints so a refused change
@@ -830,6 +841,9 @@ impl Backend for GpuiBackend {
     fn focus(&mut self, node: Option<NodeId>) {
         let Some(window) = self.state.borrow().open else { return };
         self.focus_requests.borrow_mut().insert(window, node);
+        if let Some(node) = node {
+            self.reveal_in_form(window, node);
+        }
     }
 
     fn release(&mut self, node: NodeId) {
@@ -1641,14 +1655,57 @@ impl GpuiBackend {
     }
 
     /// The scroll views around `node`, innermost first.
-    pub(crate) fn scrollers_around(&self, node: NodeId) -> Vec<(NodeId, nd_gesture::GestureSet)> {
+    pub(crate) fn scrollers_around(&self, node: NodeId) -> Vec<(NodeId, crate::into_view::Scroller)> {
+        use crate::into_view::Scroller;
         let around = self.ancestors(node);
         let state = self.state.borrow();
         let scrolls = |id: &NodeId| {
-            let props = state.nodes.get(id)?.props.downcast_ref::<nd_ui::DivProps>()?;
-            props.gestures.scroll.any().then_some((*id, props.gestures))
+            let props = &state.nodes.get(id)?.props;
+            if let Some(form) = props.downcast_ref::<nd_components::FormProps>() {
+                let fade = if form.fade_edges { nd_adwaita::scroll::PAGE_FADE.as_f32() } else { 0. };
+                return Some((*id, Scroller::Form(fade)));
+            }
+            let props = props.downcast_ref::<nd_ui::DivProps>()?;
+            props.gestures.scroll.any().then_some((*id, Scroller::Gestures(props.gestures)))
         };
         around.iter().skip(1).filter_map(scrolls).collect()
+    }
+
+    /// The room round a form's sections.
+    pub(crate) fn form_padding(&self, window: WindowId) -> f32 {
+        self.state.borrow().theme.window_theme(window).spacing.md.as_f32()
+    }
+
+    /// The first row under `header` when that heads an open expander.
+    pub(crate) fn first_expanded(&self, header: NodeId) -> Option<NodeId> {
+        let state = self.state.borrow();
+        let node = state.nodes.get(&header)?;
+        let row = node.props.downcast_ref::<nd_components::FormRowProps>()?;
+        let open = row.action == nd_components::RowAction::Expand(true);
+        state.nodes.get(&node.parent?)?.children.get(1).copied().filter(|_| open)
+    }
+
+    /// The keyboard went to `node`, or the row opened: a form scrolls until its row shows.
+    fn reveal_in_form(&self, window: WindowId, node: NodeId) {
+        let row = {
+            let around = self.ancestors(node);
+            let state = self.state.borrow();
+            let holds = |id: &NodeId, form: bool| {
+                state.nodes.get(id).is_some_and(|n| {
+                    if form {
+                        n.props.downcast_ref::<nd_components::FormProps>().is_some()
+                    } else {
+                        n.props.downcast_ref::<nd_components::FormRowProps>().is_some()
+                    }
+                })
+            };
+            if !around.iter().any(|id| holds(id, true)) {
+                return;
+            }
+            around.iter().copied().find(|id| holds(id, false)).unwrap_or(node)
+        };
+        self.into_view.borrow_mut().push((window, row));
+        self.state.borrow_mut().dirty.insert(window);
     }
 
     /// Whether `node` is in a row of a virtual list, which the list itself brings into view.

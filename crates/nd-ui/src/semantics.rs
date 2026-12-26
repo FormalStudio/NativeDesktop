@@ -351,8 +351,12 @@ fn takes_value(role: Role) -> bool {
 }
 
 /// The control the note of `holder` is about: the first in it that takes a value, or else its
-/// first button or link. One with a note of its own in between is not it.
+/// first button or link. One with a note of its own in between is not it. A holder that is a button
+/// (a form row with an action) is that control itself.
 pub fn noted_control(tree: &impl NoteTree, holder: NodeId) -> Option<NodeId> {
+    if tree.role(holder) == Role::Button {
+        return Some(holder);
+    }
     let mut stack: Vec<NodeId> = tree.children(holder).iter().rev().copied().collect();
     let mut pressed = None;
     while let Some(node) = stack.pop() {
@@ -371,7 +375,7 @@ pub fn noted_control(tree: &impl NoteTree, holder: NodeId) -> Option<NodeId> {
 
 /// What the form around `node`, a control, says about it.
 pub fn note_on(tree: &impl NoteTree, node: NodeId) -> Option<ControlNote> {
-    let mut above = std::iter::successors(tree.parent(node), |at| tree.parent(*at));
+    let mut above = std::iter::successors(Some(node), |at| tree.parent(*at));
     let (holder, note) = above.find_map(|at| Some((at, tree.note(at)?)))?;
     (noted_control(tree, holder) == Some(node)).then_some(note)
 }

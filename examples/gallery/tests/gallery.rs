@@ -154,6 +154,11 @@ fn rows_navigate_and_validate() {
     let mut rig = open();
     rig.act("about", SemanticAction::Click);
     assert_eq!(rig.sem("action").name, "Opened About");
+    assert_eq!(rig.sem("advanced").expanded, Some(false));
+    rig.act("advanced", SemanticAction::Click);
+    assert_eq!(rig.sem("advanced").expanded, Some(true));
+    rig.act("reset", SemanticAction::Click);
+    assert_eq!(rig.sem("action").name, "Reset");
     rig.act("docs", SemanticAction::Click);
     assert_eq!(rig.sem("action").name, "Activated the link");
 

@@ -165,7 +165,7 @@ impl Scrollbars {
         f(self.bars.borrow_mut().entry(id).or_default());
     }
 
-    fn handle(&self, id: NodeId) -> gpui::ScrollHandle {
+    pub fn handle(&self, id: NodeId) -> gpui::ScrollHandle {
         self.handles.borrow_mut().entry(id).or_default().clone()
     }
 
@@ -528,7 +528,31 @@ pub(crate) enum Fit {
     Flex,
 }
 
+/// What a vertical scroll view shows at an edge its content goes on past.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Edges {
+    /// The look's own cue, see [`adwaita_edges`].
+    Look,
+    /// The content fades into the ground under it.
+    Fade,
+}
+
 impl crate::render::Build<'_> {
+    /// [`Edges`] over a view `height` tall and scrolled `offset` of `max`.
+    pub(crate) fn edges(&self, edges: Edges, height: f32, offset: f32, max: f32) -> Vec<AnyElement> {
+        let theme = self.theme();
+        if edges == Edges::Look {
+            return adwaita_edges(&theme, offset, max);
+        }
+        // Over Mica the ground has no one colour to fade to.
+        if height <= 0. || max <= 0. || self.backdrop_shows(theme.materials.sidebar) {
+            return Vec::new();
+        }
+        let fade = |hidden: f32, top| scroll::page_fade(self.backdrop(), px(0.), px(height), px(hidden), top);
+        let fades = fade(offset, true).into_iter().chain(fade(max - offset, false));
+        fades.map(IntoElement::into_any_element).collect()
+    }
+
     /// A view GPUI scrolls (`overflow_y_scroll`, keyed by its node) with the look's drawn bar over
     /// it. The bar sits in a wrapper beside the view so it does not scroll with the content.
     pub(crate) fn scrolled(
@@ -536,6 +560,7 @@ impl crate::render::Build<'_> {
         id: NodeId,
         view: gpui::Stateful<gpui::Div>,
         fit: Fit,
+        edges: Edges,
         window: &mut Window,
     ) -> AnyElement {
         fn place<E: Styled>(e: E, fit: Fit) -> E {
@@ -548,10 +573,17 @@ impl crate::render::Build<'_> {
         let bars = self.backend.scrollbars.clone();
         // A drag near an edge scrolls the view through this handle, whether or not a bar is drawn.
         let handle = bars.handle(id);
+        let height = handle.bounds().size.height.as_f32();
+        let (offset, max) = (-handle.offset().y.as_f32(), handle.max_offset().y.as_f32());
         let Some(look) = ScrollbarLook::of(&theme) else {
-            return place(view, fit).track_scroll(&handle).into_any_element();
+            let fades = self.edges(edges, height, offset, max);
+            if fades.is_empty() && edges == Edges::Look {
+                return place(view, fit).track_scroll(&handle).into_any_element();
+            }
+            let view = view.track_scroll(&handle).size_full();
+            return place(div(), fit).relative().child(view).children(fades).into_any_element();
         };
-        let edges = adwaita_edges(&theme, -handle.offset().y.as_f32(), handle.max_offset().y.as_f32());
+        let edges = self.edges(edges, height, offset, max);
         #[cfg(target_os = "linux")]
         let view = if look.adwaita() {
             let mut view = view;
@@ -579,7 +611,6 @@ impl crate::render::Build<'_> {
         } else {
             view
         };
-        let height = handle.bounds().size.height.as_f32();
         let frame = Frame {
             backend: self.backend,
             source: Source::Handle(handle.clone()),

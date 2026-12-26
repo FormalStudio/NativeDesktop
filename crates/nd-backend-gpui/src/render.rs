@@ -1562,7 +1562,10 @@ impl<'a> Build<'a> {
             if props.gestures.scroll.vertical
                 && let Some((offset, max)) = gestures.scroll_metrics(self.window_id, id)
             {
-                let edges = crate::scrollbar::adwaita_edges(&self.theme(), offset.y, max.y);
+                use crate::scrollbar::Edges;
+                let height = self.backend.bounds(id).map_or(0., |b| b.size.height);
+                let edges = if props.fade_edges { Edges::Fade } else { Edges::Look };
+                let edges = self.edges(edges, height, offset.y, max.y);
                 if !edges.is_empty() && style.position.is_none() {
                     style.position = Some(gpui::Position::Relative);
                 }

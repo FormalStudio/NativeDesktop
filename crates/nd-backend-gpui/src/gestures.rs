@@ -1180,6 +1180,7 @@ mod tests {
             drag_region: false,
             titlebar_insets: false,
             scrollbar_policy: Default::default(),
+            fade_edges: false,
             gestures: GestureSet { tap, ..GestureSet::default() },
             role: None,
             transform: Default::default(),

@@ -2592,7 +2592,9 @@ impl Build<'_> {
                     .child(if props.fit_rows {
                         tree.into_any_element()
                     } else {
-                        self.scrolled(id, tree, crate::scrollbar::Fit::Fill, window)
+                        use crate::scrollbar::{Edges, Fit};
+                        let edges = if props.fade_edges { Edges::Fade } else { Edges::Look };
+                        self.scrolled(id, tree, Fit::Fill, edges, window)
                     })
                     .child(marks_drop)
                     .children(

@@ -78,7 +78,15 @@ The Gallery shows one page per component. Select a component in its source list,
 - `form`, `form_section`, `form_row`, `settings_group`, and `settings_form`: grouped rows. A form
   scrolls itself. `form().title("Forms")` sets a page title that scrolls away with the rows, and
   `.pin_title()` keeps the title above them, as Windows Settings does. For `settings_form`, see
-  [settings and config](../guides/settings-and-config.md).
+  [settings and config](../guides/settings-and-config.md). On Linux the sections stay in a centred
+  600 px column, and `.clamp(px(..))` sets that width on every system. `.fade_edges()` fades the
+  rows into the page at an edge they scroll past, and a `source_list` has the same.
+- `form_row(label).on_activate(..)`: the whole row is one button with a chevron, and
+  `navigation_row` is the short form of it. `.value(..)` shows what the row is set to and moves under
+  the label when there is no room beside it. `.leading(..)` holds a thumbnail or an icon.
+  `.accessory(..)` holds a control beside the label, such as a menu button, which is pressed on its own.
+- `expander_row(id, title)`: a header that opens and closes the rows added with `.child(..)`. The app
+  keeps whether it is open: pass it to `.expanded(..)` and change it in `.on_expand(..)`.
 - `form_field(label)`: a label over any control, with `.help(..)` or `.error(..)` under it. A screen
   reader reads that text, or the `.help(..)` of a `form_row`, as the description of the control. An
   error also marks the control invalid.

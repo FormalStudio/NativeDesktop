@@ -71,6 +71,7 @@ pub struct FormsPage {
     tint: Hsla,
     download: f32,
     signup: String,
+    advanced: bool,
 }
 
 impl FormsPage {
@@ -104,6 +105,7 @@ impl FormsPage {
             tint: hsla(0.6, 0.8, 0.5, 1.),
             download: 0.25,
             signup: String::new(),
+            advanced: false,
         }
     }
 
@@ -465,7 +467,18 @@ impl FormsPage {
                 |p, _e| p.did("Activated the link")
             ))))
             .child(form_row("Unavailable link").child(link("docs-off", "Read about forms").disabled(true)))
-            .child(navigation_row("about", "About this Mac", on!(cx, RowActivated, |p, _e| p.did("Opened About"))))
+            .child(
+                navigation_row("about", "About this computer", on!(cx, RowActivated, |p, _e| p.did("Opened About")))
+                    .value("Up to date"),
+            )
+            .child(
+                expander_row("advanced", "Advanced")
+                    .help("Settings most people leave alone")
+                    .expanded(self.advanced)
+                    .on_expand(on!(cx, RowExpanded, |p, e| p.advanced = e.expanded))
+                    .child(form_row("Cache").value("240 MB"))
+                    .child(navigation_row("reset", "Reset", on!(cx, RowActivated, |p, _e| p.did("Reset")))),
+            )
             .child(
                 form_row("Sign up").child(
                     clamp()

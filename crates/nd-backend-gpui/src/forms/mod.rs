@@ -18,6 +18,7 @@ pub(crate) mod glyph;
 pub(crate) mod look;
 mod paragraphs;
 mod pickers;
+mod settings;
 pub(crate) mod text;
 pub(crate) mod toggle;
 pub(crate) mod value;
@@ -60,6 +61,9 @@ pub(crate) fn takes_focus(kind: NodeKind, props: &Props) -> bool {
         return props
             .downcast_ref::<nd_virtual::ListProps>()
             .is_some_and(|p| p.selection != nd_virtual::Selection::None);
+    }
+    if is::<nd_components::FormRow>(w) {
+        return props.downcast_ref::<nd_components::FormRowProps>().is_some_and(|p| p.is_button() && p.enabled);
     }
     macro_rules! enabled {
         ($($kind:ty => $props:ty),* $(,)?) => {

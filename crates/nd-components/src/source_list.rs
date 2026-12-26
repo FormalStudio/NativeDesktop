@@ -269,6 +269,8 @@ pub struct SourceTreeProps {
     pub row_menus: bool,
     /// As tall as its rows, with nothing to scroll (`fit_rows`).
     pub fit_rows: bool,
+    /// Rows fade into the sidebar at an edge they scroll past.
+    pub fade_edges: bool,
     /// The row whose title gives way to the app's [`editor`](SourceTree::editor).
     pub editing: Option<SharedString>,
     pub style: StyleRefinement,
@@ -422,6 +424,7 @@ pub fn source_tree(id: impl Into<SharedString>) -> SourceTree {
         drop_onto: false,
         row_menus: false,
         fit_rows: false,
+        fade_edges: false,
         editing: None,
         style: StyleRefinement::default(),
     };
@@ -568,6 +571,13 @@ impl SourceTree {
     pub fn fit_rows(mut self) -> Self {
         self.0.props_mut().fit_rows = true;
         self.0.style().size.height = None;
+        self
+    }
+
+    /// Fades the rows into the sidebar at an edge they scroll past, instead of cutting them off.
+    /// macOS's sidebar has the system's own scroll edge effect.
+    pub fn fade_edges(mut self) -> Self {
+        self.0.props_mut().fade_edges = true;
         self
     }
 

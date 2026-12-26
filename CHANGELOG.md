@@ -5,6 +5,18 @@ and the one it moves to.
 
 ## Unreleased
 
+- A `form` has what a settings window needs. On Linux its sections stay in a centred 600 px column
+  with the scroll bar at the pane's edge, bold section titles and an inset line between rows.
+  `.clamp(px(..))` sets the column's width on every system. `.fade_edges()`, on a `form`, a
+  `source_list` or a scrolling `div`, fades the content at an edge it scrolls past.
+- `form_row(..).on_activate(..)` makes the whole row one button, with a `.value(..)`, a `.leading(..)`
+  thumbnail and an `.accessory(..)` control of its own beside the label. `navigation_row` is now such
+  a row: its id is the row's, no longer that of a chevron button in it, and it returns a `FormRow`. On
+  Linux a click anywhere on a `switch_row` turns the switch.
+- `expander_row` shows and hides rows under a header. Its open state is the app's, and focus goes to
+  the header when the row that had it goes.
+- `toolbar().sidebar_search(..)` puts a search field over the sidebar, as wide as the sidebar on
+  Linux, and moves it to the content's search bar with its text when the sidebar shuts.
 - On Linux a window with a header bar of its own no longer gets the desktop's title bar above it. It
   asks for client-side decorations, on Wayland and on X11, and a window without a header still asks
   for the desktop's. The request follows a header that comes or goes. A desktop that draws its title

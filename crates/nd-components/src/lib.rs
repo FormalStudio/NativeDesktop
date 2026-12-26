@@ -42,7 +42,10 @@ pub use dialogs::{
     AboutPanel, Alert, AlertButton, AlertPresentation, AlertResponse, AlertStyle, ButtonRole, OpenDialog, SaveDialog,
 };
 pub use emoji::{EmojiAnchor, EmojiPicker, emoji_picker, emoji_picker_at_menu};
-pub use form::{Form, FormProps, FormRow, FormRowProps, FormSection, FormSectionProps, form, form_row, form_section};
+pub use form::{
+    ExpanderRow, Form, FormProps, FormRow, FormRowProps, FormSection, FormSectionProps, RowAction, RowActivated,
+    RowExpanded, RowSlot, RowSlotProps, expander_row, form, form_row, form_section,
+};
 pub use forms::*;
 pub use glass::{Glass, GlassGroup, GlassGroupProps, GlassProps, glass, glass_group};
 pub use icon::{Icon, IconKind, IconProps, IconView, icon, register as register_icon};

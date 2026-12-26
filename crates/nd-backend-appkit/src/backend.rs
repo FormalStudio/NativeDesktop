@@ -16,12 +16,13 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 
 use nd_components::{
-    BannerKind, BannerProps, CommandPaletteKind, CommandPaletteProps, Form, FormProps, FormRow, FormRowProps,
-    FormSection, FormSectionProps, Glass, GlassGroup, GlassGroupProps, GlassProps, Pane, PaneProps, PaneRole, Scaffold,
-    ScaffoldProps, SeparatorKind, SeparatorProps, SourceTreeKind, SourceTreeProps, SplitKind, SplitPaneKind,
-    SplitPaneProps, SplitProps, StatusPageKind, StatusPageProps, SubtreeScope, SystemItemProps, Titlebar,
-    TitlebarInset, TitlebarInsetProps, TitlebarProps, ToastOverlayKind, ToastOverlayProps, Toolbar, ToolbarItem,
-    ToolbarItemProps, ToolbarProps, ToolbarSystemItem, ToolbarTab, ToolbarTabProps,
+    BannerKind, BannerProps, CommandPaletteKind, CommandPaletteProps, ExpanderRow, Form, FormProps, FormRow,
+    FormRowProps, FormSection, FormSectionProps, Glass, GlassGroup, GlassGroupProps, GlassProps, Pane, PaneProps,
+    PaneRole, RowSlot, RowSlotProps, Scaffold, ScaffoldProps, SeparatorKind, SeparatorProps, SourceTreeKind,
+    SourceTreeProps, SplitKind, SplitPaneKind, SplitPaneProps, SplitProps, StatusPageKind, StatusPageProps,
+    SubtreeScope, SystemItemProps, Titlebar, TitlebarInset, TitlebarInsetProps, TitlebarProps, ToastOverlayKind,
+    ToastOverlayProps, Toolbar, ToolbarItem, ToolbarItemProps, ToolbarProps, ToolbarSystemItem, ToolbarTab,
+    ToolbarTabProps,
 };
 use nd_core::{NodeId, Rect, Size, WindowId};
 use nd_theme::{NativeTheme, Scheme, Theme, ThemeRefinement, ThemeRegistry};
@@ -44,7 +45,7 @@ use objc2_quartz_core::CATransaction;
 use crate::NdWindow;
 use crate::button::NativeButtonView;
 use crate::events::Wake;
-use crate::form::{FormNative, RowSpec, SectionSpec};
+use crate::form::{FormNative, RowParts, RowSpec, SectionSpec, SlotSpec};
 use crate::forms::FormControl;
 use crate::glass::{GlassGroupNative, GlassNative};
 use crate::look::{Color, TextLook, ViewLook};
@@ -107,7 +108,11 @@ enum Native {
     Custom(Box<dyn crate::custom::CustomNative>),
     /// Logical: the form draws sections and rows; these hold what goes in them.
     FormSection(FormSectionProps, Vec<NodeId>),
-    FormRow(FormRowProps, Option<NodeId>),
+    FormRow(FormRowProps, RowParts),
+    /// What a form row shows beside its label, and the element in it.
+    RowSlot(RowSlot, Option<NodeId>),
+    /// An expander's header and the rows it shows.
+    Expander(Vec<NodeId>),
     /// Its own window above the owner; never a subview of its parent, which is its anchor.
     Overlay(OverlayNative),
     Surface(SurfaceNative),
@@ -150,7 +155,8 @@ impl Native {
             Native::Split(s) => Some(&s.view),
             Native::SplitPane(p) => Some(&p.host),
             Native::StatusPage(p) => Some(p.view()),
-            Native::FormSection(..) | Native::FormRow(..) | Native::Overlay(_) => None,
+            Native::FormSection(..) | Native::FormRow(..) | Native::RowSlot(..) | Native::Expander(_) => None,
+            Native::Overlay(_) => None,
             Native::Toolbar(_) | Native::SystemItem | Native::ToolbarTab(_) | Native::Inset(..) => None,
         }
     }
@@ -283,6 +289,7 @@ impl NoteTree for State {
         match self.nodes.get(&node) {
             Some(Native::Control(c)) => role_of(NodeKind::Widget(c.kind), &c.props),
             Some(Native::Button(_)) => Role::Button,
+            Some(Native::FormRow(p, _)) if p.is_button() => Role::Button,
             _ => Role::Generic,
         }
     }
@@ -822,13 +829,22 @@ impl State {
                 self.forms_dirty.insert(parent);
                 return;
             }
-            [Some(Native::FormSection(_, rows)), Some(Native::FormRow(..))] => {
+            [
+                Some(Native::FormSection(_, rows) | Native::Expander(rows)),
+                Some(Native::FormRow(..) | Native::Expander(_)),
+            ] => {
                 insert_before(rows, node, before);
                 self.mark_form(parent);
                 return;
             }
-            [Some(Native::FormRow(_, child)), Some(native)] => {
+            [Some(Native::RowSlot(_, child)), Some(_)] => {
                 *child = Some(node);
+                self.mark_form(parent);
+                return;
+            }
+            [Some(Native::FormRow(_, parts)), Some(native)] => {
+                let slot = if let Native::RowSlot(slot, _) = native { Some(*slot) } else { None };
+                *parts.part(slot) = Some(node);
                 if let Native::Control(control) = native {
                     control.control.placed_in_form_row();
                 }
@@ -915,13 +931,19 @@ impl State {
                 form.sections.retain(|n| *n != node);
                 self.forms_dirty.insert(parent.expect("parent"));
             }
-            Some([Some(Native::FormSection(_, rows)), Some(_)]) => {
+            Some([Some(Native::FormSection(_, rows) | Native::Expander(rows)), Some(_)]) => {
                 rows.retain(|n| *n != node);
                 self.mark_form(parent.expect("parent"));
             }
             Some([Some(Native::SourceTree(tree)), Some(_)]) => tree.set_editor(None),
-            Some([Some(Native::FormRow(_, child)), Some(_)]) => {
-                *child = None;
+            Some([Some(row @ (Native::FormRow(..) | Native::RowSlot(..))), Some(native)]) => {
+                let slot = if let Native::RowSlot(slot, _) = native { Some(*slot) } else { None };
+                let held = match row {
+                    Native::FormRow(_, parts) => parts.part(slot),
+                    Native::RowSlot(_, child) => child,
+                    _ => unreachable!("a row or a slot of one"),
+                };
+                held.take_if(|held| *held == node);
                 self.mark_form(parent.expect("parent"));
                 if let Some(view) = self.nodes.get(&node).and_then(Native::view) {
                     view.removeFromSuperview();
@@ -973,6 +995,38 @@ impl State {
         self.noted = now;
     }
 
+    /// The rows of a section or an expander. An expander's own are under its header.
+    fn row_specs(&self, rows: &[NodeId]) -> Vec<RowSpec> {
+        let spec = |id: &NodeId| match self.nodes.get(id)? {
+            Native::FormRow(props, parts) => {
+                let slot = |part: Option<NodeId>| {
+                    let mut node = part?;
+                    if let Native::RowSlot(_, child) = self.nodes.get(&node)? {
+                        node = (*child)?;
+                    }
+                    let view = self.nodes.get(&node)?.view()?.retain();
+                    Some(SlotSpec { node, view, size: self.form_sizes.get(&node).copied().unwrap_or_default() })
+                };
+                Some(RowSpec {
+                    node: *id,
+                    props: props.clone(),
+                    control: slot(parts.control),
+                    leading: slot(parts.leading),
+                    accessory: slot(parts.accessory),
+                    rows: Vec::new(),
+                    emit: self.events.emitter(*id),
+                })
+            }
+            Native::Expander(rows) => {
+                let (header, rows) = rows.split_first()?;
+                let header = self.row_specs(std::slice::from_ref(header)).pop()?;
+                Some(RowSpec { rows: self.row_specs(rows), ..header })
+            }
+            _ => None,
+        };
+        rows.iter().filter_map(spec).collect()
+    }
+
     /// Hands every changed form its sections, rows and controls.
     fn rebuild_forms(&mut self) {
         let mtm = self.mtm;
@@ -983,22 +1037,9 @@ impl State {
                 .sections
                 .iter()
                 .filter_map(|s| match self.nodes.get(s)? {
-                    Native::FormSection(props, rows) => Some(SectionSpec {
-                        node: *s,
-                        props: props.clone(),
-                        rows: rows
-                            .iter()
-                            .filter_map(|r| match self.nodes.get(r)? {
-                                Native::FormRow(props, child) => Some(RowSpec {
-                                    node: *r,
-                                    props: props.clone(),
-                                    view: child.and_then(|c| self.nodes.get(&c)?.view().map(|v| v.retain())),
-                                    size: child.and_then(|c| self.form_sizes.get(&c).copied()).unwrap_or_default(),
-                                }),
-                                _ => None,
-                            })
-                            .collect(),
-                    }),
+                    Native::FormSection(props, rows) => {
+                        Some(SectionSpec { node: *s, props: props.clone(), rows: self.row_specs(rows) })
+                    }
                     _ => None,
                 })
                 .collect();
@@ -1384,7 +1425,7 @@ impl Backend for AppKitBackend {
                 props::<nd_virtual::ListProps>(p, "List"),
             )),
             NodeKind::Widget(w) if is::<Form>(w) => {
-                let mut form = FormNative::new(mtm);
+                let mut form = FormNative::new(mtm, state.wake.clone());
                 form.props = props::<FormProps>(p, "Form").clone();
                 Native::Form(form)
             }
@@ -1418,8 +1459,10 @@ impl Backend for AppKitBackend {
                 Native::FormSection(props::<FormSectionProps>(p, "FormSection").clone(), Vec::new())
             }
             NodeKind::Widget(w) if is::<FormRow>(w) => {
-                Native::FormRow(props::<FormRowProps>(p, "FormRow").clone(), None)
+                Native::FormRow(props::<FormRowProps>(p, "FormRow").clone(), RowParts::default())
             }
+            NodeKind::Widget(w) if is::<RowSlot>(w) => Native::RowSlot(props::<RowSlotProps>(p, "RowSlot").slot, None),
+            NodeKind::Widget(w) if is::<ExpanderRow>(w) => Native::Expander(Vec::new()),
             NodeKind::Widget(w) if let Some(custom) = crate::custom::lookup(w.type_id) => {
                 let cx = crate::custom::CustomCx {
                     mtm,
@@ -1601,6 +1644,7 @@ impl Backend for AppKitBackend {
             Native::SplitPane(p) => p.update(props(&patch.new, "SplitPane"), expose),
             Native::StatusPage(p) => p.update(props(&patch.new, "StatusPage")),
             Native::Root(_) | Native::External(_) | Native::Scaffold(_) => {}
+            Native::RowSlot(..) | Native::Expander(_) => {}
         });
         if let Some(Native::ToolbarItem(_)) = state.nodes.get(&node)
             && let Some(Native::Toolbar(t)) = state.parents.get(&node).and_then(|p| state.nodes.get(p))
@@ -1700,8 +1744,10 @@ impl Backend for AppKitBackend {
         // The form places its rows' controls, at the size nd laid them out at.
         {
             let mut state = self.0.borrow_mut();
-            let in_form =
-                state.parents.get(&node).is_some_and(|p| matches!(state.nodes.get(p), Some(Native::FormRow(..))));
+            let in_form = state
+                .parents
+                .get(&node)
+                .is_some_and(|p| matches!(state.nodes.get(p), Some(Native::FormRow(..) | Native::RowSlot(..))));
             if in_form {
                 let size = (f64::from(frame.size.width), f64::from(frame.size.height));
                 if state.form_sizes.insert(node, size) != Some(size) {

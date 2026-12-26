@@ -15,7 +15,7 @@ Every built-in maps to the platform's own control where one exists (an `NSButton
 | Buttons | `button`, `icon_button`, `link`, `button_group` |
 | Text input | `text_field`, `secure_field`, `search_field`, `text_area`, `combo_box` |
 | Choices | `switch`, `checkbox`, `radio_group`, `segmented`, `select`, `slider`, `stepper`, `date_picker`, `color_well` |
-| Settings | `form`, `form_section`, `form_row`, `settings_group`, `switch_row`, `sheet_layout` |
+| Settings | `form`, `form_section`, `form_row`, `navigation_row`, `expander_row`, `settings_group`, `switch_row`, `sheet_layout` |
 | Feedback | `progress`, `spinner`, `toast`, `banner`, `status_page`, `window.alert(..)` |
 | Data | `list`, `table`, `grid`, `tree` (virtual, see below) |
 | Media | `image`, `avatar`, `seek_bar`, `player_bar`, `lyrics_view`, `shelf`, `chat_bubble`, `composer` |

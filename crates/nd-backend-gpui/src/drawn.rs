@@ -6,10 +6,9 @@
 use std::any::TypeId;
 
 use nd_components::{
-    Form, FormProps, FormRow, FormRowProps, FormSection, FormSectionProps, Glass, GlassGroup, GlassProps, Pane,
-    PaneProps, PaneRole, Scaffold, SeparatorKind, SeparatorProps, SystemItem, SystemItemProps, TabSelected, Titlebar,
-    TitlebarInset, TitlebarProps, Toolbar, ToolbarItem, ToolbarItemProps, ToolbarProps, ToolbarSystemItem, ToolbarTab,
-    ToolbarTabProps,
+    Glass, GlassGroup, GlassProps, Pane, PaneProps, PaneRole, Scaffold, SeparatorKind, SeparatorProps, SystemItem,
+    SystemItemProps, TabSelected, Titlebar, TitlebarInset, TitlebarProps, Toolbar, ToolbarItem, ToolbarItemProps,
+    ToolbarProps, ToolbarSystemItem, ToolbarTab, ToolbarTabProps,
 };
 use nd_components::{PANE_MIN_WIDTH, PaneCollapsed, REVEAL_EDGE, SidebarRevealed};
 use nd_core::NodeId;
@@ -378,6 +377,7 @@ impl Build<'_> {
             self.toolbar(id, node, window, cx)
         } else if is::<ToolbarItem>(kind) {
             match toolbar_search_field(self.nodes, node) {
+                Some((field, _)) if self.heads_sidebar(node) => self.sidebar_search(id, node, field, window, cx),
                 Some((field, search)) if self.theme().preset == nd_theme::Preset::Adwaita => {
                     self.search_item(id, node, field, search, window)
                 }
@@ -395,14 +395,8 @@ impl Build<'_> {
             Some(flex(self.child_elements(node, window, cx)))
         } else if is::<SeparatorKind>(kind) {
             self.separator(id, node)
-        } else if is::<Form>(kind) {
-            self.form(id, node, window, cx)
-        } else if is::<FormSection>(kind) {
-            self.form_section(id, node, window, cx)
-        } else if is::<FormRow>(kind) {
-            self.form_row(id, node, window, cx)
         } else {
-            None
+            self.settings(id, kind, node, window, cx)
         }
     }
 
@@ -684,6 +678,9 @@ impl Build<'_> {
             }) {
             folded = self.folded_toolbar(node);
             &folded
+        } else if preset == nd_theme::Preset::Fluent {
+            folded = self.search_after_leading(node);
+            &folded
         } else {
             node
         };
@@ -692,7 +689,13 @@ impl Build<'_> {
         // Gallery's AutoSuggestBox); libadwaita's header bar shows a toggle for it instead
         // and the search bar under the header (`search_bar`).
         let fill = search.filter(|_| preset == nd_theme::Preset::Fluent);
-        self.fill_field.set(fill.map(|(_, field, _)| field));
+        let inline =
+            search.filter(|(at, ..)| self.nodes.get(&node.children[*at]).is_some_and(|n| self.heads_sidebar(n)));
+        let above = search.filter(|(at, ..)| {
+            let item = node.children[*at];
+            self.nodes.get(&item).is_some_and(|n| self.over_open_sidebar(item, n).is_some())
+        });
+        self.fill_field.set(fill.or(inline).or(above).map(|(_, field, _)| field));
         let over_sidebar = if split == Some(SidebarAt::Shut) { 0 } else { self.over_sidebar(node) };
         let content_ground =
             self.split.borrow().as_ref().filter(|s| node.parent == Some(s.scaffold)).and_then(|s| s.content_ground);
@@ -704,7 +707,7 @@ impl Build<'_> {
             .iter()
             .enumerate()
             .map(|(i, c)| {
-                let over = split.is_some() && i < over_sidebar && !(moved && self.is_sidebar_end(c));
+                let over = split.is_some() && i < over_sidebar && !(moved && self.leaves_sidebar(c));
                 let ground = if over { Some(Ground::Sidebar) } else { content_ground };
                 self.over_ground(ground, || self.node(*c, window, cx))
             })
@@ -757,10 +760,12 @@ impl Build<'_> {
             }
             items.insert(at, title);
         }
-        let bar = search.filter(|_| preset == nd_theme::Preset::Adwaita).and_then(|(at, field, _)| {
-            let ground = if split.is_some() && at < over_sidebar { Some(Ground::Sidebar) } else { content_ground };
-            self.over_ground(ground, || self.search_bar(field, window, cx))
-        });
+        let bar =
+            search.filter(|_| preset == nd_theme::Preset::Adwaita && inline.is_none()).and_then(|(at, field, _)| {
+                let over = split.is_some() && at < over_sidebar && !self.leaves_sidebar(&node.children[at]);
+                let ground = if over { Some(Ground::Sidebar) } else { content_ground };
+                self.over_ground(ground, || self.search_bar(field, window, cx))
+            });
         let with_bar = |header: AnyElement, bar: Option<AnyElement>| match bar {
             Some(bar) => div().w_full().flex_none().flex().flex_col().child(header).child(bar).into_any_element(),
             None => header,
@@ -795,8 +800,19 @@ impl Build<'_> {
                 let spaced = if centered.is_some() && self.insets.leading > 0. { gap * (1. - shown) } else { 0. };
                 let folded = self.folded_run(over, gap) + if spaced > 0. { gap } else { 0. } + self.insets.leading;
                 let lead = folded * (1. - shown);
-                if let Some(moving) = over.iter().position(|c| self.is_sidebar_end(c)) {
-                    let width = self.backend.bounds(over[moving]).map_or(0., |b| b.size.width);
+                for moving in (0..over.len()).filter(|at| self.leaves_sidebar(&over[*at])) {
+                    if inline.is_some_and(|(at, ..)| at == moving) {
+                        // The field keeps filling what is left of the sidebar's header, and the
+                        // room for its toggle opens beside it.
+                        rest.push(slot(None, SEARCH_TOGGLE, 1. - shown, gap, false));
+                        continue;
+                    }
+                    let search = search.is_some_and(|(at, ..)| at == moving);
+                    let width = if search {
+                        SEARCH_TOGGLE
+                    } else {
+                        self.backend.bounds(over[moving]).map_or(0., |b| b.size.width)
+                    };
                     let mut item = Some(std::mem::replace(&mut items[moving], div().into_any_element()));
                     let mut slot = |share: f32, whole: bool| {
                         slot(item.take_if(|_| whole || share > 0.5), width, share, gap, whole)
@@ -833,7 +849,7 @@ impl Build<'_> {
             // A search over the sidebar opens its bar under the sidebar's header, as a
             // conversation list's search does in Fractal and Polari.
             let (sidebar_bar, bar) = match search {
-                Some((at, _, _)) if at < over_sidebar => (bar, None),
+                Some((at, _, _)) if at < over_sidebar && !self.leaves_sidebar(&node.children[at]) => (bar, None),
                 _ => (None, bar),
             };
             let header = with_bar(header, bar);
@@ -877,6 +893,8 @@ impl Build<'_> {
         let theme = self.theme();
         let fills = self.fill_field.get().is_some_and(|f| node.children.contains(&f));
         let item = props::<ToolbarItemProps>(node)?;
+        let over_sidebar = self.over_open_sidebar(id, node);
+        let flexible = item.flexible && over_sidebar.is_none() && (fills || !item.sidebar_search);
         // The item occludes the title row under it, so a press on it is never a window drag
         // (on Windows, never the caption). That also hides it from the window root's pointer
         // listeners, which GPUI only calls where the root is hovered: the item hands its own
@@ -888,7 +906,8 @@ impl Build<'_> {
         let wrapper = div()
             .flex()
             .when(fills, |d| d.w_full())
-            .when(item.flexible, |d| d.flex_1().min_w_0())
+            .when(flexible, |d| d.flex_1().min_w_0())
+            .when_some(over_sidebar, |d, width| d.flex_none().w(px(width)))
             .occlude()
             .map(|panel| self.forward_scroll(id, panel))
             .capture_any_mouse_down(move |e, window, cx| {
@@ -925,128 +944,6 @@ impl Build<'_> {
         let b = glass_backdrop(p.variant, p.tint, nd_theme::color::is_dark(look.background), look.control);
         let children = self.painted(id, Some(b.fallback), None, "glass", || self.child_elements(node, window, cx));
         Some(glass_frame(p, b, self.ink_text()).children(children).into_any_element())
-    }
-
-    fn form(&self, id: NodeId, node: &Node, window: &mut gpui::Window, cx: &mut gpui::App) -> Option<AnyElement> {
-        let p = props::<FormProps>(node)?;
-        let title = p.title.clone().map(|t| self.form_title(id, t, p.title_pinned));
-        let children = self.child_elements(node, window, cx);
-        Some(self.form_frame(id, title, p.title_pinned, children, window))
-    }
-
-    fn form_title(&self, id: NodeId, title: SharedString, pinned: bool) -> AnyElement {
-        let theme = self.theme();
-        let s = &theme.spacing;
-        // WinUI sets a page's title in TitleLarge (28 px semibold); elsewhere the title style.
-        let size = if theme.preset == nd_theme::Preset::Fluent {
-            theme.type_scale.large_title
-        } else {
-            theme.type_scale.title
-        };
-        self.text_run(id, &title, Run::sized(size.as_f32()).weight(FontWeight::SEMIBOLD), None, None);
-        div()
-            .flex_none()
-            .text_size(size)
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(title)
-            .when(pinned, |title| title.px(s.md).pt(s.md))
-            .into_any_element()
-    }
-
-    /// The form scrolls itself, like AppKit's: rows past its height scroll under it rather than
-    /// drawing over what follows. Its title scrolls with the rows unless pinned.
-    fn form_frame(
-        &self,
-        id: NodeId,
-        title: Option<AnyElement>,
-        pinned: bool,
-        children: Vec<AnyElement>,
-        window: &mut gpui::Window,
-    ) -> AnyElement {
-        let theme = self.theme();
-        let s = &theme.spacing;
-        let rows = div().id(ElementId::Integer(id.0)).overflow_y_scroll().flex().flex_col().gap(s.xl).p(s.md);
-        match (title, pinned) {
-            (Some(title), true) => {
-                let rows = self.scrolled(id, rows.children(children), crate::scrollbar::Fit::Flex, window);
-                div().size_full().flex().flex_col().child(title).child(rows).into_any_element()
-            }
-            (title, _) => {
-                self.scrolled(id, rows.children(title).children(children), crate::scrollbar::Fit::Fill, window)
-            }
-        }
-    }
-
-    fn form_section(
-        &self,
-        id: NodeId,
-        node: &Node,
-        window: &mut gpui::Window,
-        cx: &mut gpui::App,
-    ) -> Option<AnyElement> {
-        let p = props::<FormSectionProps>(node)?;
-        let secondary = self.theme().text.secondary;
-        if let Some(title) = &p.title {
-            self.text_run(id, title, Run::BODY.weight(FontWeight::SEMIBOLD), Some(secondary), None);
-        }
-        let fill = Some(self.look().control);
-        let rows = self.grounded(Ground::Raised, || {
-            self.painted(id, fill, None, "form section", || self.child_elements(node, window, cx))
-        });
-        if let Some(footer) = &p.footer {
-            self.text_run(id, footer, Run::sized(14.), Some(secondary), None);
-        }
-        Some(self.section_frame(p, rows))
-    }
-
-    fn section_frame(&self, p: &FormSectionProps, rows: Vec<AnyElement>) -> AnyElement {
-        let (look, theme) = (self.look(), self.theme());
-        let s = &theme.spacing;
-        let secondary = theme.text.secondary;
-        let title =
-            p.title.clone().map(|t| div().mb(s.md).font_weight(FontWeight::SEMIBOLD).text_color(secondary).child(t));
-        let card = div().flex().flex_col().rounded(theme.radius.lg).border_1().bg(look.control);
-        let card = match theme.preset {
-            nd_theme::Preset::Adwaita => nd_adwaita::list::boxed(&theme),
-            // WinUI draws a card's stroke outside its fill, over the layer under it.
-            nd_theme::Preset::Fluent => {
-                card.border_color(nd_theme::color::over(card_stroke(&theme), theme.surface.layer))
-            }
-            _ => card.border_color(look.border),
-        };
-        let rows = card.children(rows);
-        let footer = p.footer.clone().map(|t| div().mt(s.sm).text_sm().text_color(secondary).child(t));
-        div().flex().flex_col().flex_none().children(title).child(rows).children(footer).into_any_element()
-    }
-
-    fn form_row(&self, id: NodeId, node: &Node, window: &mut gpui::Window, cx: &mut gpui::App) -> Option<AnyElement> {
-        let p = props::<FormRowProps>(node)?;
-        let text = self.row_text(id, p);
-        let children = self.child_elements(node, window, cx);
-        Some(self.row_frame(text, children))
-    }
-
-    /// The label and help of a form row.
-    fn row_text(&self, id: NodeId, p: &FormRowProps) -> AnyElement {
-        let label = self.text_run(id, &p.label, Run::BODY, None, None);
-        let help = p.help.clone().map(|h| {
-            let color = self.text_run(id, &h, Run::sized(14.), Some(self.theme().text.secondary), None);
-            div().text_sm().text_color(color).child(h)
-        });
-        // The text column may shrink below its unwrapped width, so help wraps and leaves the
-        // control its room.
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(div().text_color(label).child(p.label.clone()))
-            .children(help)
-            .into_any_element()
-    }
-
-    fn row_frame(&self, text: AnyElement, children: Vec<AnyElement>) -> AnyElement {
-        nd_adwaita::list::row(&self.theme()).child(text).children(children).into_any_element()
     }
 
     fn search_item(
@@ -1364,7 +1261,7 @@ impl Build<'_> {
     }
 
     /// Whether a surface of `material` shows the window's OS backdrop (Mica) through.
-    fn backdrop_shows(&self, material: Material) -> bool {
+    pub(crate) fn backdrop_shows(&self, material: Material) -> bool {
         material != Material::Opaque && self.hooks.backdrop(self.window_id)
     }
 
@@ -1953,7 +1850,7 @@ impl Build<'_> {
         let mut last = Vec::new();
         for id in &node.children[..end] {
             let Some(item) = self.nodes.get(id) else { continue };
-            if self.is_sidebar_end(id) {
+            if self.leaves_sidebar(id) {
                 last.push(*id);
                 continue;
             }
@@ -1981,8 +1878,81 @@ impl Build<'_> {
                 if self.nodes.get(child).is_some_and(|n| matches!(n.kind, nd_ui::backend::NodeKind::Text)))
     }
 
-    fn is_sidebar_end(&self, id: &NodeId) -> bool {
-        self.nodes.get(id).and_then(props::<ToolbarItemProps>).is_some_and(|p| p.sidebar_end)
+    /// Whether an item over the sidebar goes to the end of the content's header as that shuts.
+    fn leaves_sidebar(&self, id: &NodeId) -> bool {
+        self.nodes.get(id).and_then(props::<ToolbarItemProps>).is_some_and(|p| p.sidebar_end || p.sidebar_search)
+    }
+
+    /// Whether a toolbar item is a sidebar's search that shows its field in the sidebar's header:
+    /// while the header split over the panes has more than half of one.
+    fn heads_sidebar(&self, item: &Node) -> bool {
+        let toolbar = item.parent.and_then(|bar| self.nodes.get(&bar)?.parent);
+        props::<ToolbarItemProps>(item).is_some_and(|p| p.sidebar_search)
+            && self.split.borrow().as_ref().filter(|s| toolbar == Some(s.scaffold)).is_some_and(|s| {
+                match s.sidebar_at {
+                    SidebarAt::Shut => false,
+                    SidebarAt::Open => true,
+                    SidebarAt::Sliding { shown, floated, .. } => floated || shown >= 0.5,
+                }
+            })
+    }
+
+    /// A sidebar's search in the sidebar's header. Esc clears it and lets go of the focus, as it
+    /// does in the search bar the same field has once the sidebar shuts.
+    fn sidebar_search(
+        &self,
+        id: NodeId,
+        node: &Node,
+        field: NodeId,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> Option<AnyElement> {
+        let (backend, wake, window_id) = (self.backend.clone(), self.wake.clone(), self.window_id);
+        let item = self.toolbar_item(id, node, window, cx)?;
+        let item =
+            div().flex().flex_1().min_w_0().child(item).on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
+                    cx.stop_propagation();
+                    backend.close_search(window_id, field, window, cx);
+                    wake(cx);
+                }
+            });
+        Some(item.into_any_element())
+    }
+
+    /// The room from a sidebar's search to the end of the open sidebar under it, for the looks with
+    /// one title row over the whole window.
+    fn over_open_sidebar(&self, id: NodeId, item: &Node) -> Option<f32> {
+        let theme = self.theme();
+        let split = matches!(theme.preset, nd_theme::Preset::Adwaita | nd_theme::Preset::Fluent);
+        if split || !props::<ToolbarItemProps>(item).is_some_and(|p| p.sidebar_search) {
+            return None;
+        }
+        let scaffold = item.parent.and_then(|bar| self.nodes.get(&bar)?.parent)?;
+        let state = self.backend.state.borrow();
+        let (pane, p) = state.sidebar(scaffold)?;
+        if p.collapsed
+            || self.backend.hidden_sidebars.borrow().contains(&scaffold)
+            || self.backend.narrow_sidebars.borrow().contains_key(&scaffold)
+        {
+            return None;
+        }
+        let gap = theme.spacing.sm.as_f32();
+        let start = self.backend.bounds(id).map_or(self.insets.leading.max(gap), |b| b.origin.x);
+        let end = self.backend.bounds(pane).map(|b| b.origin.x + b.size.width).or(p.width)?;
+        Some(end - start - gap).filter(|width| *width > 0.)
+    }
+
+    /// WinUI's title bar centres a sidebar's search after the caption, like any other.
+    fn search_after_leading(&self, node: &Node) -> Node {
+        let mut placed = node.clone();
+        let search =
+            |c: &NodeId| self.nodes.get(c).and_then(props::<ToolbarItemProps>).is_some_and(|p| p.sidebar_search);
+        if let Some(at) = placed.children.iter().position(search) {
+            let item = placed.children.remove(at);
+            placed.children.insert(self.over_sidebar(&placed), item);
+        }
+        placed
     }
 
     /// The width the items over the sidebar take in the content's header once it is shut, each
@@ -1991,7 +1961,7 @@ impl Build<'_> {
         let kept = over.iter().filter(|c| {
             self.nodes.get(c).is_some_and(|n| {
                 let space = props::<SystemItemProps>(n).is_some_and(|p| p.item != SystemItem::ToggleSidebar);
-                !space && !self.is_heading(n) && !self.is_sidebar_end(c)
+                !space && !self.is_heading(n) && !self.leaves_sidebar(c)
             })
         });
         kept.filter_map(|c| self.backend.bounds(*c)).map(|b| b.size.width + gap).sum()
@@ -2022,6 +1992,8 @@ impl Build<'_> {
         let system =
             |c: &NodeId| self.nodes.get(c).and_then(|n| n.props.downcast_ref::<SystemItemProps>()).map(|p| p.item);
         let item = |c: &NodeId| self.nodes.get(c).and_then(|n| n.props.downcast_ref::<ToolbarItemProps>());
+        // `search_after_leading` puts it past the leading items.
+        let centred = self.theme().preset == nd_theme::Preset::Fluent;
         // Spaces between leading items stay over the sidebar, so its header bar can hold start and
         // end buttons; spaces after the last one belong to the content.
         let run = node
@@ -2036,7 +2008,7 @@ impl Build<'_> {
                             | SystemItem::FlexibleSpace
                             | SystemItem::Space
                     )
-                ) || item(c).is_some_and(|p| p.leading)
+                ) || item(c).is_some_and(|p| p.leading && !(centred && p.sidebar_search))
             })
             .count();
         node.children[..run]
@@ -2212,6 +2184,8 @@ pub(crate) enum Center {
 const SEARCH_MAX: f32 = 580.;
 /// A toolbar search field's least width when the app gave it none.
 const SEARCH_MIN: f32 = 200.;
+/// The width of the button a search field folds into.
+const SEARCH_TOGGLE: f32 = 34.;
 
 /// What `glass()` draws: macOS 27's `NSGlassEffectView` fitted over a known backdrop (atoll's
 /// chrome-glass fixture). Clear glass is the same in both appearances. `fallback` fills it

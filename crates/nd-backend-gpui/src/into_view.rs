@@ -13,6 +13,15 @@ use nd_gpui::gpui::{
 
 use crate::backend::GpuiBackend;
 
+/// What scrolls a view around a node.
+#[derive(Clone, Copy)]
+pub(crate) enum Scroller {
+    /// nd's gesture router.
+    Gestures(GestureSet),
+    /// GPUI, for a `form()`. The number is how much of each edge its content fades out over.
+    Form(f32),
+}
+
 /// `inner`, a window's tree, with the scrolls asked for in it carried out as it is placed.
 pub(crate) struct IntoView {
     pub window: WindowId,
@@ -28,8 +37,8 @@ impl IntoView {
     /// Moves the scroll views around `node` until it shows, the innermost first. `rects` holds
     /// nodes as drawn, or with `drawn` off as laid out, before any scroll view shifts them.
     /// Returns whether one moved.
-    fn scroll(&self, node: NodeId, scrollers: &[(NodeId, GestureSet)], rects: &Rects, drawn: bool) -> bool {
-        let Some(target) = self.backend.ancestors(node).into_iter().find_map(|n| rects.of(n)) else { return false };
+    fn scroll(&self, node: NodeId, scrollers: &[(NodeId, Scroller)], rects: &Rects, drawn: bool) -> bool {
+        let Some(target) = self.target(node, rects) else { return false };
         let listed = self.backend.in_list_row(node);
         let gestures = &self.backend.gestures;
         // How far the inner scroll views move the target from where `rects` has it.
@@ -37,6 +46,17 @@ impl IntoView {
         let mut moved = false;
         for (scroller, set) in scrollers {
             let Some(view) = rects.of(*scroller) else { continue };
+            let set = match set {
+                Scroller::Gestures(set) => set,
+                Scroller::Form(fade) => {
+                    let base = if drawn { None } else { Some(0.) };
+                    let by =
+                        self.scroll_form(*scroller, view, target.origin.y - y, target.size.height, *fade, base, rects);
+                    moved |= by.0;
+                    y += by.1;
+                    continue;
+                }
+            };
             let children = self.backend.children(*scroller);
             let content = if drawn { gestures.content(*scroller) } else { rects.union(&children) };
             if let Some(c) = content {
@@ -64,6 +84,47 @@ impl IntoView {
             y += now.y - at.y + base.y;
         }
         moved
+    }
+
+    /// What to show for `node`: the nearest laid out thing it is in. An open expander's header
+    /// shows with the first row under it.
+    fn target(&self, node: NodeId, rects: &Rects) -> Option<Rect> {
+        let target = self.backend.ancestors(node).into_iter().find_map(|n| rects.of(n))?;
+        let first = self.backend.first_expanded(node).and_then(|row| rects.of(row));
+        Some(first.map_or(target, |first| Rect {
+            size: Size { height: first.origin.y + first.size.height - target.origin.y, ..target.size },
+            ..target
+        }))
+    }
+
+    /// Scrolls `form` so that `top..top + height` shows clear of its fades. Whether it moved, and
+    /// how far up `rects` has yet to move with it. `base` is the scroll `rects` was read at, the
+    /// form's own when `None`.
+    #[allow(clippy::too_many_arguments)]
+    fn scroll_form(
+        &self,
+        form: NodeId,
+        view: Rect,
+        top: f32,
+        height: f32,
+        fade: f32,
+        base: Option<f32>,
+        rects: &Rects,
+    ) -> (bool, f32) {
+        let handle = self.backend.scrollbars.handle(form);
+        let at = -handle.offset().y.as_f32();
+        let base = base.unwrap_or(at);
+        // A pinned title takes the top of the form; the rows' own height is from the last draw.
+        let shown = Some(handle.bounds().size.height.as_f32()).filter(|h| *h > 0.).unwrap_or(view.size.height);
+        let start = view.origin.y + view.size.height - shown;
+        let Some(content) = rects.union(&self.backend.children(form)) else { return (false, at - base) };
+        let end = content.origin.y + content.size.height + base + self.backend.form_padding(self.window);
+        let max = (end - start - shown).max(0.);
+        let to = reveal(at, top + base - at, height, start + fade, (shown - 2. * fade).max(0.)).clamp(0., max);
+        if to != at {
+            handle.set_offset(gpui::point(gpui::px(0.), gpui::px(-to)));
+        }
+        (to != at, to - base)
     }
 }
 
