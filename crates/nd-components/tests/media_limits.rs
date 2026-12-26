@@ -454,6 +454,39 @@ fn a_version_is_the_open_file_and_then_the_same_one_or_none() {
 }
 
 #[test]
+fn a_file_written_over_while_it_is_open_is_not_the_version_it_was() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.png");
+    std::fs::write(&path, png(10, 10)).unwrap();
+    let opened = FileState::ANY.open(&path).unwrap();
+    let of = |version| DecodeRequest::at(ImageSource::Opened(version), 64., 64., 1., ImageFit::Contain);
+    let (strict, changing) = (of(opened.version()), of(opened.version_of_changing()));
+    let p = pipeline();
+    assert_eq!(p.intrinsic_size(&strict.source), Some((10, 10)));
+    // No longer than it was, which is as far as it is read.
+    let smaller = png(1, 1);
+    std::fs::write(&path, &smaller).unwrap();
+    assert!((smaller.len() as u64) <= opened.stamp().length());
+    assert!(opened.check().is_err());
+    let error = load(&p, strict.clone()).unwrap_err();
+    assert!(is_changed(&error) && p.get(&strict).is_none(), "{error}");
+    assert_eq!(load(&p, changing).unwrap().source_width, 1);
+}
+
+#[test]
+fn a_version_is_read_no_further_than_it_went() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.log");
+    std::fs::write(&path, "one").unwrap();
+    let opened = FileState::ANY.open(&path).unwrap();
+    std::fs::write(&path, "one and more").unwrap();
+    let mut read = String::new();
+    std::io::Read::read_to_string(&mut opened.reader(), &mut read).unwrap();
+    assert_eq!(read, "one");
+}
+
+#[test]
 fn the_versions_of_a_file_leave_no_sizes_behind() {
     let _alone = alone();
     let dir = tempfile::tempdir().unwrap();

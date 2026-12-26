@@ -183,8 +183,9 @@ pub enum Event {
     Action { item: SharedString, action: SharedString },
     /// An arrow key or a swipe to the side, for an app that turned on [`Preview::set_arrows_ask`](super::Preview::set_arrows_ask).
     Arrow(Arrow),
-    /// The file of this item is in another state than its [`Data::File`] says, and too large to be read
-    /// in that one: the app looks at it again.
+    /// The app looks at the file of this item again: it is in another state than its [`Data::File`] says
+    /// and too large to be read in that one, or it was written all the time that it was read, and what
+    /// is on screen is from the last try. It comes once for each request.
     Changed(SharedString),
     /// The platform has no way to play this item.
     CannotPlay(SharedString),

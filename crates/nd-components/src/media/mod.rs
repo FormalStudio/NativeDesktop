@@ -44,7 +44,9 @@ pub use equalizer::{
 };
 pub use formats::{SystemDecoder, SystemImage, guarded, set_system_decoder};
 pub use hover::{ArtworkActions, BuildMenu, OnPlay, artwork_actions, hover_menu_button};
-pub use image::{Image, ImageFailed, ImageKind, ImageLoaded, ImageProps, UNKNOWN_ASPECT, image, image_placeholder};
+pub use image::{
+    Image, ImageFailed, ImageKind, ImageLoaded, ImageProps, Told, UNKNOWN_ASPECT, image, image_placeholder,
+};
 pub use image_view::{
     ImageView, ImageViewKind, ImageViewProps, ImageZoom, ImageZoomed, MAX_ZOOM, ZOOM_STEP, ZoomTo, decode_box,
     fit_zoom, image_view,
@@ -61,7 +63,7 @@ pub use shelf::{
     Shelf, ShelfArrows, ShelfHandle, ShelfKind, ShelfProps, ShelfScroll, ShelfScrolled, scroll_target, shelf,
     snap_offset,
 };
-pub use stamp::{FileStamp, FileState, FileVersion, OpenedFile, is_changed};
+pub use stamp::{FileStamp, FileState, FileVersion, OpenedFile, is_changed, not_read};
 pub use transport::{
     NowPlaying, PILL, PillMetrics, PlayerBar, SEEK, SeekBar, SeekBarKind, SeekBarProps, SeekMetrics, SeekModel,
     SeekPhase, Seeked, TransportCommand, TransportLayout, player_bar, seek_bar, volume_icon,

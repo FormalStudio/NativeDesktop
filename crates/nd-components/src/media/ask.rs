@@ -12,21 +12,17 @@
 //!
 //! An executable that has no helper ([`nd_helper::enter`]) and the web decode in place.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
 use std::sync::Arc;
 
 use nd_core::time::Duration;
 use nd_helper::{Bounds, FromStart, Message, Pool};
 use serde::{Deserialize, Serialize};
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::decode::NOT_OPENED;
 use super::decode::{HERE, LARGEST, MOST_FRAMES, NO_PICTURE, TOO_LARGE, before_turn, covered, draw, finished, read};
 use super::pipeline::{DecodeRequest, Decoded, Drawn, Frame, ImageFit, ImageSource, MIN_FRAME};
 use super::sniff::{self, HEAD, Nature, nature};
 #[cfg(not(target_arch = "wasm32"))]
-use super::stamp::{FileState, OpenedFile};
+use super::stamp::{FileState, OpenedFile, not_read};
 use super::{formats, svg};
 
 const SERVICE: &str = "picture";
@@ -61,13 +57,8 @@ pub(super) enum Ready {
 
 pub(super) enum File {
     #[cfg(not(target_arch = "wasm32"))]
-    Open(std::fs::File),
+    Open(OpenedFile),
     Bytes(Arc<[u8]>),
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn not_opened(path: &Path, error: std::io::Error) -> String {
-    format!("{NOT_OPENED}: {}: {error}", path.display())
 }
 
 /// Opens the file of a picture, and tells whether it is in the state `source` is of. One in
@@ -91,22 +82,22 @@ pub(super) fn open(source: &ImageSource) -> Option<Result<(OpenedFile, bool), St
                 let is_it = is_it(&opened);
                 (opened, is_it)
             })
-            .map_err(|e| not_opened(path, e)),
+            .map_err(|e| not_read(path, &e)),
     )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn first_bytes(file: &std::fs::File) -> std::io::Result<Vec<u8>> {
+fn first_bytes(opened: &OpenedFile) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut head = Vec::new();
-    FromStart::new(file).take(HEAD as u64).read_to_end(&mut head)?;
+    opened.reader().take(HEAD as u64).read_to_end(&mut head)?;
     Ok(head)
 }
 
 /// The picture's own size, from the first bytes of its file.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn size_of_file(opened: &OpenedFile) -> Option<(u32, u32)> {
-    sniff::size(&first_bytes(opened.file()).ok()?)
+    sniff::size(&first_bytes(opened).ok()?)
 }
 
 /// Whether a file that starts with `head` belongs on the threads every picture shares, or an
@@ -138,10 +129,15 @@ impl Ready {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn file(opened: &OpenedFile) -> Result<Self, String> {
-        let about = |e| not_opened(opened.path(), e);
-        let file = opened.file().try_clone().map_err(about)?;
-        let quick = is_quick(&first_bytes(&file).map_err(about)?, file.metadata().map_err(about)?.len())?;
-        Ok(Ready::File { file: File::Open(file), quick })
+        let head = first_bytes(opened).map_err(|e| not_read(opened.path(), &e))?;
+        let quick = is_quick(&head, opened.stamp().length())?;
+        Ok(Ready::File { file: File::Open(opened.clone()), quick })
+    }
+
+    /// The file that it is read from.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn opened(&self) -> Option<OpenedFile> {
+        if let Ready::File { file: File::Open(opened), .. } = self { Some(opened.clone()) } else { None }
     }
 
     pub(super) fn bytes(bytes: Arc<[u8]>) -> Result<Self, String> {
@@ -195,7 +191,7 @@ pub fn serve_pictures() {
 fn serve(message: Message) -> Result<Message, String> {
     let q: Question = message.head()?;
     let bytes = match message.file {
-        Some(file) => whole(file).map_err(|e| e.to_string())?,
+        Some(file) => whole(FromStart::new(file, message.length)).map_err(|e| e.to_string())?,
         None => message.body,
     };
     let request = DecodeRequest {
@@ -219,10 +215,10 @@ fn serve(message: Message) -> Result<Message, String> {
     Ok(Message::new(&answer, pixels))
 }
 
-fn whole(file: std::fs::File) -> std::io::Result<Vec<u8>> {
+fn whole(file: FromStart<std::fs::File>) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    FromStart::new(file).take(LARGEST_FILE).read_to_end(&mut bytes)?;
+    file.take(LARGEST_FILE).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
@@ -256,6 +252,14 @@ fn ask(
     wanted: impl Fn() -> bool,
 ) -> Option<Result<Decoded, String>> {
     serve_pictures();
+    let (bytes, file): (_, Option<(std::fs::File, u64)>) = match file {
+        #[cfg(not(target_arch = "wasm32"))]
+        File::Open(opened) => match opened.file().try_clone() {
+            Ok(file) => (Vec::new(), Some((file, opened.stamp().length()))),
+            Err(e) => return Some(Err(not_read(opened.path(), &e))),
+        },
+        File::Bytes(bytes) => (bytes.to_vec(), None),
+    };
     let question = |limited: bool| {
         let head = Question {
             width: request.width,
@@ -265,9 +269,8 @@ fn ask(
             memory: if limited { PIXELS } else { HERE },
         };
         match file {
-            #[cfg(not(target_arch = "wasm32"))]
-            File::Open(file) => Message::with_file(&head, file),
-            File::Bytes(bytes) => Message::new(&head, bytes.to_vec()),
+            Some((file, length)) => Message::with_file(&head, file, length),
+            None => Message::new(&head, bytes),
         }
     };
     let bounds = Bounds { deadline, head: 256 << 10, body: (most_pixels(request) * 4).max(animation_budget as u64) };

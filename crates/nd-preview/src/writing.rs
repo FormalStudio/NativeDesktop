@@ -7,7 +7,7 @@ use nd_helper::{Bounds, Message};
 use serde::{Deserialize, Serialize};
 
 use crate::document::Content;
-use crate::input::{Cancel, Held};
+use crate::input::Cancel;
 use crate::kind::Kind;
 use crate::markdown::Markdown;
 use crate::reader::{DEADLINE, WRITERS};
@@ -40,15 +40,14 @@ enum Answer {
 /// The most of an answer there is: the text twice, with what it is marked as.
 const LONGEST: u64 = 24 << 20;
 
-/// The text in `held`, for a file called `name` in `folder`.
+/// The text in `bytes`, the first of a file called `name` in `folder`, with more after them if `cut`.
 pub(crate) fn read(
-    held: &Held,
+    (bytes, cut): (Vec<u8>, bool),
     kind: Kind,
     name: &str,
     folder: Option<&Path>,
     cancel: &Cancel,
 ) -> Result<Content, String> {
-    let (bytes, cut) = held.head(text::MAX_BYTES).map_err(|e| e.to_string())?;
     let form = match kind {
         Kind::Markdown => Form::Markdown,
         Kind::Table => Form::Table,

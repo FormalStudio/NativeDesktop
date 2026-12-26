@@ -47,7 +47,7 @@ fn a_file_goes_along_open_and_can_only_be_read() {
     let helper = start("file");
     for _ in 0..3 {
         let open = nd_helper::open(file.path()).unwrap();
-        let answer = asks(&helper, Message::with_file(&(), open), &BOUNDS).unwrap();
+        let answer = asks(&helper, Message::with_file(&(), open, 3), &BOUNDS).unwrap();
         assert!(answer.head::<bool>().unwrap(), "it cannot be written");
         assert_eq!(answer.body, b"bc");
     }

@@ -193,3 +193,40 @@ fn files_cut_short_or_scrambled_never_panic() {
         }
     }
 }
+
+/// A file that is written all the time is shown as it was found, and no further than it went then.
+#[test]
+fn a_file_that_is_written_all_the_time_still_reads() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+    let dir = tempfile::tempdir().expect("a folder");
+    let (log, zip) = (dir.path().join("a.log"), dir.path().join("a.zip"));
+    std::fs::write(&log, "line\n".repeat(20)).expect("a file");
+    std::fs::write(&zip, zipped()).expect("a file");
+    let is_over = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        for path in [&log, &zip] {
+            let is_over = &is_over;
+            threads.spawn(move || {
+                let mut file = std::fs::File::options().append(true).open(path).expect("the file");
+                while !is_over.load(SeqCst) {
+                    file.write_all(b"line\n").expect("written");
+                    std::thread::sleep(std::time::Duration::from_micros(50));
+                }
+            });
+        }
+        let read = |path: &std::path::Path| {
+            let name = path.file_name().expect("a name").to_string_lossy();
+            nd_preview::read(&Data::Path(path.to_path_buf()), &name, "", &Cancel::default())
+        };
+        let text = read(&log);
+        // The writer may not get its turn during a read.
+        let archive = (0..200).map(|_| read(&zip)).find(|found| found.is_changing);
+        is_over.store(true, SeqCst);
+        let length = text.stamp.expect("a stamp").length();
+        let Ok(Content::Text(text)) = text.content else { panic!("{:?}", text.content) };
+        assert!(text.lines.len() as u64 <= length / 5 + 1, "{} lines of {length} bytes", text.lines.len());
+        let archive = archive.expect("one that was written meanwhile");
+        assert!(archive.stamp.expect("a stamp").length() > zipped().len() as u64);
+    });
+}

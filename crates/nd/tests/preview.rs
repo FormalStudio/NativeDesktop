@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use nd::components::media::{
     DecodeRequest, ImageFailed, ImageFit, ImageLoaded, ImagePipeline, ImageSource, ImageViewProps, VideoProps, ZoomTo,
+    is_changed,
 };
 use nd::core::WindowId;
 use nd::prelude::gpui::Keystroke;
@@ -376,7 +377,8 @@ fn a_lower_limit_holds_for_the_next_read_of_the_same_state() {
         p.read_now(cx);
     });
     cx.run_until_idle();
-    assert!(!text(&mut cx, id).contains("A long replacement"));
+    let now = text(&mut cx, id);
+    assert!(now.contains("has changed") && !now.contains("A long replacement"), "{now}");
     assert!(matches!(&heard.borrow()[..], [Event::Changed(_)]), "{:?}", heard.borrow());
 }
 
@@ -537,6 +539,22 @@ fn what_was_read_belongs_to_one_state_of_the_file_beside_the_current_one_too() {
 }
 
 #[test]
+fn who_comes_to_an_item_that_changed_does_not_see_what_it_was() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("b.md");
+    std::fs::write(&path, "Before").expect("a file");
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, vec![notes("a.md"), seen(&path, u64::MAX)]);
+    std::fs::write(&path, "Afterwards").expect("a file");
+    p.update(&mut cx, |p, cx| p.set_items([notes("a.md"), seen(&path, u64::MAX)], cx));
+    press(&mut cx, id, "right");
+    assert!(!text(&mut cx, id).contains("Before"));
+    p.update(&mut cx, |p, cx| p.read_now(cx));
+    cx.run_until_idle();
+    assert!(text(&mut cx, id).contains("Afterwards"));
+}
+
+#[test]
 fn a_file_that_is_another_one_by_the_time_it_is_read_is_given_up_when_it_is_too_large() {
     let dir = tempfile::tempdir().expect("a folder");
     let path = dir.path().join("a.md");
@@ -559,40 +577,168 @@ fn a_file_that_is_another_one_by_the_time_it_is_read_is_given_up_when_it_is_too_
     }
 }
 
-/// A read, the drawing of its picture included, ends before the next one starts, and then the newest
-/// state is read alone.
+/// The picture on screen.
+fn drawn(cx: &TestApp) -> (nd::core::NodeId, ImageSource) {
+    let node = cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some())[0];
+    let props = cx.backend().props(node).and_then(|p| p.downcast_ref::<ImageViewProps>()).cloned();
+    (node, props.expect("a picture").source)
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// A newer state is read at once, with the one before on its way to the screen or not, and what is
+/// told of that one then counts for nothing.
 #[test]
-fn a_picture_that_changes_faster_than_it_is_drawn_still_shows() {
+fn a_picture_that_changes_before_it_is_drawn_gives_way_to_the_newest() {
     let dir = tempfile::tempdir().expect("a folder");
     let path = dir.path().join("a.png");
     let mut cx = TestApp::new();
-    let write =
-        |n: usize| std::fs::write(&path, [b"\x89PNG\r\n\x1a\n".as_slice(), &vec![0; n]].concat()).expect("a file");
-    write(1);
-    let first = seen(&path, u64::MAX);
-    let (p, _, _) = window(&mut cx, vec![first.clone()]);
-    let source = |cx: &TestApp| {
-        let node = cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some())[0];
-        let source =
-            cx.backend().props(node).and_then(|p| p.downcast_ref::<ImageViewProps>()).map(|p| p.source.clone());
-        (node, source.expect("a picture"))
-    };
-    let change = |cx: &mut TestApp, n| {
-        write(n);
-        let item = seen(&path, u64::MAX);
-        p.update(cx, |p, cx| p.set_items([item.clone()], cx));
-        p.update(cx, |p, cx| p.read_now(cx));
+    std::fs::write(&path, PNG).expect("a file");
+    let (p, _, _) = window(&mut cx, vec![seen(&path, u64::MAX)]);
+    for n in 1..4 {
+        std::fs::write(&path, [PNG, &vec![0; n]].concat()).expect("a file");
+        let newest = seen(&path, u64::MAX);
+        let node = drawn(&cx).0;
+        p.update(&mut cx, |p, cx| {
+            p.set_items([newest.clone()], cx);
+            p.read_now(cx);
+        });
+        cx.emit(node, ImageFailed { error: "of the one before".into() });
         cx.run_until_idle();
-        item
+        assert!(is_of(&drawn(&cx).1, &newest));
+    }
+}
+
+/// The facts of a picture change with the picture itself, not while the one before still shows.
+#[test]
+fn the_facts_of_a_picture_come_with_it() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("a.png");
+    let mut cx = TestApp::new();
+    std::fs::write(&path, PNG).expect("a file");
+    let (p, id, _) = window(&mut cx, vec![seen(&path, u64::MAX).facts(["the first"])]);
+    let load = |cx: &mut TestApp| {
+        let node = drawn(cx).0;
+        cx.emit(node, ImageLoaded { width: 1, height: 1, animated: false });
+        cx.run_until_idle();
     };
-    change(&mut cx, 2);
-    let newest = change(&mut cx, 3);
-    let (node, now) = source(&cx);
-    assert!(is_of(&now, &first), "the first is on its way to the screen");
-    cx.emit(node, ImageLoaded { width: 1, height: 1, animated: false });
+    load(&mut cx);
+    std::fs::write(&path, [PNG, b"more"].concat()).expect("a file");
+    read_again(&p, &mut cx, vec![seen(&path, u64::MAX).facts(["the second"])]);
+    assert!(text(&mut cx, id).contains("the first"));
+    load(&mut cx);
+    let now = text(&mut cx, id);
+    assert!(now.contains("the second") && !now.contains("the first"), "{now}");
+}
+
+/// A picture that is written on each time it is decoded is taken as it comes in the end.
+#[test]
+fn a_picture_that_is_written_all_the_time_still_shows() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("a.png");
+    let mut cx = TestApp::new();
+    std::fs::write(&path, PNG).expect("a file");
+    let (p, _, heard) = window(&mut cx, vec![seen(&path, u64::MAX)]);
+    let load = |source: ImageSource| {
+        let request = DecodeRequest::at(source, 64., 64., 1., ImageFit::Contain);
+        let (tx, rx) = std::sync::mpsc::channel();
+        ImagePipeline::global().load(request, move |loaded| drop(tx.send(loaded.err())));
+        rx.recv().expect("an answer").expect("no picture")
+    };
+    for n in 1..4 {
+        std::fs::write(&path, [PNG, &vec![0; n]].concat()).expect("a file");
+        let (node, source) = drawn(&cx);
+        let error = load(source);
+        assert_eq!(is_changed(&error), n < 3, "{error}");
+        if n < 3 {
+            assert!(heard.borrow().is_empty());
+            cx.emit(node, ImageFailed { error });
+            p.update(&mut cx, |p, cx| p.read_now(cx));
+            cx.run_until_idle();
+        }
+    }
+    assert!(matches!(&heard.borrow()[..], [Event::Changed(_)]), "{:?}", heard.borrow());
+}
+
+#[test]
+fn a_refused_file_takes_the_old_content_with_it() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("live.bin");
+    let write = |words: &str| std::fs::write(&path, words).expect("a file");
+    write("OLD BODY");
+    let named =
+        |name: &'static str, mime: &str, most| Item { name: name.into(), ..seen(&path, most).mime(mime.to_owned()) };
+    let mut cx = TestApp::new();
+    let (p, id, heard) = window(&mut cx, vec![named("old.txt", "text/plain", u64::MAX)]);
+    assert!(text(&mut cx, id).contains("OLD BODY"));
+    write("photo");
+    let next = named("new.png", "image/png", 1).facts(["NEW FACTS"]);
+    write("larger replacement");
+    p.update(&mut cx, |p, cx| p.set_items([next], cx));
+    cx.run_until_idle();
+    let title = |cx: &TestApp| cx.window(id).expect("a window").title().to_string();
+    assert!(!text(&mut cx, id).contains("OLD BODY") && title(&cx) == "new.png");
     p.update(&mut cx, |p, cx| p.read_now(cx));
     cx.run_until_idle();
-    assert!(is_of(&source(&cx).1, &newest));
+    let now = text(&mut cx, id);
+    assert!(now.contains("NEW FACTS") && now.contains("has changed") && !now.contains("OLD BODY"), "{now}");
+    assert!(matches!(&heard.borrow()[..], [Event::Changed(_)]), "{:?}", heard.borrow());
+}
+
+#[test]
+fn a_tighter_limit_takes_a_longer_file_off_the_screen() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("live.txt");
+    std::fs::write(&path, "A").expect("a file");
+    let (loose, strict) = (seen(&path, 100), seen(&path, 1));
+    std::fs::write(&path, "Replacement").expect("a file");
+    let mut cx = TestApp::new();
+    let (p, id, heard) = window(&mut cx, vec![loose]);
+    assert!(text(&mut cx, id).contains("Replacement"));
+    read_again(&p, &mut cx, vec![strict]);
+    assert!(!text(&mut cx, id).contains("Replacement"));
+    assert!(matches!(&heard.borrow()[..], [Event::Changed(_)]), "{:?}", heard.borrow());
+}
+
+#[test]
+fn a_request_is_told_of_once_however_often_the_user_comes_back_to_it() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("live.txt");
+    std::fs::write(&path, "A").expect("a file");
+    let strict = seen(&path, 1);
+    std::fs::write(&path, "Replacement").expect("a file");
+    let mut cx = TestApp::new();
+    let (p, _, heard) = window(&mut cx, vec![notes("b.md")]);
+    let told = || heard.borrow().iter().filter(|e| matches!(e, Event::Changed(_))).count();
+    read_again(&p, &mut cx, vec![notes("b.md"), strict, notes("c.md"), notes("d.md")]);
+    for target in ["d.md", "b.md"] {
+        p.update(&mut cx, |p, cx| {
+            p.show(target, cx);
+            p.read_now(cx);
+        });
+        cx.run_until_idle();
+    }
+    assert_eq!(told(), 1);
+    p.update(&mut cx, |p, cx| {
+        p.step(1, cx);
+        p.reload(cx);
+        p.read_now(cx);
+    });
+    cx.run_until_idle();
+    assert_eq!(told(), 2, "a reload asks anew");
+}
+
+#[test]
+fn the_window_has_the_name_of_what_is_on_screen() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("live.txt");
+    std::fs::write(&path, "OLD BODY").expect("a file");
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, vec![Item { name: "old.txt".into(), ..seen(&path, 1) }]);
+    std::fs::write(&path, "NEW CONTENT").expect("a file");
+    read_again(&p, &mut cx, vec![Item { name: "new.txt".into(), ..seen(&path, 1) }]);
+    assert!(text(&mut cx, id).contains("NEW CONTENT"));
+    assert_eq!(cx.window(id).expect("a window").title().to_string(), "new.txt");
 }
 
 #[test]

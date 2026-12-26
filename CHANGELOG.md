@@ -16,10 +16,14 @@ and the one it moves to.
   tables, archives and fonts. See the File preview guide and `examples/preview`. `Data::File`
   is a file in the state an app has looked at (`FileStamp`): it is read again in a new state, and one
   that is in another state when it is opened, and longer than `FileState::most`, is not read.
+  `Event::Changed` and `Trouble::Changed` say so, for a `match` that names every case. `Data::image()`
+  is gone: `nd_preview::load` gives the picture of a file.
 - `ImageSource::File` holds a `FileState` in place of its stamp, and `FileStamp::at` replaces
   `file_stamp`. A picture of a file that changed before it was decoded is no longer cached as the one
   that was asked for. `ImageSource::Opened` is new: a picture of one version of a file, for a `match`
-  that names every source.
+  that names every source. `ImageFailed` can now follow an `ImageLoaded`, when a larger size of the
+  picture finds that its file changed: `is_changed(&error)`.
+- `nd_helper::Message::with_file` and `FromStart::new` take the length that may be read of the file.
 - `quick_look` works on Linux: files open in the desktop's viewer (`org.dwerg.FilePreview1`), or in
   `nd::preview` in the app where there is none. `on_quick_look` hears which file the user went to and
   when the preview closed. It reports nothing on macOS yet.

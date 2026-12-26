@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use nd_components::ImageSource;
-use nd_components::media::{NO_PICTURE, NOT_OPENED};
+use nd_components::media::{NO_PICTURE, not_read};
 #[cfg(target_os = "linux")]
 use nd_core::paths::{app_cache_dir, executable};
 use nd_helper::{Bounds, Message, Pool};
@@ -91,8 +91,9 @@ fn take(data: &Data, at: Duration, side: u32, cancel: &Cancel) -> Result<Poster,
     #[cfg(target_os = "linux")]
     nd_helper::give(POSTER, variables());
     let _turn = Turn::wait(cancel)?;
-    let held = Held::open(data).map_err(|e| format!("{NOT_OPENED}: {e}"))?.ok_or(NO_PICTURE)?;
-    let (head, _) = held.head(nd_media::HEAD).map_err(|e| format!("{NOT_OPENED}: {e}"))?;
+    let not_opened = |e: std::io::Error| not_read(data.path().unwrap_or(std::path::Path::new("")), &e);
+    let held = Held::open(data).map_err(not_opened)?.ok_or(NO_PICTURE)?;
+    let (head, _) = held.head(nd_media::HEAD).map_err(not_opened)?;
     if !nd_media::is_media(&head) {
         return Err(NO_PICTURE.into());
     }

@@ -36,7 +36,7 @@ mod writing;
 pub use archive::Listing;
 pub use audio::Tags;
 pub use data::{Data, OnDisk};
-pub use document::{Content, Loaded, load, read};
+pub use document::{Content, Loaded, load, read, read_changing};
 pub use font::Specimen;
 pub use highlight::{Line, Run, Token};
 pub use input::Cancel;

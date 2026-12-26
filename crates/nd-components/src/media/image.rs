@@ -102,10 +102,31 @@ pub struct ImageLoaded {
 
 /// The picture could not be loaded or decoded. While it is on screen it is tried again, after
 /// [`FIRST_RETRY`](super::pipeline::FIRST_RETRY) and then less and less often, and an [`ImageLoaded`]
-/// follows if that works.
+/// follows if that works. It comes after an [`ImageLoaded`] only where the file is no longer the one that
+/// loaded ([`is_changed`](super::is_changed)), which the next size of it finds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageFailed {
     pub error: String,
+}
+
+/// What a view has told its app of its source, for a backend. A new source starts with a new one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Told(Option<bool>);
+
+impl Told {
+    /// Whether the app is to hear that the source loaded, or failed with `error`: each once, a failure
+    /// before the picture and that its file changed after it.
+    pub fn is_news(&mut self, error: Option<&str>) -> bool {
+        let is_news = match (self.0, error) {
+            (None, _) | (Some(false), None) => true,
+            (Some(true), Some(error)) => super::is_changed(error),
+            _ => false,
+        };
+        if is_news {
+            self.0 = Some(error.is_none());
+        }
+        is_news
+    }
 }
 
 /// Widget kind of `image`.
@@ -214,3 +235,20 @@ impl Image {
 }
 
 leaf!(Image, ImageProps);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_view_tells_of_each_outcome_once_and_of_a_change_after_success() {
+        let changed = {
+            let state = super::super::FileState { most: 0, ..super::super::FileState::ANY };
+            let path = std::env::current_exe().unwrap();
+            super::super::not_read(&path, &state.open(&path).unwrap_err())
+        };
+        let mut told = Told::default();
+        let heard = [Some("bad"), Some("bad"), None, None, Some("bad"), Some(&*changed), Some(&*changed), None];
+        assert_eq!(heard.map(|error| told.is_news(error)), [true, false, true, false, false, true, false, true]);
+    }
+}

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use dispatch2::DispatchQueue;
 use nd_components::media::{
-    DecodeRequest, Decoded, ImageFailed, ImageFit, ImageLoaded, ImagePipeline, ImageProps, ImageSource,
+    DecodeRequest, Decoded, ImageFailed, ImageFit, ImageLoaded, ImagePipeline, ImageProps, ImageSource, Told,
 };
 use nd_core::Size;
 use nd_core::time::Instant;
@@ -74,6 +74,16 @@ thread_local! {
 pub(crate) enum Loaded {
     Ready(Arc<Decoded>),
     Failed(String),
+}
+
+impl Loaded {
+    /// Whether the app has to hear of it, after what it was `told`.
+    pub fn is_news(&self, told: &Cell<Told>) -> bool {
+        let mut all = told.get();
+        let is_news = all.is_news(if let Loaded::Failed(error) = self { Some(error) } else { None });
+        told.set(all);
+        is_news
+    }
 }
 
 type OnLoad = Box<dyn Fn(&Loaded)>;
@@ -366,7 +376,7 @@ impl CustomWidget for ImageWidget {
             slot: slot.clone(),
             props: RefCell::new(props.clone()),
             theme: RefCell::new(cx.theme().clone()),
-            reported: Cell::new(None),
+            reported: Cell::default(),
         });
         let emit = cx.emitter();
         let wake = cx.waker();
@@ -382,15 +392,12 @@ fn props<'a>(cx: &'a CustomCx<'_>) -> &'a ImageProps {
     cx.props().downcast_ref::<ImageProps>().expect("image node needs ImageProps")
 }
 
-/// One `ImageLoaded` or `ImageFailed` per source the node shows, and an `ImageLoaded` after the
-/// failure if it loads after all.
+/// Tells the app how the load of the node's source ended, where that is news.
 fn report(me: &Weak<ImageInner>, emit: &Emit, wake: &Waker, loaded: &Loaded) {
     let Some(me) = me.upgrade() else { return };
-    let ready = matches!(loaded, Loaded::Ready(_));
-    if me.reported.get().is_some_and(|before| before || !ready) {
+    if !loaded.is_news(&me.reported) {
         return;
     }
-    me.reported.set(Some(ready));
     match loaded {
         Loaded::Ready(d) => {
             emit.emit(ImageLoaded { width: d.source_width, height: d.source_height, animated: d.is_animated() })
@@ -405,8 +412,7 @@ struct ImageInner {
     slot: ImageSlot,
     props: RefCell<ImageProps>,
     theme: RefCell<Theme>,
-    /// Whether the source loaded, once the app heard.
-    reported: Cell<Option<bool>>,
+    reported: Cell<Told>,
 }
 
 impl ImageInner {
@@ -417,7 +423,7 @@ impl ImageInner {
         self.slot.set_tint(props.tint);
         self.slot.set_source(props.source.clone(), props.fit, props.animate);
         if before != props.source {
-            self.reported.set(None);
+            self.reported.set(Told::default());
         }
         self.view.setToolTip(props.tooltip.as_deref().map(objc2_foundation::NSString::from_str).as_deref());
         drop(props);

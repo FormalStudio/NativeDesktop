@@ -115,15 +115,18 @@ pub struct Message {
     head: Vec<u8>,
     pub body: Vec<u8>,
     pub file: Option<File>,
+    /// How much of `file` is meant, however long it is by now: for [`FromStart::new`].
+    pub length: u64,
 }
 
 impl Message {
     pub fn new(head: &impl Serialize, body: Vec<u8>) -> Self {
-        Self { head: serde_json::to_vec(head).unwrap_or_default(), body, file: None }
+        Self { head: serde_json::to_vec(head).unwrap_or_default(), body, file: None, length: 0 }
     }
 
-    pub fn with_file(head: &impl Serialize, file: File) -> Self {
-        Self { file: Some(file), ..Self::new(head, Vec::new()) }
+    /// A question about the first `length` bytes of `file`.
+    pub fn with_file(head: &impl Serialize, file: File, length: u64) -> Self {
+        Self { file: Some(file), length, ..Self::new(head, Vec::new()) }
     }
 
     pub fn head<T: DeserializeOwned>(&self) -> Result<T, String> {
@@ -148,22 +151,24 @@ struct Frame {
     has_file: bool,
     head: u64,
     body: u64,
+    length: u64,
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl Frame {
-    const SIZE: usize = 17;
+    const SIZE: usize = 25;
 
     fn of(message: &Message, failed: bool) -> Self {
         let (head, body) = (message.head.len() as u64, message.body.len() as u64);
-        Self { failed, has_file: message.file.is_some(), head, body }
+        Self { failed, has_file: message.file.is_some(), head, body, length: message.length }
     }
 
     fn bytes(&self) -> [u8; Self::SIZE] {
         let mut out = [0; Self::SIZE];
         out[0] = u8::from(self.failed) | u8::from(self.has_file) << 1;
         out[1..9].copy_from_slice(&self.head.to_le_bytes());
-        out[9..].copy_from_slice(&self.body.to_le_bytes());
+        out[9..17].copy_from_slice(&self.body.to_le_bytes());
+        out[17..].copy_from_slice(&self.length.to_le_bytes());
         out
     }
 
@@ -171,9 +176,9 @@ impl Frame {
     fn read(first: u8, from: &mut impl Read, most: &Bounds) -> io::Result<Self> {
         let mut rest = [0; Self::SIZE - 1];
         from.read_exact(&mut rest)?;
-        let (head, body) = rest.split_at(8);
-        let number = |bytes: &[u8]| bytes.iter().rev().fold(0, |sum, b| sum << 8 | u64::from(*b));
-        let frame = Self { failed: first & 1 != 0, has_file: first & 2 != 0, head: number(head), body: number(body) };
+        let [head, body, length] =
+            [0, 8, 16].map(|at| rest[at..at + 8].iter().rev().fold(0, |sum, b| sum << 8 | u64::from(*b)));
+        let frame = Self { failed: first & 1 != 0, has_file: first & 2 != 0, head, body, length };
         if frame.head > most.head || frame.body > most.body {
             return Err(io::Error::other("a message past its bounds"));
         }
@@ -189,7 +194,7 @@ impl Frame {
             }
             Ok(out)
         };
-        Ok(Message { head: take(self.head)?, body: take(self.body)?, file: None })
+        Ok(Message { head: take(self.head)?, body: take(self.body)?, file: None, length: self.length })
     }
 }
 
@@ -246,23 +251,28 @@ pub fn open(path: impl AsRef<std::path::Path>) -> io::Result<File> {
     if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other("not a plain file")) }
 }
 
-/// Reads `file` from its start with a position of its own. A file that was handed over has one
-/// position in every process that holds it, and several may read it at once.
+/// Reads the first `length` bytes of `file` with a position of its own. A file that was handed over has
+/// one position in every process that holds it, and several may read it at once. One that is written on
+/// meanwhile ends where it did when its length was looked at.
 #[derive(Debug)]
 pub struct FromStart<F> {
     file: F,
+    length: u64,
     at: u64,
 }
 
 impl<F: Borrow<File>> FromStart<F> {
-    pub fn new(file: F) -> Self {
-        Self { file, at: 0 }
+    pub fn new(file: F, length: u64) -> Self {
+        Self { file, length, at: 0 }
     }
 }
 
 impl<F: Borrow<File>> Read for FromStart<F> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let file: &File = self.file.borrow();
+        let left = usize::try_from(self.length.saturating_sub(self.at)).unwrap_or(usize::MAX);
+        let most = buf.len().min(left);
+        let buf = &mut buf[..most];
         #[cfg(unix)]
         let read = std::os::unix::fs::FileExt::read_at(file, buf, self.at)?;
         #[cfg(windows)]
@@ -280,7 +290,7 @@ impl<F: Borrow<File>> Seek for FromStart<F> {
             SeekFrom::Start(to) => (to, 0),
             SeekFrom::Current(by) => (self.at, by),
             // Nobody reads from the position this leaves in the file.
-            SeekFrom::End(by) => (self.file.borrow().seek(SeekFrom::End(0))?, by),
+            SeekFrom::End(by) => (self.file.borrow().seek(SeekFrom::End(0))?.min(self.length), by),
         };
         self.at = from.checked_add_signed(by).ok_or(io::ErrorKind::InvalidInput)?;
         Ok(self.at)

@@ -1,4 +1,7 @@
-use nd_components::media::{FileStamp, ImagePipeline, NOT_OPENED, OpenedFile};
+use std::cell::Cell;
+use std::path::Path;
+
+use nd_components::media::{FileStamp, ImagePipeline, OpenedFile, not_read};
 use nd_components::{ImageSource, guarded};
 
 use crate::archive::Listing;
@@ -11,7 +14,7 @@ use crate::markdown::Markdown;
 use crate::pdf::Pages;
 use crate::reader;
 use crate::table::Table;
-use crate::text::TextFile;
+use crate::text::{self, TextFile};
 use crate::trouble::Trouble;
 use crate::writing;
 
@@ -38,31 +41,69 @@ pub enum Content {
 #[derive(Debug)]
 pub struct Loaded {
     pub content: Result<Content, Trouble>,
-    /// The state the file was in when it was read, which need not be the one that was asked for.
+    /// The state the file was in when it was opened, which need not be the one that was asked for.
     /// `None` for bytes, and for a file that was not opened.
     pub stamp: Option<FileStamp>,
+    /// The file was written each time it was read, so this is as it was found, and maybe not of one state.
+    /// No more of it was read than it had when it was opened.
+    pub is_changing: bool,
     /// The file that was read. A picture of it ([`ImageSource::Opened`]) is decoded from this one for as
     /// long as it is kept, and later from its path if that still leads to the same version.
     pub file: Option<OpenedFile>,
 }
 
+/// How often a file is read that is written meanwhile, before it is taken as it comes.
+const TRIES: u32 = 3;
+
 /// Reads what to show of `data`, a file called `name` of type `mime` (empty when unknown). It
 /// blocks, for a thread that is not the UI's, until it is done or `cancel` ends it. A system call that
 /// hangs on a dead disk or server is not ended.
 pub fn read(data: &Data, name: &str, mime: &str, cancel: &Cancel) -> Loaded {
-    reader::serve();
-    let held = match cancel.check().and_then(|()| Held::open(data).map_err(not_opened)) {
-        Ok(Some(held)) => held,
-        Ok(None) => {
-            // A folder.
-            let stamp = data.path().and_then(FileStamp::at);
-            return Loaded { content: Ok(Content::Nothing), stamp, file: None };
+    for _ in 1..TRIES {
+        let loaded = read_once(data, name, mime, cancel, false);
+        if !loaded.is_changing || cancel.is_cancelled() {
+            return loaded;
         }
-        Err(error) => return Loaded { content: Err(Trouble::of(&error)), stamp: None, file: None },
+    }
+    read_changing(data, name, mime, cancel)
+}
+
+/// [`read`] for a file that is known to be written all the time: it is taken as it comes. That a
+/// picture is one shows when it is decoded, after `read`.
+pub fn read_changing(data: &Data, name: &str, mime: &str, cancel: &Cancel) -> Loaded {
+    read_once(data, name, mime, cancel, true)
+}
+
+fn read_once(data: &Data, name: &str, mime: &str, cancel: &Cancel, as_it_comes: bool) -> Loaded {
+    reader::serve();
+    let nothing = |content, stamp| Loaded { content, stamp, is_changing: false, file: None };
+    let held = match cancel.check().and_then(|()| Held::open(data).map_err(|e| not_opened(data, &e))) {
+        Ok(Some(held)) => held,
+        // A folder.
+        Ok(None) => return nothing(Ok(Content::Nothing), data.path().and_then(FileStamp::at)),
+        Err(error) => return nothing(Err(Trouble::of(&error)), None),
     };
     let file = if let Held::File(file) = &held { Some(file.clone()) } else { None };
-    let content = guarded(|| content(data, held, name, mime, cancel)).map_err(|error| Trouble::of(&error));
-    Loaded { content, stamp: file.as_ref().map(OpenedFile::stamp), file }
+    // Where the bytes are here before the rest is done with them.
+    let is_changing = Cell::new(None);
+    let content = guarded(|| content(data, held, name, mime, cancel, as_it_comes, &is_changing));
+    let is_changing = is_changing.get().unwrap_or_else(|| file.as_ref().is_some_and(has_changed));
+    Loaded {
+        content: content.map_err(|error| Trouble::of(&error)),
+        stamp: file.as_ref().map(OpenedFile::stamp),
+        is_changing,
+        file,
+    }
+}
+
+fn has_changed(file: &OpenedFile) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return file.check().is_err();
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = file;
+        false
+    }
 }
 
 /// [`read`] for who only wants the content.
@@ -70,11 +111,20 @@ pub fn load(data: &Data, name: &str, mime: &str, cancel: &Cancel) -> Result<Cont
     read(data, name, mime, cancel).content
 }
 
-fn not_opened(error: std::io::Error) -> String {
-    format!("{NOT_OPENED}: {error}")
+fn not_opened(data: &Data, error: &std::io::Error) -> String {
+    not_read(data.path().unwrap_or(Path::new("")), error)
 }
 
-fn content(data: &Data, held: Held, name: &str, mime: &str, cancel: &Cancel) -> Result<Content, String> {
+fn content(
+    data: &Data,
+    held: Held,
+    name: &str,
+    mime: &str,
+    cancel: &Cancel,
+    as_it_comes: bool,
+    is_changing: &Cell<Option<bool>>,
+) -> Result<Content, String> {
+    let not_opened = |e: std::io::Error| not_opened(data, &e);
     let (head, _) = held.head(8192).map_err(not_opened)?;
     let on_disk = || OnDisk::of(&held, name).map_err(not_opened);
     let kind = kind_of(name, mime, &head);
@@ -82,6 +132,10 @@ fn content(data: &Data, held: Held, name: &str, mime: &str, cancel: &Cancel) -> 
     Ok(match kind {
         Kind::Image => {
             let source = match &held {
+                Held::File(file) if as_it_comes => {
+                    is_changing.set(Some(true));
+                    ImageSource::Opened(file.version_of_changing())
+                }
                 Held::File(file) => ImageSource::Opened(file.version()),
                 Held::Bytes(bytes) => ImageSource::bytes(key, bytes.clone()),
             };
@@ -95,7 +149,11 @@ fn content(data: &Data, held: Held, name: &str, mime: &str, cancel: &Cancel) -> 
         Kind::Font => Content::Font(Specimen::open(held, key, cancel)?),
         Kind::Archive => reader::listing(&held, name, cancel)?.map_or(Content::Nothing, Content::Archive),
         Kind::Markdown | Kind::Table | Kind::Text => {
-            writing::read(&held, kind, name, data.path().and_then(|path| path.parent()), cancel)?
+            let text = held.head(text::MAX_BYTES).map_err(not_opened)?;
+            if let Held::File(file) = &held {
+                is_changing.set(Some(has_changed(file)));
+            }
+            writing::read(text, kind, name, data.path().and_then(|path| path.parent()), cancel)?
         }
         Kind::Other => Content::Nothing,
     })

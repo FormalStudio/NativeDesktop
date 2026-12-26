@@ -69,7 +69,7 @@ impl Held {
         let mut out = Vec::new();
         match self {
             Held::File(opened) => {
-                FromStart::new(opened.file()).take(max as u64 + 1).read_to_end(&mut out)?;
+                opened.reader().take(max as u64 + 1).read_to_end(&mut out)?;
             }
             Held::Bytes(bytes) => out.extend_from_slice(&bytes[..bytes.len().min(max + 1)]),
         }
@@ -81,7 +81,10 @@ impl Held {
     /// A question about this file.
     pub fn message(&self, head: &impl Serialize) -> Result<Message, String> {
         Ok(match self {
-            Held::File(file) => Message::with_file(head, file.file().try_clone().map_err(|e| e.to_string())?),
+            Held::File(file) => {
+                let open = file.file().try_clone().map_err(|e| e.to_string())?;
+                Message::with_file(head, open, file.stamp().length())
+            }
             Held::Bytes(bytes) => Message::new(head, bytes.to_vec()),
         })
     }
@@ -96,7 +99,7 @@ pub(crate) enum Source {
 impl Source {
     pub fn of(message: Message) -> io::Result<Self> {
         Ok(match message.file {
-            Some(file) => Source::File(BufReader::new(FromStart::new(file))),
+            Some(file) => Source::File(BufReader::new(FromStart::new(file, message.length))),
             None => Source::Bytes(Cursor::new(message.body)),
         })
     }

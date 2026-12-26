@@ -99,19 +99,31 @@ stays until the user dismisses it, the action works, or another item comes.
 content is ready.
 
 An app that looks at files before it shows them hands over `Data::File { path, state }`. `state` has
-the `FileStamp` the app found, and `most`, the bytes that may be read of any other state. The preview
-keeps the state it really read, and compares that with what the app hands over: `set_items` with
-another stamp reads the item again, one beside the current item too. A file that is in another state by
-the time it is opened, and longer than `most` then, is not read. `Event::Changed` says so once for each
-state the app hands over, and the app looks at the file again. The length is checked when the file is
-opened: one that grows while it is read may bring more than `most`.
+the `FileStamp` the app found, and `most`, the bytes that may be read of any other state. A file that is
+in another state by the time it is opened, and longer than `most` then, is not read.
 
-On Linux a video or a song is played from the file that was read. On macOS and Windows the player opens
-the path itself, so there it may find a newer file.
+An item with another path, state, name or type is a new request. The preview reads it at once and drops
+what it was reading for the one before. The content on screen stays meanwhile only if it has the same
+path, name and type, and the new state allows it. The title and the facts change together with the
+content. The same request again reads a file only if it was not found in the state you asked for.
 
-A file on a dead disk or server can hang whoever reads it. The preview gives a read up after 30 seconds
-and then reads the newest state. No more than eight threads hang at a time, and the files that come
-after them say that they took too long to read.
+`Event::Changed` says, once for each request, that the app should look at the file again:
+
+- The file is in another state and longer than `most`. The preview shows "This file has changed" in
+  place of the content.
+- The file was written during three reads in a row, as a log or a download may be. The preview shows the
+  last read. It is never longer than the file was when it was opened, but parts of it may be from
+  different moments.
+
+A video or a song is played from the file itself, so one that is still being recorded plays as far as it
+has come. On Linux the player opens the file that was read, even if another one has taken its place. On
+macOS it opens a clone of that file, which takes no space. Windows and disks without clones, such as an
+exFAT drive, only have the path. There the preview reads the file again when the user comes to it, and a
+file that is replaced between that read and the start of the player is played without a check.
+
+A file on a dead disk or server can hang whoever reads it. The preview gives a read up after 30 seconds,
+and a newer request does not wait for it. No more than eight threads hang at a time, and the files that
+come after them say that they took too long to read.
 
 ## The desktop's own preview
 

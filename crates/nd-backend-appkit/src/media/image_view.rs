@@ -8,8 +8,8 @@ use std::rc::{Rc, Weak};
 
 use block2::RcBlock;
 use nd_components::media::{
-    ImageFailed, ImageFit, ImageLoaded, ImagePipeline, ImageSource, ImageViewProps, ImageZoomed, MAX_ZOOM, ZOOM_STEP,
-    ZoomTo, decode_box, fit_zoom,
+    ImageFailed, ImageFit, ImageLoaded, ImagePipeline, ImageSource, ImageViewProps, ImageZoomed, MAX_ZOOM, Told,
+    ZOOM_STEP, ZoomTo, decode_box, fit_zoom,
 };
 use nd_core::Size;
 use nd_theme::Theme;
@@ -130,7 +130,7 @@ impl CustomWidget for ImageViewWidget {
             props: RefCell::new(props),
             image: Cell::new(None),
             fitted: Cell::new(true),
-            fresh: Cell::new(true),
+            told: Cell::default(),
             settling: Cell::new(false),
             dragged: Cell::new(None),
             zoomed: Cell::new(None),
@@ -170,8 +170,7 @@ struct Inner {
     /// The picture's own pixels, once known.
     image: Cell<Option<(u32, u32)>>,
     fitted: Cell<bool>,
-    /// The source has reported neither a load nor a failure.
-    fresh: Cell<bool>,
+    told: Cell<Told>,
     /// The view is laying the picture out: the bounds changes are not the user's.
     settling: Cell<bool>,
     /// Where in the window a drag that pans was last.
@@ -221,7 +220,7 @@ impl Inner {
     }
 
     fn show(&self, source: ImageSource) {
-        self.fresh.set(true);
+        self.told.set(Told::default());
         self.fitted.set(true);
         // A picture on screen keeps its size until the next one's is known.
         if let Some(known) = ImagePipeline::global().best(&source) {
@@ -238,7 +237,7 @@ impl Inner {
                 self.fit_in();
             }
         }
-        if !self.fresh.replace(false) {
+        if !loaded.is_news(&self.told) {
             return;
         }
         match loaded {

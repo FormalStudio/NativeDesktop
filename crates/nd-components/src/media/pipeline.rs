@@ -46,6 +46,8 @@ use super::ask::{HURRY, open, size_of_file};
 pub use super::decode::decode;
 use super::decode::{thinned, turn};
 use super::sniff;
+#[cfg(not(target_arch = "wasm32"))]
+use super::stamp::not_read;
 use super::stamp::{FileState, FileVersion};
 
 /// Display-size decodes round the box up to a multiple of this many device pixels.
@@ -184,7 +186,8 @@ impl ImageSource {
             ImageSource::Path(p) => format!("file:{}", p.display()),
             ImageSource::File { path, state } => format!("file{}:{}", state.name(), path.display()),
             ImageSource::Opened(version) => {
-                format!("opened{:016x}:{}", version.stamp().name(), version.path().display())
+                let how = if version.is_changing { "changing" } else { "opened" };
+                format!("{how}{:016x}:{}", version.stamp().name(), version.path().display())
             }
             ImageSource::Url(u) => u.to_string(),
             ImageSource::Bytes { key, .. } => format!("bytes:{key}"),
@@ -1251,7 +1254,15 @@ impl ImagePipeline {
             ImageSource::Path(_) | ImageSource::File { .. } | ImageSource::Opened(_) => match open(source)? {
                 // The size of another state of the file is not remembered as this one's.
                 Ok((opened, false)) => return size_of_file(&opened),
-                Ok((opened, true)) => size_of_file(&opened),
+                Ok((opened, true)) => {
+                    let size = size_of_file(&opened);
+                    let is_strict = matches!(source, ImageSource::Opened(version) if !version.is_changing);
+                    match opened.check() {
+                        Err(_) if is_strict => None,
+                        Err(_) if !matches!(source, ImageSource::Opened(_)) => return size,
+                        _ => size,
+                    }
+                }
                 Err(_) => None,
             },
             ImageSource::Bytes { bytes, .. } => sniff::size(bytes),
@@ -1381,9 +1392,17 @@ impl ImagePipeline {
             Some(Ok((ready, is_named))) => {
                 let deadline = if lane == QUICK { job.left.min(HURRY) } else { job.left };
                 let started = Instant::now();
+                let opened = ready.opened();
                 let decoded = ready.decode(&request, self.0.config.animation_budget, deadline, wanted);
                 job.left = job.left.saturating_sub(started.elapsed());
-                decoded.map(|decoded| (decoded, is_named))
+                // It may have been written while it was read, and then it is no version of the file.
+                let kept = opened.map_or(Ok(()), |o| o.check().map_err(|e| not_read(o.path(), &e)));
+                match (request.source.upright().0, kept) {
+                    (ImageSource::Opened(version), Err(changed)) if !version.is_changing => {
+                        return self.done(&request, Err(Failure::from(changed)), true);
+                    }
+                    (_, kept) => decoded.map(|decoded| (decoded, is_named && kept.is_ok())),
+                }
             }
             Some(Err(why)) => return self.done(&request, Err(why), true),
             None => None,

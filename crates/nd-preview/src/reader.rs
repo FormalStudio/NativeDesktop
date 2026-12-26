@@ -158,6 +158,11 @@ impl Reader {
         }
         // Without the lock, for `close` not to wait on a slow start.
         let (helper, _) = self.start(|| self.is_open())?;
+        // The other parts on screen are of the file as it was.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Held::File(file) = &self.held {
+            file.check().map_err(|e| nd_components::media::not_read(file.path(), &e))?;
+        }
         let mut state = self.state();
         if !self.is_open() {
             return Err(CLOSED.to_owned());

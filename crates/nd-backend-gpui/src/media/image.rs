@@ -8,6 +8,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use futures::channel::oneshot;
+use nd_components::media::Told;
 use nd_components::{
     DecodeRequest, Decoded, ImageFailed, ImageFit, ImageLoaded, ImagePipeline, ImageProps, ImageSource,
 };
@@ -43,7 +44,7 @@ pub(crate) struct Picture {
     /// The source changed since `shown` was decoded: the next decode restarts the clock.
     replaced: bool,
     /// The source whose outcome the app heard, and whether it loaded.
-    reported: Option<(ImageSource, bool)>,
+    reported: Option<(ImageSource, Told)>,
     /// The node's events; `None` for pictures inside another widget (an avatar).
     sink: Option<Sink>,
     app: Option<AsyncApp>,
@@ -140,13 +141,15 @@ impl Picture {
         self.started.get_or_insert_with(Instant::now);
     }
 
-    /// Tells the app once per source how its load ended, and once more if it loads after all.
+    /// Tells the app how the load of its source ended, where that is news.
     fn report(&mut self, result: Result<&Decoded, &str>, cx: &mut gpui::App) {
         let Some(source) = self.source.clone() else { return };
-        if self.reported.as_ref().is_some_and(|(of, loaded)| *of == source && (*loaded || result.is_err())) {
+        if self.reported.as_ref().is_none_or(|(of, _)| *of != source) {
+            self.reported = Some((source, Told::default()));
+        }
+        if !self.reported.as_mut().is_some_and(|(_, told)| told.is_news(result.err())) {
             return;
         }
-        self.reported = Some((source, result.is_ok()));
         let Some(sink) = &self.sink else { return };
         match result {
             Ok(d) => {
@@ -422,5 +425,39 @@ pub(super) fn image(
             marks.fill("image placeholder", fill, &[]);
             root.bg(fill).into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A larger size of a picture finds that its file is another one by now, which the app hears.
+    #[test]
+    fn a_change_of_the_file_is_reported_after_the_picture_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live.png");
+        ::image::RgbaImage::new(192, 128).save(&path).unwrap();
+        let opened = nd_components::media::FileState::ANY.open(&path).unwrap();
+        let source = ImageSource::Opened(opened.version());
+        let load = |side| {
+            let request = DecodeRequest::at(source.clone(), side, side, 1., ImageFit::Contain);
+            let (tx, rx) = std::sync::mpsc::channel();
+            ImagePipeline::global().load(request, move |r| drop(tx.send(r)));
+            rx.recv().unwrap()
+        };
+        let mut cx = gpui::HeadlessAppContext::new(Arc::new(gpui::NoopTextSystem::new()));
+        let mut picture = Picture::default();
+        picture.source = Some(source.clone());
+        let mut report = |result: Result<&Decoded, &str>| {
+            cx.update(|cx| picture.report(result, cx));
+            picture.reported.clone().unwrap().1
+        };
+        let first = report(Ok(&load(64.).unwrap()));
+        drop(opened);
+        ::image::RgbaImage::new(220, 130).save(&path).unwrap();
+        let error = load(192.).unwrap_err();
+        assert!(nd_components::media::is_changed(&error), "{error}");
+        assert_ne!(first, report(Err(&error)));
     }
 }

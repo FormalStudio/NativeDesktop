@@ -2,6 +2,8 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 
+use nd_helper::FromStart;
+
 use super::decode::NOT_OPENED;
 use super::pipeline::fnv1a_bytes;
 
@@ -41,6 +43,18 @@ impl FileStamp {
     #[cfg(unix)]
     pub fn of(file: &File) -> std::io::Result<Self> {
         Ok(Self::said(&file.metadata()?))
+    }
+
+    /// Whether a file that is still open and was in the state `self` has the same bytes in the state
+    /// `now`. `is_unlinked` says that a name of it went since, which is a change of the file as well,
+    /// though not of what is in it: so it is for one that another was put in the place of.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn is_kept(&self, now: &Self, is_unlinked: bool) -> bool {
+        let but_changed = |mut stamp: Self| {
+            stamp.file[2] = 0;
+            stamp
+        };
+        self == now || cfg!(unix) && is_unlinked && but_changed(*self) == but_changed(*now)
     }
 
     /// The state of the open `file`, whatever its path leads to by now.
@@ -86,18 +100,36 @@ impl FileStamp {
     }
 }
 
-/// The error for a file that is no longer in the state it was to be read in.
-const CHANGED: &str = "it is in another state by now";
+/// A file is no longer in the state it was to be read in, or was written while it was read. It comes in
+/// an [`std::io::Error`].
+#[derive(Debug)]
+struct Changed;
 
-/// Whether `error`, a picture's, is that its file is no longer in the state it was to be read in.
+impl std::fmt::Display for Changed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(CHANGED)
+    }
+}
+
+impl std::error::Error for Changed {}
+
+const CHANGED: &str = "the file is in another state";
+
+/// What a picture fails with for the `error` of its file at `path`.
+pub fn not_read(path: &Path, error: &std::io::Error) -> String {
+    let why = if error.get_ref().is_some_and(|e| e.is::<Changed>()) { CHANGED } else { NOT_OPENED };
+    format!("{why}: {}: {error}", path.display())
+}
+
+/// Whether `error`, from [`not_read`], is that the file is no longer in the state it was to be read in.
 pub fn is_changed(error: &str) -> bool {
-    error.starts_with(NOT_OPENED) && error.ends_with(CHANGED)
+    error.starts_with(CHANGED)
 }
 
 /// The state a file is to be read in. It can be in another one once it is opened: then it is read
 /// if it is no more than `most` bytes long, and otherwise given up, so nobody reads a large file
-/// that was not asked for. The length is the one it has when it is opened: one that is written on
-/// while it is read may bring more.
+/// that was not asked for. Who reads it asks [`OpenedFile::check`] afterwards, for one that is written
+/// on meanwhile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FileState {
     /// `None` for a file that was not there.
@@ -126,9 +158,9 @@ impl FileState {
         let file = nd_helper::open(path)?;
         let stamp = FileStamp::of(&file)?;
         if !self.allows(stamp) {
-            return Err(std::io::Error::other(CHANGED));
+            return Err(std::io::Error::other(Changed));
         }
-        Ok(OpenedFile { path: Arc::from(path), stamp, file: Arc::new(file) })
+        Ok(OpenedFile { path: Arc::from(path), stamp, links: links_of(&file)?, file: Arc::new(file) })
     }
 
     /// Its name in the key of a cache.
@@ -137,12 +169,26 @@ impl FileState {
     }
 }
 
+/// How many names an open file has. Where that says nothing of its stamp it is not asked for.
+#[cfg(not(target_arch = "wasm32"))]
+fn links_of(file: &File) -> std::io::Result<u64> {
+    #[cfg(unix)]
+    return Ok(std::os::unix::fs::MetadataExt::nlink(&file.metadata()?));
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        Ok(0)
+    }
+}
+
 /// A file that is open, and the state it was opened in. It stays open for as long as a clone of
-/// this is kept.
+/// this is kept, which does not keep others from writing to it: see [`check`](Self::check).
 #[derive(Clone, Debug)]
 pub struct OpenedFile {
     path: Arc<Path>,
     stamp: FileStamp,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    links: u64,
     file: Arc<File>,
 }
 
@@ -160,25 +206,50 @@ impl OpenedFile {
         &self.file
     }
 
+    /// Reads it as far as it went when it was opened: what is appended since is not in the bytes that
+    /// the stamp is of, and may be more than was asked for.
+    pub fn reader(&self) -> FromStart<&File> {
+        FromStart::new(&self.file, self.stamp.length)
+    }
+
+    /// An error, for [`not_read`], when the file was written since it was opened. What was read of it
+    /// before this is of its [`stamp`](Self::stamp) only where this finds nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn check(&self) -> std::io::Result<()> {
+        let is_unlinked = links_of(&self.file)? < self.links;
+        let is_kept = self.stamp.is_kept(&FileStamp::of(&self.file)?, is_unlinked);
+        if is_kept { Ok(()) } else { Err(std::io::Error::other(Changed)) }
+    }
+
     pub fn version(&self) -> FileVersion {
-        FileVersion { path: self.path.clone(), stamp: self.stamp, file: Arc::downgrade(&self.file) }
+        let file = Arc::downgrade(&self.file);
+        FileVersion { path: self.path.clone(), stamp: self.stamp, links: self.links, file, is_changing: false }
+    }
+
+    /// This one for a file that is written all the time, of which no version can be had: while it is
+    /// open it is read as it is then, up to the length it was opened with.
+    pub fn version_of_changing(&self) -> FileVersion {
+        FileVersion { is_changing: true, ..self.version() }
     }
 }
 
 /// One version of a file, from [`OpenedFile::version`]. It does not keep the file open: while an
 /// [`OpenedFile`] does, this reads that one, whatever the path leads to by then, and after that
-/// the path's, if it is still in the same state.
+/// the path's. Either is read only in the same state.
 #[derive(Clone, Debug)]
 pub struct FileVersion {
     path: Arc<Path>,
     stamp: FileStamp,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    links: u64,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     file: Weak<File>,
+    pub(super) is_changing: bool,
 }
 
 impl PartialEq for FileVersion {
     fn eq(&self, other: &Self) -> bool {
-        self.stamp == other.stamp && self.path == other.path
+        (self.stamp, self.is_changing) == (other.stamp, other.is_changing) && self.path == other.path
     }
 }
 
@@ -196,9 +267,10 @@ impl FileVersion {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn open(&self) -> std::io::Result<OpenedFile> {
         if let Some(file) = self.file.upgrade() {
-            return Ok(OpenedFile { path: self.path.clone(), stamp: self.stamp, file });
+            let opened = OpenedFile { path: self.path.clone(), stamp: self.stamp, links: self.links, file };
+            return if self.is_changing { Ok(opened) } else { opened.check().map(|()| opened) };
         }
         let opened = FileState::ANY.open(&self.path)?;
-        if opened.stamp == self.stamp { Ok(opened) } else { Err(std::io::Error::other(CHANGED)) }
+        if opened.stamp == self.stamp { Ok(opened) } else { Err(std::io::Error::other(Changed)) }
     }
 }
