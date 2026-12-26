@@ -35,6 +35,8 @@ use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSAccessibility, NSApplication, NSControl, NSView};
 use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString};
 
+pub use text::{pasteboard_files, pasteboard_image};
+
 use crate::events::Wake;
 
 /// One native form control the backend holds.

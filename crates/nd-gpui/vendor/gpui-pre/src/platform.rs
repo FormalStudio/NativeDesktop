@@ -608,6 +608,14 @@ pub trait Platform: 'static {
         Task::ready(Ok(self.read_from_clipboard()))
     }
 
+    /// [`Platform::read_from_clipboard_async`] of all that the clipboard has. A paste leaves out what
+    /// it does not take, such as the picture that a spreadsheet offers beside its text.
+    fn read_all_from_clipboard_async(
+        &self,
+    ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+        self.read_from_clipboard_async()
+    }
+
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn read_from_primary(&self) -> Option<ClipboardItem>;
     /// Reads the primary selection, resolving once its owner has answered.
@@ -3404,7 +3412,7 @@ pub enum ClipboardEntry {
     String(ClipboardString),
     /// An image entry
     Image(Image),
-    /// A file entry
+    /// A file entry. Without a path, the clipboard has files that could not be read.
     ExternalPaths(crate::ExternalPaths),
 }
 

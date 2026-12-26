@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use compositor::Compositor;
 use harness::{app, sleep, until};
-use nd_gpui::gpui::{AppContext as _, AsyncApp, ClipboardItem, Context, Empty, IntoElement, Render, Window};
+use nd_gpui::gpui::{
+    AppContext as _, AsyncApp, ClipboardEntry, ClipboardItem, Context, Empty, IntoElement, Render, Window,
+};
 
 /// What a paste gives, how long that took, and the longest the application stood still meanwhile.
 async fn paste(cx: &mut AsyncApp) -> (Option<String>, Duration, Duration) {
@@ -131,5 +133,83 @@ fn a_paste_right_behind_a_copy_gives_the_copy() {
         copied(&compositor, cx, "newer", Duration::ZERO).await;
         assert_eq!(paste(cx).await.0.as_deref(), Some("newer"));
         window.update(cx, |_, window, _| window.remove_window()).expect("the window");
+    });
+}
+
+const URIS: &str = "text/uri-list";
+const GNOME: &str = "x-special/gnome-copied-files";
+const PNG: &str = "image/png";
+const TEXT: &str = "text/plain;charset=utf-8";
+const NOW: Duration = Duration::ZERO;
+
+async fn copied_kinds(compositor: &Compositor, cx: &AsyncApp, kinds: &[(&'static str, &'static [u8], Duration)]) {
+    compositor.copy_kinds(kinds);
+    sleep(cx, Duration::from_millis(200)).await;
+}
+
+/// The kinds a read gave, the files with their paths.
+fn kinds(item: Option<ClipboardItem>) -> Vec<String> {
+    let entries = item.map(|item| item.entries).unwrap_or_default();
+    let kind = |entry: ClipboardEntry| match entry {
+        ClipboardEntry::String(text) => format!("text {}", text.text()),
+        ClipboardEntry::Image(image) => format!("picture {}", image.bytes().len()),
+        ClipboardEntry::ExternalPaths(files) => format!("files {:?}", files.paths()),
+    };
+    entries.into_iter().map(kind).collect()
+}
+
+async fn paste_kinds(cx: &AsyncApp) -> Vec<String> {
+    kinds(cx.update(|cx| cx.read_from_clipboard_async()).await.expect("a clipboard"))
+}
+
+async fn read_all(cx: &AsyncApp) -> Vec<String> {
+    kinds(cx.update(|cx| cx.read_all_from_clipboard_async()).await.expect("a clipboard"))
+}
+
+#[test]
+fn a_read_gives_the_files_text_and_picture_of_one_copy() {
+    app("a_read_gives_the_files_text_and_picture_of_one_copy", async |compositor, cx| {
+        let files = b"file:///tmp/a%0Ab\r\nfile:///tmp/%FF\r\nfile:///tmp/a%0Ab\r\n";
+        copied_kinds(&compositor, cx, &[(URIS, files, NOW), (TEXT, b"/tmp/a", NOW), (PNG, b"png", NOW)]).await;
+        let files = r#"files ["/tmp/a\nb", "/tmp/\xFF"]"#;
+        assert_eq!(paste_kinds(cx).await, [files, "text /tmp/a"]);
+        assert_eq!(read_all(cx).await, [files, "text /tmp/a", "picture 3"]);
+        assert_eq!(cx.update(|cx| kinds(cx.read_from_clipboard())), [files, "text /tmp/a"]);
+        assert_eq!(read_all(cx).await, [files, "text /tmp/a", "picture 3"], "also behind a read that is kept");
+        copied_kinds(&compositor, cx, &[(GNOME, b"cut\nfile:///tmp/c", NOW)]).await;
+        assert_eq!(paste_kinds(cx).await, [r#"files ["/tmp/c"]"#]);
+        copied_kinds(&compositor, cx, &[(TEXT, b"cells", NOW), (PNG, b"png", NOW)]).await;
+        assert_eq!(paste_kinds(cx).await, ["text cells"]);
+        assert_eq!(read_all(cx).await, ["text cells", "picture 3"]);
+        copied_kinds(&compositor, cx, &[(URIS, b"https://example.org/\r\n", NOW), (TEXT, b"a link", NOW)]).await;
+        assert_eq!(paste_kinds(cx).await, ["text a link"]);
+    });
+}
+
+#[test]
+fn files_that_cannot_be_read_are_told_from_none() {
+    app("files_that_cannot_be_read_are_told_from_none", async |compositor, cx| {
+        copied_kinds(&compositor, cx, &[(URIS, b"", NOW), (TEXT, b"/tmp/a", NOW)]).await;
+        assert_eq!(paste_kinds(cx).await, ["files []", "text /tmp/a"]);
+        copied_kinds(&compositor, cx, &[(URIS, b"file:///tmp/a", Duration::from_secs(20))]).await;
+        // The owner is waited for once, not once for each paste.
+        let start = Instant::now();
+        let reads = cx.update(|cx| [(); 3].map(|()| cx.read_from_clipboard_async()));
+        for read in reads {
+            assert_eq!(kinds(read.await.expect("a clipboard")), ["files []"]);
+        }
+        assert!(start.elapsed() < Duration::from_secs(7), "{:?}", start.elapsed());
+    });
+}
+
+#[test]
+fn a_copy_made_during_a_read_is_not_part_of_it() {
+    app("a_copy_made_during_a_read_is_not_part_of_it", async |compositor, cx| {
+        let slow = Duration::from_millis(700);
+        copied_kinds(&compositor, cx, &[(URIS, b"file:///tmp/old", slow), (TEXT, b"old", slow)]).await;
+        let read = cx.update(|cx| cx.read_from_clipboard_async());
+        copied_kinds(&compositor, cx, &[(URIS, b"file:///tmp/new", NOW), (TEXT, b"new", NOW)]).await;
+        assert_eq!(kinds(read.await.expect("a clipboard")), [r#"files ["/tmp/old"]"#, "text old"]);
+        assert_eq!(paste_kinds(cx).await, [r#"files ["/tmp/new"]"#, "text new"]);
     });
 }

@@ -21,6 +21,23 @@ pub use gpui_linux;
 
 pub use taffy;
 
+/// Whether `gpui` is gpui-fast.
+pub const FAST: bool = cfg!(feature = "fast");
+
+/// The text of a copy. For files without one, [`gpui::ClipboardItem::text`] makes it of their paths,
+/// which on Linux would be a text that no application copied.
+pub fn clipboard_text(item: &gpui::ClipboardItem) -> Option<String> {
+    if !cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        return item.text();
+    }
+    let texts = item.entries().iter().filter_map(|entry| match entry {
+        gpui::ClipboardEntry::String(text) => Some(text.text().as_str()),
+        _ => None,
+    });
+    let text: String = texts.collect();
+    (!text.is_empty()).then_some(text)
+}
+
 /// The taffy surface `nd-ui`'s layout of retained backends uses. gpui-pre and gpui-fast both pin
 /// taffy 0.15; when their versions part again, this is where the difference goes.
 pub mod layout {

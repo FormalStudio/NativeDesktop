@@ -44,6 +44,12 @@ The clipboard holds text, images, and file lists. An image is
 `ClipboardImage { width, height, rgba }`, with straight RGBA bytes. A read returns `None` when
 the clipboard holds something else.
 
+`nd::clipboard::read` hands out the text, picture, and files of one copy together, and tells files
+that can't be read (`Err(FilesUnread)`) from a clipboard without any. For a paste into a text area,
+use `on_paste_files` instead: the field keeps the files in order with what the user types behind
+the paste, Return included. Give each conversation's field its own id, so that files pasted in one
+can't arrive in the next.
+
 <!-- docs:snippet examples/system/src/lib.rs#clipboard -->
 
 ## Notifications

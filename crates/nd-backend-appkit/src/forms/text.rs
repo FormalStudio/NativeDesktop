@@ -15,8 +15,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use nd_components::forms::{
-    ComboBoxProps, FieldIcon, FieldIconClicked, FieldStyle, FilesDropped, IconEdge, ImagesPasted, PastedImage,
-    SelectChanged, TextAreaProps, TextCancelled, TextChanged, TextEditingEnded, TextFieldProps, TextSubmitted,
+    ComboBoxProps, FieldIcon, FieldIconClicked, FieldStyle, FilesDropped, FilesPasted, FilesUnread, IconEdge,
+    ImagesPasted, PastedImage, SelectChanged, TextAreaProps, TextCancelled, TextChanged, TextEditingEnded,
+    TextFieldProps, TextSubmitted,
 };
 use nd_core::Size;
 use nd_ui::backend::Props;
@@ -32,8 +33,8 @@ use objc2_app_kit::{
     NSAttributedStringNSStringDrawing, NSBitmapImageFileType, NSBitmapImageRep, NSBorderType, NSButton, NSCell,
     NSCellImagePosition, NSColor, NSComboBox, NSComboBoxDelegate, NSControl, NSControlSize,
     NSControlTextEditingDelegate, NSEventModifierFlags, NSEventType, NSFocusRingType, NSFont, NSFontAttributeName,
-    NSForegroundColorAttributeName, NSPasteboard, NSPasteboardType, NSPasteboardTypeFileURL, NSPasteboardTypePNG,
-    NSPasteboardTypeTIFF, NSResponder, NSScrollView, NSScroller, NSSearchField, NSSearchFieldCell,
+    NSForegroundColorAttributeName, NSPasteboard, NSPasteboardNameDrag, NSPasteboardType, NSPasteboardTypeFileURL,
+    NSPasteboardTypePNG, NSPasteboardTypeTIFF, NSResponder, NSScrollView, NSScroller, NSSearchField, NSSearchFieldCell,
     NSSearchFieldDelegate, NSSecureTextField, NSSecureTextFieldCell, NSStandardKeyBindingResponding, NSText,
     NSTextDelegate, NSTextField, NSTextFieldBezelStyle, NSTextFieldCell, NSTextFieldDelegate, NSTextStorage,
     NSTextStorageDelegate, NSTextStorageEditActions, NSTextView, NSTextViewDelegate, NSView,
@@ -1069,6 +1070,8 @@ impl MaxWidth for Size {
 pub struct AreaIvars {
     core: RefCell<Option<std::rc::Weak<Core>>>,
     media: Cell<bool>,
+    /// Pasted files are for the app, as `FilesPasted`.
+    files: Cell<bool>,
 }
 
 define_class!(
@@ -1083,7 +1086,11 @@ define_class!(
         #[unsafe(method_id(readablePasteboardTypes))]
         fn readable_types(&self) -> Retained<NSArray<NSPasteboardType>> {
             let own: Retained<NSArray<NSPasteboardType>> = unsafe { msg_send![super(self), readablePasteboardTypes] };
-            self.with_media(own)
+            if self.ivars().files.get() && !self.ivars().media.get() {
+                with_types(unsafe { vec![NSPasteboardTypeFileURL] }, &own)
+            } else {
+                self.with_media(own)
+            }
         }
 
         #[unsafe(method_id(acceptableDragTypes))]
@@ -1326,6 +1333,46 @@ fn media_types() -> Vec<&'static NSPasteboardType> {
     unsafe { vec![NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF] }
 }
 
+fn with_types(
+    more: Vec<&'static NSPasteboardType>,
+    own: &NSArray<NSPasteboardType>,
+) -> Retained<NSArray<NSPasteboardType>> {
+    let mut types: Vec<Retained<NSPasteboardType>> = more.into_iter().map(|t| t.retain()).collect();
+    types.extend(own.iter());
+    NSArray::from_retained_slice(&types)
+}
+
+/// The files `board` names, each once. `None` where it names none.
+pub fn pasteboard_files(board: &NSPasteboard) -> Option<Result<Vec<std::path::PathBuf>, FilesUnread>> {
+    let mut named = false;
+    let mut paths = Vec::new();
+    for item in board.pasteboardItems().iter().flat_map(|items| items.iter().collect::<Vec<_>>()) {
+        // SAFETY: a framework constant, valid for the life of the process.
+        let Some(url) = item.stringForType(unsafe { NSPasteboardTypeFileURL }) else { continue };
+        named = true;
+        let path = NSURL::URLWithString(&url)
+            .filter(|u| u.isFileURL())
+            .and_then(|u| u.path())
+            .map(|p| std::path::PathBuf::from(p.to_string()));
+        paths.extend(path.filter(|path| !paths.contains(path)));
+    }
+    named.then_some(if paths.is_empty() { Err(FilesUnread) } else { Ok(paths) })
+}
+
+/// The picture on `board`, as a PNG.
+pub fn pasteboard_image(board: &NSPasteboard) -> Option<PastedImage> {
+    // SAFETY: framework constants, as above.
+    let (png, tiff) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeTIFF) };
+    let bytes = board.dataForType(png).map(|d| d.to_vec()).or_else(|| {
+        let tiff = board.dataForType(tiff)?;
+        let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &tiff)?;
+        // SAFETY: no properties are given, so none has a wrong type.
+        let data = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
+        Some(data.to_vec())
+    })?;
+    Some(PastedImage { bytes: bytes.into(), mime: "image/png".into() })
+}
+
 impl NdAreaView {
     fn core(&self) -> Option<Rc<Core>> {
         self.ivars().core.borrow().as_ref().and_then(std::rc::Weak::upgrade)
@@ -1366,7 +1413,11 @@ impl NdAreaView {
     }
 
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(AreaIvars { core: RefCell::new(None), media: Cell::new(false) });
+        let this = Self::alloc(mtm).set_ivars(AreaIvars {
+            core: RefCell::new(None),
+            media: Cell::new(false),
+            files: Cell::new(false),
+        });
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
     }
 
@@ -1375,44 +1426,32 @@ impl NdAreaView {
         if !self.ivars().media.get() {
             return own;
         }
-        let mut types: Vec<Retained<NSPasteboardType>> = media_types().into_iter().map(|t| t.retain()).collect();
-        types.extend(own.iter());
-        NSArray::from_retained_slice(&types)
+        with_types(media_types(), &own)
     }
 
-    /// Files and images on `pboard` become the area's media events instead of text.
+    /// Files and images on `pboard` become the area's events instead of text.
     fn take_media(&self, pboard: &NSPasteboard) -> bool {
-        if !self.ivars().media.get() {
+        let (media, files) = (self.ivars().media.get(), self.ivars().files.get());
+        // SAFETY: a framework constant, valid for the life of the process.
+        let pasted = files && *pboard.name() != *unsafe { NSPasteboardNameDrag };
+        if !media && !pasted {
             return false;
         }
-        let Some(core) = self.ivars().core.borrow().as_ref().and_then(std::rc::Weak::upgrade) else { return false };
-        let mut paths = Vec::new();
-        for item in pboard.pasteboardItems().iter().flat_map(|items| items.iter().collect::<Vec<_>>()) {
-            let url = item.stringForType(unsafe { NSPasteboardTypeFileURL });
-            if let Some(url) = url.and_then(|u| NSURL::URLWithString(&u)).and_then(|u| u.path()) {
-                paths.push(std::path::PathBuf::from(url.to_string()));
+        let Some(core) = self.core() else { return false };
+        match pasteboard_files(pboard) {
+            Some(files) if pasted => {
+                core.cx.send(FilesPasted { files });
+                return true;
             }
-        }
-        if !paths.is_empty() {
-            core.cx.send(FilesDropped { paths });
-            return true;
-        }
-        let png = pboard.dataForType(unsafe { NSPasteboardTypePNG }).map(|d| d.to_vec());
-        let png = png.or_else(|| {
-            let tiff = pboard.dataForType(unsafe { NSPasteboardTypeTIFF })?;
-            let rep = NSBitmapImageRep::initWithData(NSBitmapImageRep::alloc(), &tiff)?;
-            let data =
-                unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) }?;
-            Some(data.to_vec())
-        });
-        match png {
-            Some(bytes) => {
-                let image = PastedImage { bytes: std::sync::Arc::from(bytes), mime: "image/png".into() };
-                core.cx.send(ImagesPasted { images: vec![image] });
-                true
+            Some(Ok(paths)) => {
+                core.cx.send(FilesDropped { paths });
+                return true;
             }
-            None => false,
+            _ => {}
         }
+        let Some(image) = media.then(|| pasteboard_image(pboard)).flatten() else { return false };
+        core.cx.send(ImagesPasted { images: vec![image] });
+        true
     }
 }
 
@@ -1507,6 +1546,7 @@ impl TextAreaControl {
             self.scroll.tile_now();
         }
         tv.ivars().media.set(new.accepts_media);
+        tv.ivars().files.set(new.takes_files);
         if old.is_none_or(|o| o.style.corner_radii != new.style.corner_radii || o.borderless != new.borderless) {
             self.apply_shape(new);
         }
@@ -1516,6 +1556,10 @@ impl TextAreaControl {
         }
         if restyle {
             self.set_styler(new.styles.as_ref(), new.enabled);
+        }
+        if old.is_some_and(|o| o.submit_request != new.submit_request) && new.enabled {
+            let core = self.core.clone();
+            defer(move || core.cx.send(TextSubmitted { text: core.current().into() }));
         }
         if old.is_some_and(|o| o.emoji_picker != new.emoji_picker) {
             let tv = tv.clone();

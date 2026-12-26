@@ -107,6 +107,8 @@ enum Later {
     },
     /// The app's own text.
     Write(SharedString),
+    /// The app's own submit, for its send button.
+    Submit,
 }
 
 /// What [`Editor::replay`] came to.
@@ -207,6 +209,10 @@ pub(crate) struct Editor {
     submit_on_return: bool,
     /// Pasted images go to the app as `ImagesPasted` instead of as text.
     accepts_media: bool,
+    /// Pasted files go to the app as `FilesPasted`.
+    takes_files: bool,
+    /// The submit request last seen.
+    submitted: Option<u64>,
     /// Files were let go over it that the platform has not named yet.
     files_held: bool,
     /// Height of the laid-out text, for an area that grows with it.
@@ -265,6 +271,8 @@ impl Editor {
             sink: None,
             submit_on_return: false,
             accepts_media: false,
+            takes_files: false,
+            submitted: None,
             files_held: false,
             content: px(0.),
             emoji: None,
@@ -944,6 +952,7 @@ impl Editor {
             }
             Later::Focus(focused) => self.focus_changed(focused, cx),
             Later::Set { text, index } => self.set(text, index, cx),
+            Later::Submit => self.submit(cx),
             Later::Write(text) => {
                 let known = self.synced.as_ref() == Some(&text);
                 self.adopt(&text);
@@ -1016,7 +1025,35 @@ impl Editor {
         self.reveal = true;
     }
 
+    /// Hands the files of `item` to an app that takes them. Whether there were any.
+    fn paste_files(&mut self, item: &ClipboardItem, cx: &mut App) -> bool {
+        if !self.takes_files || !self.editable {
+            return false;
+        }
+        let files = item.entries.iter().find_map(|entry| match entry {
+            gpui::ClipboardEntry::ExternalPaths(files) => Some(files.paths().to_vec()),
+            _ => None,
+        });
+        let Some(paths) = files else { return false };
+        let files = if paths.is_empty() { Err(FilesUnread) } else { Ok(paths) };
+        if files.is_err() {
+            // The message would go without them.
+            let mut held = std::mem::take(&mut self.held);
+            held.retain(|later| {
+                !matches!(later, Later::Submit) && !matches!(later, Later::Key(ks) if self.submits(ks))
+            });
+            self.held = held;
+        }
+        if let Some(sink) = &self.sink {
+            sink.send(FilesPasted { files }, cx);
+        }
+        true
+    }
+
     fn paste(&mut self, item: Option<ClipboardItem>, cx: &mut App) {
+        if item.as_ref().is_some_and(|item| self.paste_files(item, cx)) {
+            return;
+        }
         let images: Vec<PastedImage> = match &item {
             Some(item) if self.accepts_media => item
                 .entries
@@ -1034,7 +1071,7 @@ impl Editor {
             if let Some(sink) = &self.sink {
                 sink.send(ImagesPasted { images }, cx);
             }
-        } else if let Some(text) = item.and_then(|item| item.text()) {
+        } else if let Some(text) = item.as_ref().and_then(nd_gpui::clipboard_text) {
             self.replace(self.selected.clone(), &text, cx);
         }
     }
@@ -1921,6 +1958,11 @@ pub(crate) fn text_area(
         let mut e = editor.borrow_mut();
         e.submit_on_return = p.submit_on_return;
         e.accepts_media = p.accepts_media;
+        e.takes_files = p.takes_files;
+        let submit = e.submitted.replace(p.submit_request).is_some_and(|seen| seen != p.submit_request);
+        if submit && p.enabled {
+            e.act(Later::Submit, cx);
+        }
         e.doc.set_styler(p.styles.as_ref());
         e.styled = p.styles.is_some();
         e.max_measure = p.max_measure.map(px);
@@ -2519,6 +2561,29 @@ mod tests {
             while !matches!(e.replay(cx), Replayed::Nothing) {}
             assert_eq!(e.text, "AbPP\u{304b}");
             assert!(e.marked.is_none() && !e.held.waits());
+        });
+    }
+
+    #[test]
+    fn an_accent_composed_behind_return_is_not_in_the_message_before() {
+        let mut cx = headless();
+        cx.update(|cx| {
+            let mut e = Editor::new(true, Commit::Text);
+            (e.takes_files, e.submit_on_return) = (true, true);
+            e.act(Later::Insert { range: None, text: "ab".into() }, cx);
+            let read = e.held.expect(Later::Paste { at: None, item: None });
+            e.act(Later::Key(Keystroke::parse("enter").expect("keystroke")), cx);
+            e.act(Later::Mark { range: None, text: "\u{b4}".into(), selected: None }, cx);
+            e.act(Later::Insert { range: e.named(e.held_mark()), text: "\u{e9}".into() }, cx);
+            let files = gpui::ExternalPaths(["/tmp/a".into()].into_iter().collect());
+            e.arrived(read, Some(ClipboardItem { entries: vec![gpui::ClipboardEntry::ExternalPaths(files)] }));
+            for (step, text) in
+                [("the files", "ab"), ("Return", "ab"), ("the dead key", "ab\u{b4}"), ("the letter", "ab\u{e9}")]
+            {
+                assert!(matches!(e.replay(cx), Replayed::Input));
+                assert_eq!(e.text, text, "{step}");
+            }
+            assert!(!e.held.waits());
         });
     }
 

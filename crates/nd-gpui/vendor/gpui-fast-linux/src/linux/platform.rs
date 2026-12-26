@@ -1183,7 +1183,18 @@ impl Platform for LinuxPlatform {
         let read = self
             .connection
             .borrow()
-            .read_selection_async(false, &self.background_executor());
+            .read_selection_async(SelectionRead::Paste, &self.background_executor());
+        self.foreground_executor()
+            .spawn(async move { Ok(read.await) })
+    }
+
+    fn read_all_from_clipboard_async(
+        &self,
+    ) -> Task<Result<Option<ClipboardItem>, gpui::ClipboardReadError>> {
+        let read = self
+            .connection
+            .borrow()
+            .read_selection_async(SelectionRead::All, &self.background_executor());
         self.foreground_executor()
             .spawn(async move { Ok(read.await) })
     }
@@ -1191,7 +1202,7 @@ impl Platform for LinuxPlatform {
     fn read_from_primary_async(&self) -> Task<Option<ClipboardItem>> {
         self.connection
             .borrow()
-            .read_selection_async(true, &self.background_executor())
+            .read_selection_async(SelectionRead::Primary, &self.background_executor())
     }
 
     fn add_recent_document(&self, _path: &Path) {}
@@ -1340,6 +1351,85 @@ pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::compose::S
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// What to read of a selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelectionRead {
+    /// What a paste takes: the files of the clipboard, and its text or its picture.
+    Paste,
+    /// The same of the primary selection.
+    Primary,
+    /// The files, the text and the picture of the clipboard.
+    All,
+}
+
+/// The types a copy names its files in, the one to ask for first. The second has `copy` or `cut` on
+/// a line of its own in front of them.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) const FILE_LISTS: [&str; 2] = ["text/uri-list", "x-special/gnome-copied-files"];
+
+/// The local files that a list of one of the [`FILE_LISTS`] names, each once. Without a path the
+/// copy has files that cannot be read. `None` is a copy without files, of a link say.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) fn copied_files(mime_type: &str, list: &[u8]) -> Option<gpui::ExternalPaths> {
+    let Ok(list) = str::from_utf8(list) else {
+        return Some(gpui::ExternalPaths::default());
+    };
+    let header = usize::from(mime_type == FILE_LISTS[1]);
+    let lines = list.trim_end_matches('\0').lines().skip(header);
+    let mut known = std::collections::HashSet::new();
+    let mut paths = gpui::ExternalPaths::default();
+    let (mut others, mut left_out) = (0, 0);
+    for line in lines.filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        match file_of_url(line) {
+            Some(path) if known.insert(path.clone()) => paths.0.push(path),
+            Some(_) => {}
+            None if is_file_url(line) => left_out += 1,
+            None => others += 1,
+        }
+    }
+    if left_out > 0 {
+        log::warn!("{left_out} files of a copy have no path here");
+    }
+    let named = left_out > 0 || others == 0 || !paths.0.is_empty();
+    named.then_some(paths)
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn is_file_url(line: &str) -> bool {
+    let scheme = line.trim_start().get(..5);
+    scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+}
+
+/// The path a URL names on this machine. That of any other URL (`trash:///Documents`) is one in a
+/// tree of its own, not a file's. A `#` or `?` in a name is escaped in its URL: one that is not
+/// would cut the path short, to that of another file.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(super) fn file_of_url(line: &str) -> Option<PathBuf> {
+    // Without a slash it is relative, which the parser takes to be in the root directory.
+    if !is_file_url(line) || !line.trim_start()[5..].starts_with('/') {
+        return None;
+    }
+    let url = url::Url::parse(line).ok()?;
+    if url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    if url.host_str().is_some_and(is_this_machine) {
+        // `Url::set_host` leaves the host of a file URL behind.
+        let url = url::Url::parse(&format!("file://{}", url.path())).ok()?;
+        return url.to_file_path().ok();
+    }
+    url.to_file_path().ok()
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn is_this_machine(host: &str) -> bool {
+    let mut name = [0u8; 256];
+    // SAFETY: the buffer is as long as it is said to be.
+    let told = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } == 0;
+    let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
+    told && name.eq_ignore_ascii_case(host.as_bytes())
+}
 
 /// When a read has to end, which can be settled while it runs.
 #[cfg(feature = "wayland")]
@@ -1840,6 +1930,79 @@ async fn await_idle_sleep_prevention(
 mod tests {
     use super::*;
     use gpui::{Point, px};
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    fn paths_of(mime_type: &str, list: &[u8]) -> Option<Vec<PathBuf>> {
+        let files = copied_files(mime_type, list)?;
+        Some(files.0.to_vec())
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_copy_names_each_file_once_with_the_bytes_of_its_path() {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let path = |bytes: &[u8]| PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
+        let list = b"# from a file manager\r\nfile:///tmp/a%0Ab\r\nfile:///tmp/%FF\r\n\
+            file:///tmp/%FE\r\nfile:///tmp/a%0Ab\r\nhttps://example.org/c\r\n";
+        assert_eq!(
+            paths_of(FILE_LISTS[0], list),
+            Some(vec![
+                path(b"/tmp/a\nb"),
+                path(b"/tmp/\xff"),
+                path(b"/tmp/\xfe")
+            ])
+        );
+        for action in ["copy", "cut"] {
+            let list = format!("{action}\nfile:///tmp/a%20b\nfile:///tmp/c\0");
+            assert_eq!(
+                paths_of(FILE_LISTS[1], list.as_bytes()),
+                Some(vec![path(b"/tmp/a b"), path(b"/tmp/c")])
+            );
+        }
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_copy_names_only_files_of_this_machine() {
+        let mut name = [0u8; 256];
+        // SAFETY: the buffer is as long as it is said to be.
+        assert_eq!(
+            unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) },
+            0
+        );
+        let name = std::ffi::CStr::from_bytes_until_nul(&name).unwrap();
+        let name = name.to_str().unwrap().to_uppercase();
+        for host in ["", "localhost", "LOCALHOST", &name] {
+            let list = format!("file://{host}/tmp/a");
+            let files = paths_of(FILE_LISTS[0], list.as_bytes());
+            assert_eq!(files, Some(vec![PathBuf::from("/tmp/a")]), "{host}");
+        }
+        for url in [
+            "file://elsewhere.example/tmp/a",
+            "file://./tmp/a",
+            "file:tmp/a",
+            "file:///tmp/a?b",
+            "file:///tmp/a#b",
+        ] {
+            assert_eq!(
+                paths_of(FILE_LISTS[0], url.as_bytes()),
+                Some(vec![]),
+                "{url}"
+            );
+        }
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_copy_whose_files_cannot_be_read_is_not_one_without_files() {
+        for list in [&b""[..], b"\r\n", b"file:///tmp/\xff"] {
+            assert_eq!(paths_of(FILE_LISTS[0], list), Some(vec![]));
+        }
+        assert_eq!(paths_of(FILE_LISTS[1], b"copy"), Some(vec![]));
+        assert_eq!(paths_of(FILE_LISTS[0], b"https://example.org/\r\n"), None);
+        assert_eq!(paths_of(FILE_LISTS[0], b"trash:///Documents"), None);
+    }
 
     #[test]
     fn power_mode_callbacks_can_reenter_and_replace_themselves() -> anyhow::Result<()> {

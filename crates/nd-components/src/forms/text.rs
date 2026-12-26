@@ -175,6 +175,10 @@ pub struct TextAreaProps {
     /// Pasted or dropped images arrive as [`ImagesPasted`] and dropped files as
     /// [`FilesDropped`], instead of as text.
     pub accepts_media: bool,
+    /// Pasted files arrive as [`FilesPasted`] instead of as text.
+    pub takes_files: bool,
+    /// Submits each time it changes, as Return does, behind a paste that is under way.
+    pub submit_request: u64,
     /// Opens the emoji picker at the caret each time it changes: the platform's (the Character
     /// Viewer, the Windows emoji panel) or, where there is none, nd's own. The chosen emoji goes
     /// in at the caret.
@@ -214,11 +218,33 @@ pub struct ImagesPasted {
     pub images: Vec<PastedImage>,
 }
 
-/// Files dropped (or pasted as files) into a text area that accepts media.
+/// Files dropped into a text area that accepts media. On the AppKit backend also pasted ones, where
+/// the area does not take them as [`FilesPasted`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilesDropped {
     pub paths: Vec<std::path::PathBuf>,
 }
+
+/// Files pasted into a text area that [takes them](TextArea::on_paste_files). One paste is one of
+/// these and nothing else: what the copy has beside its files (their names as text, a picture) is
+/// left out. It comes before anything that was typed behind the paste.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilesPasted {
+    pub files: Result<Vec<std::path::PathBuf>, FilesUnread>,
+}
+
+/// The clipboard has files, and they could not be read: the application they were copied in did not
+/// hand them over, or none of them is a file of this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilesUnread;
+
+impl std::fmt::Display for FilesUnread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the copied files could not be read")
+    }
+}
+
+impl std::error::Error for FilesUnread {}
 
 /// A text field with a list of suggestions (`NSComboBox`). The text is free; picking a
 /// suggestion fills it and fires [`SelectChanged`](super::SelectChanged) as well.
@@ -406,6 +432,8 @@ pub fn text_area(id: impl Into<SharedString>) -> TextArea {
         max_lines: None,
         submit_on_return: false,
         accepts_media: false,
+        takes_files: false,
+        submit_request: 0,
         emoji_picker: 0,
         trailing_room: 0.,
         styles: None,
@@ -593,7 +621,16 @@ impl TextArea {
         self
     }
 
-    /// Takes pasted and dropped images and files as events instead of text.
+    /// Submits whenever `request` changes, as Return does; pass a counter the app bumps. For a send
+    /// button: what was pasted before it was pressed is in the field, or with the app, by the time
+    /// [`TextInput::on_submit`] fires.
+    pub fn submit_request(mut self, request: u64) -> Self {
+        self.element.props_mut().submit_request = request;
+        self
+    }
+
+    /// Takes pasted and dropped images, and dropped files, as events instead of text. Pasted files
+    /// are for [`TextArea::on_paste_files`].
     pub fn accepts_media(mut self) -> Self {
         self.element.props_mut().accepts_media = true;
         self
@@ -645,6 +682,19 @@ impl TextArea {
     }
 
     pub fn on_files(mut self, f: impl Fn(&FilesDropped, &mut Window, &mut App) + 'static) -> Self {
+        self.element = self.element.on(f);
+        self
+    }
+
+    /// Takes pasted files as an event, and none of their names as text. Input that comes while the
+    /// clipboard's owner still has to answer waits for it, Return included, so a message is
+    /// submitted after its files have arrived. If they cannot be read, the event says so, and a
+    /// submit that waited does not happen: the text stays for the user to send again.
+    ///
+    /// A field that is gone by then takes nothing. Give the field of each conversation an id of its
+    /// own, or files pasted in one can arrive in the next.
+    pub fn on_paste_files(mut self, f: impl Fn(&FilesPasted, &mut Window, &mut App) + 'static) -> Self {
+        self.element.props_mut().takes_files = true;
         self.element = self.element.on(f);
         self
     }

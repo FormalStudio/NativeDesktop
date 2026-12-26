@@ -5,6 +5,15 @@ and the one it moves to.
 
 ## Unreleased
 
+- A text area takes pasted files with `on_paste_files`: one `FilesPasted` for each paste, and no path
+  in the text. A Return behind the paste submits once the files are there. Files that cannot be read
+  come as `Err(FilesUnread)`, and the text then stays unsent. On Linux copied files were a text of
+  their names until now, or nothing.
+- `composer` stages pasted files as well and has the new events `ComposerEvent::FilesUnread` and
+  `ComposerEvent::Submit`. The send button now emits `Submit`, which `Draft::apply` turns into a
+  submit of the field (`TextArea::submit_request`), so it waits for a paste as Return does. `Send`
+  follows from the field. An app that does not use `Draft::apply` has to bump `submit_requests` itself.
+- `nd::clipboard::read` gives the text, the picture and the files of one copy together.
 - `System::activities()` shows work that goes on, such as a copy or a timer, outside the app's
   windows. On Linux it uses Dwerg's live activities, Plasma's jobs, or the dock's progress bar with
   a notification at the end. Other systems answer `Unsupported` (`docs/content/guides/live-activities.md`).

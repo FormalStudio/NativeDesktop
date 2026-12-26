@@ -12,7 +12,9 @@ use std::time::Duration;
 use common::*;
 use image::codecs::gif::{GifEncoder, Repeat};
 use image::{Delay, Frame, ImageFormat, Rgba, RgbaImage};
-use nd_components::forms::{ImagesPasted, PastedImage, SliderChanged, TextAreaProps, TextSubmitted};
+use nd_components::forms::{
+    FilesPasted, FilesUnread, ImagesPasted, PastedImage, SliderChanged, TextAreaProps, TextSubmitted,
+};
 use nd_components::media::pipeline::{EDGE_STEP, FetchError, PipelineConfig, decode};
 use nd_components::*;
 use nd_core::time::Instant;
@@ -790,6 +792,7 @@ struct Chat {
     draft: Draft,
     sent: Vec<Outgoing>,
     attach: u32,
+    unread: u32,
 }
 
 fn chat_view(s: &Chat, cx: &mut Context<Host<Chat>>) -> AnyElement {
@@ -797,6 +800,9 @@ fn chat_view(s: &Chat, cx: &mut Context<Host<Chat>>) -> AnyElement {
         .on_event(cx.listener(|h, e: &ComposerEvent, _, cx| {
             if *e == ComposerEvent::Attach {
                 h.s.attach += 1;
+            }
+            if *e == ComposerEvent::FilesUnread {
+                h.s.unread += 1;
             }
             if let Some(out) = h.s.draft.apply(e) {
                 h.s.sent.push(out);
@@ -862,9 +868,22 @@ fn composer_stages_pasted_images_and_sends_them_with_the_text() {
     rig.perform("composer.emoji", SemanticAction::Click).unwrap();
     assert_eq!(rig.props::<TextAreaProps>("composer.field").emoji_picker, 1, "the request reaches the field");
     rig.perform("composer.send", SemanticAction::Click).unwrap();
+    assert_eq!(rig.props::<TextAreaProps>("composer.field").submit_request, 1, "the field sends, behind its pastes");
+    assert!(rig.state().sent.is_empty());
+    rig.emit("composer.field", TextSubmitted { text: "".into() });
     let sent = &rig.state().sent[0];
     assert_eq!((sent.text.clone(), sent.attachments.len()), (None, 1));
     assert!(rig.state().draft.attachments.is_empty());
+}
+
+#[test]
+fn composer_stages_pasted_files_and_tells_of_those_it_cannot_read() {
+    let mut rig = Rig::new(Chat::default(), chat_view);
+    assert!(rig.props::<TextAreaProps>("composer.field").takes_files);
+    rig.emit("composer.field", FilesPasted { files: Ok(vec!["/tmp/a.txt".into()]) });
+    assert_eq!(rig.state().draft.attachments[0].path.as_deref(), Some(std::path::Path::new("/tmp/a.txt")));
+    rig.emit("composer.field", FilesPasted { files: Err(FilesUnread) });
+    assert_eq!((rig.state().unread, rig.state().draft.attachments.len()), (1, 1));
 }
 
 #[test]

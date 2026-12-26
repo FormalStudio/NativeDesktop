@@ -1863,6 +1863,14 @@ impl App {
         self.platform.read_from_clipboard_async()
     }
 
+    /// Reads all the kinds of data one copy put on the clipboard: its files, its text and its
+    /// picture. [`App::read_from_clipboard_async`] leaves out what a paste does not take.
+    pub fn read_all_from_clipboard_async(
+        &self,
+    ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+        self.platform.read_all_from_clipboard_async()
+    }
+
     /// Sets the text rendering mode for the application.
     pub fn set_text_rendering_mode(&mut self, mode: TextRenderingMode) {
         self.text_rendering_mode.set(mode);

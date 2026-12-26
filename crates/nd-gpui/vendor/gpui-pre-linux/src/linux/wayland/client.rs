@@ -100,7 +100,9 @@ use crate::linux::{
     DOUBLE_CLICK_INTERVAL, Deadline, LinuxCommon, LinuxKeyboardLayout, SCROLL_LINES,
     capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state, is_within_click_distance,
     keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
-    open_uri_internal, read_fd_until, reveal_path_internal,
+    open_uri_internal,
+    platform::{SelectionRead, file_of_url},
+    read_fd_until, reveal_path_internal,
     wayland::{
         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
         cursor::Cursor,
@@ -848,9 +850,7 @@ fn file_names(paths: &FileDragPaths) -> String {
     names.join("\n")
 }
 
-/// The local files a `text/uri-list` names. The path of any other URL (`trash:///Documents`) is
-/// one in a tree of its own, not a file's. A `#` or `?` in a name is escaped in its URL: one
-/// that is not would cut the path short, to that of another file.
+/// The local files a `text/uri-list` names.
 fn files_of_uri_list(list: &str) -> DraggedFiles {
     let mut files = DraggedFiles {
         paths: SmallVec::new(),
@@ -860,12 +860,8 @@ fn files_of_uri_list(list: &str) -> DraggedFiles {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let path = Url::parse(line).ok().and_then(|url| {
-            let local = url.scheme() == "file" && url.query().is_none() && url.fragment().is_none();
-            let path = local.then(|| url.to_file_path().ok()).flatten()?;
-            // Apps carry a path as text, which has no way to say this one.
-            path.to_str().is_some().then_some(path)
-        });
+        // Apps carry a path as text, which has no way to say this one.
+        let path = file_of_url(line).filter(|path| path.to_str().is_some());
         match path {
             Some(path) => files.paths.push(path),
             None => files.left_out += 1,
@@ -2141,13 +2137,10 @@ impl WaylandConnection {
     /// on this thread.
     pub(crate) fn read_selection_async(
         &self,
-        primary: bool,
+        read: SelectionRead,
         executor: &gpui::BackgroundExecutor,
     ) -> gpui::Task<Option<gpui::ClipboardItem>> {
-        self.0
-            .borrow_mut()
-            .clipboard
-            .read_async(primary, executor)
+        self.0.borrow_mut().clipboard.read_async(read, executor)
     }
 
     pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {

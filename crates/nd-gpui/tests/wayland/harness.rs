@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use nd_gpui::gpui::{App, AsyncApp, QuitMode};
 
-use crate::compositor::Compositor;
+use super::compositor::Compositor;
 
 /// Runs `test` in a process of its own, as an application has one connection, named by the
 /// environment, and one main thread.

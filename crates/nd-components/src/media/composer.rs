@@ -21,7 +21,8 @@ use super::image::image;
 use super::pipeline::{ImageSource, fnv1a_bytes};
 use crate::controls::{ButtonExt, icon_button};
 use crate::forms::{
-    FilesDropped, ImagesPasted, LabelTone, PastedImage, TextChanged, TextStyle, TextSubmitted, label, text_area,
+    FilesDropped, FilesPasted, FilesUnread, ImagesPasted, LabelTone, PastedImage, TextChanged, TextStyle,
+    TextSubmitted, label, text_area,
 };
 use crate::icon::Icon;
 
@@ -89,14 +90,21 @@ impl Attachment {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComposerEvent {
     Edited(SharedString),
-    /// Return, or the send button.
+    /// The message is to go: Return, or the send button by way of [`ComposerEvent::Submit`]. What was
+    /// pasted before has arrived by now.
     Send,
+    /// The send button. [`Draft::apply`] has the field submit, which sends once a paste that is
+    /// under way is in.
+    Submit,
     /// The attach button: the app shows its file picker and calls [`Draft::attach`].
     Attach,
     EmojiPicker,
     Remove(SharedString),
     Images(Vec<PastedImage>),
     Files(Vec<PathBuf>),
+    /// Files were pasted that could not be read, for the app to say. A send that waited for them
+    /// does not happen.
+    FilesUnread,
 }
 
 /// The message being written: text, staged attachments, and the emoji picker request.
@@ -105,6 +113,8 @@ pub struct Draft {
     pub text: SharedString,
     pub attachments: Vec<Attachment>,
     pub emoji_requests: u64,
+    /// Bumped to have the field submit; see [`TextArea::submit_request`](crate::forms::TextArea::submit_request).
+    pub submit_requests: u64,
     next_id: u64,
 }
 
@@ -147,7 +157,8 @@ impl Draft {
                 self.text = SharedString::default();
                 return Some(out);
             }
-            ComposerEvent::Attach => {}
+            ComposerEvent::Attach | ComposerEvent::FilesUnread => {}
+            ComposerEvent::Submit => self.submit_requests += 1,
             ComposerEvent::EmojiPicker => self.emoji_requests += 1,
             ComposerEvent::Remove(id) => self.attachments.retain(|a| &a.id != id),
             ComposerEvent::Images(images) => {
@@ -181,7 +192,8 @@ pub struct Composer {
     style: StyleRefinement,
 }
 
-/// The message field over `draft`.
+/// The message field over `draft`. Each conversation's needs an id of its own: files pasted in one
+/// can arrive late, and go to the field with that id.
 pub fn composer(id: impl Into<SharedString>, draft: &Draft) -> Composer {
     Composer {
         id: id.into(),
@@ -286,6 +298,7 @@ impl IntoElement for Composer {
         });
         let field = {
             let (edit, submit, images, files) = (emit.clone(), emit.clone(), emit.clone(), emit.clone());
+            let pasted = emit.clone();
             text_area(child("field"))
                 .text(draft.text.clone())
                 .placeholder(placeholder.clone())
@@ -294,6 +307,7 @@ impl IntoElement for Composer {
                 .max_lines(COMPOSER_LINES)
                 .submit_on_return()
                 .accepts_media()
+                .submit_request(draft.submit_requests)
                 .emoji_picker(draft.emoji_requests)
                 .disabled(!enabled)
                 .rounded(px(match look {
@@ -305,6 +319,13 @@ impl IntoElement for Composer {
                 .on_submit(move |_: &TextSubmitted, w, cx| submit(ComposerEvent::Send, w, cx))
                 .on_images(move |e: &ImagesPasted, w, cx| images(ComposerEvent::Images(e.images.clone()), w, cx))
                 .on_files(move |e: &FilesDropped, w, cx| files(ComposerEvent::Files(e.paths.clone()), w, cx))
+                .on_paste_files(move |e: &FilesPasted, w, cx| {
+                    let event = match &e.files {
+                        Ok(paths) => ComposerEvent::Files(paths.clone()),
+                        Err(FilesUnread) => ComposerEvent::FilesUnread,
+                    };
+                    pasted(event, w, cx);
+                })
         };
         // Messages' round buttons on macOS; WinUI's subtle buttons and libadwaita's flat circular
         // ones elsewhere, which show a fill only under the pointer.
@@ -344,7 +365,7 @@ impl IntoElement for Composer {
             .when_some(send_fill, |button, fill| button.bg(fill))
             .tooltip(send_tooltip)
             .on_click({
-                let f = send(ComposerEvent::Send);
+                let f = send(ComposerEvent::Submit);
                 move |_, w, cx| f(w, cx)
             })
         });

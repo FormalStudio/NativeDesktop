@@ -168,7 +168,7 @@ impl Compositor {
             handle.create_global::<State, ZxdgImporterV2, ()>(1, ());
             handle.create_global::<State, XdgActivationV1, ()>(1, ());
             handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
-            if cfg!(feature = "fast") {
+            if nd_gpui::FAST {
                 handle.create_global::<State, WlSubcompositor, ()>(1, ());
             }
             handle.insert_client(server, Arc::new(NoData)).expect("client");
@@ -366,9 +366,9 @@ impl Compositor {
     /// [`Compositor::copy`], of an application that writes the text again and again. It answers one
     /// paste at a time, in the order they were asked for.
     pub fn drip(&self, text: &'static str, every: Duration, during: Duration) {
-        let (pastes, asked) = mpsc::channel::<File>();
+        let asked = self.select(vec!["text/plain;charset=utf-8".into()]);
         std::thread::spawn(move || {
-            for mut pipe in asked {
+            for (_, mut pipe) in asked {
                 let start = Instant::now();
                 loop {
                     std::thread::sleep(every);
@@ -379,6 +379,25 @@ impl Compositor {
                 }
             }
         });
+    }
+
+    /// A copy of another application in several types, each written after a while of its own. It
+    /// answers one request at a time, in the order they came.
+    pub fn copy_kinds(&self, kinds: &[(&'static str, &'static [u8], Duration)]) {
+        let kinds = kinds.to_vec();
+        let asked = self.select(kinds.iter().map(|kind| kind.0.to_string()).collect());
+        std::thread::spawn(move || {
+            for (mime_type, mut pipe) in asked {
+                let (_, bytes, after) = kinds.iter().find(|kind| kind.0 == mime_type).expect("an offered type");
+                std::thread::sleep(*after);
+                let _ = pipe.write_all(bytes);
+            }
+        });
+    }
+
+    /// Puts an offer of these types on the clipboard, and gives the requests for them.
+    fn select(&self, types: Vec<String>) -> mpsc::Receiver<(String, File)> {
+        let (pastes, asked) = mpsc::channel();
         let (sender, receiver) = mpsc::channel();
         self.command(move |state| {
             let device = state.data_devices.last();
@@ -389,12 +408,13 @@ impl Compositor {
                     .create_resource::<WlDataOffer, _, State>(&handle, device.version(), pastes)
                     .expect("an offer");
                 device.data_offer(&offer);
-                offer.offer("text/plain;charset=utf-8".into());
+                types.into_iter().for_each(|mime_type| offer.offer(mime_type));
                 device.selection(Some(&offer));
             }
             let _ = sender.send(device.is_some());
         });
         assert!(receiver.recv().expect("the compositor runs"), "the client has a data device");
+        asked
     }
 
     /// Whether the client has placed a subsurface there.
@@ -607,9 +627,9 @@ requests! {
         }
         _ => {}
     };
-    WlDataOffer, mpsc::Sender<File> => |_state, _offer, request, pastes, _init| {
-        if let wl_data_offer::Request::Receive { fd, .. } = request {
-            let _ = pastes.send(File::from(fd));
+    WlDataOffer, mpsc::Sender<(String, File)> => |_state, _offer, request, pastes, _init| {
+        if let wl_data_offer::Request::Receive { mime_type, fd } = request {
+            let _ = pastes.send((mime_type, File::from(fd)));
         }
     };
     WlSubcompositor, () => |state, _subcompositor, request, _data, init| {

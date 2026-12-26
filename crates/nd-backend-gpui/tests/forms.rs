@@ -36,6 +36,9 @@ struct Gallery {
     search: SharedString,
     area: SharedString,
     emoji_requests: u64,
+    /// The area is a message's, which takes files and pictures.
+    message: bool,
+    submits: u64,
     combo: SharedString,
     nd: SharedString,
     check: bool,
@@ -64,6 +67,8 @@ impl Gallery {
             search: "".into(),
             area: "First line\nSecond line".into(),
             emoji_requests: 0,
+            message: false,
+            submits: 0,
             combo: "".into(),
             nd: "".into(),
             check: false,
@@ -143,6 +148,14 @@ impl Render for Gallery {
                     .child(
                         text_area("area")
                             .emoji_picker(self.emoji_requests)
+                            .submit_request(self.submits)
+                            .when(self.message, |area| {
+                                area.submit_on_return()
+                                    .accepts_media()
+                                    .on_images(on!(cx, ImagesPasted, "pictures", |this, e| e.images.len()))
+                                    .on_paste_files(on!(cx, FilesPasted, "files", |this, e| format!("{:?}", e.files)))
+                                    .on_submit(on!(cx, TextSubmitted, "sent", |this, e| e.text, this.area = "".into()))
+                            })
                             .text(self.area.clone())
                             .min_lines(3)
                             .w(px(220.))
@@ -750,6 +763,89 @@ mod forms {
         quiet(&mut rig);
     }
 
+    fn copied_kinds(rig: &mut Rig, files: Option<&[&str]>, text: Option<&str>, picture: bool) {
+        use nd_gpui::gpui::{ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat};
+        let files =
+            files.map(|files| ClipboardEntry::ExternalPaths(ExternalPaths(files.iter().map(Into::into).collect())));
+        let text = text.map(|text| ClipboardEntry::String(ClipboardString::new(text.into())));
+        let picture = picture.then(|| ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, vec![1])));
+        let entries = [picture, text, files].into_iter().flatten().collect();
+        rig.cx.update(|cx| cx.write_to_clipboard(ClipboardItem { entries }));
+    }
+
+    fn message() -> Rig {
+        let mut rig = open();
+        change(&mut rig, |g| (g.message, g.area) = (true, "".into()));
+        rig.click("area");
+        rig
+    }
+
+    pub fn a_paste_of_files_is_one_event_in_its_place() {
+        let mut rig = message();
+        copied_kinds(&mut rig, Some(&["/tmp/a", "/tmp/b c"]), Some("a b c"), true);
+        rig.keys(&["x", PASTE, "y", "backspace", PASTE, "enter", "z"]);
+        let files = r#"files:Ok(["/tmp/a", "/tmp/b c"])"#;
+        assert_eq!(rig.take(), ["area:x", files, "area:xy", "area:x", files, "sent:x", "area:z"]);
+        quiet(&mut rig);
+        copied_kinds(&mut rig, None, None, true);
+        rig.keys(&[PASTE]);
+        assert_eq!(rig.take(), ["pictures:1"]);
+        copied_kinds(&mut rig, None, Some("PP"), false);
+        rig.keys(&[PASTE]);
+        assert_eq!(rig.take(), ["area:zPP"]);
+    }
+
+    pub fn files_that_cannot_be_read_hold_the_message_back() {
+        let mut rig = message();
+        copied_kinds(&mut rig, Some(&[]), Some("a"), false);
+        rig.keys(&["x", PASTE, "y", "enter", "z"]);
+        assert_eq!(rig.take(), ["area:x", "files:Err(FilesUnread)", "area:xy", "area:xyz"]);
+        rig.keys(&["enter"]);
+        assert_eq!(rig.take(), ["sent:xyz"]);
+    }
+
+    /// The app's send button is pressed while the paste waits.
+    pub fn a_requested_submit_waits_for_the_paste_in_front_of_it() {
+        for (files, heard) in
+            [(&["/tmp/a"][..], &[r#"files:Ok(["/tmp/a"])"#, "sent:x"][..]), (&[], &["files:Err(FilesUnread)"])]
+        {
+            let mut rig = message();
+            rig.keys(&["x"]);
+            rig.take();
+            copied_kinds(&mut rig, Some(files), None, false);
+            let (entity, window) = (rig.view.borrow().clone().expect("view"), rig.window);
+            rig.cx.update(|cx| {
+                rig.host.update(cx, |app| app.synthesize(window, &key(PASTE)).expect("posted"));
+                rig.host.update(cx, |app| {
+                    entity.update(app, |g, cx| {
+                        g.submits += 1;
+                        cx.notify();
+                    })
+                });
+                rig.host.draw(cx);
+            });
+            rig.settle();
+            assert_eq!(rig.take(), heard);
+        }
+        let mut rig = message();
+        rig.keys(&["x"]);
+        change(&mut rig, |g| g.submits += 1);
+        assert_eq!(rig.take(), ["area:x", "sent:x"], "at once without a paste");
+    }
+
+    pub fn a_field_that_takes_no_files_gets_the_text_of_the_copy() {
+        let mut rig = open();
+        rig.click("text");
+        copied_kinds(&mut rig, Some(&["/tmp/a"]), Some("a.txt"), false);
+        rig.keys(&[PASTE]);
+        assert_eq!(rig.take(), ["text:a.txt"]);
+        if cfg!(target_os = "linux") {
+            copied_kinds(&mut rig, Some(&["/tmp/a"]), None, false);
+            rig.keys(&[PASTE, "x"]);
+            assert_eq!(rig.take(), ["text:a.txtx"], "no path that nobody copied as text");
+        }
+    }
+
     /// The app's answer to a Return behind a paste comes before the next key.
     pub fn a_submit_behind_a_paste_empties_the_field_for_what_follows() {
         let mut rig = open();
@@ -1288,6 +1384,19 @@ fn main() {
             forms::a_submit_behind_a_paste_empties_the_field_for_what_follows,
         ),
         ("forms::a_paste_behind_a_held_cut_pastes_the_cut", forms::a_paste_behind_a_held_cut_pastes_the_cut),
+        ("forms::a_paste_of_files_is_one_event_in_its_place", forms::a_paste_of_files_is_one_event_in_its_place),
+        (
+            "forms::files_that_cannot_be_read_hold_the_message_back",
+            forms::files_that_cannot_be_read_hold_the_message_back,
+        ),
+        (
+            "forms::a_requested_submit_waits_for_the_paste_in_front_of_it",
+            forms::a_requested_submit_waits_for_the_paste_in_front_of_it,
+        ),
+        (
+            "forms::a_field_that_takes_no_files_gets_the_text_of_the_copy",
+            forms::a_field_that_takes_no_files_gets_the_text_of_the_copy,
+        ),
         ("forms::an_app_write_behind_a_paste_keeps_its_place", forms::an_app_write_behind_a_paste_keeps_its_place),
         ("forms::typing_behind_a_paste_goes_behind_its_text", forms::typing_behind_a_paste_goes_behind_its_text),
         ("forms::a_click_behind_a_paste_keeps_its_place", forms::a_click_behind_a_paste_keeps_its_place),

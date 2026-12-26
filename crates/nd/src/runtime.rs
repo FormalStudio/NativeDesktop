@@ -48,12 +48,12 @@ pub mod prelude {
         presentation,
     };
     pub use crate::chrome::{
-        Attachment, Avatar, BubbleSide, ChatBubble, ChatMessage, Composer, ComposerEvent, Draft, FilesDropped, Image,
-        ImageFailed, ImageFit, ImageLoaded, ImagesPasted, LyricClicked, LyricLine, Lyrics, LyricsFollowChanged,
-        LyricsView, NowPlaying, Outgoing, PILL, PastedImage, Person, PlaybackClock, PlayerBar, Reaction, RunPosition,
-        SeekBar, SeekPhase, Seeked, Shelf, ShelfArrows, ShelfHandle, ShelfScroll, ShelfScrolled, TransportCommand,
-        TransportLayout, avatar, avatar_group, chat_bubble, chat_row, composer, format_clock, image, image_placeholder,
-        lyrics_view, player_bar, seek_bar, shelf,
+        Attachment, Avatar, BubbleSide, ChatBubble, ChatMessage, Composer, ComposerEvent, Draft, FilesDropped,
+        FilesPasted, FilesUnread, Image, ImageFailed, ImageFit, ImageLoaded, ImagesPasted, LyricClicked, LyricLine,
+        Lyrics, LyricsFollowChanged, LyricsView, NowPlaying, Outgoing, PILL, PastedImage, Person, PlaybackClock,
+        PlayerBar, Reaction, RunPosition, SeekBar, SeekPhase, Seeked, Shelf, ShelfArrows, ShelfHandle, ShelfScroll,
+        ShelfScrolled, TransportCommand, TransportLayout, avatar, avatar_group, chat_bubble, chat_row, composer,
+        format_clock, image, image_placeholder, lyrics_view, player_bar, seek_bar, shelf,
     };
     pub use crate::chrome::{
         ButtonGroup, Checkbox, CivilDateTime, Clamp, ColorChanged, ColorWell, ComboBox, DateChanged, DatePicker,

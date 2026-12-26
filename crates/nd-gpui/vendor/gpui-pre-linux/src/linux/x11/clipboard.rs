@@ -37,6 +37,7 @@ use x11rb::{
     connection::Connection,
     protocol::{
         Event,
+        xfixes::{ConnectionExt as _, SelectionEventMask},
         xproto::{
             Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property,
             PropertyNotifyEvent, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
@@ -47,7 +48,10 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
-use gpui::{ClipboardItem, Image, ImageFormat, hash};
+use crate::linux::platform::{FILE_LISTS, copied_files};
+use gpui::{
+    ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat, hash,
+};
 use strum::IntoEnumIterator;
 
 type Result<T, E = Error> = std::result::Result<T, E>;
@@ -78,7 +82,8 @@ x11rb::atom_manager! {
         TEXT_MIME_UNKNOWN: b"text/plain",
 
         // HTML: b"text/html",
-        // URI_LIST: b"text/uri-list",
+        URI_LIST: FILE_LISTS[0].as_bytes(),
+        GNOME_FILES: FILE_LISTS[1].as_bytes(),
 
         PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
         JPEG_MIME: ImageFormat::mime_type(ImageFormat::Jpeg).as_bytes(),
@@ -103,6 +108,8 @@ thread_local! {
 // `SelectionNotify`. Multiple seconds long.
 const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);
 const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
+/// How long a list of files may take. It can come in many parts from an owner that is slow.
+const LONGEST_LIST: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Eq)]
 enum ManagerHandoverState {
@@ -118,9 +125,28 @@ struct GlobalClipboard {
     server_handle: JoinHandle<()>,
 }
 
+/// What to ask a selection's owner for.
+#[derive(Clone, Copy)]
+struct Request {
+    selection: Atom,
+    target_format: Atom,
+    time: u32,
+    /// How long the owner may be silent between two parts of its answer.
+    silence: Duration,
+    longest: Duration,
+}
+
 struct XContext {
     conn: RustConnection,
     win_id: u32,
+    /// The selection that this reads has changed hands, so its new owner is asked for nothing.
+    changed: AtomicBool,
+}
+
+/// A read of what a selection is now.
+pub(crate) struct Reading {
+    context: XContext,
+    selection: ClipboardKind,
 }
 
 struct Inner {
@@ -180,7 +206,11 @@ impl XContext {
         .map_err(into_unknown)?;
         conn.flush().map_err(into_unknown)?;
 
-        Ok(Self { conn, win_id })
+        Ok(Self {
+            conn,
+            win_id,
+            changed: AtomicBool::new(false),
+        })
     }
 }
 
@@ -285,7 +315,13 @@ impl Inner {
     /// `formats` must be a slice of atoms, where each atom represents a target format.
     /// The first format from `formats`, which the clipboard owner supports will be the
     /// format of the return value.
-    fn read(&self, formats: &[Atom], selection: ClipboardKind) -> Result<ClipboardData> {
+    fn read(
+        &self,
+        reader: &XContext,
+        offered: Option<&[Atom]>,
+        formats: &[Atom],
+        selection: ClipboardKind,
+    ) -> Result<ClipboardData> {
         // if we are the current owner, we can get the current clipboard ourselves
         if self.is_owner(selection)? {
             let data = self.selection_of(selection).data.read();
@@ -300,32 +336,10 @@ impl Inner {
             }
             return Err(Error::ContentNotAvailable);
         }
-        let reader = XContext::new(&self.display)?;
-
-        let highest_precedence_format =
-            match self.read_single(&reader, selection, self.atoms.TARGETS) {
-                Err(err) => {
-                    log::trace!("Clipboard TARGETS query failed with {err:?}");
-                    None
-                }
-                Ok(ClipboardData { bytes, format }) => {
-                    if format == self.atoms.ATOM {
-                        let available_formats = Self::parse_formats(&bytes);
-                        formats
-                            .iter()
-                            .find(|format| available_formats.contains(format))
-                    } else {
-                        log::trace!(
-                            "Unexpected clipboard TARGETS format {}",
-                            self.atom_name(format)
-                        );
-                        None
-                    }
-                }
-            };
-
-        if let Some(&format) = highest_precedence_format {
-            let data = self.read_single(&reader, selection, format)?;
+        let format =
+            offered.and_then(|offered| formats.iter().find(|format| offered.contains(format)));
+        if let Some(&format) = format {
+            let data = self.read_single(reader, selection, format)?;
             if !formats.contains(&data.format) {
                 // This shouldn't happen since the format is from the TARGETS list.
                 log::trace!(
@@ -340,7 +354,7 @@ impl Inner {
 
         log::trace!("Falling back on attempting to convert clipboard to each format.");
         for format in formats {
-            match self.read_single(&reader, selection, *format) {
+            match self.read_single(reader, selection, *format) {
                 Ok(data) => {
                     if formats.contains(&data.format) {
                         return Ok(data);
@@ -366,6 +380,54 @@ impl Inner {
         Err(Error::ContentNotAvailable)
     }
 
+    /// The formats the owner has the selection in, if it says.
+    fn offered(&self, reader: &XContext, selection: ClipboardKind) -> Option<Vec<Atom>> {
+        match self.read_single(reader, selection, self.atoms.TARGETS) {
+            Err(err) => {
+                log::trace!("Clipboard TARGETS query failed with {err:?}");
+                None
+            }
+            Ok(ClipboardData { bytes, format }) if format == self.atoms.ATOM => {
+                Some(Self::parse_formats(&bytes))
+            }
+            Ok(ClipboardData { format, .. }) => {
+                log::trace!(
+                    "Unexpected clipboard TARGETS format {}",
+                    self.atom_name(format)
+                );
+                None
+            }
+        }
+    }
+
+    /// The files of an owner that names some.
+    fn read_files(
+        &self,
+        reader: &XContext,
+        offered: &[Atom],
+        selection: ClipboardKind,
+    ) -> Option<ExternalPaths> {
+        let lists = [self.atoms.URI_LIST, self.atoms.GNOME_FILES];
+        let (list, mime_type) = lists
+            .into_iter()
+            .zip(FILE_LISTS)
+            .find(|(list, _)| offered.contains(list))?;
+        let request = Request {
+            selection: self.atom_of(selection),
+            target_format: list,
+            time: Time::CURRENT_TIME.into(),
+            silence: LONG_TIMEOUT_DUR,
+            longest: LONGEST_LIST,
+        };
+        match self.read_requested(reader, request) {
+            Ok(data) => copied_files(mime_type, &data.bytes),
+            Err(err) => {
+                log::error!("error reading the files of a selection: {err:?}");
+                Some(ExternalPaths::default())
+            }
+        }
+    }
+
     fn parse_formats(bytes: &[u8]) -> Vec<Atom> {
         bytes
             .chunks_exact(4)
@@ -379,6 +441,21 @@ impl Inner {
         selection: ClipboardKind,
         target_format: Atom,
     ) -> Result<ClipboardData> {
+        let request = Request {
+            selection: self.atom_of(selection),
+            target_format,
+            time: Time::CURRENT_TIME.into(),
+            silence: SHORT_TIMEOUT_DUR,
+            longest: Duration::MAX,
+        };
+        self.read_requested(reader, request)
+    }
+
+    fn read_requested(&self, reader: &XContext, request: Request) -> Result<ClipboardData> {
+        if reader.changed.load(Ordering::Relaxed) {
+            return Err(Error::ContentNotAvailable);
+        }
+        let target_format = request.target_format;
         // Delete the property so that we can detect (using property notify)
         // when the selection owner receives our request.
         reader
@@ -391,10 +468,10 @@ impl Inner {
             .conn
             .convert_selection(
                 reader.win_id,
-                self.atom_of(selection),
+                request.selection,
                 target_format,
                 self.atoms.ARBOARD_CLIPBOARD,
-                Time::CURRENT_TIME,
+                request.time,
             )
             .map_err(into_unknown)?;
         reader.conn.sync().map_err(into_unknown)?;
@@ -404,9 +481,10 @@ impl Inner {
         let mut incr_data: Vec<u8> = Vec::new();
         let mut using_incr = false;
 
-        let mut timeout_end = Instant::now() + LONG_TIMEOUT_DUR;
+        let start = Instant::now();
+        let mut timeout_end = start + LONG_TIMEOUT_DUR;
 
-        while Instant::now() < timeout_end {
+        while Instant::now() < timeout_end && start.elapsed() < request.longest {
             let event = reader.conn.poll_for_event().map_err(into_unknown)?;
             let event = match event {
                 Some(e) => e,
@@ -421,7 +499,7 @@ impl Inner {
                     log::trace!("Read SelectionNotify");
                     let result = self.handle_read_selection_notify(
                         reader,
-                        target_format,
+                        request,
                         &mut using_incr,
                         &mut incr_data,
                         event,
@@ -432,7 +510,7 @@ impl Inner {
                             // This means we received an indication that an the
                             // data is going to be sent INCRementally. Let's
                             // reset our timeout.
-                            timeout_end += SHORT_TIMEOUT_DUR;
+                            timeout_end += request.silence;
                         }
                         ReadSelNotifyResult::EventNotRecognized => (),
                     }
@@ -443,7 +521,7 @@ impl Inner {
                 Event::PropertyNotify(event) => {
                     let result = self.handle_read_property_notify(
                         reader,
-                        target_format,
+                        request,
                         using_incr,
                         &mut incr_data,
                         &mut timeout_end,
@@ -455,6 +533,11 @@ impl Inner {
                             format: target_format,
                         });
                     }
+                }
+                Event::XfixesSelectionNotify(_) => {
+                    log::info!("The selection changed hands while it was read.");
+                    reader.changed.store(true, Ordering::Relaxed);
+                    return Err(Error::ContentNotAvailable);
                 }
                 _ => log::trace!(
                     "An unexpected event arrived while reading the clipboard: {:?}",
@@ -537,7 +620,7 @@ impl Inner {
     fn handle_read_selection_notify(
         &self,
         reader: &XContext,
-        target_format: u32,
+        request: Request,
         using_incr: &mut bool,
         incr_data: &mut Vec<u8>,
         event: SelectionNotifyEvent,
@@ -547,13 +630,11 @@ impl Inner {
 
         // According to: https://tronche.com/gui/x/icccm/sec-2.html#s-2.4
         // the target must be set to the same as what we requested.
-        if event.property == NONE || event.target != target_format {
+        if event.property == NONE || event.target != request.target_format {
             return Err(Error::ContentNotAvailable);
         }
-        if self.kind_of(event.selection).is_none() {
-            log::info!(
-                "Received a SelectionNotify for a selection other than CLIPBOARD, PRIMARY or SECONDARY. This is unexpected."
-            );
+        if event.selection != request.selection {
+            log::info!("Received a SelectionNotify for a selection that was not asked for.");
             return Ok(ReadSelNotifyResult::EventNotRecognized);
         }
         if *using_incr {
@@ -622,7 +703,7 @@ impl Inner {
     fn handle_read_property_notify(
         &self,
         reader: &XContext,
-        target_format: u32,
+        request: Request,
         using_incr: bool,
         incr_data: &mut Vec<u8>,
         timeout_end: &mut Instant,
@@ -642,10 +723,10 @@ impl Inner {
                 true,
                 event.window,
                 event.atom,
-                if target_format == self.atoms.TARGETS {
+                if request.target_format == self.atoms.TARGETS {
                     self.atoms.ATOM
                 } else {
-                    target_format
+                    request.target_format
                 },
                 0,
                 u32::MAX / 4,
@@ -662,7 +743,7 @@ impl Inner {
         incr_data.extend(reply.value);
 
         // Let's reset our timeout, since we received a valid chunk.
-        *timeout_end = Instant::now() + SHORT_TIMEOUT_DUR;
+        *timeout_end = Instant::now() + request.silence;
 
         // Not yet complete
         Ok(false)
@@ -1023,7 +1104,27 @@ impl Clipboard {
         self.inner.write(data, selection, wait)
     }
 
-    pub(crate) fn get_any(&self, selection: ClipboardKind) -> Result<ClipboardItem> {
+    /// Begins a read of the selection as it is now. One that takes its place before the read is
+    /// finished is asked for nothing.
+    pub(crate) fn begin_read(&self, selection: ClipboardKind) -> Result<Reading> {
+        let context = XContext::new(&self.inner.display)?;
+        let conn = &context.conn;
+        let mask = SelectionEventMask::SET_SELECTION_OWNER
+            | SelectionEventMask::SELECTION_WINDOW_DESTROY
+            | SelectionEventMask::SELECTION_CLIENT_CLOSE;
+        let version = conn.xfixes_query_version(1, 0).map_err(into_unknown)?;
+        version.reply().map_err(into_unknown)?;
+        conn.xfixes_select_selection_input(context.win_id, self.inner.atom_of(selection), mask)
+            .map_err(into_unknown)?
+            .check()
+            .map_err(into_unknown)?;
+        Ok(Reading { context, selection })
+    }
+
+    /// The files the owner names, and its picture, or its text when it has none. With `all`, the
+    /// text comes beside the picture too.
+    pub(crate) fn finish_read(&self, reading: &Reading, all: bool) -> Result<ClipboardItem> {
+        let (reader, selection) = (&reading.context, reading.selection);
         let image_entries = ImageFormat::iter()
             .map(|format| (self.image_format_atom(format), format))
             .collect::<Vec<_>>();
@@ -1037,39 +1138,83 @@ impl Clipboard {
             self.inner.atoms.TEXT_MIME_UNKNOWN,
         ];
 
+        let image_format_atoms: Vec<_> = image_entries.iter().map(|(atom, _)| *atom).collect();
         // image formats first, as they are more specific, and read will return the first
         // format that the contents can be converted to
-        let mut format_atoms = Vec::with_capacity(image_entries.len() + text_format_atoms.len());
-        format_atoms.extend(image_entries.iter().map(|(atom, _)| *atom));
-        format_atoms.extend_from_slice(text_format_atoms);
+        let format_atoms = [&image_format_atoms, text_format_atoms].concat();
 
-        let result = self.inner.read(&format_atoms, selection)?;
+        let own = self.inner.is_owner(selection)?;
+        let offered = (!own)
+            .then(|| self.inner.offered(reader, selection))
+            .flatten();
+        let Some(offered) = offered else {
+            let data = self.inner.read(reader, None, &format_atoms, selection)?;
+            return Ok(ClipboardItem {
+                entries: vec![self.entry_of(data, &image_entries)?],
+            });
+        };
+        let files = self.inner.read_files(reader, &offered, selection);
+        let mut entries: Vec<_> = files
+            .into_iter()
+            .map(ClipboardEntry::ExternalPaths)
+            .collect();
+        let kinds = if all {
+            vec![image_format_atoms.as_slice(), text_format_atoms]
+        } else {
+            vec![format_atoms.as_slice()]
+        };
+        let mut missing = Error::ContentNotAvailable;
+        for formats in kinds {
+            // An owner that offers none of them can still have one, but not beside its files.
+            if !entries.is_empty() && !formats.iter().any(|format| offered.contains(format)) {
+                continue;
+            }
+            let data = self.inner.read(reader, Some(&offered), formats, selection);
+            match data.and_then(|data| self.entry_of(data, &image_entries)) {
+                Ok(entry) => entries.push(entry),
+                Err(err) => missing = err,
+            }
+        }
+        if entries.is_empty() {
+            return Err(missing);
+        }
+        Ok(ClipboardItem { entries })
+    }
 
+    fn entry_of(
+        &self,
+        result: ClipboardData,
+        image_entries: &[(Atom, ImageFormat)],
+    ) -> Result<ClipboardEntry> {
         log::trace!(
             "read clipboard as format {:?}",
             self.inner.atom_name(result.format)
         );
 
         for (format_atom, image_format) in image_entries {
-            if result.format == format_atom {
+            if result.format == *format_atom {
                 let bytes = result.bytes;
                 let id = hash(&bytes);
-                return Ok(ClipboardItem::new_image(&Image {
+                return Ok(ClipboardEntry::Image(Image {
                     id,
-                    format: image_format,
+                    format: *image_format,
                     bytes,
                 }));
             }
         }
 
-        let text = if result.format == self.inner.atoms.STRING {
+        let text = self.text_of(result)?;
+        Ok(ClipboardEntry::String(ClipboardString::new(text)))
+    }
+
+    fn text_of(&self, data: ClipboardData) -> Result<String> {
+        if data.format == self.inner.atoms.STRING {
             // ISO Latin-1
             // See: https://stackoverflow.com/questions/28169745/what-are-the-options-to-convert-iso-8859-1-latin-1-to-a-string-utf-8
-            result.bytes.into_iter().map(|c| c as char).collect()
+            Ok(data.bytes.into_iter().map(|c| c as char).collect())
         } else {
-            String::from_utf8(result.bytes).map_err(|_| Error::ConversionFailure)?
-        };
-        Ok(ClipboardItem::new_string(text))
+            String::from_utf8(data.bytes).map_err(|_| Error::ConversionFailure)
+        }
     }
 
     pub fn is_owner(&self, selection: ClipboardKind) -> bool {

@@ -27,11 +27,11 @@ mod media {
     use nd_backend_appkit::objc2::rc::Retained;
     use nd_backend_appkit::objc2::{ClassType, Message, sel};
     use nd_backend_appkit::objc2_app_kit::{
-        NSButton, NSControl, NSEvent, NSEventModifierFlags, NSEventType, NSPasteboard, NSPasteboardTypePNG,
-        NSScrollView, NSTextField, NSTextView, NSView,
+        NSButton, NSControl, NSEvent, NSEventModifierFlags, NSEventType, NSPasteboard, NSPasteboardTypeFileURL,
+        NSPasteboardTypePNG, NSScrollView, NSTextField, NSTextView, NSView,
     };
     use nd_backend_appkit::objc2_foundation::{NSArray, NSData, NSPoint, NSString};
-    use nd_components::forms::{ImagesPasted, TextSubmitted, text_area};
+    use nd_components::forms::{FilesPasted, FilesUnread, ImagesPasted, TextSubmitted, text_area};
     use nd_components::media::*;
     use nd_ui::prelude::*;
     use nd_ui::semantics::SemanticAction;
@@ -481,6 +481,8 @@ mod media {
         text: SharedString,
         submits: u32,
         images: u32,
+        requests: u64,
+        files: Vec<Result<Vec<std::path::PathBuf>, FilesUnread>>,
     }
 
     impl Render for Field {
@@ -506,7 +508,9 @@ mod media {
                     .on_images(cx.listener(|this, _: &ImagesPasted, _, cx| {
                         this.images += 1;
                         cx.notify();
-                    })),
+                    }))
+                    .submit_request(self.requests)
+                    .on_paste_files(cx.listener(|this, e: &FilesPasted, _, _| this.files.push(e.files.clone()))),
             )
         }
     }
@@ -521,7 +525,8 @@ mod media {
     }
 
     fn composer_field(rig: &Rig, c: &mut Checks) {
-        let opened = rig.open("composer", |_| Field { text: "".into(), submits: 0, images: 0 });
+        let opened =
+            rig.open("composer", |_| Field { text: "".into(), submits: 0, images: 0, requests: 0, files: vec![] });
         let win = opened.id();
         let scroll = rig.view(win, "field").downcast::<NSScrollView>().expect("scroll view");
         let tv = scroll.documentView().and_then(|v| v.downcast::<NSTextView>().ok()).expect("text view");
@@ -551,6 +556,33 @@ mod media {
         rig.pump();
         c.check(took && rig.read(&opened, |f| f.images) == 1, "composer field: a pasted image becomes ImagesPasted");
         c.check(!tv.string().to_string().contains('\u{fffc}'), "composer field: no attachment glyph in the text");
+        let (before, url) = (tv.string().to_string(), unsafe { NSPasteboardTypeFileURL });
+        for address in ["file:///tmp/a%20b.txt", "https://example.org"] {
+            pb.clearContents();
+            unsafe { pb.declareTypes_owner(&NSArray::from_slice(&[url, NSPasteboardTypePNG]), None) };
+            pb.setString_forType(&NSString::from_str(address), url);
+            pb.setData_forType(Some(&data), unsafe { NSPasteboardTypePNG });
+            tv.readSelectionFromPasteboard(&pb);
+            rig.pump();
+        }
+        let files = rig.read(&opened, |f| (f.files.clone(), f.images));
+        c.check(
+            files.0.first() == Some(&Ok(vec!["/tmp/a b.txt".into()])),
+            &format!("composer field: files, {files:?}"),
+        );
+        c.check(files.0.get(1) == Some(&Err(FilesUnread)), "composer field: a file with no path here is unread");
+        c.check(
+            files.1 == 1 && tv.string().to_string() == before,
+            "composer field: files bring no picture and no text",
+        );
+        let submits = rig.read(&opened, |f| f.submits);
+        rig.update(&opened, |f, cx| {
+            f.requests += 1;
+            cx.notify();
+        });
+        rig.pump();
+        rig.pump();
+        c.check(rig.read(&opened, |f| f.submits) == submits + 1, "composer field: a requested submit");
         rig.close(opened);
     }
 }

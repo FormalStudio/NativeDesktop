@@ -2331,7 +2331,7 @@ impl Build<'_> {
             let (backend, drawn, apply) = (backend.clone(), drawn.clone(), apply.clone());
             window
                 .spawn(cx, async move |cx| {
-                    let text = read.await.ok().flatten().and_then(|item| item.text());
+                    let text = read.await.ok().flatten().as_ref().and_then(nd_gpui::clipboard_text);
                     // The field is one line, so line breaks fold into spaces.
                     let line =
                         text.map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" "));

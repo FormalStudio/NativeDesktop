@@ -14,8 +14,13 @@ use wayland_client::{
 };
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
 
-use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
-use gpui::{BackgroundExecutor, ClipboardEntry, ClipboardItem, Image, ImageFormat, Task, hash};
+use crate::linux::platform::{
+    FILE_LISTS, PIPE_READ_TIMEOUT, SelectionRead, copied_files, read_fd_with_timeout,
+};
+use gpui::{
+    BackgroundExecutor, ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image,
+    ImageFormat, Task, hash,
+};
 
 /// Text mime types that we'll offer to other programs.
 pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
@@ -89,70 +94,96 @@ impl<T: ReceiveData> DataOffer<T> {
         self.mime_types.iter().any(|t| t == mime_type)
     }
 
-    /// Asks the owner for its text, or for its picture when it has no text.
-    fn request(&self, connection: &Connection) -> Option<Request> {
+    /// Asks the owner for its files, its text, and its picture when it has no text or `all` is
+    /// wanted. The answers are of this one offer, whatever is copied until they are read.
+    fn request(&self, connection: &Connection, all: bool) -> Option<Request> {
+        let files = FILE_LISTS.into_iter().find(|list| self.has_mime_type(list));
         let text = self
             .mime_types
             .iter()
             .find(|mime_type| ALLOWED_TEXT_MIME_TYPES.contains(&mime_type.as_str()));
-        let (mime_type, image) = match text {
-            Some(mime_type) => (mime_type.clone(), None),
-            None => {
-                let format =
-                    ImageFormat::iter().find(|format| self.has_mime_type(format.mime_type()))?;
-                (format.mime_type().to_string(), Some(format))
-            }
-        };
-        let pipe = Pipe::new().unwrap();
-        self.inner.receive_data(mime_type, unsafe {
-            BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
-        });
-        drop(pipe.write);
+        let image = ImageFormat::iter()
+            .find(|format| self.has_mime_type(format.mime_type()))
+            .filter(|_| all || text.is_none());
+        let files = files.map(|list| (list, Part::Files(list)));
+        let text = text.map(|mime_type| (mime_type.as_str(), Part::Text));
+        let image = image.map(|format| (format.mime_type(), Part::Image(format)));
+        let parts: Vec<_> = [files, text, image]
+            .into_iter()
+            .flatten()
+            .map(|(mime_type, part)| {
+                let pipe = Pipe::new().unwrap();
+                self.inner.receive_data(mime_type.to_string(), unsafe {
+                    BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
+                });
+                (part, pipe.read)
+            })
+            .collect();
         connection.flush().unwrap();
-        Some(Request {
-            fd: pipe.read,
-            image,
-        })
+        (!parts.is_empty()).then_some(Request { parts })
     }
 }
 
-/// What the owner of a selection was asked to write to a pipe.
+/// What the owner of a selection was asked to write, each part to a pipe of its own.
 struct Request {
-    fd: FileDescriptor,
-    /// The format of the picture that was asked for, or `None` for text.
-    image: Option<ImageFormat>,
+    parts: Vec<(Part, FileDescriptor)>,
+}
+
+enum Part {
+    /// In this one of the [`FILE_LISTS`].
+    Files(&'static str),
+    Text,
+    Image(ImageFormat),
 }
 
 impl Request {
     /// Blocks until the owner is done, or has taken too long.
     fn read(self) -> Option<ClipboardItem> {
-        let bytes = match read_fd_with_timeout(self.fd, PIPE_READ_TIMEOUT) {
+        let parts = self.parts.into_iter();
+        let entries: Vec<_> = parts.filter_map(|(part, fd)| part.read(fd)).collect();
+        (!entries.is_empty()).then_some(ClipboardItem { entries })
+    }
+}
+
+impl Part {
+    /// Its time begins here, as an owner can write one part at a time.
+    fn read(self, fd: FileDescriptor) -> Option<ClipboardEntry> {
+        let bytes = match read_fd_with_timeout(fd, PIPE_READ_TIMEOUT) {
             Ok(bytes) => bytes,
             Err(err) => {
                 log::error!("error reading clipboard pipe: {err:?}");
-                return None;
+                let files = matches!(self, Part::Files(_));
+                return files.then(|| ClipboardEntry::ExternalPaths(ExternalPaths::default()));
             }
         };
-        if let Some(format) = self.image {
-            let id = hash(&bytes);
-            return Some(ClipboardItem {
-                entries: vec![ClipboardEntry::Image(Image { format, bytes, id })],
-            });
+        match self {
+            Part::Files(list) => copied_files(list, &bytes).map(ClipboardEntry::ExternalPaths),
+            Part::Image(format) => {
+                let id = hash(&bytes);
+                Some(ClipboardEntry::Image(Image { format, bytes, id }))
+            }
+            Part::Text => match String::from_utf8(bytes) {
+                // Normalize the text to unix line endings, otherwise
+                // copying from eg: firefox inserts a lot of blank
+                // lines, and that is super annoying.
+                Ok(text) => Some(ClipboardEntry::String(ClipboardString::new(
+                    text.replace("\r\n", "\n"),
+                ))),
+                Err(e) => {
+                    log::error!("Failed to convert clipboard content to UTF-8: {}", e);
+                    None
+                }
+            },
         }
-        let text_content = match String::from_utf8(bytes) {
-            Ok(content) => content,
-            Err(e) => {
-                log::error!("Failed to convert clipboard content to UTF-8: {}", e);
-                return None;
-            }
-        };
-
-        // Normalize the text to unix line endings, otherwise
-        // copying from eg: firefox inserts a lot of blank
-        // lines, and that is super annoying.
-        let result = text_content.replace("\r\n", "\n");
-        Some(ClipboardItem::new_string(result))
     }
+}
+
+/// Whether the owner did not answer, or not with files that can be read.
+fn unanswered(item: &Option<ClipboardItem>) -> bool {
+    item.as_ref().is_none_or(|item| {
+        let mut entries = item.entries.iter();
+        entries.any(|entry| matches!(entry, ClipboardEntry::ExternalPaths(p) if p.0.is_empty()))
+    })
 }
 
 /// A selection as far as this thread can tell without waiting for its owner.
@@ -232,23 +263,27 @@ impl Clipboard {
     }
 
     pub fn read(&mut self) -> Option<ClipboardItem> {
-        match self.selection(false) {
+        match self.selection(SelectionRead::Paste) {
             Selection::Known(item) => item,
             Selection::Asked(request) => {
-                let item = request.read()?;
-                self.cached_read = Some(item.clone());
-                Some(item)
+                let item = request.read();
+                if !unanswered(&item) {
+                    self.cached_read = item.clone();
+                }
+                item
             }
         }
     }
 
     pub fn read_primary(&mut self) -> Option<ClipboardItem> {
-        match self.selection(true) {
+        match self.selection(SelectionRead::Primary) {
             Selection::Known(item) => item,
             Selection::Asked(request) => {
-                let item = request.read()?;
-                self.cached_primary_read = Some(item.clone());
-                Some(item)
+                let item = request.read();
+                if !unanswered(&item) {
+                    self.cached_primary_read = item.clone();
+                }
+                item
             }
         }
     }
@@ -257,13 +292,13 @@ impl Clipboard {
     /// request at a time, so its time for this one begins once it is done with the one before.
     pub fn read_async(
         &mut self,
-        primary: bool,
+        read: SelectionRead,
         executor: &BackgroundExecutor,
     ) -> Task<Option<ClipboardItem>> {
-        match self.selection(primary) {
+        match self.selection(read) {
             Selection::Known(item) => Task::ready(item),
             Selection::Asked(request) => {
-                let reading = if primary {
+                let reading = if read == SelectionRead::Primary {
                     &mut self.reading_primary
                 } else {
                     &mut self.reading
@@ -271,8 +306,11 @@ impl Clipboard {
                 let before = reading.take().filter(|before| before.peek().is_none());
                 let read = executor.spawn(async move {
                     if let Some(before) = before {
+                        let answer = before.await;
                         // Without an answer to that one it has had its time.
-                        before.await?;
+                        if unanswered(&answer) {
+                            return answer;
+                        }
                     }
                     request.read()
                 });
@@ -283,18 +321,21 @@ impl Clipboard {
         }
     }
 
-    fn selection(&self, primary: bool) -> Selection {
-        if primary {
+    fn selection(&self, read: SelectionRead) -> Selection {
+        let all = read == SelectionRead::All;
+        if read == SelectionRead::Primary {
             self.selection_of(
                 self.current_primary_offer.as_ref(),
                 &self.cached_primary_read,
                 &self.primary_contents,
+                all,
             )
         } else {
             self.selection_of(
                 self.current_offer.as_ref(),
                 &self.cached_read,
                 &self.contents,
+                all,
             )
         }
     }
@@ -304,8 +345,10 @@ impl Clipboard {
         offer: Option<&DataOffer<T>>,
         cached: &Option<ClipboardItem>,
         own: &Option<ClipboardItem>,
+        all: bool,
     ) -> Selection {
-        if cached.is_some() {
+        // What a paste read of another application's can lack the picture.
+        if cached.is_some() && (!all || cached == own) {
             return Selection::Known(cached.clone());
         }
         let Some(offer) = offer else {
@@ -314,7 +357,7 @@ impl Clipboard {
         if offer.has_mime_type(&self.self_mime) {
             return Selection::Known(own.clone());
         }
-        match offer.request(&self.connection) {
+        match offer.request(&self.connection, all) {
             Some(request) => Selection::Asked(request),
             None => Selection::Known(None),
         }

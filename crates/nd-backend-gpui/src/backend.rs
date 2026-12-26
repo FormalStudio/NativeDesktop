@@ -378,8 +378,20 @@ impl GpuiBackend {
         let backend = self.clone();
         app.spawn(async move |cx| {
             let read = cx.update(|cx| cx.read_from_clipboard_async());
-            let text = read.await.ok().flatten().and_then(|item| item.text());
+            let text = read.await.ok().flatten().as_ref().and_then(nd_gpui::clipboard_text);
             backend.defer(move |app| done(text, app));
+        })
+        .detach();
+    }
+
+    /// Reads all that the clipboard has and hands it to `done` on the app.
+    pub fn read_clipboard(&self, done: impl FnOnce(Option<gpui::ClipboardItem>, &mut App) + 'static) {
+        let Some(app) = self.state.borrow().app.clone() else { return };
+        let backend = self.clone();
+        app.spawn(async move |cx| {
+            let read = cx.update(|cx| cx.read_all_from_clipboard_async());
+            let item = read.await.ok().flatten();
+            backend.defer(move |app| done(item, app));
         })
         .detach();
     }

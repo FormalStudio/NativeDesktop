@@ -52,7 +52,7 @@ use crate::linux::{
     DEFAULT_CURSOR_ICON_NAME, capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state,
     is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
     log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context, open_uri_internal,
-    platform::{DOUBLE_CLICK_INTERVAL, SCROLL_LINES},
+    platform::{DOUBLE_CLICK_INTERVAL, SCROLL_LINES, SelectionRead},
     reveal_path_internal,
     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
 };
@@ -1933,7 +1933,8 @@ impl X11Client {
         let state = self.0.borrow_mut();
         state
             .clipboard
-            .get_any(clipboard::ClipboardKind::Primary)
+            .begin_read(clipboard::ClipboardKind::Primary)
+            .and_then(|reading| state.clipboard.finish_read(&reading, false))
             .context("X11: Failed to read from clipboard (primary)")
             .log_with_level(log::Level::Debug)
     }
@@ -1950,7 +1951,8 @@ impl X11Client {
         }
         state
             .clipboard
-            .get_any(clipboard::ClipboardKind::Clipboard)
+            .begin_read(clipboard::ClipboardKind::Clipboard)
+            .and_then(|reading| state.clipboard.finish_read(&reading, false))
             .context("X11: Failed to read from clipboard (clipboard)")
             .log_with_level(log::Level::Debug)
     }
@@ -1959,24 +1961,25 @@ impl X11Client {
     /// engine run in-process and pumped from here), and a read that blocks this thread starves it.
     pub(crate) fn read_selection_async(
         &self,
-        primary: bool,
+        read: SelectionRead,
         executor: &gpui::BackgroundExecutor,
     ) -> gpui::Task<Option<gpui::ClipboardItem>> {
         let state = self.0.borrow();
-        let kind = if primary {
+        let kind = if read == SelectionRead::Primary {
             clipboard::ClipboardKind::Primary
         } else {
             clipboard::ClipboardKind::Clipboard
         };
         // Our own copy carries metadata the X selection doesn't.
-        if !primary && state.clipboard.is_owner(kind) {
+        if read != SelectionRead::Primary && state.clipboard.is_owner(kind) {
             return gpui::Task::ready(state.clipboard_item.clone());
         }
         let clipboard = state.clipboard.share();
         drop(state);
+        let reading = clipboard.begin_read(kind);
         executor.spawn(async move {
-            clipboard
-                .get_any(kind)
+            reading
+                .and_then(|reading| clipboard.finish_read(&reading, read == SelectionRead::All))
                 .context("X11: Failed to read a selection")
                 .log_with_level(log::Level::Debug)
         })

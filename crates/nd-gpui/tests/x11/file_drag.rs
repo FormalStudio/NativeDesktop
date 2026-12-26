@@ -3,16 +3,16 @@
 //! from the dev shell, never the one in `DISPLAY`.
 #![cfg(target_os = "linux")]
 
+mod server;
+
 use std::cell::{Cell, RefCell};
-use std::io::{BufRead as _, BufReader};
-use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use nd_gpui::gpui::{
-    App, AppContext as _, AsyncApp, Context, DispatchPhase, ExternalPaths, FileDropAction, FileDropEvent,
-    InteractiveElement as _, IntoElement, MouseUpEvent, ParentElement as _, QuitMode, Render, Styled as _, Window,
-    WindowOptions, canvas, div, rgb,
+    AppContext as _, AsyncApp, Context, DispatchPhase, ExternalPaths, FileDropAction, FileDropEvent,
+    InteractiveElement as _, IntoElement, MouseUpEvent, ParentElement as _, Render, Styled as _, Window, WindowOptions,
+    canvas, div, rgb,
 };
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
@@ -165,82 +165,9 @@ async fn until(cx: &AsyncApp, what: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
-/// An X server that shows nothing anywhere, gone with the value.
-struct Server {
-    xwayland: Child,
-    _weston: ndshell::weston::Weston,
-    display: String,
-}
-
-impl Server {
-    fn start() -> Self {
-        let weston = ndshell::weston::Weston::start(1280, 800).expect("a headless Weston");
-        // Xwayland makes the directory only where it runs as root.
-        let _ = std::fs::create_dir("/tmp/.X11-unix");
-        let mut xwayland = weston
-            .command("Xwayland")
-            .args(["-displayfd", "1", "-noreset", "-ac"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("Xwayland (the nd dev shell provides it)");
-        let stdout = xwayland.stdout.take().expect("piped");
-        // Holds the process before anything below can panic.
-        let mut server = Self { xwayland, _weston: weston, display: String::new() };
-        let (tell, told) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let _ = BufReader::new(stdout).read_line(&mut line);
-            let _ = tell.send(line);
-        });
-        let display = told.recv_timeout(Duration::from_secs(20)).expect("Xwayland names its display in time");
-        assert!(!display.trim().is_empty(), "Xwayland did not start");
-        server.display = format!(":{}", display.trim());
-        server
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.xwayland.kill();
-        let _ = self.xwayland.wait();
-    }
-}
-
 #[test]
 fn a_target_that_moves_says_so_whatever_the_source_asks() {
-    // The application gets a process of its own, with the server's name in its environment.
-    const CHILD: &str = "ND_X11_TEST";
-    if std::env::var_os(CHILD).is_none() {
-        let server = Server::start();
-        let output = Command::new(std::env::current_exe().expect("this test"))
-            .args(["a_target_that_moves_says_so_whatever_the_source_asks", "--exact", "--nocapture"])
-            .env(CHILD, "1")
-            .env("DISPLAY", &server.display)
-            .output()
-            .expect("the test's process");
-        let text = [output.stdout, output.stderr].concat();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&text));
-        return;
-    }
-    // SAFETY: the process runs this one test, and nothing reads the environment beside it.
-    unsafe {
-        std::env::remove_var("WAYLAND_DISPLAY");
-        std::env::remove_var("WAYLAND_SOCKET");
-        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
-    }
-    let finished = Rc::new(Cell::new(false));
-    let done = finished.clone();
-    nd_gpui::gpui_platform::application().run(move |cx: &mut App| {
-        cx.set_quit_mode(QuitMode::Explicit);
-        cx.spawn(async move |cx| {
-            drags(cx).await;
-            done.set(true);
-            cx.update(|cx| cx.quit());
-        })
-        .detach();
-    });
-    assert!(finished.get(), "the application quit before the test was done");
+    server::app("a_target_that_moves_says_so_whatever_the_source_asks", async |cx| drags(cx).await);
 }
 
 async fn drags(cx: &mut AsyncApp) {

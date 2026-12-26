@@ -87,6 +87,11 @@ path = "tests/x11/file_drag.rs"
 required-features = ["platform"]
 
 [[test]]
+name = "x11_clipboard"
+path = "tests/x11/clipboard.rs"
+required-features = ["platform"]
+
+[[test]]
 name = "clipboard"
 path = "tests/wayland/clipboard.rs"
 required-features = ["platform"]
