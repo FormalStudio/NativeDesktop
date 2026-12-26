@@ -1212,9 +1212,40 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
 
 // --- monochrome sprites --- //
 
+// Clearstem 0.1.0, wgsl.rs (MIT, see LICENSE-CLEARSTEM). Compute the
+// foreground's perceptual Rec. 709 luminance once per vertex. Opacity is
+// independent of mask coverage, including on premultiplied surfaces.
+fn glyph_curve(mode: u32, rgb: vec3<f32>) -> vec4<f32> {
+    if (mode == 0u) {
+        return vec4<f32>(0.0);
+    }
+    let y = dot(srgb_to_linear(saturate(rgb)), vec3<f32>(0.2126, 0.7152, 0.0722));
+    let src = saturate(linear_to_srgb(vec3<f32>(y)).x);
+    if (mode == 2u) {
+        return vec4<f32>(2.0, 1.0 / mix(1.45, 0.90, src), 0.0, 0.0);
+    }
+    return vec4<f32>(1.0, src, pow(src, 1.8), pow(1.0 - src, 1.8));
+}
+
+fn glyph_coverage(alpha: f32, curve: vec4<f32>) -> f32 {
+    if (alpha <= 0.0 || alpha >= 1.0) {
+        return alpha;
+    }
+    if (curve.x == 2.0) {
+        return pow(alpha, curve.y);
+    }
+    let dst = 1.0 - curve.y;
+    let adjusted = alpha + (1.0 - alpha) * 0.25 * curve.w * alpha;
+    if (abs(curve.y - dst) < 1.0 / 256.0) {
+        return adjusted;
+    }
+    let encoded = pow(mix(curve.w, curve.z, adjusted), 1.0 / 1.8);
+    return saturate((encoded - dst) / (curve.y - dst));
+}
+
 struct MonochromeSprite {
     order: u32,
-    pad: u32,
+    smoothing: u32,
     tile: AtlasTile,
     bounds: Bounds,
     content_mask: Bounds,
@@ -1227,6 +1258,7 @@ struct MonoSpriteVarying {
     @builtin(position) position: vec4<f32>,
     @location(0) tile_position: vec2<f32>,
     @location(1) @interpolate(flat) color: vec4<f32>,
+    @location(2) @interpolate(flat) curve: vec4<f32>,
     @location(3) clip_distances: vec4<f32>,
 }
 
@@ -1240,6 +1272,7 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 
     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
     out.color = hsla_to_rgba(sprite.color);
+    out.curve = glyph_curve(sprite.smoothing, out.color.rgb);
     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
     return out;
 }
@@ -1247,7 +1280,12 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 @fragment
 fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
     let sample = textureSample(t_sprite, s_sprite, input.tile_position).r;
-    let alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
+    var alpha_corrected: f32;
+    if (input.curve.x == 0.0) {
+        alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
+    } else {
+        alpha_corrected = glyph_coverage(sample, input.curve);
+    }
 
     // Alpha clip after using the derivatives.
     if (any(input.clip_distances < vec4<f32>(0.0))) {

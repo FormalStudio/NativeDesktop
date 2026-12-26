@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Sat, 26 Dec 2026 14:53:22 +0000
+Subject: [PATCH] gpui: blend clearstem masks once for gray and subpixel text
+
+
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index f28f9aab53..5785717f2e 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -5515,6 +5515,11 @@ impl Window {
+             dilation,
+         };
+ 
++        // SVGs use the same monochrome pipeline and leave this word zero.
++        #[cfg(target_os = "linux")]
++        let smoothing = self.font_smoothing as u32;
++        #[cfg(not(target_os = "linux"))]
++        let smoothing = 0;
+         let raster_bounds = self.text_system().raster_bounds(&params)?;
+         if !raster_bounds.is_zero() {
+             let tile = self
+@@ -5533,7 +5538,7 @@ impl Window {
+             if subpixel_rendering {
+                 self.next_frame.scene.insert_primitive(SubpixelSprite {
+                     order: 0,
+-                    pad: 0,
++                    pad: smoothing,
+                     bounds,
+                     content_mask,
+                     color: color.opacity(element_opacity),
+@@ -5543,7 +5548,7 @@ impl Window {
+             } else {
+                 self.next_frame.scene.insert_primitive(MonochromeSprite {
+                     order: 0,
+-                    pad: 0,
++                    pad: smoothing,
+                     bounds,
+                     content_mask,
+                     color: color.opacity(element_opacity),
+diff --git a/crates/gpui_wgpu/src/clearstem.rs b/crates/gpui_wgpu/src/clearstem.rs
+index cd01dba7d6..9cd60144b8 100644
+--- a/crates/gpui_wgpu/src/clearstem.rs
++++ b/crates/gpui_wgpu/src/clearstem.rs
+@@ -177,4 +177,83 @@ mod tests {
+         assert_eq!(metrics()?, layout);
+         Ok(())
+     }
++
++    #[test]
++    fn clearstem_blends_half_coverage_once() -> anyhow::Result<()> {
++        use gpui::{
++            AtlasKey, Bounds, ContentMask, FontId, FontSmoothing, GlyphId, MonochromeSprite, PlatformHeadlessRenderer,
++            Quad, Scene, SubpixelSprite, TransformationMatrix, black, point, px, size, white,
++        };
++        let mut renderer = crate::WgpuHeadlessRenderer::new()?;
++        let atlas = renderer.sprite_atlas();
++        let pixels = size(8.into(), 8.into());
++        let bounds = Bounds { origin: point(0.0.into(), 0.0.into()), size: size(8.0.into(), 8.0.into()) };
++        let content_mask = ContentMask { bounds };
++        let transformation = TransformationMatrix::unit();
++        let mut scene = Scene::default();
++        for lcd in [false, true] {
++            if lcd && !crate::WgpuContext::new_headless()?.0.supports_dual_source_blending() {
++                continue;
++            }
++            let key = AtlasKey::Glyph(RenderGlyphParams {
++                font_id: FontId(0),
++                glyph_id: GlyphId(1),
++                font_size: px(12.),
++                scale_factor: 1.,
++                subpixel_rendering: lcd,
++                subpixel_variant: Default::default(),
++                is_emoji: false,
++                dilation: 0,
++            });
++            let bytes = vec![128u8; if lcd { 256 } else { 64 }];
++            let tile = atlas.get_or_insert_with(key, &mut || Ok(Some((pixels, bytes.clone().into()))))?.unwrap();
++            for (mode, dark, light) in [(FontSmoothing::Natural, 161, 174), (FontSmoothing::Oled, 97, 118)] {
++                let pad = mode as u32;
++                for (color, background, expected) in
++                    [(black(), white(), dark), (white(), black(), light), (white().opacity(0.5), black(), light / 2)]
++                {
++                    scene.clear();
++                    scene.insert_primitive(Quad {
++                        order: 0,
++                        border_style: gpui::BorderStyle::Solid,
++                        bounds,
++                        content_mask,
++                        background: background.into(),
++                        border_color: background,
++                        corner_radii: Default::default(),
++                        border_widths: Default::default(),
++                    });
++                    if lcd {
++                        scene.insert_primitive(SubpixelSprite {
++                            order: 0,
++                            pad,
++                            tile,
++                            bounds,
++                            content_mask,
++                            color,
++                            transformation,
++                        });
++                    } else {
++                        scene.insert_primitive(MonochromeSprite {
++                            order: 0,
++                            pad,
++                            tile,
++                            bounds,
++                            content_mask,
++                            color,
++                            transformation,
++                        });
++                    }
++                    scene.finish();
++                    let image = renderer.render_scene_to_image(&scene, pixels)?;
++                    let actual = image.get_pixel(4, 4).0;
++                    assert!(
++                        actual[..3].iter().all(|v| v.abs_diff(expected) <= 1),
++                        "{mode:?} lcd={lcd}: {actual:?}, expected {expected}"
++                    );
++                }
++            }
++        }
++        Ok(())
++    }
+ }
+diff --git a/crates/gpui_wgpu/src/shaders.wgsl b/crates/gpui_wgpu/src/shaders.wgsl
+index d1c5d89dad..87f6c3b2ae 100644
+--- a/crates/gpui_wgpu/src/shaders.wgsl
++++ b/crates/gpui_wgpu/src/shaders.wgsl
+@@ -1216,9 +1216,40 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
+ 
+ // --- monochrome sprites --- //
+ 
++// Clearstem 0.1.0, wgsl.rs (MIT, see LICENSE-CLEARSTEM). Compute the
++// foreground's perceptual Rec. 709 luminance once per vertex. Opacity is
++// independent of mask coverage, including on premultiplied surfaces.
++fn glyph_curve(mode: u32, rgb: vec3<f32>) -> vec4<f32> {
++    if (mode == 0u) {
++        return vec4<f32>(0.0);
++    }
++    let y = dot(srgb_to_linear(saturate(rgb)), vec3<f32>(0.2126, 0.7152, 0.0722));
++    let src = saturate(linear_to_srgb(vec3<f32>(y)).x);
++    if (mode == 2u) {
++        return vec4<f32>(2.0, 1.0 / mix(1.45, 0.90, src), 0.0, 0.0);
++    }
++    return vec4<f32>(1.0, src, pow(src, 1.8), pow(1.0 - src, 1.8));
++}
++
++fn glyph_coverage(alpha: f32, curve: vec4<f32>) -> f32 {
++    if (alpha <= 0.0 || alpha >= 1.0) {
++        return alpha;
++    }
++    if (curve.x == 2.0) {
++        return pow(alpha, curve.y);
++    }
++    let dst = 1.0 - curve.y;
++    let adjusted = alpha + (1.0 - alpha) * 0.25 * curve.w * alpha;
++    if (abs(curve.y - dst) < 1.0 / 256.0) {
++        return adjusted;
++    }
++    let encoded = pow(mix(curve.w, curve.z, adjusted), 1.0 / 1.8);
++    return saturate((encoded - dst) / (curve.y - dst));
++}
++
+ struct MonochromeSprite {
+     order: u32,
+-    pad: u32,
++    smoothing: u32,
+     tile: AtlasTile,
+     bounds: Bounds,
+     content_mask: Bounds,
+@@ -1231,6 +1262,7 @@ struct MonoSpriteVarying {
+     @builtin(position) position: vec4<f32>,
+     @location(0) tile_position: vec2<f32>,
+     @location(1) @interpolate(flat) color: vec4<f32>,
++    @location(2) @interpolate(flat) curve: vec4<f32>,
+     @location(3) clip_distances: vec4<f32>,
+ }
+ 
+@@ -1244,6 +1276,7 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
+ 
+     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
+     out.color = hsla_to_rgba(sprite.color);
++    out.curve = glyph_curve(sprite.smoothing, out.color.rgb);
+     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
+     return out;
+ }
+@@ -1251,7 +1284,12 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
+ @fragment
+ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
+     let sample = textureSample(t_sprite, s_sprite, input.tile_position).r;
+-    let alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
++    var alpha_corrected: f32;
++    if (input.curve.x == 0.0) {
++        alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
++    } else {
++        alpha_corrected = glyph_coverage(sample, input.curve);
++    }
+ 
+     // Alpha clip after using the derivatives.
+     if (any(input.clip_distances < vec4<f32>(0.0))) {
+diff --git a/crates/gpui_wgpu/src/shaders_subpixel.wgsl b/crates/gpui_wgpu/src/shaders_subpixel.wgsl
+index 074d4306d2..b4c4897c24 100644
+--- a/crates/gpui_wgpu/src/shaders_subpixel.wgsl
++++ b/crates/gpui_wgpu/src/shaders_subpixel.wgsl
+@@ -2,7 +2,7 @@
+ 
+ struct SubpixelSprite {
+     order: u32,
+-    pad: u32,
++    smoothing: u32,
+     tile: AtlasTile,
+     bounds: Bounds,
+     content_mask: Bounds,
+@@ -15,6 +15,7 @@ struct SubpixelSpriteOutput {
+     @builtin(position) position: vec4<f32>,
+     @location(0) tile_position: vec2<f32>,
+     @location(1) @interpolate(flat) color: vec4<f32>,
++    @location(2) @interpolate(flat) curve: vec4<f32>,
+     @location(3) clip_distances: vec4<f32>,
+ }
+ 
+@@ -32,6 +33,7 @@ fn vs_subpixel_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_i
+     out.position = to_device_position_transformed(unit_vertex, sprite.bounds, sprite.transformation);
+     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
+     out.color = hsla_to_rgba(sprite.color);
++    out.curve = glyph_curve(sprite.smoothing, out.color.rgb);
+     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
+     return out;
+ }
+@@ -42,7 +44,12 @@ fn fs_subpixel_sprite(input: SubpixelSpriteOutput) -> SubpixelSpriteFragmentOutp
+     if (gamma_params.is_bgr != 0u) {
+         sample = sample.bgr;
+     }
+-    let alpha_corrected = apply_contrast_and_gamma_correction3(sample, input.color.rgb, gamma_params.subpixel_enhanced_contrast, gamma_params.gamma_ratios);
++    var alpha_corrected: vec3<f32>;
++    if (input.curve.x == 0.0) {
++        alpha_corrected = apply_contrast_and_gamma_correction3(sample, input.color.rgb, gamma_params.subpixel_enhanced_contrast, gamma_params.gamma_ratios);
++    } else {
++        alpha_corrected = vec3<f32>(glyph_coverage(sample.r, input.curve), glyph_coverage(sample.g, input.curve), glyph_coverage(sample.b, input.curve));
++    }
+ 
+     // Alpha clip after using the derivatives.
+     if (any(input.clip_distances < vec4<f32>(0.0))) {

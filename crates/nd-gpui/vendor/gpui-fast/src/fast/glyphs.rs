@@ -226,10 +226,14 @@ impl Window {
                 size: tile.bounds.size.map(Into::into),
             };
 
+            #[cfg(target_os = "linux")]
+            let smoothing = self.font_smoothing as u32;
+            #[cfg(not(target_os = "linux"))]
+            let smoothing = 0;
             if subpixel_rendering {
                 self.next_frame.scene.insert_primitive(SubpixelSprite {
                     order: 0,
-                    pad: 0,
+                    pad: smoothing,
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),
@@ -239,7 +243,7 @@ impl Window {
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
                     order: 0,
-                    pad: 0,
+                    pad: smoothing,
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),

@@ -1679,6 +1679,9 @@ pub trait PlatformTextSystem: Send + Sync {
     fn set_missing_glyph_sink(&self, _sink: Option<Arc<dyn MissingGlyphSink>>) {}
     /// Follows the desktop's text rendering settings. Font ids resolved before stay as they were.
     fn set_font_rendering(&self, _rendering: FontRendering) {}
+    /// Change outline rendering without changing font selection or shaping.
+    #[cfg(target_os = "linux")]
+    fn set_font_smoothing(&self, _mode: crate::FontSmoothing) {}
     /// Get all available font names.
     fn all_font_names(&self) -> Vec<String>;
     /// Get the font ID for a font descriptor.

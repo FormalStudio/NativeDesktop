@@ -23,6 +23,20 @@ use nd_ui::App;
 
 pub use quick_look::*;
 
+#[cfg(target_os = "linux")]
+pub use nd_gpui::gpui::FontSmoothing;
+
+/// Choose how Linux draws text in all of this app's windows. Call during startup or
+/// when a setting changes. Without a choice, `CLEARSTEM_MODE=coretext` (or `natural`)
+/// selects Natural, `oled` selects OLED and every other value selects Standard.
+/// This changes neither line layout nor the desktop's font settings.
+#[cfg(target_os = "linux")]
+pub fn set_font_smoothing(cx: &mut App, mode: FontSmoothing) {
+    if let Some(backend) = cx.backend_as::<crate::gpui_backend::GpuiBackend>() {
+        backend.set_font_smoothing(mode);
+    }
+}
+
 type Job = Box<dyn FnOnce(&mut App) + Send>;
 type JobSender = Box<dyn Fn(Job) + Send + Sync>;
 

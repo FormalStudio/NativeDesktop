@@ -970,6 +970,8 @@ pub struct App {
     #[cfg(any(test, feature = "test-support", debug_assertions))]
     pub(crate) name: Option<&'static str>,
     pub(crate) text_rendering_mode: Rc<Cell<TextRenderingMode>>,
+    #[cfg(target_os = "linux")]
+    pub(crate) font_smoothing: crate::FontSmoothing,
 
     pub(crate) window_update_stack: Vec<WindowId>,
     pub(crate) mode: GpuiMode,
@@ -1016,7 +1018,11 @@ impl App {
         let foreground_journal = crate::profiler::journal::install_foreground_journal();
         let synced_animation_epoch = background_executor.now();
 
+        #[cfg(target_os = "linux")]
+        let font_smoothing = crate::FontSmoothing::from_env();
         let text_system = Arc::new(TextSystem::new(platform.text_system()));
+        #[cfg(target_os = "linux")]
+        text_system.change_smoothing(font_smoothing);
         let entities = EntityMap::new();
         let keyboard_layout = platform.keyboard_layout();
         let keyboard_mapper = platform.keyboard_mapper();
@@ -1032,6 +1038,8 @@ impl App {
                 platform: platform.clone(),
                 text_system,
                 text_rendering_mode: Rc::new(Cell::new(TextRenderingMode::default())),
+                #[cfg(target_os = "linux")]
+                font_smoothing,
                 mode: GpuiMode::Production,
                 actions: Rc::new(ActionRegistry::default()),
                 pending_updates: 0,
@@ -1421,6 +1429,29 @@ impl App {
             self.reduce_motion = reduce_motion;
             self.refresh_windows();
         }
+    }
+
+    /// The active outline and coverage treatment.
+    #[cfg(target_os = "linux")]
+    pub fn font_smoothing(&self) -> crate::FontSmoothing {
+        self.font_smoothing
+    }
+
+    /// Switch at the end of this update, when even the window handling the
+    /// settings event is back in the window map. A frame uses one mode throughout.
+    #[cfg(target_os = "linux")]
+    pub fn set_font_smoothing(&mut self, mode: crate::FontSmoothing) {
+        self.defer(move |cx| {
+            if cx.font_smoothing == mode {
+                return;
+            }
+            cx.font_smoothing = mode;
+            let keys = cx.text_system.change_smoothing(mode);
+            for window in cx.windows.values_mut().flatten() {
+                window.change_smoothing(mode, &keys);
+            }
+            cx.refresh_windows();
+        });
     }
 
     /// Schedules all windows in the application to be redrawn. This can be called

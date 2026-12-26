@@ -1304,6 +1304,8 @@ pub struct Window {
     sprite_atlas: Arc<dyn PlatformAtlas>,
     text_system: Rc<WindowTextSystem>,
     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
+    #[cfg(target_os = "linux")]
+    font_smoothing: crate::FontSmoothing,
     rem_size: Pixels,
     /// The stack of override values for the window's rem size.
     ///
@@ -2467,6 +2469,8 @@ impl Window {
             sprite_atlas,
             text_system,
             text_rendering_mode: cx.text_rendering_mode.clone(),
+            #[cfg(target_os = "linux")]
+            font_smoothing: cx.font_smoothing,
             rem_size: px(16.),
             rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
@@ -5457,6 +5461,14 @@ impl Window {
         });
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn change_smoothing(&mut self, mode: crate::FontSmoothing, keys: &[crate::AtlasKey]) {
+        self.font_smoothing = mode;
+        for key in keys {
+            self.sprite_atlas.remove(key);
+        }
+    }
+
     /// Paints a monochrome (non-emoji) glyph into the scene for the next frame at the current z-index.
     ///
     /// The y component of the origin is the baseline of the glyph.
@@ -5503,6 +5515,11 @@ impl Window {
             dilation,
         };
 
+        // SVGs use the same monochrome pipeline and leave this word zero.
+        #[cfg(target_os = "linux")]
+        let smoothing = self.font_smoothing as u32;
+        #[cfg(not(target_os = "linux"))]
+        let smoothing = 0;
         let raster_bounds = self.text_system().raster_bounds(&params)?;
         if !raster_bounds.is_zero() {
             let tile = self
@@ -5521,7 +5538,7 @@ impl Window {
             if subpixel_rendering {
                 self.next_frame.scene.insert_primitive(SubpixelSprite {
                     order: 0,
-                    pad: 0,
+                    pad: smoothing,
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),
@@ -5531,7 +5548,7 @@ impl Window {
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
                     order: 0,
-                    pad: 0,
+                    pad: smoothing,
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),

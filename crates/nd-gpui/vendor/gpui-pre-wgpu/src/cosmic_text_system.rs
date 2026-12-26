@@ -57,6 +57,8 @@ pub(crate) struct CosmicTextSystemState {
     pub(crate) font_rendering: FontRendering,
     scratch: ShapeBuffer,
     swash_scale_context: ScaleContext,
+    #[cfg(target_os = "linux")]
+    font_smoothing: gpui::FontSmoothing,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     freetype: crate::freetype::FreeType,
     /// The faces a FreeType failure was logged for.
@@ -161,6 +163,8 @@ impl CosmicTextSystem {
             font_system,
             scratch: ShapeBuffer::default(),
             swash_scale_context: ScaleContext::new(),
+            #[cfg(target_os = "linux")]
+            font_smoothing: gpui::FontSmoothing::Standard,
             font_rendering: FontRendering::default(),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             freetype: Default::default(),
@@ -189,6 +193,8 @@ impl CosmicTextSystem {
             font_system,
             scratch: ShapeBuffer::default(),
             swash_scale_context: ScaleContext::new(),
+            #[cfg(target_os = "linux")]
+            font_smoothing: gpui::FontSmoothing::Standard,
             font_rendering: FontRendering::default(),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             freetype: Default::default(),
@@ -215,6 +221,15 @@ impl PlatformTextSystem for CosmicTextSystem {
 
     fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn MissingGlyphSink>>) {
         self.0.write().missing_glyph_sink = sink;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_font_smoothing(&self, mode: gpui::FontSmoothing) {
+        let mut state = self.0.write();
+        if state.font_smoothing != mode {
+            state.font_smoothing = mode;
+            state.pending_glyph_images.retain(|params, _| params.is_emoji);
+        }
     }
 
     fn set_font_rendering(&self, rendering: FontRendering) {
@@ -661,6 +676,24 @@ impl CosmicTextSystemState {
         // Always set the coordinates: the scale context keeps the last glyph's otherwise, so a
         // default-instance glyph drawn after a bold one would come out bold.
         let coords = coords_at(loaded_font, Some(params.font_size));
+        #[cfg(target_os = "linux")]
+        if self.font_smoothing != gpui::FontSmoothing::Standard
+            && !params.is_emoji
+            && !loaded_font.is_known_emoji_font
+            && let Some(face) = self.font_system.db().face(loaded_font.font.id())
+        {
+            // Bypass system hinting and any system-wide darkener. Only the
+            // raster changes, even when the desktop rounds font metrics.
+            let mut scaler = self.swash_scale_context.builder(font_ref)
+                .size(pixel_size * params.scale_factor)
+                .hint(false)
+                .normalized_coords(&coords)
+                .build();
+            if let Some(outline) = scaler.scale_outline(params.glyph_id.0.try_into()?) {
+                let weight = loaded_font.weight.unwrap_or(face.weight);
+                return Ok(crate::clearstem::render(outline, params, weight.0));
+            }
+        }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if !params.is_emoji
             && !params.subpixel_rendering
