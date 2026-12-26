@@ -21,7 +21,7 @@ use nd_gpui::gpui::{
 };
 use nd_theme::color::{over, with_alpha};
 use nd_theme::{Ground, Preset, Theme, ThemeRefinement, ThemeRegistry};
-use nd_ui::backend::NodeKind;
+use nd_ui::backend::{DropTarget, NodeKind, PaintedTarget};
 use nd_ui::overlay::Overlay;
 use nd_ui::semantics::{Paint, PaintKind};
 use nd_ui::surface::NativeSurface;
@@ -81,6 +81,8 @@ pub(crate) struct Layouts {
     pub outlined: Option<NodeId>,
     /// The one a paint outlined.
     pub outline_shown: Option<(NodeId, Shown)>,
+    /// What takes drops, for the next paint.
+    pub targets: HashMap<NodeId, Rc<DropTarget>>,
     /// What the screen showed at the release of a drag that nd has yet to hear of. No frame of nd's
     /// runs until then: it would scroll, open or replace what the drop is on.
     pub release: Option<Released>,
@@ -182,6 +184,8 @@ pub(crate) struct Released {
     pub seen: Vec<Place>,
     /// What was marked.
     pub marked: Option<Place>,
+    /// See [`nd_ui::backend::DropRelease::painted`].
+    pub painted: Vec<PaintedTarget>,
 }
 
 /// Somewhere to drop, by what is there rather than where that was.
@@ -206,6 +210,16 @@ pub(crate) enum Place {
         node: NodeId,
         slot: DropSlot,
     },
+}
+
+impl Place {
+    pub(crate) fn node(&self) -> NodeId {
+        match self {
+            Place::Whole(node) | Place::Row { node, .. } | Place::Source { node, .. } | Place::Tab { node, .. } => {
+                *node
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -241,6 +255,11 @@ impl Layouts {
         self.nodes.get(&node).is_some_and(|l| l.held.is_none() && self.still(l.rest))
     }
 
+    /// Whether the last draw of its window had `node`.
+    pub(crate) fn drawn(&self, node: NodeId) -> bool {
+        self.nodes.get(&node).is_some_and(|l| self.on_screen(l.rest.shown))
+    }
+
     /// `Backend::layout_frame`.
     pub(crate) fn frame(&self, node: NodeId) -> Option<Rect> {
         self.nodes.get(&node).map(|l| l.frame)
@@ -248,8 +267,14 @@ impl Layouts {
 
     pub(crate) fn forget(&mut self, node: NodeId) {
         self.outline_shown.take_if(|(shown, _)| *shown == node);
+        self.targets.remove(&node);
         self.nodes.remove(&node);
         self.spots.remove(&node);
+    }
+
+    /// See [`crate::occlusion::Spot::shows`].
+    pub(crate) fn shows(&self, node: NodeId, at: Point) -> bool {
+        self.spots.get(&node).is_some_and(|spot| spot.shows(gpui::point(px(at.x), px(at.y))))
     }
 
     /// See [`crate::occlusion::Spot::reached`].
@@ -376,12 +401,18 @@ impl gpui::Element for Tracked {
         cx: &mut App,
     ) {
         let spot = crate::occlusion::spot(self.node, window, bounds);
-        self.laid.borrow_mut().spots.insert(self.node, spot);
+        {
+            let mut laid = self.laid.borrow_mut();
+            laid.spots.insert(self.node, spot);
+            if let Some(target) = laid.targets.get(&self.node) {
+                crate::occlusion::paint_target(window, spot, target.clone());
+            }
+        }
         self.inner.paint(window, cx);
         if let Some(color) = self.ring {
             window.paint_quad(drop_ring(bounds, color, px(6.)));
             let mut laid = self.laid.borrow_mut();
-            laid.outline_shown = Some((self.node, laid.shown(window)));
+            laid.outline_shown = laid.outlined.filter(|n| *n == self.node).map(|n| (n, laid.shown(window)));
         } else {
             self.laid.borrow_mut().outline_shown.take_if(|(shown, _)| *shown == self.node);
         }

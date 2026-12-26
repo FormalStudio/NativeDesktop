@@ -17,7 +17,7 @@ use std::time::Duration;
 use nd_backend_gpui::GpuiHost;
 use nd_gpui::gpui::{
     HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
+    PinchEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
 };
 use nd_ui::WindowId;
 use nd_ui::prelude::*;
@@ -1163,8 +1163,289 @@ pub fn inset_content_uses_the_accent_on_keyboard_focus() {
     }
 }
 
+/// Rows that take a tap, a middle click, a swipe and a pinch, in each kind of virtual list and in a plain
+/// scroll view.
+struct Rows {
+    list: ListState<u32>,
+    kind: &'static str,
+    log: Rc<RefCell<Vec<String>>>,
+}
+
+impl Render for Rows {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let (log, tiles) = (self.log.clone(), self.kind == "grid");
+        // Heights differ, so that rows scrolled out are left lying anywhere over those that show.
+        let row = move |row: u32| {
+            let (tap, middle, swipe, pinch) = (log.clone(), log.clone(), log.clone(), log.clone());
+            let swipes = nd_ui::gesture::RowSwipeConfig { trailing: 40., act_at: Some(30.), ..Default::default() };
+            div()
+                .id(format!("row-{row}"))
+                .w_full()
+                .h(px(if tiles {
+                    60.
+                } else if row.is_multiple_of(3) {
+                    90.
+                } else {
+                    30.
+                }))
+                .flex_none()
+                .on_tap(move |_, _, _| tap.borrow_mut().push(format!("tap {row}")))
+                .on_middle_click(move |_, _, _| middle.borrow_mut().push(format!("middle {row}")))
+                .on_row_swipe(swipes, move |_, _, _| swipe.borrow_mut().push(format!("swipe {row}")))
+                .on_pinch(move |_, _, _| pinch.borrow_mut().push(format!("pinch {row}")))
+        };
+        match self.kind {
+            "list" => list("rows", &self.list, move |r: u32, _, _| row(r)).into_any_element(),
+            "grid" => grid("rows", &self.list, (px(100.), px(60.)), move |r: u32, _, _| row(r)).into_any_element(),
+            "table" => {
+                let columns = vec![column("name", "Name").width(150.)];
+                table("rows", &self.list, columns, move |r: u32, _, _, _| row(r)).into_any_element()
+            }
+            _ => v_flex().id("rows").size_full().overflow_y_scroll().children((0..60).map(row)).into_any_element(),
+        }
+    }
+}
+
+/// A row scrolled out of view stays in the tree, and takes nothing where it last was.
+fn a_row_scrolled_away_takes_no_input() {
+    let mut lost = Vec::new();
+    for kind in ["list", "table", "grid", "scroll view"] {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let l = log.clone();
+        let (mut cx, host, window, view) = open(320., move |cx| {
+            let mut state = ListState::new(cx);
+            state.set_items(0..60, cx);
+            Rows { list: state, kind, log: l }
+        });
+        let wheel = |cx: &mut HeadlessAppContext, y: f32| {
+            let event = ScrollEvent {
+                position: point(px(60.), px(150.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            };
+            let handle = host.window_handle(window).expect("gpui window");
+            cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::Scroll(event), cx));
+            });
+            frames(cx, &host, 6);
+        };
+        let mut hit = 0;
+        // Down and back up, so rows leave on both sides.
+        let turns = [-70., -110., -130., -90., 60., 120., 140.];
+        for (step, dy) in turns.into_iter().enumerate() {
+            wheel(&mut cx, dy);
+            for y in [60., 110., 160., 210., 260.] {
+                // What the user sees at the pointer.
+                let shown: Vec<u32> = match kind {
+                    "scroll view" => host.read(|app| {
+                        let tree = app.semantic_window(window).expect("window");
+                        let over = |b: nd_ui::Rect| b.origin.y <= y && y < b.origin.y + b.size.height;
+                        tree.root
+                            .iter()
+                            .filter(|n| n.bounds.is_some_and(over))
+                            .filter_map(|n| n.test_id.as_ref()?.strip_prefix("row-")?.parse().ok())
+                            .collect()
+                    }),
+                    _ => {
+                        let (_, rows) = painted(&host);
+                        let over = |b: &nd_ui::Rect| {
+                            (b.origin.x..b.origin.x + b.size.width).contains(&60.)
+                                && (b.origin.y..b.origin.y + b.size.height).contains(&y)
+                        };
+                        let list = host.read(|app| view.read(app).list.clone());
+                        rows.iter().filter(|(_, b)| over(b)).filter_map(|(r, _)| list.key_of(*r)).collect()
+                    }
+                };
+                let Some(row) = shown.first() else { continue };
+                click(&mut cx, &host, window, 60., y);
+                middle_click(&mut cx, &host, window, 60., y);
+                pinch(&mut cx, &host, window, 60., y);
+                // Each springs back in real time, so only after the last turn.
+                let swipes = step + 1 == turns.len();
+                if swipes {
+                    swipe(&mut cx, &host, window, 60., y);
+                }
+                frames(&mut cx, &host, 1);
+                let mut got = std::mem::take(&mut *log.borrow_mut());
+                got.dedup();
+                let kinds = ["tap", "middle", "pinch", "swipe"];
+                let expected = kinds[..if swipes { 4 } else { 3 }].iter().map(|kind| format!("{kind} {row}"));
+                if !expected.eq(got.iter().cloned()) {
+                    lost.push(format!("{kind}, step {step}: row {row} is at {y}, and {got:?}"));
+                }
+                hit += 1;
+            }
+        }
+        assert!(hit > 20, "{kind}: {hit} rows were clicked");
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+fn send(cx: &mut HeadlessAppContext, host: &GpuiHost, window: WindowId, event: PlatformInput) {
+    let handle = host.window_handle(window).expect("gpui window");
+    cx.update(|cx| {
+        let _ = handle.update(cx, |_, window, cx| window.dispatch_event(event, cx));
+    });
+}
+
+const PHASES: [(TouchPhase, f32); 3] = [(TouchPhase::Started, 0.), (TouchPhase::Moved, 1.), (TouchPhase::Ended, 0.)];
+
+fn pinch(cx: &mut HeadlessAppContext, host: &GpuiHost, window: WindowId, x: f32, y: f32) {
+    for (phase, by) in PHASES {
+        let (position, modifiers) = (point(px(x), px(y)), Modifiers::default());
+        send(cx, host, window, PlatformInput::Pinch(PinchEvent { position, delta: by * 0.2, modifiers, phase }));
+    }
+}
+
+/// Two fingers to the left, short of what runs an action.
+fn swipe(cx: &mut HeadlessAppContext, host: &GpuiHost, window: WindowId, x: f32, y: f32) {
+    for (touch_phase, by) in PHASES {
+        let event = ScrollEvent {
+            position: point(px(x), px(y)),
+            delta: ScrollDelta::Pixels(point(px(by * -20.), px(0.))),
+            modifiers: Modifiers::default(),
+            touch_phase,
+            source: ScrollSource::Pointer,
+        };
+        send(cx, host, window, PlatformInput::Scroll(event));
+    }
+}
+
+/// A light-dismiss cover with scrolled rows in the middle of it.
+struct Covered {
+    list: ListState<u32>,
+    virtual_rows: bool,
+    log: Rc<RefCell<Vec<String>>>,
+}
+
+impl Render for Covered {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let log = self.log.clone();
+        let row = |r: u32| {
+            let height = px(if r.is_multiple_of(3) { 45. } else { 20. });
+            div().id(format!("row-{r}")).w_full().h(height).flex_none().on_tap(|_, _, _| ())
+        };
+        let rows = if self.virtual_rows {
+            list("rows", &self.list, move |r: u32, _, _| row(r)).into_any_element()
+        } else {
+            v_flex().id("rows").size_full().overflow_y_scroll().children((0..40).map(row)).into_any_element()
+        };
+        let middle = v_flex().size_full().p(px(50.)).child(div().w_full().h(px(100.)).child(rows));
+        div().size_full().child(
+            cover("cover")
+                .modality(Modality::LightDismiss)
+                .on_dismiss(move |e: &Dismissed, _, _| log.borrow_mut().push(format!("{:?}", e.reason)))
+                .child(middle),
+        )
+    }
+}
+
+/// Rows that lie past the edge of their list, or did before it scrolled, are not under a press there.
+fn a_cover_closes_beside_the_list_it_holds() {
+    for (virtual_rows, wheels) in [true, false].into_iter().flat_map(|v| [0, 3, 6].map(|w| (v, w))) {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let l = log.clone();
+        let (mut cx, host, window, _) = open(240., move |cx| {
+            let mut list = ListState::new(cx);
+            list.set_items(0..40, cx);
+            Covered { list, virtual_rows, log: l }
+        });
+        for _ in 0..wheels {
+            let event = ScrollEvent {
+                position: point(px(120.), px(100.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-37.))),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            };
+            send(&mut cx, &host, window, PlatformInput::Scroll(event));
+            frames(&mut cx, &host, 2);
+        }
+        for (y, closes) in
+            [(100., false), (8., true), (20., true), (32., true), (44., true), (156., true), (190., true)]
+        {
+            click(&mut cx, &host, window, 120., y);
+            frames(&mut cx, &host, 2);
+            let closed = !std::mem::take(&mut *log.borrow_mut()).is_empty();
+            assert_eq!(closed, closes, "virtual: {virtual_rows}, {wheels} wheels, a press at {y}");
+        }
+    }
+}
+
+/// Rows below a header, the first with a text field.
+struct Fielded {
+    list: ListState<u32>,
+    virtual_rows: bool,
+}
+
+impl Render for Fielded {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let row = |r: u32| {
+            let row = div().w_full().h(px(40.)).flex_none();
+            if r == 0 { row.child(nd_components::forms::text_field("field").w(px(200.))) } else { row }
+        };
+        let rows = if self.virtual_rows {
+            list("rows", &self.list, move |r: u32, _, _| row(r)).into_any_element()
+        } else {
+            v_flex().id("rows").size_full().overflow_y_scroll().children((0..40).map(row)).into_any_element()
+        };
+        v_flex().size_full().child(div().h(px(100.)).flex_none()).child(div().w_full().h(px(150.)).child(rows))
+    }
+}
+
+/// A field scrolled past the edge of its list, in part or whole, is not under a press beside the list.
+fn a_press_beside_a_scrolled_field_ends_editing() {
+    for (virtual_rows, wheels) in
+        [true, false].into_iter().flat_map(|v| [&[0.][..], &[-20.], &[-20., -70.]].map(|w| (v, w)))
+    {
+        let (mut cx, host, window, _) = open(320., move |cx| {
+            let mut list = ListState::new(cx);
+            list.set_items(0..40, cx);
+            Fielded { list, virtual_rows }
+        });
+        click(&mut cx, &host, window, 60., 115.);
+        frames(&mut cx, &host, 4);
+        for y in wheels {
+            let event = ScrollEvent {
+                position: point(px(60.), px(180.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(*y))),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            };
+            send(&mut cx, &host, window, PlatformInput::Scroll(event));
+            frames(&mut cx, &host, 6);
+        }
+        assert!(host.read(|app| app.focused(window)).is_some(), "virtual: {virtual_rows}, {wheels:?}: focused");
+        click(&mut cx, &host, window, 60., 90.);
+        frames(&mut cx, &host, 4);
+        assert_eq!(host.read(|app| app.focused(window)), None, "virtual: {virtual_rows}, {wheels:?}: still editing");
+    }
+}
+
+fn middle_click(cx: &mut HeadlessAppContext, host: &GpuiHost, window: WindowId, x: f32, y: f32) {
+    let handle = host.window_handle(window).expect("gpui window");
+    let (position, modifiers, button) = (point(px(x), px(y)), Modifiers::default(), MouseButton::Middle);
+    let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+    let up = MouseUpEvent { button, position, modifiers, click_count: 1 };
+    cx.update(|cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        });
+    });
+}
+
 fn main() {
-    let tests: [(&str, fn()); 18] = [
+    let tests: [(&str, fn()); 21] = [
+        ("gate_m5::gpui_kinds::a_row_scrolled_away_takes_no_input", a_row_scrolled_away_takes_no_input),
+        ("gate_m5::gpui_kinds::a_cover_closes_beside_the_list_it_holds", a_cover_closes_beside_the_list_it_holds),
+        (
+            "gate_m5::gpui_kinds::a_press_beside_a_scrolled_field_ends_editing",
+            a_press_beside_a_scrolled_field_ends_editing,
+        ),
         ("inset_cells_start_under_their_titles_on_every_look", inset_cells_start_under_their_titles_on_every_look),
         (
             "gate_m5::gpui_kinds::a_column_scrolls_into_view_in_the_frame_that_adds_it",

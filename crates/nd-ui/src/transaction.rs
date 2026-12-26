@@ -1,10 +1,11 @@
 //! Collects one window's ops for a frame and hands them to a [`Backend`] in [`Phase`] order.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use nd_core::{NodeId, Rect, Size, WindowId};
 
-use crate::backend::{Backend, Constraint, NodeKind, Phase, Props, PropsPatch, SurfaceOp};
+use crate::backend::{Backend, Constraint, DropTarget, NodeKind, Phase, Props, PropsPatch, SurfaceOp};
 
 #[derive(Clone, Debug)]
 pub enum Op {
@@ -35,6 +36,10 @@ pub enum Op {
     Reaffirm {
         node: NodeId,
     },
+    DropTarget {
+        node: NodeId,
+        target: Option<Rc<DropTarget>>,
+    },
     SetFrame {
         node: NodeId,
         frame: Rect,
@@ -56,7 +61,7 @@ impl Op {
         match self {
             Op::Create { .. } => Phase::Create,
             Op::Insert { .. } | Op::Move { .. } | Op::Remove { .. } => Phase::Structure,
-            Op::Update { .. } | Op::Reaffirm { .. } | Op::Surface { .. } => Phase::Update,
+            Op::Update { .. } | Op::Reaffirm { .. } | Op::DropTarget { .. } | Op::Surface { .. } => Phase::Update,
             Op::SetFrame { .. } => Phase::Frame,
             Op::Focus { .. } => Phase::Focus,
             Op::Release { .. } => Phase::Release,
@@ -71,6 +76,7 @@ impl Op {
             Op::Remove { node } => backend.remove(*node),
             Op::Update { node, patch } => backend.update(*node, patch),
             Op::Reaffirm { node } => backend.reaffirm(*node),
+            Op::DropTarget { node, target } => backend.drop_target(*node, target.clone()),
             Op::SetFrame { node, frame } => backend.set_frame(*node, *frame),
             Op::Surface { node, op } => backend.surface(*node, op),
             Op::Focus { node } => backend.focus(*node),

@@ -5480,11 +5480,13 @@ dependencies = [
  "gpui-pre-linux",
  "gpui-pre-platform",
  "gpui-pre-wgpu",
+ "ndshell",
  "raw-window-handle",
  "taffy",
  "wayland-client",
  "wayland-protocols",
  "wayland-server",
+ "x11rb",
 ]
 
 [[package]]

@@ -145,6 +145,35 @@ and the one it moves to.
   delete them, only once `answer.taken()` was called. A drop whose target is gone, or whose files
   come too late, is given back, and so is one that only `FileDrop` or a text area heard of.
 
+- `.drop_action(|item| Some(DropAction::Move))` on a drop target, a list, a source list or a tab strip
+  says what a drop there does whatever keys are held, as on a trash. With Control held over one, the
+  pointer and the app the files came from said that they would be copied.
+
+- `WindowOptions::takes_file_moves()` works on Windows and X11. Files dragged over a window there were
+  always reported as copied, whatever the app did with them, and Control was not reported.
+
+- `drop_destination` on an element or a list names where its drops go, such as a folder's path. A drop
+  on an outlined target with a name no longer does nothing because the window was about to be drawn
+  again, as long as the name stays the same. The handler gets it in `Dropped::destination` and must
+  drop there rather than look the folder up. A target with a name, outlined or not, gets a drop only if
+  the screen showed it at the pointer as the button went up, under that name. One that came there since,
+  as its list scrolled or the folder above it went, gets none.
+
+- After a list, a table or a grid was scrolled, a click, a middle click, a swipe or a pinch on a row could
+  go to a row that had left the view, and do nothing. Only what the window drew last takes input. A
+  press beside a scrolled list closes the light-dismiss cover it is on, and ends editing in a field that
+  was scrolled out of the list.
+
+- `Dropped::action` says whether the app that files come from agreed to a move or a copy, so a trash can
+  leave files alone that may only be copied. Control pressed or let go right before the release now
+  reaches the drop.
+
+- Files dragged over a target on macOS whose `drop_action` is a move show a move, no longer a copy.
+
+- A file's name in a notification can no longer put a link or an image in it on Linux. The body and the
+  subtitle are escaped for servers that read them as markup, so an app that sent markup itself now
+  shows its tags.
+
 - On GPUI backends a drop goes to the row, tab or element outlined when the button goes up, also when
   the list scrolls or changes at that moment. A quick drop, let go before the outline shows, goes to
   what is under the pointer while nothing there moves or is about to change. Any other release where
@@ -171,7 +200,9 @@ and the one it moves to.
 - `list(..).on_spring_load` opens the folder a drag rests on, on every platform; Trove uses it on
   Linux, macOS and Windows. As in Files, a drag at rest opens one folder: the next needs the pointer
   to move over eight points first, and a drop lands on the row that came under the pointer. The
-  delay is half a second on Adwaita. Spring-loaded `div`s and source lists follow the same rule.
+  delay is half a second on Adwaita and starts over once the pointer has moved over eight points, so
+  a slow drag across a folder opens nothing. Spring-loaded `div`s and source lists follow the same
+  rule.
 
 - A list with `.drop_on` takes no drop on a row the drag carries, and does not open it. A file
   manager's folder dropped on itself, or on another folder dragged with it, stays where it is.

@@ -3434,6 +3434,13 @@ impl Window {
         self.platform_window.set_takes_file_moves(takes);
     }
 
+    /// What a drop where the files over this window are now does, whatever keys are held, or `None`
+    /// where the keys decide. The pointer and the source show it. A window that takes no file moves
+    /// always copies, and one drag's action is not the next one's (Wayland, X11 and Windows).
+    pub fn set_file_drop_action(&self, action: Option<crate::FileDropAction>) {
+        self.platform_window.set_file_drop_action(action);
+    }
+
     /// Whether the files last dropped on this window were `taken`. The app they come from can
     /// delete what it hears was moved, and hears it only of files that were.
     pub fn settle_file_drop(&self, taken: bool) {

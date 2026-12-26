@@ -58,6 +58,8 @@ mod linux {
         summaries: Vec<String>,
         bodies: Vec<String>,
         actions: Vec<Vec<String>>,
+        /// The daemon reads bodies as markup.
+        markup: bool,
     }
 
     struct FakeDaemon {
@@ -86,7 +88,8 @@ mod linux {
         }
 
         fn get_capabilities(&self) -> Vec<String> {
-            vec!["actions".into(), "body".into()]
+            let markup = self.shown.lock().unwrap().markup.then(|| "body-markup".into());
+            ["actions".into(), "body".into()].into_iter().chain(markup).collect()
         }
 
         fn get_server_information(&self) -> (String, String, String, String) {
@@ -186,6 +189,16 @@ mod linux {
                     data: Some(serde_json::json!(42))
                 }
             );
+            // A file's name in a notification.
+            let name = r#"<a href="https://example.com">R&D</a> <img src="file:///x.png"/>"#;
+            let escaped = r#"&lt;a href="https://example.com"&gt;R&amp;D&lt;/a&gt; &lt;img src="file:///x.png"/&gt;"#;
+            for (markup, sent) in [(false, name), (true, escaped)] {
+                shown.lock().unwrap().markup = markup;
+                block_on(sys.notifications().show(Notification::new(name).subtitle(name).body(name))).unwrap();
+                let shown = shown.lock().unwrap();
+                assert_eq!(shown.bodies.last(), Some(&format!("{sent}\n{sent}")), "markup: {markup}");
+                assert_eq!(shown.summaries.last().map(String::as_str), Some(name), "a summary is never markup");
+            }
             Ok(())
         });
 
