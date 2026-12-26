@@ -462,9 +462,14 @@ impl Backend for TestBackend {
         self.log.push(Recorded::Op(Op::Focus { node }));
     }
 
-    fn submit(&mut self, node: NodeId) {
+    fn submit(&mut self, node: NodeId) -> bool {
         assert!(self.open.is_none(), "TestBackend: submit inside a transaction");
+        let Some(n) = self.nodes.get(&node) else { return false };
+        let NodeKind::Widget(kind) = n.kind else { return false };
+        let Some(event) = kind.submit(&*n.props) else { return false };
+        self.events.emitter(node).emit_boxed(event);
         self.submitted.push(node);
+        true
     }
 
     fn release(&mut self, node: NodeId) {

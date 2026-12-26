@@ -465,6 +465,7 @@ pub(crate) fn color_well(
             editable: true,
             enabled: true,
             text: hex(p.color).into(),
+            draft: DraftId::default(),
             placeholder: None,
             options: Vec::new(),
             completes: false,

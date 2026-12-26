@@ -273,6 +273,7 @@ impl IntoElement for Canvas {
             measured: false,
             children: Vec::new(),
             handlers: Vec::new(),
+            last: Vec::new(),
             dispatch: DispatchProps::default(),
             motion: None,
             paint: Some(self.paint),

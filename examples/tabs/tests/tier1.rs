@@ -50,7 +50,7 @@ fn an_address_replaces_the_status_page_with_the_page() {
     cx.run_until_idle();
     let window = windows(&cx)[0];
     let field = by_test_id(&mut cx, window, "address").expect("address field");
-    cx.emit(field.id, TextSubmitted { text: "example.com".into() });
+    cx.emit(field.id, TextSubmitted::new("example.com"));
     let page = browser.read(&cx).tabs[0].page.clone();
     assert_eq!(page.read(&cx).url.as_deref(), Some("https://example.com"));
     assert_eq!(cx.window(window).unwrap().title().as_ref(), "example.com", "the tab takes the address as its title");

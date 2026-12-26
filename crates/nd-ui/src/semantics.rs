@@ -290,6 +290,12 @@ pub trait WidgetSemantics: crate::backend::AnyProps + Sized {
     fn respond_part(&self, _part: &str, _action: &SemanticAction) -> Option<Response> {
         None
     }
+
+    /// The event a text field emits when the app submits it ([`App::submit_id`](crate::App::submit_id)).
+    /// `None` for what is no text field. The test backend emits it; the others ask the real field.
+    fn submit(&self) -> Option<Box<dyn Any>> {
+        None
+    }
 }
 
 /// One colour a backend painted at rest, read back by the appearance audit.

@@ -164,6 +164,7 @@ impl<P: AnyProps> IntoElement for ContainerElement<P> {
             measured: false,
             children: self.children,
             handlers: self.handlers,
+            last: Vec::new(),
             dispatch: self.dispatch,
             motion: None,
             paint: None,

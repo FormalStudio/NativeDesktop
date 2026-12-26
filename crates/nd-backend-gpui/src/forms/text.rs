@@ -2,17 +2,16 @@
 //! single-line fields of the date picker, colour well and stepper, which commit a parsed value
 //! on Return or when focus leaves instead of reporting every edit.
 //!
-//! The [`Editor`] holds a copy of the text while the user edits. [`Answers`] tells a prop text that
-//! answers an edit from one the app wrote, which replaces the copy and clamps the caret. An app
-//! write during IME composition waits until composition ends, and goes in under the composed text.
+//! The [`Editor`] holds a copy of the text while the user edits. [`Edits`] puts a text of the app's
+//! under what was typed after the edit it answers. During IME composition it waits until that ends,
+//! and goes in under the composed text.
 //!
 //! What the app makes of an edit is in the text before the next input is, as long as it answers in
 //! the frame it hears of the edit: input that comes sooner is held like input behind a paste.
 //!
 //! A paste is in the text once the clipboard's owner has answered. What the user does to the field
-//! before that (`Later`), and what the app writes, is held and done behind the paste, in order and
-//! with the app's answer to each in between, so it ends as it would have with an owner that answers
-//! at once.
+//! before that (`Later`) is held and done behind the paste, in order and with the app's answer to
+//! each in between, so it ends as it would have with an owner that answers at once.
 
 use std::any::Any;
 use std::ops::Range;
@@ -32,7 +31,7 @@ use nd_gpui::gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use nd_ui::answers::{Answer, Answers, Write};
+use nd_ui::backend::NodeKind;
 use nd_ui::{EditKey, TextEdit};
 
 use super::glyph::{Glyph, glyph};
@@ -54,13 +53,23 @@ pub(crate) enum Commit {
 /// Typing within this long of the last keystroke, next to it, undoes with it.
 const UNDO_MERGE: std::time::Duration = std::time::Duration::from_millis(700);
 
-/// One undo step: `inserted` replaced `removed` at `at`; `selection` is what was selected
-/// before it.
+/// What is selected in a text.
+#[derive(Clone, Default)]
+struct Selection {
+    range: Range<usize>,
+    /// The caret is at its start.
+    reversed: bool,
+    /// It is the ending that a suggestion added to what was typed.
+    suggested: bool,
+}
+
+/// One undo step: `inserted` replaced `removed` at `at`.
 struct Step {
     at: usize,
     removed: String,
     inserted: String,
-    selection: Range<usize>,
+    before: Selection,
+    after: Selection,
     when: nd_core::time::Instant,
     /// More typing may join it.
     open: bool,
@@ -95,6 +104,12 @@ enum Later {
         selected: Option<Range<usize>>,
     },
     Unmark,
+    /// [`Editor::surround`].
+    Surround {
+        before: usize,
+        after: usize,
+        text: Option<String>,
+    },
     Press {
         at: usize,
         clicks: usize,
@@ -111,9 +126,9 @@ enum Later {
         text: SharedString,
         index: Option<usize>,
     },
-    /// The app's own text.
+    /// The app's own value, for a parsed field.
     Write(SharedString),
-    /// The app's own submit, for its send button, or one that waited for a composition to end.
+    /// [`Editor::request`], or one that waited for a composition to end.
     Submit,
 }
 
@@ -176,12 +191,17 @@ pub(crate) struct Editor {
     synced: Option<SharedString>,
     /// A parsed field's value went to the app, which has not given one since.
     committed: bool,
-    answers: Answers,
-    /// The app's own text, waiting for composition to end.
-    write: Option<Write>,
+    /// The text as the app is told of it, and what was done to it since.
+    edits: Edits,
+    changes: Vec<Change>,
+    /// The pastes the app was given and has not taken yet.
+    pasted: Vec<nd_components::forms::Pasted>,
+    draft: DraftId,
     /// The sink's count of answers when the app was last sent something, until the field is built
-    /// with the answer to it.
-    asked: Option<u64>,
+    /// with the answer to it, and whether that was a submit.
+    asked: Option<(u64, bool)>,
+    /// The place of a submit the app asked for that no build has seen yet.
+    requested: Option<u64>,
     this: std::rc::Weak<std::cell::RefCell<Editor>>,
     selected: Range<usize>,
     reversed: bool,
@@ -201,8 +221,9 @@ pub(crate) struct Editor {
     styled: bool,
     undo: Vec<Step>,
     redo: Vec<Step>,
-    /// The text composition replaced, and where: what undoing the composed text puts back.
-    composing: Option<(usize, String)>,
+    /// The text composition replaced, where, and what was selected: what undoing the composed text
+    /// puts back.
+    composing: Option<(usize, String, Selection)>,
     /// Where the text was last painted: the element's bounds and the text origin.
     painted: Option<(Bounds<Pixels>, Point<Pixels>)>,
     line_height: Pixels,
@@ -211,10 +232,13 @@ pub(crate) struct Editor {
     /// What a secure field shows for each character, and whether its peek button is held.
     mask: char,
     peek: bool,
+    enabled: bool,
     editable: bool,
     /// Combo box suggestions and whether typed text completes from them.
     options: Vec<SharedString>,
     completes: bool,
+    /// See [`Selection::suggested`].
+    suggested: bool,
     open: bool,
     highlight: Option<usize>,
     commit: Commit,
@@ -229,8 +253,8 @@ pub(crate) struct Editor {
     takes_files: bool,
     /// The paste key that is held down has given the app what it attaches, and does so once.
     attached: bool,
-    /// A submit waits for the composed text to be committed or given up.
-    submitting: bool,
+    /// So many submits wait for the composed text to be committed or given up.
+    submitting: usize,
     /// Files were let go over it that the platform has not named yet.
     files_held: bool,
     /// Height of the laid-out text, for an area that grows with it.
@@ -260,9 +284,12 @@ impl Editor {
             text: String::new(),
             synced: None,
             committed: false,
-            answers: Answers::default(),
-            write: None,
+            edits: Edits::default(),
+            changes: Vec::new(),
+            pasted: Vec::new(),
+            draft: DraftId::default(),
             asked: None,
+            requested: None,
             this: std::rc::Weak::new(),
             selected: 0..0,
             reversed: false,
@@ -284,9 +311,11 @@ impl Editor {
             secure: false,
             mask: '\u{2022}',
             peek: false,
+            enabled: true,
             editable: true,
             options: Vec::new(),
             completes: false,
+            suggested: false,
             open: false,
             highlight: None,
             commit,
@@ -296,7 +325,7 @@ impl Editor {
             accepts_media: false,
             takes_files: false,
             attached: false,
-            submitting: false,
+            submitting: 0,
             files_held: false,
             content: px(0.),
             emoji: None,
@@ -310,36 +339,46 @@ impl Editor {
         }
     }
 
-    /// Takes the app's text: `prop` as this build has it.
-    pub fn sync(&mut self, prop: &SharedString, cx: &mut App) {
-        let heard = self.sink.as_ref().is_none_or(|sink| self.asked != Some(sink.answers()));
-        if heard {
-            self.asked = None;
-        }
+    /// Takes the app's text and draft, as this build has them.
+    pub fn sync(&mut self, prop: &FieldText, draft: DraftId, cx: &mut App) {
+        let answers = self.sink.as_ref().map_or(u64::MAX, Sink::answers);
+        let answered = self.asked.take_if(|(asked, _)| *asked != answers).filter(|_| self.replaying);
         if matches!(self.commit, Commit::Parse(_)) {
-            return self.sync_value(prop);
+            return self.sync_value(prop.text());
         }
-        let waits = self.held.waits() && !self.replaying;
-        match self.answers.answer(prop, heard) {
-            Answer::Nothing => {}
-            Answer::Current => self.write = None,
-            Answer::Write(write) => {
-                // Another text than the user submitted.
-                if waits || self.marked.is_some() {
-                    self.drop_submits();
-                }
-                self.write = Some(write);
-            }
+        // A submit that is held behind another one is for what the app makes of that, and one behind an edit for
+        // the text as the app has it.
+        let changed = match self.edits.give(prop) {
+            Given::Wrote => true,
+            Given::Answered => prop.is_plain() && answered.is_none(),
+            Given::Known | Given::Agreed => false,
+        };
+        let changed = changed | (std::mem::replace(&mut self.draft, draft) != draft);
+        if changed && !matches!(answered, Some((_, true))) {
+            self.drop_submits(Unsent::Changed, cx);
         }
-        if self.marked.is_some() || waits && self.held_mark().is_some() {
-            self.write = self.write.take().map(Write::waits);
-        } else if let Some(write) = self.write.take() {
-            if waits {
-                self.hold_write(write.text);
-            } else if self.put(&write) {
-                self.report(self.text.clone().into(), None, cx);
-            }
+        let taken = self.edits.taken();
+        self.pasted.retain(|pasted| pasted.number() > taken);
+        if self.marked.is_none()
+            && let Some(number) = self.settle()
+        {
+            self.report(number, None, cx);
         }
+    }
+
+    /// Gives what the user did a number, and puts the app's text under it. `None` when that left the app nothing
+    /// to hear.
+    fn settle(&mut self) -> Option<EditNumber> {
+        let edit = self.edits.edit(std::mem::take(&mut self.changes));
+        let Some(rebased) = self.edits.take() else { return edit };
+        if rebased.report.is_some() {
+            let (range, reversed) = (self.selected.clone(), self.reversed);
+            self.adopt(&rebased.text);
+            self.select(rebased.moved(range.start)..rebased.moved(range.end), reversed);
+        } else {
+            self.adopt(&rebased.text);
+        }
+        rebased.report.or(edit)
     }
 
     fn sync_value(&mut self, prop: &SharedString) {
@@ -365,25 +404,53 @@ impl Editor {
         }
     }
 
-    /// Puts the app's text in. Whether something the user typed stays in it, which the app has to hear.
-    fn put(&mut self, write: &Write) -> bool {
-        let text = write.over(&self.text);
-        let caret = nd_ui::styled_text::changed_range(&self.text, &text);
-        let end = self.selected.end;
-        self.adopt(&text);
-        let kept = text != write.text;
-        if kept && end >= caret.0.end {
-            self.move_to(end - caret.0.len() + caret.1);
+    /// Lets go of every submit that waits, for the text or what goes with it is not there, and tells the app.
+    fn drop_submits(&mut self, why: Unsent, cx: &mut App) {
+        let dropped = self.let_go();
+        if let Some(sink) = &self.sink {
+            (0..dropped).for_each(|_| sink.send(NotSubmitted { why }, cx));
         }
-        kept
     }
 
-    /// Lets go of every submit that waits: the text it was for, or what goes with that, is not there.
-    fn drop_submits(&mut self) {
-        self.submitting = false;
+    /// Takes the submits that wait away, and says how many there were.
+    fn let_go(&mut self) -> usize {
+        let mut dropped = std::mem::take(&mut self.submitting);
         let mut held = std::mem::take(&mut self.held);
-        held.retain(|later| !matches!(later, Later::Submit) && !matches!(later, Later::Key(ks) if self.submits(ks)));
+        held.retain(|later| {
+            let submits = matches!(later, Later::Submit) || matches!(later, Later::Key(ks) if self.submits(ks));
+            dropped += usize::from(submits);
+            !submits
+        });
         self.held = held;
+        if matches!(self.commit, Commit::Text) { dropped } else { 0 }
+    }
+
+    /// The app's own submit, for its send button. It has its turn behind what is held by now, and in front of what
+    /// comes later.
+    pub fn request(&mut self) {
+        let Some(sink) = &self.sink else { return };
+        if !self.enabled {
+            return sink.tell(NotSubmitted { why: Unsent::Disabled });
+        }
+        if !self.held.waits() {
+            self.requested = Some(self.held.expect(Later::Paste { at: None, files: false, item: Ok(None) }));
+        }
+        self.held.hold(Later::Submit);
+    }
+
+    /// The field was taken away.
+    pub fn gone(&mut self) {
+        let dropped = self.let_go();
+        if let Some(sink) = &self.sink {
+            (0..dropped).for_each(|_| sink.tell(NotSubmitted { why: Unsent::Gone }));
+        }
+    }
+
+    /// Has `text`, as the app's.
+    #[cfg(test)]
+    fn start(&mut self, text: &str) {
+        self.edits.give(&text.to_owned().into());
+        self.settle();
     }
 
     fn adopt(&mut self, prop: &SharedString) {
@@ -392,6 +459,7 @@ impl Editor {
             let (old, new_len) = nd_ui::styled_text::changed_range(&self.text, prop);
             self.held.iter_mut().for_each(|later| later.shift(&old, new_len));
             self.text = prop.to_string();
+            self.suggested = false;
             self.doc.edit(&self.text, old, new_len);
             self.undo.clear();
             self.redo.clear();
@@ -402,16 +470,25 @@ impl Editor {
 
     /// Replaces `range` with `new` in the text and the paragraphs, nothing more.
     fn splice(&mut self, range: Range<usize>, new: &str) {
+        self.changed(range.clone(), new);
         self.held.iter_mut().for_each(|later| later.shift(&range, new.len()));
         self.text.replace_range(range.clone(), new);
+        self.suggested = false;
         if self.multiline {
             self.doc.edit(&self.text, range, new.len());
         }
     }
 
+    fn changed(&mut self, range: Range<usize>, new: &str) {
+        if matches!(self.commit, Commit::Text) {
+            self.changes.push(Change { range, text: new.to_owned() });
+        }
+    }
+
     /// Remembers an edit for undo, folding it into the last step when it is more typing right
     /// after it.
-    fn record(&mut self, at: usize, removed: String, inserted: &str, selection: Range<usize>) {
+    fn record(&mut self, at: usize, removed: String, inserted: &str, before: Selection) {
+        let after = self.selection();
         self.redo.clear();
         let now = nd_core::time::Instant::now();
         if let Some(last) = self.undo.last_mut()
@@ -423,11 +500,12 @@ impl Editor {
             && now.duration_since(last.when) < UNDO_MERGE
         {
             last.inserted.push_str(inserted);
+            last.after = after;
             last.when = now;
             return;
         }
         let open = removed.is_empty() && !inserted.contains('\n');
-        self.undo.push(Step { at, removed, inserted: inserted.to_owned(), selection, when: now, open });
+        self.undo.push(Step { at, removed, inserted: inserted.to_owned(), before, after, when: now, open });
     }
 
     /// Undoes (`back`) or redoes the last step, and reports the text. False with nothing to
@@ -439,14 +517,10 @@ impl Editor {
         let Some(step) = (if back { self.undo.pop() } else { self.redo.pop() }) else { return false };
         let (gone, put) = if back { (&step.inserted, &step.removed) } else { (&step.removed, &step.inserted) };
         self.splice(step.at..step.at + gone.len(), put);
-        if back {
-            self.selected = step.selection.clone();
-            self.reversed = false;
-            self.reveal = true;
-        } else {
-            self.move_to(step.at + put.len());
-        }
-        self.marked = None;
+        let Selection { range, reversed, suggested } = if back { &step.before } else { &step.after }.clone();
+        self.select(range, reversed);
+        self.suggested = suggested;
+        self.reveal = true;
         let when = nd_core::time::Instant::now();
         if back { &mut self.redo } else { &mut self.undo }.push(Step { when, open: false, ..step });
         self.edited(cx);
@@ -471,17 +545,18 @@ impl Editor {
         let range = range.start + start..range.end + start;
         if !range.is_empty() || !text.is_empty() {
             let removed = self.text[range.clone()].to_owned();
-            let before = self.selected.clone();
+            let before = self.selection();
             self.splice(range.clone(), &text);
+            self.select_within(selection.start + start..selection.end + start);
             // Its own undo step, even straight after typing.
             let when = nd_core::time::Instant::now();
-            self.undo.push(Step { at: range.start, removed, inserted: text, selection: before, when, open: false });
+            let after = self.selection();
+            self.undo.push(Step { at: range.start, removed, inserted: text, before, after, when, open: false });
             self.redo.clear();
             self.edited(cx);
+        } else {
+            self.select_within(selection.start + start..selection.end + start);
         }
-        let end = self.text.len();
-        self.selected = (selection.start + start).min(end)..(selection.end + start).min(end);
-        self.reversed = false;
         self.reveal = true;
         true
     }
@@ -489,12 +564,16 @@ impl Editor {
     /// A click on the task box over `run`: the styler ticks or clears it, and the selection
     /// stays where it was.
     fn toggle_task(&mut self, run: Range<usize>, cx: &mut App) -> bool {
-        let before = self.selected.clone();
+        let (before, steps) = (self.selection(), self.undo.len());
         self.selected = run;
         let toggled = self.styled_edit(EditKey::Toggle, cx);
-        let end = self.text.len();
-        self.selected = before.start.min(end)..before.end.min(end);
+        self.select_within(before.range.clone());
+        self.reversed = before.reversed;
         self.reveal = false;
+        let after = self.selection();
+        if let Some(step) = self.undo.get_mut(steps) {
+            (step.before, step.after) = (before, after);
+        }
         toggled
     }
 
@@ -515,13 +594,29 @@ impl Editor {
         if self.reversed { self.selected.start } else { self.selected.end }
     }
 
+    fn selection(&self) -> Selection {
+        Selection { range: self.selected.clone(), reversed: self.reversed, suggested: self.suggested }
+    }
+
+    /// Selects `range`. An ending that was suggested is the user's own text from here on.
+    fn select(&mut self, range: Range<usize>, reversed: bool) {
+        self.selected = range;
+        self.reversed = reversed;
+        self.suggested = false;
+    }
+
+    fn select_within(&mut self, range: Range<usize>) {
+        let end = self.text.len();
+        self.select(range.start.min(end)..range.end.min(end), false);
+    }
+
     fn move_to(&mut self, offset: usize) {
-        self.selected = offset..offset;
-        self.reversed = false;
+        self.select(offset..offset, false);
         self.reveal = true;
     }
 
     fn select_to(&mut self, offset: usize) {
+        self.suggested = false;
         if self.reversed {
             self.selected.start = offset;
         } else {
@@ -577,47 +672,108 @@ impl Editor {
         Some(origin + self.position(self.cursor()))
     }
 
+    /// Replaces the composed text, or else the selection, with `text`, along with this many bytes on each
+    /// side of it. Without a text the selection stays, unless it is an ending that a combo box suggested: that
+    /// goes with what it followed. A character that is cut in half stays.
+    fn surround(&mut self, before: usize, after: usize, text: Option<&str>, cx: &mut App) {
+        fn whole(chars: impl Iterator<Item = char>, bytes: usize) -> usize {
+            chars
+                .scan(0, |end, c| {
+                    *end += c.len_utf8();
+                    (*end <= bytes).then_some(*end)
+                })
+                .last()
+                .unwrap_or(0)
+        }
+        let inner = self.marked.clone().unwrap_or(self.selected.clone());
+        let range = inner.start - whole(self.text[..inner.start].chars().rev(), before)
+            ..inner.end + whole(self.text[inner.end..].chars(), after);
+        if text.is_some() || self.marked.is_some() || self.suggested {
+            self.replace(range, text.unwrap_or_default(), cx);
+        } else if range != inner {
+            let kept = self.text[inner].to_owned();
+            self.put(range, &kept, Some(self.reversed), cx);
+        }
+    }
+
     /// Replaces `range` with `new`, leaving the caret after it, and reports the edit.
     fn replace(&mut self, range: Range<usize>, new: &str, cx: &mut App) {
+        self.put(range, new, None, cx);
+    }
+
+    /// [`Editor::replace`], or with `keeps`, `new` was selected before, in this direction, and still is.
+    fn put(&mut self, range: Range<usize>, new: &str, keeps: Option<bool>, cx: &mut App) {
         if !self.editable {
             return;
         }
-        let new = if self.multiline { new.to_owned() } else { new.replace(['\n', '\r'], " ") };
-        let selection = self.selected.clone();
+        let mut new = if self.multiline { new.to_owned() } else { new.replace(['\n', '\r'], " ") };
+        let mut before = self.selection();
         let mut removed = self.text[range.clone()].to_owned();
-        // Composition ends: what it replaced is what undo puts back.
-        if let Some((at, original)) = self.composing.take()
-            && at == range.start
-        {
-            removed = original;
+        // Composition ends: undo puts back what it replaced, and the selection that was.
+        if let Some((at, original, selection)) = self.composing.take() {
+            let composed = self.marked.clone().unwrap_or(at..at);
+            let ends = self.marked.is_some() || self.selected == composed;
+            if ends && range.start <= composed.start && composed.end <= range.end {
+                removed.replace_range(composed.start - range.start..composed.end - range.start, &original);
+                before = selection;
+            }
         }
-        let changed = removed != new;
+        let mut changed = removed != new;
         self.splice(range.clone(), &new);
-        let caret = range.start + new.len();
-        self.move_to(caret);
         self.marked = None;
-        if self.completes && caret == self.text.len() && !new.is_empty() {
-            self.complete();
+        let mut at = range.start;
+        let end = at + new.len();
+        match keeps {
+            Some(reversed) => {
+                self.select(at..end, reversed);
+                self.reveal = true;
+            }
+            None => self.move_to(end),
+        }
+        if keeps.is_none() && self.completes && end == self.text.len() && !new.is_empty() {
+            let typed = self.text[..at].to_owned();
+            // The suggestion is there as the app writes it, which can be other letters than those typed.
+            if self.complete() {
+                removed.insert_str(0, &typed);
+                (at, new, changed) = (0, self.text.clone(), true);
+            }
         }
         if changed {
-            self.record(range.start, removed, &new, selection);
+            self.record(at, removed, &new, before);
             self.edited(cx);
         }
     }
 
+    /// Composition ends with its text where it is.
+    fn unmark(&mut self, cx: &mut App) {
+        let Some(marked) = self.marked.take() else { return };
+        if let Some((at, original, before)) = self.composing.take() {
+            let composed = self.text[marked].to_owned();
+            if composed != original {
+                self.record(at, original, &composed, before);
+            }
+        }
+        self.edited(cx);
+    }
+
     /// Takes the first suggestion the typed text starts (ignoring case), selecting what it added.
-    fn complete(&mut self) {
+    /// Says whether there is one.
+    fn complete(&mut self) -> bool {
         let typed = self.text.to_lowercase();
         let Some(option) =
             self.options.iter().find(|o| o.to_lowercase().starts_with(&typed) && o.len() > self.text.len())
         else {
-            return;
+            return false;
         };
         let typed_chars = self.text.chars().count();
         let start = option.char_indices().nth(typed_chars).map_or(option.len(), |(i, _)| i);
-        self.text = option.to_string();
-        self.selected = start..self.text.len();
-        self.reversed = false;
+        let option = option.to_string();
+        let (range, len) = nd_ui::styled_text::changed_range(&self.text, &option);
+        self.changed(range.clone(), &option[range.start..range.start + len]);
+        self.text = option;
+        self.select(start..self.text.len(), false);
+        self.suggested = true;
+        true
     }
 
     fn edited(&mut self, cx: &mut App) {
@@ -626,27 +782,26 @@ impl Editor {
             self.dirty = true;
             return;
         }
-        if self.marked.is_none()
-            && let Some(write) = self.write.take()
-            && !self.put(&write)
-        {
-            return;
+        if let Some(number) = self.settle() {
+            self.report(number, None, cx);
         }
-        self.report(self.text.clone().into(), None, cx);
     }
 
     /// The app was sent something it can change the text for.
-    fn ask(&mut self) {
-        self.asked = self.sink.as_ref().map(Sink::answers);
+    fn ask(&mut self, submitted: bool) {
+        self.asked = self.sink.as_ref().map(|sink| (sink.answers(), submitted));
     }
 
     fn submit(&mut self, cx: &mut App) {
         match &self.commit {
             Commit::Text => {
-                if let Some(sink) = &self.sink {
-                    sink.send(TextSubmitted { text: self.text.clone().into() }, cx);
+                if let Some(number) = self.settle() {
+                    self.report(number, None, cx);
                 }
-                self.ask();
+                if let Some(sink) = &self.sink {
+                    sink.send(self.edits.submitted(self.draft, self.pasted.clone()), cx);
+                }
+                self.ask(true);
                 self.end_editing(cx);
             }
             Commit::Parse(_) => self.commit(cx),
@@ -678,8 +833,7 @@ impl Editor {
         self.editing = true;
         if let Some(r) = self.select_on_focus.clone() {
             let at = |n: usize| self.text.char_indices().nth(n).map_or(self.text.len(), |(i, _)| i);
-            self.selected = at(r.start)..at(r.end.max(r.start));
-            self.reversed = false;
+            self.select(at(r.start)..at(r.end.max(r.start)), false);
             self.reveal = true;
         }
     }
@@ -698,7 +852,7 @@ impl Editor {
             }
             _ => {
                 if let Some(prop) = self.synced.clone() {
-                    self.text = prop.to_string();
+                    self.adopt(&prop);
                     let end = self.text.len();
                     self.move_to(end);
                 }
@@ -886,13 +1040,13 @@ impl Editor {
                 return false;
             }
             "a" if shortcut => {
-                self.selected = 0..self.text.len();
-                self.reversed = false;
+                self.select(0..self.text.len(), false);
             }
             "c" | "x" if shortcut => {
                 if !self.secure && !self.selected.is_empty() {
                     if !copy(self.text[self.selected.clone()].to_owned(), cx) {
                         // What was typed behind it counts on a clipboard and a field that are not there.
+                        self.drop_submits(Unsent::NotCopied, cx);
                         self.held.retain(|later| matches!(later, Later::Focus(_) | Later::Write(_) | Later::Unmark));
                     } else if ks.key == "x" {
                         self.replace(self.selected.clone(), "", cx);
@@ -907,12 +1061,12 @@ impl Editor {
     /// Whether `ks` pastes, which `on_key` handles: the clipboard is read asynchronously.
     fn pastes(&self, ks: &Keystroke) -> bool {
         let shortcut = if cfg!(target_os = "macos") { ks.modifiers.platform } else { ks.modifiers.control };
-        self.marked.is_none() && self.held_mark().is_none() && shortcut && ks.key == "v"
+        !self.composes() && shortcut && ks.key == "v"
     }
 
     /// Whether the field uses `ks`, for a key that is held and cannot be tried.
     fn uses(&self, ks: &Keystroke) -> bool {
-        if self.held_mark().is_some() {
+        if self.composes() {
             return false;
         }
         let m = ks.modifiers;
@@ -929,13 +1083,23 @@ impl Editor {
         }
     }
 
+    /// What the input method composes by the last of its input that is held: nothing once that ends it.
+    fn held_composition(&self) -> Option<&str> {
+        self.held.iter().rev().find_map(|later| match later {
+            Later::Mark { text, .. } => Some(text.as_str()),
+            Later::Insert { .. } | Later::Surround { .. } | Later::Unmark => Some(""),
+            _ => None,
+        })
+    }
+
+    /// Whether an input method composes, with what is held.
+    fn composes(&self) -> bool {
+        self.held_composition().map_or(self.marked.is_some(), |text| !text.is_empty())
+    }
+
     /// The composed text that is held, where the input method takes it to be: at the caret.
     fn held_mark(&self) -> Option<Range<usize>> {
-        let text = self.held.iter().rev().find_map(|later| match later {
-            Later::Mark { text, .. } => Some(text.as_str()),
-            Later::Insert { .. } | Later::Unmark => Some(""),
-            _ => None,
-        })?;
+        let text = self.held_composition()?;
         let start = self.offset_to_utf16(self.selected.start);
         (!text.is_empty()).then(|| start..start + text.encode_utf16().count())
     }
@@ -952,7 +1116,7 @@ impl Editor {
             return self.hold(later);
         }
         self.apply(later, cx);
-        if self.composed() {
+        for _ in 0..self.composed() {
             self.act(Later::Submit, cx);
         }
     }
@@ -1002,7 +1166,7 @@ impl Editor {
             }
             Some(later) => {
                 self.apply(later, cx);
-                if self.composed() {
+                for _ in 0..self.composed() {
                     self.held.hold_next(Later::Submit);
                 }
                 Replayed::Input
@@ -1010,9 +1174,9 @@ impl Editor {
         }
     }
 
-    /// Whether the composition a submit waited for has ended.
-    fn composed(&mut self) -> bool {
-        self.marked.is_none() && std::mem::take(&mut self.submitting)
+    /// How many submits waited for a composition that has ended.
+    fn composed(&mut self) -> usize {
+        if self.marked.is_none() { std::mem::take(&mut self.submitting) } else { 0 }
     }
 
     fn apply(&mut self, later: Later, cx: &mut App) {
@@ -1038,18 +1202,15 @@ impl Editor {
                 let range = range.map(|r| span(self, r)).or(self.marked.clone()).unwrap_or(self.selected.clone());
                 self.mark(range, &text, selected);
             }
-            Later::Unmark => {
-                if self.marked.take().is_some() {
-                    self.edited(cx);
-                }
-            }
+            Later::Unmark => self.unmark(cx),
+            Later::Surround { before, after, text } => self.surround(before, after, text.as_deref(), cx),
             Later::Press { at, clicks, extend } => {
                 let at = within(self, at);
                 if clicks >= 3 {
-                    self.selected = self.line_start(at)..self.line_end(at);
+                    self.select(self.line_start(at)..self.line_end(at), false);
                 } else if clicks == 2 {
                     let (start, end) = (self.previous_word(self.next_boundary(at)), self.next_word(at));
-                    self.selected = start..end.max(start);
+                    self.select(start..end.max(start), false);
                 } else if extend {
                     self.select_to(at);
                 } else {
@@ -1070,37 +1231,28 @@ impl Editor {
             Later::Focus(focused) => self.focus_changed(focused, cx),
             Later::Set { text, index } => self.set(text, index, cx),
             // Half of a character is no part of a message, and its other half would start the next.
-            Later::Submit if self.marked.is_some() => self.submitting = true,
+            Later::Submit if self.marked.is_some() => self.submitting += 1,
             Later::Submit => self.submit(cx),
             Later::Write(text) => {
-                let known = match self.commit {
-                    Commit::Text => self.answers.app() == Some(&text),
-                    Commit::Parse(_) => self.synced.as_ref() == Some(&text),
-                };
+                let known = self.synced.as_ref() == Some(&text);
                 self.adopt(&text);
-                self.answers.written(text.clone());
-                // The app has since taken what the field reported of the input in front of this.
+                // The app has since taken the value of the input in front of this.
                 if !known {
-                    match self.commit {
-                        Commit::Text => self.report(text, None, cx),
-                        Commit::Parse(_) => {
-                            self.dirty = true;
-                            self.commit(cx);
-                        }
-                    }
+                    self.dirty = true;
+                    self.commit(cx);
                 }
             }
         }
     }
 
-    fn report(&mut self, text: SharedString, index: Option<usize>, cx: &mut App) {
-        self.answers.reported(text.clone());
+    fn report(&mut self, number: EditNumber, index: Option<usize>, cx: &mut App) {
+        debug_assert_eq!(self.edits.text(), self.text);
         let Some(sink) = &self.sink else { return };
-        sink.send(TextChanged { text }, cx);
+        sink.send(self.edits.report(number), cx);
         if let Some(index) = index {
             sink.send(SelectChanged { index }, cx);
         }
-        self.ask();
+        self.ask(false);
     }
 
     /// A control beside the text replaces it.
@@ -1112,7 +1264,8 @@ impl Editor {
         self.composing = None;
         self.splice(0..self.text.len(), &text);
         self.move_to(text.len());
-        self.report(text, index, cx);
+        let number = self.settle().unwrap_or_else(EditNumber::next);
+        self.report(number, index, cx);
     }
 
     /// Composes `text` over `range`. Composition is provisional: the app hears the text once it is
@@ -1123,7 +1276,7 @@ impl Editor {
         }
         if self.marked.is_none() {
             let original = self.text[range.clone()].to_owned();
-            self.composing = Some((range.start, original));
+            self.composing = Some((range.start, original, self.selection()));
         }
         self.splice(range.clone(), text);
         self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
@@ -1136,20 +1289,24 @@ impl Editor {
             }
             None => range.start + text.len()..range.start + text.len(),
         };
-        self.selected = caret;
-        self.reversed = false;
+        self.select(caret, false);
         self.reveal = true;
     }
 
     /// Hands pasted files to the app. A submit behind them goes only when they have got there.
     fn paste_files(&mut self, files: Result<Vec<std::path::PathBuf>, FilesUnread>, cx: &mut App) {
         let takes = self.takes_files && self.editable;
-        if files.is_err() || !takes {
-            self.drop_submits();
+        if !takes {
+            return self.drop_submits(Unsent::Changed, cx);
         }
-        if takes && let Some(sink) = &self.sink {
-            self.attached = true;
-            sink.send(FilesPasted { files }, cx);
+        if files.is_err() {
+            self.drop_submits(Unsent::FilesUnread, cx);
+        }
+        self.attached = true;
+        let files = FilesPasted::new(files);
+        self.pasted.push(nd_components::forms::Pasted::Files(files.clone()));
+        if let Some(sink) = &self.sink {
+            sink.send(files, cx);
         }
     }
 
@@ -1183,8 +1340,10 @@ impl Editor {
         };
         if !images.is_empty() {
             self.attached = files;
+            let images = ImagesPasted::new(images);
+            self.pasted.push(nd_components::forms::Pasted::Images(images.clone()));
             if let Some(sink) = &self.sink {
-                sink.send(ImagesPasted { images }, cx);
+                sink.send(images, cx);
             }
         } else if let Some(text) = item.as_ref().and_then(nd_gpui::clipboard_text) {
             self.replace(self.selected.clone(), &text, cx);
@@ -1203,7 +1362,10 @@ impl gpui::InputHandler for Input {
 
     fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
         let e = self.0.borrow();
-        e.held_mark().or_else(|| e.marked.as_ref().map(|r| e.range_to_utf16_units(r)))
+        match e.held_composition() {
+            Some(_) => e.held_mark(),
+            None => e.marked.as_ref().map(|r| e.range_to_utf16_units(r)),
+        }
     }
 
     fn text_for_range(
@@ -1242,6 +1404,22 @@ impl gpui::InputHandler for Input {
         let mut e = self.0.borrow_mut();
         let range = e.named(range);
         e.act(Later::Mark { range, text: text.to_owned(), selected }, cx);
+        drop(e);
+        window.refresh();
+    }
+
+    // Counted in the text as it is once the input has its turn, and here, so that a secure field shows it to nobody.
+    fn replace_surrounding_text(
+        &mut self,
+        before: usize,
+        after: usize,
+        text: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mut e = self.0.borrow_mut();
+        e.picker_from = None;
+        e.act(Later::Surround { before, after, text: text.map(str::to_owned) }, cx);
         drop(e);
         window.refresh();
     }
@@ -1548,13 +1726,25 @@ impl EditorElement {
     }
 }
 
+pub(crate) fn takes_text(kind: NodeKind) -> bool {
+    let NodeKind::Widget(kind) = kind else { return false };
+    super::is::<TextFieldKind>(kind) || super::is::<TextAreaKind>(kind) || super::is::<ComboBoxKind>(kind)
+}
+
+/// The editor of a drawn control that is a text field.
+pub(crate) fn editor_of(state: &Rc<dyn Any>) -> Option<Rc<std::cell::RefCell<Editor>>> {
+    state.clone().downcast().ok()
+}
+
 /// What the builders below share: which editor, which prop text, how it behaves.
 pub(crate) struct Field {
     pub multiline: bool,
     pub secure: bool,
     pub editable: bool,
     pub enabled: bool,
-    pub text: SharedString,
+    pub text: FieldText,
+    /// What goes with the text ([`TextArea::draft`]).
+    pub draft: DraftId,
     pub placeholder: Option<SharedString>,
     pub options: Vec<SharedString>,
     pub completes: bool,
@@ -1572,26 +1762,39 @@ fn editor(
 ) -> (Ctl, Rc<std::cell::RefCell<Editor>>) {
     let (ctl, editor) = b.ctl(id, f.enabled, window, cx, || Editor::new(f.multiline, commit()));
     prepare(&ctl, &editor, f, cx);
-    if !b.ghost && b.backend.submits.borrow_mut().remove(&id) && f.enabled {
-        editor.borrow_mut().act(Later::Submit, cx);
+    if !b.ghost {
+        let asked = b.backend.submits.borrow_mut().remove(&id).unwrap_or(0);
+        (0..asked).for_each(|_| editor.borrow_mut().request());
+        let requested = editor.borrow_mut().requested.take();
+        if let Some(place) = requested {
+            follow(Rc::downgrade(&editor), place, Box::pin(std::future::ready(Ok(None))), cx);
+        }
     }
     (ctl, editor)
 }
 
-/// Brings the editor up to date with this build's props. Leaving the field commits a parsed
-/// value and closes suggestions.
+/// Brings the editor up to date with this build's props. Leaving the field ends a composition,
+/// commits a parsed value and closes suggestions.
 pub(crate) fn prepare(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Field, cx: &mut App) {
     let mut e = editor.borrow_mut();
     e.this = Rc::downgrade(editor);
     e.sink = Some(ctl.sink.clone());
     e.secure = f.secure;
-    e.editable = f.editable && f.enabled;
+    e.enabled = f.enabled;
+    if std::mem::replace(&mut e.editable, f.editable && f.enabled) && f.enabled && !f.editable {
+        // What was typed or pasted before the submit does not get in any more.
+        e.drop_submits(Unsent::Changed, cx);
+    }
     e.options = f.options.clone();
     e.completes = f.completes;
     if !f.enabled {
-        e.drop_submits();
+        e.drop_submits(Unsent::Disabled, cx);
     }
     if !ctl.focused {
+        // What is composed stays, as text the user wrote.
+        if e.composes() {
+            e.act(Later::Unmark, cx);
+        }
         // What is held can be a Return, or text for the commit.
         if !e.held.waits() {
             e.commit(cx);
@@ -1599,7 +1802,7 @@ pub(crate) fn prepare(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fi
         e.open = false;
         e.selecting = false;
     }
-    e.sync(&f.text, cx);
+    e.sync(&f.text, f.draft, cx);
 }
 
 /// A single-line field: chrome, keys and text.
@@ -1786,6 +1989,12 @@ fn copy(text: String, cx: &mut App) -> bool {
     cx.try_write_to_clipboard(ClipboardItem::new_string(text))
 }
 
+/// Reads the files of the clipboard where GPUI's own reader does not say that it missed one. `None` when it has
+/// none.
+pub struct ClipboardFiles(pub fn() -> Option<Result<Vec<std::path::PathBuf>, FilesUnread>>);
+
+impl gpui::Global for ClipboardFiles {}
+
 /// What a paste got. It is an error when the clipboard has files, or could have, and did not give all.
 type Pasted = Result<Option<ClipboardItem>, FilesUnread>;
 type Read = std::pin::Pin<Box<dyn Future<Output = Pasted>>>;
@@ -1803,6 +2012,13 @@ fn read_selection(primary: bool, files: bool, cx: &mut App) -> Read {
         return Box::pin(async move { Ok(read.await) });
     }
     let _ = primary;
+    if files
+        && let Some(ClipboardFiles(native)) = cx.try_global()
+        && let Some(files) = native()
+    {
+        let files = files.map(|paths| gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(paths.into())));
+        return Box::pin(async move { files.map(|files| Some(ClipboardItem { entries: vec![files] })) });
+    }
     let read = if files { cx.read_files_from_clipboard_async() } else { cx.read_from_clipboard_async() };
     Box::pin(async move {
         match read.await {
@@ -1998,6 +2214,7 @@ pub(crate) fn text_field(
         editable: p.editable,
         enabled: p.enabled,
         text: p.text.clone(),
+        draft: DraftId::default(),
         placeholder: p.placeholder.clone(),
         options: Vec::new(),
         completes: false,
@@ -2024,7 +2241,7 @@ pub(crate) fn text_field(
         field = field.h(look.entry_height() * 1.5).rounded_full();
     }
     if p.field != FieldStyle::Secure {
-        field = field.aria_value(p.text.clone());
+        field = field.aria_value(p.text.text().clone());
     }
     if let Some(placeholder) = &p.placeholder {
         field = field.aria_placeholder(placeholder.clone());
@@ -2090,6 +2307,7 @@ pub(crate) fn text_area(
         editable: p.editable,
         enabled: p.enabled,
         text: p.text.clone(),
+        draft: p.draft,
         placeholder: p.placeholder.clone(),
         options: Vec::new(),
         completes: false,
@@ -2140,7 +2358,7 @@ pub(crate) fn text_area(
     let mut area = chrome(&ctl, &editor, &f)
         .role(gpui::Role::MultilineTextInput)
         .aria_label(name)
-        .aria_value(p.text.clone())
+        .aria_value(p.text.text().clone())
         .min_w(look.field_min_width)
         .py(padding_y)
         .h(text_height + padding_y * 2. + if look.field_underline.is_some() { px(2.) } else { px(4.) });
@@ -2385,6 +2603,7 @@ pub(crate) fn combo_box(
         editable: p.editable,
         enabled: p.enabled,
         text: p.text.clone(),
+        draft: DraftId::default(),
         placeholder: p.placeholder.clone(),
         options: p.options.clone(),
         completes: p.completes,
@@ -2409,7 +2628,7 @@ pub(crate) fn combo_box(
     let mut field = chrome(&ctl, &editor, &f)
         .role(gpui::Role::ComboBox)
         .aria_label(name)
-        .aria_value(p.text.clone())
+        .aria_value(p.text.text().clone())
         .aria_expanded(open)
         .pr(px(2.));
     if p.enabled {
@@ -2629,7 +2848,8 @@ pub(crate) fn value_field(
         secure: false,
         editable: true,
         enabled,
-        text,
+        text: text.into(),
+        draft: DraftId::default(),
         placeholder: None,
         options: Vec::new(),
         completes: false,
@@ -2661,6 +2881,9 @@ fn recolor(runs: Vec<TextRun>, range: Range<usize>, color: gpui::Hsla) -> Vec<Te
     }
     out
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod input_method;
 
 #[cfg(test)]
 mod tests {
@@ -2735,50 +2958,60 @@ mod tests {
     /// The accent is on the way while the app answers what was typed before it, or empties the field.
     #[test]
     fn composition_outlives_what_the_app_gives_meanwhile() {
-        headless().update(|cx| {
-            let insert = |text: &str| Later::Insert { range: None, text: text.into() };
-            let mark = |text: &str| Later::Mark { range: None, text: text.into(), selected: None };
-            let mut e = Editor::new(true, Commit::Text);
-            e.sync(&"".into(), cx);
-            e.act(insert("h"), cx);
-            e.act(insert("i"), cx);
-            e.act(mark("\u{b4}"), cx);
-            for text in ["h", "hi"] {
-                e.sync(&text.into(), cx);
-                assert_eq!((e.text.as_str(), e.marked.clone()), ("hi\u{b4}", Some(2..4)), "{text}");
-            }
-            e.act(insert("\u{e9}"), cx);
-            e.sync(&"hi".into(), cx);
-            assert_eq!(e.text, "hi\u{e9}");
-            e.sync(&"hi\u{e9}".into(), cx);
+        let mut c = Composing::open();
+        c.late();
+        c.insert("h");
+        c.insert("i");
+        c.compose("\u{b4}");
+        for text in ["h", "hi"] {
+            c.hears(1);
+            assert_eq!(c.chat(|chat| chat.draft.text.to_string()), text);
+            assert_eq!((c.shown(), c.editor.borrow().marked.clone()), ("hi\u{b4}".to_owned(), Some(2..4)), "{text}");
+        }
+        c.insert("\u{e9}");
+        assert_eq!(c.shown(), "hi\u{e9}");
+        c.hears(1);
 
-            e.act(mark("\u{b4}"), cx);
-            e.sync(&"".into(), cx);
-            assert_eq!(e.text, "hi\u{e9}\u{b4}", "the app's text waits");
-            e.act(insert("\u{f3}"), cx);
-            assert_eq!((e.text.as_str(), e.selected.clone()), ("\u{f3}", 2..2));
-            assert_eq!(&**e.answers.held(), "\u{f3}", "the app hears what stayed");
-            e.sync(&"\u{f3}".into(), cx);
+        c.compose("\u{b4}");
+        for text in ["Reset", ""] {
+            c.change(|chat| chat.draft.text.set(text));
+            assert_eq!(c.shown(), "hi\u{e9}\u{b4}", "the app's text waits");
+        }
+        c.insert("\u{f3}");
+        assert_eq!((c.shown(), c.editor.borrow().selected.clone()), ("\u{f3}".to_owned(), 2..2));
+        c.hears(1);
+        assert_eq!(c.chat(|chat| chat.draft.text.to_string()), "\u{f3}", "the app hears what stayed");
 
-            e.act(mark("\u{b4}"), cx);
-            e.sync(&"".into(), cx);
-            e.act(mark(""), cx);
-            e.sync(&"".into(), cx);
-            assert_eq!(e.text, "", "nothing came of the accent");
-        });
+        c.compose("\u{b4}");
+        c.change(|chat| chat.draft.text.set(""));
+        c.compose("");
+        assert_eq!(c.shown(), "", "nothing came of the accent");
+        let writes: [fn(&mut Chat, &'static str); 2] =
+            [|chat, text| chat.draft.text.set(text), |chat, text| chat.draft.text = text.into()];
+        for write in writes {
+            c.compose("k");
+            c.change(|chat| write(chat, "Reset"));
+            c.change(|chat| write(chat, "Other"));
+            c.insert("\u{304b}");
+            c.hears(9);
+            assert_eq!(
+                (c.shown(), c.chat(|chat| chat.draft.text.to_string())),
+                ("Other\u{304b}".to_owned(), "Other\u{304b}".to_owned())
+            );
+        }
     }
 
     #[test]
     fn the_answer_to_a_value_leaves_the_next_one_alone() {
         headless().update(|cx| {
             let mut e = Editor::new(false, Commit::Parse(Rc::new(|text| Some(Box::new(text.to_owned())))));
-            e.sync(&"1".into(), cx);
+            e.sync(&"1".into(), DraftId::default(), cx);
             e.committed = true;
             e.act(Later::Insert { range: None, text: "7".into() }, cx);
             let typed = e.text.clone();
-            e.sync(&"5".into(), cx);
+            e.sync(&"5".into(), DraftId::default(), cx);
             assert_eq!(e.text, typed);
-            e.sync(&"6".into(), cx);
+            e.sync(&"6".into(), DraftId::default(), cx);
             assert_eq!(e.text, "6", "a value of the app's own");
         });
     }
@@ -2893,7 +3126,7 @@ mod tests {
 
     /// Neither is the user's input.
     #[test]
-    fn a_refused_cut_lets_the_focus_and_the_apps_text_through() {
+    fn a_refused_cut_lets_the_focus_and_the_apps_value_through() {
         let mut cx = headless();
         let (editor, answer, _) = waiting(&mut cx);
         editor.borrow_mut().editing = true;
@@ -3028,29 +3261,51 @@ mod tests {
         hurry: bool,
     }
 
+    #[derive(Default)]
     struct Chat {
         draft: nd_components::media::Draft,
         disabled: bool,
-        /// The app writes every text in capitals.
+        /// There is no composer.
+        closed: bool,
+        /// The app writes every text in capitals, and takes no hash.
         capitals: bool,
+        /// Events wait here for [`Composing::hears`].
+        late: bool,
+        owed: std::collections::VecDeque<nd_components::media::ComposerEvent>,
         sent: Vec<(String, usize)>,
+        /// What came of each request.
+        ends: Vec<Result<nd_components::media::Outgoing, Unsent>>,
+    }
+
+    impl Chat {
+        fn hear(&mut self, event: &nd_components::media::ComposerEvent) {
+            use nd_components::media::ComposerEvent;
+            let end = self.draft.apply(event);
+            if let (ComposerEvent::Edited(edit), true) = (event, self.capitals) {
+                self.draft.text.answer(edit, edit.text.to_uppercase().replace('#', ""));
+            }
+            if let Some(Ok(sent)) = &end {
+                self.sent.push((sent.text.clone().unwrap_or_default().to_string(), sent.attachments.len()));
+            }
+            self.ends.extend(end);
+        }
     }
 
     impl nd_ui::Render for Chat {
         fn render(&mut self, _: &mut nd_ui::Window, cx: &mut nd_ui::Context<Self>) -> impl nd_ui::IntoElement {
             use nd_components::media::{ComposerEvent, composer};
-            composer("chat", &self.draft).disabled(self.disabled).on_event(cx.listener(
-                |this, event: &ComposerEvent, _, cx| {
-                    let sent = this.draft.apply(event);
-                    if this.capitals {
-                        this.draft.text = this.draft.text.to_uppercase().into();
-                    }
-                    if let Some(sent) = sent {
-                        this.sent.push((sent.text.unwrap_or_default().to_string(), sent.attachments.len()));
-                    }
-                    cx.notify();
-                },
-            ))
+            use nd_ui::ParentElement as _;
+            nd_ui::div().children((!self.closed).then(|| {
+                composer("chat", &self.draft).disabled(self.disabled).on_event(cx.listener(
+                    |this, event: &ComposerEvent, _, cx| {
+                        if this.late {
+                            return this.owed.push_back(event.clone());
+                        }
+                        this.hear(event);
+                        cx.notify();
+                    },
+                ))
+            }))
         }
     }
 
@@ -3064,12 +3319,7 @@ mod tests {
                 crate::GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
                     let mut chat = None;
                     let window = app.open_window(nd_ui::WindowOptions::main("chat"), |_, cx| {
-                        let view = cx.new(|_| Chat {
-                            draft: Default::default(),
-                            disabled: false,
-                            capitals: false,
-                            sent: Vec::new(),
-                        });
+                        let view = cx.new(|_| Chat::default());
                         chat = Some(view.clone());
                         view
                     });
@@ -3082,7 +3332,44 @@ mod tests {
             let field = host.read(|app| app.node_with_id(window, "chat.field")).expect("the field").0;
             let editor = host.backend().form_drawn.borrow()[&field].state.clone();
             let Ok(editor) = editor.downcast() else { panic!("no editor") };
-            Self { cx, host, window, chat, editor, reads, hurry: false }
+            let mut c = Self { cx, host, window, chat, editor, reads, hurry: false };
+            c.focus();
+            c
+        }
+
+        /// Input goes to the field, which loses the focus when it is disabled.
+        fn focus(&mut self) {
+            let focused = self.editor.borrow().sink.as_ref().map(|sink| sink.focus.clone()).expect("a sink");
+            let Some(window) = self.host.window_handle(self.window) else { return };
+            let has = self.cx.update(|cx| window.update(cx, |_, window, _| focused.is_focused(window)));
+            if !has.expect("the window") {
+                self.cx.update(|cx| {
+                    self.host.update(cx, |app| {
+                        app.blur(self.window);
+                        app.focus_id(self.window, "chat.field");
+                    });
+                });
+                self.settle();
+            }
+        }
+
+        fn shown(&self) -> String {
+            self.editor.borrow().text.clone()
+        }
+
+        /// The app gets to its events only in [`Self::hears`] from now on.
+        fn late(&mut self) {
+            self.change(|chat| chat.late = true);
+        }
+
+        /// The app gets to so many of its events.
+        fn hears(&mut self, count: usize) {
+            self.change(|chat| {
+                for _ in 0..count {
+                    let Some(event) = chat.owed.pop_front() else { return };
+                    chat.hear(&event);
+                }
+            });
         }
 
         /// The app hears what the field reported, and its answer is drawn.
@@ -3094,7 +3381,7 @@ mod tests {
         }
 
         fn in_window(&mut self, f: impl FnOnce(&Shared, &mut Window, &mut App)) {
-            let handle = self.host.window_handle(self.window).expect("the window");
+            let Some(handle) = self.host.window_handle(self.window) else { return };
             self.cx.update(|cx| handle.update(cx, |_, window, cx| f(&self.editor, window, cx))).expect("the window");
             if !self.hurry {
                 self.settle();
@@ -3119,11 +3406,12 @@ mod tests {
             });
         }
 
-        fn submit(&mut self) {
-            self.cx.update(|cx| self.host.update(cx, |app| app.submit_id(self.window, "chat.field")));
+        fn submit(&mut self) -> bool {
+            let mounted = self.cx.update(|cx| self.host.update(cx, |app| app.submit_id(self.window, "chat.field")));
             if !self.hurry {
                 self.settle();
             }
+            mounted
         }
 
         fn change(&mut self, f: impl FnOnce(&mut Chat)) {
@@ -3136,6 +3424,7 @@ mod tests {
                 });
             });
             self.settle();
+            self.focus();
         }
 
         fn answer(&mut self, read: usize, answer: Pasted) {
@@ -3156,33 +3445,183 @@ mod tests {
         Ok(Some(ClipboardItem { entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(paths))] }))
     }
 
+    /// Return or a click on the button, whatever becomes of it: one message with all it had, or one reason.
     #[test]
-    fn a_submit_ends_with_the_draft_it_was_for() {
-        let sent = |change: fn(&mut Composing), composes: bool| {
-            let mut c = Composing::open();
-            c.insert("hi");
-            c.key(PASTE, false);
-            if composes {
-                c.compose("k");
+    fn every_request_ends_once() {
+        type Change = (&'static str, fn(&mut Composing), Result<(), Unsent>);
+        let changes: [Change; 14] = [
+            ("nothing", |_| {}, Ok(())),
+            ("a text", |c| c.change(|chat| chat.draft.text = "new".into()), Err(Unsent::Changed)),
+            (
+                "a text and the old one",
+                |c| {
+                    c.change(|chat| chat.draft.text = "new".into());
+                    c.change(|chat| chat.draft.text = "hi".into());
+                },
+                Err(Unsent::Changed),
+            ),
+            ("the same text", |c| c.change(|chat| chat.draft.text.set("hi")), Err(Unsent::Changed)),
+            ("another file", |c| c.change(|chat| chat.draft.attach("/tmp/after")), Err(Unsent::Changed)),
+            ("no file", |c| c.change(|chat| chat.draft.attachments.clear()), Err(Unsent::Changed)),
+            ("another draft", |c| c.change(|chat| chat.draft = Default::default()), Err(Unsent::Changed)),
+            ("disabled", |c| c.change(|chat| chat.disabled = true), Err(Unsent::Disabled)),
+            (
+                "disabled for a while",
+                |c| {
+                    c.change(|chat| chat.disabled = true);
+                    c.change(|chat| chat.disabled = false);
+                },
+                Err(Unsent::Disabled),
+            ),
+            ("unmounted", |c| c.change(|chat| chat.closed = true), Err(Unsent::Gone)),
+            (
+                "mounted anew",
+                |c| {
+                    c.change(|chat| chat.closed = true);
+                    c.change(|chat| chat.closed = false);
+                },
+                Err(Unsent::Gone),
+            ),
+            (
+                "its window closed",
+                |c| {
+                    c.cx.update(|cx| c.host.update(cx, |app| app.close_window(c.window)));
+                    c.settle();
+                },
+                Err(Unsent::Gone),
+            ),
+            ("unread files", |c| c.answer(0, Err(FilesUnread)), Err(Unsent::FilesUnread)),
+            ("a late app", |c| c.late(), Ok(())),
+        ];
+        for (name, change, end) in changes {
+            for (button, composes) in [(false, false), (true, false), (true, true)] {
+                let mut c = Composing::open();
+                c.insert("hi");
+                c.change(|chat| chat.draft.attach("/tmp/before"));
+                c.key(PASTE, false);
+                if composes {
+                    c.compose("k");
+                }
+                match button {
+                    true => assert!(c.submit()),
+                    false => c.key("enter", false),
+                }
+                change(&mut c);
+                if !c.reads.0.borrow().is_empty() {
+                    c.answer(0, some_files(1));
+                }
+                if composes {
+                    c.insert("\u{304b}");
+                }
+                c.hears(99);
+                let text = if composes { "hi\u{304b}" } else { "hi" };
+                let ends = c.chat(|chat| {
+                    chat.ends
+                        .iter()
+                        .map(|end| {
+                            end.as_ref().map(|out| (out.text.clone(), out.attachments.len())).map_err(|why| *why)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                assert_eq!(
+                    ends,
+                    [end.map(|()| (Some(text.into()), 2))],
+                    "{name}, button: {button}, composes: {composes}"
+                );
             }
-            c.submit();
-            change(&mut c);
-            c.answer(0, some_files(1));
-            if composes {
-                c.insert("ka");
-            }
-            c.chat(|chat| chat.sent.clone())
-        };
-        for composes in [false, true] {
-            let text = if composes { "hika" } else { "hi" };
-            assert_eq!(sent(|_| {}, composes), [(text.to_owned(), 1)]);
-            assert!(sent(|c| c.change(|chat| chat.draft.text = "new".into()), composes).is_empty());
-            let disable = |c: &mut Composing| {
-                c.change(|chat| chat.disabled = true);
-                c.change(|chat| chat.disabled = false);
-            };
-            assert!(sent(disable, composes).is_empty());
         }
+    }
+
+    #[test]
+    fn a_request_that_waits_for_nothing_ends_once_too() {
+        let ends = |c: &mut Composing| {
+            c.settle();
+            c.chat(|chat| chat.ends.iter().map(|end| end.as_ref().err().copied()).collect::<Vec<_>>())
+        };
+        // The same update of the app's, so the field shows neither.
+        let after: [fn(&mut Chat); 2] = [|chat| chat.draft.text = "new".into(), |chat| chat.draft.attach("/tmp/after")];
+        for change in after {
+            for first in [false, true] {
+                let mut c = Composing::open();
+                c.insert("hi");
+                c.cx.update(|cx| {
+                    c.host.update(cx, |app| {
+                        if !first {
+                            assert!(app.submit_id(c.window, "chat.field"));
+                        }
+                        c.chat.update(app, |chat, cx| {
+                            change(chat);
+                            cx.notify();
+                        });
+                        if first {
+                            assert!(app.submit_id(c.window, "chat.field"));
+                        }
+                    });
+                });
+                assert_eq!(ends(&mut c), [Some(Unsent::Changed)]);
+            }
+        }
+
+        let mut c = Composing::open();
+        assert!(c.submit());
+        assert_eq!(ends(&mut c), [Some(Unsent::Empty)]);
+        c.insert("hi");
+        c.hurry = true;
+        assert!(c.submit() && c.submit());
+        assert_eq!(ends(&mut c)[1..], [None, Some(Unsent::Empty)], "a double click sends once");
+
+        let mut c = Composing::open();
+        c.insert("hi");
+        c.change(|chat| chat.disabled = true);
+        assert!(c.submit());
+        assert_eq!(ends(&mut c), [Some(Unsent::Disabled)]);
+
+        let mut c = Composing::open();
+        c.insert("hi");
+        c.key(PASTE, false);
+        let select_all = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+        c.key(select_all, false);
+        c.key(if cfg!(target_os = "macos") { "cmd-x" } else { "ctrl-x" }, false);
+        assert!(c.submit());
+        c.cx.update(|cx| cx.set_global(NoFocus));
+        c.answer(0, Ok(None));
+        assert_eq!(ends(&mut c), [Some(Unsent::NotCopied)]);
+
+        // The field is not there, or is and has not been drawn.
+        let mut c = Composing::open();
+        c.change(|chat| chat.closed = true);
+        assert!(!c.submit());
+        assert_eq!(ends(&mut c), []);
+        c.cx.update(|cx| {
+            let open = |closed: bool, cx: &mut App| {
+                c.host.update(cx, |app| {
+                    c.chat.update(app, |chat, cx| {
+                        chat.closed = closed;
+                        cx.notify();
+                    })
+                })
+            };
+            open(false, cx);
+            let mounted = c.host.update(cx, |app| app.submit_id(c.window, "chat.field"));
+            open(true, cx);
+            assert!(mounted, "it is in the tree");
+        });
+        assert_eq!(ends(&mut c), [Some(Unsent::Gone)]);
+    }
+
+    #[test]
+    fn a_change_before_a_request_that_is_not_shown_yet_counts_as_one_after_it() {
+        let mut c = Composing::open();
+        c.insert("hi");
+        c.key(PASTE, false);
+        c.compose("k");
+        c.change(|chat| chat.draft.text = "new".into());
+        c.submit();
+        c.change(|chat| chat.draft.text = "hi".into());
+        c.answer(0, some_files(1));
+        c.insert("\u{304b}");
+        let left = c.chat(|chat| (chat.sent.clone(), chat.draft.text.to_string()));
+        assert_eq!(left, (vec![], "hi\u{304b}".to_owned()));
     }
 
     /// Its answer to what was typed in front of the paste is no other draft.
@@ -3214,6 +3653,22 @@ mod tests {
         }
     }
 
+    /// The commit is held behind the click on Send.
+    #[test]
+    fn a_paste_right_behind_a_commit_is_one() {
+        let mut c = Composing::open();
+        c.insert("a");
+        c.compose("k");
+        c.hurry = true;
+        assert!(c.submit());
+        c.insert("b");
+        c.key(PASTE, false);
+        c.key("enter", false);
+        c.settle();
+        c.answer(0, some_files(1));
+        assert_eq!(c.chat(|chat| chat.sent.clone()), [("ab".to_owned(), 0), (String::new(), 1)]);
+    }
+
     #[test]
     fn a_held_paste_key_attaches_once() {
         for (answer, again) in
@@ -3231,225 +3686,210 @@ mod tests {
         }
     }
 
-    /// What was done to the composer, in the order it takes effect.
-    #[derive(Clone, Debug)]
-    enum Step {
-        Text(String),
-        Compose,
-        Commit(String),
-        Submit,
-        Write(String),
-        /// The paste with this number, and what it gave.
-        Paste(u32, Option<Given>),
-    }
-
-    #[derive(Clone, Debug)]
-    enum Given {
-        Files(usize),
-        Text(String),
-        Nothing,
-        Unread,
-    }
-
-    /// The composer as it is to behave: input waits its turn, and a submit takes the draft whole or is
-    /// dropped.
-    #[derive(Default)]
-    struct Model {
-        steps: std::collections::VecDeque<Step>,
-        text: String,
-        caret: usize,
-        files: usize,
-        composed: bool,
-        submitting: bool,
-        disabled: bool,
-        sent: Vec<(String, usize)>,
-    }
-
-    impl Model {
-        fn waits(&self) -> bool {
-            !self.steps.is_empty()
-        }
-
-        fn drop_submits(&mut self) {
-            self.submitting = false;
-            self.steps.retain(|step| !matches!(step, Step::Submit));
-        }
-
-        fn insert(&mut self, text: &str) {
-            if !self.disabled {
-                self.text.insert_str(self.caret, text);
-                self.caret += text.len();
-            }
-        }
-
-        fn submit(&mut self) {
-            if !self.text.is_empty() || self.files > 0 {
-                self.sent.push((std::mem::take(&mut self.text), std::mem::take(&mut self.files)));
-                self.caret = 0;
-            }
-        }
-
-        fn replace(&mut self, text: &str) {
-            if self.waits() {
-                if self.text != text || self.steps.iter().any(|step| matches!(step, Step::Write(_))) {
-                    self.drop_submits();
-                }
-                match self.steps.back_mut() {
-                    Some(Step::Write(last)) => *last = text.into(),
-                    _ => self.steps.push_back(Step::Write(text.into())),
-                }
-            } else {
-                self.write(text);
-            }
-        }
-
-        fn write(&mut self, text: &str) {
-            self.text = text.into();
-            self.caret = self.caret.min(text.len());
-        }
-
-        fn act(&mut self, step: Step) {
-            self.steps.push_back(step);
-            self.run();
-        }
-
-        fn run(&mut self) {
-            while !matches!(self.steps.front(), None | Some(Step::Paste(_, None))) {
-                match self.steps.pop_front().expect("a step") {
-                    Step::Text(text) => self.insert(&text),
-                    Step::Compose => self.composed = true,
-                    Step::Commit(text) => {
-                        self.composed = false;
-                        self.insert(&text);
-                        if std::mem::take(&mut self.submitting) {
-                            self.submit();
-                        }
-                    }
-                    Step::Submit if self.composed => self.submitting = true,
-                    Step::Submit => self.submit(),
-                    Step::Write(text) => self.write(&text),
-                    Step::Paste(_, given) => match given.expect("an answer") {
-                        Given::Text(text) => self.insert(&text),
-                        Given::Files(files) if !self.disabled => self.files += files,
-                        Given::Files(_) | Given::Unread => self.drop_submits(),
-                        Given::Nothing => {}
-                    },
-                }
-            }
-        }
-    }
-
-    /// A message goes once, with the text and all the files it had when it was submitted, or not at all.
+    /// Nothing the user typed is lost or there twice, and each request ends once: in the message as it was when the
+    /// user asked for it, or in a reason. Every letter typed is another one, and the app's own texts are digits.
+    /// The app hears of it all at once or late, and formats, refuses, clears and writes.
     #[test]
     fn a_message_is_sent_whole_or_not_at_all_whatever_happens_meanwhile() {
-        for seed in 0..RANDOM_RUNS {
-            let mut random = seed * 0x9e37_79b9 + 1;
-            let mut below = move |n: u64| {
-                random ^= random << 13;
-                random ^= random >> 7;
-                random ^= random << 17;
-                random % n
-            };
-            let (mut c, mut model) = (Composing::open(), Model::default());
-            let (mut pastes, mut waiting, mut composing) = (0, Vec::new(), false);
-            let mut log = Vec::new();
-            for step in 0..40 {
-                let mut act = |step: Step, model: &mut Model| {
-                    log.push(format!("{step:?}"));
-                    model.act(step);
-                };
-                let letter = char::from(b'a' + (step % 26) as u8).to_string();
-                let kind = below(13);
-                // What the app does by itself is not in a burst: it has no order among the keys.
-                c.hurry = below(2) == 0 && kind < 9;
-                if kind >= 9 {
-                    c.settle();
-                }
-                match kind {
-                    0..=2 if !model.disabled && !composing => {
-                        c.insert(&letter);
-                        act(Step::Text(letter), &mut model);
-                    }
-                    3 | 4 if !model.disabled && !composing => {
-                        c.key(PASTE, false);
-                        pastes += 1;
-                        waiting.push(pastes);
-                        act(Step::Paste(pastes, None), &mut model);
-                        // The key repeats while its owner has not answered.
-                        for _ in 0..below(3) {
-                            c.key(PASTE, true);
-                        }
-                    }
-                    5 | 6 if !model.disabled && !composing => {
-                        c.key("enter", false);
-                        act(Step::Submit, &mut model);
-                    }
-                    7 if !model.disabled => {
-                        c.submit();
-                        act(Step::Submit, &mut model);
-                    }
-                    8 if !model.disabled => {
-                        if composing {
-                            c.insert("\u{304b}");
-                            act(Step::Commit("\u{304b}".into()), &mut model);
-                        } else {
-                            c.compose("k");
-                            act(Step::Compose, &mut model);
-                        }
-                        composing = !composing;
-                    }
-                    9 if !composing => {
-                        let text = if below(2) == 0 { "" } else { "new" };
-                        if c.chat(|chat| chat.draft.text == text) {
-                            continue;
-                        }
-                        c.change(|chat| chat.draft.text = text.into());
-                        log.push(format!("the app writes {text:?}"));
-                        model.replace(text);
-                    }
-                    10 if !composing => {
-                        model.disabled = !model.disabled;
-                        c.change(|chat| chat.disabled = model.disabled);
-                        log.push(format!("disabled: {}", model.disabled));
-                        if model.disabled {
-                            model.drop_submits();
-                        }
-                    }
-                    11 | 12 if !waiting.is_empty() => {
-                        let at = below(waiting.len() as u64) as usize;
-                        let paste = waiting.remove(at);
-                        let (given, answer) = match below(6) {
-                            0..=2 => (Given::Files(at + 1), some_files(at + 1)),
-                            3 => (Given::Text("PP".into()), Ok(Some(ClipboardItem::new_string("PP".into())))),
-                            4 => (Given::Nothing, Ok(None)),
-                            // Another application took the clipboard, or this one did not answer.
-                            _ => (Given::Unread, Err(FilesUnread)),
-                        };
-                        log.push(format!("paste {paste} gives {given:?}"));
-                        c.answer(at, answer);
-                        for step in &mut model.steps {
-                            if let Step::Paste(id, slot) = step
-                                && *id == paste
-                            {
-                                *slot = Some(given.clone());
-                            }
-                        }
-                        model.run();
-                    }
-                    _ => continue,
-                }
-                if c.hurry {
-                    continue;
-                }
-                c.settle();
-                let sent = c.chat(|chat| chat.sent.clone());
-                assert_eq!(sent, model.sent, "seed {seed}: {log:#?}");
-                assert_eq!(c.reads.0.borrow().len(), waiting.len(), "seed {seed}: {log:#?}");
-                if !model.waits() && !composing {
-                    let left = c.chat(|chat| (chat.draft.text.to_string(), chat.draft.attachments.len()));
-                    assert_eq!(left, (model.text.clone(), model.files), "seed {seed}: {log:#?}");
-                }
+        // Four at a time, for each run draws a window some hundred times.
+        std::thread::scope(|scope| {
+            for first in 0..4 {
+                scope.spawn(move || (first..RANDOM_RUNS).step_by(4).for_each(a_random_talk));
             }
+        });
+    }
+
+    fn a_random_talk(seed: u64) {
+        use std::collections::HashSet;
+        let mut random = (seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut below = move |n: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random % n
+        };
+        let parts = |text: &str, files: &[nd_components::media::Attachment]| {
+            let letters = text.to_lowercase();
+            let letters = letters.chars().filter(|c| c.is_alphabetic()).map(String::from);
+            let files = files.iter().map(|file| file.path.clone().expect("a file").display().to_string());
+            letters.chain(files).collect::<Vec<_>>()
+        };
+        let mut c = Composing::open();
+        let (capitals, late) = (below(3) == 0, below(3) > 0);
+        c.change(|chat| (chat.capitals, chat.late) = (capitals, late));
+        let mut letters = ('\u{430}'..='\u{44f}').chain('\u{3b1}'..='\u{3c1}').chain('a'..='z');
+        // The step in which each letter and file came to be, and those that are gone: the app wrote over them or
+        // took them out, or they did not reach a field that was disabled.
+        let mut born: Vec<(String, usize)> = Vec::new();
+        let mut gone: HashSet<String> = HashSet::new();
+        let (mut pastes, mut composing, mut disabled) = (Vec::new(), None, false);
+        // The step of each request, and those of the app's own changes.
+        let (mut requests, mut changes): (Vec<usize>, Vec<usize>) = Default::default();
+        // In which step the app got to the end of each request.
+        let mut ended: Vec<usize> = Vec::new();
+        let mut log = Vec::new();
+        for step in 0..60 {
+            let last = step >= 50;
+            let kind = below(18);
+            c.hurry = below(2) == 0 && kind < 9;
+            if kind >= 9 {
+                // What came in a burst goes in one update each.
+                (0..4).for_each(|_| c.settle());
+            }
+            log.push(format!("{step}: {kind}, {:?}, app {:?}", c.shown(), c.chat(|chat| chat.draft.text.to_string())));
+            match kind {
+                0..=3 if !disabled && composing.is_none() && !last => {
+                    let letter = letters.next().expect("a letter").to_string();
+                    let text = if capitals && below(4) == 0 { format!("#{letter}") } else { letter.clone() };
+                    c.insert(&text);
+                    born.push((letter, step));
+                }
+                4 if !disabled && composing.is_none() && !last => {
+                    c.key(PASTE, false);
+                    // The key repeats while its owner has not answered.
+                    for _ in 0..below(3) {
+                        c.key(PASTE, true);
+                    }
+                    pastes.push(step);
+                }
+                5 if !disabled && composing.is_none() => {
+                    c.key("enter", false);
+                    requests.push(step);
+                }
+                6 if !disabled => {
+                    assert!(c.submit());
+                    requests.push(step);
+                }
+                7 if !disabled => match composing.take() {
+                    Some(began) => {
+                        let letter = letters.next().expect("a letter").to_string();
+                        c.insert(&letter);
+                        born.push((letter, began));
+                    }
+                    None if last => {}
+                    None => {
+                        c.compose("*");
+                        composing = Some(step);
+                    }
+                },
+                8 if !disabled && composing.is_none() => c.key(["home", "end", "left"][below(3) as usize], false),
+                9 | 10 if !pastes.is_empty() => {
+                    let at = below(pastes.len() as u64) as usize;
+                    let made = pastes.remove(at);
+                    let answer = match below(6) {
+                        0..=2 => {
+                            let count = 1 + below(2);
+                            let names: Vec<_> = (0..count).map(|n| format!("/tmp/{made}-{n}")).collect();
+                            let paths = names.iter().map(std::path::PathBuf::from).collect();
+                            if disabled {
+                                gone.extend(names.iter().cloned());
+                            }
+                            born.extend(names.into_iter().map(|name| (name, made)));
+                            let files = gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(paths));
+                            Ok(Some(ClipboardItem { entries: vec![files] }))
+                        }
+                        3 => {
+                            let letter = letters.next().expect("a letter").to_string();
+                            if disabled {
+                                gone.insert(letter.clone());
+                            }
+                            born.push((letter.clone(), made));
+                            Ok(Some(ClipboardItem::new_string(letter)))
+                        }
+                        4 => Ok(None),
+                        // Another application took the clipboard, or this one did not answer.
+                        _ => Err(FilesUnread),
+                    };
+                    log.push(format!("the paste of {made} gives {:?}", answer.as_ref().map(|_| born.last())));
+                    assert_eq!(c.reads.0.borrow().len(), pastes.len() + 1, "seed {seed}: {log:#?}");
+                    c.answer(at, answer);
+                }
+                11 => {
+                    // What the app was told of is what it writes over.
+                    let digit = ["", "1", "2"][below(3) as usize];
+                    let plain = c.chat(|chat| chat.owed.is_empty()) && below(2) == 0;
+                    let known = c.chat(|chat| chat.draft.text.to_lowercase());
+                    gone.extend(born.iter().filter(|(letter, _)| known.contains(&**letter)).map(|(l, _)| l.clone()));
+                    c.change(|chat| if plain { chat.draft.text = digit.into() } else { chat.draft.text.set(digit) });
+                    changes.push(step);
+                    log.push(format!("the app writes {digit:?}, plain: {plain}"));
+                }
+                12 => {
+                    let name = format!("/tmp/{step}");
+                    c.change(|chat| chat.draft.attach(name.clone()));
+                    born.push((name, step));
+                    changes.push(step);
+                }
+                13 if c.chat(|chat| !chat.draft.attachments.is_empty()) => {
+                    let first = c.chat(|chat| chat.draft.attachments[0].clone());
+                    let id = first.id.clone();
+                    c.change(|chat| chat.draft.attachments.retain(|file| file.id != id));
+                    gone.insert(first.path.expect("a file").display().to_string());
+                    changes.push(step);
+                }
+                14 if composing.is_none() => {
+                    disabled = !disabled;
+                    if disabled {
+                        // What is held behind a paste comes to a disabled field.
+                        let shown = c.shown().to_lowercase();
+                        let attached = c.chat(|chat| parts("", &chat.draft.attachments));
+                        let held = born.iter().filter(|(l, _)| !shown.contains(&**l) && !attached.contains(l));
+                        gone.extend(held.map(|(l, _)| l.clone()).collect::<Vec<_>>());
+                    }
+                    c.change(|chat| chat.disabled = disabled);
+                }
+                15 | 16 => c.hears(1 + below(5) as usize),
+                17 => {
+                    c.change(|chat| {
+                        chat.late = !chat.late;
+                        while let Some(event) = chat.owed.pop_front() {
+                            chat.hear(&event);
+                        }
+                    });
+                }
+                _ => {}
+            }
+            ended.resize(c.chat(|chat| chat.ends.len()), step);
+        }
+        c.hurry = false;
+        if composing.take().is_some() {
+            c.insert("");
+        }
+        while !c.reads.0.borrow().is_empty() {
+            c.answer(0, Ok(None));
+        }
+        for _ in 0..20 {
+            c.hears(usize::MAX);
+        }
+        let ends = c.chat(|chat| chat.ends.clone());
+        ended.resize(ends.len(), usize::MAX);
+        let context = format!("seed {seed}, capitals {capitals}: {log:#?} born {born:?} gone {gone:?} {ends:?}");
+        assert_eq!(ends.len(), requests.len(), "{context}");
+
+        let mut found: HashSet<String> = HashSet::new();
+        for ((end, asked), ended) in ends.iter().zip(&requests).zip(&ended) {
+            let Ok(message) = end else { continue };
+            assert!(!changes.iter().any(|at| at > asked && at < ended), "changed after {asked}: {context}");
+            let sent = parts(message.text.as_deref().unwrap_or_default(), &message.attachments);
+            for part in &sent {
+                let (_, born) = born.iter().find(|(name, _)| name == part).expect("one of these");
+                assert!(born < asked, "{part} came after {asked}: {context}");
+            }
+            for (name, born) in &born {
+                let has = sent.contains(name) || found.contains(name) || gone.contains(name);
+                assert!(has || born > asked, "{asked} is without {name}: {context}");
+            }
+            for part in sent {
+                assert!(found.insert(part.clone()), "{part} went twice: {context}");
+            }
+        }
+        let left = c.chat(|chat| (chat.draft.text.to_string(), chat.draft.attachments.to_vec()));
+        assert_eq!(c.shown(), left.0, "{context}");
+        for part in parts(&left.0, &left.1) {
+            assert!(found.insert(part.clone()), "{part} is there twice: {context}");
+        }
+        for (name, _) in &born {
+            assert!(found.contains(name) || gone.contains(name), "{name} is lost: {context}");
         }
     }
 
@@ -3464,5 +3904,32 @@ mod tests {
         e.peek = true;
         assert_eq!(e.display(), "pw\u{e9}");
         assert_eq!(e.text_to_display(2), 2);
+    }
+
+    #[test]
+    fn an_edit_that_does_not_parse_leaves_nothing_to_undo() {
+        let mut cx = headless();
+        cx.update(|cx| {
+            let mut e = Editor::new(false, Commit::Parse(Rc::new(|_| None)));
+            e.sync(&"5".into(), DraftId::default(), cx);
+            e.replace(0..1, "abcd", cx);
+            e.commit(cx);
+            assert_eq!(e.text, "5");
+            assert!(!e.step(true, cx));
+        });
+    }
+
+    #[test]
+    fn what_was_composed_stays_as_one_undo_step() {
+        let mut cx = headless();
+        cx.update(|cx| {
+            let mut e = Editor::new(false, Commit::Text);
+            e.start("a");
+            e.mark(1..1, "pq", None);
+            e.act(Later::Unmark, cx);
+            assert_eq!((e.text.as_str(), e.marked.clone()), ("apq", None));
+            assert!(e.step(true, cx));
+            assert_eq!(e.text, "a");
+        });
     }
 }

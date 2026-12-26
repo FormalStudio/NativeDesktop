@@ -30,7 +30,7 @@ mod app {
     use nd_backend_appkit::objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSTextField, NSView, NSWindow};
     use nd_backend_appkit::objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSString};
     use nd_backend_appkit::{AppHost, NdAppKitPlatform, defer_with_app};
-    use nd_components::forms::{TextChanged, TextSubmitted, text_field};
+    use nd_components::forms::{FieldText, TextChanged, TextSubmitted, text_field};
     use nd_gpui::gpui;
     use nd_ui::prelude::*;
     use nd_ui::{KeyBinding, NodeId, Subscription, WindowId, WindowKind};
@@ -42,7 +42,7 @@ mod app {
         /// Shows a field. The app answers `q` on the next turn, `r` never, and the rest at once in capitals, and a
         /// Return empties the field.
         typing: bool,
-        text: SharedString,
+        text: FieldText,
         sent: Vec<String>,
         _sheet: Subscription,
     }
@@ -71,23 +71,25 @@ mod app {
                     list.child(
                         text_field("typed")
                             .text(self.text.clone())
-                            .on_change(cx.listener(|this, e: &TextChanged, _, cx| {
-                                let (typed, text) = (cx.entity(), e.text.clone());
-                                let give = move |this: &mut Self, cx: &mut Context<Self>, text: SharedString| {
-                                    this.text = text;
+                            .on_change(cx.listener(|this, e: &TextChanged, _, cx| match e.text.chars().last() {
+                                Some('q') => {
+                                    let (typed, edit) = (cx.entity(), e.clone());
+                                    defer_with_app(move |app| {
+                                        typed.update(app, |this, cx| {
+                                            this.text.apply(&edit);
+                                            cx.notify();
+                                        })
+                                    })
+                                }
+                                Some('r') => {}
+                                _ => {
+                                    this.text.answer(e, e.text.to_uppercase());
                                     cx.notify();
-                                };
-                                match e.text.chars().last() {
-                                    Some('q') => {
-                                        defer_with_app(move |app| typed.update(app, |this, cx| give(this, cx, text)))
-                                    }
-                                    Some('r') => {}
-                                    _ => give(this, cx, text.to_uppercase().into()),
                                 }
                             }))
                             .on_submit(cx.listener(|this, e: &TextSubmitted, _, cx| {
                                 this.sent.push(e.text.to_string());
-                                this.text = "".into();
+                                this.text.set("");
                                 cx.notify();
                             })),
                     )

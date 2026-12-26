@@ -124,7 +124,6 @@ fn a_paste_right_behind_a_copy_gives_the_copy() {
             |cx: &mut AsyncApp| cx.update(|cx| cx.try_write_to_clipboard(ClipboardItem::new_string("own".into())));
         assert!(!taken(cx), "a window without the focus cannot copy");
         assert_eq!(paste(cx).await.0.as_deref(), Some("old"));
-        compositor.focus();
         compositor.press(490);
         sleep(cx, Duration::from_millis(200)).await;
         let read = cx.update(|cx| {
@@ -231,6 +230,10 @@ fn a_picture_that_cannot_be_read_is_not_left_out() {
     app("a_picture_that_cannot_be_read_is_not_left_out", async |compositor, cx| {
         copied_kinds(&compositor, cx, &[(TEXT, b"cells", NOW), (PNG, b"png", Duration::from_secs(20))]).await;
         assert_eq!(read_all(cx).await, UNREAD);
+        let files = (URIS, &b"file:///tmp/a"[..], NOW);
+        copied_kinds(&compositor, cx, &[files, (TEXT, b"caption", NOW), (PNG, b"", NOW)]).await;
+        assert_eq!(read_all(cx).await, UNREAD, "a picture without bytes");
+        assert_eq!(paste_files(cx).await, read(&[r#"files ["/tmp/a"]"#]));
     });
 }
 
@@ -258,7 +261,6 @@ fn a_full_read_does_not_settle_for_what_a_paste_gave() {
         // The text that this application copied, copied by another with a picture.
         let window = cx.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| Nothing))).expect("a window");
         until(cx, "the first picture", || (1..200).any(|id| compositor.surface(id).pictures > 0)).await;
-        compositor.focus();
         compositor.press(490);
         sleep(cx, Duration::from_millis(200)).await;
         assert!(cx.update(|cx| cx.try_write_to_clipboard(ClipboardItem::new_string("same".into()))));

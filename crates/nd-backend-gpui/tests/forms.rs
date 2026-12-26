@@ -521,21 +521,40 @@ fn open_pages() -> Rig {
 
 /// One field of each kind, over an app that answers their edits at once or when it is told to.
 struct Fields {
-    texts: [SharedString; 5],
+    texts: [FieldText; 5],
     /// What the app makes of an edit; without it the edit is owed.
     at_once: Option<fn(&str) -> String>,
-    owed: std::collections::VecDeque<(usize, SharedString)>,
+    /// The app keeps mere strings.
+    plain: bool,
+    owed: std::collections::VecDeque<(usize, TextChanged)>,
     log: Log,
 }
 
 const FIELDS: [&str; 5] = ["text", "secure", "search", "area", "combo"];
 
 impl Fields {
-    fn heard(&mut self, at: usize, text: &SharedString) {
-        self.log.borrow_mut().push(text.to_string());
+    fn heard(&mut self, at: usize, edit: &TextChanged) {
+        self.log.borrow_mut().push(edit.text.to_string());
         match self.at_once {
-            Some(answer) => self.texts[at] = answer(text).into(),
-            None => self.owed.push_back((at, text.clone())),
+            Some(answer) => self.answers(at, edit, answer),
+            None => self.owed.push_back((at, edit.clone())),
+        }
+    }
+
+    fn clear(&mut self, at: usize) {
+        match self.plain {
+            true => self.texts[at] = "".into(),
+            false => self.texts[at].set(""),
+        }
+    }
+
+    fn answers(&mut self, at: usize, edit: &TextChanged, answer: fn(&str) -> String) {
+        let text = &mut self.texts[at];
+        match answer(&edit.text) {
+            answer if self.plain => *text = answer.into(),
+            answer if *answer == *edit.text => text.apply(edit),
+            answer if *answer == **text => text.refuse(edit),
+            answer => text.answer(edit, answer),
         }
     }
 }
@@ -546,7 +565,7 @@ macro_rules! wired {
             .text($this.texts[$at].clone())
             .w(px(200.))
             .on_change($cx.listener(|this: &mut Fields, e: &TextChanged, _, cx| {
-                this.heard($at, &e.text);
+                this.heard($at, e);
                 if this.at_once.is_some() {
                     cx.notify();
                 }
@@ -554,7 +573,7 @@ macro_rules! wired {
             .on_submit($cx.listener(|this: &mut Fields, e: &TextSubmitted, _, cx| {
                 this.log.borrow_mut().push(format!("sent {}", e.text));
                 if this.at_once.is_some() {
-                    this.texts[$at] = "".into();
+                    this.clear($at);
                     cx.notify();
                 }
             }))
@@ -582,6 +601,10 @@ struct FieldsRig {
 
 impl FieldsRig {
     fn open(at_once: Option<fn(&str) -> String>) -> Self {
+        Self::with(at_once, false)
+    }
+
+    fn with(at_once: Option<fn(&str) -> String>, plain: bool) -> Self {
         let mut cx = headless();
         let log = Log::default();
         let (heard, opened) = (log.clone(), Rc::new(RefCell::new(None)));
@@ -592,7 +615,7 @@ impl FieldsRig {
                 let options = WindowOptions::main("fields").size(size(px(400.), px(400.)));
                 let handle = app.open_window(options, |_, cx| {
                     let owed = Default::default();
-                    let fields = cx.new(|_| Fields { texts: Default::default(), at_once, owed, log: heard });
+                    let fields = cx.new(|_| Fields { texts: Default::default(), at_once, plain, owed, log: heard });
                     *sink.borrow_mut() = Some(fields.clone());
                     fields
                 });
@@ -620,10 +643,18 @@ impl FieldsRig {
     /// The app answers the oldest edits it owes.
     fn answer(&mut self, edits: usize) {
         self.app(|fields| {
-            for (at, text) in fields.owed.drain(..edits.min(fields.owed.len())) {
-                fields.texts[at] = text;
+            for (at, edit) in fields.owed.drain(..edits.min(fields.owed.len())) {
+                fields.texts[at].apply(&edit);
             }
         });
+    }
+
+    /// The app has all it is owed, and the field with the focus shows what the app has.
+    fn ends(&mut self, at: usize) -> String {
+        self.answer(usize::MAX);
+        let shown = self.shown();
+        assert_eq!(shown, self.text(at));
+        shown
     }
 
     fn text(&self, at: usize) -> String {
@@ -781,15 +812,17 @@ mod forms {
     type Burst<'a> = (fn(&str) -> String, &'a [&'a str], &'a str, &'a [&'a str]);
 
     pub fn a_burst_ends_as_single_keys_do() {
+        let digits: fn(&str) -> String = |text| text.chars().filter(char::is_ascii_digit).collect();
         let cases: [Burst; 4] = [
             (str::to_owned, &["h", "i", "x", "left", "backspace", "o"], "hox", &[]),
             (str::to_owned, &["h", "i", "enter", "y", "o"], "yo", &["sent hi"]),
             (str::to_uppercase, &["a", "b", "left", "c"], "ACB", &[]),
-            (|text| text.chars().filter(char::is_ascii_digit).collect(), &["1", "a", "b", "2", "c"], "12", &[]),
+            (digits, &["1", "a", "b", "2", "c"], "12", &[]),
         ];
         for (at, id) in FIELDS.into_iter().enumerate() {
-            for (answer, keys, text, sent) in cases {
-                let mut rig = FieldsRig::open(Some(answer));
+            for ((answer, keys, text, sent), plain) in cases.into_iter().flat_map(|case| [(case, false), (case, true)])
+            {
+                let mut rig = FieldsRig::with(Some(answer), plain);
                 rig.rig.click(id);
                 rig.rig.keys(keys);
                 let log = rig.rig.take();
@@ -798,6 +831,11 @@ mod forms {
                 rig.rig.keys(&["end", "7"]);
                 assert_eq!(rig.text(at), format!("{text}7"), "{id} {keys:?}: what the field shows");
             }
+            // The first edit is refused already.
+            let mut rig = FieldsRig::open(Some(digits));
+            rig.rig.click(id);
+            rig.rig.keys(&["x", "1", "enter"]);
+            assert_eq!(rig.rig.take(), ["x", "1", "sent 1"], "{id}");
         }
     }
 
@@ -817,13 +855,81 @@ mod forms {
 
             // It empties the field after more was typed.
             rig.rig.keys(&["enter", "y", "o"]);
-            rig.app(|fields| fields.texts[at] = "".into());
+            rig.app(|fields| fields.clear(at));
             assert_eq!(rig.rig.take().last().map(String::as_str), Some("yo"), "{id}");
             rig.answer(usize::MAX);
             assert_eq!((rig.text(at).as_str(), rig.shown().as_str()), ("yo", "yo"), "{id}");
             rig.answer(usize::MAX);
             rig.app(|fields| fields.texts[at] = "own".into());
             assert_eq!(rig.shown(), "own", "{id}");
+        }
+    }
+
+    /// An app that gets to the first edits only once the field has gone on.
+    pub fn a_late_app_and_the_field_end_with_the_same_text() {
+        for (at, id) in FIELDS.into_iter().enumerate() {
+            let open = |at_once| {
+                let mut rig = FieldsRig::open(at_once);
+                rig.rig.click(id);
+                rig
+            };
+            // It clears what was sent, and text was typed on both sides of that.
+            let mut rig = open(None);
+            rig.rig.keys(&["a", "b", "c", "enter", "x", "home", "y"]);
+            rig.answer(3);
+            rig.app(|fields| fields.clear(at));
+            assert_eq!(rig.ends(at), "yx", "{id}");
+
+            let mut rig = open(None);
+            rig.rig.keys(&["a", "b", "enter", "x", "y"]);
+            rig.answer(2);
+            rig.app(|fields| fields.clear(at));
+            assert_eq!(rig.rig.take(), ["a", "ab", "sent ab", "abx", "abxy", "xy"], "{id}");
+            assert_eq!(rig.ends(at), "xy", "{id}");
+
+            // It formats the first edit.
+            let mut rig = open(None);
+            rig.rig.keys(&["a", "b"]);
+            rig.app(|fields| {
+                let (at, edit) = fields.owed.pop_front().expect("an edit");
+                fields.answers(at, &edit, str::to_uppercase);
+            });
+            rig.rig.keys(&["c"]);
+            assert_eq!(rig.rig.take(), ["a", "ab", "Ab", "Abc"], "{id}");
+            assert_eq!(rig.ends(at), "Abc", "{id}");
+
+            // It answered at once so far.
+            let mut rig = open(Some(str::to_owned));
+            rig.rig.keys(&["h"]);
+            rig.app(|fields| fields.at_once = None);
+            rig.rig.keys(&["i", "j"]);
+            assert_eq!(rig.rig.take(), ["h", "hi", "hij"], "{id}");
+            assert_eq!(rig.ends(at), "hij", "{id}");
+
+            // It takes digits only, from the first key on.
+            let mut rig = open(Some(|text| text.chars().filter(char::is_ascii_digit).collect()));
+            rig.rig.keys(&["x"]);
+            rig.rig.keys(&["1"]);
+            rig.rig.keys(&["y", "2"]);
+            assert_eq!(rig.rig.take(), ["x", "1", "1y", "12"], "{id}");
+            assert_eq!(rig.text(at), "12", "{id}");
+
+            // It is as many edits behind as one likes.
+            let mut rig = open(None);
+            rig.rig.keys(&["b"; 257]);
+            rig.answer(1);
+            rig.rig.keys(&["x"]);
+            assert_eq!(rig.ends(at), "b".repeat(257) + "x", "{id}");
+
+            // An answer that changes nothing leaves the selection and the undo steps.
+            let mut rig = open(None);
+            rig.rig.keys(&["a", "b", "c", "d", "shift-left", "shift-left"]);
+            rig.answer(2);
+            rig.rig.keys(&["x", "ctrl-z", "y"]);
+            if !cfg!(target_os = "macos") {
+                assert_eq!(rig.rig.take(), ["a", "ab", "abc", "abcd", "abx", "abcd", "aby"], "{id}");
+                assert_eq!(rig.ends(at), "aby", "{id}");
+            }
         }
     }
 
@@ -840,7 +946,7 @@ mod forms {
             for _ in 0..60 {
                 let at = roll(FIELDS.len() as u64);
                 rig.rig.click_at(FIELDS[at], 0.1, 0.5);
-                rig.app(|fields| fields.texts[at] = "".into());
+                rig.app(|fields| fields.clear(at));
                 let (mut keys, mut text) = (Vec::new(), String::new());
                 for _ in 0..roll(12) {
                     let key = ["a", "b", "c", "d", "backspace", "enter"][roll(if at_once.is_some() { 6 } else { 5 })];
@@ -1074,7 +1180,7 @@ mod forms {
         quiet(&mut rig);
     }
 
-    /// What the app writes while a paste waits is written behind it and the keys before it.
+    /// What the app writes while a paste waits is there at once, and the paste goes in at the caret.
     pub fn an_app_write_behind_a_paste_keeps_its_place() {
         let mut rig = open();
         copied(&mut rig, "PP");
@@ -1096,10 +1202,10 @@ mod forms {
             rig.host.draw(cx);
         });
         rig.settle();
-        assert_eq!(rig.take(), ["text:abPP", "text:abPP4", "text:zzzz"]);
-        assert_eq!(rig.read(|g| g.text.clone()), "zzzz");
+        assert_eq!(rig.take(), ["text:zzPPzz", "text:zzPP4zz"]);
+        assert_eq!(rig.read(|g| g.text.clone()), "zzPP4zz");
         rig.keys(&["y"]);
-        assert_eq!(rig.take(), ["text:zzzzy"]);
+        assert_eq!(rig.take(), ["text:zzPP4yzz"]);
     }
 
     /// A click behind a paste puts the caret where it was made in the text as it was, and a key in
@@ -1583,6 +1689,10 @@ fn main() {
         ("forms::typing_arrives_as_text_changed", forms::typing_arrives_as_text_changed),
         ("forms::a_burst_ends_as_single_keys_do", forms::a_burst_ends_as_single_keys_do),
         ("forms::an_app_that_answers_late_loses_no_key", forms::an_app_that_answers_late_loses_no_key),
+        (
+            "forms::a_late_app_and_the_field_end_with_the_same_text",
+            forms::a_late_app_and_the_field_end_with_the_same_text,
+        ),
         ("forms::random_bursts_end_as_single_keys_do", forms::random_bursts_end_as_single_keys_do),
         ("forms::an_app_write_replaces_the_text", forms::an_app_write_replaces_the_text),
         ("forms::secure_and_search_fields", forms::secure_and_search_fields),

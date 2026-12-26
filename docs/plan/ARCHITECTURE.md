@@ -534,8 +534,10 @@ applied and the last reported value, and `report(value)` records what the native
 (user input or OS normalisation, such as MKMapView fitting a region to its aspect ratio, slider
 step snapping, a split divider clamp). Setters run inside `cx.programmatic(..)`, and events fired
 during it are dropped by `Emit`. An app that feeds a reported value back therefore causes no
-second set. Text is native-owned while focused: app writes wait until IME composition ends, user
-edits emit `TextEvent::Edited`, `set_text` emits `TextEvent::Replaced`, and the native undo
+second set. Text is native-owned while focused. Every edit has a number, and the app's text
+(`FieldText`) says which edit it answers: the field takes that text and replays its own later edits on
+it, as edits and not as one difference (`Edits`). App writes wait until IME composition ends, and only
+the last one counts. User edits emit `TextEvent::Edited`, `set_text` emits `TextEvent::Replaced`, and the native undo
 manager is the only undo stack while editing. The widget conformance suite has an echo test: set a
 value the control normalises, assert exactly one event and no second set.
 

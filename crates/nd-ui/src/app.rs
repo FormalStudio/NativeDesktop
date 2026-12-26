@@ -269,8 +269,8 @@ pub struct App {
     leases: usize,
     /// Elements to scroll into view, by id, once the next frame has mounted and laid them out.
     scrolls: Vec<(WindowId, String)>,
-    /// Fields to submit, by id, once the next frame has given them the app's text.
-    submits: Vec<(WindowId, String)>,
+    /// Closed windows and the handlers of what their elements still have to say, until that is said.
+    gone: Vec<(Window, crate::tree::LastHandlers)>,
     /// The views rendering now, innermost last.
     pub(crate) rendering: Vec<EntityId>,
     /// The window whose views are rendering or whose handlers are running.
@@ -334,7 +334,7 @@ impl App {
             action_depth: 0,
             leases: 0,
             scrolls: Vec::new(),
-            submits: Vec::new(),
+            gone: Vec::new(),
             rendering: Vec::new(),
             current_window: None,
             moved: HashSet::new(),
@@ -734,7 +734,10 @@ impl App {
         match self.windows.get_mut(&window) {
             Some(slot) => slot.tree = Some(tree),
             // A listener closed the window.
-            None => tree.close(self),
+            None => {
+                let last = tree.close(self);
+                self.hear_last(window, None, last);
+            }
         }
         self.flush_effects();
         result
@@ -810,26 +813,16 @@ impl App {
         }
     }
 
-    /// Submits the text field given `.id(id)`, as Return in it does: for a button beside the field.
+    /// Submits the text field given `.id(id)`, as Return in it does: for a button beside the field. The field
+    /// is the one that is mounted now, and what it submits is what it shows.
+    ///
     /// It keeps its place in what the user does there. Behind a paste that is under way it waits for
     /// what is pasted. Text an input method composes is part of it: AppKit's fields end the
-    /// composition, the others wait for that. A field that is disabled, or whose text the app
-    /// replaces before then, submits nothing.
-    pub fn submit_id(&mut self, window: WindowId, id: &str) {
-        if self.windows.contains_key(&window) {
-            self.submits.push((window, id.to_owned()));
-        }
-    }
-
-    fn run_submits(&mut self, drawn: &[WindowId]) {
-        let (now, later) = std::mem::take(&mut self.submits).into_iter().partition(|(w, _)| drawn.contains(w));
-        self.submits = later;
-        let now: Vec<(WindowId, String)> = now;
-        for (window, id) in now {
-            if let Some((node, _)) = self.node_with_id(window, &id) {
-                self.backend.submit(node);
-            }
-        }
+    /// composition, the others wait for that. The field either submits or, when it is disabled or goes away
+    /// or the app changes its text before then (also in this same update), says why it does not. False when no text
+    /// field with this id is mounted, and then there is neither.
+    pub fn submit_id(&mut self, window: WindowId, id: &str) -> bool {
+        self.node_with_id(window, id).is_some_and(|(node, _)| self.backend.submit(node))
     }
 
     pub fn blur(&mut self, window: WindowId) {
@@ -1107,12 +1100,21 @@ impl App {
     }
 
     /// Releases the window's retained tree in one last transaction.
+    /// Keeps the handlers of a window that has closed for the events that are on their way. One of its own handlers
+    /// has the `window` when that is what closed it.
+    fn hear_last(&mut self, id: WindowId, window: Option<Window>, last: crate::tree::LastHandlers) {
+        if !last.is_empty() && !self.events.is_empty() {
+            let window = window.unwrap_or_else(|| Window::new(id, &WindowOptions::main("closed")));
+            self.gone.push((window, last));
+        }
+    }
+
     fn close_now(&mut self, id: WindowId) {
         let Some(slot) = self.windows.remove(&id) else { return };
         self.scrolls.retain(|(window, _)| *window != id);
-        self.submits.retain(|(window, _)| *window != id);
         if let Some(tree) = slot.tree {
-            tree.close(self);
+            let last = tree.close(self);
+            self.hear_last(id, slot.window, last);
         }
         let over: Vec<WindowId> = self.windows.iter().filter(|(_, w)| w.over == Some(id)).map(|(w, _)| *w).collect();
         for window in over {
@@ -1220,7 +1222,7 @@ impl App {
     /// A frame would do work without the clock moving on.
     fn needs_render(&self) -> bool {
         self.dirty.iter().any(|e| self.view_windows.contains_key(e))
-            || self.scrolls.iter().chain(&self.submits).any(|(w, _)| self.backend.hosts(*w))
+            || self.scrolls.iter().any(|(w, _)| self.backend.hosts(*w))
             || self.windows.values().any(|w| w.window.as_ref().is_some_and(|w| w.focus_request.is_some()))
             || self.windows.values().any(|w| w.tree.as_ref().is_some_and(|t| t.needs_frame()))
     }
@@ -1238,7 +1240,6 @@ impl App {
             self.draw(*id);
         }
         self.run_scrolls(&ids);
-        self.run_submits(&ids);
         for id in ids {
             let Some(mut tree) = self.windows.get_mut(&id).and_then(|w| w.tree.take()) else { continue };
             tree.release_parked(self);
@@ -1315,7 +1316,12 @@ impl App {
                 let tree = slot.tree.as_ref()?;
                 tree.contains(event.node).then(|| (*id, tree.handler(event.node, type_id)))
             });
-            let Some((window_id, Some(handler))) = found else { continue };
+            let Some((window_id, Some(handler))) = found else {
+                if found.is_none() {
+                    self.last_event(event.node, any);
+                }
+                continue;
+            };
             let slot = self.windows.get_mut(&window_id).expect("window");
             let Some(mut window) = slot.window.take() else {
                 panic!("native event drained while {window_id:?} is leased");
@@ -1331,6 +1337,32 @@ impl App {
             }
             self.flush_effects();
         }
+        self.gone.clear();
+        self.windows.values_mut().filter_map(|slot| slot.tree.as_mut()).for_each(|tree| tree.gone.clear());
+    }
+
+    /// An event of a node that is gone, for the handler it had.
+    fn last_event(&mut self, node: NodeId, event: &dyn Any) {
+        let find = |last: &crate::tree::LastHandlers| {
+            last.iter().find(|(n, kind, _)| *n == node && *kind == event.type_id()).map(|(.., handler)| handler.clone())
+        };
+        let mounted = self.windows.iter().find_map(|(id, slot)| Some((*id, find(&slot.tree.as_ref()?.gone)?)));
+        if let Some((id, handler)) = mounted {
+            let Some(mut window) = self.windows.get_mut(&id).and_then(|slot| slot.window.take()) else { return };
+            let outer = self.current_window.replace(id);
+            handler(event, &mut window, self);
+            self.current_window = outer;
+            if let Some(slot) = self.windows.get_mut(&id) {
+                slot.window = Some(window);
+            }
+        } else if let Some(at) = self.gone.iter().position(|(_, last)| find(last).is_some()) {
+            let (mut window, last) = self.gone.remove(at);
+            if let Some(handler) = find(&last) {
+                handler(event, &mut window, self);
+            }
+            self.gone.push((window, last));
+        }
+        self.flush_effects();
     }
 
     /// Whether handlers ran for events of some control and no frame has given it the app's answer.

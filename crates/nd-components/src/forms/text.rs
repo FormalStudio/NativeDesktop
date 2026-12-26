@@ -3,15 +3,18 @@
 //!
 //! Text is the app's, either as a controlled value (`.text(value)` plus `.on_change`) or bound
 //! to a [`TextFieldState`] entity (`.bind(&state)`). While the user edits, the field owns the
-//! text: a value the app feeds back equals what the field holds, so nothing is set, and an app
-//! write during IME composition waits until it ends (ARCHITECTURE.md 3.13).
+//! text: a value the app feeds back equals what the field held at the edit it answers, so nothing is
+//! set. Another one goes under what was typed after that edit, and one that comes while an input method
+//! composes waits until that ends (ARCHITECTURE.md 3.13).
 
+use std::any::Any;
 use std::rc::Rc;
 
 use nd_ui::prelude::*;
 use nd_ui::semantics::{Response, SemanticAction, Semantics, WidgetSemantics};
 use nd_ui::{DispatchProps, EntityId, Key, Role, StyleRefinement, Styler, TextStyler, deferred};
 
+use super::edits::{EditNumber, FieldText, heard};
 use super::guard;
 use crate::icon::Icon;
 
@@ -19,13 +22,97 @@ use crate::icon::Icon;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextChanged {
     pub text: SharedString,
+    /// For the [`FieldText`] that takes the edit.
+    pub number: EditNumber,
+    /// The app's own text that the field had by then, for the same.
+    pub write: u64,
 }
 
-/// Return in a single-line field (or the search field's search action).
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl TextChanged {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self { text: text.into(), number: EditNumber::next(), write: u64::MAX }
+    }
+}
+
+/// Return in a single-line field (or the search field's search action), or [`Window::submit_id`]: the text
+/// as it was then, and what goes with it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TextSubmitted {
     pub text: SharedString,
+    /// The area's [`draft`](TextArea::draft) when the user submitted.
+    pub draft: DraftId,
+    /// Files and pictures that were pasted before, and that the area's text does not say the app has
+    /// ([`FieldText::took`]).
+    pub pasted: Vec<Pasted>,
+    /// The app's own text that the field had by then, for [`FieldText::submit`].
+    pub write: u64,
 }
+
+impl TextSubmitted {
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self { text: text.into(), write: u64::MAX, ..Self::default() }
+    }
+}
+
+/// Files or pictures of one paste, as the app was given them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pasted {
+    Files(FilesPasted),
+    Images(ImagesPasted),
+}
+
+impl Pasted {
+    pub fn number(&self) -> EditNumber {
+        match self {
+            Pasted::Files(files) => files.number,
+            Pasted::Images(images) => images.number,
+        }
+    }
+}
+
+/// Which draft a text area's text belongs to. The app gives it another one when it changes what goes with the
+/// text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DraftId(pub u64, pub u64);
+
+/// A submit that does not happen. Each Return and each [`Window::submit_id`] that returned true ends in one of
+/// these or in one [`TextSubmitted`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotSubmitted {
+    pub why: Unsent,
+}
+
+/// Why a message is not sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unsent {
+    /// The app replaced the text or what goes with it.
+    Changed,
+    /// The field is disabled.
+    Disabled,
+    /// The field was taken away.
+    Gone,
+    /// Files that were pasted before it could not be read.
+    FilesUnread,
+    /// What was typed before it needed a copy that the system refused.
+    NotCopied,
+    /// There is nothing to send.
+    Empty,
+}
+
+impl std::fmt::Display for Unsent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Unsent::Changed => "the message changed before it could be sent",
+            Unsent::Disabled => "the message field is disabled",
+            Unsent::Gone => "the message field is gone",
+            Unsent::FilesUnread => "the copied files could not be read",
+            Unsent::NotCopied => "the text could not be copied",
+            Unsent::Empty => "there is nothing to send",
+        })
+    }
+}
+
+impl std::error::Error for Unsent {}
 
 /// A text field's editing ended, by Return or by focus leaving it, with its text: where an
 /// inline rename commits. Escape ends it with [`TextCancelled`] instead.
@@ -65,7 +152,7 @@ pub enum TextEvent {
 /// [`TextFieldState::last_event`] says whether the user or the app made it.
 #[derive(Clone, Debug, Default)]
 pub struct TextFieldState {
-    text: SharedString,
+    text: FieldText,
     placeholder: Option<SharedString>,
     last_event: Option<TextEvent>,
     /// Views that show this state through a bound field; `set_text` re-renders them.
@@ -84,12 +171,12 @@ impl TextFieldState {
 
     /// Starts with `text`, as if the app had set it.
     pub fn with_text(mut self, text: impl Into<SharedString>) -> Self {
-        self.text = text.into();
+        self.text.set(text);
         self
     }
 
     pub fn text(&self) -> &SharedString {
-        &self.text
+        self.text.text()
     }
 
     pub fn placeholder_text(&self) -> Option<&SharedString> {
@@ -103,7 +190,7 @@ impl TextFieldState {
     /// Replaces the text from the app. A field showing it takes the new text unless the user is
     /// composing with an input method, in which case it lands when composition ends.
     pub fn set_text(&mut self, text: impl Into<SharedString>, _window: &mut Window, cx: &mut Context<Self>) {
-        self.text = text.into();
+        self.text.set(text);
         self.last_event = Some(TextEvent::Replaced);
         self.changed(cx);
     }
@@ -115,9 +202,9 @@ impl TextFieldState {
         }
     }
 
-    fn record(&mut self, text: Option<SharedString>, event: TextEvent, cx: &mut Context<Self>) {
-        if let Some(text) = text {
-            self.text = text;
+    fn record(&mut self, edit: Option<&TextChanged>, event: TextEvent, cx: &mut Context<Self>) {
+        if let Some(edit) = edit {
+            self.text.apply(edit);
         }
         self.last_event = Some(event);
         self.changed(cx);
@@ -143,7 +230,7 @@ pub struct FieldIcon {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextFieldProps {
-    pub text: SharedString,
+    pub text: FieldText,
     pub placeholder: Option<SharedString>,
     pub field: FieldStyle,
     pub leading: Option<FieldIcon>,
@@ -163,7 +250,7 @@ pub struct TextFieldProps {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextAreaProps {
-    pub text: SharedString,
+    pub text: FieldText,
     pub placeholder: Option<SharedString>,
     pub editable: bool,
     /// Lines of height the area asks for before the app's style sizes it.
@@ -177,6 +264,8 @@ pub struct TextAreaProps {
     pub accepts_media: bool,
     /// Pasted files arrive as [`FilesPasted`] instead of as text.
     pub takes_files: bool,
+    /// What the text belongs to ([`TextArea::draft`]).
+    pub draft: DraftId,
     /// Opens the emoji picker at the caret each time it changes: the platform's (the Character
     /// Viewer, the Windows emoji panel) or, where there is none, nd's own. The chosen emoji goes
     /// in at the caret.
@@ -214,10 +303,17 @@ impl std::fmt::Debug for PastedImage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImagesPasted {
     pub images: Vec<PastedImage>,
+    /// For the [`FieldText`] of the draft that takes them ([`FieldText::took`]).
+    pub number: EditNumber,
 }
 
-/// Files dropped into a text area that accepts media. On the AppKit backend also pasted ones, where
-/// the area does not take them as [`FilesPasted`].
+impl ImagesPasted {
+    pub fn new(images: Vec<PastedImage>) -> Self {
+        Self { images, number: EditNumber::next() }
+    }
+}
+
+/// Files dropped into a text area that accepts media.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilesDropped {
     pub paths: Vec<std::path::PathBuf>,
@@ -229,6 +325,14 @@ pub struct FilesDropped {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilesPasted {
     pub files: Result<Vec<std::path::PathBuf>, FilesUnread>,
+    /// For the [`FieldText`] of the draft that takes them ([`FieldText::took`]).
+    pub number: EditNumber,
+}
+
+impl FilesPasted {
+    pub fn new(files: Result<Vec<std::path::PathBuf>, FilesUnread>) -> Self {
+        Self { files, number: EditNumber::next() }
+    }
 }
 
 /// The clipboard has files, or could have, and they were not all read: the application they were copied
@@ -248,7 +352,7 @@ impl std::error::Error for FilesUnread {}
 /// suggestion fills it and fires [`SelectChanged`](super::SelectChanged) as well.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComboBoxProps {
-    pub text: SharedString,
+    pub text: FieldText,
     pub options: Vec<SharedString>,
     pub placeholder: Option<SharedString>,
     pub editable: bool,
@@ -270,7 +374,7 @@ pub struct TextAreaKind;
 
 /// Props of a text-entry widget, for the builder they share.
 pub trait TextProps: WidgetSemantics + Clone {
-    fn text_mut(&mut self) -> &mut SharedString;
+    fn text_mut(&mut self) -> &mut FieldText;
     fn placeholder_mut(&mut self) -> &mut Option<SharedString>;
     fn style_mut(&mut self) -> &mut StyleRefinement;
     fn enabled_mut(&mut self) -> &mut bool;
@@ -282,7 +386,7 @@ pub trait TextProps: WidgetSemantics + Clone {
 macro_rules! text_props {
     ($props:ty) => {
         impl TextProps for $props {
-            fn text_mut(&mut self) -> &mut SharedString {
+            fn text_mut(&mut self) -> &mut FieldText {
                 &mut self.text
             }
             fn placeholder_mut(&mut self) -> &mut Option<SharedString> {
@@ -323,7 +427,16 @@ fn respond_text(text: &str, enabled: bool, editable: bool, action: &SemanticActi
     if !editable {
         return Some(super::not_taken("the field is read-only"));
     }
-    Some(Ok(Box::new(TextChanged { text: next.into() })))
+    Some(Ok(Box::new(TextChanged::new(next))))
+}
+
+fn submit_text(text: &FieldText, enabled: bool, draft: DraftId) -> Option<Box<dyn Any>> {
+    Some(match enabled {
+        true => {
+            Box::new(TextSubmitted { text: text.to_string().into(), draft, write: text.writes(), pasted: Vec::new() })
+        }
+        false => Box::new(NotSubmitted { why: Unsent::Disabled }),
+    })
 }
 
 impl WidgetSemantics for TextFieldProps {
@@ -342,6 +455,10 @@ impl WidgetSemantics for TextFieldProps {
     fn respond(&self, action: &SemanticAction) -> Option<Response> {
         respond_text(&self.text, self.enabled, self.editable, action)
     }
+
+    fn submit(&self) -> Option<Box<dyn Any>> {
+        submit_text(&self.text, self.enabled, DraftId::default())
+    }
 }
 
 impl WidgetSemantics for TextAreaProps {
@@ -355,6 +472,10 @@ impl WidgetSemantics for TextAreaProps {
 
     fn respond(&self, action: &SemanticAction) -> Option<Response> {
         respond_text(&self.text, self.enabled, self.editable, action)
+    }
+
+    fn submit(&self) -> Option<Box<dyn Any>> {
+        submit_text(&self.text, self.enabled, self.draft)
     }
 }
 
@@ -370,6 +491,10 @@ impl WidgetSemantics for ComboBoxProps {
     fn respond(&self, action: &SemanticAction) -> Option<Response> {
         respond_text(&self.text, self.enabled, self.editable, action)
     }
+
+    fn submit(&self) -> Option<Box<dyn Any>> {
+        submit_text(&self.text, self.enabled, DraftId::default())
+    }
 }
 
 type Handler<E> = Rc<dyn Fn(&E, &mut Window, &mut App)>;
@@ -380,6 +505,7 @@ pub struct TextInput<P: TextProps> {
     bound: Option<Entity<TextFieldState>>,
     on_change: Option<Handler<TextChanged>>,
     on_submit: Option<Handler<TextSubmitted>>,
+    on_not_submitted: Option<Handler<NotSubmitted>>,
     on_icon: Option<Handler<FieldIconClicked>>,
 }
 
@@ -389,7 +515,7 @@ pub type ComboBox = TextInput<ComboBoxProps>;
 
 fn field(id: impl Into<SharedString>, style: FieldStyle) -> TextField {
     let props = TextFieldProps {
-        text: SharedString::default(),
+        text: SharedString::default().into(),
         placeholder: None,
         field: style,
         leading: None,
@@ -423,7 +549,7 @@ pub fn search_field(id: impl Into<SharedString>, state: &Entity<TextFieldState>)
 /// Multi-line text, scrolling inside its frame.
 pub fn text_area(id: impl Into<SharedString>) -> TextArea {
     let props = TextAreaProps {
-        text: SharedString::default(),
+        text: SharedString::default().into(),
         placeholder: None,
         editable: true,
         min_lines: 3,
@@ -431,6 +557,7 @@ pub fn text_area(id: impl Into<SharedString>) -> TextArea {
         submit_on_return: false,
         accepts_media: false,
         takes_files: false,
+        draft: DraftId::default(),
         emoji_picker: 0,
         trailing_room: 0.,
         styles: None,
@@ -447,7 +574,7 @@ pub fn text_area(id: impl Into<SharedString>) -> TextArea {
 /// A text field with suggestions.
 pub fn combo_box(id: impl Into<SharedString>, options: impl IntoIterator<Item = impl Into<SharedString>>) -> ComboBox {
     let props = ComboBoxProps {
-        text: SharedString::default(),
+        text: SharedString::default().into(),
         options: options.into_iter().map(Into::into).collect(),
         placeholder: None,
         editable: true,
@@ -462,12 +589,12 @@ pub fn combo_box(id: impl Into<SharedString>, options: impl IntoIterator<Item = 
 
 impl<P: TextProps> TextInput<P> {
     fn new(element: NativeElement<P>) -> Self {
-        Self { element, bound: None, on_change: None, on_submit: None, on_icon: None }
+        Self { element, bound: None, on_change: None, on_submit: None, on_not_submitted: None, on_icon: None }
     }
 
-    /// The controlled text.
-    pub fn text(mut self, text: impl Into<SharedString>) -> Self {
-        *self.element.props_mut().text_mut() = text.into();
+    /// The controlled text: a string, or a [`FieldText`] in an app that answers an edit later or refuses it.
+    pub fn text(mut self, text: impl Into<FieldText>) -> Self {
+        *self.element.props_mut().text_mut() = text.into().rendered();
         self
     }
 
@@ -514,24 +641,31 @@ impl<P: TextProps> TextInput<P> {
         self
     }
 
+    /// A submit does not happen, and why. A field that is taken away still says so.
+    pub fn on_not_submitted(mut self, f: impl Fn(&NotSubmitted, &mut Window, &mut App) + 'static) -> Self {
+        self.on_not_submitted = Some(Rc::new(f));
+        self
+    }
+
     pub fn props(&self) -> &P {
         self.element.props()
     }
 
     fn finish(self, state: Option<Entity<TextFieldState>>) -> AnyElement {
-        let Self { mut element, on_change, on_submit, on_icon, .. } = self;
+        let Self { mut element, on_change, on_submit, on_not_submitted, on_icon, .. } = self;
         let style = element.style().clone();
         *element.props_mut().style_mut() = style;
         let changed_state = state.clone();
         element = element.on(move |e: &TextChanged, window, cx| {
+            heard(e.number);
             if let Some(state) = &changed_state {
-                state.update(cx, |s, cx| s.record(Some(e.text.clone()), TextEvent::Edited, cx));
+                state.update(cx, |s, cx| s.record(Some(e), TextEvent::Edited, cx));
             }
             if let Some(f) = &on_change {
                 f(e, window, cx);
             }
         });
-        element = element.on(move |e: &TextSubmitted, window, cx| {
+        element = element.on_last(move |e: &TextSubmitted, window, cx| {
             if let Some(state) = &state {
                 state.update(cx, |s, cx| s.record(None, TextEvent::Submitted, cx));
             }
@@ -539,6 +673,9 @@ impl<P: TextProps> TextInput<P> {
                 f(e, window, cx);
             }
         });
+        if let Some(f) = on_not_submitted {
+            element = element.on_last(move |e: &NotSubmitted, window, cx| f(e, window, cx));
+        }
         if let Some(f) = on_icon {
             element = element.on(move |e: &FieldIconClicked, window, cx| f(e, window, cx));
         }
@@ -667,7 +804,17 @@ impl TextArea {
     }
 
     pub fn on_images(mut self, f: impl Fn(&ImagesPasted, &mut Window, &mut App) + 'static) -> Self {
-        self.element = self.element.on(f);
+        self.element = self.element.on(move |e: &ImagesPasted, window, cx| {
+            heard(e.number);
+            f(e, window, cx);
+        });
+        self
+    }
+
+    /// Says which draft the text belongs to, for an area whose message has more than its text. A submit that
+    /// waits for a paste is for the draft it was made in: with another one here it does not happen.
+    pub fn draft(mut self, draft: DraftId) -> Self {
+        self.element.props_mut().draft = draft;
         self
     }
 
@@ -680,13 +827,17 @@ impl TextArea {
     /// clipboard's owner still has to answer waits for it, Return included, so a message is
     /// submitted after its files have arrived. If they cannot be read, the event says so, and a
     /// submit that waited does not happen: the text stays for the user to send again. Nor does it when
-    /// the app replaces the text or disables the field before the files are there.
+    /// the app replaces the text or the [`draft`](Self::draft), disables the field or takes it away before the
+    /// files are there. [`on_not_submitted`](TextInput::on_not_submitted) says which.
     ///
     /// A field that is gone by then takes nothing. Give the field of each conversation an id of its
     /// own, or files pasted in one can arrive in the next.
     pub fn on_paste_files(mut self, f: impl Fn(&FilesPasted, &mut Window, &mut App) + 'static) -> Self {
         self.element.props_mut().takes_files = true;
-        self.element = self.element.on(f);
+        self.element = self.element.on(move |e: &FilesPasted, window, cx| {
+            heard(e.number);
+            f(e, window, cx);
+        });
         self
     }
 }

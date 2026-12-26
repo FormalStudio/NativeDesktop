@@ -58,7 +58,7 @@ pub fn read_text(cx: &mut App, done: impl FnOnce(Option<String>, &mut App) + 'st
 /// cannot be read makes the whole an error. Pasting is for the fields themselves
 /// ([`TextArea::on_paste_files`](nd_components::forms::TextArea::on_paste_files)).
 pub fn read(cx: &mut App, done: impl FnOnce(Result<Contents, Unread>, &mut App) + 'static) {
-    #[cfg(any(not(target_os = "macos"), feature = "gpui"))]
+    #[cfg(not(target_os = "macos"))]
     if let Some(backend) = cx.backend_as::<crate::gpui_backend::GpuiBackend>() {
         backend.read_clipboard(move |read, cx| done(read.map_err(|_| Unread).and_then(contents), cx));
         return;
@@ -69,7 +69,7 @@ pub fn read(cx: &mut App, done: impl FnOnce(Result<Contents, Unread>, &mut App) 
     done(Ok(Contents::default()), cx)
 }
 
-#[cfg(any(not(target_os = "macos"), feature = "gpui"))]
+#[cfg(not(target_os = "macos"))]
 fn contents(item: Option<nd_gpui::gpui::ClipboardItem>) -> Result<Contents, Unread> {
     use nd_gpui::gpui::ClipboardEntry;
 
@@ -86,6 +86,19 @@ fn contents(item: Option<nd_gpui::gpui::ClipboardItem>) -> Result<Contents, Unre
         }
     }
     Ok(contents)
+}
+
+/// GPUI's fields on macOS: its own clipboard leaves out a file that it cannot read.
+#[cfg(all(target_os = "macos", feature = "gpui"))]
+pub(crate) struct MacHooks;
+
+#[cfg(all(target_os = "macos", feature = "gpui"))]
+impl crate::gpui_backend::OsHooks for MacHooks {
+    fn app_started(&self, cx: &mut nd_gpui::gpui::App) {
+        use nd_backend_appkit::objc2_app_kit::NSPasteboard;
+        let read = || nd_backend_appkit::pasteboard_files(&NSPasteboard::generalPasteboard());
+        cx.set_global(crate::gpui_backend::ClipboardFiles(read));
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -142,7 +155,7 @@ mod mac {
     }
 }
 
-#[cfg(all(test, any(not(target_os = "macos"), feature = "gpui")))]
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use nd_gpui::gpui::{ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat};
 

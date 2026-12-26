@@ -8,8 +8,10 @@
 //! files become attachments instead of text.
 //!
 //! The app owns a [`Draft`] and hands every [`ComposerEvent`] to [`Draft::apply`], which keeps
-//! the text and attachments and returns the [`Outgoing`] message when the user sends.
+//! the text and attachments and returns the [`Outgoing`] message when the user sends, or why it
+//! cannot go. That may be long after the event: what the user typed since stays.
 
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -21,8 +23,8 @@ use super::image::image;
 use super::pipeline::{ImageSource, fnv1a_bytes};
 use crate::controls::{ButtonExt, icon_button};
 use crate::forms::{
-    FilesDropped, FilesPasted, FilesUnread, ImagesPasted, LabelTone, PastedImage, TextChanged, TextStyle,
-    TextSubmitted, label, text_area,
+    DraftId, EditNumber, FieldText, FilesDropped, FilesPasted, FilesUnread, ImagesPasted, LabelTone, NotSubmitted,
+    Pasted, PastedImage, TextChanged, TextStyle, TextSubmitted, Unsent, label, next_number, text_area,
 };
 use crate::icon::Icon;
 
@@ -89,28 +91,120 @@ impl Attachment {
 /// What the user did in the composer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComposerEvent {
-    Edited(SharedString),
-    /// The message is to go: Return or the send button, with the text the field had then. What was
-    /// pasted before is in the draft by now. Without that, or in a draft the app has replaced or
-    /// disabled meanwhile, it does not come.
-    Send(SharedString),
+    Edited(TextChanged),
+    /// The message is to go: Return or the send button, with the text the field had then and what was
+    /// attached. A paste that was still under way is part of it.
+    Send(Message),
+    /// Instead of [`Self::Send`]: it does not go, and why. Each Return and each click ends in one of the two.
+    NotSent(Unsent),
     /// The attach button: the app shows its file picker and calls [`Draft::attach`].
     Attach,
     EmojiPicker,
     Remove(SharedString),
-    Images(Vec<PastedImage>),
+    /// Files or pictures were pasted.
+    Pasted(Pasted),
+    /// Files were dropped.
     Files(Vec<PathBuf>),
-    /// Files were pasted that could not be read, for the app to say. A send that waited for them
-    /// does not happen.
+    /// Files were pasted that could not be read, for the app to say. A send that waited for them ends in
+    /// [`Self::NotSent`].
     FilesUnread,
+}
+
+/// A message as it was when the user sent it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub text: SharedString,
+    pub attachments: Vec<Attachment>,
+    draft: DraftId,
+}
+
+/// What goes with a message, read as a slice.
+#[derive(Clone, Debug)]
+pub struct Attachments {
+    files: Vec<Attachment>,
+    /// Another one with every change of the app's or the user's, but not with a paste: a message that waits
+    /// for that is still the same.
+    change: u64,
+}
+
+impl Default for Attachments {
+    fn default() -> Self {
+        Self { files: Vec::new(), change: next_number() }
+    }
+}
+
+impl PartialEq for Attachments {
+    fn eq(&self, other: &Self) -> bool {
+        self.files == other.files
+    }
+}
+
+impl Deref for Attachments {
+    type Target = [Attachment];
+
+    fn deref(&self) -> &[Attachment] {
+        &self.files
+    }
+}
+
+impl<'a> IntoIterator for &'a Attachments {
+    type Item = &'a Attachment;
+    type IntoIter = std::slice::Iter<'a, Attachment>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.files.iter()
+    }
+}
+
+impl From<Vec<Attachment>> for Attachments {
+    fn from(files: Vec<Attachment>) -> Self {
+        Self { files, ..Self::default() }
+    }
+}
+
+impl Attachments {
+    pub fn push(&mut self, attachment: Attachment) {
+        self.files.push(attachment);
+        self.change = next_number();
+    }
+
+    pub fn retain(&mut self, keep: impl FnMut(&Attachment) -> bool) {
+        let before = self.files.len();
+        self.files.retain(keep);
+        if self.files.len() != before {
+            self.change = next_number();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.retain(|_| false);
+    }
+}
+
+/// What a paste stages. Its ids come from its number, so the draft and a message that is sent before the app
+/// got to the paste name them alike.
+fn staged(pasted: &Pasted) -> Vec<Attachment> {
+    let id = |at: usize| format!("pasted-{}-{at}", pasted.number());
+    match pasted {
+        Pasted::Files(FilesPasted { files: Ok(paths), .. }) => {
+            paths.iter().enumerate().map(|(at, path)| Attachment::file(id(at), path.clone())).collect()
+        }
+        Pasted::Files(FilesPasted { files: Err(FilesUnread), .. }) => Vec::new(),
+        Pasted::Images(pasted) => {
+            pasted.images.iter().enumerate().map(|(at, image)| Attachment::image(id(at), image)).collect()
+        }
+    }
 }
 
 /// The message being written: text, staged attachments, and the emoji picker request.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Draft {
-    pub text: SharedString,
-    pub attachments: Vec<Attachment>,
+    pub text: FieldText,
+    pub attachments: Attachments,
     pub emoji_requests: u64,
+    /// The last edit and the last paste that were applied, also when the text is another one since.
+    seen: EditNumber,
+    taken: EditNumber,
     next_id: u64,
 }
 
@@ -127,6 +221,11 @@ impl Draft {
         !self.text.trim().is_empty() || !self.attachments.is_empty()
     }
 
+    /// Another one after every change that is not the user's typing or a paste.
+    fn draft(&self) -> DraftId {
+        DraftId(self.text.writes(), self.attachments.change)
+    }
+
     fn id(&mut self) -> SharedString {
         self.next_id += 1;
         format!("attachment-{}", self.next_id).into()
@@ -137,31 +236,38 @@ impl Draft {
         self.attachments.push(Attachment::file(id, path));
     }
 
-    /// Applies `event`; returns the message when it sends one, and clears the draft then.
-    pub fn apply(&mut self, event: &ComposerEvent) -> Option<Outgoing> {
+    /// Applies `event`. When the user sends, returns the message and clears the draft, or returns why it
+    /// does not go and leaves the draft.
+    ///
+    /// An app that makes something else of what is typed calls [`FieldText::answer`] on the text after this.
+    pub fn apply(&mut self, event: &ComposerEvent) -> Option<Result<Outgoing, Unsent>> {
         match event {
-            ComposerEvent::Edited(text) => self.text = text.clone(),
-            ComposerEvent::Send(text) => {
-                // Another text is another draft, put in place since the user sent.
-                if self.text != *text || !self.can_send() {
-                    return None;
+            ComposerEvent::Edited(edit) => {
+                self.text = self.text.seen_to(self.seen, self.taken);
+                self.text.apply(edit);
+                self.seen = self.text.seen();
+            }
+            ComposerEvent::Send(message) if message.draft != self.draft() => return Some(Err(Unsent::Changed)),
+            ComposerEvent::Send(message) => {
+                let text = message.text.trim();
+                if text.is_empty() && message.attachments.is_empty() {
+                    return Some(Err(Unsent::Empty));
                 }
-                let text = self.text.trim();
                 let out = Outgoing {
                     text: (!text.is_empty()).then(|| SharedString::from(text.to_owned())),
-                    attachments: std::mem::take(&mut self.attachments),
+                    attachments: message.attachments.clone(),
                 };
-                self.text = SharedString::default();
-                return Some(out);
+                self.text.set("");
+                self.attachments = Attachments::default();
+                return Some(Ok(out));
             }
+            ComposerEvent::NotSent(why) => return Some(Err(*why)),
             ComposerEvent::Attach | ComposerEvent::FilesUnread => {}
             ComposerEvent::EmojiPicker => self.emoji_requests += 1,
             ComposerEvent::Remove(id) => self.attachments.retain(|a| &a.id != id),
-            ComposerEvent::Images(images) => {
-                for pasted in images {
-                    let id = self.id();
-                    self.attachments.push(Attachment::image(id, pasted));
-                }
+            ComposerEvent::Pasted(pasted) => {
+                self.attachments.files.extend(staged(pasted));
+                self.taken = self.taken.max(pasted.number());
             }
             ComposerEvent::Files(paths) => {
                 for path in paths {
@@ -294,9 +400,18 @@ impl IntoElement for Composer {
         });
         let field = {
             let (edit, submit, images, files) = (emit.clone(), emit.clone(), emit.clone(), emit.clone());
-            let pasted = emit.clone();
+            let (pasted, unsent) = (emit.clone(), emit.clone());
+            let attached = draft.clone();
+            let submitted = move |e: &TextSubmitted| {
+                if e.draft != attached.draft() {
+                    return ComposerEvent::NotSent(Unsent::Changed);
+                }
+                let more = e.pasted.iter().filter(|pasted| pasted.number() > attached.taken);
+                let attachments = attached.attachments.iter().cloned().chain(more.flat_map(staged)).collect();
+                ComposerEvent::Send(Message { text: e.text.clone(), attachments, draft: e.draft })
+            };
             text_area(child("field"))
-                .text(draft.text.clone())
+                .text(draft.text.seen_to(draft.seen, draft.taken))
                 .placeholder(placeholder.clone())
                 .label(placeholder)
                 .min_lines(1)
@@ -310,13 +425,17 @@ impl IntoElement for Composer {
                     Preset::Adwaita => ADWAITA_RADIUS,
                     _ => COMPOSER_ROW / 2.,
                 }))
-                .on_change(move |e: &TextChanged, w, cx| edit(ComposerEvent::Edited(e.text.clone()), w, cx))
-                .on_submit(move |e: &TextSubmitted, w, cx| submit(ComposerEvent::Send(e.text.clone()), w, cx))
-                .on_images(move |e: &ImagesPasted, w, cx| images(ComposerEvent::Images(e.images.clone()), w, cx))
+                .draft(draft.draft())
+                .on_change(move |e: &TextChanged, w, cx| edit(ComposerEvent::Edited(e.clone()), w, cx))
+                .on_submit(move |e: &TextSubmitted, w, cx| submit(submitted(e), w, cx))
+                .on_not_submitted(move |e: &NotSubmitted, w, cx| unsent(ComposerEvent::NotSent(e.why), w, cx))
+                .on_images(move |e: &ImagesPasted, w, cx| {
+                    images(ComposerEvent::Pasted(Pasted::Images(e.clone())), w, cx)
+                })
                 .on_files(move |e: &FilesDropped, w, cx| files(ComposerEvent::Files(e.paths.clone()), w, cx))
                 .on_paste_files(move |e: &FilesPasted, w, cx| {
                     let event = match &e.files {
-                        Ok(paths) => ComposerEvent::Files(paths.clone()),
+                        Ok(_) => ComposerEvent::Pasted(Pasted::Files(e.clone())),
                         Err(FilesUnread) => ComposerEvent::FilesUnread,
                     };
                     pasted(event, w, cx);
@@ -361,7 +480,10 @@ impl IntoElement for Composer {
             .tooltip(send_tooltip)
             .on_click({
                 let field = child("field");
-                move |_, w, cx| w.submit_id(cx, &field)
+                move |_, w, cx| {
+                    // The button is drawn with the field, which answers.
+                    w.submit_id(cx, &field);
+                }
             })
         });
         // Messages' bar: 9 pt between the plus button, the field and the emoji button.

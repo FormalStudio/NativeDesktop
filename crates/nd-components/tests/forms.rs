@@ -63,7 +63,7 @@ fn text_field_reports_kind_props_and_semantics() {
 
     rig.emit("name", FieldIconClicked { edge: IconEdge::Trailing });
     assert_eq!(rig.state().icon_clicks, [IconEdge::Trailing]);
-    rig.emit("name", TextSubmitted { text: "Ada".into() });
+    rig.emit("name", TextSubmitted::new("Ada"));
     assert_eq!(rig.state().submits, ["Ada"]);
 }
 
@@ -71,13 +71,13 @@ fn text_field_reports_kind_props_and_semantics() {
 fn text_field_edit_round_trips_with_one_update_and_feeding_back_changes_nothing() {
     let mut rig = Rig::new(Text::default(), text_view);
     rig.fresh();
-    rig.emit("name", TextChanged { text: "Grace".into() });
+    rig.emit("name", TextChanged::new("Grace"));
     assert_eq!(rig.state().text, "Grace");
     assert_eq!(rig.updates("name"), 1, "the new text reaches the backend once");
     assert_eq!(rig.sem("name").value.as_deref(), Some("Grace"));
 
     rig.fresh();
-    rig.emit("name", TextChanged { text: "Grace".into() });
+    rig.emit("name", TextChanged::new("Grace"));
     assert_eq!(rig.state().changes, 2, "the handler ran again");
     assert_eq!(rig.all_updates(), 0, "an equal value fed back sets nothing");
     rig.rerender();
@@ -93,6 +93,37 @@ fn text_field_set_value_and_type_come_through_respond() {
     assert_eq!(rig.state().text, "xyz");
     assert_eq!(rig.sem("name").value.as_deref(), Some("xyz"));
     assert!(matches!(rig.perform("name", SemanticAction::Click), Err(ActionError::Unsupported(_))));
+}
+
+#[test]
+fn the_app_submits_a_field_and_hears_of_it_once() {
+    #[derive(Default)]
+    struct Heard {
+        off: bool,
+        sent: Vec<String>,
+        unsent: Vec<Unsent>,
+    }
+    fn view(s: &Heard, cx: &mut Context<Host<Heard>>) -> AnyElement {
+        let field = text_field("name").text("Ada").disabled(s.off);
+        v_flex()
+            .child(
+                field
+                    .on_submit(cx.listener(|h, e: &TextSubmitted, _, _| h.s.sent.push(e.text.to_string())))
+                    .on_not_submitted(cx.listener(|h, e: &NotSubmitted, _, _| h.s.unsent.push(e.why))),
+            )
+            .child(button("no-field", "Go"))
+            .into_any_element()
+    }
+    let mut rig = Rig::new(Heard::default(), view);
+    let window = rig.win.id();
+    assert!(rig.cx.submit_id(window, "name"));
+    rig.cx.run_until_idle();
+    assert_eq!((&*rig.state().sent, &*rig.state().unsent), (&["Ada".to_owned()][..], &[][..]));
+    rig.mutate(|s| s.off = true);
+    assert!(rig.cx.submit_id(window, "name"));
+    rig.cx.run_until_idle();
+    assert_eq!((rig.state().sent.len(), &*rig.state().unsent), (1, &[Unsent::Disabled][..]));
+    assert!(!rig.cx.submit_id(window, "no-field") && !rig.cx.submit_id(window, "nothing"));
 }
 
 #[test]
@@ -160,7 +191,7 @@ fn text_area_takes_several_lines() {
     rig.set_value("notes", "one\ntwo").unwrap();
     assert_eq!(rig.state().text, "one\ntwo");
     rig.fresh();
-    rig.emit("notes", TextChanged { text: "one\ntwo".into() });
+    rig.emit("notes", TextChanged::new("one\ntwo"));
     assert_eq!(rig.all_updates(), 0);
 }
 
@@ -208,7 +239,7 @@ fn markdown_editor_is_a_bound_styled_area_in_a_column() {
     let rig = Rig::new(Text::default(), styled_view);
     assert!(rig.kind_is::<TextAreaKind>("md"));
     let props = rig.props::<TextAreaProps>("md");
-    assert_eq!(props.text.as_ref(), "# Title");
+    assert_eq!(props.text, "# Title");
     assert_eq!(props.max_measure, Some(nd_components::markdown::MEASURE));
     assert!(props.borderless, "a markdown editor takes the borderless style");
     let body = props.style.text.font_size.unwrap_or_else(|| panic!("the editor sets its text size"));
@@ -286,7 +317,7 @@ fn combo_box_fills_its_text_and_reports_the_pick() {
     assert_eq!(rig.sem("tz").role, Role::ComboBox);
     assert_eq!(rig.sem("tz").placeholder.as_deref(), Some("Time zone"));
 
-    rig.emit("tz", TextChanged { text: "Europe/Madrid".into() });
+    rig.emit("tz", TextChanged::new("Europe/Madrid"));
     rig.emit("tz", SelectChanged { index: 1 });
     assert_eq!((rig.state().text.as_str(), rig.state().picked), ("Europe/Madrid", Some(1)));
     assert_eq!(rig.sem("tz").value.as_deref(), Some("Europe/Madrid"));
@@ -319,14 +350,14 @@ fn bound_fields_read_the_entity_and_edits_update_it() {
     assert_eq!((find.role, find.placeholder.as_deref()), (Role::SearchBox, Some("Search notes")));
     assert_eq!(rig.props::<TextFieldProps>("find").field, FieldStyle::Search);
 
-    rig.emit("find", TextChanged { text: "rust".into() });
+    rig.emit("find", TextChanged::new("rust"));
     let state = rig.state().clone();
     assert_eq!(state.read(&rig.cx).text().as_ref(), "rust");
     assert_eq!(state.read(&rig.cx).last_event(), Some(TextEvent::Edited));
     assert_eq!(rig.sem("find").value.as_deref(), Some("rust"));
     assert_eq!(rig.sem("plain").value.as_deref(), Some("rust"), "every field bound to the entity follows it");
 
-    rig.emit("find", TextSubmitted { text: "rust".into() });
+    rig.emit("find", TextSubmitted::new("rust"));
     assert_eq!(state.read(&rig.cx).last_event(), Some(TextEvent::Submitted));
     assert_eq!(state.read(&rig.cx).text().as_ref(), "rust", "submitting keeps the text");
 }
@@ -334,7 +365,7 @@ fn bound_fields_read_the_entity_and_edits_update_it() {
 #[test]
 fn set_text_records_replaced_and_reaches_the_field() {
     let mut rig = bound_rig(TextFieldState::default());
-    rig.emit("find", TextChanged { text: "draft".into() });
+    rig.emit("find", TextChanged::new("draft"));
     assert_eq!(rig.sem("find").value.as_deref(), Some("draft"));
     rig.perform("reset", SemanticAction::Click).unwrap();
     let state = rig.state().clone();

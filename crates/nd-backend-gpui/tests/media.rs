@@ -207,7 +207,10 @@ impl Render for Board {
             .child(composer("composer", &self.draft).on_event(on!(
                 cx,
                 ComposerEvent,
-                |this, e| format!("composer:{e:?}"),
+                |this, e| match e {
+                    ComposerEvent::Edited(e) => format!("composer:Edited({:?})", e.text),
+                    e => format!("composer:{e:?}"),
+                },
                 this.draft.apply(e)
             )))
             .child(

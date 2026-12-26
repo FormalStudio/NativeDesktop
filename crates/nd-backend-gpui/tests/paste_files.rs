@@ -57,9 +57,13 @@ impl Chat {
         let draft = self.draft.as_ref().expect("a draft");
         let composer = composer("chat", draft).disabled(self.disabled);
         let composer = composer.on_event(cx.listener(|this, e: &ComposerEvent, _, cx| {
-            if let Some(sent) = this.draft.as_mut().and_then(|draft| draft.apply(e)) {
-                let text = sent.text.unwrap_or_default();
-                this.log.borrow_mut().push(format!("sent {text} with {}", sent.attachments.len()));
+            match this.draft.as_mut().and_then(|draft| draft.apply(e)) {
+                Some(Ok(sent)) => {
+                    let text = sent.text.unwrap_or_default();
+                    this.log.borrow_mut().push(format!("sent {text} with {}", sent.attachments.len()));
+                }
+                Some(Err(why)) => this.log.borrow_mut().push(format!("{why:?}")),
+                None => {}
             }
             cx.notify();
         }));
@@ -88,6 +92,9 @@ impl Render for Chat {
                     this.log.borrow_mut().push(format!("{:?}", e.files));
                 }))
             })
+            .on_not_submitted(
+                cx.listener(|this, e: &NotSubmitted, _, _| this.log.borrow_mut().push(format!("{:?}", e.why))),
+            )
             .on_submit(cx.listener(|this, e: &TextSubmitted, _, cx| {
                 this.log.borrow_mut().push(format!("sent {}", e.text));
                 this.text = "".into();
@@ -137,6 +144,9 @@ impl Bench {
         let (window, chat) = opened.take().expect("the window");
         until(cx, "the first picture", || (1..200).any(|id| compositor.surface(id).pictures > 0)).await;
         let bench = Self { compositor, cx: cx.clone(), host, window, chat, log };
+        bench.compositor.add_keyboard();
+        until(cx, "the keyboard and the input method", || bench.compositor.takes_text()).await;
+        bench.compositor.us_layout();
         bench.compositor.focus();
         bench.settle().await;
         bench.click();
@@ -147,7 +157,8 @@ impl Bench {
     /// Gives the field the focus.
     fn click(&self) {
         let place = self.host.read(|app| {
-            let field = if self.chat.read(app).draft.is_some() { "chat.field" } else { "first" };
+            let chat = self.chat.read(app);
+            let field = if chat.draft.is_some() { "chat.field" } else { &*chat.id };
             let tree = app.semantic_tree();
             tree.nodes().find(|(_, node)| node.test_id.as_deref() == Some(field)).and_then(|(_, node)| node.bounds)
         });
@@ -183,15 +194,23 @@ impl Bench {
 
     /// Presses and lets go of a key on the compositor's keyboard, where the input method sees it.
     fn tap(&self, key: u32, control: bool) {
-        self.compositor.key(key, true, control);
-        self.compositor.key(key, false, false);
+        self.compositor.hold_key(key, true, control);
+        self.compositor.hold_key(key, false, false);
+    }
+
+    /// The input method shows `text` as composed, or commits it.
+    fn compose(&self, text: &'static str, commit: bool) {
+        self.compositor.compose(move |input| match commit {
+            true => input.commit_string(Some(text.into())),
+            false => input.preedit_string(Some(text.into()), 0, 0),
+        });
     }
 
     /// Holds a key down for so long.
     async fn hold(&self, key: u32, control: bool, time: Duration) {
-        self.compositor.key(key, true, control);
+        self.compositor.hold_key(key, true, control);
         sleep(&self.cx, time).await;
-        self.compositor.key(key, false, false);
+        self.compositor.hold_key(key, false, false);
     }
 
     /// The app's send button.
@@ -250,7 +269,7 @@ impl Bench {
     fn text(&self) -> String {
         self.host.read(|app| {
             let chat = self.chat.read(app);
-            chat.draft.as_ref().map_or(&chat.text, |draft| &draft.text).to_string()
+            chat.draft.as_ref().map_or(&*chat.text, |draft| &*draft.text).to_string()
         })
     }
 
@@ -308,7 +327,7 @@ fn a_message_stays_when_its_files_cannot_be_read() {
         bench.copy(&[(URIS, b"file:///tmp/a", Duration::from_secs(20)), (TEXT, b"/tmp/a", NOW)]).await;
         bench.type_in("hi").await;
         bench.keys(&["ctrl-v", "enter"]);
-        assert_eq!(bench.heard(1).await, ["Err(FilesUnread)"]);
+        assert_eq!(bench.heard(2).await, ["FilesUnread", UNREAD]);
         assert_eq!(bench.text(), "hi");
         bench.keys(&["enter"]);
         assert_eq!(bench.heard(1).await, ["sent hi"]);
@@ -324,13 +343,15 @@ fn files_for_a_field_that_is_gone_go_nowhere() {
         bench.settle().await;
         bench.change(|chat| chat.id = "second".into());
         sleep(&bench.cx, SLOW * 2).await;
-        assert_eq!((bench.log.take(), bench.text()), (vec![], String::new()));
+        assert_eq!((bench.log.take(), bench.text()), (vec!["Gone".to_owned()], "".into()));
 
         // The window can be closed as well.
-        bench.keys(&["ctrl-v"]);
+        bench.click();
+        bench.keys(&["ctrl-v", "enter"]);
+        bench.settle().await;
         bench.cx.update(|cx| bench.host.request_window_close(cx, bench.window));
         sleep(&bench.cx, SLOW * 2).await;
-        assert!(bench.log.take().is_empty());
+        assert_eq!(bench.log.take(), ["Gone"]);
     });
 }
 
@@ -363,13 +384,13 @@ fn a_message_whose_draft_is_gone_is_not_sent() {
         bench.copy(&[(URIS, FILE, SLOW), (TEXT, b"/tmp/a", NOW)]).await;
         bench.send_behind_a_file().await;
         bench.change(|chat| chat.text = "new".into());
-        assert_eq!((bench.heard(1).await, bench.text()), (vec![HEARD.to_owned()], "new".into()));
+        assert_eq!((bench.heard(2).await, bench.text()), (vec!["Changed".to_owned(), HEARD.to_owned()], "new".into()));
 
         bench.clear().await;
         bench.send_behind_a_file().await;
         bench.change(|chat| chat.disabled = true);
         sleep(&bench.cx, SLOW * 2).await;
-        assert!(bench.log.take().is_empty(), "disabled");
+        assert_eq!(bench.log.take(), ["Disabled"]);
         bench.change(|chat| chat.disabled = false);
         bench.settle().await;
         assert_eq!((bench.log.take(), bench.text()), (vec![], "hi".into()), "nor once it is enabled again");
@@ -378,7 +399,11 @@ fn a_message_whose_draft_is_gone_is_not_sent() {
         bench.send_behind_a_file().await;
         bench.change(|chat| chat.takes_files = false);
         sleep(&bench.cx, SLOW * 2).await;
-        assert_eq!((bench.log.take(), bench.text()), (vec![], "hi".into()), "no one hears of the file");
+        assert_eq!(
+            (bench.log.take(), bench.text()),
+            (vec!["Changed".to_owned()], "hi".into()),
+            "no one hears of the file"
+        );
 
         // A Return behind the new text is for that.
         bench.clear().await;
@@ -401,7 +426,8 @@ fn a_message_stays_when_one_of_its_files_cannot_be_read() {
             bench.copy(&[(kind, list, NOW), (TEXT, b"a.pdf", NOW)]).await;
             bench.type_in("hi").await;
             bench.keys(&["ctrl-v", "enter"]);
-            assert_eq!((bench.heard(1).await, bench.text()), (vec![UNREAD.to_owned()], "hi".into()), "{kind}");
+            let heard = vec!["FilesUnread".to_owned(), UNREAD.to_owned()];
+            assert_eq!((bench.heard(2).await, bench.text()), (heard, "hi".into()), "{kind}");
             bench.clear().await;
         }
     });
@@ -459,7 +485,7 @@ fn a_key_that_is_held_down_pastes_files_once() {
 fn composed_text_keeps_its_place_around_a_paste() {
     app("composed_text_keeps_its_place_around_a_paste", async |compositor, cx| {
         let bench = Bench::open(compositor, cx).await;
-        let compose = |text, commit| bench.compositor.compose(text, commit);
+        let compose = |text, commit| bench.compose(text, commit);
         bench.copy(&[(URIS, FILE, SLOW)]).await;
         bench.type_in("hi").await;
         bench.tap(V, true);
@@ -480,7 +506,7 @@ fn composed_text_keeps_its_place_around_a_paste() {
 fn a_submit_during_a_composition_waits_for_its_end() {
     app("a_submit_during_a_composition_waits_for_its_end", async |compositor, cx| {
         let bench = Bench::open(compositor, cx).await;
-        let compose = |text, commit| bench.compositor.compose(text, commit);
+        let compose = |text, commit| bench.compose(text, commit);
         for pastes in [true, false] {
             bench.copy(&[(URIS, FILE, SLOW)]).await;
             bench.type_in("hi").await;
@@ -532,22 +558,28 @@ fn a_composer_sends_a_draft_whole_or_not_at_all() {
         bench.send_behind_a_file().await;
         bench.change(|chat| chat.draft.as_mut().expect("a draft").text = "new".into());
         sleep(&bench.cx, SLOW * 2).await;
-        assert_eq!((bench.log.take(), bench.text(), staged()), (vec![], "new".into(), Some(1)));
+        assert_eq!((bench.log.take(), bench.text(), staged()), (vec!["Changed".to_owned()], "new".into(), Some(1)));
+
+        bench.clear().await;
+        bench.send_behind_a_file().await;
+        bench.change(|chat| chat.draft.as_mut().expect("a draft").attach("/tmp/after"));
+        sleep(&bench.cx, SLOW * 2).await;
+        assert_eq!((bench.log.take(), bench.text(), staged()), (vec!["Changed".to_owned()], "hi".into(), Some(2)));
 
         bench.clear().await;
         bench.send_behind_a_file().await;
         bench.change(|chat| chat.disabled = true);
         sleep(&bench.cx, SLOW * 2).await;
-        assert_eq!((bench.log.take(), bench.text()), (vec![], "hi".into()));
+        assert_eq!((bench.log.take(), bench.text()), (vec!["Disabled".to_owned()], "hi".into()));
 
         bench.clear().await;
         bench.type_in("hi").await;
         bench.keys(&["ctrl-v"]);
-        bench.compositor.compose("kana", false);
+        bench.compose("kana", false);
         bench.settle().await;
         bench.submit();
         bench.settle().await;
-        bench.compositor.compose("\u{304b}\u{306a}", true);
+        bench.compose("\u{304b}\u{306a}", true);
         assert_eq!(bench.heard(1).await, ["sent hi\u{304b}\u{306a} with 1"]);
         assert_eq!(bench.text(), "");
     });

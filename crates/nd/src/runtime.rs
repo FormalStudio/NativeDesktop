@@ -48,12 +48,13 @@ pub mod prelude {
         presentation,
     };
     pub use crate::chrome::{
-        Attachment, Avatar, BubbleSide, ChatBubble, ChatMessage, Composer, ComposerEvent, Draft, FilesDropped,
-        FilesPasted, FilesUnread, Image, ImageFailed, ImageFit, ImageLoaded, ImagesPasted, LyricClicked, LyricLine,
-        Lyrics, LyricsFollowChanged, LyricsView, NowPlaying, Outgoing, PILL, PastedImage, Person, PlaybackClock,
-        PlayerBar, Reaction, RunPosition, SeekBar, SeekPhase, Seeked, Shelf, ShelfArrows, ShelfHandle, ShelfScroll,
-        ShelfScrolled, TransportCommand, TransportLayout, avatar, avatar_group, chat_bubble, chat_row, composer,
-        format_clock, image, image_placeholder, lyrics_view, player_bar, seek_bar, shelf,
+        Attachment, Attachments, Avatar, BubbleSide, ChatBubble, ChatMessage, Composer, ComposerEvent, Draft,
+        FieldText, FilesDropped, FilesPasted, FilesUnread, Image, ImageFailed, ImageFit, ImageLoaded, ImagesPasted,
+        LyricClicked, LyricLine, Lyrics, LyricsFollowChanged, LyricsView, Message, NotSubmitted, NowPlaying, Outgoing,
+        PILL, Pasted, PastedImage, Person, PlaybackClock, PlayerBar, Reaction, RunPosition, SeekBar, SeekPhase, Seeked,
+        Shelf, ShelfArrows, ShelfHandle, ShelfScroll, ShelfScrolled, TransportCommand, TransportLayout, Unsent, avatar,
+        avatar_group, chat_bubble, chat_row, composer, format_clock, image, image_placeholder, lyrics_view, player_bar,
+        seek_bar, shelf,
     };
     pub use crate::chrome::{
         ButtonGroup, Checkbox, CivilDateTime, Clamp, ColorChanged, ColorWell, ComboBox, DateChanged, DatePicker,
@@ -365,7 +366,9 @@ impl Application {
         let hooks = nd_os_web::WebHooks;
         #[cfg(windows)]
         let hooks = nd_os_windows::WindowsHooks::new();
-        #[cfg(not(any(target_os = "linux", target_arch = "wasm32", windows)))]
+        #[cfg(target_os = "macos")]
+        let hooks = crate::clipboard::MacHooks;
+        #[cfg(not(any(target_os = "linux", target_arch = "wasm32", windows, target_os = "macos")))]
         let hooks = crate::gpui_backend::NoOsHooks;
         crate::gpui_backend::run_with(
             hooks,

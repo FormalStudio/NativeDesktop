@@ -11,6 +11,7 @@
 mod choice;
 mod date;
 mod display;
+mod edits;
 mod rows;
 #[cfg(feature = "settings")]
 pub mod settings;
@@ -27,15 +28,17 @@ pub use display::{
     Label, LabelKind, LabelProps, LabelTone, Link, LinkActivated, LinkKind, LinkProps, Progress, ProgressKind,
     ProgressProps, ProgressStyle, TextStyle, label, link, progress, spinner,
 };
+pub(crate) use edits::next_number;
+pub use edits::{Change, EditNumber, Edits, FieldText, Given, Rebased};
 pub use rows::{
     ButtonGroup, Clamp, FormField, RowActivated, SheetLayout, SwitchRow, button_group, clamp, form_field,
     navigation_row, row, settings_group, sheet_layout, switch_row,
 };
 pub use text::{
-    ComboBox, ComboBoxKind, ComboBoxProps, FieldIcon, FieldIconClicked, FieldStyle, FilesDropped, FilesPasted,
-    FilesUnread, IconEdge, ImagesPasted, PastedImage, TextArea, TextAreaKind, TextAreaProps, TextCancelled,
-    TextChanged, TextEditingEnded, TextEvent, TextField, TextFieldKind, TextFieldProps, TextFieldState, TextInput,
-    TextProps, TextSubmitted, combo_box, search_field, secure_field, text_area, text_field,
+    ComboBox, ComboBoxKind, ComboBoxProps, DraftId, FieldIcon, FieldIconClicked, FieldStyle, FilesDropped, FilesPasted,
+    FilesUnread, IconEdge, ImagesPasted, NotSubmitted, Pasted, PastedImage, TextArea, TextAreaKind, TextAreaProps,
+    TextCancelled, TextChanged, TextEditingEnded, TextEvent, TextField, TextFieldKind, TextFieldProps, TextFieldState,
+    TextInput, TextProps, TextSubmitted, Unsent, combo_box, search_field, secure_field, text_area, text_field,
 };
 pub use toggle::{Checkbox, CheckboxKind, CheckboxProps, Switch, SwitchKind, SwitchProps, Toggled, checkbox, switch};
 pub use value::{

@@ -3,7 +3,6 @@
 
 pub mod actions;
 mod animation;
-pub mod answers;
 mod app;
 pub mod backend;
 pub mod canvas;

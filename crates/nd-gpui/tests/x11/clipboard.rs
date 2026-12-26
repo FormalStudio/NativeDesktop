@@ -26,11 +26,11 @@ type Kind = (&'static str, &'static [u8], Duration);
 
 /// Another application copies. It answers one request at a time, and tells of each it begins with.
 fn copy(kinds: &[Kind]) -> mpsc::Receiver<&'static str> {
-    copy_that_lists(kinds, NOW)
+    copy_that_lists(kinds, Some(NOW))
 }
 
-/// [`copy`], of an application that takes its time to say what it has.
-fn copy_that_lists(kinds: &[Kind], after: Duration) -> mpsc::Receiver<&'static str> {
+/// [`copy`], of an application that takes its time to say what it has, or with `None` refuses to.
+fn copy_that_lists(kinds: &[Kind], after: Option<Duration>) -> mpsc::Receiver<&'static str> {
     let kinds = kinds.to_vec();
     let (begin, begun) = mpsc::channel();
     let (tell, copied) = mpsc::channel();
@@ -51,7 +51,9 @@ fn copy_that_lists(kinds: &[Kind], after: Duration) -> mpsc::Receiver<&'static s
                 continue;
             };
             let mut answer = property;
-            if target == targets {
+            if target == targets
+                && let Some(after) = after
+            {
                 let _ = begin.send("TARGETS");
                 std::thread::sleep(after);
                 x.change_property32(PropMode::REPLACE, requestor, property, AtomEnum::ATOM, &offered).unwrap();
@@ -152,6 +154,32 @@ fn files_that_cannot_all_be_read_are_told_from_none() {
     });
 }
 
+#[test]
+fn an_owner_that_does_not_say_what_it_has_is_asked_for_files_too() {
+    server::app("an_owner_that_does_not_say_what_it_has_is_asked_for_files_too", async |cx| {
+        let silent = |kinds: &[Kind]| copy_that_lists(kinds, None);
+        for (kind, list) in [(URIS, &b"file:///tmp/a"[..]), (GNOME, b"copy\nfile:///tmp/a")] {
+            silent(&[(kind, list, NOW), (TEXT, b"caption", NOW)]);
+            assert_eq!(paste_files(cx).await, read(&[r#"files ["/tmp/a"]"#]), "{kind}");
+            assert_eq!(read_all(cx).await, read(&[r#"files ["/tmp/a"]"#, "text caption"]), "{kind}");
+        }
+        silent(&[(URIS, b"smb://server/a", NOW), (GNOME, b"copy\nsmb://server/a", NOW), (TEXT, b"caption", NOW)]);
+        assert_eq!(paste_files(cx).await, UNREAD);
+        silent(&[(TEXT, b"caption", NOW)]);
+        assert_eq!(paste_files(cx).await, read(&["text caption"]));
+        assert_eq!(read_all(cx).await, read(&["text caption"]));
+    });
+}
+
+#[test]
+fn a_picture_without_bytes_is_not_read() {
+    server::app("a_picture_without_bytes_is_not_read", async |cx| {
+        copy(&[(URIS, b"file:///tmp/a", NOW), (TEXT, b"caption", NOW), (PNG, b"", NOW)]);
+        assert_eq!(read_all(cx).await, UNREAD);
+        assert_eq!(paste_files(cx).await, read(&[r#"files ["/tmp/a"]"#]));
+    });
+}
+
 /// The owner answers one request at a time, and never the one for the files.
 #[test]
 fn a_read_of_the_text_does_not_ask_for_the_files() {
@@ -172,7 +200,7 @@ fn a_copy_made_during_a_read_is_not_part_of_it() {
         assert_eq!(read_all(cx).await, read(&[r#"files ["/tmp/new"]"#, "text new"]));
 
         // Made while the owner of the first says what it has.
-        let old = copy_that_lists(&[(URIS, b"file:///tmp/old", NOW)], Duration::from_secs(1));
+        let old = copy_that_lists(&[(URIS, b"file:///tmp/old", NOW)], Some(Duration::from_secs(1)));
         let first = cx.update(|cx| cx.read_files_from_clipboard_async());
         asked(&old, "TARGETS");
         copy(&[(TEXT, b"other", NOW)]);

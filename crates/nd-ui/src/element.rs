@@ -147,6 +147,8 @@ pub(crate) struct NodeElement {
     pub measured: bool,
     pub children: Vec<AnyElement>,
     pub handlers: Vec<(TypeId, Handler)>,
+    /// The events of [`Self::handlers`] that still count when the element is gone.
+    pub last: Vec<TypeId>,
     pub dispatch: DispatchProps,
     /// How the node animates between renders (`.animate`); only `div`s set it.
     pub motion: Option<MotionSpec>,
@@ -1022,6 +1024,7 @@ impl IntoElement for Div {
             measured: false,
             children: self.children,
             handlers: self.handlers,
+            last: Vec::new(),
             dispatch: self.dispatch,
             motion: self.motion,
             paint: None,
@@ -1124,6 +1127,7 @@ impl IntoElement for Text {
             measured: true,
             children: Vec::new(),
             handlers: self.handlers,
+            last: Vec::new(),
             dispatch: DispatchProps::default(),
             motion: None,
             paint: None,
@@ -1140,6 +1144,7 @@ pub struct NativeElement<P> {
     props: P,
     style: StyleRefinement,
     handlers: Vec<(TypeId, Handler)>,
+    last: Vec<TypeId>,
     dispatch: DispatchProps,
     drag: crate::drag::DragSpec,
     hosted: Vec<AnyElement>,
@@ -1153,6 +1158,7 @@ impl<P: AnyProps> NativeElement<P> {
             props,
             style: StyleRefinement::default(),
             handlers: Vec::new(),
+            last: Vec::new(),
             dispatch: DispatchProps::default(),
             drag: crate::drag::DragSpec::default(),
             hosted: Vec::new(),
@@ -1238,6 +1244,13 @@ impl<P: AnyProps> NativeElement<P> {
         self.handlers.push((TypeId::of::<E>(), handler));
         self
     }
+
+    /// [`Self::on`], for an event that also counts when the element or its window is gone before it is handled,
+    /// or that says so.
+    pub fn on_last<E: 'static>(mut self, handler: impl Fn(&E, &mut Window, &mut App) + 'static) -> Self {
+        self.last.push(TypeId::of::<E>());
+        self.on(handler)
+    }
 }
 
 impl<P> Styled for NativeElement<P> {
@@ -1264,6 +1277,7 @@ impl<P: AnyProps> IntoElement for NativeElement<P> {
             measured: true,
             children: self.hosted,
             handlers: self.handlers,
+            last: self.last,
             dispatch: self.dispatch,
             motion: None,
             paint: None,

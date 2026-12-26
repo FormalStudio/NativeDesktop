@@ -63,6 +63,9 @@ enum Slot {
     View(EntityId),
 }
 
+/// The handlers of nodes that are gone, for the events they have on their way.
+pub(crate) type LastHandlers = Vec<(NodeId, TypeId, Handler)>;
+
 struct RNode {
     ident: Ident,
     props: Props,
@@ -73,6 +76,7 @@ struct RNode {
     /// Native children as the backend has them: `slots` with views flattened to their roots.
     native: Vec<NodeId>,
     handlers: Vec<(TypeId, Handler)>,
+    last: Vec<TypeId>,
     dispatch: DispatchProps,
     taffy: taffy::NodeId,
     frame: Option<Rect>,
@@ -320,6 +324,8 @@ pub(crate) struct Tree {
     /// action listeners.
     /// Nodes that emitted an event since the last frame (see [`Op::Reaffirm`]).
     pub(crate) reaffirm: HashSet<NodeId>,
+    /// Kept until the queue of events is empty.
+    pub(crate) gone: LastHandlers,
     pub(crate) dispatch: DispatchTree<App>,
     /// Open overlays, oldest first. Their focus (save, trap, restore, Escape) is the dispatch
     /// tree's focus scopes; this list serves app deactivation.
@@ -482,6 +488,7 @@ impl Tree {
                 slots: Vec::new(),
                 native: Vec::new(),
                 handlers: Vec::new(),
+                last: Vec::new(),
                 dispatch: DispatchProps::default(),
                 taffy: root_taffy,
                 frame: None,
@@ -510,6 +517,7 @@ impl Tree {
             parked: Vec::new(),
             drawn_in: 0,
             reaffirm: HashSet::new(),
+            gone: Vec::new(),
             rendered: HashSet::new(),
             dispatch,
             overlays: Vec::new(),
@@ -626,10 +634,11 @@ impl Tree {
     }
 
     pub(crate) fn handler(&self, node: NodeId, event: TypeId) -> Option<Handler> {
-        if self.inert.contains(&node) {
+        let found = self.nodes.get(&node)?;
+        if self.inert.contains(&node) && !found.last.contains(&event) {
             return None;
         }
-        self.nodes.get(&node)?.handlers.iter().find(|(t, _)| *t == event).map(|(_, h)| h.clone())
+        found.handlers.iter().find(|(t, _)| *t == event).map(|(_, h)| h.clone())
     }
 
     /// Open overlays, oldest first.
@@ -1409,7 +1418,8 @@ impl Tree {
     }
 
     /// Releases every node in one last transaction.
-    pub(crate) fn close(mut self, app: &mut App) {
+    /// Returns the handlers of what its nodes may still say.
+    pub(crate) fn close(mut self, app: &mut App) -> LastHandlers {
         let root = self.root;
         let slots = mem::take(&mut self.nodes.get_mut(&root).expect("root").slots);
         for slot in slots {
@@ -1421,6 +1431,7 @@ impl Tree {
         self.tx.push(Op::Release { node: root });
         let tx = mem::replace(&mut self.tx, Transaction::new(self.window));
         tx.commit(&mut *app.backend, &mut app.measure_cache);
+        self.gone
     }
 
     /// Queues nd's latest focus change for the backend; the transaction applies it last.
@@ -1493,6 +1504,7 @@ impl Tree {
                 slots: Vec::new(),
                 native: Vec::new(),
                 handlers: el.handlers,
+                last: el.last,
                 dispatch: el.dispatch,
                 taffy: taffy.expect("taffy node"),
                 frame: None,
@@ -1598,6 +1610,8 @@ impl Tree {
             Slot::Node(n) => {
                 let node = self.nodes.remove(&n).expect("node");
                 let _ = self.taffy.remove(node.taffy);
+                let last = node.handlers.into_iter().filter(|(event, _)| node.last.contains(event));
+                self.gone.extend(last.map(|(event, handler)| (n, event, handler)));
                 self.overlays.retain(|o| *o != n);
                 self.animating.remove(&n);
                 self.lit.remove(&n);
@@ -1775,6 +1789,7 @@ impl Tree {
         let target = self.drop_target(n);
         let node = self.nodes.get_mut(&n).expect("node");
         node.handlers = el.handlers;
+        node.last = el.last;
         node.dispatch = el.dispatch;
         node.drag = el.drag;
         self.push_drop_target(n, target);

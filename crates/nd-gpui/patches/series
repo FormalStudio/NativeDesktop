@@ -77,6 +77,7 @@
 0083-gpui-say-what-a-drop-target-does-with-the-files.patch
 0084-gpui_linux-hand-a-window-to-another-process.patch
 0085-gpui-let-files-dragged-out-only-be-copied.patch
+0086-gpui_linux-delete-the-text-an-input-method-takes-bac.patch
 0087-gpui_linux-hear-only-the-portal-about-files.patch
 0090-gpui-darken-linux-outlines.patch
 0091-gpui-blend-clearstem-masks.patch

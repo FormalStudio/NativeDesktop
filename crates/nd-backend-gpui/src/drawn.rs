@@ -278,7 +278,7 @@ impl crate::GpuiBackend {
         }
         let state = self.state.borrow();
         if state.nodes.get(&field).and_then(props::<TextFieldProps>).is_some_and(|p| !p.text.is_empty()) {
-            state.events.emitter(field).emit(TextChanged { text: SharedString::default() });
+            state.events.emitter(field).emit(TextChanged::new(""));
         }
         window.refresh();
     }

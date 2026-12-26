@@ -482,7 +482,7 @@ impl Render for MediaPage {
                     if *e == ComposerEvent::Attach {
                         this.draft.attach("/System/Library/Desktop Pictures/Sequoia.heic");
                     }
-                    if let Some(out) = this.draft.apply(e) {
+                    if let Some(Ok(out)) = this.draft.apply(e) {
                         this.send(out, cx);
                     }
                     cx.notify();

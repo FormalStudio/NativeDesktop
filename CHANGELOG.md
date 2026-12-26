@@ -7,20 +7,44 @@ and the one it moves to.
 
 - A text area takes pasted files with `on_paste_files`: one `FilesPasted` for each paste, and no path
   in the text. A Return behind the paste submits once the files are there. A copy whose files cannot
-  all be read comes as `Err(FilesUnread)`, never as a shorter list, and the text then stays unsent. So
-  does it when the app replaces the text or disables the field before the files are there. On Linux
-  copied files were a text of their names until now, or nothing.
-- `Window::submit_id` and `App::submit_id` submit a text field as Return in it does, behind the pastes
-  it waits for and the text that is still composed. A custom backend has to implement
-  `Backend::submit`.
-- `composer` stages pasted files as well and has the new event `ComposerEvent::FilesUnread`. Its send
-  button submits the field, so `ComposerEvent::Send` comes from Return and the button alike, and now
-  has the text that was sent. `Draft::apply` sends nothing when the draft has another text by then.
+  all be read comes as `Err(FilesUnread)`, never as a shorter list, and the text then stays unsent. On
+  Linux copied files were a text of their names until now, or nothing. A field without `on_paste_files`
+  asks for no files: on Windows it pasted their paths, and on macOS one that `accepts_media` gave them as
+  `FilesDropped`, which now comes only from a drop.
+- `Window::submit_id` and `App::submit_id` submit the text field that has the id now, as Return in it
+  does, behind the pastes it waits for and the text that is still composed. They return `false` when
+  there is no such field. Every other request, and every Return, ends in one `TextSubmitted` or one
+  `NotSubmitted` (`on_not_submitted`), which says why: the app changed the text or the `draft` it belongs
+  to, the field is disabled or gone, or the files could not be read. A custom backend has to implement
+  `Backend::submit`, which returns whether the node takes a submit.
+- `TextSubmitted` has the text as it was when the user sent it, the field's `draft`, and the pastes that
+  the app's text does not say it has yet. `TextChanged`, `TextSubmitted`, `FilesPasted` and
+  `ImagesPasted` have new fields; make them with `::new`.
+- `composer` stages pasted files as well and has the new events `Pasted`, `FilesUnread` and `NotSent`.
+  `ComposerEvent::Send` comes from Return and the button alike, with the `Message` as the user sent it.
+  `Draft::apply` returns `Option<Result<Outgoing, Unsent>>`: `Err` for a message that does not go, such
+  as one whose draft or attachments changed since. `Draft::text` is a `FieldText`, and
+  `Draft::attachments` an `Attachments`, which reads as a slice.
 - `nd::clipboard::read` gives the text, the picture and the files of one copy, or an error when it
   could not read all of them.
 - Text fields, text areas and combo boxes lose no letter when keys come faster than the app answers. An
-  answer to an older edit used to replace what was typed after it. The app's own text (a clear after
-  sending, a completion, a formatted value) still replaces the field's.
+  answer to an older edit used to replace what was typed after it. An app that answers late or refuses
+  edits keeps its text as the new `FieldText`, which says which edit it answers: what was typed after
+  that goes on top of the app's text, be it a clear after sending, a completion or a formatted value. A
+  plain string still works, and answers every edit the app was given before it rendered.
+- What the app writes while an input method composes goes under the composed text once it is committed.
+- On Wayland, nd's own text fields, text areas and combo boxes delete what an input method takes back
+  (`delete_surrounding_text`): Backspace in Dwerg's emoji picker, or a word that an input method
+  replaces, as one step to undo. Web pages and terminals ignore it. What a dead key shows stays when
+  the compositor answers a commit.
+- Undoing text that an input method composed puts the caret back inside the text.
+- What an input method sends after the focus moved to another field no longer ends up in that field.
+- Text that an input method is composing stays when the field or its window loses the focus, also in
+  text areas and combo boxes, and its caret stands where the input method has it.
+- Undo and redo in text fields bring back what was selected and in which direction, and undo a
+  completion of a combo box as one step. What a user selects in one is no longer taken for its
+  suggestion.
+
 - `System::activities()` shows work that goes on, such as a copy or a timer, outside the app's
   windows. On Linux it uses Dwerg's live activities, Plasma's jobs, or the dock's progress bar with
   a notification at the end. Other systems answer `Unsupported` (`docs/content/guides/live-activities.md`).

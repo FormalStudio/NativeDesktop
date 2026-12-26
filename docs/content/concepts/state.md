@@ -41,11 +41,12 @@ loop. If a handler refuses a change by leaving the state alone, the framework se
 to the app's value on the next frame. When the control normalizes a value (a slider snapping to its
 step), the app receives the normalized value once.
 
-Text fields allow for an app that answers late, since the user goes on typing meanwhile. A text the
-field reported before is the answer to that older edit and changes nothing. Any other text is the
-app's own and replaces what the field holds, except that a field you empty keeps the letters typed
-since. A handler can refuse an edit by leaving the state alone once the app has answered one edit in
-the frame it heard of it; until then, or in an app that stores the text later, write the text you want.
+For a text field, a plain string is the app's answer to every edit it was given before that render.
+Keep the text as a `FieldText` instead when your app answers late (it takes the edit in a task or on a
+later turn), or when it refuses edits. In the handler call `apply(edit)`, `answer(edit, formatted)` or
+`refuse(edit)`, and `set(text)` for a text of the app's own: the field then puts your text under what
+the user typed after that edit, and loses none of it. `TextFieldState` and the composer's `Draft` do
+this for you.
 
 ## Background work
 

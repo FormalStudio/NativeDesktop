@@ -222,10 +222,10 @@ index 3b8ef10..aa436bf 100644
      fn power_mode_callbacks_can_reenter_and_replace_themselves() -> anyhow::Result<()> {
          let event_loop = EventLoop::<()>::try_new()?;
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
-index 3dd916a..3b2e4bb 100644
+index 642986b..79e52b1 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
-@@ -101,7 +101,7 @@ use crate::linux::{
+@@ -102,7 +102,7 @@ use crate::linux::{
      DOUBLE_CLICK_INTERVAL, Deadline, LinuxCommon, LinuxKeyboardLayout, SCROLL_LINES,
      capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state, is_within_click_distance,
      keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
@@ -234,7 +234,7 @@ index 3dd916a..3b2e4bb 100644
      wayland::{
          clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
          cursor::Cursor,
-@@ -851,9 +851,7 @@ fn file_names(paths: &FileDragPaths) -> String {
+@@ -855,9 +855,7 @@ fn file_names(paths: &FileDragPaths) -> String {
      names.join("\n")
  }
  
@@ -245,7 +245,7 @@ index 3dd916a..3b2e4bb 100644
  fn files_of_uri_list(list: &str) -> DraggedFiles {
      let mut files = DraggedFiles {
          paths: SmallVec::new(),
-@@ -863,12 +861,8 @@ fn files_of_uri_list(list: &str) -> DraggedFiles {
+@@ -867,12 +865,8 @@ fn files_of_uri_list(list: &str) -> DraggedFiles {
          if line.is_empty() || line.starts_with('#') {
              continue;
          }
@@ -260,7 +260,7 @@ index 3dd916a..3b2e4bb 100644
          match path {
              Some(path) => files.paths.push(path),
              None => files.left_out += 1,
-@@ -2108,6 +2102,19 @@ impl WaylandConnection {
+@@ -2160,6 +2154,19 @@ impl WaylandConnection {
              .read_async(primary, executor)
      }
  
@@ -281,7 +281,7 @@ index 3dd916a..3b2e4bb 100644
          self.0
              .borrow_mut()
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
-index 33f020d..aaae85c 100644
+index 33f020d..97f6d02 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
 @@ -14,8 +14,11 @@ use wayland_client::{
@@ -393,7 +393,18 @@ index 33f020d..aaae85c 100644
      }
  }
  
-@@ -178,6 +243,8 @@ impl Clipboard {
+@@ -134,6 +199,10 @@ impl Request {
+             }
+         };
+         if let Some(format) = self.image {
++            if bytes.is_empty() {
++                log::error!("the clipboard's picture has no bytes");
++                return None;
++            }
+             let id = hash(&bytes);
+             return Some(ClipboardItem {
+                 entries: vec![ClipboardEntry::Image(Image { format, bytes, id })],
+@@ -178,6 +247,8 @@ impl Clipboard {
  
              reading: None,
              reading_primary: None,
@@ -402,7 +413,7 @@ index 33f020d..aaae85c 100644
          }
      }
  
-@@ -193,6 +260,7 @@ impl Clipboard {
+@@ -193,6 +264,7 @@ impl Clipboard {
      /// one, and a paste must not ask that offer's owner.
      pub fn claimed(&mut self) {
          self.cached_read = self.contents.clone();
@@ -410,7 +421,7 @@ index 33f020d..aaae85c 100644
      }
  
      pub fn claimed_primary(&mut self) {
-@@ -202,6 +270,8 @@ impl Clipboard {
+@@ -202,6 +274,8 @@ impl Clipboard {
      pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
          self.cached_read = None;
          self.reading = None;
@@ -419,7 +430,7 @@ index 33f020d..aaae85c 100644
          self.current_offer = data_offer;
      }
  
-@@ -263,6 +333,7 @@ impl Clipboard {
+@@ -263,6 +337,7 @@ impl Clipboard {
          match self.selection(primary) {
              Selection::Known(item) => Task::ready(item),
              Selection::Asked(request) => {
@@ -427,7 +438,7 @@ index 33f020d..aaae85c 100644
                  let reading = if primary {
                      &mut self.reading_primary
                  } else {
-@@ -270,6 +341,9 @@ impl Clipboard {
+@@ -270,6 +345,9 @@ impl Clipboard {
                  };
                  let before = reading.take().filter(|before| before.peek().is_none());
                  let read = executor.spawn(async move {
@@ -437,7 +448,7 @@ index 33f020d..aaae85c 100644
                      if let Some(before) = before {
                          // Without an answer to that one it has had its time.
                          before.await?;
-@@ -283,6 +357,34 @@ impl Clipboard {
+@@ -283,6 +361,34 @@ impl Clipboard {
          }
      }
  
@@ -511,7 +522,7 @@ index 8b55cda..dec9acb 100644
          let state = self.0.borrow();
          state.keyboard_focused_window.and_then(|focused_window| {
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/clipboard.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/clipboard.rs
-index 7e95de0..c3bb9dd 100644
+index 7e95de0..9848273 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/clipboard.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/clipboard.rs
 @@ -37,6 +37,7 @@ use x11rb::{
@@ -687,7 +698,7 @@ index 7e95de0..c3bb9dd 100644
  
          // Not yet complete
          Ok(false)
-@@ -1072,6 +1132,126 @@ impl Clipboard {
+@@ -1072,6 +1132,133 @@ impl Clipboard {
          Ok(ClipboardItem::new_string(text))
      }
  
@@ -723,18 +734,22 @@ index 7e95de0..c3bb9dd 100644
 +        let offered = offered.as_deref();
 +        let mut entries = Vec::new();
 +        let lists = [atoms.GNOME_FILES, atoms.URI_LIST];
-+        if let Some(list) = lists
-+            .into_iter()
-+            .find(|list| offered.is_some_and(|offered| offered.contains(list)))
-+        {
-+            let Ok(data) = self.ask(reading, list) else {
-+                return Err(ClipboardReadError::Incomplete);
++        for list in lists {
++            if offered.is_some_and(|offered| !offered.contains(&list)) {
++                continue;
++            }
++            let data = match self.ask(reading, list) {
++                Ok(data) => data,
++                // An owner that does not say what it has can have the other list, or no files.
++                Err(Missed::Refused(_)) if offered.is_none() => continue,
++                Err(_) => return Err(ClipboardReadError::Incomplete),
 +            };
 +            let files = copied_files(&data.bytes, list == atoms.GNOME_FILES)?;
 +            entries.extend(files.map(ClipboardEntry::ExternalPaths));
 +            if !entries.is_empty() && !all {
 +                return Ok(Some(ClipboardItem { entries }));
 +            }
++            break;
 +        }
 +        let images: Vec<_> = ImageFormat::iter()
 +            .map(|format| self.image_format_atom(format))
@@ -795,6 +810,9 @@ index 7e95de0..c3bb9dd 100644
 +        let format =
 +            ImageFormat::iter().find(|format| self.image_format_atom(*format) == data.format);
 +        if let Some(format) = format {
++            if data.bytes.is_empty() {
++                return None;
++            }
 +            let id = hash(&data.bytes);
 +            return Some(ClipboardEntry::Image(Image {
 +                format,
@@ -815,7 +833,7 @@ index 7e95de0..c3bb9dd 100644
          self.inner.is_owner(selection).unwrap_or(false)
      }
 diff --git a/crates/nd-gpui/vendor/gpui-fast-windows/src/clipboard.rs b/crates/nd-gpui/vendor/gpui-fast-windows/src/clipboard.rs
-index 11eb2a8..083ec30 100644
+index 11eb2a8..3721905 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-windows/src/clipboard.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-windows/src/clipboard.rs
 @@ -19,7 +19,8 @@ use windows::Win32::{
@@ -828,17 +846,18 @@ index 11eb2a8..083ec30 100644
  };
  
  const DRAGDROP_GET_FILES_COUNT: u32 = 0xFFFFFFFF;
-@@ -90,8 +91,30 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) {
+@@ -90,8 +91,31 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) {
  }
  
  pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
 -    let _clip = ClipboardGuard::open()?;
-+    read_entries().ok()?.item
++    // The files are for a paste that takes them: their owner can take long to give them.
++    read_entries(false).ok()?.item
 +}
 +
 +/// The clipboard for a paste that takes files, or with `all` everything that is in it.
 +pub(crate) fn read_offer(all: bool) -> Result<Option<ClipboardItem>, ClipboardReadError> {
-+    let read = read_entries()?;
++    let read = read_entries(true)?;
 +    if read.missed_files || (all || read.item.is_none()) && read.missed {
 +        return Err(ClipboardReadError::Incomplete);
 +    }
@@ -853,24 +872,33 @@ index 11eb2a8..083ec30 100644
 +    missed: bool,
 +}
 +
-+fn read_entries() -> Result<Entries, ClipboardReadError> {
++fn read_entries(with_files: bool) -> Result<Entries, ClipboardReadError> {
 +    let _clip = ClipboardGuard::open().ok_or(ClipboardReadError::Incomplete)?;
  
 +    let (mut text, mut image, mut files) = (false, false, false);
      let mut entries = Vec::new();
      let mut have_text = false;
      let mut have_image = false;
-@@ -102,6 +125,9 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
+@@ -102,6 +126,9 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
      for _ in 0..count {
          format = unsafe { EnumClipboardFormats(format) };
  
 +        text |= format == CF_UNICODETEXT.0 as u32;
 +        image |= is_image_format(format);
-+        files |= format == CF_HDROP.0 as u32;
++        files |= with_files && format == CF_HDROP.0 as u32;
          if !have_text && format == CF_UNICODETEXT.0 as u32 {
              if let Some(entry) = read_string() {
                  entries.push(entry);
-@@ -122,9 +148,13 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
+@@ -112,7 +139,7 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
+                 entries.push(entry);
+                 have_image = true;
+             }
+-        } else if !have_files && format == CF_HDROP.0 as u32 {
++        } else if with_files && !have_files && format == CF_HDROP.0 as u32 {
+             if let Some(entry) = read_files() {
+                 entries.push(entry);
+                 have_files = true;
+@@ -122,9 +149,13 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
  
      if entries.is_empty() {
          log_unsupported_clipboard_formats();
@@ -886,7 +914,7 @@ index 11eb2a8..083ec30 100644
  }
  
  pub(crate) fn with_file_names<F>(hdrop: HDROP, mut f: F)
-@@ -269,6 +299,10 @@ fn read_files() -> Option<ClipboardEntry> {
+@@ -269,6 +300,10 @@ fn read_files() -> Option<ClipboardEntry> {
      let hdrop = HDROP(locked.ptr as *mut _);
      let mut filenames = Vec::new();
      with_file_names(hdrop, |name| filenames.push(std::path::PathBuf::from(name)));
@@ -949,7 +977,7 @@ index d886097..7200233 100644
      pub fn set_text_rendering_mode(&mut self, mode: TextRenderingMode) {
          self.text_rendering_mode.set(mode);
 diff --git a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
-index 2f4ad64..273002e 100644
+index d0f13d2..1e85fc2 100644
 --- a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
 @@ -605,6 +605,22 @@ pub trait Platform: 'static {
@@ -975,7 +1003,7 @@ index 2f4ad64..273002e 100644
      #[cfg(any(target_os = "linux", target_os = "freebsd"))]
      fn read_from_primary(&self) -> Option<ClipboardItem>;
      /// Reads the primary selection, resolving once its owner has answered.
-@@ -3385,6 +3401,9 @@ pub enum ClipboardReadError {
+@@ -3465,6 +3481,9 @@ pub enum ClipboardReadError {
      /// The clipboard contents could not be converted into a
      /// [`ClipboardItem`].
      UnsupportedContent,
@@ -985,7 +1013,7 @@ index 2f4ad64..273002e 100644
  }
  
  impl std::fmt::Display for ClipboardReadError {
-@@ -3397,6 +3416,7 @@ impl std::fmt::Display for ClipboardReadError {
+@@ -3477,6 +3496,7 @@ impl std::fmt::Display for ClipboardReadError {
              Self::UnsupportedContent => {
                  formatter.write_str("the clipboard contents are unsupported")
              }

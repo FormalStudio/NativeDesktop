@@ -91,12 +91,13 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) {
 }
 
 pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
-    read_entries().ok()?.item
+    // The files are for a paste that takes them: their owner can take long to give them.
+    read_entries(false).ok()?.item
 }
 
 /// The clipboard for a paste that takes files, or with `all` everything that is in it.
 pub(crate) fn read_offer(all: bool) -> Result<Option<ClipboardItem>, ClipboardReadError> {
-    let read = read_entries()?;
+    let read = read_entries(true)?;
     if read.missed_files || (all || read.item.is_none()) && read.missed {
         return Err(ClipboardReadError::Incomplete);
     }
@@ -111,7 +112,7 @@ struct Entries {
     missed: bool,
 }
 
-fn read_entries() -> Result<Entries, ClipboardReadError> {
+fn read_entries(with_files: bool) -> Result<Entries, ClipboardReadError> {
     let _clip = ClipboardGuard::open().ok_or(ClipboardReadError::Incomplete)?;
 
     let (mut text, mut image, mut files) = (false, false, false);
@@ -127,7 +128,7 @@ fn read_entries() -> Result<Entries, ClipboardReadError> {
 
         text |= format == CF_UNICODETEXT.0 as u32;
         image |= is_image_format(format);
-        files |= format == CF_HDROP.0 as u32;
+        files |= with_files && format == CF_HDROP.0 as u32;
         if !have_text && format == CF_UNICODETEXT.0 as u32 {
             if let Some(entry) = read_string() {
                 entries.push(entry);
@@ -138,7 +139,7 @@ fn read_entries() -> Result<Entries, ClipboardReadError> {
                 entries.push(entry);
                 have_image = true;
             }
-        } else if !have_files && format == CF_HDROP.0 as u32 {
+        } else if with_files && !have_files && format == CF_HDROP.0 as u32 {
             if let Some(entry) = read_files() {
                 entries.push(entry);
                 have_files = true;

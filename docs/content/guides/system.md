@@ -47,9 +47,11 @@ the clipboard holds something else.
 `nd::clipboard::read` hands out the text, picture, and files of one copy together, or an error when
 it can't read all of them. For a paste into a text area, use `on_paste_files` instead: the field
 keeps the files in order with what the user types behind the paste, Return included. A send button
-calls `window.submit_id(cx, id)`, which waits for a paste as Return does. A message whose files can't
-all be read isn't submitted, and neither is one whose text the app replaces, or whose field it
-disables, before they arrive. Give each conversation's field its own id, so that files pasted in one
+calls `window.submit_id(cx, id)`, which waits for a paste as Return does. Each Return, and each call
+that returned `true`, ends in one `TextSubmitted` or in one `NotSubmitted` with the reason: the files
+can't all be read, or the app replaced the text, disabled the field, or took it away before they
+arrived. `TextSubmitted` has the text as it was when the user sent it, and the pastes in front of it.
+Give each conversation's field its own id, so that files pasted in one
 can't arrive in the next.
 
 <!-- docs:snippet examples/system/src/lib.rs#clipboard -->

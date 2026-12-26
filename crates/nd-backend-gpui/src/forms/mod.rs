@@ -36,6 +36,7 @@ use nd_ui::events::Emit;
 
 pub(crate) use choice::selector_item;
 pub use look::{Elevation, FormLook};
+pub use text::ClipboardFiles;
 
 use crate::backend::{Node, PlatformFocus, Wake};
 use crate::render::Build;
@@ -102,6 +103,11 @@ pub(crate) struct Sink {
 }
 
 impl Sink {
+    /// [`Self::send`] from within a call of the app's, which pumps when that is done.
+    pub fn tell<E: 'static>(&self, event: E) {
+        self.emit.emit(event);
+    }
+
     /// Queues `event` for the app; handlers run on the host's next pump.
     pub fn send<E: 'static>(&self, event: E, cx: &mut gpui::App) {
         self.emit.emit(event);

@@ -199,6 +199,10 @@ impl Request {
             }
         };
         if let Some(format) = self.image {
+            if bytes.is_empty() {
+                log::error!("the clipboard's picture has no bytes");
+                return None;
+            }
             let id = hash(&bytes);
             return Some(ClipboardItem {
                 entries: vec![ClipboardEntry::Image(Image { format, bytes, id })],

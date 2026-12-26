@@ -2,6 +2,7 @@
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     ffi::c_void,
+    ops::Range,
     ptr::NonNull,
     rc::Rc,
     sync::Arc,
@@ -44,7 +45,7 @@ use crate::linux::{
 };
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, ClientFrame, Corners, Decorations, DevicePixels, ExternalDragPayload,
-    ForeignParent, FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
+    FocusId, ForeignParent, FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
     PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
@@ -1134,9 +1135,16 @@ enum FrameLoop {
 pub(crate) struct WaylandWindow(pub WaylandWindowStatePtr);
 pub enum ImeInput {
     InsertText(String),
-    SetMarkedText(String),
+    /// With the selection in it, in UTF-16 from its start, or the caret behind it.
+    SetMarkedText(String, Option<Range<usize>>),
     UnmarkText,
     DeleteText,
+    /// See `InputHandler::replace_surrounding_text`.
+    ReplaceSurroundingText {
+        before: u32,
+        after: u32,
+        text: Option<String>,
+    },
 }
 
 impl Drop for WaylandWindow {
@@ -1461,7 +1469,13 @@ impl WaylandWindowStatePtr {
         self.schedule_frame();
     }
 
-    fn update_ime_enabled(&self) {
+    /// The field that has the input.
+    pub fn input_field(&self) -> Option<FocusId> {
+        let state = self.state.borrow();
+        state.input_handler.as_ref().and_then(|handler| handler.focus_id())
+    }
+
+    pub fn update_ime_enabled(&self) {
         let mut state = self.state.borrow_mut();
         if !state.activity.keyboard {
             return;
@@ -1469,19 +1483,23 @@ impl WaylandWindowStatePtr {
         let client = state.client.clone();
         let ime_enabled = if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
-            let accepts_text_input = input_handler.query_accepts_text_input();
+            // The focus can be in another field than the one that was drawn last.
+            let accepts_text_input = input_handler.query_accepts_focused_text_input();
             self.state.borrow_mut().input_handler = Some(input_handler);
             accepts_text_input
         } else {
             drop(state);
             false
         };
-        if Some(ime_enabled) == client.ime_enabled() {
+        // Another field is enabled anew, so that it hears nothing of what was meant for the last one.
+        let field = self.input_field();
+        if Some(ime_enabled) == client.ime_enabled() && (!ime_enabled || field == client.ime_field())
+        {
             return;
         }
 
         if ime_enabled {
-            client.enable_ime();
+            client.enable_ime(field);
         } else {
             client.disable_ime();
         }
@@ -1899,8 +1917,8 @@ impl WaylandWindowStatePtr {
                 ImeInput::InsertText(text) => {
                     input_handler.replace_text_in_range(None, &text);
                 }
-                ImeInput::SetMarkedText(text) => {
-                    input_handler.replace_and_mark_text_in_range(None, &text, None);
+                ImeInput::SetMarkedText(text, selected) => {
+                    input_handler.replace_and_mark_text_in_range(None, &text, selected);
                 }
                 ImeInput::UnmarkText => {
                     input_handler.unmark_text();
@@ -1909,6 +1927,17 @@ impl WaylandWindowStatePtr {
                     if let Some(marked) = input_handler.marked_text_range() {
                         input_handler.replace_text_in_range(Some(marked), "");
                     }
+                }
+                ImeInput::ReplaceSurroundingText {
+                    before,
+                    after,
+                    text,
+                } => {
+                    input_handler.replace_surrounding_text(
+                        before as usize,
+                        after as usize,
+                        text.as_deref(),
+                    );
                 }
             }
             self.state.borrow_mut().input_handler = Some(input_handler);

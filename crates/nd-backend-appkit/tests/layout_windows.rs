@@ -342,7 +342,6 @@ mod windows {
         c.check(backend.node_window(page_node) == Some(b.id()), "for the page's root too");
 
         // Alerts: a modal one, then two sheets on one window.
-        /// Which alert was answered, and with which button.
         type Answer = (&'static str, Option<usize>);
         let answers: Rc<RefCell<Vec<Answer>>> = Rc::default();
         let saw_modal = Rc::new(Cell::new(false));

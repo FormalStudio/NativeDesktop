@@ -51,6 +51,7 @@ mod window_tabs;
 
 pub use backend::{ActivationListener, FileDropListener, GpuiBackend};
 pub use clock::{DisplayClock, Pacing};
+pub use forms::ClipboardFiles;
 pub use forms::glyph::icon_glyph;
 #[cfg(target_os = "linux")]
 pub use host::on_x11;

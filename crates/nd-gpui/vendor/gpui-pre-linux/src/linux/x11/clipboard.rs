@@ -1164,18 +1164,22 @@ impl Clipboard {
         let offered = offered.as_deref();
         let mut entries = Vec::new();
         let lists = [atoms.GNOME_FILES, atoms.URI_LIST];
-        if let Some(list) = lists
-            .into_iter()
-            .find(|list| offered.is_some_and(|offered| offered.contains(list)))
-        {
-            let Ok(data) = self.ask(reading, list) else {
-                return Err(ClipboardReadError::Incomplete);
+        for list in lists {
+            if offered.is_some_and(|offered| !offered.contains(&list)) {
+                continue;
+            }
+            let data = match self.ask(reading, list) {
+                Ok(data) => data,
+                // An owner that does not say what it has can have the other list, or no files.
+                Err(Missed::Refused(_)) if offered.is_none() => continue,
+                Err(_) => return Err(ClipboardReadError::Incomplete),
             };
             let files = copied_files(&data.bytes, list == atoms.GNOME_FILES)?;
             entries.extend(files.map(ClipboardEntry::ExternalPaths));
             if !entries.is_empty() && !all {
                 return Ok(Some(ClipboardItem { entries }));
             }
+            break;
         }
         let images: Vec<_> = ImageFormat::iter()
             .map(|format| self.image_format_atom(format))
@@ -1236,6 +1240,9 @@ impl Clipboard {
         let format =
             ImageFormat::iter().find(|format| self.image_format_atom(*format) == data.format);
         if let Some(format) = format {
+            if data.bytes.is_empty() {
+                return None;
+            }
             let id = hash(&data.bytes);
             return Some(ClipboardEntry::Image(Image {
                 format,

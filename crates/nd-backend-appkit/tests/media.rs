@@ -29,11 +29,13 @@ mod media {
     use nd_backend_appkit::objc2::{ClassType, Message, sel};
     use nd_backend_appkit::objc2_app_kit::{
         NSButton, NSControl, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSPasteboard, NSPasteboardItem,
-        NSPasteboardType, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSScrollView, NSTextField, NSTextView, NSView,
-        NSWindow,
+        NSPasteboardNameDrag, NSPasteboardType, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSScrollView,
+        NSTextField, NSTextView, NSView, NSWindow,
     };
     use nd_backend_appkit::objc2_foundation::{NSArray, NSData, NSPoint, NSString};
-    use nd_components::forms::{FilesPasted, FilesUnread, ImagesPasted, TextSubmitted, text_area};
+    use nd_components::forms::{
+        FilesDropped, FilesPasted, FilesUnread, ImagesPasted, NotSubmitted, TextSubmitted, Unsent, text_area,
+    };
     use nd_components::media::*;
     use nd_ui::prelude::*;
     use nd_ui::semantics::SemanticAction;
@@ -505,6 +507,12 @@ mod media {
         submits: Vec<SharedString>,
         images: u32,
         files: Vec<Result<Vec<std::path::PathBuf>, FilesUnread>>,
+        takes_files: bool,
+        dropped: usize,
+        disabled: bool,
+        /// How many pastes went with each submit, and the submits that did not happen.
+        pasted: Vec<usize>,
+        unsent: Vec<Unsent>,
     }
 
     impl Render for Field {
@@ -516,6 +524,7 @@ mod media {
                     .max_lines(8)
                     .submit_on_return()
                     .accepts_media()
+                    .disabled(self.disabled)
                     .rounded_xl()
                     .w(px(300.))
                     .on_change(cx.listener(|this, e: &nd_components::forms::TextChanged, _, cx| {
@@ -524,6 +533,7 @@ mod media {
                     }))
                     .on_submit(cx.listener(|this, e: &TextSubmitted, _, cx| {
                         this.submits.push(e.text.clone());
+                        this.pasted.push(e.pasted.len());
                         this.text = SharedString::default();
                         cx.notify();
                     }))
@@ -531,7 +541,12 @@ mod media {
                         this.images += 1;
                         cx.notify();
                     }))
-                    .on_paste_files(cx.listener(|this, e: &FilesPasted, _, _| this.files.push(e.files.clone()))),
+                    .on_files(cx.listener(|this, e: &FilesDropped, _, _| this.dropped += e.paths.len()))
+                    .on_not_submitted(cx.listener(|this, e: &NotSubmitted, _, _| this.unsent.push(e.why)))
+                    .when(self.takes_files, |field| {
+                        field
+                            .on_paste_files(cx.listener(|this, e: &FilesPasted, _, _| this.files.push(e.files.clone())))
+                    }),
             )
         }
     }
@@ -559,7 +574,17 @@ mod media {
     }
 
     fn composer_field(rig: &Rig, c: &mut Checks) {
-        let opened = rig.open("composer", |_| Field { text: "".into(), submits: vec![], images: 0, files: vec![] });
+        let opened = rig.open("composer", |_| Field {
+            text: "".into(),
+            submits: vec![],
+            images: 0,
+            files: vec![],
+            takes_files: true,
+            dropped: 0,
+            disabled: false,
+            pasted: vec![],
+            unsent: vec![],
+        });
         let win = opened.id();
         let scroll = rig.view(win, "field").downcast::<NSScrollView>().expect("scroll view");
         let tv = scroll.documentView().and_then(|v| v.downcast::<NSTextView>().ok()).expect("text view");
@@ -657,6 +682,52 @@ mod media {
             sent == ["hi", "hik"] && text.is_empty() && tv.string().to_string().is_empty(),
             &format!("composer field: a submit ends a composition, {sent:?} {text:?} {:?}", tv.string()),
         );
+        let unsent = rig.read(&opened, |f| f.unsent.clone());
+        c.check(unsent.is_empty(), &format!("composer field: a submit that happened has no other end, {unsent:?}"));
+
+        // A message names the pastes in front of it.
+        begin(&key_down(&window, "v", 9, NSEventModifierFlags::Command, false));
+        tv.readSelectionFromPasteboard(&pb);
+        submit();
+        let pasted = rig.read(&opened, |f| f.pasted.clone());
+        c.check(pasted.last().is_some_and(|count| *count > 0), &format!("composer field: files go along, {pasted:?}"));
+
+        rig.update(&opened, |f, cx| {
+            f.disabled = true;
+            cx.notify();
+        });
+        rig.pump();
+        let sent = rig.read(&opened, |f| f.submits.len());
+        submit();
+        let (after, unsent) = rig.read(&opened, |f| (f.submits.len(), f.unsent.clone()));
+        c.check(
+            after == sent && unsent == [Unsent::Disabled],
+            &format!("composer field: a disabled one says that it sends nothing, {unsent:?}"),
+        );
+
+        // A field that takes no pasted files leaves them, with the picture beside them, to AppKit. Dropped ones
+        // it takes.
+        rig.update(&opened, |f, cx| {
+            (f.disabled, f.takes_files) = (false, false);
+            cx.notify();
+        });
+        rig.pump();
+        let before = rig.read(&opened, |f| (f.files.len(), f.images));
+        let drag = NSPasteboard::pasteboardWithName(unsafe { NSPasteboardNameDrag });
+        for board in [&pb, &drag] {
+            board.clearContents();
+            unsafe { board.declareTypes_owner(&NSArray::from_slice(&[url, NSPasteboardTypePNG]), None) };
+            board.setString_forType(&NSString::from_str("file:///tmp/a"), url);
+            board.setData_forType(Some(&data), unsafe { NSPasteboardTypePNG });
+            tv.readSelectionFromPasteboard(board);
+            rig.pump();
+            let now = rig.read(&opened, |f| (f.files.len(), f.images));
+            let dropped = rig.read(&opened, |f| f.dropped);
+            c.check(
+                now == before && dropped == usize::from(std::ptr::eq(board, &drag)),
+                &format!("composer field: files it does not take, {before:?} {now:?}, dropped {dropped}"),
+            );
+        }
         rig.close(opened);
     }
 }

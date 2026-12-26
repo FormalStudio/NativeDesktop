@@ -60,8 +60,10 @@ pub(crate) trait FormControl {
     fn perform(&self, _action: &SemanticAction) -> Option<Result<(), ActionError>> {
         None
     }
-    /// Submits a text field as Return in it does.
-    fn submit(&self) {}
+    /// Submits a text field as Return in it does. False for a control that does not.
+    fn submit(&self) -> bool {
+        false
+    }
     /// The accent a theme override sets at this control.
     fn set_accent(&self, _accent: Option<Hsla>) {}
     /// The family a theme override sets text in at this control; `None` is the system's.

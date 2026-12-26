@@ -13,7 +13,8 @@ use common::*;
 use image::codecs::gif::{GifEncoder, Repeat};
 use image::{Delay, Frame, ImageFormat, Rgba, RgbaImage};
 use nd_components::forms::{
-    FilesPasted, FilesUnread, ImagesPasted, PastedImage, SliderChanged, TextAreaProps, TextSubmitted,
+    FilesPasted, FilesUnread, ImagesPasted, Pasted, PastedImage, SliderChanged, TextAreaProps, TextChanged,
+    TextSubmitted, Unsent,
 };
 use nd_components::media::pipeline::{EDGE_STEP, FetchError, PipelineConfig, decode};
 use nd_components::*;
@@ -791,6 +792,7 @@ fn chat_rows_show_the_sender_once_per_run() {
 struct Chat {
     draft: Draft,
     sent: Vec<Outgoing>,
+    unsent: Vec<Unsent>,
     attach: u32,
     unread: u32,
 }
@@ -804,8 +806,10 @@ fn chat_view(s: &Chat, cx: &mut Context<Host<Chat>>) -> AnyElement {
             if *e == ComposerEvent::FilesUnread {
                 h.s.unread += 1;
             }
-            if let Some(out) = h.s.draft.apply(e) {
-                h.s.sent.push(out);
+            match h.s.draft.apply(e) {
+                Some(Ok(out)) => h.s.sent.push(out),
+                Some(Err(why)) => h.s.unsent.push(why),
+                None => {}
             }
             cx.notify();
         }))
@@ -843,20 +847,26 @@ fn composer_field_grows_submits_on_return_and_takes_media() {
         assert_eq!((b.size.width, b.size.height), (COMPOSER_ROW, COMPOSER_ROW), "{id} is one line of the field square");
     }
     assert!(field.style.corner_radii.top_left.is_some(), "the field is a capsule");
-    rig.emit("composer.field", TextSubmitted { text: "hello ".into() });
+    submit(&mut rig, "hello ");
     assert_eq!(rig.state().sent.len(), 1);
     assert_eq!(rig.state().sent[0].text.as_deref(), Some("hello"));
     assert_eq!(rig.state().draft.text, "", "sending clears the draft");
     assert_eq!(rig.props::<TextAreaProps>("composer.field").text, "");
-    rig.emit("composer.field", TextSubmitted { text: "".into() });
-    assert_eq!(rig.state().sent.len(), 1, "an empty draft sends nothing");
+    submit(&mut rig, "");
+    assert_eq!((rig.state().sent.len(), &*rig.state().unsent), (1, &[Unsent::Empty][..]));
+}
+
+/// As the field does it: with the draft it shows.
+fn submit(rig: &mut Rig<Chat>, text: &str) {
+    let draft = rig.props::<TextAreaProps>("composer.field").draft;
+    rig.emit("composer.field", TextSubmitted { draft, ..TextSubmitted::new(text.to_owned()) });
 }
 
 #[test]
 fn composer_stages_pasted_images_and_sends_them_with_the_text() {
     let mut rig = Rig::new(Chat::default(), chat_view);
     let pasted = PastedImage { bytes: Arc::from(png(8, 8)), mime: "image/png".into() };
-    rig.emit("composer.field", ImagesPasted { images: vec![pasted.clone(), pasted] });
+    rig.emit("composer.field", ImagesPasted::new(vec![pasted.clone(), pasted]));
     assert_eq!(rig.state().draft.attachments.len(), 2);
     let first = rig.state().draft.attachments[0].id.clone();
     assert!(rig.kind_is::<ImageKind>(&format!("composer.thumb.{first}")));
@@ -870,44 +880,74 @@ fn composer_stages_pasted_images_and_sends_them_with_the_text() {
     rig.perform("composer.send", SemanticAction::Click).unwrap();
     let field = rig.cx.node_with_id(rig.win.id(), "composer.field").expect("the field").0;
     assert_eq!(rig.cx.backend().submitted(), [field], "the field sends, behind its pastes");
-    assert!(rig.state().sent.is_empty());
-    rig.emit("composer.field", TextSubmitted { text: "".into() });
     let sent = &rig.state().sent[0];
     assert_eq!((sent.text.clone(), sent.attachments.len()), (None, 1));
     assert!(rig.state().draft.attachments.is_empty());
 }
 
 #[test]
-fn a_draft_sends_the_text_it_was_sent_with() {
+fn a_draft_sends_the_message_as_it_was() {
+    let mut rig = Rig::new(Chat::default(), chat_view);
+    let changes: [fn(&mut Draft); 6] = [
+        |draft| draft.text = "new".into(),
+        |draft| draft.text.set("hi"),
+        |draft| draft.attach("/tmp/b"),
+        |draft| draft.attachments.clear(),
+        |draft| draft.attachments = draft.attachments.to_vec().into(),
+        |draft| {
+            let mut other = Draft::default();
+            (other.text, other.attachments) = ("hi".into(), draft.attachments.to_vec().into());
+            *draft = other;
+        },
+    ];
+    for change in changes {
+        rig.mutate(|chat| {
+            chat.draft = Draft::default();
+            chat.draft.attach("/tmp/a");
+        });
+        rig.emit("composer.field", TextChanged::new("hi"));
+        let draft = rig.props::<TextAreaProps>("composer.field").draft;
+        // The field has not been told of the change when it submits.
+        rig.mutate(|chat| change(&mut chat.draft));
+        let before = rig.state().draft.clone();
+        rig.emit("composer.field", TextSubmitted { draft, ..TextSubmitted::new("hi") });
+        assert_eq!(rig.state().unsent, [Unsent::Changed]);
+        rig.mutate(|chat| chat.unsent.clear());
+        assert_eq!(rig.state().draft, before);
+    }
+    assert!(rig.state().sent.is_empty());
+
+    // The app gets to a paste only after the message was sent.
     let mut draft = Draft::default();
-    draft.apply(&ComposerEvent::Edited("new".into()));
-    draft.attach("/tmp/a.txt");
-    let kept = draft.clone();
-    assert_eq!(draft.apply(&ComposerEvent::Send("hi".into())), None);
-    assert_eq!(draft, kept);
-    let sent = draft.apply(&ComposerEvent::Send("new".into())).expect("a message");
-    assert_eq!((sent.text.as_deref(), sent.attachments.len()), (Some("new"), 1));
+    let paste = Pasted::Files(FilesPasted::new(Ok(vec!["/tmp/a.txt".into()])));
+    draft.apply(&ComposerEvent::Edited(TextChanged::new("hi")));
+    draft.apply(&ComposerEvent::Pasted(paste.clone()));
+    let staged = draft.attachments.clone();
+    rig.mutate(|chat| chat.draft = Draft::default());
+    let field = rig.props::<TextAreaProps>("composer.field").draft;
+    let late = TextSubmitted { draft: field, pasted: vec![paste], ..TextSubmitted::new("hi") };
+    rig.emit("composer.field", late.clone());
+    let sent = rig.state().sent[0].clone();
+    assert_eq!((sent.text.as_deref(), &sent.attachments[..]), (Some("hi"), &staged[..]));
+    rig.emit("composer.field", late);
+    assert_eq!((rig.state().sent.len(), &*rig.state().unsent), (1, &[Unsent::Changed][..]), "once");
 }
 
 #[test]
 fn composer_stages_pasted_files_and_tells_of_those_it_cannot_read() {
     let mut rig = Rig::new(Chat::default(), chat_view);
     assert!(rig.props::<TextAreaProps>("composer.field").takes_files);
-    rig.emit("composer.field", FilesPasted { files: Ok(vec!["/tmp/a.txt".into()]) });
+    rig.emit("composer.field", FilesPasted::new(Ok(vec!["/tmp/a.txt".into()])));
     assert_eq!(rig.state().draft.attachments[0].path.as_deref(), Some(std::path::Path::new("/tmp/a.txt")));
-    rig.emit("composer.field", FilesPasted { files: Err(FilesUnread) });
+    rig.emit("composer.field", FilesPasted::new(Err(FilesUnread)));
     assert_eq!((rig.state().unread, rig.state().draft.attachments.len()), (1, 1));
 }
 
 #[test]
-fn pasted_previews_are_keyed_by_content_not_by_draft_id() {
-    let paste = |bytes: Vec<u8>| {
-        let mut d = Draft::default();
-        d.apply(&ComposerEvent::Images(vec![PastedImage { bytes: Arc::from(bytes), mime: "image/png".into() }]));
-        d.attachments.remove(0)
-    };
+fn pasted_previews_are_keyed_by_content() {
+    let paste =
+        |bytes: Vec<u8>| Attachment::image("id", &PastedImage { bytes: bytes.into(), mime: "image/png".into() });
     let (a, b, again) = (paste(png(8, 8)), paste(png(16, 8)), paste(png(8, 8)));
-    assert_eq!(a.id, b.id, "a new draft starts its ids over");
     let key = |a: &Attachment| a.preview.as_ref().map(ImageSource::key);
     assert_ne!(key(&a), key(&b), "a different picture is a different cache entry");
     assert_eq!(key(&a), key(&again));

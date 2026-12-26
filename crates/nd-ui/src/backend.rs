@@ -43,6 +43,7 @@ pub enum NodeKind {
 
 type SemanticsFn = fn(&dyn AnyProps) -> Option<crate::semantics::Semantics>;
 type RespondFn = fn(&dyn AnyProps, &crate::semantics::SemanticAction) -> Option<crate::semantics::Response>;
+type SubmitFn = fn(&dyn AnyProps) -> Option<Box<dyn Any>>;
 type RespondPartFn = fn(&dyn AnyProps, &str, &crate::semantics::SemanticAction) -> Option<crate::semantics::Response>;
 
 /// Names a `NativeWidget` implementation by its Rust type. Equal kinds have the same type.
@@ -53,6 +54,7 @@ pub struct WidgetKind {
     semantics: Option<SemanticsFn>,
     respond: Option<RespondFn>,
     respond_part: Option<RespondPartFn>,
+    submit: Option<SubmitFn>,
 }
 
 impl PartialEq for WidgetKind {
@@ -77,6 +79,7 @@ impl WidgetKind {
             semantics: None,
             respond: None,
             respond_part: None,
+            submit: None,
         }
     }
 
@@ -101,10 +104,14 @@ impl WidgetKind {
         ) -> Option<crate::semantics::Response> {
             props.downcast_ref::<P>().and_then(|p| p.respond_part(part, action))
         }
+        fn submit<P: crate::semantics::WidgetSemantics>(props: &dyn AnyProps) -> Option<Box<dyn Any>> {
+            props.downcast_ref::<P>().and_then(P::submit)
+        }
         Self {
             semantics: Some(semantics::<P>),
             respond: Some(respond::<P>),
             respond_part: Some(respond_part::<P>),
+            submit: Some(submit::<P>),
             ..Self::of::<W>()
         }
     }
@@ -132,6 +139,11 @@ impl WidgetKind {
         action: &crate::semantics::SemanticAction,
     ) -> Option<crate::semantics::Response> {
         self.respond_part.and_then(|f| f(props, part, action))
+    }
+
+    /// The event a text field emits when it is submitted.
+    pub fn submit(&self, props: &dyn AnyProps) -> Option<Box<dyn Any>> {
+        self.submit.and_then(|f| f(props))
     }
 }
 
@@ -284,8 +296,10 @@ pub trait Backend: Any {
     fn surface(&mut self, node: NodeId, op: &SurfaceOp);
     /// Mirrors nd focus onto the platform (`makeFirstResponder` on AppKit). `None` clears it.
     fn focus(&mut self, node: Option<NodeId>);
-    /// Submits a text field as Return in it does ([`crate::App::submit_id`]). Outside a transaction.
-    fn submit(&mut self, node: NodeId);
+    /// Submits a text field as Return in it does ([`crate::App::submit_id`]), or has it say why it does not. False
+    /// for a node that is no text field. Outside a transaction, and between those of two frames: the text and
+    /// the props are those the field shows.
+    fn submit(&mut self, node: NodeId) -> bool;
     /// Drops the backend's strong reference. The node is detached or under a detached subtree.
     fn release(&mut self, node: NodeId);
     /// Closes the transaction. AppKit commits the `CATransaction`; GPUI marks the affected

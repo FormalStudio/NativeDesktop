@@ -140,8 +140,8 @@ pub struct GpuiBackend {
     /// nd focus moves the drawn controls have yet to follow, by window. The window's next draw
     /// gives the target GPUI focus, or blurs when nd focus left the drawn controls.
     pub(crate) focus_requests: Rc<RefCell<HashMap<WindowId, Option<NodeId>>>>,
-    /// Fields to submit in their window's next draw, which first gives them the app's text.
-    pub(crate) submits: Rc<RefCell<HashSet<NodeId>>>,
+    /// How often fields that no window has drawn yet are to submit.
+    pub(crate) submits: Rc<RefCell<HashMap<NodeId, usize>>>,
     /// Focus the user gave a drawn control (a click), for the host to record in nd.
     pub(crate) platform_focus: PlatformFocus,
     /// The button whose click the app is answering, by window, so a picker it asks for opens at
@@ -850,17 +850,32 @@ impl Backend for GpuiBackend {
         self.focus_requests.borrow_mut().insert(window, node);
     }
 
-    fn submit(&mut self, node: NodeId) {
-        let Some(window) = self.window_of(node) else { return };
-        self.submits.borrow_mut().insert(node);
+    fn submit(&mut self, node: NodeId) -> bool {
+        let kind = self.state.borrow().nodes.get(&node).map(|n| n.kind);
+        if !kind.is_some_and(crate::forms::text::takes_text) {
+            return false;
+        }
+        let Some(window) = self.window_of(node) else { return false };
+        match self.form_drawn.borrow().get(&node).and_then(|drawn| crate::forms::text::editor_of(&drawn.state)) {
+            Some(editor) => editor.borrow_mut().request(),
+            None => *self.submits.borrow_mut().entry(node).or_default() += 1,
+        }
         self.state.borrow_mut().dirty.insert(window);
         let _ = self.with_window(window, |w, _| w.refresh());
+        true
     }
 
     fn release(&mut self, node: NodeId) {
-        self.submits.borrow_mut().remove(&node);
+        let unseen = self.submits.borrow_mut().remove(&node).unwrap_or(0);
+        for _ in 0..unseen {
+            let why = nd_components::forms::Unsent::Gone;
+            self.state.borrow().events.emitter(node).emit(nd_components::forms::NotSubmitted { why });
+        }
         let drawn = self.form_drawn.borrow_mut().remove(&node);
         if let Some(drawn) = drawn {
+            if let Some(editor) = crate::forms::text::editor_of(&drawn.state) {
+                editor.borrow_mut().gone();
+            }
             crate::media::video_released(&drawn.state);
         }
         self.reported_sizes.borrow_mut().remove(&node);

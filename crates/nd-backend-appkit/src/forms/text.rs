@@ -8,20 +8,21 @@
 //! field puts them on its own search and cancel buttons instead.
 //!
 //! Text is native-owned while the user edits: a value the app feeds back equals what the field
-//! holds and sets nothing, and a different value written during IME composition waits until
-//! the composition or the editing session ends (ARCHITECTURE.md 3.13).
+//! had at the edit it answers and sets nothing. Another one goes under what was typed since, and one
+//! written during IME composition waits until the composition or the editing session ends
+//! (ARCHITECTURE.md 3.13).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use nd_components::forms::{
-    ComboBoxProps, FieldIcon, FieldIconClicked, FieldStyle, FilesDropped, FilesPasted, FilesUnread, IconEdge,
-    ImagesPasted, PastedImage, SelectChanged, TextAreaProps, TextCancelled, TextChanged, TextEditingEnded,
-    TextFieldProps, TextSubmitted,
+    Change, ComboBoxProps, DraftId, EditNumber, Edits, FieldIcon, FieldIconClicked, FieldStyle, FieldText,
+    FilesDropped, FilesPasted, FilesUnread, IconEdge, ImagesPasted, NotSubmitted, Pasted, PastedImage, Rebased,
+    SelectChanged, TextAreaProps, TextCancelled, TextEditingEnded, TextFieldProps, Unsent,
 };
 use nd_core::Size;
-use nd_ui::answers::{Answer, Answers, Write};
 use nd_ui::backend::Props;
+use nd_ui::events::Responder;
 use nd_ui::prelude::SharedString;
 use nd_ui::semantics::{ActionError, Probe, SemanticAction};
 use nd_ui::{EditKey, Styler};
@@ -175,6 +176,21 @@ fn repeated() -> bool {
     event.is_some_and(|e| e.r#type() == NSEventType::KeyDown && e.isARepeat())
 }
 
+/// The byte of `text` at a UTF-16 offset, and the other way round.
+fn bytes(text: &str, units: usize) -> usize {
+    let mut left = units;
+    let before = text.chars().take_while(|c| {
+        let fits = c.len_utf16() <= left;
+        left -= if fits { c.len_utf16() } else { left };
+        fits
+    });
+    before.map(char::len_utf8).sum()
+}
+
+fn units(text: &str, bytes: usize) -> usize {
+    text[..bytes].encode_utf16().count()
+}
+
 /// What the control and its delegate share: the text slot and how to read and write the
 /// native text.
 struct Core {
@@ -183,9 +199,10 @@ struct Core {
     search: bool,
     /// Return submits and Shift- or Option-Return breaks the line (a composer's text area).
     submit_on_return: Cell<bool>,
-    answers: RefCell<Answers>,
-    /// The app's own text, waiting for composition to end.
-    pending: RefCell<Option<Write>>,
+    edits: RefCell<Edits>,
+    /// What the text belongs to, and what was pasted that the app's text does not say it has.
+    draft: Cell<DraftId>,
+    pasted: RefCell<Vec<Pasted>>,
     options: RefCell<Vec<SharedString>>,
     /// Escape abandoned the edit: the end of editing that follows is no commit.
     cancelled: Cell<bool>,
@@ -203,8 +220,9 @@ impl Core {
             source,
             search,
             submit_on_return: Cell::new(false),
-            answers: RefCell::default(),
-            pending: RefCell::default(),
+            edits: RefCell::default(),
+            draft: Cell::default(),
+            pasted: RefCell::default(),
             options: RefCell::default(),
             cancelled: Cell::new(false),
             styles: RefCell::default(),
@@ -355,54 +373,65 @@ impl Core {
     }
 
     /// The app's text, applied unless the user is composing.
-    fn apply(&self, text: &SharedString) {
-        let answer = self.answers.borrow_mut().answer(text, self.cx.emit.is_heard());
-        match answer {
-            Answer::Nothing => {}
-            Answer::Current => drop(self.pending.take()),
-            Answer::Write(write) if self.composing() => *self.pending.borrow_mut() = Some(write.waits()),
-            Answer::Write(write) => {
-                self.pending.take();
-                if let Some(text) = self.put(&write) {
-                    self.answers.borrow_mut().reported(text.clone());
-                    self.cx.send_normalised(TextChanged { text });
-                }
-            }
+    fn apply(&self, text: &FieldText) {
+        self.edits.borrow_mut().give(text);
+        let taken = self.edits.borrow().taken();
+        self.pasted.borrow_mut().retain(|pasted| pasted.number() > taken);
+        if !self.composing()
+            && let Some(number) = self.take()
+        {
+            // Updates run inside `programmatic`, which drops a plain event, and this one has to keep its
+            // place before the edits that follow.
+            let edit = self.edits.borrow().report(number);
+            self.cx.emit.answer(Responder::new(), edit);
+            self.cx.wake.wake();
         }
     }
 
-    /// Writes the app's text. Returns the field's when something the user typed stays in it, for the
-    /// app to hear.
-    fn put(&self, write: &Write) -> Option<SharedString> {
-        let text = write.over(&self.current());
-        self.set_native(&text);
-        (text != write.text).then_some(text)
+    /// Puts the app's text under what was typed since. Returns the edit the app has to hear of.
+    fn take(&self) -> Option<EditNumber> {
+        let rebased = self.edits.borrow_mut().take()?;
+        self.show(&rebased);
+        rebased.report
+    }
+
+    fn show(&self, rebased: &Rebased) {
+        let Some(editor) = self.editor().filter(|_| rebased.report.is_some()) else {
+            return self.set_native(&rebased.text);
+        };
+        let (before, selected) = (self.current(), editor.selectedRange());
+        self.set_native(&rebased.text);
+        let moved = |at: usize| units(&rebased.text, rebased.moved(bytes(&before, at)));
+        let (start, end) = (moved(selected.location), moved(selected.location + selected.length));
+        editor.setSelectedRange(NSRange::new(start, end.saturating_sub(start)));
     }
 
     /// A user edit: report, emit, wake. With composition over, an app write that waited goes in under
     /// what was composed.
     fn edited(&self) {
         self.paint_styles();
-        if !self.composing()
-            && let Some(write) = self.pending.take()
-            && self.put(&write).is_none()
-        {
-            self.answers.borrow_mut().written(write.text);
-            return;
+        let now = self.current();
+        let before = self.edits.borrow().text();
+        let mut number = None;
+        if before != now {
+            let caret =
+                self.editor().map(|e| e.selectedRange()).map_or(now.len(), |r| bytes(&now, r.location + r.length));
+            number = self.edits.borrow_mut().edit([Change::found(&before, &now, caret)]);
         }
-        let text: SharedString = self.current().into();
-        if *self.answers.borrow().held() == text {
-            return;
+        if !self.composing() {
+            number = self.take().or(number);
         }
-        self.cancelled.set(false);
-        self.answers.borrow_mut().reported(text.clone());
-        self.cx.send(TextChanged { text });
+        if let Some(number) = number {
+            self.cancelled.set(false);
+            let edit = self.edits.borrow().report(number);
+            self.cx.send(edit);
+        }
     }
 
     /// Editing ended. A waiting app write lands once the field editor is gone, since the
     /// field copies the editor's text back as editing ends.
     fn ended(self: &Rc<Self>) {
-        if self.pending.borrow().is_none() {
+        if !self.edits.borrow().waits() {
             return;
         }
         let core = self.clone();
@@ -414,12 +443,30 @@ impl Core {
         if repeated() {
             return;
         }
-        self.cx.send(TextSubmitted { text: self.current().into() });
+        self.send_text();
+    }
+
+    fn send_text(&self) {
+        self.edited();
+        let submitted = self.edits.borrow().submitted(self.draft.get(), self.pasted.borrow().clone());
+        self.cx.send(submitted);
+    }
+
+    fn paste(&self, pasted: Pasted) {
+        self.pasted.borrow_mut().push(pasted.clone());
+        match pasted {
+            Pasted::Files(files) => self.cx.send(files),
+            Pasted::Images(images) => self.cx.send(images),
+        }
     }
 
     /// The app's own submit. Composed text goes in as it is, and the input method keeps none of it for
     /// the text that follows.
-    fn submit(&self) {
+    fn submit(&self, enabled: bool) -> bool {
+        if !enabled {
+            self.cx.send(NotSubmitted { why: Unsent::Disabled });
+            return true;
+        }
         if self.composing()
             && let Some(editor) = self.editor().and_then(|e| e.downcast::<NSTextView>().ok())
         {
@@ -428,23 +475,29 @@ impl Core {
             if let Some(input) = editor.inputContext() {
                 input.discardMarkedText();
             }
-            self.edited();
         }
-        self.cx.send(TextSubmitted { text: self.current().into() });
+        self.send_text();
+        true
     }
 
     fn picked(&self, index: isize) {
         let Some(text) = usize::try_from(index).ok().and_then(|i| self.options.borrow().get(i).cloned()) else {
             return;
         };
-        self.answers.borrow_mut().reported(text.clone());
         self.cx.emit.emit(SelectChanged { index: index as usize });
-        self.cx.send(TextChanged { text });
+        let mut edits = self.edits.borrow_mut();
+        // The combo box shows the option once this returns.
+        let whole = Change { range: 0..edits.text().len(), text: text.to_string() };
+        if let Some(number) = edits.edit([whole]) {
+            self.cx.send(edits.report(number));
+        }
+        self.cx.wake.wake();
     }
 
     /// Automation's `SetValue`: the native text changes, then the user-edit path runs.
     fn replace(&self, text: &str) {
-        self.pending.take();
+        // The app's text that waits for a composition to end is what this replaces.
+        self.take();
         let ns = NSString::from_str(text);
         match &self.source {
             Source::Field(f) => match f.currentEditor() {
@@ -961,10 +1014,8 @@ impl FormControl for TextFieldControl {
         perform_text(&self.core, self.props.enabled, self.props.editable, action)
     }
 
-    fn submit(&self) {
-        if self.props.enabled {
-            self.core.submit();
-        }
+    fn submit(&self) -> bool {
+        self.core.submit(self.props.enabled)
     }
 }
 
@@ -1083,10 +1134,8 @@ impl FormControl for ComboBoxControl {
         perform_text(&self.core, self.props.enabled, self.props.editable, action)
     }
 
-    fn submit(&self) {
-        if self.props.enabled {
-            self.core.submit();
-        }
+    fn submit(&self) -> bool {
+        self.core.submit(self.props.enabled)
     }
 }
 
@@ -1481,28 +1530,32 @@ impl NdAreaView {
     /// Files and images on `pboard` become the area's events instead of text.
     fn take_media(&self, pboard: &NSPasteboard) -> bool {
         let (media, files) = (self.ivars().media.get(), self.ivars().files.get());
-        // SAFETY: a framework constant, valid for the life of the process.
-        let pasted = files && *pboard.name() != *unsafe { NSPasteboardNameDrag };
-        if !media && !pasted {
+        // SAFETY: framework constants, valid for the life of the process.
+        let (drag, url) = unsafe { (NSPasteboardNameDrag, NSPasteboardTypeFileURL) };
+        let dropped = *pboard.name() == *drag;
+        if !media && (dropped || !files) {
             return false;
         }
         let Some(core) = self.core() else { return false };
-        match pasteboard_files(pboard) {
-            Some(files) if pasted => {
-                // Command-V held down pastes them once.
-                if !repeated() {
-                    core.cx.send(FilesPasted { files });
-                }
-                return true;
-            }
-            Some(Ok(paths)) => {
+        if dropped {
+            if let Some(Ok(paths)) = pasteboard_files(pboard) {
                 core.cx.send(FilesDropped { paths });
                 return true;
             }
-            _ => {}
+        } else if files {
+            if let Some(files) = pasteboard_files(pboard) {
+                // Command-V held down pastes them once.
+                if !repeated() {
+                    core.paste(Pasted::Files(FilesPasted::new(files)));
+                }
+                return true;
+            }
+        } else if pboard.types().is_some_and(|types| types.containsObject(url)) {
+            // The picture with copied files is their icon.
+            return false;
         }
         let Some(image) = media.then(|| pasteboard_image(pboard)).flatten() else { return false };
-        core.cx.send(ImagesPasted { images: vec![image] });
+        core.paste(Pasted::Images(ImagesPasted::new(vec![image])));
         true
     }
 }
@@ -1592,6 +1645,7 @@ impl TextAreaControl {
             set_accessibility_label(tv, new.label.as_deref());
         }
         self.core.submit_on_return.set(new.submit_on_return);
+        self.core.draft.set(new.draft);
         if old.is_none_or(|o| o.trailing_room != new.trailing_room) {
             self.scroll.ivars().trailing.set(f64::from(new.trailing_room));
             self.scroll.setNeedsLayout(true);
@@ -1812,9 +1866,7 @@ impl FormControl for TextAreaControl {
         perform_text(&self.core, self.props.enabled, self.props.editable, action)
     }
 
-    fn submit(&self) {
-        if self.props.enabled {
-            self.core.submit();
-        }
+    fn submit(&self) -> bool {
+        self.core.submit(self.props.enabled)
     }
 }

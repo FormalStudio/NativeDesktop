@@ -1706,10 +1706,8 @@ impl Backend for AppKitBackend {
         }
     }
 
-    fn submit(&mut self, node: NodeId) {
-        if let Some(Native::Control(c)) = self.0.borrow().nodes.get(&node) {
-            c.control.submit();
-        }
+    fn submit(&mut self, node: NodeId) -> bool {
+        matches!(self.0.borrow().nodes.get(&node), Some(Native::Control(c)) if c.control.submit())
     }
 
     fn release(&mut self, node: NodeId) {

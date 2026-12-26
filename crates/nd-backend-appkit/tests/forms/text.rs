@@ -1,6 +1,8 @@
 //! Text fields, text area and combo box: AppKit classes, props, native edits through the field
 //! editor, echo, reentrancy, IME composition, automation and the semantic tree.
 
+use std::collections::VecDeque;
+
 use nd_backend_appkit::objc2::rc::Retained;
 use nd_backend_appkit::objc2::runtime::{AnyClass, AnyObject};
 use nd_backend_appkit::objc2::{msg_send, sel};
@@ -10,7 +12,7 @@ use nd_backend_appkit::objc2_app_kit::{
 };
 use nd_backend_appkit::objc2_foundation::{NSRange, NSSize, NSString};
 use nd_components::forms::{
-    IconEdge, SelectChanged, TextChanged, TextEvent, TextFieldState, TextSubmitted, combo_box, search_field,
+    FieldText, IconEdge, SelectChanged, TextChanged, TextEvent, TextFieldState, TextSubmitted, combo_box, search_field,
     secure_field, text_area, text_field,
 };
 use nd_components::{Icon, markdown_editor};
@@ -26,10 +28,10 @@ struct Texts {
     submits: Vec<String>,
     upper: SharedString,
     upper_changes: u32,
-    late: SharedString,
+    late: FieldText,
     /// The edits of `late` the app has not answered.
-    owed: Vec<SharedString>,
-    digits: SharedString,
+    owed: VecDeque<TextChanged>,
+    digits: FieldText,
     pass: SharedString,
     icons: Vec<IconEdge>,
     off: bool,
@@ -72,14 +74,15 @@ impl Render for Texts {
             .child(
                 text_field("late")
                     .text(self.late.clone())
-                    .on_change(cx.listener(|this, e: &TextChanged, _, _| this.owed.push(e.text.clone()))),
+                    .on_change(cx.listener(|this, e: &TextChanged, _, _| this.owed.push_back(e.clone()))),
             )
             .child(text_field("digits").text(self.digits.clone()).on_change(cx.listener(
                 |this, e: &TextChanged, _, cx| {
-                    if e.text.chars().all(|c| c.is_ascii_digit()) {
-                        this.digits = e.text.clone();
-                        cx.notify();
+                    match e.text.chars().all(|c| c.is_ascii_digit()) {
+                        true => this.digits.apply(e),
+                        false => this.digits.refuse(e),
                     }
+                    cx.notify();
                 },
             )))
             .child(
@@ -157,7 +160,7 @@ pub fn run(rig: &Rig, c: &mut Checks) {
             upper: SharedString::default(),
             upper_changes: 0,
             late: "".into(),
-            owed: Vec::new(),
+            owed: Default::default(),
             digits: "".into(),
             pass: SharedString::default(),
             icons: Vec::new(),
@@ -323,32 +326,73 @@ pub fn run(rig: &Rig, c: &mut Checks) {
     // An app that answers an edit when the user has typed on, and one that leaves its text as it was.
     let late = field(rig, id, "late");
     let editor = editor_of(&content, &late);
-    let give = |text: &'static str| {
+    let app = |change: &dyn Fn(&mut Texts)| {
         rig.update(&w, |v, cx| {
-            v.late = text.into();
+            change(v);
             cx.notify();
         });
         rig.pump();
+        rig.pump();
     };
-    for (typed, answer, shown) in
-        [("a", None, "a"), ("b", None, "ab"), ("c", Some("a"), "abc"), ("d", Some("abc"), "abcd")]
-    {
+    let hears = |count: usize| {
+        app(&|v| {
+            for edit in v.owed.drain(..count.min(v.owed.len())) {
+                v.late.apply(&edit);
+            }
+        });
+    };
+    let shown = || late.stringValue().to_string();
+    for (typed, answers, text) in [("a", 0, "a"), ("b", 0, "ab"), ("c", 1, "abc"), ("d", 2, "abcd")] {
         insert(&editor, typed);
         rig.pump();
-        if let Some(answer) = answer {
-            give(answer);
-        }
-        let text = late.stringValue().to_string();
-        c.check(text == shown, &format!("typed {typed}, answered {answer:?}: {text}"));
+        hears(answers);
+        c.check(shown() == text, &format!("typed {typed}, answered {answers}: {}", shown()));
     }
-    give("abcd");
+    hears(usize::MAX);
     insert(&editor, "yo");
     rig.pump();
-    give("");
+    app(&|v| v.late.set(""));
+    c.check(shown() == "yo", &format!("emptied late, what was typed since stays ({})", shown()));
+    c.check(rig.read(&w, |v| v.owed.back().is_some_and(|e| e.text == "yo")), "and the app hears it");
+    hears(usize::MAX);
+    c.check(rig.read(&w, |v| v.late == "yo") && shown() == "yo", "and both end with it");
+
+    // It clears what was sent once text was typed on both sides, and the caret stays where it was.
+    insert(&editor, "x");
+    editor.setSelectedRange(NSRange::new(0, 0));
+    insert(&editor, "y\u{1f600}");
     rig.pump();
-    let text = late.stringValue().to_string();
-    c.check(text == "yo", &format!("emptied late, what was typed since stays ({text})"));
-    c.check(rig.read(&w, |v| v.owed.last().is_some_and(|t| t == "yo")), "and the app hears it");
+    app(&|v| v.late.set(""));
+    c.check(shown() == "y\u{1f600}x", &format!("typed on both sides of a text that went ({})", shown()));
+    let caret = editor.selectedRange();
+    c.check((caret.location, caret.length) == (3, 0), &format!("the caret stays between them ({caret:?})"));
+    hears(usize::MAX);
+    app(&|v| v.late.set(""));
+
+    // It formats the first of two edits, and gets to that late.
+    insert(&editor, "a");
+    insert(&editor, "b");
+    rig.pump();
+    app(&|v| {
+        let edit = v.owed.pop_front().expect("an edit");
+        v.late.answer(&edit, edit.text.to_uppercase());
+    });
+    insert(&editor, "c");
+    rig.pump();
+    hears(usize::MAX);
+    c.check(rig.read(&w, |v| v.late == "Abc") && shown() == "Abc", &format!("formatted late ({})", shown()));
+    app(&|v| v.late.set(""));
+
+    // It is as many edits behind as one likes.
+    for _ in 0..257 {
+        insert(&editor, "b");
+    }
+    rig.pump();
+    hears(1);
+    insert(&editor, "x");
+    rig.pump();
+    hears(usize::MAX);
+    c.check(shown() == "b".repeat(257) + "x", &format!("257 edits behind ({})", shown()));
     let digits = field(rig, id, "digits");
     let editor = editor_of(&content, &digits);
     for typed in ["1", "x", "2"] {
@@ -389,6 +433,25 @@ pub fn run(rig: &Rig, c: &mut Checks) {
     rig.pump();
     let landed = name.stringValue().to_string();
     c.check(landed == "Resetか", &format!("app write lands when composition ends, under what was composed ({landed})"));
+
+    // More than one app write while it composes: the last one counts, and nothing of the composed text but
+    // what was committed.
+    let editor = editor_of(&content, &name);
+    let anywhere = NSRange::new(usize::MAX >> 1, 0);
+    for (marked, write) in [("h", "One"), ("hi", "Other")] {
+        let marked = NSString::from_str(marked);
+        let caret = NSRange::new(marked.length(), 0);
+        let _: () =
+            unsafe { msg_send![&*editor, setMarkedText: &*marked, selectedRange: caret, replacementRange: anywhere] };
+        rig.pump();
+        app(&|v| v.name = write.into());
+    }
+    let _: () = unsafe { msg_send![&*editor, insertText: &*NSString::from_str("か"), replacementRange: anywhere] };
+    rig.pump();
+    rig.pump();
+    let landed = name.stringValue().to_string();
+    c.check(landed == "Otherか", &format!("the last write lands under what was committed ({landed})"));
+    c.check(rig.read(&w, |v| v.name == "Otherか"), "and the app hears it");
 
     // Text area.
     w.window.makeFirstResponder(Some(&notes));
@@ -439,7 +502,7 @@ pub fn run(rig: &Rig, c: &mut Checks) {
     // Semantic tree.
     let node = rig.node(id, "name").expect("name node");
     c.check(node.role == Role::TextField, "text field role");
-    c.check(node.value.as_deref() == Some("Resetか"), &format!("text field value ({:?})", node.value));
+    c.check(node.value.as_deref() == Some("Otherか"), &format!("text field value ({:?})", node.value));
     c.check(node.placeholder.as_deref() == Some("Name"), "text field placeholder");
     c.check(rig.node(id, "search").is_some_and(|n| n.role == Role::SearchBox), "search field role");
     c.check(rig.node(id, "notes").is_some_and(|n| n.role == Role::TextArea), "text area role");
