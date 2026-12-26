@@ -24,11 +24,15 @@ and the one it moves to.
   less often. One whose server did not answer is also tried again when it comes back on screen,
   and every place that shows a picture shows it once one of them has loaded it. One whose helper is
   lost is read by another at once. `RETRY_AFTER` is gone.
-- `PipelineConfig::fetch` now returns `Result<Vec<u8>, FetchError>`. A custom `fetch` that returns
-  `Err(String)` no longer compiles: return `FetchError::NoAnswer` when no server answered, which is
-  tried again when the picture comes back on screen, and `FetchError::Refused` for the rest.
-- A picture's download gives up on a server that is silent for 20 seconds, and pictures from files and
-  memory no longer wait for downloads.
+- `PipelineConfig::fetch` now takes `(&str, &Wanted)` and returns `Result<Vec<u8>, FetchError>`, so a
+  custom `fetch` of an earlier version no longer compiles. Return `FetchError::NoAnswer` when no server
+  answered, which is tried again when the picture comes back on screen, and `FetchError::Refused` for
+  the rest. `Wanted` says whether anyone still waits for the picture, for a long download to stop.
+- A picture's download gives up on a server that is silent for 20 seconds. Outside the web it also stops
+  when its picture is no longer wanted, takes at most two connections to one host, and no longer holds
+  up pictures from files and memory.
+- nd now needs `ureq` 3.5. An app with `nd-cef` and a lock file of its own needs `download-cef` 3.0.1
+  with it (`cargo update -p download-cef`), or the build fails wherever CEF is not on disk yet.
 - A local video or song plays on Linux only with GStreamer's plugins for common formats, up to 8192
   by 4352 pixels. Game music, MIDI, Theora, ProRes, WMV and the like no longer play from a file; a
   URL still takes any plugin. Subtitles inside a local file are not drawn, and a file with more than

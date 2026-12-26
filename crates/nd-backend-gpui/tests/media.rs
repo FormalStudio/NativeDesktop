@@ -922,6 +922,34 @@ mod media {
         assert_eq!(*rig.log.borrow(), ["failed", "loaded"]);
     }
 
+    /// The clock of the window runs ahead of the pipeline's, so the place asks before its wait is over.
+    pub fn a_place_that_stays_does_not_cut_a_wait_short() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let url = format!("http://{}/a.png", server.local_addr().expect("a port"));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for line in server.incoming() {
+                drop(line);
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let (mut rig, _) = open_late(ImageSource::url(url), Vec::new());
+        rig.settle_until("the second fetch", |r| {
+            r.cx.advance_clock(Duration::from_millis(100));
+            asked.load(Ordering::SeqCst) == 2
+        });
+        // The third one is four seconds away.
+        let second = std::time::Instant::now();
+        while second.elapsed() < Duration::from_millis(2500) {
+            rig.cx.advance_clock(Duration::from_secs(1));
+            rig.settle();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
     /// Its server hangs up twice on each size, after which it is left alone for four seconds. The
     /// clock of the window stands still, so nothing but its return asks for it, and the places that
     /// stay on screen, one of its size and one larger, show it only if they hear of that.
@@ -1362,6 +1390,7 @@ fn main() {
             media::an_image_view_zooms_about_the_pointer_and_pans,
         ),
         ("media::a_picture_that_failed_is_asked_for_again", media::a_picture_that_failed_is_asked_for_again),
+        ("media::a_place_that_stays_does_not_cut_a_wait_short", media::a_place_that_stays_does_not_cut_a_wait_short),
         (
             "media::a_picture_that_was_not_answered_is_fetched_when_it_comes_back_on_screen",
             media::a_picture_that_was_not_answered_is_fetched_when_it_comes_back_on_screen,

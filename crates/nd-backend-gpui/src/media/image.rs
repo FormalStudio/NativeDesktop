@@ -36,6 +36,8 @@ pub(crate) struct Picture {
     loading: Option<Task<()>>,
     /// Asks again for what failed, once the pipeline takes it again.
     retry: Option<Task<()>>,
+    /// `wanted` failed and is to be asked for again.
+    again: bool,
     tick: Option<Task<()>>,
     started: Option<Instant>,
     /// The source changed since `shown` was decoded: the next decode restarts the clock.
@@ -185,7 +187,7 @@ impl Picture {
                 let Some(this) = weak.upgrade() else { return };
                 let mut p = this.borrow_mut();
                 if p.wanted.as_ref() == Some(&request) {
-                    p.wanted = None;
+                    p.again = true;
                     window.refresh();
                 }
             });
@@ -215,15 +217,20 @@ impl Picture {
             (p.wanted, p.retry) = (None, None);
             return;
         };
-        if p.wanted.as_ref() == Some(&request) {
+        let again = std::mem::take(&mut p.again);
+        if p.wanted.as_ref() == Some(&request) && !again {
             if p.shown.is_some() {
                 ImagePipeline::global().touch(&request);
             }
             return;
         }
+        let was_here = p.wanted.as_ref().is_some_and(|wanted| wanted.source == request.source);
         (p.wanted, p.retry) = (Some(request.clone()), None);
         let pipeline = ImagePipeline::global();
-        pipeline.comes_on_screen(&request);
+        // A place that stays and asks again must not cut short the wait of the others.
+        if !was_here {
+            pipeline.comes_on_screen(&request);
+        }
         if let Some(decoded) = pipeline.get(&request) {
             p.loading = None;
             p.report(Ok(&decoded), cx);
