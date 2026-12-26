@@ -40,6 +40,9 @@ fn once_drawn(compositor: compositor::Compositor, then: impl FnOnce(&mut App) + 
 
 #[test]
 fn a_windows_file_dialogs_open_over_it() {
+    // Web views, where they are in, take these two for Chromium as the app starts, which the
+    // compositor in the same process has by then.
+    let _low = [std::fs::File::open("/dev/null").unwrap(), std::fs::File::open("/dev/null").unwrap()];
     harness::alone("a_windows_file_dialogs_open_over_it", |compositor| {
         let dir = tempfile::tempdir().unwrap();
         let (tx, asked) = mpsc::channel();

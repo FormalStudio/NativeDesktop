@@ -12,4 +12,9 @@ fn main() {
     {
         println!("cargo::rustc-link-arg-tests=/STACK:8388608");
     }
+    // With web views in, a test executable links libcef.so, which cef-dll-sys copies into the
+    // directory above the one tests are built in.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo::rustc-link-arg-tests=-Wl,-rpath,$ORIGIN/..");
+    }
 }
