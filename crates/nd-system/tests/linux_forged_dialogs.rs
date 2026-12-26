@@ -126,12 +126,12 @@ fn only_the_user_says_which_files_an_app_gets() {
         let args = std::fs::read_to_string(&args).unwrap();
         args.trim_end_matches('\0').split('\0').map(str::to_owned).collect::<Vec<_>>()
     };
-    // A name with a line break in it is one file.
-    zenity_says("printf '/tmp/a\\n/etc/b//\\n/tmp/c\\n\\n'");
-    assert_eq!(open(options).unwrap(), paths(&["/tmp/a\n/etc/b", "/tmp/c\n"]));
+    // A name with a line break in it is one file, also right below the root.
+    zenity_says("printf '/tmp/a\\n/etc/b\\n//\\n//\\nc\\n\\n//\\n/tmp/d\\n\\n'");
+    assert_eq!(open(options).unwrap(), paths(&["/tmp/a\n/etc/b", "//\nc\n", "/tmp/d\n"]));
     let expected = [
         "--file-selection",
-        "--separator=//\n",
+        "--separator=\n//\n",
         "--multiple",
         "--title=Pick",
         "--filename=/tmp/x y/",
@@ -148,7 +148,11 @@ fn only_the_user_says_which_files_an_app_gets() {
     zenity_says("exit 1");
     assert_eq!(open(OpenOptions::folder()).unwrap(), None);
     assert!(ran_with().contains(&"--directory".into()));
-    zenity_says("echo no display >&2; exit 255");
-    let error = open(OpenOptions::file()).unwrap_err().to_string();
-    assert!(error.contains("no display"), "{error}");
+    for fails in ["echo no such option >&2; exit 255", "echo 'Gtk-WARNING **: Failed to open display' >&2; exit 1"] {
+        zenity_says(fails);
+        let error = open(OpenOptions::file()).unwrap_err().to_string();
+        assert!(error.contains("no such option") || error.contains("open display"), "{error}");
+    }
+    zenity_says("echo 'Gtk-WARNING **: Unknown key gtk-modules' >&2; exit 1");
+    assert_eq!(open(OpenOptions::file()).unwrap(), None);
 }

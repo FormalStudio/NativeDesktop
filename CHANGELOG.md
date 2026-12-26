@@ -24,9 +24,10 @@ and the one it moves to.
   What takes them copies them, unless the element has `.gives_file_moves()`.
   `WindowOptions::activated_by` opens a window with an activation token from another program, and
   `App::on_window_closed` runs once a window is gone, while its `Subscription` is kept.
-- On Linux, notifications, live activities, print and file dialogs, and dropped files take a D-Bus
-  answer only from the program the app asked. Another program on the session bus could answer in its
-  place: click a notification, confirm a print dialog, or say which files were chosen or dropped.
+- On Linux, notifications, live activities, print and file dialogs, a web page's file choosers, and
+  dropped files take a D-Bus answer only from the program the app asked. Another program on the
+  session bus could answer in its place: click a notification, confirm a print dialog, or say which
+  files were chosen or dropped.
 - On Linux, `window.open_dialog` and `window.save_dialog` open over their window, and
   `OpenOptions::parent` and `SaveOptions::parent` do it for `dialogs()`. Where neither the portal nor
   zenity can show a dialog, `dialogs()` answers an error instead of a cancel.
@@ -904,6 +905,8 @@ and the one it moves to.
 - The crash helper of an app sleeps until the app crashes, hangs, panics or ends. It woke up 100 times
   a second for as long as the app ran, and quit after the first hang bundle or issue report, so a crash
   after that left no `-crash` bundle.
+- On Linux, a stack overflow on a thread other than the main one leaves a minidump.
+  `nd diagnose` no longer lists a dump that was cut short as one.
 
 ## v0.6.1
 
