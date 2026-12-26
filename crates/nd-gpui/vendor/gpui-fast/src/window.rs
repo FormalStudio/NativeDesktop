@@ -3477,9 +3477,8 @@ impl Window {
     /// Keep a floating window's content size when its client draws or removes a header.
     pub fn set_client_titlebar_height(&mut self, height: Pixels) {
         let delta = height - self.client_titlebar_height;
-        if delta == px(0.) || self.is_fullscreen() || self.is_maximized()
-            || matches!(self.window_decorations(), Decorations::Client { tiling } if tiling.is_tiled())
-        {
+        // The compositor sizes a tiled window whoever decorates it.
+        if delta == px(0.) || self.is_fullscreen() || self.is_maximized() || self.platform_window.tiling().is_tiled() {
             return;
         }
         self.client_titlebar_height = height;

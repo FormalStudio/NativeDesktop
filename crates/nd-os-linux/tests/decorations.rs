@@ -490,6 +490,31 @@ fn a_configure_from_before_the_request_costs_no_size() {
     });
 }
 
+#[test]
+fn a_tiled_window_keeps_its_size_when_the_frame_changes() {
+    let name = "a_tiled_window_keeps_its_size_when_the_frame_changes";
+    on(name, Some(Decorates::AsAsked), false, |compositor, app, window| {
+        settle(compositor, window, app);
+        compositor.name_mode(window, Mode::ClientSide);
+        compositor.configure_state(window, 790, 560, &[State::Activated]);
+        until("nd's title bar comes on top", || dimensions(compositor, window) == (790, 607));
+        let tiled = [State::TiledLeft, State::Activated];
+        compositor.configure_state(window, 1000, 700, &tiled);
+        until("the window is tiled", || dimensions(compositor, window) == (1000, 700));
+        settle(compositor, window, app);
+        assert_eq!(app.content(0), (1000, 653));
+        compositor.name_mode(window, Mode::ServerSide);
+        compositor.configure_state(window, 1000, 700, &tiled);
+        until("the title bar goes", || app.content(0) == (1000, 700));
+        settle(compositor, window, app);
+        assert_eq!(dimensions(compositor, window), (1000, 700));
+        compositor.configure_state(window, 790, 607, &[State::Activated]);
+        until("the window floats", || dimensions(compositor, window) == (790, 560));
+        settle(compositor, window, app);
+        assert_eq!((app.content(0), dimensions(compositor, window)), ((790, 560), (790, 560)));
+    });
+}
+
 /// The compositor's mode is part of the configure after it.
 #[test]
 fn a_mode_waits_for_its_configure() {

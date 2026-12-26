@@ -9,7 +9,8 @@ the compositor has said who decorates the window, only its next configure change
 not it names a mode. Window::decorations_pending says whether one is still to come.
 
 A floating size in a configure is one the window committed before. When its titlebar came or went
-since, the size is taken with the titlebar it has now, so the content keeps its size.
+since, the size is taken with the titlebar it has now, so the content keeps its size. The size of
+a tiled window is the compositor's, whoever decorates it.
 
 A popup or a window without a titlebar asks for no decorations.
 
@@ -29,7 +30,7 @@ index 8c094773f2..c1b42fa695 100644
      fn titlebar_gesture(&self, _gesture: TitlebarGesture) -> bool {
          false
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index 8890fd379e..6c29a5b4db 100644
+index 8890fd379e..8b74813d1d 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -2810,6 +2810,12 @@ impl Window {
@@ -45,6 +46,18 @@ index 8890fd379e..6c29a5b4db 100644
      /// Set the exclusive zone for a layer-shell surface: how much screen space it
      /// reserves so other surfaces avoid occluding it (e.g. a panel reserving space).
      /// Positive values reserve that distance from the anchored edge, 0 lets the
+@@ -3448,9 +3454,8 @@ impl Window {
+     /// Keep a floating window's content size when its client draws or removes a header.
+     pub fn set_client_titlebar_height(&mut self, height: Pixels) {
+         let delta = height - self.client_titlebar_height;
+-        if delta == px(0.) || self.is_fullscreen() || self.is_maximized()
+-            || matches!(self.window_decorations(), Decorations::Client { tiling } if tiling.is_tiled())
+-        {
++        // The compositor sizes a tiled window whoever decorates it.
++        if delta == px(0.) || self.is_fullscreen() || self.is_maximized() || self.platform_window.tiling().is_tiled() {
+             return;
+         }
+         self.client_titlebar_height = height;
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
 index e8994c7baf..a02d718476 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs

@@ -38,7 +38,7 @@ index 642986b..393fe14 100644
      let mut monotonic = libc::timespec {
          tv_sec: 0,
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
-index 4eec07c..c4919eb 100644
+index 4eec07c..259acbc 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
 @@ -21,7 +21,7 @@ use raw_window_handle as rwh;
@@ -414,10 +414,14 @@ index 4eec07c..c4919eb 100644
          state.window_bounds.size = size;
          // A fixed-size window's limits are its size, so they move with it.
          if state.fixed_size
-@@ -2825,13 +2945,28 @@ impl PlatformWindow for WaylandWindow {
+@@ -2825,13 +2945,32 @@ impl PlatformWindow for WaylandWindow {
          }
      }
  
++    fn tiling(&self) -> Tiling {
++        self.borrow().tiling
++    }
++
 +    fn decorations_pending(&self) -> bool {
 +        self.borrow().decorations_answer.awaited
 +    }
@@ -445,7 +449,7 @@ index 4eec07c..c4919eb 100644
              }
              None => {
                  if matches!(decorations, WindowDecorations::Server) {
-@@ -2840,7 +2975,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -2840,7 +2979,7 @@ impl PlatformWindow for WaylandWindow {
                      );
                  }
                  state.decorations = WindowDecorations::Client;
@@ -454,7 +458,7 @@ index 4eec07c..c4919eb 100644
              }
          }
          self.0.request_redraw();
-@@ -2870,6 +3005,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -2870,6 +3009,7 @@ impl PlatformWindow for WaylandWindow {
  
      fn set_client_titlebar_height(&mut self, height: Pixels, size: Size<Pixels>) {
          let mut state = self.borrow_mut();
@@ -463,7 +467,7 @@ index 4eec07c..c4919eb 100644
          let min = state.client_content_min.unwrap_or_default();
          let (w, h) = (f32::from(min.width) as i32, f32::from(min.height + height) as i32);
 diff --git a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
-index d768bb2..a1c9a51 100644
+index d768bb2..3cfd01d 100644
 --- a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
 @@ -1477,6 +1477,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
@@ -476,8 +480,23 @@ index d768bb2..a1c9a51 100644
      fn show_window_menu(&self, _position: Point<Pixels>) {}
      fn titlebar_gesture(&self, _gesture: TitlebarGesture) -> bool {
          false
+@@ -1500,6 +1503,14 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn window_decorations(&self) -> Decorations {
+         Decorations::Server
+     }
++    /// The tiled sides; a platform that knows them only through client-side
++    /// decorations reports those.
++    fn tiling(&self) -> Tiling {
++        match self.window_decorations() {
++            Decorations::Client { tiling } => tiling,
++            Decorations::Server => Tiling::default(),
++        }
++    }
+     fn set_app_id(&mut self, _app_id: &str) {}
+     fn map_window(&mut self) -> anyhow::Result<()> {
+         Ok(())
 diff --git a/crates/nd-gpui/vendor/gpui-fast/src/window.rs b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
-index 21b5b29..faee7c5 100644
+index 21b5b29..459e08b 100644
 --- a/crates/nd-gpui/vendor/gpui-fast/src/window.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
 @@ -2837,6 +2837,12 @@ impl Window {
@@ -493,3 +512,15 @@ index 21b5b29..faee7c5 100644
      /// Set the exclusive zone for a layer-shell surface: how much screen space it
      /// reserves so other surfaces avoid occluding it (e.g. a panel reserving space).
      /// Positive values reserve that distance from the anchored edge, 0 lets the
+@@ -3471,9 +3477,8 @@ impl Window {
+     /// Keep a floating window's content size when its client draws or removes a header.
+     pub fn set_client_titlebar_height(&mut self, height: Pixels) {
+         let delta = height - self.client_titlebar_height;
+-        if delta == px(0.) || self.is_fullscreen() || self.is_maximized()
+-            || matches!(self.window_decorations(), Decorations::Client { tiling } if tiling.is_tiled())
+-        {
++        // The compositor sizes a tiled window whoever decorates it.
++        if delta == px(0.) || self.is_fullscreen() || self.is_maximized() || self.platform_window.tiling().is_tiled() {
+             return;
+         }
+         self.client_titlebar_height = height;

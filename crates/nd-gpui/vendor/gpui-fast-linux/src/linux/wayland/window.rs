@@ -2945,6 +2945,10 @@ impl PlatformWindow for WaylandWindow {
         }
     }
 
+    fn tiling(&self) -> Tiling {
+        self.borrow().tiling
+    }
+
     fn decorations_pending(&self) -> bool {
         self.borrow().decorations_answer.awaited
     }
