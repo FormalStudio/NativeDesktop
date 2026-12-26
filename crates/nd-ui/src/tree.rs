@@ -12,7 +12,9 @@ use std::mem;
 use std::rc::Rc;
 
 use nd_core::{NodeId, Rect, Size, WindowId};
-use nd_gpui::gpui::{AbsoluteLength, KeyBinding, Length, Position, Refineable, SharedString, StyleRefinement, px};
+use nd_gpui::gpui::{
+    AbsoluteLength, KeyBinding, Length, Position, Refineable, SharedString, StyleRefinement, Visibility, px,
+};
 use nd_gpui::taffy::{self, TaffyTree, prelude::TaffyMaxContent};
 
 use crate::animation::{self, Animation, MotionSpec, MotionState, MotionTokens, Pose, Transform, Values};
@@ -186,6 +188,11 @@ fn pinned(style: &StyleRefinement, at: Rect) -> StyleRefinement {
     style.min_size = Default::default();
     style.max_size = Default::default();
     style
+}
+
+/// Whether a node keeps its layout box and shows nothing.
+fn invisible(props: &Props) -> bool {
+    props.downcast_ref::<DivProps>().is_some_and(|d| d.style.visibility == Some(Visibility::Hidden))
 }
 
 /// A div's props drawn fully transparent, its layout untouched.
@@ -543,7 +550,7 @@ impl Tree {
         // Not one on its way out (`.exit_to`), nor anything in it.
         self.nodes
             .iter()
-            .filter(|(id, n)| !self.inert.contains(id) && n.drag.accepts.iter().any(|k| k == kind))
+            .filter(|(id, _)| !self.inert.contains(id) && self.accepts(**id, kind))
             .map(|(id, _)| *id)
             .collect()
     }
@@ -590,8 +597,11 @@ impl Tree {
         }
     }
 
+    /// Whether `node` takes drags of `kind`. One that is invisible, or in something that is, takes none.
     pub(crate) fn accepts(&self, node: NodeId, kind: &str) -> bool {
         self.nodes.get(&node).is_some_and(|n| n.drag.accepts.iter().any(|k| k == kind))
+            && !std::iter::successors(self.nodes.get(&node), |n| self.nodes.get(&n.parent?))
+                .any(|n| invisible(&n.props))
     }
 
     pub(crate) fn drop_action(

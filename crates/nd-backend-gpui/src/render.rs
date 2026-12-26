@@ -60,6 +60,8 @@ pub(crate) struct Tracked {
     glides: bool,
     /// Outlined as what a drag would drop on, in this color.
     ring: Option<Hsla>,
+    /// Laid out and not shown (`visibility: Hidden`).
+    hidden: bool,
 }
 
 /// Where GPUI laid each node out, before the offsets, scales and scrolling that move what is
@@ -298,6 +300,7 @@ impl Tracked {
             parent: None,
             glides: false,
             ring: None,
+            hidden: false,
         }
     }
 }
@@ -404,7 +407,7 @@ impl gpui::Element for Tracked {
         {
             let mut laid = self.laid.borrow_mut();
             laid.spots.insert(self.node, spot);
-            if let Some(target) = laid.targets.get(&self.node) {
+            if let Some(target) = laid.targets.get(&self.node).filter(|_| !self.hidden) {
                 crate::occlusion::paint_target(window, spot, target.clone());
             }
         }
@@ -986,6 +989,7 @@ impl<'a> Build<'a> {
             return element;
         }
         let glides = !self.ghost && node.props.downcast_ref::<DivProps>().is_some_and(|d| d.glides);
+        let hidden = crate::gestures::invisible(node);
         let ring = (self.backend.laid.borrow().outlined == Some(id)).then(|| self.top().theme.accent);
         let tracked = Tracked {
             node: id,
@@ -995,6 +999,7 @@ impl<'a> Build<'a> {
             parent: node.parent,
             glides,
             ring,
+            hidden,
         }
         .into_any_element();
         let title_row = crate::window_tabs::is_title_row(node) && !self.in_panel.get();
