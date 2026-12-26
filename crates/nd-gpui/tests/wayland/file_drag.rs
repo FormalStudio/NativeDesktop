@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use harness::{app, sleep, until};
 use nd_gpui::gpui::{
-    AppContext as _, Bounds, Context, DispatchPhase, ExternalPaths, FileDropAction, FileDropEvent,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Window, WindowBounds, WindowOptions,
-    canvas, div, px, rgb, size,
+    AppContext as _, Bounds, Context, DispatchPhase, Empty, ExternalDragPayload, ExternalPaths, FileDragPaths,
+    FileDropAction, FileDropEvent, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Window, WindowBounds, WindowOptions, canvas, div, px, rgb, size,
 };
 use wayland_server::protocol::wl_data_device_manager::DndAction;
 
@@ -106,4 +106,57 @@ fn a_target_that_moves_says_so_under_control() {
         compositor.drop_file();
         until(cx, "the drop of a copy", || target.drops.get() == 2).await;
     });
+}
+
+/// A file that can be dragged out of the window.
+struct Source {
+    allows_moves: bool,
+}
+
+impl Render for Source {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let allows = self.allows_moves;
+        div().size_full().bg(rgb(0xff0000)).child(
+            div().id("file").size_full().on_drag((), |_, _, _, cx| cx.new(|_| Empty)).external_drag_payload(
+                move |_: &(), _, _| {
+                    let paths = FileDragPaths::new([("/tmp/a".into(), false)]).with_moves(allows);
+                    Some(ExternalDragPayload::Files(paths))
+                },
+            ),
+        )
+    }
+}
+
+fn drag_out(name: &str, allows_moves: bool, given: DndAction) {
+    app(name, async move |compositor, cx| {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Default::default(),
+                size: size(px(300.), px(200.)),
+            })),
+            titlebar: None,
+            ..Default::default()
+        };
+        cx.update(|cx| cx.open_window(options, |_, cx| cx.new(|_| Source { allows_moves }))).expect("a window");
+        until(cx, "a picture", || (1..400).any(|id| compositor.surface(id).pictures > 0)).await;
+        compositor.hold(500, 100., 100.);
+        sleep(cx, Duration::from_millis(50)).await;
+        compositor.point(120., 100.);
+        sleep(cx, Duration::from_millis(50)).await;
+        assert_eq!(compositor.given(), [], "still inside");
+        compositor.point(-40., 100.);
+        until(cx, "a drag out", || !compositor.given().is_empty()).await;
+        assert_eq!(compositor.given(), [given]);
+    });
+}
+
+#[test]
+fn files_dragged_out_are_copied() {
+    drag_out("files_dragged_out_are_copied", false, DndAction::Copy);
+}
+
+#[test]
+fn files_dragged_out_are_moved_where_the_drag_allows_it() {
+    let given = DndAction::Copy | DndAction::Move;
+    drag_out("files_dragged_out_are_moved_where_the_drag_allows_it", true, given);
 }

@@ -1194,6 +1194,7 @@ mod tests {
             hero: None,
             hero_part: None,
             files_out: Vec::new(),
+            files_move_out: false,
         };
         Node { kind: NodeKind::View, props: Rc::new(props), parent, children }
     }

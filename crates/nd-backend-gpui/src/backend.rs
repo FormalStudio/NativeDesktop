@@ -156,6 +156,9 @@ pub struct GpuiBackend {
     deferred: Rc<RefCell<Vec<Deferred>>>,
     /// An outside file drag, carried as an nd drag session.
     pub(crate) external_drag: Rc<RefCell<ExternalDrag>>,
+    /// The window whose press the platform's drag has taken over, and the files that carries
+    /// (`Div::drag_out_files`).
+    pub(crate) files_handed: Rc<RefCell<Option<(WindowId, nd_ui::DragItem)>>>,
     /// Where files were let go that the platform has not named yet.
     pub(crate) held_at: Rc<Cell<Option<(WindowId, nd_core::Point)>>>,
     /// How many things of the drag from outside have no path.
@@ -271,6 +274,7 @@ impl GpuiBackend {
             deferred: Rc::default(),
             pickers: Rc::default(),
             external_drag: Rc::default(),
+            files_handed: Rc::default(),
             held_at: Rc::default(),
             files_left_out: Rc::default(),
             settled_drops: Rc::default(),

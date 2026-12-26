@@ -1635,7 +1635,7 @@ impl<'a> Build<'a> {
                 let emit = self.backend.state.borrow().events.emitter(id);
                 let wake = self.wake.clone();
                 return self
-                    .files_out(describe(d.id(ElementId::NamedInteger("hover".into(), id.0))), id, &props.files_out)
+                    .files_out(describe(d.id(ElementId::NamedInteger("hover".into(), id.0))), id, props)
                     .on_hover(move |hovered: &bool, _, cx| {
                         emit.emit(nd_ui::HoverChanged { hovered: *hovered });
                         wake(cx);
@@ -1645,7 +1645,7 @@ impl<'a> Build<'a> {
             }
             if semantics.is_some() || !props.files_out.is_empty() {
                 let d = describe(d.id(ElementId::Integer(id.0)));
-                return self.files_out(d, id, &props.files_out).children(children).into_any_element();
+                return self.files_out(d, id, props).children(children).into_any_element();
             }
             return d.children(children).into_any_element();
         }
@@ -1674,16 +1674,13 @@ impl<'a> Build<'a> {
         .into_any_element()
     }
 
-    /// `d`, whose drag carries `files` once it leaves the window (`Div::drag_out_files`).
-    fn files_out(
-        &self,
-        d: gpui::Stateful<gpui::Div>,
-        id: NodeId,
-        files: &[std::path::PathBuf],
-    ) -> gpui::Stateful<gpui::Div> {
+    /// `d`, whose drag carries its files once it leaves the window (`Div::drag_out_files`).
+    fn files_out(&self, d: gpui::Stateful<gpui::Div>, id: NodeId, props: &DivProps) -> gpui::Stateful<gpui::Div> {
+        let (files, moves) = (&props.files_out, props.files_move_out);
         if files.is_empty() || self.ghost {
             return d;
         }
+        let (handed, over) = (self.backend.files_handed.clone(), self.window_id);
         let (bounds, grab) = (self.backend.bounds.clone(), Rc::new(Cell::new(gpui::Point::default())));
         let held = grab.clone();
         d.on_drag(files.to_vec(), move |_, at, _, cx| {
@@ -1697,7 +1694,9 @@ impl<'a> Build<'a> {
             });
             let picture = at.and_then(|at| crate::row_picture::small(at, grab.get(), window));
             let entries = files.iter().map(|path| (path.clone(), path.is_dir()));
-            Some(gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(entries).with_picture(picture)))
+            let carried = gpui::FileDragPaths::new(entries).with_picture(picture).with_moves(moves);
+            *handed.borrow_mut() = Some((over, crate::host::file_item(files, 0)));
+            Some(gpui::ExternalDragPayload::Files(carried))
         })
     }
 

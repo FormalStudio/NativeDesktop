@@ -3038,7 +3038,7 @@ impl ForeignParent {
 
 /// What another process needs to open a window over one of this app's; see
 /// [`Window::hand_over`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct WindowHandover {
     /// The window, for the other process's [`WindowOptions::foreign_parent`]. It holds until the
     /// window closes.
@@ -3046,6 +3046,16 @@ pub struct WindowHandover {
     /// The right to take the focus from the last key or button pressed in this app, for
     /// [`WindowOptions::activation_token`]. It works once.
     pub activation_token: Option<String>,
+}
+
+impl std::fmt::Debug for WindowHandover {
+    /// Leaves out the token: who has it can take the focus.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowHandover")
+            .field("parent", &self.parent)
+            .field("activation_token", &self.activation_token.as_ref().map(|_| ".."))
+            .finish()
+    }
 }
 
 #[cfg(test)]

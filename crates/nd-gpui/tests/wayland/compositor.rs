@@ -34,7 +34,7 @@ use wayland_server::protocol::{
     wl_data_device::WlDataDevice,
     wl_data_device_manager::{self, DndAction, WlDataDeviceManager},
     wl_data_offer::{self, WlDataOffer},
-    wl_data_source::WlDataSource,
+    wl_data_source::{self, WlDataSource},
     wl_keyboard::WlKeyboard,
     wl_pointer::{self, WlPointer},
     wl_region::WlRegion,
@@ -83,6 +83,8 @@ struct Log {
     action: Option<DndAction>,
     /// What the source of the last drop heard was done.
     finished: Option<DndAction>,
+    /// What the client lets be done with each drag of its own.
+    given: Vec<DndAction>,
 }
 
 /// What the client asked for to have a window opened over another's. Surfaces are protocol ids.
@@ -229,6 +231,34 @@ impl Compositor {
                 }
             }
         });
+    }
+
+    /// Holds a pointer button down over the newest toplevel.
+    pub fn hold(&self, serial: u32, x: f64, y: f64) {
+        self.command(move |state| {
+            let toplevel = state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface");
+            for pointer in &state.pointers {
+                pointer.enter(serial - 1, toplevel, x, y);
+                pointer.frame();
+                pointer.button(serial, 0, 0x110, wl_pointer::ButtonState::Pressed);
+                pointer.frame();
+            }
+        });
+    }
+
+    /// Moves the pointer, which a held button keeps in its window's hands outside of it too.
+    pub fn point(&self, x: f64, y: f64) {
+        self.command(move |state| {
+            for pointer in &state.pointers {
+                pointer.motion(1, x, y);
+                pointer.frame();
+            }
+        });
+    }
+
+    /// What the client let be done with each drag it started.
+    pub fn given(&self) -> Vec<DndAction> {
+        self.log.lock().expect("log").given.clone()
     }
 
     /// Does something with a finger on the newest toplevel. Its id is that of the finger before.
@@ -592,7 +622,11 @@ impl Dispatch<WlBuffer, BufferData> for State {
 
 requests! {
     WlDataDevice, () => |_state, _device, _request, _data, _init| {};
-    WlDataSource, () => |_state, _source, _request, _data, _init| {};
+    WlDataSource, () => |state, _source, request, _data, _init| {
+        if let wl_data_source::Request::SetActions { dnd_actions } = request {
+            state.log.lock().expect("log").given.push(dnd_actions.into_result().expect("known actions"));
+        }
+    };
     WlRegion, () => |_state, _region, _request, _data, _init| {};
     WlCallback, () => |_state, _callback, _request, _data, _init| {};
     WlPointer, () => |_state, _pointer, _request, _data, _init| {};

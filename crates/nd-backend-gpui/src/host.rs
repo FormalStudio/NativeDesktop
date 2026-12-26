@@ -1745,6 +1745,7 @@ impl Inner {
                     eprintln!("nd: press {}", press_line(event));
                 }
                 fresh.clear_swallow(id);
+                fresh.files_handed.take();
                 fresh.forget_due_menu(id);
                 fresh.invoker.borrow_mut().remove(&id);
                 fresh.forget_menu(id);
@@ -1861,12 +1862,23 @@ impl Inner {
                             });
                         }
                     });
+                    // The release of a drag that the platform took over never reaches the window.
+                    let ended = up.clone();
+                    window.on_mouse_event(move |event: &gpui::FileDropEvent, phase, window, cx| {
+                        if phase == gpui::DispatchPhase::Capture
+                            && matches!(event, gpui::FileDropEvent::Ended)
+                            && let Some(inner) = ended.upgrade()
+                        {
+                            inner.files_landed(id, window, cx);
+                        }
+                    });
                     let up = up.clone();
                     window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Capture {
                             return;
                         }
                         let Some(inner) = up.upgrade() else { return };
+                        inner.backend.files_handed.take();
                         let at = point_of(event.position);
                         let modifiers = crate::gestures::key_modifiers(&event.modifiers);
                         if let Some(button) = crate::gestures::other_button(event.button) {
@@ -1973,6 +1985,27 @@ impl Inner {
         f: impl FnOnce(&crate::gestures::Gestures, crate::gestures::Tree<'_>) -> Vec<nd_gesture::Output>,
     ) {
         self.backend.gesture_input(id, window, cx, &self.wake(), f);
+    }
+
+    /// The platform's drag of an element's files is over: the app's own drag from that press ends
+    /// where the pointer left the window, and nothing in the app takes it.
+    fn files_landed(&self, id: WindowId, window: &mut gpui::Window, cx: &mut gpui::App) {
+        let Some((_, item)) = self.backend.files_handed.borrow_mut().take_if(|(from, _)| *from == id) else { return };
+        let at = point_of(window.mouse_position());
+        if let Some(source) = self.backend.gestures.pointer_drag(id) {
+            let ended = nd_ui::DragSource {
+                item,
+                phase: nd_ui::GesturePhase::Ended,
+                at: nd_ui::DragPoint::Window(at),
+                native: true,
+                modifiers: Default::default(),
+            };
+            self.backend.state.borrow().events.emitter(source).emit(ended);
+        }
+        self.gesture_input(id, window, cx, |g, tree| {
+            g.pointer(id, nd_gesture::PointerPhase::Cancel, at, Default::default(), tree)
+        });
+        self.wake()(cx);
     }
 
     /// First-frame bookkeeping and the budget knobs, once GPUI has drawn this frame.
@@ -2094,7 +2127,7 @@ impl gpui::Global for HostGlobal {}
 
 /// Files as a drag carries them, as text. A path that is not is left out, beside the `left_out` the
 /// platform had no path for: made text, it could name another file.
-fn file_item(paths: &[std::path::PathBuf], left_out: usize) -> nd_ui::DragItem {
+pub(crate) fn file_item(paths: &[std::path::PathBuf], left_out: usize) -> nd_ui::DragItem {
     let item =
         nd_ui::DragItem::many(nd_ui::DragItem::FILES, paths.iter().filter_map(|p| p.to_str().map(str::to_owned)));
     nd_ui::DragItem { left_out: left_out + paths.len() - item.ids.len(), ..item }

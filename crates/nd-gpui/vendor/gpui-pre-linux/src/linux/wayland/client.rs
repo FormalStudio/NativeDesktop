@@ -1228,7 +1228,7 @@ impl WaylandClientStatePtr {
             source.offer(mime_type.to_string());
         }
         // wlroots leaves the keys to the source, and takes its actions only ahead of the drag.
-        source.set_actions(if state.modifiers.control {
+        source.set_actions(if state.modifiers.control || !paths.allows_moves() {
             DndAction::Copy
         } else {
             DndAction::Copy | DndAction::Move
