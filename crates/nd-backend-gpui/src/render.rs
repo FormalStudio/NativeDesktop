@@ -1000,7 +1000,9 @@ impl<'a> Build<'a> {
 
     fn shown_node(&self, id: NodeId, node: &Node, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
         let element = self.scoped(node, || self.element(id, node, window, cx));
-        if self.picture {
+        // An overlay is tracked where its panel is, not at its empty place in the page: two frames for
+        // one node would never settle.
+        if self.picture || node.props.downcast_ref::<nd_ui::OverlayProps>().is_some() {
             return element;
         }
         let glides = !self.ghost && node.props.downcast_ref::<DivProps>().is_some_and(|d| d.glides);

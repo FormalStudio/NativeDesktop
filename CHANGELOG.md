@@ -14,6 +14,8 @@ and the one it moves to.
 - The help text of a `form_row`, and the help or error of a `form_field`, is the accessible
   description of the first control in it that shows, and an error marks that control invalid.
   `SemanticNode` has them as `description` and `invalid`.
+- On the GPUI backend a window with an open popover, panel or tooltip comes to rest. It redrew on every
+  frame until the overlay closed.
 - `System::activities()` shows work that goes on, such as a copy or a timer, outside the app's
   windows. On Linux it uses Dwerg's live activities, Plasma's jobs, or the dock's progress bar with
   a notification at the end. Other systems answer `Unsupported` (`docs/content/guides/live-activities.md`).
