@@ -100,10 +100,7 @@ impl Tree {
         };
         let child_origin = laid_out.map_or(origin, |r| r.origin);
         // A hidden container (a tab page not selected) keeps its layout box but shows nothing.
-        let hidden = node
-            .props
-            .downcast_ref::<crate::DivProps>()
-            .is_some_and(|d| d.style.visibility == Some(nd_gpui::gpui::Visibility::Hidden));
+        let hidden = super::invisible(&node.props);
         let window_visible = window_visible && !hidden;
         let probe = backend.probe(id);
         let bounds =

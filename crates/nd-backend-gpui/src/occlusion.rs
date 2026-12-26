@@ -101,6 +101,17 @@ thread_local! {
     static ORDER: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// `window` closed.
+pub(crate) fn forget(window: gpui::WindowId) {
+    DRAWS.with(|d| d.borrow_mut().remove(&window));
+    PAINTED.with(|p| p.borrow_mut().remove(&window));
+}
+
+/// How many drop targets the last paints of all windows hold.
+pub(crate) fn targets_held() -> usize {
+    PAINTED.with(|p| p.borrow().values().map(|p| p.targets.len()).sum())
+}
+
 /// The number of `window`'s last draw.
 pub(crate) fn draw_of(window: gpui::WindowId) -> u64 {
     DRAWS.with(|d| d.borrow().get(&window).copied().unwrap_or_default())
