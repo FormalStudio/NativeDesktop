@@ -28,7 +28,7 @@ use nd_theme::{NativeTheme, Scheme, Theme, ThemeRefinement, ThemeRegistry};
 use nd_ui::backend::{AvailableSpace, Backend, Constraint, NodeKind, Props, PropsPatch, SurfaceOp};
 use nd_ui::events::EventQueue;
 use nd_ui::overlay::Overlay;
-use nd_ui::semantics::{ControlNote, NoteTree, WidgetSemantics, note_on, noted_control, role_of};
+use nd_ui::semantics::{ControlNote, NoteTree, WidgetSemantics, invisible, note_on, noted_control, role_of};
 use nd_ui::surface::NativeSurface;
 use nd_ui::{
     Button, ButtonProps, DivProps, OverlayProps, Role, RootProps, SurfaceProps, WindowControls, WindowControlsProps,
@@ -289,6 +289,10 @@ impl NoteTree for State {
 
     fn note(&self, node: NodeId) -> Option<ControlNote> {
         self.notes.get(&node).cloned()
+    }
+
+    fn hidden(&self, node: NodeId) -> bool {
+        matches!(self.nodes.get(&node), Some(Native::Layer(view)) if view.isHidden())
     }
 }
 
@@ -1486,6 +1490,7 @@ impl Backend for AppKitBackend {
         let wake = state.wake.clone();
         let expose = state.expose;
         state.set_note(node, note_of(&patch.new));
+        state.notes_dirty |= !state.notes.is_empty() && state.hidden(node) != invisible(&patch.new);
         if let Some(scope) = scope_of(&patch.new) {
             state.set_scope(node, Some(scope));
         } else if state.scopes.contains_key(&node) {

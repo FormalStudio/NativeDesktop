@@ -313,6 +313,8 @@ pub trait NoteTree {
     fn role(&self, node: NodeId) -> Role;
     /// What the node itself says of the control in it, see [`note_of`].
     fn note(&self, node: NodeId) -> Option<ControlNote>;
+    /// Whether nothing in the node's subtree shows.
+    fn hidden(&self, node: NodeId) -> bool;
 }
 
 /// What a node says of the control in it, from its kind and props.
@@ -322,6 +324,13 @@ pub fn note_of(kind: NodeKind, props: &Props) -> Option<ControlNote> {
         NodeKind::View => props.downcast_ref::<crate::DivProps>()?.scope.as_ref()?.get().cloned(),
         _ => None,
     }
+}
+
+/// Whether a node keeps its layout box and shows nothing, from its props.
+pub fn invisible(props: &Props) -> bool {
+    props
+        .downcast_ref::<crate::DivProps>()
+        .is_some_and(|d| d.style.visibility == Some(nd_gpui::gpui::Visibility::Hidden))
 }
 
 /// A node's role, from its kind and props.
@@ -351,12 +360,12 @@ fn takes_value(role: Role) -> bool {
 }
 
 /// The control the note of `holder` is about: the first in it that takes a value, or else its
-/// first button or link. One with a note of its own in between is not it.
+/// first button or link. One with a note of its own in between is not it, nor one that does not show.
 pub fn noted_control(tree: &impl NoteTree, holder: NodeId) -> Option<NodeId> {
     let mut stack: Vec<NodeId> = tree.children(holder).iter().rev().copied().collect();
     let mut pressed = None;
     while let Some(node) = stack.pop() {
-        if tree.note(node).is_some() {
+        if tree.note(node).is_some() || tree.hidden(node) {
             continue;
         }
         match tree.role(node) {

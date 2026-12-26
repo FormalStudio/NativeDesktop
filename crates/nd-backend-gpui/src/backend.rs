@@ -60,6 +60,10 @@ impl nd_ui::semantics::NoteTree for State {
         let node = self.nodes.get(&node)?;
         nd_ui::semantics::note_of(node.kind, &node.props)
     }
+
+    fn hidden(&self, node: NodeId) -> bool {
+        self.nodes.get(&node).is_some_and(crate::gestures::invisible)
+    }
 }
 
 /// Drawn controls the user focused, by window, waiting for the host's next pump.

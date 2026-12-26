@@ -32,9 +32,16 @@ impl Render for Notes {
             let field = form_field(name.to_owned()).error(self.error.then(|| format!("Wrong {name}"))).control(control);
             if self.help { field.help(format!("About {name}")) } else { field }
         };
+        // A stack of pages with one shown, as tabs keep them.
+        let page = |name: &'static str, shown: bool| {
+            let page = div().child(text_field(name));
+            if shown { page } else { page.invisible() }
+        };
+        let pages = v_flex().child(page("first", self.error)).child(page("second", !self.error));
         v_flex()
             .size_full()
             .children(FIELDS.into_iter().zip(controls).map(|(name, control)| field(name, control)))
+            .child(field("pages", pages.into_any_element()))
             .child(field("count", stepper("count", 1.).with_field(0).into_any_element()))
             .child(
                 form()
@@ -66,11 +73,14 @@ pub fn run(rig: &Rig, c: &mut Checks) {
     c.check(all("About"), "a control's help is its field's");
     c.check(parts() == [Some("About count".into()), Some("About count".into())], "both parts of a stepper have it");
     c.check(said("wifi").as_deref() == Some("About Wi-Fi"), "a form row's switch has the row's help");
+    let pages = || (said("first"), said("second"));
+    c.check(pages() == (None, Some("About pages".into())), "a note is about the control that shows");
 
     rig.update(&opened, |v, cx| {
         v.error = true;
         cx.notify();
     });
+    c.check(pages() == (Some("Wrong pages".into()), None), "and moves with the page shown");
     c.check(all("Wrong"), "an error replaces the help");
     c.check(said("wifi").as_deref() == Some("About Wi-Fi"), "and leaves the row's");
 

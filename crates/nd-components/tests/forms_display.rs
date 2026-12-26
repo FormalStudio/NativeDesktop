@@ -391,3 +391,19 @@ fn button_group_keeps_its_buttons_in_order() {
     let parent = rig.cx.backend().parent(left).unwrap();
     assert_eq!(rig.cx.backend().children(parent), [left, right]);
 }
+
+#[test]
+fn a_form_error_is_about_the_control_that_shows() {
+    fn view(s: &Noted, _: &mut Context<Host<Noted>>) -> AnyElement {
+        let page = |shown: bool, field: &'static str| {
+            let page = div().child(text_field(field));
+            if shown { page } else { page.invisible() }
+        };
+        let pages = v_flex().child(page(s.error, "first")).child(page(!s.error, "second"));
+        form_field("Name").error(Some("Missing")).control(pages).into_any_element()
+    }
+    let mut rig = Rig::new(Noted::default(), view);
+    assert_eq!((rig.sem("first").invalid, rig.sem("second").invalid), (false, true));
+    rig.mutate(|s| s.error = true);
+    assert_eq!((rig.sem("first").invalid, rig.sem("second").invalid), (true, false));
+}
