@@ -520,7 +520,7 @@ impl Gestures {
     pub fn cancel_drags(&self, at: Point) -> Vec<Output> {
         let input = PointerInput::new(PointerPhase::Cancel, at, self.now());
         let mut windows = self.windows.borrow_mut();
-        let held = windows.values_mut().filter(|w| w.router.pointer_held() && w.router.pointer_drag().is_some());
+        let held = windows.values_mut().filter(|w| w.router.pointer_drag().is_some());
         held.flat_map(|w| w.router.pointer(&input, &[])).collect()
     }
 

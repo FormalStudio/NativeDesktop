@@ -62,7 +62,7 @@ impl Render for Page {
             .id("folder")
             .w_full()
             .h(px(100.))
-            .accepts_drops(["row"])
+            .accepts_drops(["row", DragItem::FILES])
             .on_drag_over(move |e: &DragOver, _, _| keys.borrow_mut().push(e.modifiers))
             .on_drop(move |e: &Dropped, _, _| drops.borrow_mut().push(e.item.ids.join(" ")))
             .context_menu(|menu, _, _| menu.item("Open", OpenFolder));
@@ -242,6 +242,10 @@ impl Rig {
 
     /// Drags `source` over the folder and holds it there.
     fn drag(&mut self, source: Source) {
+        // A click on the edge of a menu leaves it open in some looks.
+        if self.menu_open(0) {
+            self.each(0, vec![escape()], false);
+        }
         self.each(0, carried(self.at(source), FOLDER), false);
         assert!(self.dragging(), "{source:?}");
     }
@@ -441,11 +445,14 @@ fn a_drag_the_platform_has_ends_only_with_it() {
                 ("Escape", vec![escape()]),
                 ("a click", vec![down(FOLDER), held((201., 150.)), up((201., 150.))]),
                 ("a touch", tap(FOLDER).into()),
-                ("the same dragged out again", out.iter().cloned().chain([up(OUTSIDE)]).collect()),
             ] {
                 play(&mut r, events);
                 assert!(r.dragging(), "{what}: {case}");
             }
+            // The platform is not asked again about another drag from there.
+            r.each(0, out.clone(), false);
+            r.each(0, vec![moved(FOLDER, None), up(FOLDER)], false);
+            assert!(r.dragging(), "the same again: {case}");
             r.ends.take();
             play(&mut r, vec![platform_done()]);
             assert!(!r.dragging(), "{case}");
@@ -474,6 +481,11 @@ fn a_press_beside_a_drag_the_platform_has_drags_no_rows() {
         r.each(0, vec![up(FOLDER), platform_done()], false);
         assert!(!r.dragging(), "{source:?}");
         r.drags_again(source, "after the platform's drag");
+
+        // The release of that press goes unseen.
+        r.each(0, carried(r.at(Source::Card), OUTSIDE), true);
+        r.each(0, vec![down(r.at(source)), platform_done()], false);
+        r.drags_again(source, "after a press that was never let go");
     }
 }
 
@@ -592,8 +604,9 @@ fn a_drag_and_the_next_click_at_once_drop_nothing() {
             r.drags_again(source, &case);
 
             // A drop before the click, or before Escape, still counts.
-            r.at_once(all(carried(r.at(source), FOLDER).into_iter().chain([up(FOLDER), escape()]).collect()), false);
-            assert_eq!(r.drops(), [source.item()], "{case}");
+            r.drag(source);
+            r.at_once(all(vec![up(FOLDER), escape()]), false);
+            assert_eq!(r.drops(), [source.item()], "Escape: {case}");
             let events = carried(r.at(source), FOLDER).into_iter().chain([up(FOLDER), down(FOLDER), up(FOLDER)]);
             r.at_once(all(events.collect()), false);
             assert_eq!(r.drops(), [source.item()], "{case}");
@@ -601,8 +614,8 @@ fn a_drag_and_the_next_click_at_once_drop_nothing() {
         }
         // So does one before files come in from outside.
         let mut r = open();
-        let events = carried(r.at(source), FOLDER).into_iter().chain([up(FOLDER)]).chain(files_pass());
-        r.at_once(all(events.collect()), false);
+        r.drag(source);
+        r.at_once(all([up(FOLDER)].into_iter().chain(files_pass()).collect()), false);
         assert_eq!(r.drops(), [source.item()], "{source:?}, then files");
         assert!(!r.dragging(), "{source:?}, then files");
     }
@@ -692,8 +705,15 @@ fn files_from_outside_end_a_press_that_was_never_let_go() {
         let over = |at: At| PlatformInput::FileDrop(FileDropEvent::Pending { position: position(at) });
         let entered = FileDropEvent::Entered { position: position((190., 140.)), paths: paths() };
         let submit = FileDropEvent::Submit { position: position(FOLDER) };
-        r.each(0, vec![PlatformInput::FileDrop(entered), over(FOLDER), PlatformInput::FileDrop(submit)], false);
+        let entered = PlatformInput::FileDrop(entered);
+        r.each(0, vec![entered.clone(), over(FOLDER), PlatformInput::FileDrop(submit)], false);
+        assert_eq!(r.drops(), ["/tmp/other"], "{source:?}");
         assert!(!r.dragging(), "{source:?}");
+
+        // GPUI lets go of the files when a finger taps beside them, and so does the app.
+        r.each(0, vec![entered, over(FOLDER)], false);
+        r.each(0, tap(r.at(source)).into(), false);
+        assert!(!r.dragging(), "a tap beside the files: {source:?}");
         r.drags_again(source, "files from outside");
     }
 }

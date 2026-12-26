@@ -175,10 +175,7 @@ impl EventQueue {
 
     /// Another button went down or up.
     pub fn other_button(&self, down: bool) {
-        self.press(|p, events| {
-            p.settle(events);
-            p.other = down;
-        });
+        self.press(|p, _| p.other = down);
     }
 
     /// Everything has heard of the release.

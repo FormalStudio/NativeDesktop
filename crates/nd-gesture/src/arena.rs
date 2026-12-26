@@ -128,11 +128,6 @@ impl Arena {
         self.winner.map(|i| &self.members[i]).filter(|m| m.kind() == GestureKind::Drag).map(|m| m.node)
     }
 
-    /// Whether the press the members are of has yet to be released.
-    pub fn is_pressed(&self) -> bool {
-        self.pressed && !self.members.is_empty()
-    }
-
     pub fn is_active(&self) -> bool {
         !self.members.is_empty()
     }

@@ -43,8 +43,9 @@ pub(crate) fn listener(backend: &GpuiBackend) -> AnyElement {
                     return;
                 }
                 own.press_input(window, cx, |events, _| events.press_lost());
-                if !own.events().press_handed() {
-                    // GPUI still carries the drag of a press whose release it never saw.
+                // GPUI still carries the drag of a press whose release it never saw. Files from outside
+                // have no press here, and end with the release of a tap beside them.
+                if !own.external_drag.borrow().active {
                     cx.stop_active_drag(window);
                 }
                 own.press_input(window, cx, |events, window| events.press_down(window));

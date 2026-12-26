@@ -1680,6 +1680,8 @@ fn an_own_drag_ends_wherever_its_button_goes_up() {
             "outside" => drag_from(&mut cx, card, GesturePhase::Ended, ON_CARD, outside),
             "unseen" => {
                 cx.events().press_lost();
+                // Before the app has heard of the loss.
+                cx.drag_pointer(w, ON_FOLDER, KeyModifiers::default(), true);
             }
             "focus" => {
                 cx.window_deactivated(other);

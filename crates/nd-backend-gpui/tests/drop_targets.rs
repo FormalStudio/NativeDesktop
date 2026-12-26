@@ -2797,7 +2797,9 @@ impl Render for Page {
             .drag_rows("row", |row| Some(row.to_string().into()))
             .drag_out_files(|row| Some(PathBuf::from(format!("/tmp/{row}"))))
             .size_full();
+        let over = self.over.clone();
         let folder = folder.on_spring_load(move |_: &SpringLoaded, _, cx| {
+            over.borrow_mut().push("sprang".into());
             let _ = me.update(cx, |this, cx| {
                 this.opened = true;
                 cx.notify();
@@ -2846,9 +2848,11 @@ fn an_own_drag_has_the_keys_of_its_release(from: f32) {
         r.dispatch(vec![PlatformInput::MouseDown(press), moved(at(52., from)), moved(at(90., 140.)), moved(to)]);
         if springs {
             rest(&mut r.cx, &r.host);
-            while !over.borrow().iter().any(|heard| heard.starts_with("opened")) {
+            while !over.borrow().iter().any(|heard| heard == "sprang") {
                 frames(&mut r.cx, &r.host, 1);
             }
+            // The folder that opened is drawn, and a preset can have it hear of the drag then.
+            frames(&mut r.cx, &r.host, 10);
         }
         over.borrow_mut().clear();
         let keys = |copy| {
