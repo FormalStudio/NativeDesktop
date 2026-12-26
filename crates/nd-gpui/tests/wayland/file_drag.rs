@@ -8,7 +8,7 @@ mod compositor;
 mod forging_bus;
 mod harness;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use compositor::Compositor;
 use forging_bus::{ForgingBus, STRANGER, bus_answers, member, refuses, returns};
 use harness::{alone, app, run, sleep, until};
 use nd_gpui::gpui::{
-    AppContext as _, AsyncApp, Bounds, Context, DispatchPhase, Empty, ExternalDragPayload, ExternalPaths,
+    App, AppContext as _, AsyncApp, Bounds, Context, DispatchPhase, Empty, ExternalDragPayload, ExternalPaths,
     FileDragPaths, FileDropAction, FileDropEvent, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, Window, WindowBounds, WindowOptions, canvas, div, px, rgb, size,
 };
@@ -31,24 +31,27 @@ struct Target {
     /// The drop is to copy.
     copies: Rc<Cell<bool>>,
     drops: Rc<Cell<usize>>,
+    dropped: Rc<RefCell<Vec<PathBuf>>>,
 }
 
 impl Render for Target {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let (copies, drops) = (self.copies.clone(), self.drops.clone());
-        div().size_full().bg(rgb(0xff0000)).on_drop(move |_: &ExternalPaths, _, _| drops.set(drops.get() + 1)).child(
-            canvas(
-                |_, _, _| (),
-                move |_, (), window, _| {
-                    window.on_mouse_event(move |event: &FileDropEvent, phase, _, _| match event {
-                        FileDropEvent::Modifiers(modifiers) if phase == DispatchPhase::Capture => {
-                            copies.set(modifiers.control);
-                        }
-                        _ => {}
-                    });
-                },
-            ),
-        )
+        let (copies, drops, dropped) = (self.copies.clone(), self.drops.clone(), self.dropped.clone());
+        let took = move |files: &ExternalPaths, _: &mut Window, _: &mut App| {
+            dropped.replace(files.paths().to_vec());
+            drops.set(drops.get() + 1);
+        };
+        div().size_full().bg(rgb(0xff0000)).on_drop(took).child(canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |event: &FileDropEvent, phase, _, _| match event {
+                    FileDropEvent::Modifiers(modifiers) if phase == DispatchPhase::Capture => {
+                        copies.set(modifiers.control);
+                    }
+                    _ => {}
+                });
+            },
+        ))
     }
 }
 
@@ -177,17 +180,23 @@ const PORTAL: (&str, &str) = ("org.freedesktop.portal.Documents", ":1.50");
 const FILE_TRANSFER: &str = "application/vnd.portal.filetransfer";
 
 /// The address of a bus with the document portal, where a stranger answers each call first, and
-/// whether the portal was asked for its version.
-fn portal_bus(dir: &Path) -> (String, Arc<AtomicBool>) {
+/// whether the portal was asked for its version. The portal `runs` and cannot be started, or the bus
+/// starts it when it is asked to.
+fn portal_bus(dir: &Path, runs: bool) -> (String, Arc<AtomicBool>) {
     let probed = Arc::new(AtomicBool::new(false));
+    let is_up = AtomicBool::new(runs);
     let asked = probed.clone();
     let bus = ForgingBus::start(dir, move |call| {
         let real = match member(call).as_str() {
             "Hello" => return bus_answers(call, &[]).into_iter().collect(),
-            "StartServiceByName" => returns(call, forging_bus::BUS, &2u32),
+            "StartServiceByName" if !runs => {
+                is_up.store(true, Ordering::SeqCst);
+                returns(call, forging_bus::BUS, &1u32)
+            }
             "GetNameOwner" => {
                 let forged = returns(call, STRANGER, &STRANGER);
-                return [forged].into_iter().chain(bus_answers(call, &[PORTAL])).collect();
+                let owners: &[_] = if is_up.load(Ordering::SeqCst) { &[PORTAL] } else { &[] };
+                return [forged].into_iter().chain(bus_answers(call, owners)).collect();
             }
             "Get" => {
                 asked.store(true, Ordering::SeqCst);
@@ -195,6 +204,12 @@ fn portal_bus(dir: &Path) -> (String, Arc<AtomicBool>) {
             }
             "StartTransfer" => {
                 return vec![returns(call, STRANGER, &"forged"), returns(call, PORTAL.1, &"real")];
+            }
+            "RetrieveFiles" => {
+                return vec![
+                    returns(call, STRANGER, &vec!["/etc/forged"]),
+                    returns(call, PORTAL.1, &vec!["/etc/hosts"]),
+                ];
             }
             "AddFiles" => returns(call, PORTAL.1, &()),
             _ => return bus_answers(call, &[PORTAL]).into_iter().collect(),
@@ -208,7 +223,7 @@ fn portal_bus(dir: &Path) -> (String, Arc<AtomicBool>) {
 fn only_the_portal_says_the_key_of_files_dragged_out() {
     alone("only_the_portal_says_the_key_of_files_dragged_out", |compositor| {
         let dir = tempfile::tempdir().expect("a directory");
-        let (address, probed) = portal_bus(dir.path());
+        let (address, probed) = portal_bus(dir.path(), true);
         // SAFETY: the process runs this one test, and nothing reads the environment beside it.
         unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", address) };
         let file = dir.path().join("a");
@@ -228,6 +243,29 @@ fn only_the_portal_says_the_key_of_files_dragged_out() {
             })
             .await;
             assert_eq!(got.as_deref(), Some("real"));
+        });
+    });
+}
+
+#[test]
+fn only_the_portal_says_which_files_are_dropped() {
+    alone("only_the_portal_says_which_files_are_dropped", |compositor| {
+        let dir = tempfile::tempdir().expect("a directory");
+        let (address, probed) = portal_bus(dir.path(), false);
+        // SAFETY: the process runs this one test, and nothing reads the environment beside it.
+        unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", address) };
+        run(compositor, async move |compositor, cx| {
+            until(cx, "the probe", || probed.load(Ordering::SeqCst)).await;
+            let target = Target::default();
+            let view = target.clone();
+            cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| view))).expect("a window");
+            until(cx, "a picture", || (1..200).any(|id| compositor.surface(id).pictures > 0)).await;
+            compositor.drag_file_as(DndAction::Copy, &["text/uri-list", FILE_TRANSFER]);
+            until(cx, "the target takes it", || compositor.drag_action() == Some(DndAction::Copy)).await;
+            sleep(cx, Duration::from_millis(200)).await;
+            compositor.drop_file();
+            until(cx, "the drop", || target.drops.get() == 1).await;
+            assert_eq!(*target.dropped.borrow(), [PathBuf::from("/etc/hosts")]);
         });
     });
 }

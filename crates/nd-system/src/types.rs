@@ -31,6 +31,10 @@ pub struct OpenOptions {
     pub filters: Vec<FileFilter>,
     pub multiple: bool,
     pub pick: PickKind,
+    /// The window it opens over, as Linux's desktop portal names one: `wayland:` or `x11:` and a
+    /// handle. Other systems, and the dialog where there is no portal, leave it out.
+    #[serde(default)]
+    pub parent: Option<String>,
 }
 
 impl OpenOptions {
@@ -70,6 +74,10 @@ pub struct SaveOptions {
     pub directory: Option<PathBuf>,
     pub file_name: Option<String>,
     pub filters: Vec<FileFilter>,
+    /// The window it opens over, as Linux's desktop portal names one: `wayland:` or `x11:` and a
+    /// handle. Other systems, and the dialog where there is no portal, leave it out.
+    #[serde(default)]
+    pub parent: Option<String>,
 }
 
 impl SaveOptions {
