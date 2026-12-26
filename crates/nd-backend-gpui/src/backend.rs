@@ -62,7 +62,7 @@ impl nd_ui::semantics::NoteTree for State {
     }
 
     fn hidden(&self, node: NodeId) -> bool {
-        self.nodes.get(&node).is_some_and(crate::gestures::invisible)
+        self.nodes.get(&node).is_some_and(crate::gestures::hidden)
     }
 }
 

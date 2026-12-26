@@ -364,6 +364,10 @@ impl SourceTreeProps {
 /// buttons (`<tree>.<row>.<action>`), hover-only ones included: assistive tech and automation
 /// find every row, scrolled out of view or not, and press a row's button by name.
 impl WidgetSemantics for SourceTreeProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         let mut s = Semantics::new(Role::Tree, String::new());
         let index = SourceIndex::new(&self.nodes);

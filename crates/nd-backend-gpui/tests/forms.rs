@@ -339,7 +339,11 @@ const NOTED: [&str; 16] = [
 impl Render for Noted {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let controls: [AnyElement; NOTED.len()] = [
-            text_field("name").label("Name").into_any_element(),
+            v_flex()
+                .child(div().hidden().child(text_field("absent").label("Absent")))
+                .child(div().invisible().child(text_field("blank").label("Blank")))
+                .child(text_field("name").label("Name"))
+                .into_any_element(),
             secure_field("password").label("Password").into_any_element(),
             text_field("find").search().label("Find").into_any_element(),
             text_area("notes").label("Notes").into_any_element(),

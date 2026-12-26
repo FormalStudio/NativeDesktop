@@ -29,6 +29,10 @@ pub struct IconProps {
 pub struct IconKind;
 
 impl WidgetSemantics for IconProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         Semantics::new(Role::Image, self.label.clone().unwrap_or_default().to_string()).enabled(self.enabled)
     }

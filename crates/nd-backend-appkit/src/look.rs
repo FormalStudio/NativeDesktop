@@ -1,7 +1,7 @@
 //! What the AppKit views draw, resolved from `nd-ui` props. Layout fields of a style arrive as
 //! frames; only the visual part is read here.
 
-use nd_gpui::gpui::{Overflow, TextOverflow, Visibility, WhiteSpace};
+use nd_gpui::gpui::{Overflow, TextOverflow, WhiteSpace};
 use nd_ui::StyleRefinement;
 use nd_ui::prelude::{AbsoluteLength, FontWeight, Hsla, px};
 use objc2::rc::Retained;
@@ -116,8 +116,8 @@ pub(crate) struct ViewLook {
     pub corner_radii: [f32; 4],
     pub border: Option<(f32, Color)>,
     pub opacity: f32,
-    /// `visibility: hidden`: the view keeps its frame but shows nothing and takes no clicks or
-    /// focus, its subviews included.
+    /// `visibility: hidden` or `display: none`: the view shows nothing and takes no clicks or focus,
+    /// its subviews included.
     pub hidden: bool,
     /// A move and scale about the centre that layout never sees.
     pub transform: nd_ui::Transform,
@@ -192,7 +192,7 @@ impl ViewLook {
             corner_radii,
             border,
             opacity: style.opacity.unwrap_or(1.),
-            hidden: style.visibility == Some(Visibility::Hidden),
+            hidden: nd_ui::semantics::hides(style),
             transform: nd_ui::Transform::default(),
             clips: style.overflow.x == Some(Overflow::Hidden) && style.overflow.y == Some(Overflow::Hidden),
             hover: None,

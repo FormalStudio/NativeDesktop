@@ -23,7 +23,7 @@ use crate::dispatch::DispatchTree;
 use crate::element::{AnyElement, DispatchProps, DivProps, Element, Handler, HeroPart, Key, NodeElement, RootProps};
 use crate::layout::{to_taffy, with_titlebar_insets};
 use crate::overlay::{Modality, OverlayProps, is_overlay};
-use crate::semantics::invisible;
+use crate::semantics::shows_nothing;
 use crate::transaction::{MeasureCache, Op, Transaction};
 use crate::window::{TitlebarInsets, Window};
 use nd_gpui::layout::MinMax;
@@ -263,6 +263,12 @@ fn inside(frame: Rect, border: (f32, f32)) -> Size {
 fn look_border(look: &Values) -> (f32, f32) {
     let w = look[animation::BORDER].unwrap_or(0.) as f32;
     (w, w)
+}
+
+impl RNode {
+    fn shows_nothing(&self) -> bool {
+        matches!(self.ident.kind, SlotKind::Node(kind) if shows_nothing(kind, &self.props))
+    }
 }
 
 struct ViewSlot {
@@ -594,8 +600,7 @@ impl Tree {
     /// Whether `node` takes drags of `kind`. One that is invisible, or in something that is, takes none.
     pub(crate) fn accepts(&self, node: NodeId, kind: &str) -> bool {
         self.nodes.get(&node).is_some_and(|n| n.drag.accepts.iter().any(|k| k == kind))
-            && !std::iter::successors(self.nodes.get(&node), |n| self.nodes.get(&n.parent?))
-                .any(|n| invisible(&n.props))
+            && !std::iter::successors(self.nodes.get(&node), |n| self.nodes.get(&n.parent?)).any(RNode::shows_nothing)
     }
 
     pub(crate) fn drop_action(

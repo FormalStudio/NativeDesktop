@@ -13,7 +13,7 @@ use std::fmt;
 
 use nd_core::semantic::Role;
 use nd_core::{NodeId, Point, Rect};
-use nd_gpui::gpui::{Hsla, Keystroke, SharedString};
+use nd_gpui::gpui::{Display, Hsla, Keystroke, SharedString, StyleRefinement, Visibility};
 
 use crate::backend::{NodeKind, Props};
 use crate::element::{ButtonProps, Scope, TextProps};
@@ -276,6 +276,11 @@ pub type Response = Result<Box<dyn Any>, ActionError>;
 pub trait WidgetSemantics: crate::backend::AnyProps + Sized {
     fn semantics(&self) -> Semantics;
 
+    /// The style the widget draws with, which can hide it.
+    fn style(&self) -> Option<&StyleRefinement> {
+        None
+    }
+
     /// What the widget shows about the control in it (a form row's help text).
     fn note(&self) -> Option<ControlNote> {
         None
@@ -326,11 +331,22 @@ pub fn note_of(kind: NodeKind, props: &Props) -> Option<ControlNote> {
     }
 }
 
-/// Whether a node keeps its layout box and shows nothing, from its props.
-pub fn invisible(props: &Props) -> bool {
-    props
-        .downcast_ref::<crate::DivProps>()
-        .is_some_and(|d| d.style.visibility == Some(nd_gpui::gpui::Visibility::Hidden))
+/// Whether nothing in a node's subtree shows, from its kind and props: it is `invisible()`, which
+/// keeps its layout box, or `hidden()`, which has none.
+pub fn shows_nothing(kind: NodeKind, props: &Props) -> bool {
+    let style = match kind {
+        NodeKind::Widget(w) => w.style(&**props),
+        _ => None,
+    };
+    style
+        .or_else(|| Some(&props.downcast_ref::<crate::DivProps>()?.style))
+        .or_else(|| Some(&props.downcast_ref::<ButtonProps>()?.style))
+        .is_some_and(hides)
+}
+
+/// Whether what has this style does not show.
+pub fn hides(style: &StyleRefinement) -> bool {
+    style.visibility == Some(Visibility::Hidden) || style.display == Some(Display::None)
 }
 
 /// A node's role, from its kind and props.

@@ -63,6 +63,10 @@ fn respond_toggle(checked: bool, enabled: bool, action: &SemanticAction) -> Opti
 }
 
 impl WidgetSemantics for CheckboxProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         let value = if self.mixed {
             "mixed"
@@ -81,6 +85,10 @@ impl WidgetSemantics for CheckboxProps {
 }
 
 impl WidgetSemantics for SwitchProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         let name = self.label.clone().unwrap_or_default();
         Semantics::new(Role::Switch, name.to_string())

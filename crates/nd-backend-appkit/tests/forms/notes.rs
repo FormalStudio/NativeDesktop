@@ -38,10 +38,16 @@ impl Render for Notes {
             if shown { page } else { page.invisible() }
         };
         let pages = v_flex().child(page("first", self.error)).child(page("second", !self.error));
+        let absent = v_flex()
+            .child(div().hidden().child(text_field("absent")))
+            .child(text_field("blank").invisible())
+            .child(text_field("gone").hidden())
+            .child(text_field("there"));
         v_flex()
             .size_full()
             .children(FIELDS.into_iter().zip(controls).map(|(name, control)| field(name, control)))
             .child(field("pages", pages.into_any_element()))
+            .child(field("absent", absent.into_any_element()))
             .child(field("count", stepper("count", 1.).with_field(0).into_any_element()))
             .child(
                 form()
@@ -75,6 +81,8 @@ pub fn run(rig: &Rig, c: &mut Checks) {
     c.check(said("wifi").as_deref() == Some("About Wi-Fi"), "a form row's switch has the row's help");
     let pages = || (said("first"), said("second"));
     c.check(pages() == (None, Some("About pages".into())), "a note is about the control that shows");
+    c.check(["absent", "blank", "gone"].iter().all(|name| said(name).is_none()), "not about one that is hidden");
+    c.check(said("there").as_deref() == Some("About absent"), "but about the one after them");
 
     rig.update(&opened, |v, cx| {
         v.error = true;
