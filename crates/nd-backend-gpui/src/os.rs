@@ -148,6 +148,12 @@ pub trait OsHooks: 'static {
         None
     }
 
+    /// Who is asked to draw the window's frame: when it opens, and again when the app starts or
+    /// stops drawing a title row of its own (`own_title_row`). `None` leaves it to GPUI.
+    fn decorations(&self, _window: WindowId, _own_title_row: bool) -> Option<gpui::WindowDecorations> {
+        None
+    }
+
     /// The height of the title bar nd draws over a window whose app draws none, where the OS
     /// leaves that to the app (a compositor without server-side decorations). `None` where the
     /// OS has a title bar of its own, or the window takes none.

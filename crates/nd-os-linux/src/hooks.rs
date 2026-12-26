@@ -1,13 +1,16 @@
 //! [`LinuxHooks`]: nd-os-linux behind the GPUI backend's seam (`nd_backend_gpui::OsHooks`).
 //!
-//! - Windows ask for server-side decorations and carry the app id, so compositors that match
-//!   rules on it (Hyprland's `class`) see the app's name.
+//! - A window whose app draws the title row asks for client-side decorations, any other for
+//!   server-side ones, on Wayland (xdg-decoration) and on X11 (Motif hints).
+//! - Windows carry the app id, so compositors that match rules on it (Hyprland's `class`) see the
+//!   app's name.
 //! - The titlebar insets and the drawn controls follow [`crate::chrome::plan`]: nothing at all
 //!   under server-side decorations (Hyprland), and under client-side ones only the controls
 //!   `wm_capabilities` offers, on the sides the desktop's `button-layout` puts them.
 //! - Under client-side decorations every window has the frame libadwaita gives its own: rounded
 //!   corners, a shadow and resize edges (GPUI's `ClientFrame`), and a header bar when the app
-//!   draws no title row.
+//!   draws no title row. GPUI draws no `ClientFrame` on X11: a window there is square, with a line
+//!   around it and its resize edges just inside.
 //! - Frame times come from `wp_presentation` (the fork's `Window::last_presentation`): the
 //!   timestamp is when the previous frame turned into light and the target is the next refresh
 //!   after now on the compositor's predicted cadence, rather than "now plus one interval".
@@ -16,7 +19,7 @@
 //! `ND_DIAG_WINDOW=1` prints `nd: chrome window=<id> <chrome::describe>` whenever a window's
 //! chrome changes.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -35,7 +38,7 @@ use nd_ui::TitlebarInsets;
 
 use crate::chrome::{self, Control, ControlMetrics, Decorations, Frame};
 use crate::desktop::Desktop;
-use crate::window::{REQUESTED_DECORATIONS, chrome_state, perform};
+use crate::window::{chrome_state, perform, requested_decorations};
 
 /// The least height the controls centre in: libadwaita's header bar without the line under it.
 pub const TITLEBAR_HEIGHT: f32 = 46.;
@@ -50,6 +53,10 @@ const CORNER_RADIUS: f32 = 15.;
 const RESIZE_EDGE: f32 = 12.;
 const RESIZE_CORNER: f32 = 24.;
 
+/// Narrow, as they cover the content under them.
+const X11_RESIZE_EDGE: f32 = 4.;
+const X11_RESIZE_CORNER: f32 = 8.;
+
 pub struct LinuxHooks {
     app_id: String,
     metrics: ControlMetrics,
@@ -59,6 +66,7 @@ pub struct LinuxHooks {
     /// Flyouts, which take no controls and no frame.
     popups: RefCell<HashSet<WindowId>>,
     reported: RefCell<HashMap<WindowId, String>>,
+    on_x11: OnceCell<bool>,
 }
 
 impl LinuxHooks {
@@ -71,6 +79,7 @@ impl LinuxHooks {
             listener: RefCell::default(),
             popups: RefCell::default(),
             reported: RefCell::default(),
+            on_x11: OnceCell::new(),
         }
     }
 
@@ -171,6 +180,42 @@ fn client_frame(frame: Frame, look: Look, window: &gpui::Window) -> Option<gpui:
     })
 }
 
+/// The frame of a client-decorated X11 window, inside its own size.
+fn x11_frame(look: Look, resizable: bool) -> AnyElement {
+    use gpui::{CursorStyle, ResizeEdge};
+    let edge = |name: &'static str, edge: ResizeEdge, cursor: CursorStyle| {
+        div().id(name).absolute().cursor(cursor).occlude().on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            window.start_window_resize(edge);
+        })
+    };
+    let (thick, corner) = (px(X11_RESIZE_EDGE), px(X11_RESIZE_CORNER));
+    let (across, down) = (CursorStyle::ResizeLeftRight, CursorStyle::ResizeUpDown);
+    let (falling, rising) = (CursorStyle::ResizeUpLeftDownRight, CursorStyle::ResizeUpRightDownLeft);
+    let edges = || {
+        [
+            edge("top", ResizeEdge::Top, down).top_0().left_0().right_0().h(thick),
+            edge("bottom", ResizeEdge::Bottom, down).bottom_0().left_0().right_0().h(thick),
+            edge("left", ResizeEdge::Left, across).left_0().top_0().bottom_0().w(thick),
+            edge("right", ResizeEdge::Right, across).right_0().top_0().bottom_0().w(thick),
+            edge("top-left", ResizeEdge::TopLeft, falling).top_0().left_0().size(corner),
+            edge("top-right", ResizeEdge::TopRight, rising).top_0().right_0().size(corner),
+            edge("bottom-left", ResizeEdge::BottomLeft, rising).bottom_0().left_0().size(corner),
+            edge("bottom-right", ResizeEdge::BottomRight, falling).bottom_0().right_0().size(corner),
+        ]
+    };
+    // The edges lie beside the hairline: within its box they would start a pixel in from the window's.
+    let hairline = div().absolute().size_full().border_1().border_color(with_alpha(look.text, look.text.a * 0.15));
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .child(hairline)
+        .children(resizable.then(edges).into_iter().flatten())
+        .into_any_element()
+}
+
 fn control_opacity(active: bool, in_title_row: bool) -> f32 {
     if active || in_title_row { 1. } else { 0.5 }
 }
@@ -180,10 +225,14 @@ impl OsHooks for LinuxHooks {
         if options.kind == gpui::WindowKind::PopUp {
             self.popups.borrow_mut().insert(window);
         }
-        options.window_decorations = Some(REQUESTED_DECORATIONS);
         if options.app_id.is_none() {
             options.app_id = Some(self.app_id.clone());
         }
+    }
+
+    fn decorations(&self, window: WindowId, own_title_row: bool) -> Option<gpui::WindowDecorations> {
+        let popup = self.popups.borrow().contains(&window);
+        Some(requested_decorations(own_title_row && !popup))
     }
 
     fn app_started(&self, cx: &mut gpui::App) {
@@ -263,6 +312,9 @@ impl OsHooks for LinuxHooks {
             return None;
         }
         let frame = window_frame(gpui_window);
+        if *self.on_x11.get_or_init(nd_backend_gpui::on_x11) {
+            return (frame != Frame::None).then(|| x11_frame(look, gpui_window.is_resizable()));
+        }
         gpui_window.set_client_frame(client_frame(frame, look, gpui_window));
         (frame == Frame::Floating && look.background.l < 0.5).then(|| {
             div()

@@ -1,7 +1,7 @@
 //! A Wayland compositor in a thread, with what a GPUI window needs and a log of what it was sent.
 //! It draws nothing: a commit's buffer is copied and released at once.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsFd as _;
@@ -10,9 +10,17 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use wayland_protocols::wp::viewporter::server::{
+    wp_viewport::WpViewport,
+    wp_viewporter::{self, WpViewporter},
+};
 use wayland_protocols::xdg::activation::v1::server::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
     xdg_activation_v1::{self, XdgActivationV1},
+};
+use wayland_protocols::xdg::decoration::zv1::server::{
+    zxdg_decoration_manager_v1::{self, ZxdgDecorationManagerV1},
+    zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1},
 };
 use wayland_protocols::xdg::foreign::zv2::server::{
     zxdg_exported_v2::ZxdgExportedV2,
@@ -71,6 +79,28 @@ pub struct Surface {
     pub pictures: usize,
     pub last: Option<Picture>,
     pub acked: Option<u32>,
+    /// Who the client asked to have decorate the window, each time it asked.
+    pub asked: Vec<Mode>,
+}
+
+pub use zxdg_toplevel_decoration_v1::Mode;
+
+/// What the compositor offers beside what every one does.
+#[derive(Clone, Copy, Default)]
+pub struct Shell {
+    pub subsurfaces: bool,
+    /// Subsurfaces can be stretched, which a window's shadow is.
+    pub viewports: bool,
+    pub decorates: Option<Decorates>,
+}
+
+/// Whom the compositor has decorate a window.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Decorates {
+    /// The one the client asks for.
+    AsAsked,
+    /// Itself, whatever the client asks for.
+    Itself,
 }
 
 #[derive(Default)]
@@ -125,6 +155,15 @@ struct State {
     /// The serial of the finger that is down.
     down: Option<u32>,
     children: Vec<(WlSurface, WlSubsurface, (i32, i32))>,
+    /// The parent of each subsurface.
+    parents: HashMap<ObjectId, WlSurface>,
+    /// The surfaces that show a buffer.
+    mapped: HashSet<ObjectId>,
+    decorates: Option<Decorates>,
+    decorations: Vec<Decoration>,
+    hold_answers: bool,
+    /// The size and the states each toplevel was last given.
+    configured: HashMap<ObjectId, (i32, i32, Vec<xdg_toplevel::State>)>,
     withheld: Vec<WlCallback>,
     withhold: bool,
     serial: u32,
@@ -134,6 +173,12 @@ struct State {
     drag: Option<Drag>,
     /// Control is held.
     control: bool,
+}
+
+struct Decoration {
+    object: ZxdgToplevelDecorationV1,
+    toplevel: XdgToplevel,
+    asked: Mode,
 }
 
 /// Files another app drags over the newest toplevel.
@@ -146,13 +191,14 @@ struct Drag {
 
 #[derive(Default)]
 struct Pending {
-    buffer: Option<WlBuffer>,
+    /// The buffer attached since the last commit, or that none is to show.
+    attached: Option<Option<WlBuffer>>,
     callbacks: Vec<WlCallback>,
 }
 
 impl Compositor {
     /// Starts the compositor and gives the client's end of its only connection.
-    pub fn start() -> (Self, UnixStream) {
+    pub fn start(shell: Shell) -> (Self, UnixStream) {
         let (server, client) = UnixStream::pair().expect("socket pair");
         let (commands, received) = mpsc::channel::<Command>();
         let log = Arc::new(Mutex::new(Log::default()));
@@ -168,11 +214,17 @@ impl Compositor {
             handle.create_global::<State, ZxdgImporterV2, ()>(1, ());
             handle.create_global::<State, XdgActivationV1, ()>(1, ());
             handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
-            if cfg!(feature = "fast") {
+            if shell.subsurfaces {
                 handle.create_global::<State, WlSubcompositor, ()>(1, ());
             }
+            if shell.viewports {
+                handle.create_global::<State, WpViewporter, ()>(1, ());
+            }
+            if shell.decorates.is_some() {
+                handle.create_global::<State, ZxdgDecorationManagerV1, ()>(1, ());
+            }
             handle.insert_client(server, Arc::new(NoData)).expect("client");
-            let mut state = State { log: shared, serial: 100, ..Default::default() };
+            let mut state = State { log: shared, serial: 100, decorates: shell.decorates, ..Default::default() };
             loop {
                 match received.recv_timeout(Duration::from_millis(1)) {
                     Ok(command) => command(&mut state),
@@ -220,6 +272,52 @@ impl Compositor {
     /// Configures the newest toplevel.
     pub fn configure_toplevel(&self, width: i32, height: i32, suspended: bool) {
         self.command(move |state| state.configure(width, height, suspended));
+    }
+
+    /// Configures the toplevel of a surface to be in `states`.
+    pub fn configure_state(&self, id: u32, width: i32, height: i32, states: &[xdg_toplevel::State]) {
+        let states = states.to_vec();
+        self.command(move |state| {
+            let at = state.toplevels.iter().rposition(|(xdg, _)| surface_id(xdg) == id).expect("the toplevel");
+            state.configure_at(at, width, height, states);
+        });
+    }
+
+    /// Keeps back who decorates a window until this is called with `false`.
+    pub fn hold_answers(&self, hold: bool) {
+        self.command(move |state| {
+            state.hold_answers = hold;
+            if !hold {
+                (0..state.decorations.len()).for_each(|at| state.answer(at));
+            }
+        });
+    }
+
+    fn ask_state<R: Send + 'static>(&self, f: impl FnOnce(&mut State) -> R + Send + 'static) -> R {
+        let (sender, receiver) = mpsc::channel();
+        self.command(move |state| {
+            let _ = sender.send(f(state));
+        });
+        receiver.recv().expect("the compositor runs")
+    }
+
+    /// The surfaces of the toplevels that are open, the newest last.
+    pub fn toplevels(&self) -> Vec<u32> {
+        self.ask_state(|state| {
+            state.toplevels.iter().filter(|(_, top)| top.is_alive()).map(|(xdg, _)| surface_id(xdg)).collect()
+        })
+    }
+
+    /// How many subsurfaces of a surface show something.
+    pub fn shown_children(&self, id: u32) -> usize {
+        self.ask_state(move |state| {
+            let of = |child: &&(WlSurface, WlSubsurface, (i32, i32))| {
+                child.1.is_alive()
+                    && state.mapped.contains(&child.0.id())
+                    && state.parents.get(&child.1.id()).is_some_and(|parent| parent.id().protocol_id() == id)
+            };
+            state.children.iter().filter(of).count()
+        })
     }
 
     /// Presses and lets go of a pointer button over the newest toplevel.
@@ -392,11 +490,7 @@ impl Compositor {
 
     /// Whether the client has placed a subsurface there.
     pub fn has_child(&self, at: (i32, i32)) -> bool {
-        let (sender, receiver) = mpsc::channel();
-        self.command(move |state| {
-            let _ = sender.send(state.children.iter().any(|child| child.2 == at));
-        });
-        receiver.recv().expect("the compositor runs")
+        self.ask_state(move |state| state.children.iter().any(|child| child.2 == at))
     }
 
     pub fn handover(&self) -> Handover {
@@ -407,6 +501,11 @@ impl Compositor {
     pub fn grabs(&self) -> Vec<u32> {
         self.log.lock().expect("log").grabs.clone()
     }
+}
+
+/// The id of the surface that has this role.
+fn surface_id(xdg: &XdgSurface) -> u32 {
+    xdg.data::<WlSurface>().expect("its surface").id().protocol_id()
 }
 
 #[derive(Clone, Copy)]
@@ -437,17 +536,41 @@ impl State {
     }
 
     fn configure(&mut self, width: i32, height: i32, suspended: bool) {
+        let states = if suspended { vec![xdg_toplevel::State::Suspended] } else { Vec::new() };
+        self.configure_at(self.toplevels.len().checked_sub(1).expect("a toplevel"), width, height, states);
+    }
+
+    fn configure_at(&mut self, at: usize, width: i32, height: i32, states: Vec<xdg_toplevel::State>) {
         self.serial += 1;
-        let (surface, toplevel) = self.toplevels.last().expect("a toplevel");
-        let states = if suspended { vec![xdg_toplevel::State::Suspended as u32] } else { Vec::new() };
-        toplevel.configure(width, height, states.iter().flat_map(|state| state.to_ne_bytes()).collect());
+        let (surface, toplevel) = &self.toplevels[at];
+        let bytes = states.iter().flat_map(|state| (*state as u32).to_ne_bytes()).collect();
+        toplevel.configure(width, height, bytes);
         surface.configure(self.serial);
+        self.configured.insert(toplevel.id(), (width, height, states));
+    }
+
+    /// Says who decorates a window, which takes a configure. One not configured yet hears it with
+    /// its first.
+    fn answer(&mut self, at: usize) {
+        let Decoration { toplevel, .. } = &self.decorations[at];
+        let Some((width, height, states)) = self.configured.get(&toplevel.id()).cloned() else { return };
+        let toplevel = self.toplevels.iter().position(|(_, top)| top == toplevel).expect("a toplevel");
+        self.decide(at);
+        self.configure_at(toplevel, width, height, states);
+    }
+
+    fn decide(&self, at: usize) {
+        let Decoration { object, asked, .. } = &self.decorations[at];
+        let itself = self.decorates == Some(Decorates::Itself);
+        object.configure(if itself { Mode::ServerSide } else { *asked });
     }
 
     fn commit(&mut self, surface: &WlSurface) {
         let pending = self.pending.entry(surface.id()).or_default();
         let callbacks = std::mem::take(&mut pending.callbacks);
-        if let Some(buffer) = pending.buffer.take() {
+        let attached = pending.attached.take();
+        if let Some(Some(buffer)) = attached {
+            self.mapped.insert(surface.id());
             let picture = buffer.data::<BufferData>().map(BufferData::read);
             let mut log = self.log.lock().expect("log");
             let entry = log.surfaces.entry(surface.id().protocol_id()).or_default();
@@ -455,8 +578,14 @@ impl State {
             entry.last = picture;
             drop(log);
             buffer.release();
+        } else if attached.is_some() {
+            self.mapped.remove(&surface.id());
         } else if self.unconfigured && self.toplevels.last().is_some_and(|(xdg, _)| xdg.data() == Some(surface)) {
             self.unconfigured = false;
+            let toplevel = &self.toplevels.last().expect("a toplevel").1;
+            if let Some(at) = self.decorations.iter().position(|decoration| decoration.toplevel == *toplevel) {
+                self.decide(at);
+            }
             self.configure(0, 0, false);
         }
         if self.withhold {
@@ -518,6 +647,8 @@ global! {
     ZxdgExporterV2 => |_exporter| {};
     ZxdgImporterV2 => |_importer| {};
     XdgActivationV1 => |_activation| {};
+    ZxdgDecorationManagerV1 => |_manager| {};
+    WpViewporter => |_viewporter| {};
     WlDataDeviceManager => |_manager| {};
 }
 
@@ -542,7 +673,7 @@ requests! {
     };
     WlSurface, () => |state, surface, request, _data, init| match request {
         wl_surface::Request::Attach { buffer, .. } => {
-            state.pending.entry(surface.id()).or_default().buffer = buffer;
+            state.pending.entry(surface.id()).or_default().attached = Some(buffer);
         }
         wl_surface::Request::Frame { callback } => {
             let callback = init.init(callback, ());
@@ -605,8 +736,10 @@ requests! {
         }
     };
     WlSubcompositor, () => |state, _subcompositor, request, _data, init| {
-        if let wl_subcompositor::Request::GetSubsurface { id, surface, .. } = request {
-            state.children.push((surface, init.init(id, ()), (0, 0)));
+        if let wl_subcompositor::Request::GetSubsurface { id, surface, parent } = request {
+            let subsurface = init.init(id, ());
+            state.parents.insert(subsurface.id(), parent);
+            state.children.push((surface, subsurface, (0, 0)));
         }
     };
     WlSubsurface, () => |state, subsurface, request, _data, _init| if let wl_subsurface::Request::SetPosition { x, y } = request {
@@ -621,6 +754,8 @@ requests! {
         xdg_surface::Request::GetToplevel { id } => {
             let toplevel = init.init(id, ());
             state.toplevels.push((xdg.clone(), toplevel));
+            // The id may have been another window's.
+            state.log.lock().expect("log").surfaces.entry(surface.id().protocol_id()).or_default().asked.clear();
             state.unconfigured = true;
         }
         xdg_surface::Request::GetPopup { id, .. } => drop(init.init(id, ())),
@@ -673,6 +808,36 @@ requests! {
         state.log.lock().expect("log").grabs.push(serial);
     };
     XdgPositioner, () => |_state, _positioner, _request, _data, _init| {};
+}
+
+requests! {
+    ZxdgDecorationManagerV1, () => |state, _manager, request, _data, init| {
+        if let zxdg_decoration_manager_v1::Request::GetToplevelDecoration { id, toplevel } = request {
+            // Until the client asks.
+            state.decorations.push(Decoration { object: init.init(id, ()), toplevel, asked: Mode::ClientSide });
+        }
+    };
+    ZxdgToplevelDecorationV1, () => |state, object, request, _data, _init| match request {
+        zxdg_toplevel_decoration_v1::Request::SetMode { mode } => {
+            let asked = mode.into_result().expect("a known mode");
+            let at = state.decorations.iter().position(|d| d.object == *object).expect("the decoration");
+            state.decorations[at].asked = asked;
+            let toplevel = &state.decorations[at].toplevel;
+            let (xdg, _) = state.toplevels.iter().find(|(_, top)| top == toplevel).expect("a toplevel");
+            state.log.lock().expect("log").surfaces.entry(surface_id(xdg)).or_default().asked.push(asked);
+            if !state.hold_answers {
+                state.answer(at);
+            }
+        }
+        zxdg_toplevel_decoration_v1::Request::Destroy => state.decorations.retain(|d| d.object != *object),
+        _ => {}
+    };
+    WpViewporter, () => |_state, _viewporter, request, _data, init| {
+        if let wp_viewporter::Request::GetViewport { id, .. } = request {
+            init.init(id, ());
+        }
+    };
+    WpViewport, () => |_state, _viewport, _request, _data, _init| {};
 }
 
 /// The serial and the surface a token is asked for with.

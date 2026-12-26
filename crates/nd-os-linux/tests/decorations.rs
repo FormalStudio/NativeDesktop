@@ -1,0 +1,465 @@
+//! Who draws a window's frame: what nd asks for, and what it draws for each answer, on
+//! nd-gpui's test compositor and on an Xwayland. Needs a Vulkan driver that draws into `wl_shm`,
+//! as Mesa's lavapipe does (`VK_DRIVER_FILES`).
+#![cfg(target_os = "linux")]
+
+#[path = "../../nd-gpui/tests/wayland/compositor.rs"]
+#[allow(dead_code)]
+mod compositor;
+#[path = "../../nd-gpui/tests/x11/server.rs"]
+mod server;
+
+use std::cell::RefCell;
+use std::process::Command;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use compositor::{Compositor, Decorates, Mode, Shell};
+use nd_backend_gpui::AppSender;
+use nd_components::toolbar;
+use nd_os_linux::LinuxHooks;
+use nd_ui::prelude::*;
+use nd_ui::semantics::{MouseButton, PointerPhase, SyntheticInput};
+use nd_ui::{Titlebar, WindowId, WindowKind};
+use wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+use x11rb::connection::Connection as _;
+use x11rb::protocol::Event;
+use x11rb::protocol::xproto::{
+    AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, WindowClass,
+};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+const SIZE: (u32, u32) = (640, 480);
+/// No room for window controls.
+const NONE: (f32, f32) = (0., 0.);
+const CHILD: &str = "ND_DECORATIONS_TEST";
+
+struct Page {
+    header: bool,
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().flex().flex_col().children(self.header.then(|| toolbar().title("Header"))).child("Content")
+    }
+}
+
+thread_local! {
+    static PAGES: RefCell<Vec<(WindowId, Entity<Page>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn open(app: &mut App, options: WindowOptions, header: bool) -> WindowId {
+    let options = options.size(size(px(SIZE.0 as f32), px(SIZE.1 as f32)));
+    let mut page = None;
+    let window = app.open_window(options, |_, cx| page.insert(cx.new(|_| Page { header })).clone());
+    PAGES.with_borrow_mut(|pages| pages.push((window.id(), page.expect("built"))));
+    window.id()
+}
+
+fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(start.elapsed() < Duration::from_secs(30), "never happened: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Runs `test` on a thread beside the app, in a process of its own.
+fn run(open_first: impl FnOnce(&mut App) + 'static, test: impl FnOnce(&Driver) + Send + 'static) -> ! {
+    let started = move |sender: AppSender| {
+        std::thread::spawn(move || {
+            let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&Driver(sender)))).is_ok();
+            std::process::exit(if passed { 0 } else { 101 });
+        });
+    };
+    nd_backend_gpui::run_with(LinuxHooks::new("nd-decorations"), open_first, started);
+    panic!("the application quit before the test was done");
+}
+
+/// Whether this is the test's own process; otherwise it has run there.
+fn alone(name: &str, env: &[(&str, &str)]) -> bool {
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let output = Command::new(std::env::current_exe().expect("this test"))
+        .args([name, "--exact", "--nocapture"])
+        .env(CHILD, "1")
+        .envs(env.iter().copied())
+        .output()
+        .expect("the test's process");
+    let text = [output.stdout, output.stderr].concat();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&text));
+    false
+}
+
+/// The app, from the test's thread.
+struct Driver(AppSender);
+
+impl Driver {
+    fn app<R: Send + 'static>(&self, f: impl FnOnce(&mut App) -> R + Send + 'static) -> R {
+        let (sender, receiver) = mpsc::channel();
+        self.0.send(Box::new(move |app| {
+            let _ = sender.send(f(app));
+        }));
+        receiver.recv_timeout(Duration::from_secs(30)).expect("the app answers")
+    }
+
+    fn open(&self, options: WindowOptions, header: bool) {
+        self.app(move |app| {
+            open(app, options, header);
+        });
+    }
+
+    /// Gives a window, counted in the order they opened, a header or takes it away.
+    fn header(&self, window: usize, header: bool) {
+        self.app(move |app| {
+            let page = PAGES.with_borrow(|pages| pages[window].1.clone());
+            page.update(app, |page, cx| {
+                page.header = header;
+                cx.notify();
+            });
+        });
+    }
+
+    /// Presses and lets go of the left button in the first window.
+    fn press(&self, x: f32, y: f32) {
+        self.app(move |app| {
+            let id = PAGES.with_borrow(|pages| pages[0].0);
+            for phase in [PointerPhase::Down, PointerPhase::Up] {
+                let at = nd_ui::Point { x, y };
+                let press = SyntheticInput::Pointer { phase, at, button: MouseButton::Left, click_count: 1 };
+                app.synthesize(id, &press).expect("posted");
+            }
+        });
+    }
+
+    /// The room a window's header leaves at each end for the window controls nd draws.
+    fn insets(&self, window: usize) -> (f32, f32) {
+        self.app(move |app| {
+            let id = PAGES.with_borrow(|pages| pages[window].0);
+            let insets = app.window(id).expect("the window is open").titlebar_insets();
+            (insets.leading, insets.trailing)
+        })
+    }
+}
+
+/// Starts a compositor that decorates so, and the app on it with one window.
+fn on(
+    name: &str,
+    decorates: Option<Decorates>,
+    header: bool,
+    test: impl FnOnce(&Compositor, &Driver, u32) + Send + 'static,
+) {
+    if !alone(name, &[]) {
+        return;
+    }
+    let (compositor, socket) = Compositor::start(Shell { subsurfaces: true, viewports: true, decorates });
+    let socket = std::os::fd::IntoRawFd::into_raw_fd(socket);
+    // SAFETY: the process runs this one test, and nothing reads the environment beside it.
+    unsafe {
+        std::env::set_var("WAYLAND_SOCKET", socket.to_string());
+        std::env::set_var("WAYLAND_DISPLAY", "the-socket-counts");
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+        std::env::remove_var("DISPLAY");
+    }
+    let first = move |app: &mut App| {
+        open(app, WindowOptions::main("main"), header);
+    };
+    run(first, move |driver| {
+        until("the window opens", || compositor.toplevels().len() == 1);
+        let window = compositor.toplevels()[0];
+        until("the window draws", || compositor.surface(window).pictures > 0);
+        test(&compositor, driver, window);
+    });
+}
+
+fn asked(compositor: &Compositor, window: u32) -> Mode {
+    *compositor.surface(window).asked.last().expect("the window asked")
+}
+
+/// Waits past the frames a change takes to draw.
+fn settle(compositor: &Compositor, window: u32, driver: &Driver) {
+    let mut seen = (compositor.surface(window).pictures, driver.insets(0));
+    let mut since = Instant::now();
+    until("the window rests", || {
+        let now = (compositor.surface(window).pictures, driver.insets(0));
+        if now != seen {
+            (seen, since) = (now, Instant::now());
+        }
+        since.elapsed() > Duration::from_millis(300)
+    });
+}
+
+#[test]
+fn a_window_with_a_header_draws_its_own_frame() {
+    on("a_window_with_a_header_draws_its_own_frame", Some(Decorates::AsAsked), true, |compositor, app, window| {
+        until("the header makes room for the controls", || app.insets(0) != NONE);
+        assert_eq!(asked(compositor, window), Mode::ClientSide);
+        until("the shadow shows", || compositor.shown_children(window) == 8);
+    });
+}
+
+#[test]
+fn a_window_without_a_header_leaves_the_frame_to_the_compositor() {
+    let name = "a_window_without_a_header_leaves_the_frame_to_the_compositor";
+    on(name, Some(Decorates::AsAsked), false, |compositor, app, window| {
+        settle(compositor, window, app);
+        assert_eq!(compositor.surface(window).asked, [Mode::ServerSide]);
+        assert_eq!((app.insets(0), compositor.shown_children(window)), (NONE, 0));
+    });
+}
+
+/// The compositor's title bar is there already, so the header has no controls and the window no frame.
+#[test]
+fn a_header_under_the_compositors_title_bar_has_no_controls() {
+    let name = "a_header_under_the_compositors_title_bar_has_no_controls";
+    on(name, Some(Decorates::Itself), true, |compositor, app, window| {
+        settle(compositor, window, app);
+        assert_eq!(asked(compositor, window), Mode::ClientSide);
+        assert_eq!((app.insets(0), compositor.shown_children(window)), (NONE, 0));
+        let picture = compositor.surface(window).last.expect("a picture");
+        assert_eq!((picture.width, picture.height), SIZE);
+        // It asks once, not again for each answer.
+        let asks = compositor.surface(window).asked.len();
+        app.header(0, true);
+        settle(compositor, window, app);
+        assert_eq!(compositor.surface(window).asked.len(), asks);
+    });
+}
+
+#[test]
+fn a_header_that_comes_and_goes_takes_the_frame_with_it() {
+    let name = "a_header_that_comes_and_goes_takes_the_frame_with_it";
+    on(name, Some(Decorates::AsAsked), false, |compositor, app, window| {
+        settle(compositor, window, app);
+        app.header(0, true);
+        until("the header makes room for the controls", || app.insets(0) != NONE);
+        until("the shadow shows", || compositor.shown_children(window) == 8);
+        app.header(0, false);
+        until("the controls go", || app.insets(0) == NONE);
+        until("the shadow goes", || compositor.shown_children(window) == 0);
+        settle(compositor, window, app);
+        assert_eq!(compositor.surface(window).asked, [Mode::ServerSide, Mode::ClientSide, Mode::ServerSide]);
+    });
+}
+
+/// A frame of nd's own before the answer would stand under the compositor's title bar.
+#[test]
+fn a_window_keeps_its_frame_until_the_compositor_answers() {
+    let name = "a_window_keeps_its_frame_until_the_compositor_answers";
+    on(name, Some(Decorates::AsAsked), false, |compositor, app, window| {
+        settle(compositor, window, app);
+        compositor.hold_answers(true);
+        app.header(0, true);
+        until("the window asks", || asked(compositor, window) == Mode::ClientSide);
+        settle(compositor, window, app);
+        assert_eq!((app.insets(0), compositor.shown_children(window)), (NONE, 0));
+        compositor.hold_answers(false);
+        until("the header makes room for the controls", || app.insets(0) != NONE);
+    });
+}
+
+#[test]
+fn a_maximized_or_fullscreen_window_asks_for_nothing_new() {
+    let name = "a_maximized_or_fullscreen_window_asks_for_nothing_new";
+    on(name, Some(Decorates::AsAsked), true, |compositor, app, window| {
+        until("the shadow shows", || compositor.shown_children(window) == 8);
+        let asks = compositor.surface(window).asked;
+        let filled =
+            |width| move || compositor.surface(window).last.is_some_and(|p| (p.width, p.height) == (width, 700));
+        compositor.configure_state(window, 1000, 700, &[State::Maximized, State::Activated]);
+        until("the window is maximized", filled(1000));
+        until("the shadow goes", || compositor.shown_children(window) == 0);
+        assert_ne!(app.insets(0), NONE, "a maximized window has its controls");
+        compositor.configure_state(window, 1100, 700, &[State::Fullscreen, State::Activated]);
+        until("the window is full screen", filled(1100));
+        until("the controls go", || app.insets(0) == NONE);
+        compositor.configure_state(window, 900, 700, &[State::Activated]);
+        until("the window is back", filled(900));
+        until("the shadow shows", || compositor.shown_children(window) == 8);
+        assert_ne!(app.insets(0), NONE);
+        assert_eq!(compositor.surface(window).asked, asks);
+        // One that changes while it is full screen has the right frame after.
+        compositor.configure_state(window, 1100, 700, &[State::Fullscreen, State::Activated]);
+        until("the window is full screen", filled(1100));
+        app.header(0, false);
+        until("the window asks", || asked(compositor, window) == Mode::ServerSide);
+        compositor.configure_state(window, 900, 700, &[State::Activated]);
+        until("the window is back", filled(900));
+        settle(compositor, window, app);
+        assert_eq!((app.insets(0), compositor.shown_children(window)), (NONE, 0));
+    });
+}
+
+#[test]
+fn child_windows_ask_for_themselves() {
+    on("child_windows_ask_for_themselves", Some(Decorates::AsAsked), false, |compositor, app, main| {
+        let parent = app.app(|_| PAGES.with_borrow(|pages| pages[0].0));
+        let kinds = [WindowKind::Floating { parent }, WindowKind::Settings, WindowKind::Sheet { parent }];
+        for (at, (kind, header)) in kinds.into_iter().flat_map(|kind| [(kind, true), (kind, false)]).enumerate() {
+            app.open(WindowOptions::main(format!("child-{at}")).kind(kind), header);
+            until("the child opens", || compositor.toplevels().len() == at + 2);
+            let child = *compositor.toplevels().last().expect("the child");
+            until("the child draws", || compositor.surface(child).pictures > 0);
+            let wanted = if header { Mode::ClientSide } else { Mode::ServerSide };
+            until("the child asks for its frame", || asked(compositor, child) == wanted);
+            until("the child has its controls", || (app.insets(at + 1) != NONE) == header);
+        }
+        assert_eq!(compositor.surface(main).asked, [Mode::ServerSide]);
+    });
+}
+
+/// The app says at once that it draws the title row, so the window opens that way.
+#[test]
+fn a_custom_title_bar_asks_from_the_start() {
+    let name = "a_custom_title_bar_asks_from_the_start";
+    on(name, Some(Decorates::AsAsked), false, |compositor, app, _| {
+        app.open(WindowOptions::main("custom").titlebar(Titlebar::Custom), false);
+        until("it opens", || compositor.toplevels().len() == 2);
+        let custom = compositor.toplevels()[1];
+        until("it draws", || compositor.surface(custom).pictures > 0);
+        assert_eq!(compositor.surface(custom).asked, [Mode::ClientSide]);
+    });
+}
+
+/// GNOME's: without xdg-decoration every window draws its frame, with nd's title bar where the
+/// app has no header.
+#[test]
+fn a_compositor_without_decorations_leaves_every_frame_to_nd() {
+    let name = "a_compositor_without_decorations_leaves_every_frame_to_nd";
+    on(name, None, false, |compositor, app, window| {
+        until("the shadow shows", || compositor.shown_children(window) == 8);
+        app.header(0, true);
+        until("the header makes room for the controls", || app.insets(0) != NONE);
+        assert_eq!(compositor.shown_children(window), 8);
+        assert!(compositor.surface(window).asked.is_empty());
+    });
+}
+
+/// What a window manager says of itself, and what windows ask of it.
+struct Manager {
+    x: RustConnection,
+    root: u32,
+}
+
+impl Manager {
+    /// `client_frames`: windows may draw their own.
+    fn new(client_frames: bool) -> Self {
+        let (x, screen) = x11rb::connect(None).expect("an X server");
+        let root = x.setup().roots[screen].root;
+        let own = x.generate_id().unwrap();
+        x.create_window(0, own, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new()).unwrap();
+        // What windows ask of a window manager comes to those who watch the root.
+        let watch = ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY);
+        x.change_window_attributes(root, &watch).unwrap();
+        let manager = Self { x, root };
+        let check = manager.atom("_NET_SUPPORTING_WM_CHECK");
+        manager.x.change_property32(PropMode::REPLACE, root, check, AtomEnum::WINDOW, &[own]).unwrap();
+        let mut supported = vec![check];
+        supported.extend(client_frames.then(|| manager.atom("_GTK_FRAME_EXTENTS")));
+        let list = manager.atom("_NET_SUPPORTED");
+        manager.x.change_property32(PropMode::REPLACE, root, list, AtomEnum::ATOM, &supported).unwrap();
+        manager.x.sync().unwrap();
+        manager
+    }
+
+    fn atom(&self, name: &str) -> u32 {
+        self.x.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom
+    }
+
+    /// The edges windows asked to be resized by since the last call, as `_NET_WM_MOVERESIZE` numbers
+    /// them clockwise from the top left.
+    fn resizes(&self) -> Vec<u32> {
+        let kind = self.atom("_NET_WM_MOVERESIZE");
+        let events = std::iter::from_fn(|| self.x.poll_for_event().unwrap());
+        events
+            .filter_map(|event| match event {
+                Event::ClientMessage(e) if e.type_ == kind => Some(e.data.as_data32()[2]),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether the app's window asks for a title bar in its Motif hints.
+    fn title_bar(&self) -> Option<bool> {
+        let hints = self.atom("_MOTIF_WM_HINTS");
+        self.x.query_tree(self.root).unwrap().reply().unwrap().children.into_iter().find_map(|window| {
+            let reply = self.x.get_property(false, window, hints, AtomEnum::ANY, 0, 5).unwrap().reply().ok()?;
+            let hints: Vec<u32> = reply.value32()?.collect();
+            // The flags say that the third field, the decorations, counts.
+            (hints.len() == 5 && hints[0] & 2 != 0).then(|| hints[2] != 0)
+        })
+    }
+}
+
+fn on_x11(name: &str, client_frames: bool, test: impl FnOnce(&Manager, &Driver) + Send + 'static) {
+    let server = std::env::var_os(CHILD).is_none().then(server::Server::start);
+    let display = server.as_ref().map_or("", |server| server.display.as_str());
+    if !alone(name, &[("DISPLAY", display)]) {
+        return;
+    }
+    // SAFETY: the process runs this one test, and nothing reads the environment beside it.
+    unsafe {
+        std::env::remove_var("WAYLAND_DISPLAY");
+        std::env::remove_var("WAYLAND_SOCKET");
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+    }
+    let manager = Manager::new(client_frames);
+    let first = |app: &mut App| {
+        open(app, WindowOptions::main("main"), false);
+    };
+    run(first, move |driver| {
+        until("the window opens", || manager.title_bar().is_some());
+        test(&manager, driver);
+    });
+}
+
+#[test]
+fn an_x11_header_drops_the_title_bar() {
+    on_x11("an_x11_header_drops_the_title_bar", true, |manager, app| {
+        until("the window has a title bar", || manager.title_bar() == Some(true));
+        assert_eq!(app.insets(0), NONE);
+        app.header(0, true);
+        until("the title bar goes", || manager.title_bar() == Some(false));
+        until("the header makes room for the controls", || app.insets(0) != NONE);
+        app.header(0, false);
+        until("the title bar is back", || manager.title_bar() == Some(true));
+        until("the controls go", || app.insets(0) == NONE);
+    });
+}
+
+/// The window manager's borders go with its title bar, so the window's own edges resize it.
+#[test]
+fn an_x11_window_without_a_title_bar_resizes_by_its_edges() {
+    on_x11("an_x11_window_without_a_title_bar_resizes_by_its_edges", true, |manager, app| {
+        let (width, height) = (SIZE.0 as f32, SIZE.1 as f32);
+        app.press(0., height / 2.);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(manager.resizes().is_empty(), "the window manager has the edges");
+        app.header(0, true);
+        until("the header makes room for the controls", || app.insets(0) != NONE);
+        app.press(width / 2., height / 2.);
+        for (x, y, edge) in [(0., height / 2., 7), (width - 1., height / 2., 3), (width - 1., height - 1., 4)] {
+            let mut asked = Vec::new();
+            // A press before the first frame with the edges finds none.
+            until("the window asks to be resized", || {
+                app.press(x, y);
+                std::thread::sleep(Duration::from_millis(100));
+                asked = manager.resizes();
+                !asked.is_empty()
+            });
+            assert!(asked.iter().all(|&asked| asked == edge), "a press at {x}, {y}: {asked:?}");
+        }
+    });
+}
+
+/// A window manager that takes no client frames keeps its title bar, and the header has no controls.
+#[test]
+fn an_x11_header_under_a_title_bar_has_no_controls() {
+    on_x11("an_x11_header_under_a_title_bar_has_no_controls", false, |manager, app| {
+        app.header(0, true);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!((manager.title_bar(), app.insets(0)), (Some(true), NONE));
+    });
+}

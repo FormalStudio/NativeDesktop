@@ -5578,6 +5578,7 @@ dependencies = [
  "futures",
  "nd-backend-gpui",
  "nd-cef",
+ "nd-components",
  "nd-core",
  "nd-dbus",
  "nd-gpui",
@@ -5591,6 +5592,9 @@ dependencies = [
  "serde",
  "svgtypes",
  "tempfile",
+ "wayland-protocols",
+ "wayland-server",
+ "x11rb",
  "zbus",
 ]
 

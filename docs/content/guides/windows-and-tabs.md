@@ -125,7 +125,12 @@ The close, minimize, and zoom controls belong to the OS. You choose where they s
   behavior. Notes puts one at the leading edge of its toolbar.
 - With no arguments, the controls stay where the OS puts them.
 
-On Wayland, nd leaves server-side decorations entirely to the compositor.
+On Linux, a window whose content has a title row (a `toolbar()`, a `titlebar()`, or
+`window_controls()`) asks the desktop to leave the frame to nd, and any other window asks for the
+desktop's title bar. The request changes when the content does. The desktop has the last word: where
+it draws the title bar anyway, as Hyprland does, nd adds no frame and no controls. On X11, the frame
+nd draws has square corners and no shadow.
+
 On GNOME, nd draws the frame and places the controls over the title row. If you already placed
 `window_controls()`, nd uses that placement. A `Titlebar::Native` window with no title row gets
 a header bar with the window title. In a floating window, the bar sits above the requested
@@ -156,7 +161,7 @@ nothing.
 
 With `Titlebar::Custom`, you draw the title row, and `titlebar()` reserves the space that the OS
 controls need. That space is on the leading side on macOS, the trailing side on Windows, and
-whichever side the client-decorated Linux window uses. Under Hyprland, there's none. Where the
+whichever side the client-decorated Linux window uses. Where the desktop draws the title bar, there's none. Where the
 row is empty, it drags the window.
 
 <!-- docs:snippet examples/overrides/src/lib.rs#titlebar -->

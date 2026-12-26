@@ -156,7 +156,8 @@ traffic lights where its layout wants them:
 `.embedded()` makes the controls a layout slot instead. The backend moves the real buttons onto
 the slot's rectangle on every layout pass, so they move with a sliding sidebar. The buttons stay
 the OS's own, with their hover group, menu, and accessibility. On Linux, nd draws them only when the
-window has client-side decorations, so the same code shows no buttons on Hyprland.
+window has client-side decorations, so the same code shows no buttons on Hyprland. A window that
+places them asks for client-side decorations.
 
 ## Alerts, sheets and pickers
 

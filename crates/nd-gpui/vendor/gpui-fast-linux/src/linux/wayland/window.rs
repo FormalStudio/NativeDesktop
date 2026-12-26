@@ -370,6 +370,8 @@ pub struct WaylandWindowState {
     scale: f32,
     input_handler: Option<PlatformInputHandler>,
     decorations: WindowDecorations,
+    /// The compositor has said who decorates the window.
+    decorations_configured: bool,
     background_appearance: WindowBackgroundAppearance,
     fullscreen: bool,
     maximized: bool,
@@ -958,6 +960,7 @@ impl WaylandWindowState {
             scale: 1.0,
             input_handler: None,
             decorations: WindowDecorations::Client,
+            decorations_configured: false,
             background_appearance: WindowBackgroundAppearance::Opaque,
             fullscreen: false,
             maximized: false,
@@ -1590,7 +1593,10 @@ impl WaylandWindowStatePtr {
         if let zxdg_toplevel_decoration_v1::Event::Configure { mode } = event {
             match mode {
                 WEnum::Value(zxdg_toplevel_decoration_v1::Mode::ServerSide) => {
-                    self.state.borrow_mut().decorations = WindowDecorations::Server;
+                    let mut state = self.state.borrow_mut();
+                    state.decorations = WindowDecorations::Server;
+                    state.decorations_configured = true;
+                    drop(state);
                     let callback = self.callbacks.borrow_mut().appearance_changed.take();
                     if let Some(mut fun) = callback {
                         fun();
@@ -1598,7 +1604,10 @@ impl WaylandWindowStatePtr {
                     }
                 }
                 WEnum::Value(zxdg_toplevel_decoration_v1::Mode::ClientSide) => {
-                    self.state.borrow_mut().decorations = WindowDecorations::Client;
+                    let mut state = self.state.borrow_mut();
+                    state.decorations = WindowDecorations::Client;
+                    state.decorations_configured = true;
+                    drop(state);
                     // Update background to be transparent
                     let callback = self.callbacks.borrow_mut().appearance_changed.take();
                     if let Some(mut fun) = callback {
@@ -2801,6 +2810,11 @@ impl PlatformWindow for WaylandWindow {
         match state.surface_state.decoration().as_ref() {
             Some(decoration) => {
                 decoration.set_mode(decorations.to_xdg());
+                // The compositor can answer with the other mode, so the window keeps the one it has
+                // until then.
+                if state.decorations_configured {
+                    return;
+                }
                 state.decorations = decorations;
                 update_window(state);
             }

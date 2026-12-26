@@ -76,6 +76,21 @@ pub struct NdView {
     host: Weak<Inner>,
     window: WindowId,
     surface: Option<SurfaceId>,
+    /// Who the compositor was last asked to have draw the frame.
+    decorations: Option<gpui::WindowDecorations>,
+}
+
+impl NdView {
+    /// Asks for the frame that goes with the tree just drawn, once per change.
+    fn ask_decorations(&mut self, host: &Inner, id: WindowId, window: &gpui::Window) {
+        if host.single_canvas {
+            return;
+        }
+        let Some(wanted) = host.owns_title_row(id).and_then(|owns| host.hooks.decorations(id, owns)) else { return };
+        if self.decorations.replace(wanted) != Some(wanted) {
+            window.request_decorations(wanted);
+        }
+    }
 }
 
 impl Render for NdView {
@@ -89,6 +104,7 @@ impl Render for NdView {
                     None => host.render_window(self.window, window, cx),
                 };
                 let id = self.surface.and_then(|s| host.selected_tab(s)).unwrap_or(self.window);
+                self.ask_decorations(&host, id, window);
                 if !crate::window_handle::applies(host.backend.state.borrow().theme.window_theme(id).preset) {
                     return content;
                 }
@@ -1010,6 +1026,8 @@ impl Inner {
         options.focus = opened.as_ref().is_none_or(|o| o.activate);
         options.activation_token = opened.as_ref().and_then(|o| o.activation_token.clone());
         let takes_file_moves = opened.as_ref().is_some_and(|o| o.takes_file_moves);
+        let decorations = self.hooks.decorations(id, self.owns_title_row(id).unwrap_or(false));
+        options.window_decorations = decorations;
         options.window_min_size = opened.as_ref().and_then(|o| o.min_size);
         if opened.as_ref().is_some_and(|o| o.kind == nd_ui::WindowKind::Popup) {
             options.kind = gpui::WindowKind::PopUp;
@@ -1044,7 +1062,7 @@ impl Inner {
         self.hooks.window_options(id, &mut options);
         let host = Rc::downgrade(self);
         let Ok(handle) = cx.open_window(options, |window, cx| {
-            let view = cx.new(|_| NdView { host, window: id, surface });
+            let view = cx.new(|_| NdView { host, window: id, surface, decorations });
             if let Some(set) = self.hooks.capture_privacy(window) {
                 self.backend.add_window_privacy(window.window_handle(), set);
             }

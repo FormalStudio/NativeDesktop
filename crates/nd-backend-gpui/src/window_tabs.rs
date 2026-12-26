@@ -300,17 +300,28 @@ impl Inner {
         Some(false)
     }
 
+    /// Whether the app draws the window's title row. `None` before the window's first tree, and
+    /// while the app is busy.
+    pub(crate) fn owns_title_row(&self, window: WindowId) -> Option<bool> {
+        let app = self.app.try_borrow().ok()?;
+        if app.window(window)?.options().titlebar == nd_ui::Titlebar::Custom {
+            return Some(true);
+        }
+        self.tree_has(window, |node| {
+            is_title_row(node)
+                || node.props.downcast_ref::<nd_ui::WindowControlsProps>().is_some()
+                || node.props.downcast_ref::<nd_ui::DivProps>().is_some_and(|d| d.titlebar_insets)
+        })
+    }
+
     /// Wait for the first tree before reserving space for a header.
     pub(crate) fn needs_title_bar(&self, window: WindowId) -> bool {
+        let owns = self.owns_title_row(window);
         let mut windows = self.windows.borrow_mut();
         let Some(host) = windows.get_mut(&window) else { return false };
-        let Ok(app) = self.app.try_borrow() else { return host.needs_title_bar };
-        host.needs_title_bar = app.window(window).is_some_and(|w| w.options().titlebar == nd_ui::Titlebar::Native)
-            && self.tree_has(window, |node| {
-                is_title_row(node)
-                    || node.props.downcast_ref::<nd_ui::WindowControlsProps>().is_some()
-                    || node.props.downcast_ref::<nd_ui::DivProps>().is_some_and(|d| d.titlebar_insets)
-            }) == Some(false);
+        if let Some(owns) = owns {
+            host.needs_title_bar = !owns;
+        }
         host.needs_title_bar
     }
 

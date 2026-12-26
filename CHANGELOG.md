@@ -5,6 +5,10 @@ and the one it moves to.
 
 ## Unreleased
 
+- On Linux a window with a header bar of its own no longer gets the desktop's title bar above it. It
+  asks for client-side decorations, on Wayland and on X11, and a window without a header still asks
+  for the desktop's. The request follows a header that comes or goes. A desktop that draws its title
+  bar anyway keeps it, and nd then draws no window controls.
 - `System::activities()` shows work that goes on, such as a copy or a timer, outside the app's
   windows. On Linux it uses Dwerg's live activities, Plasma's jobs, or the dock's progress bar with
   a notification at the end. Other systems answer `Unsupported` (`docs/content/guides/live-activities.md`).

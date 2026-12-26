@@ -78,3 +78,4 @@
 0084-gpui_linux-hand-a-window-to-another-process.patch
 0085-gpui-let-files-dragged-out-only-be-copied.patch
 0087-gpui_linux-hear-only-the-portal-about-files.patch
+0088-gpui_linux-keep-the-frame-until-the-compositor-answers.patch

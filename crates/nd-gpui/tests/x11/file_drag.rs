@@ -3,9 +3,10 @@
 //! from the dev shell, never the one in `DISPLAY`.
 #![cfg(target_os = "linux")]
 
+mod server;
+
 use std::cell::{Cell, RefCell};
-use std::io::{BufRead as _, BufReader};
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use nd_gpui::gpui::{
     InteractiveElement as _, IntoElement, MouseUpEvent, ParentElement as _, QuitMode, Render, Styled as _, Window,
     WindowOptions, canvas, div, rgb,
 };
+use server::Server;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
@@ -162,48 +164,6 @@ async fn until(cx: &AsyncApp, what: &str, mut condition: impl FnMut() -> bool) {
     while !condition() {
         assert!(start.elapsed() < Duration::from_secs(30), "never happened: {what}");
         cx.background_executor().timer(Duration::from_millis(5)).await;
-    }
-}
-
-/// An X server that shows nothing anywhere, gone with the value.
-struct Server {
-    xwayland: Child,
-    _weston: ndshell::weston::Weston,
-    display: String,
-}
-
-impl Server {
-    fn start() -> Self {
-        let weston = ndshell::weston::Weston::start(1280, 800).expect("a headless Weston");
-        // Xwayland makes the directory only where it runs as root.
-        let _ = std::fs::create_dir("/tmp/.X11-unix");
-        let mut xwayland = weston
-            .command("Xwayland")
-            .args(["-displayfd", "1", "-noreset", "-ac"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("Xwayland (the nd dev shell provides it)");
-        let stdout = xwayland.stdout.take().expect("piped");
-        // Holds the process before anything below can panic.
-        let mut server = Self { xwayland, _weston: weston, display: String::new() };
-        let (tell, told) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let _ = BufReader::new(stdout).read_line(&mut line);
-            let _ = tell.send(line);
-        });
-        let display = told.recv_timeout(Duration::from_secs(20)).expect("Xwayland names its display in time");
-        assert!(!display.trim().is_empty(), "Xwayland did not start");
-        server.display = format!(":{}", display.trim());
-        server
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.xwayland.kill();
-        let _ = self.xwayland.wait();
     }
 }
 

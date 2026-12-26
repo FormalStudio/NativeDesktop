@@ -1,15 +1,18 @@
 //! The chrome policy read from a live GPUI window, and the OS action behind each drawn control.
 //! GPUI owns the Wayland toplevel: it binds `zxdg_toplevel_decoration_v1` at creation, sends
-//! `set_mode` for the decorations the window was opened with, and stores the compositor's
+//! `set_mode` for the decorations [`requested_decorations`] names, and stores the compositor's
 //! `configure` answer and `wm_capabilities`. This module only reads those back.
 
 use nd_gpui::gpui::{self, App, Window, WindowDecorations};
 
 use crate::chrome::{ButtonLayout, Capabilities, ChromeState, Control, Decorations};
 
-/// What nd asks the compositor for. Server-side wherever the compositor offers it; the answer in
-/// `configure` wins either way, and [`chrome_state`] reports that answer, never this request.
-pub const REQUESTED_DECORATIONS: WindowDecorations = WindowDecorations::Server;
+/// What nd asks the compositor for: its frame, unless the app draws the title row, which the
+/// compositor's title bar would double. The answer in `configure` wins either way, and
+/// [`chrome_state`] reports that answer, never this request.
+pub fn requested_decorations(own_title_row: bool) -> WindowDecorations {
+    if own_title_row { WindowDecorations::Client } else { WindowDecorations::Server }
+}
 
 pub fn chrome_state(window: &Window, layout: &ButtonLayout) -> ChromeState {
     let decorations = match window.window_decorations() {
