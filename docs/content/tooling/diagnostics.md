@@ -26,6 +26,7 @@ Files go under the app data directory (`ND_APP_DATA_DIR` overrides it):
 | --- | --- |
 | `panic.txt`, `hang.json`, `crash.json` | The trigger: the message and backtrace, the blocked thread and time, or the crash signal. |
 | `minidump.dmp` | Every thread's stack, for crashes and hangs, when the crash helper runs. |
+| `minidump.part` | A piece of a minidump whose helper ended before the dump did. Debuggers may not open it. |
 | `log.ndjson` | The last 5000 log events. |
 | `tree.json` | The semantic tree of every window (the same schema as the automation `getTree`) and, on macOS, the native view and layer hierarchy. |
 | `input.ndjson` | The last 200 inputs. Release builds replace typed text with bullets; `ND_DIAG_KEEP_TEXT=1` keeps it. |
@@ -48,6 +49,12 @@ A panic hook writes the `-panic` bundle, then the process exits with code 101. A
 a snapshot of the tree, inputs, and log once a second. After a crash, the helper writes the
 `-crash` bundle from that snapshot and the minidump. Set `ND_DIAG_CRASH_HANDLER=0` to run without
 the helper.
+
+On Linux a stack overflow leaves a bundle when the thread has a second stack for the signal handler.
+The main thread has one, and so has every thread of `std::thread`, which are the ones nd starts and
+the ones your app starts in Rust. A thread that a C library starts has none: an overflow there ends
+the app by `SIGSEGV` with no bundle. Give such a thread one with `sigaltstack` in the first Rust code
+that runs on it.
 
 A watchdog thread keeps one ping queued on the main thread. When the ping stays unanswered for 5 s
 (`ND_DIAG_HANG_MS` changes the threshold), the watchdog writes the `-hang` bundle with the main
