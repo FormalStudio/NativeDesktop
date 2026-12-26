@@ -879,8 +879,9 @@ impl State {
         let ready = queue.iter().enumerate().filter(|(_, j)| j.due <= now).filter_map(|(i, j)| {
             let busy = hosts.iter().filter(|(host, _)| *host == j.host).count();
             let is_silent = silent.contains(&j.host);
-            // Hosts that did not answer leave room for the others.
-            let most = if is_silent { DOWNLOADS.saturating_sub(usual) } else { DOWNLOADS };
+            // Hosts that did not answer leave room for the others, and one of them has a turn with any number of
+            // workers.
+            let most = if is_silent { DOWNLOADS.saturating_sub(usual).max(1) } else { DOWNLOADS };
             (busy < PER_HOST && hosts.len() < most).then_some((is_silent, busy, i))
         });
         let (.., i) = ready.min()?;
@@ -1803,11 +1804,32 @@ mod tests {
         state.silent.insert("dead".into());
         state.lanes[FETCH].queue.extend(["dead", "good"].map(job));
         assert_eq!([(); 3].map(|()| next(&mut state)), [Some("good".into()), Some("dead".into()), None]);
+        // More workers than downloads.
+        state.hosts.clear();
+        state.lanes[FETCH].queue.push_back(job("dead"));
+        assert_eq!(state.next_job(FETCH, DOWNLOADS + 1, now).map(|job| job.host), Some("dead".into()));
         // Late ones, of other hosts.
         let since = now.checked_sub(LATE).unwrap();
         state.hosts = (0..DOWNLOADS - usual).map(|i| (format!("other{i}"), since)).collect();
         state.lanes[FETCH].queue.extend(["dead", "good"].map(job));
         assert_eq!([(); 2].map(|()| next(&mut state)), [Some("good".into()), None]);
+    }
+
+    #[test]
+    fn a_host_goes_last_from_when_it_did_not_answer_until_it_does() {
+        let fetch: Fetch = Arc::new(|url, _| {
+            let why = url.to_owned();
+            Err(if url.ends_with("/silence") { FetchError::NoAnswer(why) } else { FetchError::Refused(why) })
+        });
+        let pipeline = ImagePipeline::new(PipelineConfig { disk_dir: None, fetch, ..Default::default() });
+        for (name, is_silent) in [("answer", false), ("silence", true), ("other", false)] {
+            let source = ImageSource::url(format!("http://a.example/{name}"));
+            let request = DecodeRequest::at(source, 8., 8., 1., ImageFit::Cover);
+            let (tx, rx) = std::sync::mpsc::channel();
+            pipeline.load(request, move |r| tx.send(r.is_ok()).unwrap());
+            assert_eq!(rx.recv_timeout(Duration::from_secs(20)), Ok(false));
+            assert_eq!(pipeline.state().silent.contains("a.example"), is_silent, "{name}");
+        }
     }
 
     /// Its server drips a compressed body that unpacks to nothing, so whoever reads it never gets a byte.

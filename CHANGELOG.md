@@ -43,7 +43,8 @@ and the one it moves to.
   the rest. `Wanted` says whether anyone still waits for the picture, for a long download to stop.
 - A picture's download gives up on a server that is silent for 20 seconds. Outside the web it also stops
   when its picture is no longer wanted, takes at most three connections to one host, and no longer holds
-  up pictures from files, memory and hosts that do answer.
+  up pictures from files and memory. A host that does not answer holds up the others only while 32
+  downloads wait at once.
 - nd now needs `ureq` from 3.5.2 up to, not including, 3.7. An app with `nd-cef` and a lock file of its
   own needs `download-cef` 3.0.1 with it (`cargo update -p download-cef`), or the build fails wherever
   CEF is not on disk yet.
