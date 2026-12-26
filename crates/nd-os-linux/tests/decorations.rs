@@ -98,7 +98,9 @@ fn run(open_first: impl FnOnce(&mut App) + 'static, test: impl FnOnce(&Driver) +
     let started = move |sender: AppSender| {
         std::thread::spawn(move || {
             let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&Driver(sender)))).is_ok();
-            std::process::exit(if passed { 0 } else { 101 });
+            // `exit` runs the graphics driver's exit handlers under the app's thread, which can crash.
+            // SAFETY: it ends the process and nothing else.
+            unsafe { libc::_exit(if passed { 0 } else { 101 }) };
         });
     };
     nd_backend_gpui::run_with(LinuxHooks::new("nd-decorations"), open_first, started);

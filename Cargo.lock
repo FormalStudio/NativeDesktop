@@ -5578,6 +5578,7 @@ name = "nd-os-linux"
 version = "0.6.1"
 dependencies = [
  "futures",
+ "libc",
  "nd-backend-gpui",
  "nd-cef",
  "nd-components",
