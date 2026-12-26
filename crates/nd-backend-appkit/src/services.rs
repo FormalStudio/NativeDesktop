@@ -468,13 +468,16 @@ fn ns_window(backend: &AppKitBackend, window: WindowId) -> Option<Retained<objc2
     backend.ns_window(window).map(Retained::into_super)
 }
 
+/// A context menu and the window it is of.
+type OpenMenu = (WindowId, Retained<NSMenu>);
+
 /// The AppKit chrome services, installed as the `Chrome` global by `nd`.
 pub struct AppKitChrome {
     backend: AppKitBackend,
     /// Where the last context menu opened, in its node's view, for a picker in its place.
     last_menu: Cell<Option<(WindowId, NodeId, NSPoint)>>,
     /// The context menu that is open or about to be.
-    open_menu: Rc<RefCell<Option<(WindowId, Retained<NSMenu>)>>>,
+    open_menu: Rc<RefCell<Option<OpenMenu>>>,
 }
 
 impl AppKitChrome {

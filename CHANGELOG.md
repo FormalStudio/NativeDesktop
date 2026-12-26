@@ -32,9 +32,10 @@ and the one it moves to.
   What takes them copies them, unless the element has `.gives_file_moves()`.
   `WindowOptions::activated_by` opens a window with an activation token from another program, and
   `App::on_window_closed` runs once a window is gone, while its `Subscription` is kept.
-- On Linux, notifications, live activities, print and file dialogs, and dropped files take a D-Bus
-  answer only from the program the app asked. Another program on the session bus could answer in its
-  place: click a notification, confirm a print dialog, or say which files were chosen or dropped.
+- On Linux, notifications, live activities, print and file dialogs, a web page's file choosers, and
+  dropped files take a D-Bus answer only from the program the app asked. Another program on the
+  session bus could answer in its place: click a notification, confirm a print dialog, or say which
+  files were chosen or dropped.
 - On Linux, `window.open_dialog` and `window.save_dialog` open over their window, and
   `OpenOptions::parent` and `SaveOptions::parent` do it for `dialogs()`. Where neither the portal nor
   zenity can show a dialog, `dialogs()` answers an error instead of a cancel.
