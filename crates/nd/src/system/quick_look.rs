@@ -238,7 +238,7 @@ mod viewer {
         use nd_ui::Entity;
 
         use super::*;
-        use crate::preview::{self, Content, Data, Form, Item, ItemAction, Preview};
+        use crate::preview::{self, Content, Form, Item, ItemAction, Preview};
 
         pub struct Own {
             preview: Entity<Preview>,

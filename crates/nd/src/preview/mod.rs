@@ -1701,7 +1701,7 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn a_read_is_given_up_once_its_item_goes_or_is_read_again() {
+    fn a_read_ends_before_the_next_one_and_is_given_up_once_its_item_goes() {
         let mut cx = TestApp::new();
         let p = cx.new(|cx| Preview::new(Form::Pane, cx));
         let item = |id: &'static str| {
@@ -1714,13 +1714,12 @@ mod tests {
         let first = reading(&p, &cx, "a.txt");
         assert!(!first.is_cancelled());
         p.update(&mut cx, |p, cx| p.reload(cx));
-        let second = reading(&p, &cx, "a.txt");
-        assert!(first.is_cancelled() && !second.is_cancelled());
+        assert!(!first.is_cancelled() && p.read(&cx).pages.get("a.txt").is_some_and(|p| p.again));
         p.update(&mut cx, |p, cx| p.set_items([item("b.txt")], cx));
-        assert!(second.is_cancelled());
-        let third = reading(&p, &cx, "b.txt");
+        assert!(first.is_cancelled());
+        let second = reading(&p, &cx, "b.txt");
         drop(p);
         cx.run_until_idle();
-        assert!(third.is_cancelled());
+        assert!(second.is_cancelled());
     }
 }

@@ -422,7 +422,7 @@ fn a_picture_that_changes_faster_than_it_is_drawn_still_shows() {
         Content::Ready(data) => data.image(),
         _ => unreachable!(),
     };
-    let mut change = |cx: &mut TestApp, n| {
+    let change = |cx: &mut TestApp, n| {
         write(n);
         let item = seen(&path, u64::MAX);
         p.update(cx, |p, cx| p.set_items([item.clone()], cx));
