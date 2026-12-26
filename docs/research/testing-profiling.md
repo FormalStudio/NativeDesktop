@@ -204,11 +204,12 @@ GPUI's real `MacPlatform` must own the main thread, so real-platform tests on ma
   `tracing_appender::non_blocking` [doc: docs.rs/logroller].
 - In-memory ring: a `tracing` layer keeping the last N events (structured, not formatted) in a
   bounded buffer, flushed only on error/crash/hang. Cheap enough for debug level.
-- Crash capture: `crash-handler` 0.8.1 + `minidumper` 0.11.0 [crates]. Zed's `crashes` crate
-  runs a minidumper server subprocess over a socket, with ping/connect timeouts, installs signal
+- Crash capture: `crash-handler` 0.8.1 + `minidump-writer` 0.13.0 [crates], in a helper process
+  of nd's own that sleeps until the app asks for a dump (`nd-diag/src/crash.rs`). Zed's `crashes`
+  crate runs a server subprocess over a socket, with ping/connect timeouts, installs signal
   handlers lazily, and a panic hook that forces backtraces and suppresses the macOS crash dialog
-  [src: `crates/crashes/src/crashes.rs`]. `sentry-rust-minidump` 0.18.1 wraps the same two
-  crates and relaunches the executable as its own crash reporter [crates; web: crates page].
+  [src: `crates/crashes/src/crashes.rs`]. `sentry-rust-minidump` 0.18.1 also uses
+  crash-handler and relaunches the executable as its own crash reporter [crates; web: crates page].
   `sentry` 0.49.3 + `sentry-tracing` for upload [crates]; the user already runs Sentry EU
   (`canarycoders`) for other apps [local: rules/sentry-auth-token.md].
 - Hangs: GPUI's `HangDetector` reports any foreground work over a threshold, or intervals whose
@@ -229,7 +230,7 @@ One directory per incident under `<app data>/diagnostics/<timestamp>-<kind>/`:
 
 On panic, write 2 to 6 from the panic hook in the same process (UI thread may be the panicking
 one, so tree/frames come from the last committed snapshot, never by re-rendering). On native
-crash, the minidumper server writes the dump and the main process's last periodic snapshot
+crash, the crash helper writes the dump and the main process's last periodic snapshot
 (written every few seconds to a memory-mapped file) supplies 3 to 6.
 
 ### 5.3 Retention
@@ -297,7 +298,7 @@ crash, the minidumper server writes the dump and the main process's last periodi
    `ondemand`+`only-localhost` built into dev and opt-in release builds; GPUI-style journal,
    hang detector and per-display frame histograms always on.
 8. Flight recorder always on: in-memory event ring, rolling logs (logroller: size+age, gzip,
-   keep 7), crash-handler + minidumper subprocess (zed `crashes` pattern), incident bundles with
+   keep 7), crash-handler + minidump-writer in a helper process, incident bundles with
    tree + last inputs + last frames + timings, capped at 20 bundles / 14 days / 200 MB.
 9. Speed: nextest, Cranelift for dev runs (LLVM for macOS tests because of panic=abort), wild on
    Linux, shared `build-dir` on the external drive, one test binary per crate, deps at

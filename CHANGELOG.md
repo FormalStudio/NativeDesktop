@@ -27,9 +27,12 @@ and the one it moves to.
   What takes them copies them, unless the element has `.gives_file_moves()`.
   `WindowOptions::activated_by` opens a window with an activation token from another program, and
   `App::on_window_closed` runs once a window is gone, while its `Subscription` is kept.
-- On Linux, an app hears only the program it asked over D-Bus. Another program on the session bus
-  could answer in its place: click a notification, confirm a print dialog, or say which files were
-  dropped.
+- On Linux, notifications, live activities, print and file dialogs, and dropped files take a D-Bus
+  answer only from the program the app asked. Another program on the session bus could answer in its
+  place: click a notification, confirm a print dialog, or say which files were chosen or dropped.
+- On Linux, `window.open_dialog` and `window.save_dialog` open over their window, and
+  `OpenOptions::parent` and `SaveOptions::parent` do it for `dialogs()`. Where neither the portal nor
+  zenity can show a dialog, `dialogs()` answers an error instead of a cancel.
 - Files from strangers can't take an app down through its pictures or `nd::preview`. Every picture,
   PDF, font, archive, song tag and text is read in a helper process with a memory limit, a deadline
   and a sandbox: it opens no file, reaches no network and starts no program. The helper is the
@@ -888,6 +891,9 @@ and the one it moves to.
   log says so.
 - Ctrl+X keeps the text when the clipboard did not take it, as on Wayland in a window that has lost the
   focus. What was typed behind it while a paste was waiting is then dropped.
+- The crash helper of an app sleeps until the app crashes, hangs, panics or ends. It woke up 100 times
+  a second for as long as the app ran, and quit after the first hang bundle or issue report, so a crash
+  after that left no `-crash` bundle.
 
 ## v0.6.1
 

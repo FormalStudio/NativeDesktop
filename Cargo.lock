@@ -5018,24 +5018,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "minidumper"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c56279c70e341c9de54c18c804950595e76799e8ee627ff8931b64f795f09741"
-dependencies = [
- "cfg-if",
- "crash-context",
- "libc",
- "log",
- "minidump-writer",
- "parking_lot",
- "polling",
- "scroll",
- "thiserror 2.0.21",
- "uds",
-]
-
-[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5421,7 +5403,8 @@ dependencies = [
  "crash-handler",
  "libc",
  "logroller",
- "minidumper",
+ "mach2",
+ "minidump-writer",
  "nd-core",
  "serde",
  "serde_json",
@@ -5429,6 +5412,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tracing-tracy",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -5732,6 +5716,7 @@ dependencies = [
  "objc2-media-player",
  "objc2-media-toolbox",
  "objc2-user-notifications",
+ "percent-encoding",
  "png 0.17.16",
  "resvg",
  "rfd",
@@ -9536,15 +9521,6 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
-
-[[package]]
-name = "uds"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "885c31f06fce836457fe3ef09a59f83fe8db95d270b11cd78f40a4666c4d1661"
-dependencies = [
- "libc",
-]
 
 [[package]]
 name = "uds_windows"
