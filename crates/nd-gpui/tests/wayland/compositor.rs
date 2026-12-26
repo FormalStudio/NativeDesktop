@@ -293,6 +293,15 @@ impl Compositor {
         });
     }
 
+    /// Names who decorates a window without the configure that makes it hold.
+    pub fn name_mode(&self, id: u32, mode: Mode) {
+        self.command(move |state| {
+            let (_, toplevel) = state.toplevels.iter().find(|(xdg, _)| surface_id(xdg) == id).expect("the toplevel");
+            let decoration = state.decorations.iter().find(|d| d.toplevel == *toplevel).expect("its decoration");
+            decoration.object.configure(mode);
+        });
+    }
+
     fn ask_state<R: Send + 'static>(&self, f: impl FnOnce(&mut State) -> R + Send + 'static) -> R {
         let (sender, receiver) = mpsc::channel();
         self.command(move |state| {

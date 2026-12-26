@@ -1477,6 +1477,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         self.window_bounds()
     }
     fn request_decorations(&self, _decorations: WindowDecorations) {}
+    fn decorations_pending(&self) -> bool {
+        false
+    }
     fn show_window_menu(&self, _position: Point<Pixels>) {}
     fn titlebar_gesture(&self, _gesture: TitlebarGesture) -> bool {
         false
