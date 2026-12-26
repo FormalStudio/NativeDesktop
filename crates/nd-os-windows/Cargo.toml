@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Pictures of windows (`Backend::capture`); `nd`'s `audit` feature turns it on.
+capture = ["nd-backend-gpui/capture"]
+
 [dependencies]
 raw-window-handle = "0.6"
 

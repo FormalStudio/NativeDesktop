@@ -89,7 +89,7 @@ pub(crate) struct SlotState {
     blur: Cell<f32>,
     animate: Cell<bool>,
     request: RefCell<Option<DecodeRequest>>,
-    /// Held while the slot waits for `request`.
+    /// Held while the slot waits for `request`, or to ask for it again.
     waiting: RefCell<Option<Arc<()>>>,
     decoded: RefCell<Option<Arc<Decoded>>>,
     frames: RefCell<Vec<Option<CFRetained<CGImage>>>>,
@@ -233,18 +233,32 @@ impl SlotState {
         );
     }
 
-    /// Asks again for `request`, which failed, once the pipeline takes it again and if it is still
-    /// the one that is wanted.
+    /// Asks again for `request`, which failed, once the pipeline takes it again or another place has
+    /// loaded it, whichever is first, and if it is still the one that is wanted.
     fn retry(&self, request: &DecodeRequest) {
-        let Some(wait) = ImagePipeline::global().retry_in(request) else { return };
-        let Ok(when) = dispatch2::DispatchTime::try_from(wait) else { return };
-        let (id, request) = (self.id, request.clone());
-        let _ = DispatchQueue::main().after(when, move || {
-            let Some(slot) = SLOTS.with(|s| s.borrow().get(&id).and_then(Weak::upgrade)) else { return };
-            if slot.request.borrow().as_ref() == Some(&request) {
-                slot.load(request);
+        let waiting = Arc::new(());
+        let wanted = Arc::downgrade(&waiting);
+        *self.waiting.borrow_mut() = Some(waiting);
+        let again = {
+            let (id, request, wanted) = (self.id, request.clone(), wanted.clone());
+            move || {
+                let Some(slot) = SLOTS.with(|s| s.borrow().get(&id).and_then(Weak::upgrade)) else { return };
+                let is_wanted = slot.request.borrow().as_ref() == Some(&request);
+                if wanted.strong_count() > 0 && is_wanted {
+                    slot.load(request);
+                }
             }
-        });
+        };
+        let pipeline = ImagePipeline::global();
+        let wait = pipeline.retry_in(request).unwrap_or_default();
+        if let Ok(when) = dispatch2::DispatchTime::try_from(wait) {
+            let _ = DispatchQueue::main().after(when, again.clone());
+        }
+        pipeline.when_loaded(
+            request.clone(),
+            move || wanted.strong_count() > 0,
+            move || DispatchQueue::main().exec_async(again),
+        );
     }
 
     fn clear(&self) {

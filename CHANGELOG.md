@@ -44,9 +44,20 @@ and the one it moves to.
   first in `main`, before a tokio runtime or any other thread: what runs earlier runs in the helper
   as well and can end it.
 - A picture that fails to load is tried again while it is on screen, after a second and then less and
-  less often. One whose server did not answer is also tried again when it comes back on screen;
-  `PipelineConfig::fetch` says so with `FetchError`. One whose helper is lost is read by another at
-  once. `RETRY_AFTER` is gone.
+  less often. One whose server did not answer is also tried again when it comes back on screen,
+  and every place that shows a picture shows it once one of them has loaded it. One whose helper is
+  lost is read by another at once. `RETRY_AFTER` is gone.
+- `PipelineConfig::fetch` now takes `(&str, &Wanted)` and returns `Result<Vec<u8>, FetchError>`, so a
+  custom `fetch` of an earlier version no longer compiles. Return `FetchError::NoAnswer` when no server
+  answered, which is tried again when the picture comes back on screen, and `FetchError::Refused` for
+  the rest. `Wanted` says whether anyone still waits for the picture, for a long download to stop.
+- A picture's download gives up on a server that is silent for 20 seconds. Outside the web it also stops
+  when its picture is no longer wanted, takes at most three connections to one host, and no longer holds
+  up pictures from files and memory. A host that does not answer holds up the others only while 32
+  downloads wait at once.
+- nd now needs `ureq` from 3.5.2 up to, not including, 3.7. An app with `nd-cef` and a lock file of its
+  own needs `download-cef` 3.0.1 with it (`cargo update -p download-cef`), or the build fails wherever
+  CEF is not on disk yet.
 - A local video or song plays on Linux only with GStreamer's plugins for common formats, up to 8192
   by 4352 pixels. Game music, MIDI, Theora, ProRes, WMV and the like no longer play from a file; a
   URL still takes any plugin. Subtitles inside a local file are not drawn, and a file with more than
@@ -109,6 +120,8 @@ and the one it moves to.
   a layout change right away. Before, they waited for the next redraw. With the `fast` feature a
   text field also ends its edit when it loses focus, and a scroll bar stays wide while the wheel
   turns over it.
+- With the `fast` feature `nd::audit` no longer fails the contrast of text over a dimmed background
+  that is dark enough for it.
 
 - On GNOME an nd app has the surface colors of a libadwaita app under the same theme. nd reads
   every named color that libadwaita honors from the user's `gtk.css` and the files it imports, in
