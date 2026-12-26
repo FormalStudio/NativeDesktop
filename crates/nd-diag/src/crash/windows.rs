@@ -244,7 +244,9 @@ struct Guard(Child);
 impl Guard {
     fn start(app: u32) -> io::Result<Self> {
         let mut command = Command::new(std::env::current_exe()?);
-        command.args([ARG, &app.to_string(), GUARD, &std::process::id().to_string()]);
+        // SAFETY: takes nothing.
+        let since = started(unsafe { GetCurrentProcess() })?;
+        command.args([ARG, &app.to_string(), GUARD, &format!("{}:{since}", std::process::id())]);
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(Self)
     }
 }
@@ -260,8 +262,11 @@ impl Drop for Guard {
 /// The guard's side. The helper ends it after a dump, so it only goes on to `resume` when there is
 /// no such helper any more.
 pub fn guard(app: u32, helper: &OsStr) {
-    let Some(helper) = helper.to_str().and_then(|helper| helper.parse().ok()) else { return };
-    if let Ok(helper) = parent(helper) {
+    let Some((id, since)) = helper.to_str().and_then(|helper| helper.split_once(':')) else { return };
+    let (Ok(id), Ok(since)) = (id.parse(), since.parse()) else { return };
+    // The app's number stays its own for as long as this is open.
+    let _app = open(app, PROCESS_SYNCHRONIZE);
+    if let Ok(helper) = running(id, since) {
         // SAFETY: the handle is open for as long as `helper` lives. It ends before the app's threads go
         // on, or it could suspend another one.
         unsafe {
@@ -274,21 +279,19 @@ pub fn guard(app: u32, helper: &OsStr) {
     resume(app);
 }
 
-/// The process `id` that started this one. An error when it is gone, also when the number is another
-/// process's by now, which is then younger than this one.
-fn parent(id: u32) -> io::Result<OwnedHandle> {
-    let started = |process: HANDLE| -> io::Result<u64> {
-        let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
-        // SAFETY: fills four times on this stack.
-        unsafe { GetProcessTimes(process, &mut start, &mut end, &mut kernel, &mut user)? };
-        Ok(u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime))
-    };
+/// The process `id` that started at `since`. An error when it is gone, also when the number is another
+/// process's by now. Only the same time will do: the clock may have been set back since.
+fn running(id: u32, since: u64) -> io::Result<OwnedHandle> {
     let process = open(id, PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION)?;
-    // SAFETY: takes nothing.
-    if started(raw(&process))? > started(unsafe { GetCurrentProcess() })? {
-        return Err(io::ErrorKind::NotFound.into());
-    }
-    Ok(process)
+    if started(raw(&process))? == since { Ok(process) } else { Err(io::ErrorKind::NotFound.into()) }
+}
+
+/// When `process` started, by the system's clock.
+fn started(process: HANDLE) -> io::Result<u64> {
+    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: fills four times on this stack.
+    unsafe { GetProcessTimes(process, &mut start, &mut end, &mut kernel, &mut user)? };
+    Ok(u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime))
 }
 
 /// Takes one suspension back from every thread of the process `app`. One that is not suspended stays

@@ -81,6 +81,8 @@ fn begin(what: &str) {
             libc::sigaddset(&mut set, libc::SIGALRM);
             libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
         },
+        #[cfg(windows)]
+        hold if hold.starts_with("hold ") => hold_app(hold["hold ".len()..].parse().expect("the app's id")),
         // What `fork` says at the limit of processes, which does not hold for root.
         #[cfg(target_os = "linux")]
         "no-fork" => {
@@ -97,6 +99,38 @@ fn begin(what: &str) {
         }
         other => panic!("{other}?"),
     }
+}
+
+/// Stands in for a helper that hangs in a dump: suspends every thread of the app, as
+/// `MiniDumpWriteDump` does, starts the guard such a helper has and never resumes them.
+#[cfg(windows)]
+fn hold_app(app: u32) {
+    use std::process::{Command, Stdio};
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    use windows::Win32::System::Threading::*;
+    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+    let mut thread = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+    // SAFETY: fills what is on this stack. The handles are left to the end of this process.
+    unsafe {
+        GetProcessTimes(GetCurrentProcess(), &mut start, &mut end, &mut kernel, &mut user).expect("its times");
+        let threads = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).expect("the threads");
+        let mut found = Thread32First(threads, &mut thread);
+        while found.is_ok() {
+            if thread.th32OwnerProcessID == app {
+                let thread = OpenThread(THREAD_SUSPEND_RESUME, false, thread.th32ThreadID).expect("a thread");
+                assert_ne!(SuspendThread(thread), u32::MAX);
+            }
+            found = Thread32Next(threads, &mut thread);
+        }
+    }
+    let since = u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime);
+    let mut guard = Command::new(std::env::current_exe().expect("this program"));
+    guard.args(["--nd-crash-handler", &app.to_string(), "guard", &format!("{}:{since}", std::process::id())]);
+    guard.env_remove("ND_PROBE_FIRST").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    std::mem::forget(guard.spawn().expect("the guard"));
+    println!("held");
+    std::thread::sleep(Duration::from_secs(600));
 }
 
 /// What a daemon does that closes all it did not open.

@@ -681,6 +681,74 @@ mod gate_m1 {
         }
     }
 
+    /// An app whose threads a stand-in for its helper has suspended.
+    #[cfg(windows)]
+    struct HeldApp {
+        probe: Probe,
+        holder: Child,
+        reports: usize,
+    }
+
+    #[cfg(windows)]
+    impl HeldApp {
+        fn start() -> Self {
+            let mut probe = Probe::start();
+            let mut holder = Command::new(env!("CARGO_BIN_EXE_nd-diag-probe"))
+                .env("ND_PROBE_FIRST", format!("hold {}", probe.app.id()))
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("the stand-in");
+            let mut said = String::new();
+            BufReader::new(holder.stdout.take().expect("its output")).read_line(&mut said).expect("a line");
+            assert_eq!(said.trim_end(), "held");
+            let reports = probe.bundles("-report").len();
+            probe.tell("report");
+            let held = Self { probe, holder, reports };
+            std::thread::sleep(Duration::from_secs(2));
+            assert!(!held.runs(), "nothing holds the app");
+            held
+        }
+
+        fn runs(&self) -> bool {
+            self.probe.bundles("-report").len() > self.reports
+        }
+
+        fn assert_goes_on(&mut self, limit: Duration) {
+            let start = Instant::now();
+            while !self.runs() {
+                assert!(start.elapsed() < limit, "the app stands still");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(self.probe.line(), "true");
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for HeldApp {
+        fn drop(&mut self) {
+            let _ = self.holder.kill();
+            let _ = self.holder.wait();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_guard_of_a_killed_helper_lets_the_app_go_on() {
+        let mut held = HeldApp::start();
+        held.holder.kill().expect("its end");
+        held.assert_goes_on(Duration::from_secs(20));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_guard_of_a_stuck_helper_ends_it_at_the_limit() {
+        let mut held = HeldApp::start();
+        std::thread::sleep(Duration::from_secs(40));
+        assert!(!held.runs(), "the guard gave the helper up before its limit");
+        held.assert_goes_on(Duration::from_secs(45));
+        assert!(held.holder.try_wait().expect("its state").is_some(), "the helper is still there");
+    }
+
     /// The system's report has the thread only when the kernel's own signal ends the app.
     #[cfg(target_os = "macos")]
     #[test]
