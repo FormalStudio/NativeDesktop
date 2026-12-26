@@ -1,17 +1,21 @@
 //! Tier 2 on Linux: the client of the desktop's file preview over a session bus of the test's own,
-//! with a scripted viewer. One test, since the client and the bus address are the process's.
+//! with a scripted viewer and a stranger beside it. One test, since the client and the bus address are
+//! the process's.
 
 #![cfg(target_os = "linux")]
 
 use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use nd_system::file_preview::{Event, Request, available, close, show};
 use ndshell::hyprland::PrivateBus;
 use zbus::blocking::{Connection, connection};
+use zbus::message::{Message, Type};
+use zbus::names::UniqueName;
 use zbus::object_server::ResponseDispatchNotifier;
 use zbus::zvariant::OwnedValue;
 
@@ -33,6 +37,8 @@ struct Viewer {
     calls: Arc<Mutex<Vec<Received>>>,
     refuses: Arc<Mutex<bool>>,
     takes: Arc<Mutex<Duration>>,
+    /// The number of the call it was asked with last.
+    asked: Arc<AtomicU32>,
 }
 
 #[zbus::interface(name = "org.dwerg.FilePreview1")]
@@ -45,6 +51,7 @@ impl Viewer {
         options: HashMap<String, OwnedValue>,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> zbus::fdo::Result<ResponseDispatchNotifier<()>> {
+        self.asked.store(header.primary().serial_num().get(), Ordering::SeqCst);
         std::thread::sleep(*self.takes.lock().unwrap());
         if *self.refuses.lock().unwrap() {
             return Err(zbus::fdo::Error::InvalidArgs("not these".into()));
@@ -116,6 +123,50 @@ fn heard(events: &mpsc::Receiver<Event>) -> Event {
     events.recv_timeout(Duration::from_secs(10)).expect("an event")
 }
 
+/// Sends the app messages from a connection of its own until dropped.
+struct Forger {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Forger {
+    fn start(app: &str, messages: impl Fn(UniqueName<'static>) -> Vec<Message> + Send + 'static) -> Self {
+        let (stop, app) = (Arc::new(AtomicBool::new(false)), UniqueName::try_from(app.to_owned()).unwrap());
+        let (stops, (ready, started)) = (stop.clone(), mpsc::channel());
+        let thread = std::thread::spawn(move || {
+            let stranger = Connection::session().unwrap();
+            let bus = zbus::blocking::fdo::DBusProxy::new(&stranger).unwrap();
+            while !stops.load(Ordering::SeqCst) {
+                for message in messages(app.clone()) {
+                    stranger.send(&message).unwrap();
+                }
+                // The bus has passed on all of those once it answers.
+                bus.get_id().unwrap();
+                let _ = ready.send(());
+            }
+        });
+        started.recv().unwrap();
+        Self { stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for Forger {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+/// An answer to the call with that serial, of the type given, from whoever sends it.
+fn answer(kind: Type, serial: NonZeroU32, to: UniqueName<'static>) -> Message {
+    // The builder makes answers only to a message it is given.
+    let call = Message::method_call(PATH, "Show").unwrap().sender(to).unwrap().serial(serial).build(&()).unwrap();
+    match kind {
+        Type::Error => Message::error(&call.header(), "org.example.No").unwrap().build(&"no").unwrap(),
+        _ => Message::method_return(&call.header()).unwrap().build(&()).unwrap(),
+    }
+}
+
 /// Long enough for what must not arrive.
 fn hears_nothing(events: &mpsc::Receiver<Event>) {
     assert!(events.recv_timeout(Duration::from_millis(300)).is_err());
@@ -125,7 +176,7 @@ fn hears_nothing(events: &mpsc::Receiver<Event>) {
 fn files_go_to_the_desktops_viewer_and_only_it_is_heard() {
     let dir = tempfile::tempdir().unwrap();
     let address = format!("unix:path={}", dir.path().join("bus").display());
-    // SAFETY: no other thread runs yet, and this is the only test of the binary.
+    // SAFETY: no thread of this test runs yet, and the other test reads no environment.
     unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", address) };
     let two = || Request { files: files(2), ..Default::default() };
 
@@ -215,8 +266,58 @@ fn files_go_to_the_desktops_viewer_and_only_it_is_heard() {
     viewer.shown(2, "/0%20%C3%BC.png", 0);
     drop(server);
     assert_eq!(heard(&events), Event::Closed);
-    let _server = viewer.serve();
+    let server = viewer.serve();
     let events = ask(two());
     viewer.shown(2, "/0%20%C3%BC.png", 0);
     hears_nothing(&events);
+
+    // Nobody but the viewer answers for it.
+    *viewer.takes.lock().unwrap() = Duration::from_millis(300);
+    for kind in [Type::MethodReturn, Type::Error] {
+        // It knows the number of the call, and goes on as the viewer does whose answer was taken.
+        let asked = viewer.asked.clone();
+        let forger = Forger::start(&app, move |to| {
+            let Some(serial) = NonZeroU32::new(asked.load(Ordering::SeqCst)) else { return Vec::new() };
+            let moved = Message::signal(PATH, INTERFACE, "Moved").unwrap().destination(to.clone()).unwrap();
+            vec![answer(kind, serial, to), moved.build(&1u32).unwrap()]
+        });
+        let events = ask(two());
+        viewer.shown(2, "/0%20%C3%BC.png", 0);
+        hears_nothing(&events);
+        drop(forger);
+        signal(&server, Some(&app), "Moved", 1);
+        assert_eq!(heard(&events), Event::Moved(1), "{kind:?}");
+    }
+    *viewer.takes.lock().unwrap() = Duration::ZERO;
+
+    // Messages nobody asked for keep nothing back, while they come and after.
+    let junk = |to: UniqueName<'static>| {
+        let one = Message::signal("/a", "a.b", "C").unwrap().destination(to).unwrap().build(&()).unwrap();
+        vec![one; 200]
+    };
+    let flood = Forger::start(&app, junk);
+    for _ in 0..20 {
+        assert!(available());
+        let events = ask(two());
+        viewer.shown(2, "/0%20%C3%BC.png", 0);
+        signal(&server, Some(&app), "Moved", 1);
+        assert_eq!(heard(&events), Event::Moved(1));
+    }
+    drop(flood);
+    assert!(available());
+
+    // One that hangs is none, and what it opens in the end is closed.
+    *viewer.takes.lock().unwrap() = Duration::from_secs(8);
+    let events = ask(two());
+    assert_eq!(heard(&events), Event::NoViewer);
+    *viewer.takes.lock().unwrap() = Duration::ZERO;
+    viewer.shown(2, "/0%20%C3%BC.png", 0);
+    assert!(matches!(viewer.next(), Call::Close { sender } if sender == app));
+    hears_nothing(&events);
+}
+
+#[test]
+fn a_request_does_not_print_its_token() {
+    let request = Request { activation_token: Some("secret".into()), ..Default::default() };
+    assert!(!format!("{request:?}").contains("secret"));
 }

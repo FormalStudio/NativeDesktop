@@ -3,17 +3,20 @@
 //! that leaves the bus has its preview closed.
 //!
 //! Everything the bus delivers is read in one stream, in the order it was sent. So what the viewer
-//! said before it answered a call was about the files before that call.
+//! said before it answered a call was about the files before that call. Anyone on the bus can send
+//! this connection a message that looks like an answer, so only the owner of the viewer's name
+//! counts, and the bus itself.
 
 use std::collections::HashMap;
-use std::future::poll_fn;
+use std::future::{Future as _, poll_fn};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Mutex, PoisonError, mpsc as std_mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc as std_mpsc};
 use std::task::Poll;
 use std::time::Duration;
 
+use async_io::Timer;
 use futures_channel::mpsc;
 use futures_core::Stream;
 use zbus::message::{Flags, Message, Type};
@@ -31,9 +34,13 @@ const BUS: &str = "org.freedesktop.DBus";
 const MOST: usize = 10_000;
 /// How long [`available`] waits for the bus.
 const ASKING: Duration = Duration::from_secs(1);
+/// How long the bus has to answer the thread.
+const BUS_ANSWERS: Duration = Duration::from_secs(5);
+/// How long the viewer has to take the files, from its start on.
+const TAKING: Duration = Duration::from_secs(5);
 
 /// Files to show, from `index` on.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Request {
     /// Whole paths.
     pub files: Vec<PathBuf>,
@@ -43,12 +50,24 @@ pub struct Request {
     pub activation_token: Option<String>,
 }
 
+impl std::fmt::Debug for Request {
+    /// Leaves out the token: who has it can take the focus.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("files", &self.files)
+            .field("index", &self.index)
+            .field("parent", &self.parent)
+            .field("activation_token", &self.activation_token.as_ref().map(|_| ".."))
+            .finish()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The file at this index is the one shown now.
     Moved(usize),
     Closed,
-    /// No viewer took the files.
+    /// No viewer took the files, or none in time.
     NoViewer,
 }
 
@@ -103,13 +122,58 @@ struct Showing {
     /// The place of the first file handed over among the app's.
     first: usize,
     count: usize,
-    /// `None` once the app closed it before it was there.
+    /// `None` once the app closed it before it was there, or the viewer took too long: it is closed
+    /// when it comes.
     hear: Option<Hear>,
+    /// When the viewer has taken too long.
+    late: Timer,
 }
 
 struct Bus {
     conn: Connection,
-    messages: MessageStream,
+    messages: mpsc::UnboundedReceiver<Message>,
+    /// Stops with the connection.
+    _reader: zbus::Task<()>,
+}
+
+/// Who has the viewer's name, `Some(None)` for nobody, and `None` until the bus has said.
+type Owner = Arc<Mutex<Option<Option<String>>>>;
+
+/// Hands on the messages that count. It runs beside the calls: a stream that fills up holds back
+/// everything the bus sends, so the answer that a call waits for would not come either.
+async fn read(mut stream: MessageStream, owner: Owner, messages: mpsc::UnboundedSender<Message>) {
+    while let Some(message) = poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await {
+        let Ok(message) = message else { continue };
+        if counts(&owner, &message) && messages.unbounded_send(message).is_err() {
+            return;
+        }
+    }
+}
+
+/// Whether the message is from the viewer, or the bus says something of the viewer.
+fn counts(owner: &Owner, message: &Message) -> bool {
+    let header = message.header();
+    let Some(sender) = header.sender() else { return false };
+    let mut owner = owner.lock().unwrap_or_else(PoisonError::into_inner);
+    if *sender != BUS {
+        return matches!(&*owner, Some(Some(owner)) if owner == sender.as_str());
+    }
+    match message.message_type() {
+        Type::Error => true,
+        Type::Signal => {
+            let Some((_, new)) = owner_change(message) else { return false };
+            *owner = Some(Some(new).filter(|new| !new.is_empty()));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Who had the viewer's name and who has it now, empty for nobody.
+fn owner_change(signal: &Message) -> Option<(String, String)> {
+    signal.header().member().filter(|m| m.as_str() == "NameOwnerChanged")?;
+    let (name, old, new) = signal.body().deserialize::<(String, String, String)>().ok()?;
+    (name == NAME).then_some((old, new))
 }
 
 #[derive(Default)]
@@ -121,23 +185,36 @@ struct Worker {
 enum Next {
     Command(Option<Command>),
     Message(Message),
+    /// The viewer has not taken the files in time.
+    Late,
     /// The bus closed the connection.
     Disconnected,
 }
 
 impl Bus {
     async fn connect() -> zbus::Result<Self> {
-        let conn = Connection::session().await?;
-        let messages = MessageStream::from(&conn);
-        let gone = MatchRule::builder()
+        let conn = zbus::connection::Builder::session()?.method_timeout(BUS_ANSWERS).build().await?;
+        let (tx, messages) = mpsc::unbounded();
+        let owner = Owner::default();
+        let reader = read(MessageStream::from(&conn), owner.clone(), tx);
+        let reader = conn.executor().spawn(reader, "nd file preview messages");
+        let changes = MatchRule::builder()
             .msg_type(Type::Signal)
             .sender(BUS)?
             .interface(BUS)?
             .member("NameOwnerChanged")?
             .add_arg(NAME)?
             .build();
-        zbus::fdo::DBusProxy::new(&conn).await?.add_match_rule(gone).await?;
-        Ok(Self { conn, messages })
+        let bus = zbus::fdo::DBusProxy::new(&conn).await?;
+        bus.add_match_rule(changes).await?;
+        let now = match bus.get_name_owner(NAME.try_into()?).await {
+            Ok(owner) => Some(owner.to_string()),
+            Err(zbus::fdo::Error::NameHasNoOwner(_)) => None,
+            Err(e) => return Err(e.into()),
+        };
+        // A change that the reader has seen by now is as new or newer.
+        owner.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(now);
+        Ok(Self { conn, messages, _reader: reader })
     }
 
     /// Whether the viewer runs, or can be started.
@@ -183,10 +260,15 @@ impl Bus {
 impl Worker {
     async fn serve(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
         loop {
-            match next(&mut commands, self.bus.as_mut()).await {
+            match next(&mut commands, self.bus.as_mut(), self.showing.as_mut()).await {
                 Next::Command(None) => return,
                 Next::Command(Some(command)) => self.command(command).await,
                 Next::Message(message) => self.message(&message).await,
+                Next::Late => {
+                    if let Some(hear) = self.showing.as_mut().and_then(|s| s.hear.take()) {
+                        hear(Event::NoViewer);
+                    }
+                }
                 Next::Disconnected => {
                     self.bus = None;
                     self.over(Event::Closed);
@@ -219,7 +301,8 @@ impl Worker {
                 match call {
                     Some(call) => {
                         let count = request.files.len().min(MOST);
-                        self.showing = Some(Showing { call, viewer: None, first, count, hear: Some(hear) });
+                        let late = Timer::after(TAKING);
+                        self.showing = Some(Showing { call, viewer: None, first, count, hear: Some(hear), late });
                     }
                     None => hear(Event::NoViewer),
                 }
@@ -259,14 +342,8 @@ impl Worker {
                 // One that refused these files still shows those before them.
                 self.close().await;
             }
-            // Signals to one connection pass every match rule, so the sender is looked at here.
             Type::Signal if sender == Some(BUS) => {
-                let changed = message.body().deserialize::<(String, String, String)>();
-                if header.member().is_some_and(|m| m.as_str() == "NameOwnerChanged")
-                    && let Ok((name, old, _)) = changed
-                    && name == NAME
-                    && showing.viewer.as_deref() == Some(old.as_str())
-                {
+                if owner_change(message).is_some_and(|(old, _)| showing.viewer == Some(old)) {
                     self.over(Event::Closed);
                 }
             }
@@ -299,18 +376,24 @@ impl Worker {
     }
 }
 
-async fn next(commands: &mut mpsc::UnboundedReceiver<Command>, mut bus: Option<&mut Bus>) -> Next {
+async fn next(
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+    mut bus: Option<&mut Bus>,
+    mut showing: Option<&mut Showing>,
+) -> Next {
     poll_fn(|cx| {
-        while let Some(bus) = &mut bus
+        if let Some(bus) = &mut bus
             && let Poll::Ready(message) = Pin::new(&mut bus.messages).poll_next(cx)
         {
-            match message {
-                Some(Ok(message)) => return Poll::Ready(Next::Message(message)),
-                Some(Err(_)) => {}
-                None => return Poll::Ready(Next::Disconnected),
-            }
+            return Poll::Ready(message.map_or(Next::Disconnected, Next::Message));
         }
-        Pin::new(&mut *commands).poll_next(cx).map(Next::Command)
+        if let Poll::Ready(command) = Pin::new(&mut *commands).poll_next(cx) {
+            return Poll::Ready(Next::Command(command));
+        }
+        match &mut showing {
+            Some(s) if s.viewer.is_none() && s.hear.is_some() => Pin::new(&mut s.late).poll(cx).map(|_| Next::Late),
+            _ => Poll::Pending,
+        }
     })
     .await
 }

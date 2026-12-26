@@ -5681,6 +5681,7 @@ name = "nd-system"
 version = "0.6.1"
 dependencies = [
  "arboard",
+ "async-io",
  "block2 0.6.2",
  "dispatch2",
  "futures-channel",

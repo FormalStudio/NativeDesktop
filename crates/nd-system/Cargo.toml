@@ -53,6 +53,7 @@ png = "0.17"
 nd-icons.workspace = true
 image = { version = "0.25", default-features = false, features = ["gif", "webp", "png", "jpeg"] }
 resvg = { version = "0.46", default-features = false }
+async-io = "2.6"
 zbus = "5.19"
 
 [target.'cfg(windows)'.dependencies]
