@@ -152,6 +152,15 @@ impl Driver {
         });
     }
 
+    /// The size a window's tree is laid out in.
+    fn content(&self, window: usize) -> (u32, u32) {
+        self.app(move |app| {
+            let id = PAGES.with_borrow(|pages| pages[window].0);
+            let size = app.window(id).expect("the window is open").viewport_size();
+            (size.width as u32, size.height as u32)
+        })
+    }
+
     /// Presses and lets go of the left button in the first window.
     fn press(&self, x: f32, y: f32) {
         self.app(move |app| {
@@ -438,6 +447,46 @@ fn a_window_keeps_its_size_through_a_change_of_frame() {
             assert_eq!(dimensions(compositor, window), (790, 560));
         }
         assert_eq!(compositor.surface(window).asked.len(), 7);
+    });
+}
+
+/// A window at 790x560 that has just lost its header.
+fn headless(compositor: &Compositor, app: &Driver, window: u32) {
+    until("the shadow shows", || compositor.shown_children(window) == 8);
+    compositor.configure_state(window, 790, 560, &[State::Activated]);
+    until("the window has its size", || dimensions(compositor, window) == (790, 560));
+    settle(compositor, window, app);
+    app.header(0, false);
+    until("the window asks", || asked(compositor, window) == Mode::ServerSide);
+}
+
+/// The configure comes before the answer to the round trip of the request.
+#[test]
+fn a_configure_that_names_no_mode_is_an_answer() {
+    let name = "a_configure_that_names_no_mode_is_an_answer";
+    on(name, Some(Decorates::AsAsked), true, |compositor, app, window| {
+        compositor.keep_modes(true);
+        headless(compositor, app, window);
+        until("nd's title bar comes on top", || dimensions(compositor, window) == (790, 607));
+        settle(compositor, window, app);
+        assert_eq!((app.insets(0), compositor.shown_children(window)), (NONE, 8));
+        assert_eq!((app.content(0), dimensions(compositor, window)), ((790, 560), (790, 607)));
+    });
+}
+
+/// One sent before the compositor heard the request looks like its answer.
+#[test]
+fn a_configure_from_before_the_request_costs_no_size() {
+    let name = "a_configure_from_before_the_request_costs_no_size";
+    on(name, Some(Decorates::AsAsked), true, |compositor, app, window| {
+        compositor.hold_answers(true);
+        headless(compositor, app, window);
+        compositor.configure_state(window, 790, 560, &[State::Activated]);
+        until("nd's title bar comes on top", || dimensions(compositor, window) == (790, 607));
+        compositor.hold_answers(false);
+        until("the frame goes", || compositor.shown_children(window) == 0);
+        settle(compositor, window, app);
+        assert_eq!((app.content(0), dimensions(compositor, window)), ((790, 560), (790, 560)));
     });
 }
 

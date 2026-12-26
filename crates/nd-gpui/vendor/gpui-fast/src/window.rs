@@ -2837,8 +2837,8 @@ impl Window {
         self.platform_window.request_decorations(decorations);
     }
 
-    /// Whether the compositor has yet to answer [`Self::request_decorations`]. Its answer brings the
-    /// size the window had when it was asked, so one that resizes itself meanwhile loses that (Wayland).
+    /// Whether the compositor has yet to answer [`Self::request_decorations`], so that the frame can
+    /// still change (Wayland).
     pub fn decorations_pending(&self) -> bool {
         self.platform_window.decorations_pending()
     }
