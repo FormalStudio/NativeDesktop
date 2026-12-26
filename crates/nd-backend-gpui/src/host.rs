@@ -453,6 +453,17 @@ impl Inner {
                 inner.backend.invoker.borrow_mut().remove(&id);
                 inner.backend.forget_menu(id);
             }
+            // Before anything open in the window: Escape during a drag means the drag.
+            if event.keystroke.key == "escape"
+                && let Ok(mut app) = inner.app.try_borrow_mut()
+                && app.is_dragging()
+            {
+                app.dispatch_keystroke(id, &event.keystroke);
+                drop(app);
+                cx.stop_propagation();
+                (inner.wake())(cx);
+                return;
+            }
             if inner.backend.holds_key(id, &event.keystroke.key, event.is_held) {
                 cx.stop_propagation();
                 return;
@@ -487,7 +498,6 @@ impl Inner {
             let Ok(mut app) = inner.app.try_borrow_mut() else { return };
             let escape = event.keystroke.key == "escape"
                 && !event.keystroke.modifiers.modified()
-                && !app.is_dragging()
                 && app.open_overlays(id).is_empty();
             let result = app.dispatch_keystroke(id, &event.keystroke);
             drop(app);
@@ -669,6 +679,7 @@ impl Inner {
             }
             if !app.is_dragging() {
                 self.backend.clear_drop_marks();
+                self.backend.end_row_drags(None, cx);
             }
             (app.needs_frame(), feedback)
         };
@@ -1203,6 +1214,15 @@ impl Inner {
                 let Some(inner) = weak.upgrade() else { return };
                 if let Ok(mut app) = inner.app.try_borrow_mut() {
                     app.window_activated(id);
+                }
+                inner.pump(cx);
+            });
+        } else if !self.backend.handed_drag.get() {
+            let weak = Rc::downgrade(self);
+            cx.defer(move |cx| {
+                let Some(inner) = weak.upgrade() else { return };
+                if let Ok(mut app) = inner.app.try_borrow_mut() {
+                    app.window_deactivated(id);
                 }
                 inner.pump(cx);
             });
@@ -1861,6 +1881,24 @@ impl Inner {
                             });
                         }
                     });
+                    let missed = up.clone();
+                    window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
+                        if phase == gpui::DispatchPhase::Capture
+                            && event.button == gpui::MouseButton::Left
+                            && let Some(inner) = missed.upgrade()
+                        {
+                            inner.release_missed(window, cx);
+                        }
+                    });
+                    let missed = up.clone();
+                    window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                        if phase == gpui::DispatchPhase::Capture
+                            && event.pressed_button != Some(gpui::MouseButton::Left)
+                            && let Some(inner) = missed.upgrade().filter(|inner| !inner.backend.handed_drag.get())
+                        {
+                            inner.release_missed(window, cx);
+                        }
+                    });
                     let up = up.clone();
                     window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Capture {
@@ -1877,7 +1915,8 @@ impl Inner {
                             inner.gesture_input(id, window, cx, |g, tree| {
                                 g.pointer(id, nd_gesture::PointerPhase::Up, at, modifiers, tree)
                             });
-                            inner.backend.defer(move |app| app.drag_pointer(id, at, true));
+                            inner.backend.handed_drag.set(false);
+                            inner.backend.defer(move |app| app.drag_pointer(id, at, modifiers, true));
                         }
                     });
                 },
@@ -1890,7 +1929,7 @@ impl Inner {
                     inner.gesture_input(id, window, cx, |g, tree| {
                         g.pointer(id, nd_gesture::PointerPhase::Move, at, modifiers, tree)
                     });
-                    inner.backend.defer(move |app| app.drag_pointer(id, at, false));
+                    inner.backend.defer(move |app| app.drag_pointer(id, at, modifiers, false));
                 }
             })
             .on_scroll(move |event, window, cx| {
@@ -1973,6 +2012,17 @@ impl Inner {
         f: impl FnOnce(&crate::gestures::Gestures, crate::gestures::Tree<'_>) -> Vec<nd_gesture::Output>,
     ) {
         self.backend.gesture_input(id, window, cx, &self.wake(), f);
+    }
+
+    /// The left button is up, though a drag of the app's own can still run: its release went where no
+    /// window saw it.
+    fn release_missed(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
+        self.backend.handed_drag.set(false);
+        self.backend.end_row_drags(Some(window), cx);
+        if let Some(drag) = self.app.try_borrow().ok().and_then(|app| app.own_drag()) {
+            // Behind the releases that are deferred already.
+            self.backend.defer(move |app| app.end_drag(drag));
+        }
     }
 
     /// First-frame bookkeeping and the budget knobs, once GPUI has drawn this frame.
@@ -2137,6 +2187,17 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                     return;
                 }
                 match event {
+                    // A list that is still drawn reports the end itself, which this comes after.
+                    gpui::FileDropEvent::Ended => {
+                        let handed = held.handed_drag.clone();
+                        held.defer(move |app| {
+                            if handed.replace(false)
+                                && let Some(drag) = app.own_drag()
+                            {
+                                app.end_drag(drag);
+                            }
+                        });
+                    }
                     gpui::FileDropEvent::LeftOut(count) => held.files_left_out.set(*count),
                     gpui::FileDropEvent::Awaited(None) => held.defer(|app| app.forget_awaited_drag()),
                     gpui::FileDropEvent::Awaited(Some((position, modifiers))) if bounds.contains(position) => {

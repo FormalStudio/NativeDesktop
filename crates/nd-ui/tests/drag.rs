@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use nd_gpui::gpui::{SharedString, px};
 use nd_ui::backend::{DropRelease, DropTarget, PaintedTarget};
+use nd_ui::dispatch::KeyDispatch;
 use nd_ui::test_app::TestApp;
 use nd_ui::*;
 
@@ -442,15 +443,15 @@ fn the_window_carries_a_drag_on_once_its_source_is_gone() {
     let start = Point { x: 25., y: 30. };
     drag_from(&mut cx, source, GesturePhase::Began, start, Point { x: 30., y: 30. });
     drag_from(&mut cx, source, GesturePhase::Changed, start, Point { x: 60., y: 40. });
-    cx.drag_pointer(w, Point { x: 240., y: 130. }, false);
+    cx.drag_pointer(w, Point { x: 240., y: 130. }, KeyModifiers::default(), false);
     cx.drain_events();
     assert!(take(&log).is_empty(), "the source's gesture reports while it is there");
     card.set(false);
     cx.refresh_window(w);
     cx.run_until_idle();
     assert!(!cx.backend().is_live(source), "a spring-loaded page took it away");
-    cx.drag_pointer(w, Point { x: 340., y: 130. }, false);
-    cx.drag_pointer(w, Point { x: 340., y: 130. }, true);
+    cx.drag_pointer(w, Point { x: 340., y: 130. }, KeyModifiers::default(), false);
+    cx.drag_pointer(w, Point { x: 340., y: 130. }, KeyModifiers::default(), true);
     cx.drain_events();
     assert_eq!(take(&log), ["journal Entered", "card into journal"]);
     let landed = cx.backend().previews().last().map(|(_, p)| *p);
@@ -1459,4 +1460,262 @@ fn a_marked_target_that_turned_invisible_takes_no_drop() {
     assert!(cx.drag_refused());
     cx.drain_events();
     assert!(take(&log).is_empty());
+}
+
+/// A card and a folder, which takes the card away as it springs open.
+struct Opens {
+    opened: bool,
+    does: Option<DropAction>,
+    log: Log,
+}
+
+impl Render for Opens {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (log, does, me) = (self.log.clone(), self.does, cx.weak_entity());
+        let card = div().id("card").w(px(80.)).h(px(60.)).draggable(DragItem::new("note", "card"));
+        let folder = div()
+            .id("folder")
+            .absolute()
+            .left(px(200.))
+            .top(px(100.))
+            .w(px(80.))
+            .h(px(60.))
+            .accepts_drops(["note"])
+            .drop_action(move |_| does)
+            .on_spring_load(move |_: &SpringLoaded, _, cx| {
+                let _ = me.update(cx, |this, cx| {
+                    this.opened = true;
+                    cx.notify();
+                });
+            })
+            .on_drop(move |e: &Dropped, _, _| {
+                log.borrow_mut().push(format!("copy key {}, {:?}", e.modifiers == copy_key(true), e.action));
+            });
+        div().size_full().relative().when(!self.opened, |d| d.child(card)).child(folder)
+    }
+}
+
+/// The keys held, with or without the one that asks for a copy.
+fn copy_key(held: bool) -> KeyModifiers {
+    let mac = cfg!(target_os = "macos");
+    KeyModifiers { control: held && !mac, alt: held && mac, ..Default::default() }
+}
+
+/// The keys at the release count for the app's own drag, whether its source is there to report them
+/// or went as a folder opened, and nothing has to move after they changed.
+#[test]
+fn an_own_drag_drops_with_the_keys_of_its_release() {
+    let does = [None, Some(DropAction::Move), Some(DropAction::Copy)];
+    for (springs, before, after, does) in [false, true]
+        .into_iter()
+        .flat_map(|s| [(true, true), (false, true), (true, false), (false, false)].map(|(b, a)| (s, b, a)))
+        .flat_map(|(s, b, a)| does.map(|does| (s, b, a, does)))
+    {
+        let log = Log::default();
+        let l = log.clone();
+        let mut cx = TestApp::new();
+        let w = cx.open_window(SIZE, move |_, cx| cx.new(|_| Opens { opened: false, does, log: l })).id();
+        cx.backend_mut().set_window_frame(w, Rect::new(100., 50., 400., 300.));
+        let (card, start, to) = (node(&cx, "card"), Point { x: 20., y: 20. }, Point { x: 240., y: 130. });
+        let event = |phase, position, held| DragEvent {
+            phase,
+            start,
+            position,
+            translation: Point::default(),
+            velocity: Point::default(),
+            modifiers: copy_key(held),
+        };
+        cx.emit(card, event(GesturePhase::Began, start, before));
+        cx.emit(card, event(GesturePhase::Changed, to, before));
+        cx.drain_events();
+        if springs {
+            frames(&mut cx, 1.);
+            assert!(!cx.backend().is_live(card), "the folder opened");
+            cx.drag_pointer(w, to, copy_key(after), true);
+        } else {
+            cx.emit(card, event(GesturePhase::Ended, to, after));
+        }
+        cx.drain_events();
+        let by_keys = if after { DropAction::Copy } else { DropAction::Move };
+        let action = if cfg!(target_os = "macos") && after { by_keys } else { does.unwrap_or(by_keys) };
+        let says = format!("copy key {after}, {:?}", Some(action));
+        assert_eq!(take(&log), [says], "sprang open: {springs}, held before: {before}, target: {does:?}");
+    }
+}
+
+/// A drag of a card over a folder, which has sprung open and taken the card away or has not. The second
+/// window has a folder at the same place.
+fn over_folder(springs: bool) -> (TestApp, Log, WindowId, WindowId, NodeId) {
+    let log = Log::default();
+    let mut cx = TestApp::new();
+    let mut open = |x: f32| {
+        let l = log.clone();
+        let w = cx.open_window(SIZE, move |_, cx| cx.new(|_| Opens { opened: false, does: None, log: l })).id();
+        cx.backend_mut().set_window_frame(w, Rect::new(x, 50., 400., 300.));
+        w
+    };
+    let (other, w) = (open(600.), open(100.));
+    let card = node_in(&cx, w, "card");
+    drag_from(&mut cx, card, GesturePhase::Began, ON_CARD, ON_CARD);
+    drag_from(&mut cx, card, GesturePhase::Changed, ON_CARD, ON_FOLDER);
+    cx.drain_events();
+    if springs {
+        frames(&mut cx, 1.);
+    }
+    assert_eq!(cx.backend().is_live(card), !springs);
+    assert!(cx.is_dragging());
+    (cx, log, w, other, card)
+}
+
+const ON_CARD: Point = Point { x: 20., y: 20. };
+const ON_FOLDER: Point = Point { x: 240., y: 130. };
+
+fn node_in(cx: &TestApp, window: WindowId, test_id: &str) -> NodeId {
+    let tree = cx.semantic_window(window).expect("window");
+    tree.root.iter().find(|n| n.test_id.as_deref() == Some(test_id)).map(|n| n.id).expect(test_id)
+}
+
+/// Whatever ends a drag, it drops nothing there and nothing later: not on the click that follows, nor
+/// with what its source still reports.
+#[test]
+fn an_own_drag_ends_wherever_its_button_goes_up() {
+    let escape = Keystroke::parse("escape").expect("a key");
+    for (springs, end) in
+        [false, true].into_iter().flat_map(|s| ["outside", "unseen", "focus", "closed", "escape"].map(|end| (s, end)))
+    {
+        let (mut cx, log, w, other, card) = over_folder(springs);
+        let outside = Point { x: -40., y: -40. };
+        match end {
+            "outside" if springs => cx.drag_pointer(w, outside, KeyModifiers::default(), true),
+            "outside" => drag_from(&mut cx, card, GesturePhase::Ended, ON_CARD, outside),
+            "unseen" => {
+                let drag = cx.own_drag().expect("a drag");
+                cx.end_drag(drag);
+            }
+            "focus" => {
+                cx.window_deactivated(other);
+                cx.drain_events();
+                assert!(cx.is_dragging(), "another window's focus is not the drag's");
+                cx.window_deactivated(w);
+            }
+            "closed" => {
+                cx.close_window(other);
+                assert!(cx.is_dragging(), "nor is its closing");
+                cx.close_window(w);
+            }
+            _ => assert_eq!(cx.dispatch_keystroke(w, &escape), KeyDispatch::Handled),
+        }
+        cx.drain_events();
+        assert!(!cx.is_dragging(), "{end}, sprang open: {springs}");
+        let clicked = if end == "closed" { other } else { w };
+        cx.drag_pointer(clicked, ON_FOLDER, KeyModifiers::default(), false);
+        cx.drag_pointer(clicked, ON_FOLDER, KeyModifiers::default(), true);
+        drag_from(&mut cx, card, GesturePhase::Ended, ON_CARD, ON_FOLDER);
+        cx.drain_events();
+        assert!(take(&log).is_empty(), "{end}, sprang open: {springs}");
+    }
+}
+
+/// A press ends the drag it finds, and no other: a release already on its way still lands, and a drag
+/// that begins after the press goes on.
+#[test]
+fn a_press_ends_only_the_drag_it_finds() {
+    let (mut cx, log, w, _, card) = over_folder(false);
+    let drag = cx.own_drag().expect("a drag");
+    let queued = |cx: &TestApp, phase, position| {
+        cx.events().emitter(card).emit(DragEvent {
+            phase,
+            start: ON_CARD,
+            position,
+            translation: Point::default(),
+            velocity: Point::default(),
+            modifiers: KeyModifiers::default(),
+        });
+    };
+    queued(&cx, GesturePhase::Ended, ON_FOLDER);
+    cx.end_drag(drag);
+    cx.drain_events();
+    assert_eq!(take(&log).len(), 1, "it was let go on the folder before the press");
+
+    drag_from(&mut cx, card, GesturePhase::Began, ON_CARD, ON_CARD);
+    cx.drain_events();
+    let left = cx.own_drag().expect("a drag");
+    cx.end_drag(left);
+    queued(&cx, GesturePhase::Began, ON_CARD);
+    cx.drain_events();
+    cx.end_drag(left);
+    cx.drain_events();
+    assert!(cx.own_drag().is_some_and(|drag| drag != left));
+    drag_from(&mut cx, card, GesturePhase::Ended, ON_CARD, ON_FOLDER);
+    cx.drain_events();
+    assert_eq!(take(&log).len(), 1);
+
+    cx.begin_external_drag(w, DragItem::new("note", "/a"));
+    assert_eq!(cx.own_drag(), None, "another app's drag ends as that app says");
+    cx.window_deactivated(w);
+    cx.drain_events();
+    assert!(cx.is_dragging());
+
+    let (mut cx, _, w, _, card) = over_folder(false);
+    let source = |phase, native| DragSource {
+        item: DragItem::new("note", "card"),
+        phase,
+        at: DragPoint::Window(ON_CARD),
+        native,
+        modifiers: KeyModifiers::default(),
+    };
+    cx.emit(card, source(GesturePhase::Began, true));
+    cx.drain_events();
+    cx.window_deactivated(w);
+    cx.drain_events();
+    assert!(cx.is_dragging(), "the platform's own drag can take the keyboard with it");
+}
+
+/// A cover on a page, which is invisible until it is `shown`.
+struct Paged {
+    shown: Rc<std::cell::Cell<bool>>,
+    log: Log,
+}
+
+impl Render for Paged {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let target = |id: &'static str| {
+            let log = self.log.clone();
+            let d = div().id(id).accepts_drops(["row"]);
+            d.on_drop(move |_: &Dropped, _, _| log.borrow_mut().push(id.into()))
+        };
+        let page = div()
+            .id("page")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .child(cover("c").child(target("cover").w(px(300.)).h(px(200.))));
+        div().relative().size_full().child(target("under").size_full()).child(if self.shown.get() {
+            page
+        } else {
+            page.invisible()
+        })
+    }
+}
+
+/// No backend shows an overlay that lies in something invisible, so a drop goes to what is under it.
+#[test]
+fn a_cover_on_an_invisible_page_takes_no_drop() {
+    let (shown, log) = (Rc::new(std::cell::Cell::new(false)), Log::default());
+    let (s, l) = (shown.clone(), log.clone());
+    let mut cx = TestApp::new();
+    let w = cx.open_window(SIZE, |_, cx| cx.new(|_| Paged { shown: s, log: l })).id();
+    cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
+    let at = Point { x: 50., y: 50. };
+    for (shows, lands) in [(false, "under"), (true, "cover"), (false, "under")] {
+        shown.set(shows);
+        cx.refresh_window(w);
+        cx.run_until_idle();
+        cx.begin_external_drag(w, DragItem::new("row", "x"));
+        cx.drag_moved(w, at);
+        assert!(cx.drag_released(w, at));
+        cx.drain_events();
+        assert_eq!(take(&log), [lands], "page shown: {shows}");
+    }
 }

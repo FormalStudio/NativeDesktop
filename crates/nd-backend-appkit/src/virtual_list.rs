@@ -699,7 +699,9 @@ impl TableNative {
         table.setIntercellSpacing(objc2_foundation::NSSize::new(0., 0.));
         table.setStyle(if props.inset { NSTableViewStyle::SourceList } else { NSTableViewStyle::FullWidth });
         table.setAllowsEmptySelection(true);
-        table.setDraggingSourceOperationMask_forLocal(NSDragOperation::Move | NSDragOperation::Generic, true);
+        // Option leaves only a copy of these: without one, AppKit would refuse the drop.
+        let local = NSDragOperation::Copy | NSDragOperation::Move | NSDragOperation::Generic;
+        table.setDraggingSourceOperationMask_forLocal(local, true);
         table.setDraggingSourceOperationMask_forLocal(NSDragOperation::None, false);
         // Columns of data alternate row backgrounds, as Finder's list view does (HIG, Lists and tables).
         table.setUsesAlternatingRowBackgroundColors(matches!(props.kind, ListKind::Table(_)) && !props.inset);

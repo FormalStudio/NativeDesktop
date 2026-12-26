@@ -154,6 +154,11 @@ impl Presenter {
     pub(crate) fn menu_row(&self, selected: &[RowId]) -> Option<RowId> {
         self.cursor.filter(|row| selected.contains(row)).or(selected.last().copied())
     }
+
+    /// Lets go of the rows being dragged, and says whether there were any.
+    pub(crate) fn end_drag(&mut self, window: Option<&mut gpui::Window>, cx: &mut App) -> bool {
+        self.drag.take().map(|mut drag| drag.end(window, cx)).is_some()
+    }
 }
 
 type HighlightKey = (RowId, usize, Option<(NodeId, usize)>);
@@ -195,9 +200,6 @@ impl Highlight {
 struct RowsDrag {
     item: nd_ui::DragItem,
     rows: Vec<RowId>,
-    /// The rows' files went to the platform's drag when the pointer left the window: the
-    /// release then happens in another app, and the platform says when it is over.
-    handed: bool,
     /// The pointer, and where it holds the pressed row from its top-left.
     at: Point<Pixels>,
     grab: Point<Pixels>,
@@ -207,9 +209,9 @@ struct RowsDrag {
 
 impl RowsDrag {
     /// Lets go of the picture's texture.
-    fn end(&mut self, window: &mut gpui::Window, cx: &mut App) {
+    fn end(&mut self, window: Option<&mut gpui::Window>, cx: &mut App) {
         if let Some(picture) = self.picture.take() {
-            cx.drop_image(picture.image, Some(window));
+            cx.drop_image(picture.image, window);
         }
     }
 }
@@ -221,6 +223,8 @@ struct FilesOut {
     node: NodeId,
     presenters: Presenters,
     files: Rc<HashMap<RowId, PathBuf>>,
+    /// [`GpuiBackend::handed_drag`].
+    handed: Rc<std::cell::Cell<bool>>,
 }
 
 impl FilesOut {
@@ -233,7 +237,7 @@ impl FilesOut {
         if entries.is_empty() {
             return None;
         }
-        drag.handed = true;
+        self.handed.set(true);
         let picture = drag.picture.as_ref().map(|picture| picture.outside(drag.grab));
         Some(gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(entries).with_picture(picture)))
     }
@@ -615,7 +619,12 @@ impl gpui::Element for VirtualList {
                         AppContext as _, InteractiveElement as _, StatefulInteractiveElement as _, Styled as _,
                     };
                     let b = if grid.is_some() { row_bounds } else { full };
-                    let out = FilesOut { node: self.node, presenters: self.presenters.clone(), files: files.clone() };
+                    let out = FilesOut {
+                        node: self.node,
+                        presenters: self.presenters.clone(),
+                        files: files.clone(),
+                        handed: self.backend.handed_drag.clone(),
+                    };
                     let mut handle = gpui::div()
                         .id(ElementId::NamedInteger("drag-out".into(), p.row.0))
                         .w(b.size.width)
@@ -719,7 +728,7 @@ impl gpui::Element for VirtualList {
             }
         }
         // Outside the window the platform draws the picture.
-        let preview = state.drag.as_ref().filter(|d| !d.handed).map(|d| {
+        let preview = state.drag.as_ref().filter(|_| !self.backend.handed_drag.get()).map(|d| {
             let picture = d.picture.as_ref().map(|picture| (picture.image.clone(), picture.size));
             (d.at - d.grab, d.size, picture, d.item.ids.len())
         });
@@ -1046,7 +1055,7 @@ impl gpui::Element for VirtualList {
                 .with(|p| (p.pending.take(), p.marquee.take(), (p.press.take(), p.drag.take()).1))
                 .unwrap_or_default();
             if let Some(mut drag) = drag {
-                drag.end(window, cx);
+                drag.end(Some(window), cx);
                 let source =
                     crate::nav::drag_source(&drag.item, nd_ui::GesturePhase::Ended, event.position, &event.modifiers);
                 pick.emit.emit(source);
@@ -1065,13 +1074,13 @@ impl gpui::Element for VirtualList {
         // The platform's drag ended (dropped in another app, or let go nowhere): the release
         // never reached this window, so the drag ends where the pointer left it. A drop back in
         // this window arrives as a release first and has already ended it.
-        let pick = ctx.clone();
+        let (pick, handed) = (ctx.clone(), self.backend.handed_drag.clone());
         window.on_mouse_event(move |event: &gpui::FileDropEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !matches!(event, gpui::FileDropEvent::Ended) {
                 return;
             }
-            let Some(mut drag) = pick.with(|p| p.drag.take_if(|d| d.handed)).flatten() else { return };
-            drag.end(window, cx);
+            let Some(mut drag) = pick.with(|p| p.drag.take_if(|_| handed.get())).flatten() else { return };
+            drag.end(Some(window), cx);
             pick.with(|p| p.press = None);
             let mut source =
                 crate::nav::drag_source(&drag.item, nd_ui::GesturePhase::Ended, drag.at, &gpui::Modifiers::default());
@@ -1308,7 +1317,6 @@ impl Pick {
             p.drag = Some(RowsDrag {
                 item: item.clone(),
                 rows,
-                handed: false,
                 at,
                 grab: point(grab.x.min(size.width), grab.y.min(size.height)),
                 size,

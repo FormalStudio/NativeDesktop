@@ -166,6 +166,10 @@ define_class!(
         #[unsafe(method(windowDidResignKey:))]
         fn did_resign_key(&self, _n: &NSNotification) {
             self.with(Inner::place_lights);
+            if let Some(host) = self.ivars().host.upgrade() {
+                let id = host.id;
+                crate::defer_with_app(move |app| app.window_deactivated(id));
+            }
         }
 
         #[unsafe(method(windowWillEnterFullScreen:))]

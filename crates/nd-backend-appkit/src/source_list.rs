@@ -1135,7 +1135,9 @@ impl SourceTreeNative {
         }
         slot_line.setHidden(true);
         outline.addSubview(&slot_line);
-        outline.setDraggingSourceOperationMask_forLocal(NSDragOperation::Move | NSDragOperation::Generic, true);
+        // Option leaves only a copy of these: without one, AppKit would refuse the drop.
+        let local = NSDragOperation::Copy | NSDragOperation::Move | NSDragOperation::Generic;
+        outline.setDraggingSourceOperationMask_forLocal(local, true);
         outline.setDraggingSourceOperationMask_forLocal(NSDragOperation::None, false);
 
         let mut this = Self {

@@ -164,6 +164,16 @@ and the one it moves to.
   leave files alone that may only be copied. Control pressed or let go right before the release now
   reaches the drop.
 
+- A drag of the app's own drops with the keys held at the release, also after a folder sprang open and
+  took the dragged element away: Control pressed there was lost, and the files moved. `Dropped::action`
+  is `Copy` or `Move` for these drags too, no longer `None`. On AppKit, a list or source list row can
+  be dropped with Option held. `App::drag_pointer` takes the keys.
+
+- A drag of the app's own ends when its button goes up, wherever the pointer is, and when its window
+  loses focus or closes. One let go outside the window after a folder sprang open went on, and the next
+  click dropped the files on what was clicked. Backends end one with `App::own_drag` and
+  `App::end_drag`, and report a window that lost focus with `App::window_deactivated`.
+
 - Files dragged over a target on macOS whose `drop_action` is a move show a move, no longer a copy.
 
 - A file's name in a notification can no longer put a link or an image in it on Linux. The body and the

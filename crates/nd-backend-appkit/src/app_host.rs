@@ -285,6 +285,9 @@ impl KeyRouter for AppRouter {
         let Some(host) = self.host.upgrade() else { return };
         if let Ok(mut app) = host.app.try_borrow_mut() {
             app.pointer_down(self.window);
+            if let Some(drag) = app.own_drag() {
+                app.end_drag(drag);
+            }
         }
     }
 
@@ -316,6 +319,7 @@ impl KeyRouter for AppRouter {
         }
         let taken = self.drag(|app, window| {
             let at = nd_core::Point { x: at.0, y: at.1 };
+            app.set_drag_modifiers(crate::gestures::held_modifiers());
             app.drag_moved(window, at);
             let refused = app.drag_refused();
             app.drag_released(window, at) || refused
@@ -330,6 +334,7 @@ impl KeyRouter for AppRouter {
 
     fn drag_over(&self, at: Option<(f32, f32)>) -> bool {
         self.drag(|app, window| {
+            app.set_drag_modifiers(crate::gestures::held_modifiers());
             match at {
                 Some((x, y)) => app.drag_moved(window, nd_core::Point { x, y }),
                 None => app.drag_exited(),
@@ -339,14 +344,17 @@ impl KeyRouter for AppRouter {
     }
 
     fn drag_drop(&self, at: (f32, f32)) -> bool {
-        self.drag(|app, window| app.drag_released(window, nd_core::Point { x: at.0, y: at.1 }))
+        self.drag(|app, window| {
+            app.set_drag_modifiers(crate::gestures::held_modifiers());
+            app.drag_released(window, nd_core::Point { x: at.0, y: at.1 })
+        })
     }
 
-    fn drag_pointer(&self, at: (f32, f32), released: bool) {
+    fn drag_pointer(&self, at: (f32, f32), modifiers: nd_ui::KeyModifiers, released: bool) {
         let dragging = self.host.upgrade().is_some_and(|h| h.app.try_borrow().is_ok_and(|a| a.is_dragging()));
         if dragging {
             self.drag(|app, window| {
-                app.drag_pointer(window, nd_core::Point { x: at.0, y: at.1 }, released);
+                app.drag_pointer(window, nd_core::Point { x: at.0, y: at.1 }, modifiers, released);
                 false
             });
         }

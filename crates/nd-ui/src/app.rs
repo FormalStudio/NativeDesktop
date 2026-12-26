@@ -290,6 +290,8 @@ pub struct App {
     pub(crate) drop_answer: Option<crate::DropAnswer>,
     /// Counts the drags that came from other apps, so a late answer goes to no drag but its own.
     pub(crate) external_drags: u64,
+    /// Drags begun so far.
+    pub(crate) drags: u64,
 }
 
 type QuitHandler = Box<dyn FnOnce(&mut App)>;
@@ -339,6 +341,7 @@ impl App {
             release_refused: false,
             drop_answer: None,
             external_drags: 0,
+            drags: 0,
         }
     }
 
@@ -1065,6 +1068,7 @@ impl App {
 
     /// Releases the window's retained tree in one last transaction.
     fn close_now(&mut self, id: WindowId) {
+        self.window_closes_drag(id);
         let Some(slot) = self.windows.remove(&id) else { return };
         self.scrolls.retain(|(window, _)| *window != id);
         if let Some(tree) = slot.tree {

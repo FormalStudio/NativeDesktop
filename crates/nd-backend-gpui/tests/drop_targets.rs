@@ -20,13 +20,14 @@ use nd_components::{
     tile_grid, toast, toast_overlay,
 };
 use nd_gpui::gpui::{
-    ExternalPaths, FileDropEvent, HeadlessAppContext, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point,
+    ExternalPaths, FileDropEvent, HeadlessAppContext, KeyDownEvent, Keystroke, Modifiers, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource,
+    TouchPhase, point,
 };
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
 use nd_ui::backend::WindowCommand;
 use nd_ui::prelude::*;
-use nd_ui::{DragItem, DragOver, DropAction, DropSlot, Dropped, WindowId};
+use nd_ui::{DragItem, DragOver, DropAction, DropSlot, Dropped, SpringLoaded, WindowId};
 use nd_virtual::{ListState, RowDropped, Selection, column, grid, list, table};
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -637,12 +638,12 @@ impl Rig {
         ]);
     }
 
-    /// Runs frames until `done`, for at most five seconds.
+    /// Runs frames until `done`, for at most a minute: a busy machine draws few of them.
     fn until(&mut self, what: &str, done: impl Fn(&Rig) -> bool) {
         let started = std::time::Instant::now();
         while !done(self) {
             assert!(
-                started.elapsed() < Duration::from_secs(5),
+                started.elapsed() < Duration::from_secs(60),
                 "{what}, the list at {}",
                 self.list.handle().0.borrow().scroll_top()
             );
@@ -1227,8 +1228,8 @@ impl Rig {
 
 /// Every view that scrolls under a drag drops on the folder outlined as the button went up, also when
 /// the screen is drawn again before nd hears of the release.
-fn a_release_while_a_view_scrolls_keeps_its_folder() {
-    for (kind, draws) in VIEWS.into_iter().flat_map(|kind| [(kind, 0), (kind, 1), (kind, 6)]) {
+fn a_release_while_a_view_scrolls_keeps_its_folder(kind: &'static str) {
+    for draws in [0, 1, 6] {
         let mut r = open_views(kind);
         let to = (40., 190.);
         r.drag_over(to);
@@ -2419,6 +2420,95 @@ fn a_closed_window_keeps_no_targets() {
     }
 }
 
+/// A window that closes while a drag is over another takes only its own targets with it: the release
+/// still lands, though the other window is not drawn again in between.
+fn a_window_closing_beside_a_drag_leaves_its_target() {
+    for (rested, draws) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
+        let veiled = |log| Veiled { name: Some("/over"), shown: true, log };
+        let (mut r, _) = open_root(Log::default(), WindowOptions::main("main"), move |_, log| veiled(log));
+        let log = r.log.clone();
+        let mut opened = None;
+        r.cx.update(|cx| {
+            r.host.update(cx, |app| {
+                let options = WindowOptions::main("other").size(size(px(240.), px(200.)));
+                opened = Some(app.open_window(options, |_, cx| cx.new(|_| veiled(log))).id());
+            })
+        });
+        frames(&mut r.cx, &r.host, 4);
+        let held = r.host.backend().drop_targets_held();
+        let to = (40., 20.);
+        if rested {
+            r.drag_over(to);
+        }
+        let handle = r.host.window_handle(r.window).expect("gpui window");
+        let position = point(px(to.0), px(to.1));
+        let paths = ExternalPaths(vec![PathBuf::from("/tmp/a.txt")].into());
+        undrawn(&mut r.cx, |cx| {
+            r.host.update(cx, |app| app.close_window(opened.expect("window")));
+            r.host.pump(cx);
+            assert_eq!(r.host.backend().drop_targets_held(), held / 2, "the open window's stay");
+            let mut events = vec![FileDropEvent::Submit { position }];
+            if !rested {
+                events.insert(0, FileDropEvent::Entered { position, paths });
+            }
+            for event in events {
+                let _ = handle.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::FileDrop(event), cx));
+            }
+            for _ in 0..draws {
+                r.host.draw(cx);
+            }
+        });
+        frames(&mut r.cx, &r.host, 3);
+        assert_eq!(r.take(), ["over"], "rested: {rested}, {draws} draws");
+    }
+}
+
+/// A folder, and a cover or popover on a page over it.
+struct Paged {
+    kind: &'static str,
+    shown: bool,
+    log: Log,
+}
+
+impl Render for Paged {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let target = |id: &'static str| {
+            let log = self.log.clone();
+            let d = div().id(id).size_full().accepts_drops([DragItem::FILES]);
+            d.on_drop(move |_: &Dropped, _, _| log.borrow_mut().push(id.into()))
+        };
+        let inside = target("inside").bg(nd_gpui::gpui::red());
+        let page = div().id("page").absolute().top_0().left_0().w_full().h(px(10.));
+        let page = match self.kind {
+            "cover" => page.child(nd_ui::cover("over").child(inside)),
+            _ => page.child(nd_ui::popover("over").w(px(200.)).h(px(120.)).child(inside)),
+        };
+        let page = if self.shown { page } else { page.invisible() };
+        div().relative().size_full().child(target("under").bg(nd_gpui::gpui::blue())).child(page)
+    }
+}
+
+/// An overlay on an invisible page is not drawn, and what is under it takes the drops.
+fn an_overlay_on_an_invisible_page_is_not_there() {
+    for kind in ["cover", "popover"] {
+        for shown in [false, true] {
+            let (mut r, _) =
+                open_root(Log::default(), WindowOptions::main("paged"), move |_, log| Paged { kind, shown, log });
+            // Longer than an overlay takes to fade in.
+            r.cx.advance_clock(Duration::from_millis(500));
+            frames(&mut r.cx, &r.host, 4);
+            let image = r.cx.capture_screenshot(r.host.window_handle(r.window).unwrap()).expect("capture");
+            let scale = image.width() as f32 / 240.;
+            let pixel = image.get_pixel((60. * scale) as u32, (70. * scale) as u32).0;
+            let red = pixel[0] > pixel[2];
+            r.drag_over((60., 70.));
+            r.let_go((60., 70.));
+            let lands = if shown { "inside" } else { "under" };
+            assert_eq!((red, r.take()), (shown, vec![lands.to_owned()]), "{kind}, shown: {shown}, {pixel:?}");
+        }
+    }
+}
+
 struct Keys(Log);
 
 impl Render for Keys {
@@ -2472,6 +2562,270 @@ fn a_drop_has_the_keys_of_its_release() {
     }
 }
 
+/// A page with a card, a list's row and a folder, which shows its own page once it springs open.
+struct Page {
+    list: ListState<u32>,
+    opened: bool,
+    does: Option<DropAction>,
+    log: Log,
+}
+
+impl Render for Page {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (log, does, me) = (self.log.clone(), self.does, cx.weak_entity());
+        let name = if self.opened { "opened" } else { "folder" };
+        let folder = div().id(name).w_full().h(px(100.)).accepts_drops(["row"]).drop_action(move |_| does).on_drop(
+            move |e: &Dropped, _, _| {
+                let copies = if cfg!(target_os = "macos") { e.modifiers.alt } else { e.modifiers.control };
+                log.borrow_mut().push(format!("{name}, copy key {copies}, {:?}", e.action));
+            },
+        );
+        if self.opened {
+            return v_flex().size_full().child(div().h(px(100.))).child(folder);
+        }
+        let rows = list("rows", &self.list, |row: u32, _, _| div().h(px(24.)).child(format!("Row {row}")))
+            .selection(Selection::Multiple)
+            .drag_rows("row", |row| Some(row.to_string().into()))
+            .drag_out_files(|row| Some(PathBuf::from(format!("/tmp/{row}"))))
+            .size_full();
+        let folder = folder.on_spring_load(move |_: &SpringLoaded, _, cx| {
+            let _ = me.update(cx, |this, cx| {
+                this.opened = true;
+                cx.notify();
+            });
+        });
+        v_flex()
+            .size_full()
+            .child(div().id("card").w_full().h(px(40.)).draggable(DragItem::new("row", "card")))
+            .child(div().w_full().h(px(60.)).child(rows))
+            .child(folder)
+    }
+}
+
+/// The app's own drag drops with the keys held at the release, though nothing moved since they changed
+/// and the folder that opened took away what is dragged.
+fn an_own_drag_has_the_keys_of_its_release(from: f32) {
+    let keys = [(true, true), (false, true), (true, false), (false, false)];
+    let cases = keys
+        .map(|k| (k, None))
+        .into_iter()
+        .chain([((false, true), Some(DropAction::Move)), ((true, false), Some(DropAction::Copy))]);
+    for (springs, ((before, after), does)) in [false, true].into_iter().flat_map(|s| cases.clone().map(move |c| (s, c)))
+    {
+        let (mut r, _) = open_root(Log::default(), WindowOptions::main("page"), move |cx, log| {
+            let mut list = ListState::new(cx);
+            list.set_items(0..2, cx);
+            Page { list, opened: false, does, log }
+        });
+        let mac = cfg!(target_os = "macos");
+        let held = |copy: bool| Modifiers { control: copy && !mac, alt: copy && mac, ..Modifiers::default() };
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        let button = MouseButton::Left;
+        let moved = |position| {
+            PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), modifiers: held(before) })
+        };
+        let press = MouseDownEvent {
+            button,
+            position: at(40., from),
+            modifiers: held(before),
+            click_count: 1,
+            first_mouse: false,
+        };
+        let to = at(100., 150.);
+        r.dispatch(vec![PlatformInput::MouseDown(press), moved(at(52., from)), moved(at(90., 140.)), moved(to)]);
+        if springs {
+            rest(&mut r.cx, &r.host);
+        }
+        r.dispatch(vec![
+            PlatformInput::ModifiersChanged(ModifiersChangedEvent { modifiers: held(after), ..Default::default() }),
+            PlatformInput::MouseUp(MouseUpEvent { button, position: to, modifiers: held(after), click_count: 1 }),
+        ]);
+        let by_keys = if after { DropAction::Copy } else { DropAction::Move };
+        let action = if mac && after { by_keys } else { does.unwrap_or(by_keys) };
+        let onto = if springs { "opened" } else { "folder" };
+        let says = format!("{onto}, copy key {after}, {:?}", Some(action));
+        assert_eq!(r.take(), [says], "held before: {before}, target: {does:?}");
+    }
+}
+
+/// A tree of folders that drag, beside a target.
+struct Rows(Log);
+
+impl Render for Rows {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let log = self.0.clone();
+        let places = source_list("places")
+            .section("Places", [source_item("home", "Home"), source_item("disk", "Disk")])
+            .draggable_rows("row");
+        h_flex().size_full().child(div().w(px(120.)).h_full().child(places)).child(
+            div().id("folder").flex_1().h_full().accepts_drops(["row"]).on_drop(move |_: &Dropped, _, _| {
+                log.borrow_mut().push("dropped".into());
+            }),
+        )
+    }
+}
+
+fn left(phase: TouchPhase, at: (f32, f32)) -> PlatformInput {
+    let (button, position, modifiers) = (MouseButton::Left, point(px(at.0), px(at.1)), Modifiers::none());
+    match phase {
+        TouchPhase::Started => {
+            PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false })
+        }
+        TouchPhase::Moved => {
+            PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), modifiers })
+        }
+        _ => PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }),
+    }
+}
+
+/// Opens a second window beside the one of `r`, with the same page, and leaves the first active.
+fn beside(r: &mut Rig) -> WindowId {
+    let log = r.log.clone();
+    let mut opened = None;
+    r.cx.update(|cx| {
+        r.host.update(cx, |app| {
+            let options = WindowOptions::main("other").size(size(px(240.), px(200.)));
+            let handle = app.open_window(options, |_, cx| {
+                cx.new(|cx| Page { list: ListState::new(cx), opened: false, does: None, log })
+            });
+            opened = Some(handle.id());
+        })
+    });
+    frames(&mut r.cx, &r.host, 4);
+    let first = r.window;
+    activate(r, first);
+    opened.expect("window")
+}
+
+fn activate(r: &mut Rig, window: WindowId) {
+    let handle = r.host.window_handle(window).expect("gpui window");
+    r.cx.update(|cx| {
+        let _ = handle.update(cx, |_, window, _| window.activate_window());
+    });
+    frames(&mut r.cx, &r.host, 2);
+}
+
+/// Ends a drag that started on the card or a row (`from`) in the way `end` names, whether or not the
+/// folder it rests on sprang open and took its source away. Neither that end nor the click that follows
+/// drops anything, whether the click's press and release come apart or at once.
+fn an_own_drag_ends(from: f32, end: &str) {
+    let folder = (100., 150.);
+    for (springs, at_once) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("{end}, sprang open: {springs}, at once: {at_once}");
+        let (mut r, _) = open_root(Log::default(), WindowOptions::main("page"), |cx, log| {
+            let mut list = ListState::new(cx);
+            list.set_items(0..2, cx);
+            Page { list, opened: false, does: None, log }
+        });
+        let dragging = |r: &Rig| r.host.read(|app| app.is_dragging());
+        let other = beside(&mut r);
+        r.dispatch(vec![
+            left(TouchPhase::Started, (40., from)),
+            left(TouchPhase::Moved, (52., from)),
+            left(TouchPhase::Moved, (90., 140.)),
+            left(TouchPhase::Moved, folder),
+        ]);
+        if springs {
+            rest(&mut r.cx, &r.host);
+        }
+        assert!(dragging(&r), "{case}");
+        let outside = (-20., 150.);
+        match end {
+            "outside" => r.dispatch(vec![left(TouchPhase::Moved, outside), left(TouchPhase::Ended, outside)]),
+            "platform" => {
+                r.dispatch(vec![left(TouchPhase::Moved, outside)]);
+                activate(&mut r, other);
+                assert!(dragging(&r), "the platform's drag can take the focus: {case}");
+                r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Ended)]);
+            }
+            "focus" => activate(&mut r, other),
+            "closed" => {
+                let window = std::mem::replace(&mut r.window, other);
+                r.cx.update(|cx| r.host.update(cx, |app| app.close_window(window)));
+                frames(&mut r.cx, &r.host, 3);
+            }
+            "escape" => {
+                let keystroke = Keystroke::parse("escape").expect("a key");
+                let key = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+                r.dispatch(vec![PlatformInput::KeyDown(key)]);
+            }
+            "move" => r.dispatch(vec![PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(folder.0), px(folder.1)),
+                pressed_button: None,
+                modifiers: Modifiers::none(),
+            })]),
+            _ => {}
+        }
+        assert_eq!(dragging(&r), end == "unseen", "{case}");
+        assert!(r.take().is_empty(), "{case}");
+        let click = vec![left(TouchPhase::Started, folder), left(TouchPhase::Ended, folder)];
+        if at_once {
+            let handle = r.host.window_handle(r.window).expect("gpui window");
+            undrawn(&mut r.cx, |cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    for event in click {
+                        window.dispatch_event(event, cx);
+                    }
+                });
+            });
+            frames(&mut r.cx, &r.host, 3);
+        } else {
+            r.dispatch(click);
+        }
+        assert!(!dragging(&r), "{case}");
+        assert!(r.take().is_empty(), "the click dropped it: {case}");
+        if !springs {
+            let to = [left(TouchPhase::Moved, (90., 140.)), left(TouchPhase::Moved, folder)];
+            r.dispatch(vec![left(TouchPhase::Started, (40., 20.)), left(TouchPhase::Moved, (52., 20.))]);
+            r.dispatch(to.into());
+            r.dispatch(vec![left(TouchPhase::Ended, folder)]);
+            assert_eq!(r.take().len(), 1, "the next drag drops: {case}");
+        }
+    }
+}
+
+/// The same for a source list's row, whose release no window saw.
+fn a_source_list_row_let_go_unseen_drops_nothing() {
+    for moves in [false, true] {
+        let (mut r, _) = open_root(Log::default(), WindowOptions::main("rows"), |_, log| Rows(log));
+        let home = r.bounds("places", Some("Home"));
+        let from = (home.origin.x + 40., home.origin.y + home.size.height / 2.);
+        let to = (190., 100.);
+        let drag = |r: &mut Rig| {
+            r.dispatch(vec![
+                left(TouchPhase::Started, from),
+                left(TouchPhase::Moved, (from.0 + 20., from.1)),
+                left(TouchPhase::Moved, to),
+            ]);
+            assert!(r.host.read(|app| app.is_dragging()));
+        };
+        drag(&mut r);
+        if moves {
+            let position = point(px(to.0), px(to.1));
+            r.dispatch(vec![PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: Modifiers::none(),
+            })]);
+            assert!(!r.host.read(|app| app.is_dragging()));
+        }
+        let handle = r.host.window_handle(r.window).expect("gpui window");
+        undrawn(&mut r.cx, |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                    window.dispatch_event(left(phase, to), cx);
+                }
+            });
+        });
+        frames(&mut r.cx, &r.host, 3);
+        assert!(!r.host.read(|app| app.is_dragging()));
+        assert!(r.take().is_empty(), "moves: {moves}");
+        drag(&mut r);
+        r.dispatch(vec![left(TouchPhase::Ended, to)]);
+        assert_eq!(r.take(), ["dropped"]);
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: Vec<(&str, fn())> = vec![
@@ -2509,16 +2863,64 @@ fn main() {
         ("gpui_drops::a_folder_that_fades_out_is_no_target", a_folder_that_fades_out_is_no_target),
         ("gpui_drops::an_invisible_target_lets_drops_through", an_invisible_target_lets_drops_through),
         ("gpui_drops::a_closed_window_keeps_no_targets", a_closed_window_keeps_no_targets),
+        (
+            "gpui_drops::a_window_closing_beside_a_drag_leaves_its_target",
+            a_window_closing_beside_a_drag_leaves_its_target,
+        ),
+        ("gpui_drops::an_overlay_on_an_invisible_page_is_not_there", an_overlay_on_an_invisible_page_is_not_there),
         ("gpui_drops::a_drop_has_the_keys_of_its_release", a_drop_has_the_keys_of_its_release),
+        ("gpui_drops::an_own_drag_of_a_card_has_the_keys_of_its_release", || {
+            an_own_drag_has_the_keys_of_its_release(20.)
+        }),
+        ("gpui_drops::an_own_drag_of_a_row_has_the_keys_of_its_release", || {
+            an_own_drag_has_the_keys_of_its_release(60.)
+        }),
+        ("gpui_drops::an_own_drag_let_go_outside_drops_nothing", || {
+            an_own_drag_ends(20., "outside");
+            an_own_drag_ends(60., "outside");
+        }),
+        ("gpui_drops::an_own_drag_whose_window_loses_focus_drops_nothing", || {
+            an_own_drag_ends(20., "focus");
+            an_own_drag_ends(60., "focus");
+        }),
+        ("gpui_drops::an_own_drag_whose_window_closes_drops_nothing", || {
+            an_own_drag_ends(20., "closed");
+            an_own_drag_ends(60., "closed");
+        }),
+        ("gpui_drops::an_own_drag_that_escape_ends_drops_nothing", || {
+            an_own_drag_ends(20., "escape");
+            an_own_drag_ends(60., "escape");
+        }),
+        ("gpui_drops::an_own_drag_whose_pointer_comes_back_let_go_drops_nothing", || {
+            an_own_drag_ends(20., "move");
+            an_own_drag_ends(60., "move");
+        }),
+        ("gpui_drops::an_own_drag_let_go_unseen_drops_nothing", || {
+            an_own_drag_ends(20., "unseen");
+            an_own_drag_ends(60., "unseen");
+        }),
+        ("gpui_drops::an_own_drag_the_platform_ended_drops_nothing", || an_own_drag_ends(60., "platform")),
+        ("gpui_drops::a_source_list_row_let_go_unseen_drops_nothing", a_source_list_row_let_go_unseen_drops_nothing),
         ("gpui_drops::a_drag_scrolls_a_source_list_in_every_look", a_drag_scrolls_a_source_list_in_every_look),
         (
             "gpui_drops::a_rail_without_its_heading_takes_drops_on_every_row",
             a_rail_without_its_heading_takes_drops_on_every_row,
         ),
-        (
-            "gpui_drops::a_release_while_a_view_scrolls_keeps_its_folder",
-            a_release_while_a_view_scrolls_keeps_its_folder,
-        ),
+        ("gpui_drops::a_release_while_a_list_scrolls_keeps_its_folder", || {
+            a_release_while_a_view_scrolls_keeps_its_folder("list")
+        }),
+        ("gpui_drops::a_release_while_a_table_scrolls_keeps_its_folder", || {
+            a_release_while_a_view_scrolls_keeps_its_folder("table")
+        }),
+        ("gpui_drops::a_release_while_a_grid_scrolls_keeps_its_folder", || {
+            a_release_while_a_view_scrolls_keeps_its_folder("grid")
+        }),
+        ("gpui_drops::a_release_while_a_column_scrolls_keeps_its_folder", || {
+            a_release_while_a_view_scrolls_keeps_its_folder("column")
+        }),
+        ("gpui_drops::a_release_while_a_source_list_scrolls_keeps_its_folder", || {
+            a_release_while_a_view_scrolls_keeps_its_folder("source list")
+        }),
         (
             "gpui_drops::a_release_on_a_folder_about_to_open_drops_on_it",
             a_release_on_a_folder_about_to_open_drops_on_it,

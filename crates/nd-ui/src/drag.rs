@@ -132,7 +132,10 @@ pub struct Dropped {
     /// What the other app that the files come from agreed to: `Copy` where it lets them only be
     /// copied, whatever the target's [`drop_action`](crate::Div::drop_action) says. On Linux and
     /// Windows also `Copy` in a window that does not
-    /// [take file moves](crate::WindowOptions::takes_file_moves). `None` for a drag of this app's own.
+    /// [take file moves](crate::WindowOptions::takes_file_moves). `None` where the platform does not say.
+    ///
+    /// For a drag of this app's own, the target's `drop_action`, or else `Copy` with the platform's
+    /// copy key held at the release and `Move` without. On macOS, Option leaves nothing but a copy.
     pub action: Option<DropAction>,
 }
 
@@ -399,7 +402,12 @@ enum Look {
     Laid,
 }
 
+/// One of the app's own drags, as [`App::own_drag`] names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnDrag(u64);
+
 pub(crate) struct Session {
+    id: OwnDrag,
     item: DragItem,
     source_window: WindowId,
     source: NodeId,
@@ -444,6 +452,15 @@ fn is_shake(a: Point, b: Point) -> bool {
     (a.x - b.x).abs().max((a.y - b.y).abs()) <= SPRING_LOAD_SLACK
 }
 
+/// What a drop of the app's own drag does on a target that says `target`.
+fn own_action(target: Option<DropAction>, modifiers: KeyModifiers) -> DropAction {
+    if cfg!(target_os = "macos") && modifiers.alt {
+        return DropAction::Copy;
+    }
+    let copies = cfg!(not(target_os = "macos")) && modifiers.control;
+    target.unwrap_or(if copies { DropAction::Copy } else { DropAction::Move })
+}
+
 fn contains(r: &Rect, p: Point) -> bool {
     p.x >= r.origin.x && p.y >= r.origin.y && p.x < r.origin.x + r.size.width && p.y < r.origin.y + r.size.height
 }
@@ -454,7 +471,9 @@ impl App {
         if self.drag.is_some() {
             self.cancel_drag();
         }
+        self.drags += 1;
         self.drag = Some(Session {
+            id: OwnDrag(self.drags),
             item,
             source_window: window,
             source,
@@ -743,20 +762,70 @@ impl App {
     }
 
     /// The window saw the pointer of the running drag move, or its button go up (`released`),
-    /// at `at` in its coordinates. A source's own gesture reports its drag; this carries the drag
-    /// on once the source has left the tree (a spring-loaded folder replaced the page it was
-    /// on), since no gesture outlives its element. While the source is there it does nothing.
-    pub fn drag_pointer(&mut self, window: WindowId, at: Point, released: bool) {
-        let Some(session) = self.drag.as_ref().filter(|s| !s.native) else { return };
-        let (source, source_window) = (session.source, session.source_window);
-        let gone = self.windows.get(&source_window).and_then(|w| w.tree.as_ref()).is_none_or(|t| t.gone(source));
-        if !gone {
+    /// at `at` in its coordinates with `modifiers` held. A source's own gesture reports its drag;
+    /// this carries the drag on once the source has left the tree (a spring-loaded folder replaced
+    /// the page it was on), since no gesture outlives its element. While the source is there it
+    /// does nothing.
+    pub fn drag_pointer(&mut self, window: WindowId, at: Point, modifiers: KeyModifiers, released: bool) {
+        if self.drag.as_ref().is_none_or(|s| s.native) || !self.source_gone() {
             return;
         }
+        self.set_drag_modifiers(modifiers);
         if released {
             self.drag_released(window, at);
         } else {
             self.drag_moved(window, at);
+        }
+    }
+
+    /// Whether the source of the running drag has left the tree, so that nothing of it reports the drag.
+    fn source_gone(&self) -> bool {
+        self.drag.as_ref().is_some_and(|s| {
+            let tree = self.windows.get(&s.source_window).and_then(|w| w.tree.as_ref());
+            tree.is_none_or(|t| t.gone(s.source))
+        })
+    }
+
+    /// The running drag, when it started in this app.
+    pub fn own_drag(&self) -> Option<OwnDrag> {
+        self.drag.as_ref().filter(|s| !s.external).map(|s| s.id)
+    }
+
+    /// The button of `drag` is up and no window saw where: a press or a move without the button
+    /// followed, or the platform's drag that carried it is over. It ends and drops nothing. A
+    /// release its source has reported and the app has yet to hear of comes first.
+    pub fn end_drag(&mut self, drag: OwnDrag) {
+        if self.own_drag() != Some(drag) {
+            return;
+        }
+        if self.source_gone() {
+            self.cancel_drag();
+            return;
+        }
+        let Some(window) = self.drag.as_ref().map(|s| s.source_window) else { return };
+        self.events().push_call(
+            window,
+            Box::new(move |_, cx| {
+                if cx.own_drag() == Some(drag) {
+                    cx.cancel_drag();
+                }
+            }),
+        );
+    }
+
+    /// The window is no longer the key window. A drag that started in it ends, unless the backend
+    /// owns it: a platform's drag can take the keyboard with it.
+    pub fn window_deactivated(&mut self, id: WindowId) {
+        let own = self.drag.as_ref().is_some_and(|s| !s.native && s.source_window == id);
+        if let Some(drag) = self.own_drag().filter(|_| own) {
+            self.end_drag(drag);
+        }
+    }
+
+    /// `window` is about to close, and with it the drag that started there.
+    pub(crate) fn window_closes_drag(&mut self, window: WindowId) {
+        if self.drag.as_ref().is_some_and(|s| !s.external && s.source_window == window) {
+            self.cancel_drag();
         }
     }
 
@@ -897,6 +966,13 @@ impl App {
             let position =
                 self.window_frame(w).map_or(at, |f| Point { x: screen.x - f.origin.x, y: screen.y - f.origin.y });
             let local = self.local(node, position);
+            let action = if session.external {
+                self.backend.agreed_action(w, session.modifiers)
+            } else {
+                let tree = self.windows.get(&w).and_then(|w| w.tree.as_ref());
+                let target = tree.and_then(|t| t.drop_action(node, &session.item, session.slot.as_ref()));
+                Some(own_action(target, session.modifiers))
+            };
             let dropped = Dropped {
                 item: session.item.clone(),
                 position,
@@ -905,7 +981,7 @@ impl App {
                 slot: session.slot.clone(),
                 destination: self.destination(w, node, session.slot.as_ref()),
                 modifiers: session.modifiers,
-                action: session.external.then(|| self.backend.agreed_action(w, session.modifiers)).flatten(),
+                action,
             };
             if session.external {
                 let answer = DropAnswer::new(Some((self.events().clone(), w, self.external_drags)));

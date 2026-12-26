@@ -111,6 +111,10 @@ Without `takes_file_moves()` a drop on Linux and Windows is always a copy to the
 and hears after the drop that it has nothing to delete, whatever the answer. On macOS a target that
 moves shows it in any window, except while Option is held: AppKit then allows nothing but a copy.
 
+A drag of the app's own goes by the same keys, in every window: `e.action` is what the target's
+`drop_action` says, or else a copy with Control (Option on macOS) held at the release and a move
+without. On macOS, Option makes it a copy whatever the target says.
+
 Lists, source lists and tab strips take drops on their parts. A list's drop names the row under
 the pointer (see [virtualization](virtualization.md)). `source_list(..).drops_onto_rows()` lands
 a drag over the middle of an item on that item, with the item outlined and `slot.on` naming it;
@@ -133,7 +137,9 @@ comes back. What comes under a pointer at rest, because the folder opened or the
 does not open until the pointer has moved over eight points, though a drop does land on it. On a
 source list each row is its own stay, named in `e.slot`. A list's handler gets the row's key. A target
 never hears a drag of itself or of an element inside it. When the folder replaces the page the drag
-came from, the drag carries on from the window's pointer and still drops. On the GPUI backend a drag
+came from, the drag carries on from the window's pointer and still drops. A drag that started in the app
+ends with nothing dropped on Escape, on a release outside its windows, and when the window it started in
+closes or loses focus. On the GPUI backend a drag
 held within 30 points of the edge of a scroll view, a list or a source list scrolls it that way,
 sideways too.
 

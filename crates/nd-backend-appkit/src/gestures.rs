@@ -106,7 +106,15 @@ fn phase(phase: NSEventPhase) -> GesturePhase {
 }
 
 pub(crate) fn key_modifiers(event: &NSEvent) -> KeyModifiers {
-    let flags = event.modifierFlags();
+    modifiers_of(event.modifierFlags())
+}
+
+/// The keys held now. AppKit's dragging callbacks carry no event.
+pub(crate) fn held_modifiers() -> KeyModifiers {
+    modifiers_of(NSEvent::modifierFlags_class())
+}
+
+fn modifiers_of(flags: NSEventModifierFlags) -> KeyModifiers {
     KeyModifiers {
         shift: flags.contains(NSEventModifierFlags::Shift),
         control: flags.contains(NSEventModifierFlags::Control),

@@ -74,8 +74,8 @@ pub trait KeyRouter {
         false
     }
     /// The primary button moved held (`released` false) or went up, at `at` in window points
-    /// from the top left: `App::drag_pointer`.
-    fn drag_pointer(&self, _at: (f32, f32), _released: bool) {}
+    /// from the top left with `modifiers` held: `App::drag_pointer`.
+    fn drag_pointer(&self, _at: (f32, f32), _modifiers: nd_ui::KeyModifiers, _released: bool) {}
 }
 
 /// Run loop turns a focused view gets to join the window before nd gives up on it.
@@ -132,7 +132,7 @@ define_class!(
             unsafe { msg_send![super(self), sendEvent: event] }
             // After AppKit's own delivery, so a source still on screen reports first.
             if let Some((router, at)) = pointer {
-                router.drag_pointer(at, kind == NSEventType::LeftMouseUp);
+                router.drag_pointer(at, crate::gestures::key_modifiers(event), kind == NSEventType::LeftMouseUp);
             }
         }
 
@@ -330,7 +330,9 @@ impl NdWindow {
 
     fn nd_drag_over(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
         let at = self.drag_point(sender);
-        if self.router().is_some_and(|r| r.drag_over(Some(at))) { NSDragOperation::Move } else { NSDragOperation::None }
+        let Some(router) = self.router().filter(|r| r.drag_over(Some(at))) else { return NSDragOperation::None };
+        let action = router.drop_action().unwrap_or(nd_ui::DropAction::Move);
+        file_operation(Some(action), sender.draggingSourceOperationMask())
     }
 
     fn router(&self) -> Option<Rc<dyn KeyRouter>> {

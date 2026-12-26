@@ -1400,10 +1400,6 @@ fn row_drag_listener(drawn: &Rc<RefCell<Drawn>>, emit: &Emit, wake: &crate::back
                 let Drawn::Tree(t) = &mut *drawn.borrow_mut() else { return };
                 let Some(press) = t.press.as_mut() else { return };
                 if event.pressed_button != Some(MouseButton::Left) {
-                    if press.dragging {
-                        emit.emit(drag_source(&press.item, nd_ui::GesturePhase::Ended, press.at, &event.modifiers));
-                        wake(cx);
-                    }
                     t.press = None;
                     t.drop = None;
                     window.refresh();
@@ -1890,7 +1886,7 @@ pub(crate) struct RowPress {
     /// The press point's offset into its row, and the row's width.
     grab: gpui::Point<Pixels>,
     width: Pixels,
-    dragging: bool,
+    pub dragging: bool,
 }
 
 /// How far a press moves before it drags, as a window tab's does.
