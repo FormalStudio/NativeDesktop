@@ -90,9 +90,10 @@ scratch_fork() {
 # crates reaches the fast crates whole or not at all: one whose change to some fast crate does not
 # apply is left out of all of them. A fast crate that a patch of its own does not reach gets no
 # patch but its ports, as gpui-fast-windows 0.1.13 does with the vsync loop 0006 changes; its
-# directory is listed in <dir>/unpatched. nd-gpui/fast is opt-in and no app ships it.
+# directory is listed in <dir>/unpatched. patches/fast/left-out names the patches that no fast crate takes.
+# nd-gpui/fast is opt-in and no app ships it.
 fast_fork() {
-  local version=$1 rev tmp patch tree dirs dir pkg src
+  local version=$1 rev tmp patch dirs dir pkg src
   rev=$(get zed_rev)
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/nd-gpui-fast.XXXXXX")
   : >"$tmp/unpatched"
@@ -102,12 +103,10 @@ fast_fork() {
     # gpui-fast has its own frame recorder and Wayland composition. A port against the
     # published source is applied after the shared changes, independent of queue numbering.
     [ ! -f "$fork_dir/patches/fast/${patch#*-}" ] || continue
-    # A failed 3-way apply leaves unmerged entries that would block every later patch on those files.
-    tree=$(git -C "$tmp/zed" write-tree)
-    if ! git -C "$tmp/zed" apply --index --3way "$fork_dir/patches/$patch" >/dev/null 2>&1; then
-      git -C "$tmp/zed" read-tree --reset -u "$tree"
-      continue
-    fi
+    ! grep -qxF "${patch#*-}" "$fork_dir/patches/fast/left-out" || continue
+    # Whether a 3-way apply works can depend on the blobs the zed clone holds, so no failure is passed over.
+    git -C "$tmp/zed" apply --index --3way "$fork_dir/patches/$patch" >"$tmp/log" 2>&1 ||
+      { cat "$tmp/log" >&2; die "$patch does not apply for gpui-fast: give it a port in patches/fast, or name it in patches/fast/left-out"; }
     dirs=$(sed -n 's#^diff --git a/crates/\([^/]*\)/.*#\1#p' "$fork_dir/patches/$patch" | sort -u)
     for dir in $dirs; do
       pkg=$(fast_package_for "$dir")
