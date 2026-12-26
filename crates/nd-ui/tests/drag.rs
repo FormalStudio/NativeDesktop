@@ -1377,3 +1377,55 @@ fn a_drop_names_its_destination_and_what_was_agreed() {
         assert_eq!(take(&log), [says], "files that came after the release");
     }
 }
+
+/// A named folder in a named zone. Rows can be dragged onto either, and the folder is one.
+struct Shelf {
+    /// Whether the folder shows, and whether what it lies in does.
+    shows: (bool, bool),
+    log: Log,
+}
+
+impl Shelf {
+    fn open(shows: (bool, bool)) -> (TestApp, Log, WindowId) {
+        let mut cx = TestApp::new();
+        let log = Log::default();
+        let l = log.clone();
+        let handle = cx.open_window(SIZE, |_, cx| cx.new(|_| Shelf { shows, log: l }));
+        cx.backend_mut().set_window_frame(handle.id(), Rect::new(0., 0., 400., 300.));
+        (cx, log, handle.id())
+    }
+}
+
+impl Render for Shelf {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let target = |id: &'static str| {
+            let log = self.log.clone();
+            let d = div().id(id).w_full().accepts_drops(["row"]).drop_destination(id);
+            d.on_drop(move |_: &Dropped, _, _| log.borrow_mut().push(id.into()))
+        };
+        let mut folder = target("folder").h(px(100.)).draggable(DragItem::new("row", "folder"));
+        let mut around = div().w_full();
+        if !self.shows.0 {
+            folder = folder.invisible();
+        }
+        if !self.shows.1 {
+            around = around.invisible();
+        }
+        target("zone").h_full().child(around.child(folder))
+    }
+}
+
+/// A folder dragged within its own bounds is no target of that drag: what it lies in takes the drop,
+/// though the screen showed the folder on top.
+#[test]
+fn a_folder_let_go_on_itself_lands_in_what_it_lies_in() {
+    let (mut cx, log, w) = Shelf::open((true, true));
+    let (zone, folder) = (node(&cx, "zone"), node(&cx, "folder"));
+    drag(&mut cx, folder, GesturePhase::Began, 24., 20.);
+    drag(&mut cx, folder, GesturePhase::Changed, 40., 50.);
+    let painted = vec![painted(w, folder, "row", Some("folder")), painted(w, zone, "row", Some("zone"))];
+    cx.backend_mut().set_drop_release(DropRelease { painted, ..Default::default() });
+    drag(&mut cx, folder, GesturePhase::Ended, 40., 50.);
+    cx.drain_events();
+    assert_eq!(take(&log), ["zone"]);
+}
