@@ -246,17 +246,32 @@ pub const fn portal(interface: &'static str) -> Service {
     Service { name: PORTAL, path: PORTAL_PATH, interface }
 }
 
+/// The `handle_token` of one request to a portal. It is random, since who can guess it knows the path
+/// the answer comes on.
+pub struct RequestToken(String);
+
+impl RequestToken {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self(format!("nd_{}", zbus::Guid::generate()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Calls a portal's method that asks the user, whose options carry `token` as their `handle_token`,
 /// and waits for the answer: `None` when the user cancelled.
 pub async fn portal_request(
     conn: &Connection,
     interface: &'static str,
     method: &str,
-    token: &str,
+    token: &RequestToken,
     body: &(impl Serialize + DynamicType),
 ) -> Result<Option<HashMap<String, OwnedValue>>> {
     let me = conn.unique_name().map(|n| n.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
-    let path = format!("{PORTAL_PATH}/request/{me}/{token}");
+    let path = format!("{PORTAL_PATH}/request/{me}/{}", token.as_str());
     let responses = MatchRule::builder()
         .msg_type(Type::Signal)
         .sender(PORTAL)?

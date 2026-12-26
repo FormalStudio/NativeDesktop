@@ -72,6 +72,11 @@ serde_json = { workspace = true, optional = true }
 nd = { path = ".", features = ["audit", "preview"] }
 tempfile = "3"
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-protocols = { version = "0.32", features = ["server", "staging", "unstable"] }
+wayland-server = "0.31"
+zbus = { version = "5.19", features = ["bus-impl"] }
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 ndshell.workspace = true
 

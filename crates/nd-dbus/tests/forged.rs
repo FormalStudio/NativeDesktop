@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use forging_bus::{APP, BUS, ForgingBus, NO_OWNER, STRANGER, bus_answers, member, refuses, returns, signal};
 use futures_executor::block_on;
-use nd_dbus::{Heard, Service, ask, is_there, listen, owner, portal_request};
+use nd_dbus::{Heard, RequestToken, Service, ask, is_there, listen, owner, portal_request};
 use zbus::Connection;
 use zbus::message::Message;
 use zbus::zvariant::Value;
@@ -121,12 +121,13 @@ fn a_listener_hears_the_owners_alone() {
 #[test]
 fn only_the_portal_says_what_the_user_chose() {
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
-    let conn = connect(|call| {
+    let (token, other) = (RequestToken::new(), RequestToken::new());
+    assert_ne!(token.as_str(), other.as_str());
+    let path = format!("/org/freedesktop/portal/desktop/request/{}/{}", APP[1..].replace('.', "_"), token.as_str());
+    let conn = connect(move |call| {
         let mut messages = forged(call, &STRANGER);
         messages.extend(bus_answers(call, &[(PORTAL, OWNER)]));
         if member(call) == "Choose" {
-            let me = APP.trim_start_matches(':').replace('.', "_");
-            let path = format!("/org/freedesktop/portal/desktop/request/{me}/t1");
             let response = |from: &str, token: u32| {
                 let results = HashMap::from([("token", Value::from(token))]);
                 signal(from, &path, "org.freedesktop.portal.Request", "Response", &(0u32, results))
@@ -137,6 +138,6 @@ fn only_the_portal_says_what_the_user_chose() {
         }
         messages
     });
-    let results = block_on(portal_request(&conn, "org.freedesktop.portal.Test", "Choose", "t1", &())).unwrap();
+    let results = block_on(portal_request(&conn, "org.freedesktop.portal.Test", "Choose", &token, &())).unwrap();
     assert_eq!(u32::try_from(&results.expect("not cancelled")["token"]).unwrap(), 7);
 }
