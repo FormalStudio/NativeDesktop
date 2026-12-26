@@ -1377,3 +1377,86 @@ fn a_drop_names_its_destination_and_what_was_agreed() {
         assert_eq!(take(&log), [says], "files that came after the release");
     }
 }
+
+/// A named folder in a named zone. Rows can be dragged onto either, and the folder is one.
+struct Shelf {
+    /// Whether the folder shows, and whether what it lies in does.
+    shows: (bool, bool),
+    log: Log,
+}
+
+impl Shelf {
+    fn open(shows: (bool, bool)) -> (TestApp, Log, WindowId) {
+        let mut cx = TestApp::new();
+        let log = Log::default();
+        let l = log.clone();
+        let handle = cx.open_window(SIZE, |_, cx| cx.new(|_| Shelf { shows, log: l }));
+        cx.backend_mut().set_window_frame(handle.id(), Rect::new(0., 0., 400., 300.));
+        (cx, log, handle.id())
+    }
+}
+
+impl Render for Shelf {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let target = |id: &'static str| {
+            let log = self.log.clone();
+            let d = div().id(id).w_full().accepts_drops(["row"]).drop_destination(id);
+            d.on_drop(move |_: &Dropped, _, _| log.borrow_mut().push(id.into()))
+        };
+        let mut folder = target("folder").h(px(100.)).draggable(DragItem::new("row", "folder"));
+        let mut around = div().w_full();
+        if !self.shows.0 {
+            folder = folder.invisible();
+        }
+        if !self.shows.1 {
+            around = around.invisible();
+        }
+        target("zone").h_full().child(around.child(folder))
+    }
+}
+
+/// A folder dragged within its own bounds is no target of that drag: what it lies in takes the drop,
+/// though the screen showed the folder on top.
+#[test]
+fn a_folder_let_go_on_itself_lands_in_what_it_lies_in() {
+    let (mut cx, log, w) = Shelf::open((true, true));
+    let (zone, folder) = (node(&cx, "zone"), node(&cx, "folder"));
+    drag(&mut cx, folder, GesturePhase::Began, 24., 20.);
+    drag(&mut cx, folder, GesturePhase::Changed, 40., 50.);
+    let painted = vec![painted(w, folder, "row", Some("folder")), painted(w, zone, "row", Some("zone"))];
+    cx.backend_mut().set_drop_release(DropRelease { painted, ..Default::default() });
+    drag(&mut cx, folder, GesturePhase::Ended, 40., 50.);
+    cx.drain_events();
+    assert_eq!(take(&log), ["zone"]);
+}
+
+/// A target that is invisible, or lies in something that is, takes no drop, and the one under it does.
+#[test]
+fn an_invisible_target_takes_no_drop() {
+    let at = Point { x: 5., y: 50. };
+    for (shows, lands) in [((true, true), "folder"), ((false, true), "zone"), ((true, false), "zone")] {
+        let (mut cx, log, w) = Shelf::open(shows);
+        cx.begin_external_drag(w, DragItem::new("row", "x"));
+        cx.drag_moved(w, at);
+        assert!(cx.drag_released(w, at));
+        cx.drain_events();
+        assert_eq!(take(&log), [lands], "{shows:?}");
+    }
+}
+
+/// One that was marked on screen and is invisible by the time nd hears of the release takes no drop, nor
+/// does another in its place.
+#[test]
+fn a_marked_target_that_turned_invisible_takes_no_drop() {
+    let (mut cx, log, w) = Shelf::open((false, true));
+    let (zone, folder) = (node(&cx, "zone"), node(&cx, "folder"));
+    let at = Point { x: 5., y: 50. };
+    cx.begin_external_drag(w, DragItem::new("row", "x"));
+    cx.drag_moved(w, at);
+    let painted = vec![painted(w, folder, "row", Some("folder")), painted(w, zone, "row", Some("zone"))];
+    cx.backend_mut().set_drop_release(DropRelease { marked: Some((folder, None)), painted, ..Default::default() });
+    assert!(!cx.drag_released(w, at));
+    assert!(cx.drag_refused());
+    cx.drain_events();
+    assert!(take(&log).is_empty());
+}

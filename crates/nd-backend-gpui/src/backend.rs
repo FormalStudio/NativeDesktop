@@ -1256,6 +1256,11 @@ fn tab_ids(node: &Node) -> Option<Vec<nd_gpui::gpui::SharedString>> {
 }
 
 impl GpuiBackend {
+    /// How many drop targets are kept from the last paints of all windows. For tests.
+    pub fn drop_targets_held(&self) -> usize {
+        crate::occlusion::targets_held()
+    }
+
     /// What is outlined under a drag: an element or a list as a whole, or a list's row, a strip's tab
     /// or a source list's row by its index in there. For tests.
     pub fn drop_mark(&self) -> Option<(NodeId, Option<usize>)> {

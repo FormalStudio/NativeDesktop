@@ -523,6 +523,7 @@ impl Inner {
         });
         let weak = Rc::downgrade(self);
         let closed = cx.on_window_closed(move |cx, closed| {
+            crate::occlusion::forget(closed);
             let Some(inner) = weak.upgrade() else { return };
             let ids: Vec<WindowId> = inner
                 .windows

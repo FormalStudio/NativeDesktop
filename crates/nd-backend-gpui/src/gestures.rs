@@ -122,9 +122,11 @@ pub(crate) fn scrolls_itself(node: &Node) -> bool {
 /// A `visibility: Hidden` view keeps its box but shows nothing, and an inert one (on its way
 /// out) still shows; nothing in either is hit.
 pub(crate) fn hidden(node: &Node) -> bool {
-    node.props
-        .downcast_ref::<DivProps>()
-        .is_some_and(|d| d.inert || d.style.visibility == Some(gpui::Visibility::Hidden))
+    invisible(node) || node.props.downcast_ref::<DivProps>().is_some_and(|d| d.inert)
+}
+
+pub(crate) fn invisible(node: &Node) -> bool {
+    node.props.downcast_ref::<DivProps>().is_some_and(|d| d.style.visibility == Some(gpui::Visibility::Hidden))
 }
 
 pub(crate) fn in_hidden(nodes: &HashMap<NodeId, Node>, mut at: NodeId) -> bool {
