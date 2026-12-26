@@ -689,6 +689,7 @@ impl Inner {
             }
         }
         self.tell_drop_action(cx);
+        self.follow_drag_keys(cx);
         self.sync_windows(cx);
         // Those sent to the windows it just opened.
         self.window_commands(cx);
@@ -2025,6 +2026,40 @@ impl Inner {
         f: impl FnOnce(&crate::gestures::Gestures, crate::gestures::Tree<'_>) -> Vec<nd_gesture::Output>,
     ) {
         self.backend.gesture_input(id, window, cx, &self.wake(), f);
+    }
+
+    /// Starts looking at the keys held during a drag of the app's own. GPUI tells only the focused
+    /// element of a key that goes down or up, and nothing has to be focused, so each frame looks.
+    fn follow_drag_keys(self: &Rc<Self>, cx: &mut gpui::App) {
+        let from = self.app.try_borrow().ok().and_then(|app| app.drag_pointer_window());
+        let Some(id) = from.filter(|_| self.backend.drag_keys.get() != from) else { return };
+        let Some(handle) = self.backend.window_handle(id) else { return };
+        let _ = handle.update(cx, |_, window, _| {
+            self.backend.drag_keys.set(Some(id));
+            self.look_at_drag_keys(id, window.modifiers(), window);
+        });
+    }
+
+    /// `seen` are the keys the app knows of.
+    fn look_at_drag_keys(self: &Rc<Self>, id: WindowId, seen: gpui::Modifiers, window: &gpui::Window) {
+        let weak = Rc::downgrade(self);
+        window.on_next_frame(move |window, _| {
+            let Some(inner) = weak.upgrade() else { return };
+            if inner.backend.drag_keys.get() != Some(id) {
+                return;
+            }
+            if inner.app.try_borrow().ok().and_then(|app| app.drag_pointer_window()) != Some(id) {
+                inner.backend.drag_keys.set(None);
+                return;
+            }
+            let held = window.modifiers();
+            // The platform reports the keys of a drag it took over.
+            if held != seen && !inner.backend.handed_drag.get() {
+                let modifiers = crate::gestures::key_modifiers(&held);
+                inner.backend.defer(move |app| app.drag_keys_changed(modifiers));
+            }
+            inner.look_at_drag_keys(id, held, window);
+        });
     }
 
     /// The left button is up, though a drag of the app's own can still run: its release went where no

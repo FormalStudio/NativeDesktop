@@ -76,6 +76,8 @@ pub trait KeyRouter {
     /// The primary button moved held (`released` false) or went up, at `at` in window points
     /// from the top left with `modifiers` held: `App::drag_pointer`.
     fn drag_pointer(&self, _at: (f32, f32), _modifiers: nd_ui::KeyModifiers, _released: bool) {}
+    /// A modifier key went down or up: `App::drag_keys_changed`.
+    fn drag_keys(&self, _modifiers: nd_ui::KeyModifiers) {}
 }
 
 /// Run loop turns a focused view gets to join the window before nd gives up on it.
@@ -131,6 +133,11 @@ define_class!(
                 .map(|router| (router, self.event_point(event)));
             unsafe { msg_send![super(self), sendEvent: event] }
             // After AppKit's own delivery, so a source still on screen reports first.
+            if kind == NSEventType::FlagsChanged
+                && let Some(router) = self.router()
+            {
+                router.drag_keys(crate::gestures::key_modifiers(event));
+            }
             if let Some((router, at)) = pointer {
                 router.drag_pointer(at, crate::gestures::key_modifiers(event), kind == NSEventType::LeftMouseUp);
             }

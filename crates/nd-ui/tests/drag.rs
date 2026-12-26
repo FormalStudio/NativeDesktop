@@ -1467,11 +1467,13 @@ struct Opens {
     opened: bool,
     does: Option<DropAction>,
     log: Log,
+    /// What the folder hears while the drag is over it.
+    over: Log,
 }
 
 impl Render for Opens {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (log, does, me) = (self.log.clone(), self.does, cx.weak_entity());
+        let (log, does, me, over) = (self.log.clone(), self.does, cx.weak_entity(), self.over.clone());
         let card = div().id("card").w(px(80.)).h(px(60.)).draggable(DragItem::new("note", "card"));
         let folder = div()
             .id("folder")
@@ -1487,6 +1489,9 @@ impl Render for Opens {
                     this.opened = true;
                     cx.notify();
                 });
+            })
+            .on_drag_over(move |e: &DragOver, _, _| {
+                over.borrow_mut().push(format!("{:?}, copy key {}", e.phase, e.modifiers == copy_key(true)));
             })
             .on_drop(move |e: &Dropped, _, _| {
                 log.borrow_mut().push(format!("copy key {}, {:?}", e.modifiers == copy_key(true), e.action));
@@ -1514,7 +1519,9 @@ fn an_own_drag_drops_with_the_keys_of_its_release() {
         let log = Log::default();
         let l = log.clone();
         let mut cx = TestApp::new();
-        let w = cx.open_window(SIZE, move |_, cx| cx.new(|_| Opens { opened: false, does, log: l })).id();
+        let w = cx
+            .open_window(SIZE, move |_, cx| cx.new(|_| Opens { opened: false, does, log: l, over: Log::default() }))
+            .id();
         cx.backend_mut().set_window_frame(w, Rect::new(100., 50., 400., 300.));
         let (card, start, to) = (node(&cx, "card"), Point { x: 20., y: 20. }, Point { x: 240., y: 130. });
         let event = |phase, position, held| DragEvent {
@@ -1543,6 +1550,85 @@ fn an_own_drag_drops_with_the_keys_of_its_release() {
     }
 }
 
+/// What is under a drag of the app's own hears of a key at once, with the pointer still, whether its
+/// source is there or went as a folder opened.
+#[test]
+fn a_target_hears_the_keys_change_under_a_still_pointer() {
+    for springs in [false, true] {
+        let (log, over) = (Log::default(), Log::default());
+        let (l, o) = (log.clone(), over.clone());
+        let mut cx = TestApp::new();
+        let w =
+            cx.open_window(SIZE, move |_, cx| cx.new(|_| Opens { opened: false, does: None, log: l, over: o })).id();
+        cx.backend_mut().set_window_frame(w, Rect::new(100., 50., 400., 300.));
+        let card = node(&cx, "card");
+        assert_eq!(cx.drag_pointer_window(), None);
+        cx.drag_keys_changed(copy_key(true));
+        drag_from(&mut cx, card, GesturePhase::Began, ON_CARD, ON_CARD);
+        cx.drain_events();
+        cx.drag_keys_changed(copy_key(true));
+        cx.drain_events();
+        assert!(take(&over).is_empty(), "nothing is under the pointer");
+        drag_from(&mut cx, card, GesturePhase::Changed, ON_CARD, ON_FOLDER);
+        cx.drain_events();
+        assert_eq!(cx.drag_pointer_window(), Some(w));
+        if springs {
+            // A key does not start the folder's delay again.
+            frames(&mut cx, 0.4);
+            cx.drag_keys_changed(copy_key(true));
+            cx.drag_keys_changed(copy_key(false));
+            frames(&mut cx, 0.4);
+            assert!(!cx.backend().is_live(card), "the folder opened");
+        }
+        take(&over);
+        for held in [true, false, true] {
+            cx.drag_keys_changed(copy_key(held));
+            cx.drag_keys_changed(copy_key(held));
+            cx.drain_events();
+            assert_eq!(take(&over), [format!("Moved, copy key {held}")], "sprang open: {springs}");
+        }
+        cx.cancel_drag();
+        cx.drain_events();
+        take(&over);
+
+        cx.begin_external_drag(w, DragItem::new("note", "/a"));
+        cx.drag_moved(w, ON_FOLDER);
+        cx.drain_events();
+        take(&over);
+        cx.drag_keys_changed(copy_key(true));
+        cx.drain_events();
+        assert!(take(&over).is_empty(), "another app's drag brings its keys itself");
+        assert_eq!(cx.drag_pointer_window(), None);
+        assert!(take(&log).is_empty());
+    }
+}
+
+/// The platform still tells a list that went during its rows' drag that the drag is over.
+#[test]
+fn a_native_drag_ends_though_its_source_has_gone() {
+    let (mut cx, log, w, _, card) = over_folder(false);
+    let at = |phase, x, y| DragSource {
+        item: DragItem::new("note", "card"),
+        phase,
+        at: DragPoint::Screen(Point { x, y }),
+        native: true,
+        modifiers: KeyModifiers::default(),
+    };
+    cx.cancel_drag();
+    cx.emit(card, at(GesturePhase::Began, 120., 70.));
+    cx.drain_events();
+    cx.drag_moved(w, ON_FOLDER);
+    cx.drain_events();
+    frames(&mut cx, 1.);
+    assert!(!cx.backend().is_live(card), "the folder opened");
+    cx.drag_exited();
+    assert!(cx.is_dragging());
+    cx.emit(card, at(GesturePhase::Ended, 20., 900.));
+    cx.drain_events();
+    assert!(!cx.is_dragging());
+    assert!(take(&log).is_empty());
+}
+
 /// A drag of a card over a folder, which has sprung open and taken the card away or has not. The second
 /// window has a folder at the same place.
 fn over_folder(springs: bool) -> (TestApp, Log, WindowId, WindowId, NodeId) {
@@ -1550,7 +1636,11 @@ fn over_folder(springs: bool) -> (TestApp, Log, WindowId, WindowId, NodeId) {
     let mut cx = TestApp::new();
     let mut open = |x: f32| {
         let l = log.clone();
-        let w = cx.open_window(SIZE, move |_, cx| cx.new(|_| Opens { opened: false, does: None, log: l })).id();
+        let w = cx
+            .open_window(SIZE, move |_, cx| {
+                cx.new(|_| Opens { opened: false, does: None, log: l, over: Log::default() })
+            })
+            .id();
         cx.backend_mut().set_window_frame(w, Rect::new(x, 50., 400., 300.));
         w
     };

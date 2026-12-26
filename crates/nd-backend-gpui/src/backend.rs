@@ -173,6 +173,8 @@ pub struct GpuiBackend {
     /// The dragged rows' files went to the platform's drag when the pointer left the window: the
     /// release then happens in another app, and the platform says when it is over.
     pub(crate) handed_drag: Rc<Cell<bool>>,
+    /// The window whose frames look at the keys held during a drag of the app's own.
+    pub(crate) drag_keys: Rc<Cell<Option<WindowId>>>,
     /// Gesture recognition and scroll physics per window.
     pub(crate) gestures: crate::gestures::Gestures,
     /// Controls' fills fading between rest, hover and pressed.
@@ -286,6 +288,7 @@ impl GpuiBackend {
             menu_bar: Rc::default(),
             lists: Rc::default(),
             handed_drag: Rc::default(),
+            drag_keys: Rc::default(),
             gestures: crate::gestures::Gestures::default(),
             fades: nd_adwaita::Fades::default(),
             scrollbars: crate::scrollbar::Scrollbars::default(),

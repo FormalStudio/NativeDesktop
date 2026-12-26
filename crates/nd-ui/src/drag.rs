@@ -778,6 +778,23 @@ impl App {
         }
     }
 
+    /// The keys held during a drag of the app's own are `modifiers` now, though its pointer did not
+    /// move: the target under it hears [`DragOver`] with them. The keys of a drag the backend owns
+    /// come with its pointer.
+    pub fn drag_keys_changed(&mut self, modifiers: KeyModifiers) {
+        let own = self.drag.as_mut().filter(|s| !s.external && !s.native && s.modifiers != modifiers);
+        let Some(session) = own else { return };
+        session.modifiers = modifiers;
+        let last = session.last;
+        let hit = last.and_then(|(w, at)| self.target_at(w, at).map(|(n, local)| (w, n, at, local)));
+        self.hover(hit, Look::Still);
+    }
+
+    /// The window whose pointer carries a drag of the app's own; `None` while the backend owns it.
+    pub fn drag_pointer_window(&self) -> Option<WindowId> {
+        self.drag.as_ref().filter(|s| !s.external && !s.native).map(|s| s.source_window)
+    }
+
     /// Whether the source of the running drag has left the tree, so that nothing of it reports the drag.
     fn source_gone(&self) -> bool {
         self.drag.as_ref().is_some_and(|s| {

@@ -113,7 +113,8 @@ moves shows it in any window, except while Option is held: AppKit then allows no
 
 A drag of the app's own goes by the same keys, in every window: `e.action` is what the target's
 `drop_action` says, or else a copy with Control (Option on macOS) held at the release and a move
-without. On macOS, Option makes it a copy whatever the target says.
+without. On macOS, Option makes it a copy whatever the target says. A key that goes down or up while
+the pointer is still reaches `.on_drag_over` at once, so what the target shows can follow it.
 
 Lists, source lists and tab strips take drops on their parts. A list's drop names the row under
 the pointer (see [virtualization](virtualization.md)). `source_list(..).drops_onto_rows()` lands

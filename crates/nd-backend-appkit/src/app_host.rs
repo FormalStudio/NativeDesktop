@@ -238,6 +238,10 @@ struct AppRouter {
 }
 
 impl AppRouter {
+    fn dragging(&self) -> bool {
+        self.host.upgrade().is_some_and(|h| h.app.try_borrow().is_ok_and(|a| a.is_dragging()))
+    }
+
     /// Runs a step of a drag AppKit's dragging session drives, with what the session queued
     /// before it (its start) delivered first, and draws the frame it changed: the session's
     /// tracking loop keeps the display clock from ticking the app.
@@ -350,9 +354,17 @@ impl KeyRouter for AppRouter {
         })
     }
 
+    fn drag_keys(&self, modifiers: nd_ui::KeyModifiers) {
+        if self.dragging() {
+            self.drag(|app, _| {
+                app.drag_keys_changed(modifiers);
+                false
+            });
+        }
+    }
+
     fn drag_pointer(&self, at: (f32, f32), modifiers: nd_ui::KeyModifiers, released: bool) {
-        let dragging = self.host.upgrade().is_some_and(|h| h.app.try_borrow().is_ok_and(|a| a.is_dragging()));
-        if dragging {
+        if self.dragging() {
             self.drag(|app, window| {
                 app.drag_pointer(window, nd_core::Point { x: at.0, y: at.1 }, modifiers, released);
                 false

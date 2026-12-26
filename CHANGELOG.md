@@ -179,10 +179,15 @@ and the one it moves to.
   is `Copy` or `Move` for these drags too, no longer `None`. On AppKit, a list or source list row can
   be dropped with Option held. `App::drag_pointer` takes the keys.
 
+- A target under a drag of the app's own hears `DragOver` when a modifier key goes down or up and the
+  pointer is still, so it no longer shows a move for what will be a copy. Backends report the key with
+  `App::drag_keys_changed`.
+
 - A drag of the app's own ends when its button goes up, wherever the pointer is, and when its window
   loses focus or closes. One let go outside the window after a folder sprang open went on, and the next
   click dropped the files on what was clicked. Backends end one with `App::own_drag` and
-  `App::end_drag`, and report a window that lost focus with `App::window_deactivated`.
+  `App::end_drag`, and report a window that lost focus with `App::window_deactivated`. A drag whose files
+  the platform carries ends with the platform's.
 
 - Files dragged over a target on macOS whose `drop_action` is a move show a move, no longer a copy.
 
