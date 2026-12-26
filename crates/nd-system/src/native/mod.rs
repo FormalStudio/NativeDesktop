@@ -8,7 +8,7 @@ mod desktop;
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(windows)]
 mod notify_rust;
 #[cfg(target_arch = "wasm32")]
 mod web;

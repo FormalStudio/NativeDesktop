@@ -54,10 +54,13 @@ blocking = "=1.6.2"
 gpui_wgpu.workspace = true
 ndshell.workspace = true
 raw-window-handle = "0.6"
+serde.workspace = true
+tempfile = "3"
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["server", "staging", "unstable"] }
 wayland-server = "0.31"
 x11rb = "0.13"
+zbus = { version = "5.19", features = ["bus-impl"] }
 
 [[test]]
 name = "wayland"

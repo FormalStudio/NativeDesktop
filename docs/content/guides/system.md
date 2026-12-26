@@ -55,7 +55,7 @@ process showed.
 <!-- docs:snippet examples/system/src/lib.rs#notify -->
 
 On macOS, notifications need a bundled, signed app. An unbundled binary gets a clear error,
-because macOS 27 returns no legacy notification center. Linux and Windows use `notify-rust`.
+because macOS 27 returns no legacy notification center.
 
 For work that goes on for a while, such as a download, show a
 [live activity](live-activities.md) instead of one notification after another.

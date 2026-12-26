@@ -3,32 +3,30 @@
 //! that leaves the bus has its preview closed.
 //!
 //! Everything the bus delivers is read in one stream, in the order it was sent. So what the viewer
-//! said before it answered a call was about the files before that call. Anyone on the bus can send
-//! this connection a message that looks like an answer, so only the owner of the viewer's name
-//! counts, and the bus itself.
+//! said before it answered a call was about the files before that call.
 
 use std::collections::HashMap;
 use std::future::{Future as _, poll_fn};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError, mpsc as std_mpsc};
+use std::sync::{Mutex, PoisonError, mpsc as std_mpsc};
 use std::task::Poll;
 use std::time::Duration;
 
 use async_io::Timer;
 use futures_channel::mpsc;
 use futures_core::Stream;
+use nd_dbus::{Heard, Listener};
+use zbus::Connection;
 use zbus::message::{Flags, Message, Type};
 use zbus::zvariant::Value;
-use zbus::{Connection, MatchRule, MessageStream};
 
 use crate::xbel::file_uri;
 
 const NAME: &str = "org.dwerg.FilePreview";
 const PATH: &str = "/org/dwerg/FilePreview";
 const INTERFACE: &str = "org.dwerg.FilePreview1";
-const BUS: &str = "org.freedesktop.DBus";
 
 /// The most files the viewer takes in one call.
 const MOST: usize = 10_000;
@@ -131,49 +129,7 @@ struct Showing {
 
 struct Bus {
     conn: Connection,
-    messages: mpsc::UnboundedReceiver<Message>,
-    /// Stops with the connection.
-    _reader: zbus::Task<()>,
-}
-
-/// Who has the viewer's name, `Some(None)` for nobody, and `None` until the bus has said.
-type Owner = Arc<Mutex<Option<Option<String>>>>;
-
-/// Hands on the messages that count. It runs beside the calls: a stream that fills up holds back
-/// everything the bus sends, so the answer that a call waits for would not come either.
-async fn read(mut stream: MessageStream, owner: Owner, messages: mpsc::UnboundedSender<Message>) {
-    while let Some(message) = poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await {
-        let Ok(message) = message else { continue };
-        if counts(&owner, &message) && messages.unbounded_send(message).is_err() {
-            return;
-        }
-    }
-}
-
-/// Whether the message is from the viewer, or the bus says something of the viewer.
-fn counts(owner: &Owner, message: &Message) -> bool {
-    let header = message.header();
-    let Some(sender) = header.sender() else { return false };
-    let mut owner = owner.lock().unwrap_or_else(PoisonError::into_inner);
-    if *sender != BUS {
-        return matches!(&*owner, Some(Some(owner)) if owner == sender.as_str());
-    }
-    match message.message_type() {
-        Type::Error => true,
-        Type::Signal => {
-            let Some((_, new)) = owner_change(message) else { return false };
-            *owner = Some(Some(new).filter(|new| !new.is_empty()));
-            true
-        }
-        _ => false,
-    }
-}
-
-/// Who had the viewer's name and who has it now, empty for nobody.
-fn owner_change(signal: &Message) -> Option<(String, String)> {
-    signal.header().member().filter(|m| m.as_str() == "NameOwnerChanged")?;
-    let (name, old, new) = signal.body().deserialize::<(String, String, String)>().ok()?;
-    (name == NAME).then_some((old, new))
+    listener: Listener,
 }
 
 #[derive(Default)]
@@ -184,7 +140,7 @@ struct Worker {
 
 enum Next {
     Command(Option<Command>),
-    Message(Message),
+    Heard(Heard),
     /// The viewer has not taken the files in time.
     Late,
     /// The bus closed the connection.
@@ -194,37 +150,16 @@ enum Next {
 impl Bus {
     async fn connect() -> zbus::Result<Self> {
         let conn = zbus::connection::Builder::session()?.method_timeout(BUS_ANSWERS).build().await?;
-        let (tx, messages) = mpsc::unbounded();
-        let owner = Owner::default();
-        let reader = read(MessageStream::from(&conn), owner.clone(), tx);
-        let reader = conn.executor().spawn(reader, "nd file preview messages");
-        let changes = MatchRule::builder()
-            .msg_type(Type::Signal)
-            .sender(BUS)?
-            .interface(BUS)?
-            .member("NameOwnerChanged")?
-            .add_arg(NAME)?
-            .build();
-        let bus = zbus::fdo::DBusProxy::new(&conn).await?;
-        bus.add_match_rule(changes).await?;
-        let now = match bus.get_name_owner(NAME.try_into()?).await {
-            Ok(owner) => Some(owner.to_string()),
-            Err(zbus::fdo::Error::NameHasNoOwner(_)) => None,
-            Err(e) => return Err(e.into()),
-        };
-        // A change that the reader has seen by now is as new or newer.
-        owner.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(now);
-        Ok(Self { conn, messages, _reader: reader })
+        let listener = nd_dbus::listen(&conn, &[NAME], &[]).await?;
+        Ok(Self { conn, listener })
     }
 
     /// Whether the viewer runs, or can be started.
     async fn has_viewer(&self) -> zbus::Result<bool> {
-        let bus = zbus::fdo::DBusProxy::new(&self.conn).await?;
-        Ok(bus.name_has_owner(NAME.try_into()?).await?
-            || bus.list_activatable_names().await?.iter().any(|name| name.as_str() == NAME))
+        nd_dbus::is_there(&self.conn, NAME).await
     }
 
-    /// Sends the call and leaves its answer to the stream.
+    /// Sends the call and leaves its answer to the listener.
     async fn show(&self, request: &Request, first: usize) -> zbus::Result<NonZeroU32> {
         let files = &request.files[first..(first + MOST).min(request.files.len())];
         let uris: Vec<String> = files.iter().map(|path| file_uri(path)).collect();
@@ -245,10 +180,11 @@ impl Bus {
         Ok(call.primary_header().serial_num())
     }
 
-    /// Asks a viewer that runs to close this app's files, and starts none.
-    async fn close(&self) -> zbus::Result<()> {
+    /// Asks a viewer that runs to close this app's files, and starts none. `viewer` is its name, or
+    /// the unique name of one that may have lost that.
+    async fn close(&self, viewer: &str) -> zbus::Result<()> {
         let call = Message::method_call(PATH, "Close")?
-            .destination(NAME)?
+            .destination(viewer)?
             .interface(INTERFACE)?
             .with_flags(Flags::NoReplyExpected)?
             .with_flags(Flags::NoAutoStart)?
@@ -263,7 +199,8 @@ impl Worker {
             match next(&mut commands, self.bus.as_mut(), self.showing.as_mut()).await {
                 Next::Command(None) => return,
                 Next::Command(Some(command)) => self.command(command).await,
-                Next::Message(message) => self.message(&message).await,
+                Next::Heard(Heard::Message { message, .. }) => self.message(&message).await,
+                Next::Heard(Heard::Owner { old, .. }) => self.changed(old).await,
                 Next::Late => {
                     if let Some(hear) = self.showing.as_mut().and_then(|s| s.hear.take()) {
                         hear(Event::NoViewer);
@@ -313,16 +250,29 @@ impl Worker {
             }
             Command::Close => {
                 if self.showing.take().is_some() {
-                    self.close().await;
+                    self.close(NAME).await;
                 }
             }
         }
     }
 
-    async fn close(&self) {
+    async fn close(&self, viewer: &str) {
         if let Some(bus) = &self.bus {
-            let _ = bus.close().await;
+            let _ = bus.close(viewer).await;
         }
+    }
+
+    /// The viewer's name is another's now, or nobody's. One that lost it may still run, and show the
+    /// files or be about to.
+    async fn changed(&mut self, old: Option<String>) {
+        let (Some(old), Some(showing)) = (old, &self.showing) else { return };
+        match &showing.viewer {
+            Some(viewer) if *viewer == old => self.over(Event::Closed),
+            Some(_) => return,
+            // Whether the call reached this one or the next is for the answer to say.
+            None => {}
+        }
+        self.close(&old).await;
     }
 
     async fn message(&mut self, message: &Message) {
@@ -334,18 +284,13 @@ impl Worker {
                 showing.viewer = sender.map(str::to_owned);
                 if showing.hear.is_none() {
                     self.showing = None;
-                    self.close().await;
+                    self.close(NAME).await;
                 }
             }
             Type::Error if header.reply_serial() == Some(showing.call) => {
                 self.over(Event::NoViewer);
                 // One that refused these files still shows those before them.
-                self.close().await;
-            }
-            Type::Signal if sender == Some(BUS) => {
-                if owner_change(message).is_some_and(|(old, _)| showing.viewer == Some(old)) {
-                    self.over(Event::Closed);
-                }
+                self.close(NAME).await;
             }
             Type::Signal
                 if sender.is_some()
@@ -383,9 +328,9 @@ async fn next(
 ) -> Next {
     poll_fn(|cx| {
         if let Some(bus) = &mut bus
-            && let Poll::Ready(message) = Pin::new(&mut bus.messages).poll_next(cx)
+            && let Poll::Ready(heard) = bus.listener.poll_next(cx)
         {
-            return Poll::Ready(message.map_or(Next::Disconnected, Next::Message));
+            return Poll::Ready(heard.map_or(Next::Disconnected, Next::Heard));
         }
         if let Poll::Ready(command) = Pin::new(&mut *commands).poll_next(cx) {
             return Poll::Ready(Next::Command(command));

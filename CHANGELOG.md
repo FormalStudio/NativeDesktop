@@ -21,6 +21,9 @@ and the one it moves to.
   What takes them copies them, unless the element has `.gives_file_moves()`.
   `WindowOptions::activated_by` opens a window with an activation token from another program, and
   `App::on_window_closed` runs once a window is gone, while its `Subscription` is kept.
+- On Linux, an app hears only the program it asked over D-Bus. Another program on the session bus
+  could answer in its place: click a notification, confirm a print dialog, or say which files were
+  dropped.
 - Files from strangers can't take an app down through its pictures or `nd::preview`. Every picture,
   PDF, font, archive, song tag and text is read in a helper process with a memory limit, a deadline
   and a sandbox: it opens no file, reaches no network and starts no program. The helper is the

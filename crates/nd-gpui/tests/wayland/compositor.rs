@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::AsFd as _;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
@@ -85,6 +86,8 @@ struct Log {
     finished: Option<DndAction>,
     /// What the client lets be done with each drag of its own.
     given: Vec<DndAction>,
+    /// The types the client offered its newest data in.
+    types: Vec<String>,
 }
 
 /// What the client asked for to have a window opened over another's. Surfaces are protocol ids.
@@ -126,6 +129,8 @@ struct State {
     withhold: bool,
     serial: u32,
     data_devices: Vec<WlDataDevice>,
+    /// The client's newest data.
+    source: Option<WlDataSource>,
     drag: Option<Drag>,
     /// Control is held.
     control: bool,
@@ -259,6 +264,27 @@ impl Compositor {
     /// What the client let be done with each drag it started.
     pub fn given(&self) -> Vec<DndAction> {
         self.log.lock().expect("log").given.clone()
+    }
+
+    /// The types the client offered its newest data in.
+    pub fn types(&self) -> Vec<String> {
+        self.log.lock().expect("log").types.clone()
+    }
+
+    /// Asks the client for its newest data, which comes once the client has written all of it.
+    pub fn ask(&self, mime_type: &str) -> mpsc::Receiver<String> {
+        let (tx, rx) = mpsc::channel();
+        let mime_type = mime_type.to_string();
+        self.command(move |state| {
+            let (mut read, write) = std::io::pipe().expect("a pipe");
+            state.source.as_ref().expect("data").send(mime_type, write.as_fd());
+            std::thread::spawn(move || {
+                let mut data = String::new();
+                read.read_to_string(&mut data).expect("text");
+                let _ = tx.send(data);
+            });
+        });
+        rx
     }
 
     /// Does something with a finger on the newest toplevel. Its id is that of the finger before.
@@ -549,7 +575,10 @@ requests! {
         _ => {}
     };
     WlDataDeviceManager, () => |state, _manager, request, _data, init| match request {
-        wl_data_device_manager::Request::CreateDataSource { id } => drop(init.init(id, ())),
+        wl_data_device_manager::Request::CreateDataSource { id } => {
+            state.source = Some(init.init(id, ()));
+            state.log.lock().expect("log").types.clear();
+        }
         wl_data_device_manager::Request::GetDataDevice { id, .. } => state.data_devices.push(init.init(id, ())),
         _ => {}
     };
@@ -622,10 +651,12 @@ impl Dispatch<WlBuffer, BufferData> for State {
 
 requests! {
     WlDataDevice, () => |_state, _device, _request, _data, _init| {};
-    WlDataSource, () => |state, _source, request, _data, _init| {
-        if let wl_data_source::Request::SetActions { dnd_actions } = request {
+    WlDataSource, () => |state, _source, request, _data, _init| match request {
+        wl_data_source::Request::Offer { mime_type } => state.log.lock().expect("log").types.push(mime_type),
+        wl_data_source::Request::SetActions { dnd_actions } => {
             state.log.lock().expect("log").given.push(dnd_actions.into_result().expect("known actions"));
         }
+        _ => {}
     };
     WlRegion, () => |_state, _region, _request, _data, _init| {};
     WlCallback, () => |_state, _callback, _request, _data, _init| {};

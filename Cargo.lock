@@ -5281,6 +5281,7 @@ dependencies = [
  "nd-backend-gpui",
  "nd-components",
  "nd-core",
+ "nd-dbus",
  "nd-gpui",
  "nd-ui",
  "nd-webview",
@@ -5397,6 +5398,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "nd-dbus"
+version = "0.6.1"
+dependencies = [
+ "async-io",
+ "futures-channel",
+ "futures-core",
+ "futures-executor",
+ "serde",
+ "tempfile",
+ "zbus",
+]
+
+[[package]]
 name = "nd-diag"
 version = "0.6.1"
 dependencies = [
@@ -5482,11 +5496,14 @@ dependencies = [
  "gpui-pre-wgpu",
  "ndshell",
  "raw-window-handle",
+ "serde",
  "taffy",
+ "tempfile",
  "wayland-client",
  "wayland-protocols",
  "wayland-server",
  "x11rb",
+ "zbus",
 ]
 
 [[package]]
@@ -5562,6 +5579,7 @@ dependencies = [
  "nd-backend-gpui",
  "nd-cef",
  "nd-core",
+ "nd-dbus",
  "nd-gpui",
  "nd-icons",
  "nd-test",
@@ -5570,7 +5588,9 @@ dependencies = [
  "nd-virtual",
  "ndshell",
  "notify",
+ "serde",
  "svgtypes",
+ "tempfile",
  "zbus",
 ]
 
@@ -5693,6 +5713,7 @@ dependencies = [
  "libloading 0.8.9",
  "mpris-server",
  "nd-core",
+ "nd-dbus",
  "nd-icons",
  "nd-media",
  "ndshell",

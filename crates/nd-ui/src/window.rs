@@ -41,7 +41,7 @@ pub enum WindowKind {
 }
 
 /// What to open. Window frames persist by `id` (5.3).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct WindowOptions {
     pub id: SharedString,
     pub title: Option<SharedString>,
@@ -76,6 +76,44 @@ pub struct WindowOptions {
     /// Kept out of screen shares and recordings, where the system can;
     /// [`App::set_window_private`] says whether it does.
     pub private: bool,
+}
+
+impl std::fmt::Debug for WindowOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            id,
+            title,
+            size,
+            min_size,
+            titlebar,
+            kind,
+            tab_group,
+            activate,
+            origin,
+            parent,
+            activation_token,
+            modal,
+            takes_file_moves,
+            private,
+        } = self;
+        f.debug_struct("WindowOptions")
+            .field("id", id)
+            .field("title", title)
+            .field("size", size)
+            .field("min_size", min_size)
+            .field("titlebar", titlebar)
+            .field("kind", kind)
+            .field("tab_group", tab_group)
+            .field("activate", activate)
+            .field("origin", origin)
+            .field("parent", parent)
+            // Who has the token can take the focus.
+            .field("activation_token", &activation_token.as_ref().map(|_| ".."))
+            .field("modal", modal)
+            .field("takes_file_moves", takes_file_moves)
+            .field("private", private)
+            .finish()
+    }
 }
 
 /// What a window looks like to a screen share or a recording, from [`App::set_window_private`].

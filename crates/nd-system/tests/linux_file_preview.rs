@@ -79,7 +79,7 @@ impl Viewer {
         connection::Builder::session()
             .and_then(|b| b.serve_at(PATH, self.clone()))
             .and_then(|b| b.name(NAME))
-            .and_then(|b| b.build())
+            .and_then(|b| b.allow_name_replacements(true).replace_existing_names(true).build())
             .unwrap()
     }
 
@@ -290,21 +290,40 @@ fn files_go_to_the_desktops_viewer_and_only_it_is_heard() {
     }
     *viewer.takes.lock().unwrap() = Duration::ZERO;
 
-    // Messages nobody asked for keep nothing back, while they come and after.
-    let junk = |to: UniqueName<'static>| {
+    // Messages nobody asked for keep nothing back, while they come and after. Each round brings many
+    // times what a stream holds, and ends once the client has read them: without that bound the bus
+    // would queue ever more for a client that reads slower than the stranger writes.
+    let batches = Arc::new(AtomicU32::new(0));
+    let left = batches.clone();
+    let junk = move |to: UniqueName<'static>| {
+        if left.load(Ordering::SeqCst) == 0 {
+            return Vec::new();
+        }
+        left.fetch_sub(1, Ordering::SeqCst);
         let one = Message::signal("/a", "a.b", "C").unwrap().destination(to).unwrap().build(&()).unwrap();
         vec![one; 200]
     };
     let flood = Forger::start(&app, junk);
+    // `available` gives up after a second, which a busy machine can take for one answer.
+    let soon_available = || {
+        let started = Instant::now();
+        while !available() {
+            assert!(started.elapsed() < Duration::from_secs(10), "the client is stuck");
+        }
+    };
     for _ in 0..20 {
-        assert!(available());
+        batches.store(5, Ordering::SeqCst);
+        soon_available();
         let events = ask(two());
         viewer.shown(2, "/0%20%C3%BC.png", 0);
         signal(&server, Some(&app), "Moved", 1);
         assert_eq!(heard(&events), Event::Moved(1));
+        while batches.load(Ordering::SeqCst) > 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     drop(flood);
-    assert!(available());
+    soon_available();
 
     // One that hangs is none, and what it opens in the end is closed.
     *viewer.takes.lock().unwrap() = Duration::from_secs(8);
@@ -314,6 +333,30 @@ fn files_go_to_the_desktops_viewer_and_only_it_is_heard() {
     viewer.shown(2, "/0%20%C3%BC.png", 0);
     assert!(matches!(viewer.next(), Call::Close { sender } if sender == app));
     hears_nothing(&events);
+
+    // One that loses the name while it takes the files opens them all the same, and is told to close.
+    *viewer.takes.lock().unwrap() = Duration::from_secs(1);
+    viewer.asked.store(0, Ordering::SeqCst);
+    let events = ask(two());
+    let started = Instant::now();
+    while viewer.asked.load(Ordering::SeqCst) == 0 {
+        assert!(started.elapsed() < Duration::from_secs(10), "the viewer was not asked");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let successor = Viewer::default();
+    let taken_over = successor.serve();
+    viewer.shown(2, "/0%20%C3%BC.png", 0);
+    assert!(matches!(viewer.next(), Call::Close { sender } if sender == app));
+    assert_eq!(heard(&events), Event::NoViewer);
+
+    // So is one that loses it while it shows them.
+    let events = ask(two());
+    successor.shown(2, "/0%20%C3%BC.png", 0);
+    signal(&taken_over, Some(&app), "Moved", 1);
+    assert_eq!(heard(&events), Event::Moved(1));
+    let _last = Viewer::default().serve();
+    assert_eq!(heard(&events), Event::Closed);
+    assert!(matches!(successor.next(), Call::Close { sender } if sender == app));
 }
 
 #[test]

@@ -562,6 +562,12 @@ fn bounds_of_counts_from_the_window_and_only_for_what_is_mounted() {
 }
 
 #[test]
+fn window_options_do_not_print_their_token() {
+    let printed = format!("{:?}", WindowOptions::main("a").activated_by("secret"));
+    assert!(printed.contains("activation_token: Some(\"..\")") && !printed.contains("secret"), "{printed}");
+}
+
+#[test]
 fn a_closed_window_calls_those_who_still_listen() {
     let mut cx = TestApp::new();
     let window = cx.open_window(WINDOW, |_, cx| cx.new(|_| Named)).id();
