@@ -29,10 +29,11 @@ and the one it moves to.
   answered, which is tried again when the picture comes back on screen, and `FetchError::Refused` for
   the rest. `Wanted` says whether anyone still waits for the picture, for a long download to stop.
 - A picture's download gives up on a server that is silent for 20 seconds. Outside the web it also stops
-  when its picture is no longer wanted, takes at most two connections to one host, and no longer holds
-  up pictures from files and memory.
-- nd now needs `ureq` 3.5. An app with `nd-cef` and a lock file of its own needs `download-cef` 3.0.1
-  with it (`cargo update -p download-cef`), or the build fails wherever CEF is not on disk yet.
+  when its picture is no longer wanted, takes at most three connections to one host, and no longer holds
+  up pictures from files, memory and hosts that do answer.
+- nd now needs `ureq` from 3.5.2 up to, not including, 3.7. An app with `nd-cef` and a lock file of its
+  own needs `download-cef` 3.0.1 with it (`cargo update -p download-cef`), or the build fails wherever
+  CEF is not on disk yet.
 - A local video or song plays on Linux only with GStreamer's plugins for common formats, up to 8192
   by 4352 pixels. Game music, MIDI, Theora, ProRes, WMV and the like no longer play from a file; a
   URL still takes any plugin. Subtitles inside a local file are not drawn, and a file with more than

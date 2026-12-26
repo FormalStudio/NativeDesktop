@@ -28,7 +28,7 @@
 //!   percent-encoded) are bytes. A request with a tint fills every pixel with the tint's colour
 //!   and keeps the pixel's alpha, for monochrome icons in a token colour.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -609,6 +609,78 @@ impl Drop for Limit {
     }
 }
 
+/// The fetches a browser has under way with one host over HTTP/1.1. The others wait inside it, and the
+/// page is not told.
+#[cfg(target_arch = "wasm32")]
+const PER_HOST: usize = 6;
+
+/// A fetch of the page. Its limits start when it is one of the first [`PER_HOST`] of its host, since
+/// one that waits in the browser looks like a silent server.
+#[cfg(target_arch = "wasm32")]
+struct Sent {
+    host: String,
+    window: web_sys::Window,
+    abort: web_sys::AbortController,
+    began: std::cell::Cell<Option<Instant>>,
+    limits: std::cell::RefCell<[Option<Limit>; 2]>,
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    /// In the order the browser was asked.
+    static SENT: std::cell::RefCell<Vec<std::rc::Rc<Sent>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Sent {
+    /// What came in shows that it is under way, whatever its place.
+    fn hear(&self) {
+        let limit = |after| Limit::new(&self.window, &self.abort, after);
+        let [whole, silence] = &mut *self.limits.borrow_mut();
+        if self.began.get().is_none() {
+            self.began.set(Some(Instant::now()));
+            *whole = limit(PATIENCE.whole);
+        }
+        *silence = limit(PATIENCE.silence);
+    }
+
+    fn was_silent(&self) -> bool {
+        self.abort.signal().aborted() && self.began.get().is_some_and(|began| began.elapsed() < PATIENCE.whole)
+    }
+}
+
+/// The place of a fetch in [`SENT`], for as long as it takes.
+#[cfg(target_arch = "wasm32")]
+struct Turn(std::rc::Rc<Sent>);
+
+#[cfg(target_arch = "wasm32")]
+impl Turn {
+    fn new(url: &str, window: &web_sys::Window, abort: web_sys::AbortController) -> Self {
+        let host = window.location().href().and_then(|page| web_sys::Url::new_with_base(url, &page));
+        let host = host.map(|url| url.host()).unwrap_or_default();
+        let (window, began, limits) = (window.clone(), Default::default(), Default::default());
+        let sent = std::rc::Rc::new(Sent { host, window, abort, began, limits });
+        SENT.with_borrow_mut(|all| all.push(sent.clone()));
+        Self::start(&sent.host);
+        Self(sent)
+    }
+
+    fn start(host: &str) {
+        SENT.with_borrow(|all| {
+            let first = all.iter().filter(|sent| sent.host == host).take(PER_HOST);
+            first.filter(|sent| sent.began.get().is_none()).for_each(|sent| sent.hear());
+        });
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for Turn {
+    fn drop(&mut self) {
+        SENT.with_borrow_mut(|all| all.retain(|sent| !std::rc::Rc::ptr_eq(sent, &self.0)));
+        Self::start(&self.0.host);
+    }
+}
+
 /// `fetch(url)` in the page, resolved against the page's own URL.
 #[cfg(target_arch = "wasm32")]
 async fn web_fetch(url: &str) -> Result<Vec<u8>, FetchError> {
@@ -620,9 +692,7 @@ async fn web_fetch(url: &str) -> Result<Vec<u8>, FetchError> {
     let abort = web_sys::AbortController::new().map_err(|e| refused(format!("{e:?}")))?;
     let init = web_sys::RequestInit::new();
     init.set_signal(Some(&abort.signal()));
-    let began = Instant::now();
-    let _whole = Limit::new(&window, &abort, PATIENCE.whole);
-    let mut silence = Limit::new(&window, &abort, PATIENCE.silence);
+    let turn = Turn::new(url, &window, abort.clone());
     let response = JsFuture::from(window.fetch_with_str_and_init(url, &init)).await.map_err(no_answer)?;
     let response: web_sys::Response = response.dyn_into().map_err(|_| refused("not a Response".into()))?;
     if !response.ok() {
@@ -633,13 +703,11 @@ async fn web_fetch(url: &str) -> Result<Vec<u8>, FetchError> {
     let Some(body) = response.body() else { return Ok(bytes) };
     let body: web_sys::ReadableStreamDefaultReader = body.get_reader().unchecked_into();
     loop {
-        drop(silence.take());
-        silence = Limit::new(&window, &abort, PATIENCE.silence);
+        turn.0.hear();
         // As outside the page: silence is no answer, and a body that is cut off or takes too long is.
-        let part = JsFuture::from(body.read()).await.map_err(|e| {
-            let was_silent = abort.signal().aborted() && began.elapsed() < PATIENCE.whole;
-            if was_silent { no_answer(e) } else { refused(format!("{e:?}")) }
-        })?;
+        let part = JsFuture::from(body.read())
+            .await
+            .map_err(|e| if turn.0.was_silent() { no_answer(e) } else { refused(format!("{e:?}")) })?;
         let of = |name: &str| js_sys::Reflect::get(&part, &name.into()).unwrap_or_default();
         if of("done").is_truthy() {
             return Ok(bytes);
@@ -750,10 +818,17 @@ const SLOW_WORKERS: usize = 3;
 /// Where a URL is downloaded. The picture in it is decoded in one of the others.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const FETCH: usize = 3;
-/// The downloads from one host at a time. There are this many threads more than workers, so a host that
+/// The downloads from one host at a time. There are this many more than workers in all, so a host that
 /// does not answer never has them all.
 #[cfg(not(target_arch = "wasm32"))]
-const PER_HOST: usize = 2;
+const PER_HOST: usize = 3;
+/// How long a download counts among those. One that takes longer mostly waits for its server, and another
+/// host has its turn.
+#[cfg(not(target_arch = "wasm32"))]
+const LATE: Duration = Duration::from_secs(1);
+/// The downloads at a time, late ones included.
+#[cfg(not(target_arch = "wasm32"))]
+const DOWNLOADS: usize = 32;
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn lane_of(ready: &Ready) -> usize {
@@ -779,10 +854,49 @@ struct State {
     waiting: HashMap<DecodeRequest, Vec<Waiter>>,
     watching: Vec<Watcher>,
     lanes: [Lane; 4],
-    /// The host of each download under way.
+    /// The host of each download under way, and since when.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    hosts: Vec<String>,
+    hosts: Vec<(String, Instant)>,
+    /// The hosts that did not answer the last time.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    silent: HashSet<String>,
     sizes: HashMap<ImageSource, Option<(u32, u32)>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl State {
+    /// The job that a thread of `lane` does now. `usual` is how many downloads there are at a time while
+    /// none is late.
+    fn next_job(&mut self, lane: usize, usual: usize, now: Instant) -> Option<Job> {
+        let State { lanes, hosts, silent, .. } = self;
+        let queue = &mut lanes[lane].queue;
+        if lane != FETCH {
+            return queue.iter().position(|j| j.due <= now).and_then(|i| queue.remove(i));
+        }
+        if hosts.iter().filter(|(_, since)| now.duration_since(*since) < LATE).count() >= usual {
+            return None;
+        }
+        let ready = queue.iter().enumerate().filter(|(_, j)| j.due <= now).filter_map(|(i, j)| {
+            let busy = hosts.iter().filter(|(host, _)| *host == j.host).count();
+            let is_silent = silent.contains(&j.host);
+            // Hosts that did not answer leave room for the others.
+            let most = if is_silent { DOWNLOADS.saturating_sub(usual) } else { DOWNLOADS };
+            (busy < PER_HOST && hosts.len() < most).then_some((is_silent, busy, i))
+        });
+        let (.., i) = ready.min()?;
+        let job = queue.remove(i)?;
+        hosts.push((job.host.clone(), now));
+        Some(job)
+    }
+
+    /// How long a thread of `lane` that has nothing to do now waits for something.
+    fn nap(&self, lane: usize, now: Instant) -> Duration {
+        let queue = &self.lanes[lane].queue;
+        let due = queue.iter().map(|j| j.due).filter(|due| *due > now);
+        let is_fetch = lane == FETCH && !queue.is_empty();
+        let late = self.hosts.iter().filter(|_| is_fetch).map(|(_, since)| *since + LATE).filter(|late| *late > now);
+        due.chain(late).min().map_or(Duration::from_secs(30), |next| next - now)
+    }
 }
 
 impl State {
@@ -1008,7 +1122,8 @@ impl ImagePipeline {
         let (name, most) = match lane {
             QUICK => ("nd-image", self.0.config.workers.max(1)),
             SLOW => ("nd-image-slow", SLOW_WORKERS),
-            FETCH => ("nd-image-fetch", self.0.config.workers.max(1) + PER_HOST),
+            // One that is free looks after the queue while the others wait for their servers.
+            FETCH => ("nd-image-fetch", (state.hosts.len() + 1).min(DOWNLOADS)),
             _ => ("nd-image-drawn", SLOW_WORKERS),
         };
         let threads = &mut state.lanes[lane].threads;
@@ -1144,22 +1259,23 @@ fn worker(shared: std::sync::Weak<Shared>, lane: usize) {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     loop {
         let Some(shared) = shared.upgrade() else { return };
+        let pipeline = ImagePipeline(shared);
+        let usual = pipeline.0.config.workers.max(1) + PER_HOST;
         let job = {
-            let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = pipeline.state();
             loop {
-                let (now, State { lanes, hosts, .. }) = (Instant::now(), &mut *state);
-                let queue = &mut lanes[lane].queue;
-                let is_free = |j: &Job| lane != FETCH || hosts.iter().filter(|h| **h == j.host).count() < PER_HOST;
-                if let Some(job) = queue.iter().position(|j| j.due <= now && is_free(j)).and_then(|i| queue.remove(i)) {
-                    if lane == FETCH {
-                        hosts.push(job.host.clone());
+                let now = Instant::now();
+                if let Some(job) = state.next_job(lane, usual, now) {
+                    if lane == FETCH && !state.lanes[FETCH].queue.is_empty() {
+                        pipeline.spawn_workers(&mut state, FETCH);
+                        pipeline.0.work[FETCH].notify_one();
                     }
                     break job;
                 }
-                // What is due waits for its host, and the thread that is done with that looks here next.
-                let later = queue.iter().filter(|j| j.due > now).map(|j| j.due - now);
-                let nap = later.min().unwrap_or(Duration::from_secs(30));
-                let (next, timeout) = shared.work[lane].wait_timeout(state, nap).unwrap_or_else(|e| e.into_inner());
+                // What waits for its host is left to the thread that is done with that.
+                let nap = state.nap(lane, now);
+                let work = &pipeline.0.work[lane];
+                let (next, timeout) = work.wait_timeout(state, nap).unwrap_or_else(|e| e.into_inner());
                 state = next;
                 // An idle worker exits; the next load starts it again.
                 if timeout.timed_out() && state.lanes[lane].queue.is_empty() {
@@ -1168,13 +1284,12 @@ fn worker(shared: std::sync::Weak<Shared>, lane: usize) {
                 }
             }
         };
-        let pipeline = ImagePipeline(shared);
         let (request, host) = (job.request.clone(), job.host.clone());
         // What panics, the callback of an app included, costs its own picture and no thread.
         let ran = catch_unwind(AssertUnwindSafe(|| pipeline.run(job, lane)));
         if lane == FETCH {
             let hosts = &mut pipeline.state().hosts;
-            if let Some(i) = hosts.iter().position(|h| *h == host) {
+            if let Some(i) = hosts.iter().position(|(of, _)| *of == host) {
                 hosts.swap_remove(i);
             }
         }
@@ -1211,6 +1326,14 @@ impl ImagePipeline {
                 }
             }
         };
+        if let (FETCH, Some(ready)) = (lane, &ready) {
+            let silent = &mut self.state().silent;
+            if matches!(ready, Err(Failure { is_unanswered: true, .. })) {
+                silent.insert(job.host.clone());
+            } else {
+                silent.remove(&job.host);
+            }
+        }
         let result = match ready {
             Some(Ok(ready)) if lane == FETCH || lane == QUICK && lane_of(&ready) != QUICK => {
                 let to = if job.is_slow { SLOW } else { lane_of(&ready) };
@@ -1636,8 +1759,55 @@ mod tests {
         (10..20).for_each(dead);
         let ended: Vec<_> = (0..21).map(|_| rx.recv_timeout(Duration::from_secs(20)).unwrap()).collect();
         let good = ended.iter().position(|(url, is_ok)| url.contains("good") && *is_ok);
-        assert!(good.is_some_and(|at| at < 6), "{ended:?}");
-        assert_eq!(most.load(Ordering::SeqCst), PER_HOST);
+        assert!(good.is_some_and(|at| at < 7), "{ended:?}");
+        assert_eq!(most.load(Ordering::SeqCst), 3);
+    }
+
+    /// None has been asked before, so nothing tells the good one from the others.
+    #[test]
+    fn a_good_host_does_not_wait_for_the_dead_ones() {
+        for hosts in [3, 5, 30] {
+            let fetch: Fetch = Arc::new(|url, _| {
+                if url.contains("good") {
+                    return Ok(b"P6\n2 2\n255\nabcabcabcabc".to_vec());
+                }
+                std::thread::sleep(PATIENCE.silence);
+                Err(FetchError::NoAnswer("dead".into()))
+            });
+            let pipeline = ImagePipeline::new(PipelineConfig { disk_dir: None, fetch, ..Default::default() });
+            let (tx, rx) = std::sync::mpsc::channel();
+            let load = |url: String| {
+                let tx = tx.clone();
+                let request = DecodeRequest::at(ImageSource::url(url), 8., 8., 1., ImageFit::Cover);
+                pipeline.load(request, move |r| {
+                    let _ = tx.send(r.is_ok());
+                });
+            };
+            let dead = |i: usize| load(format!("http://dead{}.example/{i}", i % hosts));
+            (0..45).for_each(dead);
+            load("http://good.example/a".into());
+            (45..90).for_each(dead);
+            assert_eq!(rx.recv_timeout(PATIENCE.silence / 2), Ok(true), "{hosts} hosts");
+        }
+    }
+
+    #[test]
+    fn hosts_that_did_not_answer_go_last_and_leave_room() {
+        let (mut state, now, usual) = (State::default(), Instant::now(), 6);
+        let job = |host: &str| {
+            let source = ImageSource::url(format!("http://{host}/a"));
+            let request = DecodeRequest::at(source, 8., 8., 1., ImageFit::Cover);
+            Job { host: host.into(), due: now, ..Job::new(request, DEADLINE) }
+        };
+        let next = |state: &mut State| state.next_job(FETCH, usual, now).map(|job| job.host);
+        state.silent.insert("dead".into());
+        state.lanes[FETCH].queue.extend(["dead", "good"].map(job));
+        assert_eq!([(); 3].map(|()| next(&mut state)), [Some("good".into()), Some("dead".into()), None]);
+        // Late ones, of other hosts.
+        let since = now.checked_sub(LATE).unwrap();
+        state.hosts = (0..DOWNLOADS - usual).map(|i| (format!("other{i}"), since)).collect();
+        state.lanes[FETCH].queue.extend(["dead", "good"].map(job));
+        assert_eq!([(); 2].map(|()| next(&mut state)), [Some("good".into()), None]);
     }
 
     /// Its server drips a compressed body that unpacks to nothing, so whoever reads it never gets a byte.
@@ -1651,7 +1821,8 @@ mod tests {
         let request =
             |name: &str| DecodeRequest::at(ImageSource::url(format!("{url}/{name}")), 8., 8., 1., ImageFit::Cover);
         let on_screen = Arc::new(AtomicBool::new(true));
-        for name in ["a", "b"] {
+        let names = ["a", "b", "c"];
+        for name in names {
             let on_screen = on_screen.clone();
             pipeline.load_while(request(name), move || on_screen.load(Ordering::SeqCst), |_| ());
         }
@@ -1673,9 +1844,9 @@ mod tests {
             ended.recv_timeout(Duration::from_secs(5)).expect("the connection is closed");
         }
         // The next one from that host has its turn, and what was abandoned has not failed.
-        pipeline.load(request("c"), |_| ());
+        pipeline.load(request("d"), |_| ());
         server.accept().unwrap();
-        for name in ["a", "b"] {
+        for name in names {
             assert!(pipeline.retry_in(&request(name)).is_none(), "{name}");
         }
     }
