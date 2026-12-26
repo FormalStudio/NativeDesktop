@@ -79,3 +79,4 @@
 0085-gpui-let-files-dragged-out-only-be-copied.patch
 0087-gpui_linux-hear-only-the-portal-about-files.patch
 0088-gpui_linux-keep-the-frame-until-the-compositor-answers.patch
+0089-gpui-say-in-the-accessibility-dump-that-a-node-is-in.patch

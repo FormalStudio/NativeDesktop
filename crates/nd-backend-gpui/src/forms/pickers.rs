@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use nd_components::forms::*;
 use nd_core::NodeId;
+use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, App, CursorStyle, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
     MouseDownEvent, ParentElement, Rgba, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
@@ -110,7 +111,7 @@ pub(crate) fn date_picker(
         DatePickerMode::Time => gpui::Role::TimeInput,
         DatePickerMode::DateTime => gpui::Role::DateTimeInput,
     };
-    let mut field = field.role(role).aria_label(name).aria_value(SharedString::from(date_text(p)));
+    let mut field = ctl.noted(field.role(role).aria_label(name)).aria_value(SharedString::from(date_text(p)));
     if p.presentation == DatePickerStyle::Stepper {
         let arrow = |key: &'static str, g: Glyph, label: &'static str, n: i64| {
             let mut a = div()
@@ -327,6 +328,7 @@ fn calendar(b: &Build, id: NodeId, p: &DatePickerProps, window: &mut Window, cx:
         .id(ElementId::Integer(id.0))
         .role(gpui::Role::DateInput)
         .aria_label(name)
+        .map(|d| ctl.noted(d))
         .aria_value(SharedString::from(date_text(p)))
         .flex_none()
         .child(ring(look, ctl.ring(), look.popover_radius, body));
@@ -419,6 +421,7 @@ pub(crate) fn color_well(
         .id(ElementId::Integer(id.0))
         .role(gpui::Role::ColorWell)
         .aria_label(name)
+        .map(|d| ctl.noted(d))
         .aria_value(SharedString::from(hex(p.color)))
         .aria_expanded(open)
         .flex()

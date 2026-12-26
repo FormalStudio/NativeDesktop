@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use nd_components::form::{FormProps, FormRowProps, FormSectionProps};
 use nd_components::forms::*;
-use nd_components::{ButtonExt, Icon, form, form_section};
+use nd_components::{ButtonExt, Icon, form, form_row, form_section};
 use nd_theme::Preset;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{ActionError, SemanticAction};
@@ -235,6 +235,69 @@ fn switch_row_names_its_switch_with_the_title_and_toggles() {
     assert!(rig.state().airplane);
     assert_eq!(rig.updates("airplane"), 1);
     assert_eq!(rig.sem("airplane").checked, Some(true));
+}
+
+/// Every control of a form, in fields and in rows.
+#[derive(Default)]
+struct Noted {
+    error: bool,
+}
+
+fn noted_view(s: &Noted, _: &mut Context<Host<Noted>>) -> AnyElement {
+    let field = |name: &'static str, control: AnyElement| {
+        let help = format!("About {name}");
+        form_field(name).help(help).error(s.error.then(|| format!("Wrong {name}"))).control(control)
+    };
+    let row = |name: &'static str| form_row(name).help(format!("About {name}"));
+    v_flex()
+        .child(field("name", text_field("name").into_any_element()))
+        .child(field("password", secure_field("password").into_any_element()))
+        .child(field("kind", select("kind", ["A", "B"]).into_any_element()))
+        .child(field("agree", checkbox("agree", "Agree").into_any_element()))
+        .child(field("level", slider("level", 0.5).into_any_element()))
+        .child(field("count", stepper("count", 1.).into_any_element()))
+        .child(field("plain", button("go", "Go").into_any_element()))
+        .child(form().child(form_section().children([
+            row("wifi").child(switch("wifi")),
+            // The control is the field, wherever the button beside it sits.
+            row("path").child(h_flex().child(button("browse", "Browse")).child(text_field("path"))),
+            form_row("bare").child(switch("bare")),
+        ])))
+        .child(switch_row("airplane", "Airplane mode").subtitle("Turns off all radios"))
+        .into_any_element()
+}
+
+#[test]
+fn a_control_is_described_by_the_help_beside_it() {
+    let mut rig = Rig::new(Noted::default(), noted_view);
+    let said = |rig: &Rig<Noted>, id: &str| {
+        let node = rig.sem(id);
+        (node.description, node.invalid)
+    };
+    let fields = ["name", "password", "kind", "agree", "level", "count"];
+    for id in fields {
+        assert_eq!(said(&rig, id), (Some(format!("About {id}")), false), "{id}");
+    }
+    assert_eq!(said(&rig, "go"), (Some("About plain".into()), false), "a field of one button");
+    let rows = |rig: &Rig<Noted>| {
+        assert_eq!(said(rig, "wifi"), (Some("About wifi".into()), false));
+        assert_eq!(said(rig, "path"), (Some("About path".into()), false));
+        assert_eq!(said(rig, "browse"), (None, false), "the row's help is about its field");
+        assert_eq!(said(rig, "bare"), (None, false));
+        assert_eq!(said(rig, "airplane"), (Some("Turns off all radios".into()), false));
+    };
+    rows(&rig);
+
+    rig.mutate(|s| s.error = true);
+    for id in fields {
+        assert_eq!(said(&rig, id), (Some(format!("Wrong {id}")), true), "an error replaces the help of {id}");
+    }
+    rows(&rig);
+    let snapshot = rig.cx.semantic_tree().snapshot();
+    assert!(snapshot.contains("[description=\"Wrong name\"] [invalid]"), "{snapshot}");
+
+    rig.mutate(|s| s.error = false);
+    assert_eq!(said(&rig, "name"), (Some("About name".into()), false));
 }
 
 #[test]

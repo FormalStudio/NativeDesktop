@@ -122,6 +122,7 @@ pub(crate) fn checkbox(
         .group(CHECK_GROUP)
         .role(gpui::Role::CheckBox)
         .aria_label(p.label.clone())
+        .map(|d| ctl.noted(d))
         .aria_toggled(toggled)
         .flex()
         .flex_row()
@@ -222,6 +223,7 @@ pub(crate) fn switch(b: &Build, id: NodeId, p: &SwitchProps, window: &mut Window
         .group(SWITCH_GROUP)
         .role(gpui::Role::Switch)
         .aria_label(name)
+        .map(|d| ctl.noted(d))
         .aria_toggled(if p.checked { gpui::Toggled::True } else { gpui::Toggled::False })
         .flex_none()
         .child(ring(look, ctl.ring(), look.switch_height / 2., track));

@@ -1590,7 +1590,10 @@ impl<'a> Build<'a> {
         // A closing overlay and a drag's picture draw nodes that are gone or drawn elsewhere.
         let semantics = nd_ui::semantics::of_view(props).filter(|_| !self.ghost);
         let describe = |d: gpui::Stateful<gpui::Div>| match semantics.clone() {
-            Some(sem) => crate::a11y::describe(d, id, sem, props.gestures.tap, self.focus.as_ref(), self.backend),
+            Some(sem) => {
+                let (note, clicks) = (self.note(id), props.gestures.tap);
+                crate::a11y::describe(d, id, sem, note, clicks, self.focus.as_ref(), self.backend)
+            }
             None => d,
         };
         // A drawn scroll bar shows while the pointer moves over its view.
@@ -1925,9 +1928,11 @@ impl<'a> Build<'a> {
                 self.backend.fades.forget(id);
             }
         }
+        let note = self.note(id);
         if !props.enabled {
-            return crate::a11y::disabled(button, true).into_any_element();
+            return crate::a11y::noted(button, note.as_ref(), true).into_any_element();
         }
+        button = crate::a11y::noted(button, note.as_ref(), false);
         // libadwaita's buttons are tab stops with a 2 px outline. A click
         // leaves the keyboard focus where it was, so pressing a toolbar button never pulls it
         // out of a text field.

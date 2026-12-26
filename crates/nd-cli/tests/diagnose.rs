@@ -16,6 +16,8 @@ fn node(id: u64, role: Role, kind: &str, name: &str, children: Vec<SemanticNode>
         value: None,
         test_id: (role == Role::Button).then(|| "add".into()),
         placeholder: None,
+        description: None,
+        invalid: false,
         enabled: true,
         focused: false,
         checked: None,

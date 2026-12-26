@@ -6,8 +6,11 @@ use std::collections::HashSet;
 
 use gpui::StatefulInteractiveElement as _;
 use nd_core::{NodeId, semantic::Role};
-use nd_gpui::gpui::{self, accesskit::Action};
-use nd_ui::semantics::{SemanticAction, Semantics};
+use nd_gpui::gpui::{
+    self,
+    accesskit::{Action, Invalid},
+};
+use nd_ui::semantics::{ControlNote, SemanticAction, Semantics};
 
 use crate::GpuiBackend;
 
@@ -69,13 +72,32 @@ pub(crate) fn toggled(on: bool) -> gpui::Toggled {
 
 /// Marks a drawn control that takes no input. GPUI's elements have no setter for it.
 pub(crate) fn disabled<E: gpui::StatefulInteractiveElement>(element: E, disabled: bool) -> E {
-    if !disabled {
+    noted(element, None, disabled)
+}
+
+/// Gives a drawn control what the form around it says about it, and marks it as [`disabled`] does.
+/// An element keeps one `a11y_synthetic_children`, so both go through here.
+pub(crate) fn noted<E: gpui::StatefulInteractiveElement>(
+    mut element: E,
+    note: Option<&ControlNote>,
+    disabled: bool,
+) -> E {
+    if let Some(note) = note {
+        element = element.aria_description(note.text.clone());
+    }
+    let invalid = note.is_some_and(|note| note.invalid);
+    if !invalid && !disabled {
         return element;
     }
-    element.a11y_synthetic_children(|tree| {
+    element.a11y_synthetic_children(move |tree| {
         let node = tree.parent_node();
-        node.set_disabled();
-        node.remove_action(Action::Click);
+        if invalid {
+            node.set_invalid(Invalid::True);
+        }
+        if disabled {
+            node.set_disabled();
+            node.remove_action(Action::Click);
+        }
     })
 }
 
@@ -85,6 +107,7 @@ pub(crate) fn describe(
     element: gpui::Stateful<gpui::Div>,
     node: NodeId,
     sem: Semantics,
+    note: Option<ControlNote>,
     clicks: bool,
     focus: Option<&Focus>,
     backend: &GpuiBackend,
@@ -111,6 +134,12 @@ pub(crate) fn describe(
         }
         if let Some(value) = sem.value {
             node.set_value(value);
+        }
+        if let Some(note) = note {
+            node.set_description(note.text.to_string());
+            if note.invalid {
+                node.set_invalid(Invalid::True);
+            }
         }
         if let Some(placeholder) = sem.placeholder {
             node.set_placeholder(placeholder);

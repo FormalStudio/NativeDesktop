@@ -17,6 +17,7 @@ fn main() {
 #[cfg(target_os = "macos")]
 #[path = "forms"]
 mod forms {
+    mod notes;
     mod pickers;
     mod rig;
     mod text;
@@ -30,6 +31,7 @@ mod forms {
         text::run(&rig, &mut c);
         toggle::run(&rig, &mut c);
         pickers::run(&rig, &mut c);
+        notes::run(&rig, &mut c);
         if c.0 == 0 {
             println!("ND_FORMS_MAPPING_OK");
             std::process::exit(0);

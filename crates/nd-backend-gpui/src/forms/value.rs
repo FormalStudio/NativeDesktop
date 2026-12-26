@@ -9,6 +9,7 @@ use nd_adwaita::Pointer;
 use nd_adwaita::range::{self, Range};
 use nd_components::forms::*;
 use nd_core::NodeId;
+use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
     self, App, CursorStyle, DispatchPhase, ElementId, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString,
@@ -91,6 +92,7 @@ pub(crate) fn slider(b: &Build, id: NodeId, p: &SliderProps, window: &mut Window
         .group(SLIDER_GROUP)
         .role(gpui::Role::Slider)
         .aria_label(name)
+        .map(|d| ctl.noted(d))
         .aria_numeric_value(p.value.into())
         .aria_min_numeric_value(p.min.into())
         .aria_max_numeric_value(p.max.into())
@@ -241,6 +243,7 @@ pub(crate) fn stepper(b: &Build, id: NodeId, p: &StepperProps, window: &mut Wind
         .id(ElementId::Integer(id.0))
         .role(gpui::Role::SpinButton)
         .aria_label(name)
+        .map(|d| ctl.noted(d))
         .aria_numeric_value(p.value)
         .aria_min_numeric_value(p.min)
         .aria_max_numeric_value(p.max)
@@ -352,6 +355,7 @@ fn number_box(
         .id(ElementId::Integer(id.0))
         .role(gpui::Role::SpinButton)
         .aria_label(name)
+        .map(|d| ctl.noted(d))
         .aria_numeric_value(p.value)
         .aria_min_numeric_value(p.min)
         .aria_max_numeric_value(p.max)

@@ -33,6 +33,7 @@ use nd_core::{NodeId, Rect, WindowId};
 use nd_gpui::gpui::{self, AnyElement, FocusHandle, Refineable, StyleRefinement, Styled};
 use nd_ui::backend::{NodeKind, Props, WidgetKind};
 use nd_ui::events::Emit;
+use nd_ui::semantics::ControlNote;
 
 pub(crate) use choice::selector_item;
 pub use look::{Elevation, FormLook};
@@ -146,9 +147,16 @@ pub(crate) struct Ctl {
     /// The frame's display time in seconds.
     pub time: f64,
     pub bounds: Rc<RefCell<HashMap<NodeId, Rect>>>,
+    /// What the form around the control says about it.
+    note: Option<ControlNote>,
 }
 
 impl Ctl {
+    /// Gives the control's element, which has its role, the form's note.
+    pub fn noted<E: gpui::StatefulInteractiveElement>(&self, element: E) -> E {
+        crate::a11y::noted(element, self.note.as_ref(), false)
+    }
+
     pub fn focus(&self) -> &FocusHandle {
         &self.sink.focus
     }
@@ -162,6 +170,7 @@ impl Ctl {
             sink: Sink { focus, pointer: Rc::new(Cell::new(true)), ..self.sink.clone() },
             time: self.time,
             bounds: self.bounds.clone(),
+            note: None,
         }
     }
 
@@ -181,6 +190,12 @@ impl Build<'_> {
     /// The look of what a popover holds, whatever its control sits on.
     pub(crate) fn popover_look(&self) -> FormLook {
         self.grounded(nd_theme::Ground::Overlay, || FormLook::of(&self.theme()))
+    }
+
+    /// What the form around a control says about it, while assistive technology reads the window.
+    pub(crate) fn note(&self, id: NodeId) -> Option<ControlNote> {
+        self.focus.as_ref()?;
+        nd_ui::semantics::note_on(&*self.backend.state.borrow(), id)
     }
 
     /// The control's state and focus, created on first build. A pending nd focus move to the
@@ -245,6 +260,7 @@ impl Build<'_> {
             sink,
             time: self.time,
             bounds: self.backend.bounds.clone(),
+            note: self.note(id),
         };
         (ctl, state)
     }

@@ -1831,7 +1831,7 @@ pub(crate) fn text_field(
         FieldStyle::Search => gpui::Role::SearchInput,
     };
     let name = p.label.clone().or_else(|| p.tooltip.clone()).or_else(|| p.placeholder.clone()).unwrap_or_default();
-    let mut field = chrome(&ctl, &editor, &f).role(role).aria_label(name);
+    let mut field = ctl.noted(chrome(&ctl, &editor, &f).role(role).aria_label(name));
     // Only macOS has a larger field size; libadwaita's entries and WinUI's AutoSuggestBox
     // (a sidebar's search) stay at the control height and radius.
     if p.large && b.theme().preset == nd_theme::Preset::MacOs {
@@ -1953,6 +1953,7 @@ pub(crate) fn text_area(
     let mut area = chrome(&ctl, &editor, &f)
         .role(gpui::Role::MultilineTextInput)
         .aria_label(name)
+        .map(|d| ctl.noted(d))
         .aria_value(p.text.clone())
         .min_w(look.field_min_width)
         .py(padding_y)
@@ -2222,6 +2223,7 @@ pub(crate) fn combo_box(
     let mut field = chrome(&ctl, &editor, &f)
         .role(gpui::Role::ComboBox)
         .aria_label(name)
+        .map(|d| ctl.noted(d))
         .aria_value(p.text.clone())
         .aria_expanded(open)
         .pr(px(2.));

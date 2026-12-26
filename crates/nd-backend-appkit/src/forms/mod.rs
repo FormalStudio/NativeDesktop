@@ -68,6 +68,10 @@ pub(crate) trait FormControl {
     /// The control now sits in a `form()` row, where System Settings draws some controls
     /// smaller than they stand alone.
     fn placed_in_form_row(&self) {}
+    /// What the form around the control says about it, as VoiceOver reads it after the label.
+    fn set_accessibility_help(&self, help: Option<&str>) {
+        set_accessibility_help(self.focus_view(), help);
+    }
     /// nd focus just made [`Self::focus_view`] first responder.
     fn focused(&self) {}
     /// Clears a toolbar search and returns whether it owns the window's field editor.
@@ -226,6 +230,10 @@ pub(crate) fn apply_common(
 /// The accessibility label a control's props name it with, when its own title does not.
 pub(crate) fn set_accessibility_label(view: &NSView, label: Option<&str>) {
     view.setAccessibilityLabel(label.map(NSString::from_str).as_deref());
+}
+
+pub(crate) fn set_accessibility_help(view: &NSView, help: Option<&str>) {
+    view.setAccessibilityHelp(help.map(NSString::from_str).as_deref());
 }
 
 /// The control's own size from AppKit.

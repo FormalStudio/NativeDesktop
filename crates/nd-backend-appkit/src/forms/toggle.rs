@@ -20,7 +20,7 @@ use objc2_foundation::{NSNumber, NSNumberFormatter, NSNumberFormatterStyle, NSSt
 
 use super::{
     Ctx, FormControl, NdControlTarget, apply_common, fitting, fitting_in_window, props, send_action,
-    set_accessibility_label,
+    set_accessibility_help, set_accessibility_label,
 };
 use crate::look::Color;
 
@@ -347,6 +347,13 @@ impl StepperControl {
 impl FormControl for StepperControl {
     fn view(&self) -> &NSView {
         &self.root
+    }
+
+    fn set_accessibility_help(&self, help: Option<&str>) {
+        set_accessibility_help(&self.stepper, help);
+        if let Some(field) = &self.field {
+            set_accessibility_help(&field.text, help);
+        }
     }
 
     fn update(&mut self, old: &Props, new: &Props) -> bool {

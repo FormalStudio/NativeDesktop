@@ -1,0 +1,83 @@
+//! A form's help and error text on the real controls, as VoiceOver's help.
+
+use nd_backend_appkit::objc2::rc::Retained;
+use nd_backend_appkit::objc2_app_kit::{NSAccessibility, NSStackView, NSView};
+use nd_components::{
+    checkbox, form, form_field, form_row, form_section, secure_field, select, slider, stepper, switch, text_area,
+    text_field,
+};
+use nd_ui::prelude::*;
+
+use super::{Checks, Rig};
+
+struct Notes {
+    error: bool,
+    help: bool,
+}
+
+const FIELDS: [&str; 7] = ["name", "password", "notes", "kind", "agree", "level", "go"];
+
+impl Render for Notes {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let controls: [AnyElement; FIELDS.len()] = [
+            text_field("name").into_any_element(),
+            secure_field("password").into_any_element(),
+            text_area("notes").into_any_element(),
+            select("kind", ["A", "B"]).into_any_element(),
+            checkbox("agree", "Agree").into_any_element(),
+            slider("level", 0.5).into_any_element(),
+            button("go", "Go").into_any_element(),
+        ];
+        let field = |name: &str, control: AnyElement| {
+            let field = form_field(name.to_owned()).error(self.error.then(|| format!("Wrong {name}"))).control(control);
+            if self.help { field.help(format!("About {name}")) } else { field }
+        };
+        v_flex()
+            .size_full()
+            .children(FIELDS.into_iter().zip(controls).map(|(name, control)| field(name, control)))
+            .child(field("count", stepper("count", 1.).with_field(0).into_any_element()))
+            .child(
+                form()
+                    .h(px(200.))
+                    .child(form_section().child(form_row("Wi-Fi").help("About Wi-Fi").child(switch("wifi")))),
+            )
+    }
+}
+
+fn help(view: &NSView) -> Option<String> {
+    view.accessibilityHelp().map(|s| s.to_string()).filter(|s| !s.is_empty())
+}
+
+pub fn run(rig: &Rig, c: &mut Checks) {
+    let opened = rig.open("Notes", |_| Notes { error: false, help: true });
+    let id = opened.id();
+    let said = |name: &str| {
+        let view = rig.view(id, name);
+        match view.downcast_ref::<nd_backend_appkit::objc2_app_kit::NSScrollView>() {
+            Some(area) => help(&area.documentView().expect("a text view")),
+            None => help(&view),
+        }
+    };
+    let all = |prefix: &str| FIELDS.iter().all(|name| said(name) == Some(format!("{prefix} {name}")));
+    let parts = || -> Vec<Option<String>> {
+        let root = rig.view(id, "count").downcast::<NSStackView>().expect("a field beside a stepper");
+        root.arrangedSubviews().iter().map(|v: Retained<NSView>| help(&v)).collect()
+    };
+    c.check(all("About"), "a control's help is its field's");
+    c.check(parts() == [Some("About count".into()), Some("About count".into())], "both parts of a stepper have it");
+    c.check(said("wifi").as_deref() == Some("About Wi-Fi"), "a form row's switch has the row's help");
+
+    rig.update(&opened, |v, cx| {
+        v.error = true;
+        cx.notify();
+    });
+    c.check(all("Wrong"), "an error replaces the help");
+    c.check(said("wifi").as_deref() == Some("About Wi-Fi"), "and leaves the row's");
+
+    rig.update(&opened, |v, cx| {
+        (v.error, v.help) = (false, false);
+        cx.notify();
+    });
+    c.check(FIELDS.iter().all(|name| said(name).is_none()), "nothing is left without either");
+    rig.close(opened);
+}

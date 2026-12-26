@@ -1595,6 +1595,8 @@ impl GpuiBackend {
             value: None,
             test_id: None,
             placeholder: None,
+            description: None,
+            invalid: false,
             enabled,
             focused: false,
             checked: None,

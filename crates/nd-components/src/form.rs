@@ -6,6 +6,7 @@
 use std::panic::Location;
 
 use nd_ui::prelude::*;
+use nd_ui::semantics::{ControlNote, Semantics, WidgetSemantics};
 use nd_ui::{ContainerElement, Key, StyleRefinement};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -25,8 +26,18 @@ pub struct FormSectionProps {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FormRowProps {
     pub label: SharedString,
-    /// Secondary text under the label.
+    /// Secondary text under the label, and the control's accessible description.
     pub help: Option<SharedString>,
+}
+
+impl WidgetSemantics for FormRowProps {
+    fn semantics(&self) -> Semantics {
+        Semantics::default()
+    }
+
+    fn note(&self) -> Option<ControlNote> {
+        Some(ControlNote { text: self.help.clone()?, invalid: false })
+    }
 }
 
 pub struct Form(ContainerElement<FormProps>);
@@ -50,7 +61,8 @@ pub fn form_section() -> FormSection {
 pub fn form_row(label: impl Into<SharedString>) -> FormRow {
     let props = FormRowProps { label: label.into(), help: None };
     // A row, so the control keeps its natural size unless its own style sets one.
-    FormRow(ContainerElement::new::<FormRow>(Key::Site(Location::caller()), props).flex().flex_row().items_start())
+    let row = ContainerElement::described::<FormRow>(Key::Site(Location::caller()), props);
+    FormRow(row.flex().flex_row().items_start())
 }
 
 impl Form {

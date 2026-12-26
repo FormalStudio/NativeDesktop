@@ -28,9 +28,10 @@ use nd_theme::{NativeTheme, Scheme, Theme, ThemeRefinement, ThemeRegistry};
 use nd_ui::backend::{AvailableSpace, Backend, Constraint, NodeKind, Props, PropsPatch, SurfaceOp};
 use nd_ui::events::EventQueue;
 use nd_ui::overlay::Overlay;
+use nd_ui::semantics::{ControlNote, NoteTree, WidgetSemantics, note_on, noted_control, role_of};
 use nd_ui::surface::NativeSurface;
 use nd_ui::{
-    Button, ButtonProps, DivProps, OverlayProps, RootProps, SurfaceProps, WindowControls, WindowControlsProps,
+    Button, ButtonProps, DivProps, OverlayProps, Role, RootProps, SurfaceProps, WindowControls, WindowControlsProps,
 };
 use objc2::Message;
 use objc2::rc::Retained;
@@ -205,6 +206,13 @@ struct State {
     wake: Wake,
     expose: bool,
     parents: HashMap<NodeId, NodeId>,
+    children: HashMap<NodeId, Vec<NodeId>>,
+    /// What form rows and fields say of the control in them.
+    notes: HashMap<NodeId, ControlNote>,
+    /// The controls that have such a note as their accessibility help.
+    noted: HashMap<NodeId, ControlNote>,
+    /// A note, or the nodes one can be about, changed in this transaction.
+    notes_dirty: bool,
     node_window: HashMap<NodeId, WindowId>,
     scopes: HashMap<NodeId, SubtreeScope>,
     window_native: HashMap<WindowId, NativeTheme>,
@@ -254,6 +262,36 @@ fn scope_of(p: &Props) -> Option<SubtreeScope> {
     p.downcast_ref::<ScaffoldProps>().map(|s| s.scope.clone())
 }
 
+/// What a node's props say of the control in it, if anything.
+fn note_of(p: &Props) -> Option<ControlNote> {
+    match p.downcast_ref::<FormRowProps>() {
+        Some(row) => row.note(),
+        None => p.downcast_ref::<DivProps>()?.scope.as_ref()?.get().cloned(),
+    }
+}
+
+impl NoteTree for State {
+    fn parent(&self, node: NodeId) -> Option<NodeId> {
+        self.parents.get(&node).copied()
+    }
+
+    fn children(&self, node: NodeId) -> &[NodeId] {
+        self.children.get(&node).map_or(&[], Vec::as_slice)
+    }
+
+    fn role(&self, node: NodeId) -> Role {
+        match self.nodes.get(&node) {
+            Some(Native::Control(c)) => role_of(NodeKind::Widget(c.kind), &c.props),
+            Some(Native::Button(_)) => Role::Button,
+            _ => Role::Generic,
+        }
+    }
+
+    fn note(&self, node: NodeId) -> Option<ControlNote> {
+        self.notes.get(&node).cloned()
+    }
+}
+
 fn gesture_host(div: &DivProps, emit: nd_ui::events::Emit, wake: &Wake) -> Option<crate::gestures::GestureHost> {
     (!div.gestures.is_empty()).then(|| crate::gestures::GestureHost { set: div.gestures, emit, wake: wake.clone() })
 }
@@ -281,6 +319,10 @@ impl AppKitBackend {
                 wake: Wake::default(),
                 expose: std::env::var_os("ND_DEBUG_EXPOSE").is_some_and(|v| v == "1"),
                 parents: HashMap::new(),
+                children: HashMap::new(),
+                notes: HashMap::new(),
+                noted: HashMap::new(),
+                notes_dirty: false,
                 node_window: HashMap::new(),
                 scopes: HashMap::new(),
                 window_native: HashMap::new(),
@@ -720,7 +762,13 @@ impl State {
     }
 
     fn attach(&mut self, parent: NodeId, node: NodeId, before: Option<NodeId>) {
-        self.parents.insert(node, parent);
+        if let Some(old) = self.parents.insert(node, parent)
+            && let Some(siblings) = self.children.get_mut(&old)
+        {
+            siblings.retain(|n| *n != node);
+        }
+        insert_before(self.children.entry(parent).or_default(), node, before);
+        self.notes_dirty |= !self.notes.is_empty();
         if let (Some(from), Some(to)) = (self.node_window.get(&node).copied(), self.node_window.get(&parent).copied())
             && from != to
         {
@@ -839,6 +887,10 @@ impl State {
 
     fn detach(&mut self, node: NodeId) {
         let parent = self.parents.get(&node).copied();
+        if let Some(siblings) = parent.and_then(|p| self.children.get_mut(&p)) {
+            siblings.retain(|n| *n != node);
+        }
+        self.notes_dirty |= !self.notes.is_empty();
         if self.detach_from_list(node, parent) {
             self.parents.remove(&node);
             return;
@@ -893,6 +945,32 @@ impl State {
             }
             at = self.parents.get(&n).copied();
         }
+    }
+
+    /// Gives each control the note of the form around it as its accessibility help.
+    fn apply_notes(&mut self) {
+        if !std::mem::take(&mut self.notes_dirty) {
+            return;
+        }
+        let now: HashMap<NodeId, ControlNote> = self
+            .notes
+            .keys()
+            .filter_map(|holder| noted_control(self, *holder))
+            .filter_map(|control| Some((control, note_on(self, control)?)))
+            .collect();
+        for node in self.noted.keys().chain(now.keys()) {
+            let (old, new) = (self.noted.get(node), now.get(node));
+            if old == new {
+                continue;
+            }
+            let help = new.map(|note| &*note.text);
+            match self.nodes.get(node) {
+                Some(Native::Control(c)) => c.control.set_accessibility_help(help),
+                Some(Native::Button(b)) => crate::forms::set_accessibility_help(&b.button, help),
+                _ => {}
+            }
+        }
+        self.noted = now;
     }
 
     /// Hands every changed form its sections, rows and controls.
@@ -1140,6 +1218,17 @@ impl State {
         }
     }
 
+    fn set_note(&mut self, node: NodeId, note: Option<ControlNote>) {
+        if self.notes.get(&node) == note.as_ref() {
+            return;
+        }
+        match note {
+            Some(note) => self.notes.insert(node, note),
+            None => self.notes.remove(&node),
+        };
+        self.notes_dirty = true;
+    }
+
     fn set_scope(&mut self, node: NodeId, scope: Option<SubtreeScope>) {
         let menu = scope.as_ref().is_some_and(|s| s.context_menu);
         let changed = self.scopes.get(&node) != scope.as_ref();
@@ -1366,6 +1455,7 @@ impl Backend for AppKitBackend {
         }
         state.nodes.insert(node, native);
         state.node_window.insert(node, window);
+        state.set_note(node, note_of(p));
         let scope = scope_of(p);
         if scope.is_some() {
             state.set_scope(node, scope);
@@ -1395,6 +1485,7 @@ impl Backend for AppKitBackend {
         let events = state.events.clone();
         let wake = state.wake.clone();
         let expose = state.expose;
+        state.set_note(node, note_of(&patch.new));
         if let Some(scope) = scope_of(&patch.new) {
             state.set_scope(node, Some(scope));
         } else if state.scopes.contains_key(&node) {
@@ -1570,6 +1661,8 @@ impl Backend for AppKitBackend {
                 container.addSubview_positioned_relativeTo(new_view, NSWindowOrderingMode::Above, Some(old_view));
                 old_view.removeFromSuperview();
             }
+            // The fresh control has no help yet.
+            state.notes_dirty |= state.noted.remove(&node).is_some();
             // A form row's slot holds the old view; the form takes the new one when it rebuilds.
             state.mark_form(node);
         }
@@ -1710,6 +1803,9 @@ impl Backend for AppKitBackend {
         let mut state = self.0.borrow_mut();
         let native = state.nodes.remove(&node);
         state.parents.remove(&node);
+        state.children.remove(&node);
+        state.set_note(node, None);
+        state.noted.remove(&node);
         state.node_window.remove(&node);
         state.scopes.remove(&node);
         state.system_items.remove(&node);
@@ -1737,6 +1833,7 @@ impl Backend for AppKitBackend {
         assert_eq!(state.open, Some(window), "commit closes the open transaction");
         state.rebuild_toolbars();
         state.rebuild_forms();
+        state.apply_notes();
         state.commit_lists(window);
         let customs: Vec<NodeId> = state
             .nodes

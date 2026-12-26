@@ -158,6 +158,7 @@ pub(crate) fn link(b: &Build, id: NodeId, p: &LinkProps, window: &mut Window, cx
         .id(ElementId::Integer(id.0))
         .role(gpui::Role::Link)
         .aria_label(p.title.clone())
+        .map(|d| ctl.noted(d))
         .text_size(look.text_size)
         .natural_line_height(look.line_height)
         .text_color(look.accent_text)

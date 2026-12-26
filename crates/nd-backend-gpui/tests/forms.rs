@@ -311,6 +311,94 @@ fn settle(cx: &mut HeadlessAppContext, host: &GpuiHost) {
     cx.run_until_parked();
 }
 
+/// Every control in a form that says something about it.
+struct Noted {
+    error: bool,
+}
+
+/// The controls of [`Noted`], by accessible name.
+const NOTED: [&str; 16] = [
+    "Name",
+    "Password",
+    "Find",
+    "Notes",
+    "City",
+    "Agree",
+    "Wi-Fi",
+    "Kind",
+    "Size",
+    "Side",
+    "Level",
+    "Count",
+    "Born",
+    "Tint",
+    "Read more",
+    "Go",
+];
+
+impl Render for Noted {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let controls: [AnyElement; NOTED.len()] = [
+            text_field("name").label("Name").into_any_element(),
+            secure_field("password").label("Password").into_any_element(),
+            text_field("find").search().label("Find").into_any_element(),
+            text_area("notes").label("Notes").into_any_element(),
+            combo_box("city", ["Las Palmas"]).label("City").into_any_element(),
+            checkbox("agree", "Agree").into_any_element(),
+            switch("wifi").label("Wi-Fi").into_any_element(),
+            select("kind", ["Kind A", "Kind B"]).label("Kind").into_any_element(),
+            segmented("size", ["Small", "Large"]).label("Size").into_any_element(),
+            radio_group("side", ["Left", "Right"]).label("Side").into_any_element(),
+            slider("level", 0.5).label("Level").into_any_element(),
+            stepper("count", 1.).label("Count").into_any_element(),
+            date_picker("born", CivilDateTime::date(2026, 10, 13)).label("Born").into_any_element(),
+            color_well("tint", rgb(0x3584e4).into()).label("Tint").into_any_element(),
+            link("more", "Read more").into_any_element(),
+            button("go", "Go").into_any_element(),
+        ];
+        let error = |name: &str| self.error.then(|| format!("Wrong {name}"));
+        let fields = NOTED.iter().zip(controls).map(|(name, control)| {
+            form_field(format!("{name} field")).help(format!("About {name}")).error(error(name)).control(control)
+        });
+        v_flex()
+            .children(fields)
+            .child(nd_components::form_row("Row").help("About the row").child(switch("row").label("In a row")))
+            .child(
+                form_field("Off field")
+                    .help("About Off")
+                    .error(error("Off"))
+                    .control(button("off", "Off").disabled(true)),
+            )
+            .child(switch("bare").label("Bare"))
+    }
+}
+
+/// What a screen reader reads of [`Noted`]: each named node's description, and whether it is invalid.
+fn noted(preset: Preset, error: bool) -> std::collections::HashMap<String, (Option<String>, bool)> {
+    let mut cx = headless();
+    let mut window = None;
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+            let options = WindowOptions::main("noted").size(size(px(680.), px(1600.)));
+            window = Some(app.open_window(options, |_, cx| cx.new(|_| Noted { error })).id());
+        })
+    });
+    host.backend().set_theme(ThemeRegistry::new(preset));
+    settle(&mut cx, &host);
+    let handle = host.window_handle(window.expect("window")).expect("handle");
+    cx.update(|cx| handle.update(cx, |_, window, _| window.activate_a11y())).expect("window");
+    settle(&mut cx, &host);
+    let json = cx.update(|cx| handle.update(cx, |_, window, _| window.debug_a11y_tree_json()));
+    let tree: serde_json::Value = serde_json::from_str(&json.expect("window").expect("a tree")).expect("JSON");
+    let nodes = tree["nodes"].as_object().expect("nodes").values().map(|n| &n["aria"]);
+    nodes
+        .filter_map(|aria| {
+            let said = aria["description"].as_str().map(str::to_owned);
+            Some((aria["label"].as_str()?.to_owned(), (said, aria["invalid"] == "True")))
+        })
+        .collect()
+}
+
 struct Rig {
     cx: HeadlessAppContext,
     host: GpuiHost,
@@ -672,6 +760,23 @@ mod forms {
     /// Where a stepper's increment is across its width: minus then plus, up then down on Fluent.
     fn increment_at(preset: Preset) -> f32 {
         if preset == Preset::Fluent { 0.25 } else { 0.75 }
+    }
+
+    pub fn a_form_describes_its_controls_to_a_screen_reader() {
+        for preset in [Preset::Adwaita, Preset::Fluent, Preset::MacOs] {
+            let (help, wrong) = (noted(preset, false), noted(preset, true));
+            for name in NOTED.into_iter().chain(["Off"]) {
+                assert_eq!(help[name], (Some(format!("About {name}")), false), "{name} in {preset:?}");
+                assert_eq!(wrong[name], (Some(format!("Wrong {name}")), true), "{name} in {preset:?}");
+            }
+            for said in [help, wrong] {
+                assert_eq!(said["In a row"], (Some("About the row".into()), false), "{preset:?}");
+                assert_eq!(said["Bare"], (None, false), "{preset:?}");
+                // The options of a group and the buttons of a stepper leave it to the control.
+                assert_eq!(said["Small"], (None, false), "{preset:?}");
+                assert_eq!(said["Left"], (None, false), "{preset:?}");
+            }
+        }
     }
 
     pub fn secure_and_search_fields() {
@@ -1276,6 +1381,10 @@ fn main() {
         (
             "forms::access_keys_toggle_and_focus_the_first_control",
             forms::access_keys_toggle_and_focus_the_first_control,
+        ),
+        (
+            "forms::a_form_describes_its_controls_to_a_screen_reader",
+            forms::a_form_describes_its_controls_to_a_screen_reader,
         ),
         ("forms::switch_click_and_space_toggle", forms::switch_click_and_space_toggle),
         ("forms::fluent_switch_knob_is_centred", forms::fluent_switch_knob_is_centred),

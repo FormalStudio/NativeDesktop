@@ -42,6 +42,7 @@ pub enum NodeKind {
 }
 
 type SemanticsFn = fn(&dyn AnyProps) -> Option<crate::semantics::Semantics>;
+type NoteFn = fn(&dyn AnyProps) -> Option<crate::semantics::ControlNote>;
 type RespondFn = fn(&dyn AnyProps, &crate::semantics::SemanticAction) -> Option<crate::semantics::Response>;
 type RespondPartFn = fn(&dyn AnyProps, &str, &crate::semantics::SemanticAction) -> Option<crate::semantics::Response>;
 
@@ -51,6 +52,7 @@ pub struct WidgetKind {
     pub name: &'static str,
     pub type_id: TypeId,
     semantics: Option<SemanticsFn>,
+    note: Option<NoteFn>,
     respond: Option<RespondFn>,
     respond_part: Option<RespondPartFn>,
 }
@@ -75,6 +77,7 @@ impl WidgetKind {
             name: std::any::type_name::<W>(),
             type_id: TypeId::of::<W>(),
             semantics: None,
+            note: None,
             respond: None,
             respond_part: None,
         }
@@ -87,6 +90,9 @@ impl WidgetKind {
             props: &dyn AnyProps,
         ) -> Option<crate::semantics::Semantics> {
             props.downcast_ref::<P>().map(P::semantics)
+        }
+        fn note<P: crate::semantics::WidgetSemantics>(props: &dyn AnyProps) -> Option<crate::semantics::ControlNote> {
+            props.downcast_ref::<P>().and_then(P::note)
         }
         fn respond<P: crate::semantics::WidgetSemantics>(
             props: &dyn AnyProps,
@@ -103,6 +109,7 @@ impl WidgetKind {
         }
         Self {
             semantics: Some(semantics::<P>),
+            note: Some(note::<P>),
             respond: Some(respond::<P>),
             respond_part: Some(respond_part::<P>),
             ..Self::of::<W>()
@@ -112,6 +119,11 @@ impl WidgetKind {
     /// What the props say about the node, for kinds built with [`WidgetKind::described`].
     pub fn semantics(&self, props: &dyn AnyProps) -> Option<crate::semantics::Semantics> {
         self.semantics.and_then(|f| f(props))
+    }
+
+    /// What the widget says about the control in it, for kinds built with [`WidgetKind::described`].
+    pub fn note(&self, props: &dyn AnyProps) -> Option<crate::semantics::ControlNote> {
+        self.note.and_then(|f| f(props))
     }
 
     /// The event the control emits for `action`, for kinds built with [`WidgetKind::described`]

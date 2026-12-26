@@ -144,6 +144,7 @@ pub(super) fn seek_bar(
         .id(ElementId::Integer(id.0))
         .role(gpui::Role::Slider)
         .aria_label(p.label.clone())
+        .map(|d| ctl.noted(d))
         .flex()
         .when(p.times_beside, |r| r.flex_row().items_center().gap(px(SEEK.beside_gap)))
         .when(!p.times_beside, |r| r.flex_col())

@@ -2,7 +2,7 @@
 //! frames accumulated to window coordinates) and the backend's probes, and routes semantic
 //! actions to the backend.
 
-use nd_core::semantic::{SemanticNode, SemanticTree, SemanticWindow};
+use nd_core::semantic::{Role, SemanticNode, SemanticTree, SemanticWindow};
 use nd_core::{NodeId, Point, Rect, WindowId};
 
 use super::{SlotKind, Tree};
@@ -10,7 +10,8 @@ use crate::app::App;
 use crate::backend::Backend;
 use crate::element::Key;
 use crate::semantics::{
-    ActionError, Capture, SemanticAction, SemanticPart, SyntheticInput, WindowState, describe, part_id, part_owner,
+    ActionError, Capture, ControlNote, NoteTree, SemanticAction, SemanticPart, SyntheticInput, WindowState, describe,
+    note_of, note_on, part_id, part_owner, role_of,
 };
 use crate::window::Window;
 
@@ -67,6 +68,8 @@ impl PartWalk<'_> {
                     value: part.value.clone(),
                     test_id: self.test_id.map(|t| format!("{t}.{path}")),
                     placeholder: part.placeholder.clone(),
+                    description: None,
+                    invalid: false,
                     enabled: part.enabled.unwrap_or(self.enabled),
                     focused: self.focused && part.focused,
                     checked: None,
@@ -78,6 +81,29 @@ impl PartWalk<'_> {
                 }
             })
             .collect()
+    }
+}
+
+impl NoteTree for Tree {
+    fn parent(&self, node: NodeId) -> Option<NodeId> {
+        self.nodes.get(&node)?.parent
+    }
+
+    fn children(&self, node: NodeId) -> &[NodeId] {
+        self.nodes.get(&node).map_or(&[], |n| &n.native)
+    }
+
+    fn role(&self, node: NodeId) -> Role {
+        match self.nodes.get(&node).map(|n| (n.ident.kind, &n.props)) {
+            Some((SlotKind::Node(kind), props)) => role_of(kind, props),
+            _ => Role::Generic,
+        }
+    }
+
+    fn note(&self, node: NodeId) -> Option<ControlNote> {
+        let n = self.nodes.get(&node)?;
+        let SlotKind::Node(kind) = n.ident.kind else { return None };
+        note_of(kind, &n.props)
     }
 }
 
@@ -117,6 +143,7 @@ impl Tree {
         };
         let focused = self.dispatch.focused() == Some(id);
         let enabled = probe.enabled.or(described.extra.enabled).unwrap_or(true);
+        let note = note_on(self, id);
         let parts = PartWalk {
             owner: id,
             kind: &described.kind,
@@ -138,6 +165,8 @@ impl Tree {
             value: probe.value.or(described.extra.value),
             test_id: if id == self.root { None } else { test_id },
             placeholder: probe.placeholder.or(described.extra.placeholder),
+            description: note.as_ref().map(|n| n.text.to_string()),
+            invalid: note.is_some_and(|n| n.invalid),
             enabled,
             focused,
             checked: probe.checked.or(described.extra.checked),

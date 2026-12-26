@@ -5,7 +5,8 @@
 
 use nd_gpui::gpui::Refineable;
 use nd_ui::prelude::*;
-use nd_ui::{Bezel, StyleRefinement};
+use nd_ui::semantics::ControlNote;
+use nd_ui::{Bezel, Scope, StyleRefinement};
 
 use super::display::{LabelTone, TextStyle, label};
 use super::toggle::{Switch, Toggled, switch};
@@ -145,7 +146,7 @@ impl FormField {
         self
     }
 
-    /// Shown in place of the help text while set.
+    /// Shown in place of the help text while set. The control is invalid to assistive technology.
     pub fn error(mut self, error: Option<impl Into<SharedString>>) -> Self {
         self.error = error.map(Into::into);
         self
@@ -167,18 +168,19 @@ impl IntoElement for FormField {
     fn into_any_element(self) -> AnyElement {
         let mut column = v_flex().gap_1();
         column.style().refine(&self.style);
-        let note = match (self.error, self.help) {
-            (Some(error), _) => Some(label(error).text_style(TextStyle::Footnote).tone(LabelTone::Danger)),
-            (None, Some(help)) => Some(label(help).text_style(TextStyle::Footnote).tone(LabelTone::Secondary)),
-            (None, None) => None,
-        };
+        let invalid = self.error.is_some();
+        let note = self.error.or(self.help).map(|text| ControlNote { text, invalid });
+        if let Some(note) = &note {
+            column = column.scope(Scope::new(note.clone()));
+        }
+        let tone = if invalid { LabelTone::Danger } else { LabelTone::Secondary };
         column
             // WinUI's TextBox header: Body, regular, 8 px above the control.
             .child(
                 label(self.label).text_style(TextStyle::Headline).on_windows(|l| l.text_style(TextStyle::Body).mb_1()),
             )
             .children(self.control)
-            .children(note)
+            .children(note.map(|note| label(note.text).text_style(TextStyle::Footnote).tone(tone)))
             .into_any_element()
     }
 }

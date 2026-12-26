@@ -13,7 +13,7 @@ use std::fmt;
 
 use nd_core::semantic::Role;
 use nd_core::{NodeId, Point, Rect};
-use nd_gpui::gpui::{Hsla, Keystroke};
+use nd_gpui::gpui::{Hsla, Keystroke, SharedString};
 
 use crate::backend::{NodeKind, Props};
 use crate::element::{ButtonProps, Scope, TextProps};
@@ -276,6 +276,11 @@ pub type Response = Result<Box<dyn Any>, ActionError>;
 pub trait WidgetSemantics: crate::backend::AnyProps + Sized {
     fn semantics(&self) -> Semantics;
 
+    /// What the widget shows about the control in it (a form row's help text).
+    fn note(&self) -> Option<ControlNote> {
+        None
+    }
+
     /// The event the control emits when automation performs `action` on it, as the user doing
     /// the same would (`SetValue("0.5")` on a slider is a `SliderChanged`). `None` when the
     /// control does not take the action. Backends that draw the control themselves emit it;
@@ -290,6 +295,85 @@ pub trait WidgetSemantics: crate::backend::AnyProps + Sized {
     fn respond_part(&self, _part: &str, _action: &SemanticAction) -> Option<Response> {
         None
     }
+}
+
+/// Text a form shows beside a control about it. The control has it as its accessible description.
+/// An element says it of the control in it with a `Scope`, a widget with [`WidgetSemantics::note`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlNote {
+    pub text: SharedString,
+    /// The text is an error in what the control holds.
+    pub invalid: bool,
+}
+
+/// A node tree as [`note_on`] reads it.
+pub trait NoteTree {
+    fn parent(&self, node: NodeId) -> Option<NodeId>;
+    fn children(&self, node: NodeId) -> &[NodeId];
+    fn role(&self, node: NodeId) -> Role;
+    /// What the node itself says of the control in it, see [`note_of`].
+    fn note(&self, node: NodeId) -> Option<ControlNote>;
+}
+
+/// What a node says of the control in it, from its kind and props.
+pub fn note_of(kind: NodeKind, props: &Props) -> Option<ControlNote> {
+    match kind {
+        NodeKind::Widget(w) => w.note(&**props),
+        NodeKind::View => props.downcast_ref::<crate::DivProps>()?.scope.as_ref()?.get().cloned(),
+        _ => None,
+    }
+}
+
+/// A node's role, from its kind and props.
+pub fn role_of(kind: NodeKind, props: &Props) -> Role {
+    describe(kind, props).role
+}
+
+/// Whether the user gives a node of this role a value.
+fn takes_value(role: Role) -> bool {
+    matches!(
+        role,
+        Role::TextField
+            | Role::TextArea
+            | Role::SearchBox
+            | Role::ComboBox
+            | Role::Checkbox
+            | Role::Switch
+            | Role::Slider
+            | Role::RadioButton
+            | Role::RadioGroup
+            | Role::PopUpButton
+            | Role::SegmentedControl
+            | Role::Incrementor
+            | Role::DatePicker
+            | Role::ColorWell
+    )
+}
+
+/// The control the note of `holder` is about: the first in it that takes a value, or else its
+/// first button or link. One with a note of its own in between is not it.
+pub fn noted_control(tree: &impl NoteTree, holder: NodeId) -> Option<NodeId> {
+    let mut stack: Vec<NodeId> = tree.children(holder).iter().rev().copied().collect();
+    let mut pressed = None;
+    while let Some(node) = stack.pop() {
+        if tree.note(node).is_some() {
+            continue;
+        }
+        match tree.role(node) {
+            role if takes_value(role) => return Some(node),
+            Role::Button | Role::Link => pressed = pressed.or(Some(node)),
+            _ => {}
+        }
+        stack.extend(tree.children(node).iter().rev());
+    }
+    pressed
+}
+
+/// What the form around `node`, a control, says about it.
+pub fn note_on(tree: &impl NoteTree, node: NodeId) -> Option<ControlNote> {
+    let mut above = std::iter::successors(tree.parent(node), |at| tree.parent(*at));
+    let (holder, note) = above.find_map(|at| Some((at, tree.note(at)?)))?;
+    (noted_control(tree, holder) == Some(node)).then_some(note)
 }
 
 /// One colour a backend painted at rest, read back by the appearance audit.

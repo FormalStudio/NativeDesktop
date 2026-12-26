@@ -79,6 +79,9 @@ The Gallery shows one page per component. Select a component in its source list,
   scrolls itself. `form().title("Forms")` sets a page title that scrolls away with the rows, and
   `.pin_title()` keeps the title above them, as Windows Settings does. For `settings_form`, see
   [settings and config](../guides/settings-and-config.md).
+- `form_field(label)`: a label over any control, with `.help(..)` or `.error(..)` under it. A screen
+  reader reads that text, or the `.help(..)` of a `form_row`, as the description of the control. An
+  error also marks the control invalid.
 
 ## Layout and windows
 

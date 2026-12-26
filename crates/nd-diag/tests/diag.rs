@@ -39,6 +39,8 @@ fn node(id: u64, role: Role, name: &str, bounds: Rect, children: Vec<SemanticNod
         value: None,
         test_id: None,
         placeholder: None,
+        description: None,
+        invalid: false,
         enabled: true,
         focused: false,
         checked: None,

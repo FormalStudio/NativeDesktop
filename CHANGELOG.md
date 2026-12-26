@@ -9,6 +9,9 @@ and the one it moves to.
   asks for client-side decorations, on Wayland and on X11, and a window without a header still asks
   for the desktop's. The request follows a header that comes or goes. A desktop that draws its title
   bar anyway keeps it, and nd then draws no window controls.
+- The help text of a `form_row`, and the help or error of a `form_field`, is the accessible
+  description of the control in it, and an error marks that control invalid. `SemanticNode` has them
+  as `description` and `invalid`.
 - `System::activities()` shows work that goes on, such as a copy or a timer, outside the app's
   windows. On Linux it uses Dwerg's live activities, Plasma's jobs, or the dock's progress bar with
   a notification at the end. Other systems answer `Unsupported` (`docs/content/guides/live-activities.md`).

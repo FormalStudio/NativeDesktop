@@ -43,6 +43,25 @@ pub(crate) struct WindowRecord {
     pub private: bool,
 }
 
+impl nd_ui::semantics::NoteTree for State {
+    fn parent(&self, node: NodeId) -> Option<NodeId> {
+        self.nodes.get(&node)?.parent
+    }
+
+    fn children(&self, node: NodeId) -> &[NodeId] {
+        self.nodes.get(&node).map_or(&[], |n| &n.children)
+    }
+
+    fn role(&self, node: NodeId) -> nd_ui::Role {
+        self.nodes.get(&node).map_or(nd_ui::Role::Generic, |n| nd_ui::semantics::role_of(n.kind, &n.props))
+    }
+
+    fn note(&self, node: NodeId) -> Option<nd_ui::semantics::ControlNote> {
+        let node = self.nodes.get(&node)?;
+        nd_ui::semantics::note_of(node.kind, &node.props)
+    }
+}
+
 /// Drawn controls the user focused, by window, waiting for the host's next pump.
 pub(crate) type PlatformFocus = Rc<RefCell<Vec<(WindowId, Option<NodeId>)>>>;
 

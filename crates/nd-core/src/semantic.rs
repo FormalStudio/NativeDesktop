@@ -156,6 +156,12 @@ pub struct SemanticNode {
     /// The element's explicit id (`button("save", ..)`, `div().id("sidebar")`).
     pub test_id: Option<String>,
     pub placeholder: Option<String>,
+    /// What a form says about the control beside it: its help text, or its error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The description is an error in what the control holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invalid: bool,
     pub enabled: bool,
     pub focused: bool,
     pub checked: Option<bool>,
@@ -270,7 +276,11 @@ fn snapshot_node(node: &SemanticNode, depth: usize, out: &mut String) {
     if let Some(value) = &node.value {
         out.push_str(&format!(" [value={value:?}]"));
     }
+    if let Some(description) = &node.description {
+        out.push_str(&format!(" [description={description:?}]"));
+    }
     for (on, label) in [
+        (node.invalid, "invalid"),
         (!node.enabled, "disabled"),
         (node.focused, "focused"),
         (!node.visible, "hidden"),
@@ -346,6 +356,8 @@ mod tests {
             value: None,
             test_id: None,
             placeholder: None,
+            description: None,
+            invalid: false,
             enabled: true,
             focused: false,
             checked: None,
