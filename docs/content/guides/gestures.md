@@ -138,7 +138,10 @@ held within 30 points of the edge of a scroll view, a list or a source list scro
 sideways too.
 
 Rows of a list drag files out of the app with `.drag_out_files(..)` (see
-[virtualization](virtualization.md)).
+[virtualization](virtualization.md)). `div().drag_out_files(paths)` does the same for a single
+element. The drag's picture is the element as it looks in the window, 192 points at most. The files of
+an element are copied to where they are dropped. Add `.gives_file_moves()` to let a file manager move
+them, as it can the files of rows.
 
 ## Trackpad gestures
 

@@ -29,7 +29,7 @@ use nd_core::WindowId;
 use nd_preview::{Cancel, Content as Loaded, Tags};
 pub use nd_preview::{Data, Kind, Poster, Trouble, kind_of, mime_of};
 
-pub use self::item::{COPY, Content, Event, Item, ItemAction, ItemIcon, OPEN, SAVE};
+pub use self::item::{Arrow, COPY, Content, Event, Item, ItemAction, ItemIcon, OPEN, SAVE};
 
 use self::document::{Body, Document};
 use self::sound::Sound;
@@ -169,6 +169,7 @@ pub struct Preview {
     on_event: Option<Handler>,
     window: Option<WindowId>,
     space_closes: bool,
+    arrows_ask: bool,
     autoplay: bool,
     focused: bool,
     transport: Transport,
@@ -207,6 +208,7 @@ impl Preview {
             on_event: None,
             window: None,
             space_closes: form == Form::Window,
+            arrows_ask: false,
             autoplay: form != Form::Pane,
             focused: false,
             transport: Transport::default(),
@@ -238,6 +240,12 @@ impl Preview {
     /// its window with Space turns it on there. Off, Space plays and pauses.
     pub fn set_space_closes(&mut self, closes: bool) {
         self.space_closes = closes;
+    }
+
+    /// Whether the arrow keys and swipes to the side send [`Event::Arrow`] and do nothing else, for an
+    /// app that is told the next file only when it asks for it.
+    pub fn set_arrows_ask(&mut self, ask: bool) {
+        self.arrows_ask = ask;
     }
 
     /// Whether video and audio play once they are the current item. They do outside a pane.
@@ -684,6 +692,15 @@ impl Preview {
         let over = matches!(e.phase, GesturePhase::Ended | GesturePhase::Cancelled);
         self.held = !over;
         self.glides = true;
+        if self.arrows_ask {
+            self.travel = if over { 0. } else { zoom::follow(e.travel, true, true) };
+            match zoom::turns(e.direction, e.end, true, true) {
+                0 => {}
+                by => _ = self.along(by, cx),
+            }
+            cx.notify();
+            return;
+        }
         self.travel = if over { 0. } else { zoom::follow(e.travel, previous, next) };
         self.step(zoom::turns(e.direction, e.end, previous, next), cx);
         cx.notify();
@@ -761,22 +778,47 @@ fn off_the_ui<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, done
 /// time and as the user left it after that. A preview that has a window keeps it. The window is
 /// there once the update that asked for it is over, when `parent` has a size to be read.
 pub fn open(preview: &Entity<Preview>, parent: WindowId, cx: &mut App) {
+    present(preview, Some(parent), move |options| options.kind(WindowKind::Floating { parent }), cx);
+}
+
+/// As [`open`], for a program that shows files for another one: over `parent`, that program's
+/// window, with the focus that its `activation_token` gives. Both are read on Linux.
+pub fn open_for(
+    preview: &Entity<Preview>,
+    parent: Option<ForeignParent>,
+    activation_token: Option<String>,
+    cx: &mut App,
+) {
+    let place = |mut options: WindowOptions| {
+        (options.parent, options.activation_token) = (parent, activation_token);
+        options
+    };
+    present(preview, None, place, cx);
+}
+
+fn present(
+    preview: &Entity<Preview>,
+    parent: Option<WindowId>,
+    place: impl FnOnce(WindowOptions) -> WindowOptions + 'static,
+    cx: &mut App,
+) {
     let preview = preview.clone();
     cx.defer(move |cx| {
         if preview.read(cx).window.is_some() {
             return;
         }
-        let over = cx.window(parent).map_or(nd_core::Size { width: 1200., height: 800. }, |w| w.viewport_size());
+        let over = parent.and_then(|parent| cx.window(parent)).map(|w| w.viewport_size());
+        let over = over.unwrap_or(nd_core::Size { width: 1200., height: 800. });
         let (title, fit) = {
             let p = preview.read(cx);
             let title = p.current().map(|i| i.name.clone()).unwrap_or_default();
             (title, session(cx).size.unwrap_or_else(|| size_for(p.current(), over)))
         };
         let options = WindowOptions::main("nd-preview")
-            .kind(WindowKind::Floating { parent })
             .title(title)
             .size(size(px(fit.width), px(fit.height)))
             .min_size(size(px(MINIMUM.0), px(MINIMUM.1)));
+        let options = place(options);
         let (root, me) = (preview.clone(), preview.downgrade());
         let id = cx
             .open_window(options, move |window, _| {
@@ -943,6 +985,10 @@ impl Preview {
 
     /// An arrow to the side: through the list, or along what plays when it stands alone.
     fn along(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
+        if self.arrows_ask {
+            self.emit(Event::Arrow(if by > 0 { Arrow::Right } else { Arrow::Left }), cx);
+            return true;
+        }
         if self.items.len() > 1 {
             self.step(by, cx);
             return true;
@@ -952,6 +998,10 @@ impl Preview {
 
     /// Up or down: through the list as well, or along the document that stands alone.
     fn up_or_down(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
+        if self.arrows_ask {
+            self.emit(Event::Arrow(if by > 0 { Arrow::Down } else { Arrow::Up }), cx);
+            return true;
+        }
         if self.items.len() > 1 {
             self.step(by, cx);
             return true;
@@ -977,6 +1027,15 @@ impl Preview {
             self.ask(Ask::Seek(if end { length } else { Default::default() }), cx);
         }
         plays
+    }
+
+    /// The file that a drag of `item` carries out of the window. A press on the controls over it
+    /// is for them.
+    fn carried(&self, item: &Item) -> Option<std::path::PathBuf> {
+        match item.data()? {
+            Data::Path(path) if !self.over_controls => Some(path.clone()),
+            _ => None,
+        }
     }
 
     /// One item's page: what stands in for its content, or the content.
@@ -1093,7 +1152,7 @@ impl Preview {
             .justify_center()
             .gap(theme.spacing.sm)
             .p(theme.spacing.lg)
-            .child(picture)
+            .child(div().drag_out_files(self.carried(item)).child(picture))
             .when(self.form != Form::Pane, |d| {
                 d.child(
                     label(item.name.clone())
@@ -1149,9 +1208,12 @@ impl Preview {
         if let Some((request, to)) = page.zoom {
             view = view.zoom(request, to);
         }
+        // A picture larger than its place is moved about by a drag.
+        let whole = page.zoomed.is_none_or(|z| z.fitted);
         div()
             .size_full()
             .relative()
+            .drag_out_files(self.carried(item).filter(|_| whole))
             .child(view)
             .when(!page.shown, |d| {
                 let progress = (self.slow && current).then_some(None);
@@ -1188,6 +1250,7 @@ impl Preview {
         }
         div()
             .size_full()
+            .drag_out_files(self.carried(item))
             .when(self.form == Form::Window, |d| {
                 d.on_double_tap(cx.listener(|this, _: &DoubleTapEvent, window, cx| {
                     let on = !cx.window_fullscreen(window.id());
@@ -1231,7 +1294,7 @@ impl Preview {
             .justify_center()
             .gap(theme.spacing.md)
             .p(theme.spacing.lg)
-            .child(art)
+            .child(div().drag_out_files(self.carried(item)).child(art))
             .child(
                 v_flex()
                     .items_center()
@@ -1370,7 +1433,7 @@ impl Preview {
             .on_pointer_move(move |_, cx| {
                 let _ = pointer.update(cx, |this, cx| this.reveal(cx));
             })
-            .when(self.items.len() > 1, |d| {
+            .when(self.items.len() > 1 || self.arrows_ask, |d| {
                 d.on_swipe_page(cx.listener(|this, e: &SwipePageEvent, _, cx| this.swiped(e, cx)))
             })
             .when(self.pictured(), |d| d.on_rotate(cx.listener(|this, e: &RotateEvent, _, cx| this.rotated(e, cx))))
@@ -1475,6 +1538,7 @@ impl Preview {
                 .py(theme.spacing.sm)
                 .gap(theme.spacing.md)
                 .items_center()
+                .drag_out_files(self.carried(item))
                 .child(div().flex_1().min_w_0().child(quiet(facts).id("nd-preview-facts").truncate()))
                 .children(place.map(|(at, of)| quiet(format!("{at} of {of}")).id("nd-preview-place").flex_none()))
                 .into_any_element(),

@@ -55,7 +55,7 @@ process showed.
 <!-- docs:snippet examples/system/src/lib.rs#notify -->
 
 On macOS, notifications need a bundled, signed app. An unbundled binary gets a clear error,
-because macOS 27 returns no legacy notification center. Linux and Windows use `notify-rust`.
+because macOS 27 returns no legacy notification center.
 
 For work that goes on for a while, such as a download, show a
 [live activity](live-activities.md) instead of one notification after another.
@@ -127,6 +127,7 @@ argument. `System::open_from_args` turns those arguments into `OpenUrls` and `Op
 | Notifications | needs a bundled, signed app | yes | code written, not run | no |
 | [Live activities](live-activities.md) | no | yes, by what the desktop shows | no | no |
 | Recent documents, tray | yes | yes | code written, not run | no |
+| [`quick_look`](preview.md) | yes (Quick Look) | yes, by the desktop's program or `nd::preview` | no | no |
 | Media session | yes | yes (MPRIS) | code written, not run | no |
 | Audio and spectrum | yes (AVPlayer) | yes (GStreamer, loaded at run time) | no | no |
 

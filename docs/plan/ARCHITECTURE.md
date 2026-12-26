@@ -67,6 +67,7 @@ native widget's macOS module (checked by `nd check`, 15.4).
 | `nd-config` | `nativedesktop.toml` schema; read by CLI and at build time | nd-core, serde, schemars, toml |
 | `nd-settings` | Layered TOML settings, watch, `toml_edit` writes, Nix-managed detection, `Store<T>`, `settings_form()` | nd-config, nd-ui, nd-components |
 | `nd-system` | Dialogs, clipboard, notifications, recents, credentials, audio + spectrum, tray, media session, open/reveal, single instance | nd-platform |
+| `nd-dbus` | Linux: D-Bus calls and signals that count only from the bus or from who has the name that was called. Every D-Bus client of ours goes through it | zbus |
 | `nd-ipc` | JSON lines over unix socket / named pipe, typed contracts, reconnect ladder | nd-core, tokio |
 | `nd-data` | SQLite on its own thread, async `query/mutate/transaction` | nd-core, rusqlite |
 | `nd-diag` | tracing facade, flight recorder, incident bundles, retention, crash helper, profiler HUD | nd-core, nd-ui, crash-handler, minidumper, tracy-client |

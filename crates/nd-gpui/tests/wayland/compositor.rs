@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::fd::AsFd as _;
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
@@ -13,6 +13,16 @@ use std::time::{Duration, Instant};
 use wayland_protocols::wp::text_input::zv3::server::{
     zwp_text_input_manager_v3::{self, ZwpTextInputManagerV3},
     zwp_text_input_v3::{self, ZwpTextInputV3},
+};
+use wayland_protocols::xdg::activation::v1::server::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::{self, XdgActivationV1},
+};
+use wayland_protocols::xdg::foreign::zv2::server::{
+    zxdg_exported_v2::ZxdgExportedV2,
+    zxdg_exporter_v2::{self, ZxdgExporterV2},
+    zxdg_imported_v2::{self, ZxdgImportedV2},
+    zxdg_importer_v2::{self, ZxdgImporterV2},
 };
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
@@ -29,7 +39,7 @@ use wayland_server::protocol::{
     wl_data_device::WlDataDevice,
     wl_data_device_manager::{self, DndAction, WlDataDeviceManager},
     wl_data_offer::{self, WlDataOffer},
-    wl_data_source::WlDataSource,
+    wl_data_source::{self, WlDataSource},
     wl_keyboard::{self, WlKeyboard},
     wl_pointer::{self, WlPointer},
     wl_region::WlRegion,
@@ -73,10 +83,29 @@ struct Log {
     /// The size of each buffer the client holds now.
     buffers: HashMap<ObjectId, (u32, u32)>,
     grabs: Vec<u32>,
+    handover: Handover,
     /// What the drag's source and target agree on now.
     action: Option<DndAction>,
     /// What the source of the last drop heard was done.
     finished: Option<DndAction>,
+    /// What the client lets be done with each drag of its own.
+    given: Vec<DndAction>,
+    /// The types the client offered its newest data in.
+    types: Vec<String>,
+}
+
+/// What the client asked for to have a window opened over another's. Surfaces are protocol ids.
+#[derive(Clone, Debug, Default)]
+pub struct Handover {
+    /// The surfaces exported, whose handles are `window-<id>`, and how many are exported now.
+    pub exported: Vec<u32>,
+    pub exports: usize,
+    /// The serial and the surface of each token asked for, which is `token-<serial>`.
+    pub tokens: Vec<(u32, u32)>,
+    /// The tokens windows were activated with.
+    pub activated: Vec<(String, u32)>,
+    /// The handles imported, each with the surface made its child.
+    pub children: Vec<(String, u32)>,
 }
 
 type Command = Box<dyn FnOnce(&mut State) + Send>;
@@ -107,6 +136,8 @@ struct State {
     withhold: bool,
     serial: u32,
     data_devices: Vec<WlDataDevice>,
+    /// The client's newest data.
+    source: Option<WlDataSource>,
     drag: Option<Drag>,
     /// Control is held.
     control: bool,
@@ -140,6 +171,9 @@ impl Compositor {
             handle.create_global::<State, WlShm, ()>(1, ());
             handle.create_global::<State, WlSeat, ()>(5, ());
             handle.create_global::<State, XdgWmBase, ()>(6, ());
+            handle.create_global::<State, ZxdgExporterV2, ()>(1, ());
+            handle.create_global::<State, ZxdgImporterV2, ()>(1, ());
+            handle.create_global::<State, XdgActivationV1, ()>(1, ());
             handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
             handle.create_global::<State, ZwpTextInputManagerV3, ()>(1, ());
             if nd_gpui::FAST {
@@ -299,6 +333,55 @@ impl Compositor {
         });
     }
 
+    /// Holds a pointer button down over the newest toplevel.
+    pub fn hold(&self, serial: u32, x: f64, y: f64) {
+        self.command(move |state| {
+            let toplevel = state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface");
+            for pointer in &state.pointers {
+                pointer.enter(serial - 1, toplevel, x, y);
+                pointer.frame();
+                pointer.button(serial, 0, 0x110, wl_pointer::ButtonState::Pressed);
+                pointer.frame();
+            }
+        });
+    }
+
+    /// Moves the pointer, which a held button keeps in its window's hands outside of it too.
+    pub fn point(&self, x: f64, y: f64) {
+        self.command(move |state| {
+            for pointer in &state.pointers {
+                pointer.motion(1, x, y);
+                pointer.frame();
+            }
+        });
+    }
+
+    /// What the client let be done with each drag it started.
+    pub fn given(&self) -> Vec<DndAction> {
+        self.log.lock().expect("log").given.clone()
+    }
+
+    /// The types the client offered its newest data in.
+    pub fn types(&self) -> Vec<String> {
+        self.log.lock().expect("log").types.clone()
+    }
+
+    /// Asks the client for its newest data, which comes once the client has written all of it.
+    pub fn ask(&self, mime_type: &str) -> mpsc::Receiver<String> {
+        let (tx, rx) = mpsc::channel();
+        let mime_type = mime_type.to_string();
+        self.command(move |state| {
+            let (mut read, write) = std::io::pipe().expect("a pipe");
+            state.source.as_ref().expect("data").send(mime_type, write.as_fd());
+            std::thread::spawn(move || {
+                let mut data = String::new();
+                read.read_to_string(&mut data).expect("text");
+                let _ = tx.send(data);
+            });
+        });
+        rx
+    }
+
     /// Does something with a finger on the newest toplevel. Its id is that of the finger before.
     pub fn finger(&self, does: Finger) {
         self.command(move |state| {
@@ -409,6 +492,10 @@ impl Compositor {
             let _ = sender.send(state.children.iter().any(|child| child.2 == at));
         });
         receiver.recv().expect("the compositor runs")
+    }
+
+    pub fn handover(&self) -> Handover {
+        self.log.lock().expect("log").handover.clone()
     }
 
     /// The serials that moved a window, which takes a finger that is still down, or had a popup take the input.
@@ -523,6 +610,9 @@ global! {
     ZwpTextInputManagerV3 => |_manager| {};
     XdgWmBase => |_base| {};
     WlSubcompositor => |_subcompositor| {};
+    ZxdgExporterV2 => |_exporter| {};
+    ZxdgImporterV2 => |_importer| {};
+    XdgActivationV1 => |_activation| {};
     WlDataDeviceManager => |_manager| {};
 }
 
@@ -596,7 +686,10 @@ requests! {
         state.text_inputs.iter_mut().filter(|(it, _)| it == input).for_each(|(_, commits)| *commits += 1);
     };
     WlDataDeviceManager, () => |state, _manager, request, _data, init| match request {
-        wl_data_device_manager::Request::CreateDataSource { id } => drop(init.init(id, ())),
+        wl_data_device_manager::Request::CreateDataSource { id } => {
+            state.source = Some(init.init(id, ()));
+            state.log.lock().expect("log").types.clear();
+        }
         wl_data_device_manager::Request::GetDataDevice { id, .. } => state.data_devices.push(init.init(id, ())),
         _ => {}
     };
@@ -669,7 +762,13 @@ impl Dispatch<WlBuffer, BufferData> for State {
 
 requests! {
     WlDataDevice, () => |_state, _device, _request, _data, _init| {};
-    WlDataSource, () => |_state, _source, _request, _data, _init| {};
+    WlDataSource, () => |state, _source, request, _data, _init| match request {
+        wl_data_source::Request::Offer { mime_type } => state.log.lock().expect("log").types.push(mime_type),
+        wl_data_source::Request::SetActions { dnd_actions } => {
+            state.log.lock().expect("log").given.push(dnd_actions.into_result().expect("known actions"));
+        }
+        _ => {}
+    };
     WlRegion, () => |_state, _region, _request, _data, _init| {};
     WlCallback, () => |_state, _callback, _request, _data, _init| {};
     WlPointer, () => |_state, _pointer, _request, _data, _init| {};
@@ -685,4 +784,66 @@ requests! {
         state.log.lock().expect("log").grabs.push(serial);
     };
     XdgPositioner, () => |_state, _positioner, _request, _data, _init| {};
+}
+
+/// The serial and the surface a token is asked for with.
+type Asked = Mutex<(u32, u32)>;
+
+requests! {
+    ZxdgExporterV2, () => |state, _exporter, request, _data, init| {
+        if let zxdg_exporter_v2::Request::ExportToplevel { id, surface } = request {
+            let surface = surface.id().protocol_id();
+            init.init(id, ()).handle(format!("window-{surface}"));
+            let handover = &mut state.log.lock().expect("log").handover;
+            handover.exported.push(surface);
+            handover.exports += 1;
+        }
+    };
+    ZxdgImporterV2, () => |_state, _importer, request, _data, init| {
+        if let zxdg_importer_v2::Request::ImportToplevel { id, handle } = request {
+            init.init(id, handle);
+        }
+    };
+    ZxdgImportedV2, String => |state, _imported, request, handle, _init| {
+        if let zxdg_imported_v2::Request::SetParentOf { surface } = request {
+            let child = (handle.clone(), surface.id().protocol_id());
+            state.log.lock().expect("log").handover.children.push(child);
+        }
+    };
+    XdgActivationV1, () => |state, _activation, request, _data, init| match request {
+        xdg_activation_v1::Request::GetActivationToken { id } => drop(init.init(id, Asked::default())),
+        xdg_activation_v1::Request::Activate { token, surface } => {
+            state.log.lock().expect("log").handover.activated.push((token, surface.id().protocol_id()));
+        }
+        _ => {}
+    };
+    XdgActivationTokenV1, Asked => |state, token, request, asked, _init| {
+        let mut asked = asked.lock().expect("token");
+        match request {
+            xdg_activation_token_v1::Request::SetSerial { serial, .. } => asked.0 = serial,
+            xdg_activation_token_v1::Request::SetSurface { surface } => asked.1 = surface.id().protocol_id(),
+            xdg_activation_token_v1::Request::Commit => {
+                token.done(format!("token-{}", asked.0));
+                state.log.lock().expect("log").handover.tokens.push(*asked);
+            }
+            _ => {}
+        }
+    };
+}
+
+impl Dispatch<ZxdgExportedV2, ()> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZxdgExportedV2,
+        _: <ZxdgExportedV2 as Resource>::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, _: &ZxdgExportedV2, _: &()) {
+        state.log.lock().expect("log").handover.exports -= 1;
+    }
 }

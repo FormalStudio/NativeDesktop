@@ -18,7 +18,7 @@ own gates. The full test suite still takes 47 minutes.
 - Core: `nd`, `nd-core`, `nd-ui` (apps can run with no window open and quit on their own), `nd-theme`, `nd-components` (scaffold, shelves, bottom accessory, conditional builders), `nd-virtual`, `nd-gesture`.
 - Backends: `nd-backend-appkit`, `nd-backend-gpui`, `nd-os-linux`, `nd-os-windows`, `nd-os-web`, `nd-gpui` (fork patches up to 0022).
 - Content: `nd-webview`, `nd-cef`, `nd-terminal`, `nd-icons`.
-- System and app services: `nd-system`, `nd-config`, `nd-settings`, `nd-data`, `nd-ipc`, `nd-plugin`, `nd-update`.
+- System and app services: `nd-system`, `nd-config`, `nd-settings`, `nd-data`, `nd-ipc`, `nd-dbus`, `nd-plugin`, `nd-update`.
 - Tooling: `nd-cli`, `nd-diag` (a panic off the main thread exits 101 without running exit handlers), `nd-automation`, `nd-test`, `nd-mcp`, `ndshell` (shot command, libadwaita reference captures, Windows capture over the named pipe), `nd-docs`.
 
 ## Apps

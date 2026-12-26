@@ -130,7 +130,7 @@ impl Files {
                     self.window.update(cx, |p, cx| p.confirm(action, "Copied", cx));
                 }
             }
-            Event::Retry(_) | Event::CannotPlay(_) | Event::Close => {}
+            Event::Retry(_) | Event::Arrow(_) | Event::CannotPlay(_) | Event::Close => {}
         }
     }
     // docs:end events

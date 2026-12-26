@@ -36,20 +36,22 @@ pub fn alone(name: &str, test: impl FnOnce(Compositor)) {
 }
 
 pub fn app(name: &str, test: impl AsyncFnOnce(Compositor, &mut AsyncApp) + 'static) {
-    alone(name, |compositor| {
-        let finished = Rc::new(Cell::new(false));
-        let done = finished.clone();
-        nd_gpui::gpui_platform::application().run(move |cx: &mut App| {
-            cx.set_quit_mode(QuitMode::Explicit);
-            cx.spawn(async move |cx| {
-                test(compositor, cx).await;
-                done.set(true);
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        });
-        assert!(finished.get(), "the application quit before the test was done");
+    alone(name, |compositor| run(compositor, test));
+}
+
+pub fn run(compositor: Compositor, test: impl AsyncFnOnce(Compositor, &mut AsyncApp) + 'static) {
+    let finished = Rc::new(Cell::new(false));
+    let done = finished.clone();
+    nd_gpui::gpui_platform::application().run(move |cx: &mut App| {
+        cx.set_quit_mode(QuitMode::Explicit);
+        cx.spawn(async move |cx| {
+            test(compositor, cx).await;
+            done.set(true);
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
     });
+    assert!(finished.get(), "the application quit before the test was done");
 }
 
 pub async fn sleep(cx: &AsyncApp, time: Duration) {
