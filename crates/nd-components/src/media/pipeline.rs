@@ -109,7 +109,7 @@ impl ImageSource {
     }
 
     /// A file that may change while it is shown: once it has, this is another picture to the
-    /// caches. It reads the file's time and size.
+    /// caches. It reads what the system says of the file, and nothing in it.
     pub fn file(path: impl AsRef<Path>) -> Self {
         let path = path.as_ref();
         ImageSource::File { path: Arc::from(path), stamp: file_stamp(path) }
@@ -209,20 +209,28 @@ impl fmt::Debug for ImageSource {
     }
 }
 
-/// Names one state of the file at `path`, by its size and the time it was last written. 0 on the web,
-/// which has no files.
+/// Names one state of the file at `path`. 0 on the web, which has no files.
 #[cfg(target_arch = "wasm32")]
 pub fn file_stamp(_: impl AsRef<Path>) -> u64 {
     0
 }
 
-/// Names one state of the file at `path`, by its size and the time it was last written.
+/// Names one state of the file at `path`, by its size and the time it was last written. On Unix also
+/// by which file it is and when that changed: one put in its place can have the size and time of the
+/// one before.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn file_stamp(path: impl AsRef<Path>) -> u64 {
     let Ok(about) = std::fs::metadata(path) else { return 0 };
     let written = about.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
     let written = written.map_or(0, |t| t.as_nanos() as u64);
-    fnv1a_bytes(&[written.to_le_bytes(), about.len().to_le_bytes()].concat())
+    let mut state = vec![written, about.len()];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        state.extend([about.dev(), about.ino(), about.ctime() as u64, about.ctime_nsec() as u64]);
+    }
+    let state: Vec<u8> = state.into_iter().flat_map(u64::to_le_bytes).collect();
+    fnv1a_bytes(&state)
 }
 
 /// The bytes a `data:` URL carries: base64 when it says so, else percent-encoded text.

@@ -339,6 +339,20 @@ fn a_file_that_changed_is_another_picture() {
     assert_eq!(ImageSource::file(&path), ImageSource::file(&path));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_file_put_in_the_place_of_another_is_another_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, next) = (dir.path().join("a.png"), dir.path().join("b.png"));
+    std::fs::write(&path, png(10, 10)).unwrap();
+    std::fs::write(&next, png(10, 10)).unwrap();
+    let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(&next).unwrap().set_modified(written).unwrap();
+    let before = ImageSource::file(&path);
+    std::fs::rename(&next, &path).unwrap();
+    assert_ne!(ImageSource::file(&path), before, "of the same size and time");
+}
+
 #[test]
 fn a_file_past_a_gigabyte_is_not_read() {
     let _alone = alone();
