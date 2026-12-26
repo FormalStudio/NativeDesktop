@@ -112,6 +112,11 @@ pub(crate) fn reserve() {
                     return Mutex::new(None);
                 }
                 tracing::debug!("nd-cef: fd {fd} was taken at launch; it is now fd {moved}");
+                // GPUI takes the compositor's connection by the number a launcher gave it here.
+                if std::env::var("WAYLAND_SOCKET").is_ok_and(|socket| socket == fd.to_string()) {
+                    // SAFETY: runs first thing in the app, before it has other threads.
+                    unsafe { std::env::set_var("WAYLAND_SOCKET", moved.to_string()) };
+                }
             }
         }
         let claim = || -> std::io::Result<Ends> {
@@ -315,4 +320,35 @@ pub(crate) fn call(
 /// Hears every event on the browser's session and the sessions attached through it.
 pub(crate) fn listen(f: impl Fn(&str, &Value, Option<&str>) + 'static) {
     LISTENERS.with(|l| l.borrow_mut().push(Rc::new(f)));
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::net::UnixStream;
+
+    use super::*;
+
+    #[test]
+    fn a_wayland_socket_on_chromiums_numbers_keeps_its_connection() {
+        let (mut compositor, app) = UnixStream::pair().unwrap();
+        // The far end leaves 3 and 4 as well, which in an app belong to no one but the launcher.
+        // SAFETY: both numbers are descriptors of this test's process from here on.
+        unsafe {
+            compositor = UnixStream::from_raw_fd(libc::fcntl(compositor.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10));
+            let app = libc::fcntl(app.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 10);
+            assert_eq!(libc::dup2(app, CHROME_WRITES), CHROME_WRITES);
+            std::env::set_var("WAYLAND_SOCKET", CHROME_WRITES.to_string());
+        }
+        std::mem::forget(app);
+        reserve();
+        let moved: i32 = std::env::var("WAYLAND_SOCKET").unwrap().parse().unwrap();
+        assert!(moved > CHROME_WRITES);
+        // SAFETY: `reserve` made this copy, which nothing else owns.
+        let mut app = unsafe { UnixStream::from_raw_fd(moved) };
+        app.write_all(b"hello").unwrap();
+        let mut heard = [0; 5];
+        compositor.read_exact(&mut heard).unwrap();
+        assert_eq!(&heard, b"hello");
+    }
 }
