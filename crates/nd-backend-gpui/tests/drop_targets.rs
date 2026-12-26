@@ -2342,6 +2342,30 @@ fn a_folder_that_fades_out_is_no_target() {
     assert_eq!(r.take(), ["/0"], "back");
 }
 
+/// What a window painted last goes with it.
+fn a_closed_window_keeps_no_targets() {
+    let (mut r, _) = open_root(Log::default(), WindowOptions::main("main"), |_, _| Status(0));
+    let before = r.host.backend().drop_targets_held();
+    for _ in 0..3 {
+        let log = r.log.clone();
+        let mut opened = None;
+        r.cx.update(|cx| {
+            r.host.update(cx, |app| {
+                let options = WindowOptions::main("folders").size(size(px(240.), px(200.)));
+                let handle = app.open_window(options, |_, cx| {
+                    cx.new(|cx| Folders { lie: Lie::Column, order: vec![0, 1, 2], list: ListState::new(cx), log })
+                });
+                opened = Some(handle.id());
+            })
+        });
+        frames(&mut r.cx, &r.host, 4);
+        assert_eq!(r.host.backend().drop_targets_held(), before + 3);
+        r.cx.update(|cx| r.host.update(cx, |app| app.close_window(opened.expect("window"))));
+        frames(&mut r.cx, &r.host, 4);
+        assert_eq!(r.host.backend().drop_targets_held(), before);
+    }
+}
+
 struct Keys(Log);
 
 impl Render for Keys {
@@ -2430,6 +2454,7 @@ fn main() {
             a_drop_never_goes_to_the_neighbour_of_the_folder_on_screen,
         ),
         ("gpui_drops::a_folder_that_fades_out_is_no_target", a_folder_that_fades_out_is_no_target),
+        ("gpui_drops::a_closed_window_keeps_no_targets", a_closed_window_keeps_no_targets),
         ("gpui_drops::a_drop_has_the_keys_of_its_release", a_drop_has_the_keys_of_its_release),
         ("gpui_drops::a_drag_scrolls_a_source_list_in_every_look", a_drag_scrolls_a_source_list_in_every_look),
         (
