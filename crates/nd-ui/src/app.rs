@@ -163,6 +163,12 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    /// Clears `active` when it is dropped.
+    #[doc(hidden)]
+    pub fn new(active: Rc<Cell<bool>>) -> Self {
+        Self { active, detached: false }
+    }
+
     pub fn detach(mut self) {
         self.detached = true;
     }
@@ -254,6 +260,8 @@ pub struct App {
     /// while an entity is updated or a handler holds the window or its dispatch tree (a button's
     /// click, another action's listener). While any waits, later ones queue behind it.
     deferred: VecDeque<(WindowId, Deferred)>,
+    /// What waits for a window to close.
+    on_closed: Vec<(WindowId, Rc<Cell<bool>>, ClosedHandler)>,
     /// The depth of the deferred action that ran last in this flush, whose listeners or the
     /// observers they notified are running; 0 outside a flush.
     action_depth: usize,
@@ -295,6 +303,7 @@ pub struct App {
 }
 
 type QuitHandler = Box<dyn FnOnce(&mut App)>;
+type ClosedHandler = Box<dyn FnOnce(&mut App)>;
 type ReopenHandler = Rc<dyn Fn(&mut App)>;
 type WindowlessHandler = Rc<dyn Fn(&dyn Action, &mut App)>;
 
@@ -321,6 +330,7 @@ impl App {
             bindings: Vec::new(),
             propagate_action: false,
             deferred: VecDeque::new(),
+            on_closed: Vec::new(),
             action_depth: 0,
             leases: 0,
             scrolls: Vec::new(),
@@ -1053,6 +1063,14 @@ impl App {
         self.flush_effects();
     }
 
+    /// Calls `f` once the window `id` has closed, by the user or the app.
+    pub fn on_window_closed(&mut self, id: WindowId, f: impl FnOnce(&mut App) + 'static) -> Subscription {
+        self.on_closed.retain(|(_, active, _)| active.get());
+        let active = Rc::new(Cell::new(true));
+        self.on_closed.push((id, active.clone(), Box::new(f)));
+        Subscription::new(active)
+    }
+
     /// Closes the window, and the [`Floating`](crate::WindowKind::Floating) ones over it.
     /// Called while an entity is being updated, or after an action that waits, it closes them
     /// when the effects run, behind that action.
@@ -1077,6 +1095,14 @@ impl App {
         let over: Vec<WindowId> = self.windows.iter().filter(|(_, w)| w.over == Some(id)).map(|(w, _)| *w).collect();
         for window in over {
             self.close_now(window);
+        }
+        for (_, active, f) in self.on_closed.extract_if(.., |(window, ..)| *window == id) {
+            let f = move |cx: &mut App| {
+                if active.get() {
+                    f(cx);
+                }
+            };
+            self.deferred.push_back((WindowId(0), Deferred::Call(Box::new(f))));
         }
     }
 
@@ -1400,6 +1426,6 @@ impl<T: 'static> Context<'_, T> {
             true
         }));
         self.app.observers.entry(entity.id).or_default().push(Observer { active: active.clone(), callback });
-        Subscription { active, detached: false }
+        Subscription::new(active)
     }
 }

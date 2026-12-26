@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Sat, 26 Dec 2026 03:41:24 +0000
+Subject: [PATCH] gpui_linux: hear only the portal about files
+
+zbus takes the first answer to a call, whoever on the bus sent it, and call numbers are easy to
+guess. Another program could so name the key of files dragged out, or the paths of files dropped.
+The bus alone now says who the portal is, and only that one answers for it.
+
+---
+diff --git a/crates/gpui_linux/src/linux/wayland/file_transfer.rs b/crates/gpui_linux/src/linux/wayland/file_transfer.rs
+index 7fa21e09e7..1782fc66e4 100644
+--- a/crates/gpui_linux/src/linux/wayland/file_transfer.rs
++++ b/crates/gpui_linux/src/linux/wayland/file_transfer.rs
+@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
+ use std::sync::OnceLock;
+ use std::sync::atomic::{AtomicBool, Ordering};
+ 
+-use ashpd::zbus::zvariant::{Fd, Value};
+-use ashpd::zbus::{Connection, Proxy};
++use ashpd::zbus::message::{Message, Type};
++use ashpd::zbus::zvariant::{DynamicType, Fd, Value};
++use ashpd::zbus::{self, Connection, MessageStream};
+ use collections::HashMap;
++use futures::StreamExt as _;
+ 
+ /// The second is the name GTK 3 and 4 gave the type at first.
+ pub(crate) const MIME_TYPES: [&str; 2] = [
+@@ -21,6 +23,12 @@ pub(crate) const MIME_TYPES: [&str; 2] = [
+     "application/vnd.portal.files",
+ ];
+ 
++const PORTAL: &str = "org.freedesktop.portal.Documents";
++const PORTAL_PATH: &str = "/org/freedesktop/portal/documents";
++const FILE_TRANSFER: &str = "org.freedesktop.portal.FileTransfer";
++const BUS: &str = "org.freedesktop.DBus";
++const BUS_PATH: &str = "/org/freedesktop/DBus";
++
+ /// D-Bus messages carry a limited number of file descriptors.
+ const FILES_PER_CALL: usize = 16;
+ 
+@@ -32,12 +40,17 @@ pub(crate) fn available() -> bool {
+ }
+ 
+ pub(crate) async fn probe() {
+-    let found = async { portal().await?.get_property::<u32>("version").await }.await;
++    let version = call(
++        "org.freedesktop.DBus.Properties",
++        "Get",
++        &(FILE_TRANSFER, "version"),
++    );
++    let found = version.await;
+     AVAILABLE.store(found.is_ok(), Ordering::Relaxed);
+ }
+ 
+ /// The portal drops a transfer as soon as the connection that started it closes.
+-async fn connection() -> ashpd::zbus::Result<&'static Connection> {
++async fn connection() -> zbus::Result<&'static Connection> {
+     static CONNECTION: OnceLock<Connection> = OnceLock::new();
+     if let Some(connection) = CONNECTION.get() {
+         return Ok(connection);
+@@ -46,14 +59,52 @@ async fn connection() -> ashpd::zbus::Result<&'static Connection> {
+     Ok(CONNECTION.get_or_init(|| connection))
+ }
+ 
+-async fn portal() -> ashpd::zbus::Result<Proxy<'static>> {
+-    Proxy::new(
+-        connection().await?,
+-        "org.freedesktop.portal.Documents",
+-        "/org/freedesktop/portal/documents",
+-        "org.freedesktop.portal.FileTransfer",
+-    )
+-    .await
++/// Calls the portal. Anyone on the bus can answer a call by its number, which is easy to guess, and
++/// zbus takes the first answer that comes. The sender is what the bus vouches for, so only the bus
++/// says who the portal is, and only that one answers for it.
++async fn call(
++    interface: &str,
++    method: &str,
++    body: &(impl zbus::export::serde::Serialize + DynamicType),
++) -> zbus::Result<Message> {
++    let connection = connection().await?;
++    let to_bus = |method| {
++        Message::method_call(BUS_PATH, method)?
++            .destination(BUS)?
++            .interface(BUS)
++    };
++    // The portal starts with the first call.
++    let start = to_bus("StartServiceByName")?.build(&(PORTAL, 0u32))?;
++    answer(connection, start, BUS).await?;
++    let owner = to_bus("GetNameOwner")?.build(&PORTAL)?;
++    let owner = answer(connection, owner, BUS).await?;
++    let owner: String = owner.body().deserialize()?;
++    let call = Message::method_call(PORTAL_PATH, method)?
++        .destination(owner.as_str())?
++        .interface(interface)?
++        .build(body)?;
++    answer(connection, call, &owner).await
++}
++
++/// Sends `call` and waits for the answer of `from`, or for the bus to say that there is none.
++async fn answer(connection: &Connection, call: Message, from: &str) -> zbus::Result<Message> {
++    let number = call.primary_header().serial_num();
++    let mut messages = MessageStream::from(connection);
++    connection.send(&call).await?;
++    while let Some(message) = messages.next().await {
++        let message = message?;
++        if message.header().reply_serial() != Some(number) {
++            continue;
++        }
++        let sender = message.header().sender().map(|sender| sender.to_string());
++        let sender = sender.unwrap_or_default();
++        match message.message_type() {
++            Type::MethodReturn if sender == from => return Ok(message),
++            Type::Error if sender == from || sender == BUS => return Err(message.into()),
++            _ => {}
++        }
++    }
++    Err(std::io::Error::from(std::io::ErrorKind::NotConnected).into())
+ }
+ 
+ /// The portal turns the whole transfer down when it is asked to let the receiver write a file this
+@@ -65,7 +116,6 @@ fn writable(path: &Path) -> bool {
+ 
+ /// Registers `paths` with the portal and returns the key for them.
+ pub(crate) async fn register(paths: Vec<PathBuf>) -> anyhow::Result<String> {
+-    let portal = portal().await?;
+     let options = HashMap::from_iter([
+         (
+             "writable",
+@@ -73,7 +123,8 @@ pub(crate) async fn register(paths: Vec<PathBuf>) -> anyhow::Result<String> {
+         ),
+         ("autostop", Value::from(true)),
+     ]);
+-    let key: String = portal.call("StartTransfer", &(options,)).await?;
++    let key = call(FILE_TRANSFER, "StartTransfer", &(options,)).await?;
++    let key: String = key.body().deserialize()?;
+     let none = HashMap::<&str, Value>::default();
+     for paths in paths.chunks(FILES_PER_CALL) {
+         let files = paths
+@@ -86,9 +137,7 @@ pub(crate) async fn register(paths: Vec<PathBuf>) -> anyhow::Result<String> {
+                 Ok(Fd::from(OwnedFd::from(file)))
+             })
+             .collect::<std::io::Result<Vec<_>>>()?;
+-        portal
+-            .call::<_, _, ()>("AddFiles", &(&key, files, &none))
+-            .await?;
++        call(FILE_TRANSFER, "AddFiles", &(&key, files, &none)).await?;
+     }
+     Ok(key)
+ }
+@@ -96,6 +145,7 @@ pub(crate) async fn register(paths: Vec<PathBuf>) -> anyhow::Result<String> {
+ /// The paths another app registered under `key`.
+ pub(crate) async fn retrieve(key: &str) -> anyhow::Result<Vec<PathBuf>> {
+     let none = HashMap::<&str, Value>::default();
+-    let paths: Vec<String> = portal().await?.call("RetrieveFiles", &(key, none)).await?;
++    let paths = call(FILE_TRANSFER, "RetrieveFiles", &(key, none)).await?;
++    let paths: Vec<String> = paths.body().deserialize()?;
+     Ok(paths.into_iter().map(PathBuf::from).collect())
+ }

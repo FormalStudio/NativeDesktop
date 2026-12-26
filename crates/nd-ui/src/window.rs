@@ -41,7 +41,7 @@ pub enum WindowKind {
 }
 
 /// What to open. Window frames persist by `id` (5.3).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct WindowOptions {
     pub id: SharedString,
     pub title: Option<SharedString>,
@@ -63,6 +63,9 @@ pub struct WindowOptions {
     /// app that asked for it: the compositor places it over the parent and keeps it there.
     /// Read on Linux; elsewhere the window opens on its own.
     pub parent: Option<ForeignParent>,
+    /// The token the app that asked for this window got for it from the display server
+    /// (xdg-activation), which lets it open with the focus. Read under Wayland.
+    pub activation_token: Option<String>,
     /// With a `parent`, the parent takes no input until this window closes.
     pub modal: bool,
     /// Files dropped from other apps may be moved, not only copied, and the drop's modifiers say
@@ -73,6 +76,44 @@ pub struct WindowOptions {
     /// Kept out of screen shares and recordings, where the system can;
     /// [`App::set_window_private`] says whether it does.
     pub private: bool,
+}
+
+impl std::fmt::Debug for WindowOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            id,
+            title,
+            size,
+            min_size,
+            titlebar,
+            kind,
+            tab_group,
+            activate,
+            origin,
+            parent,
+            activation_token,
+            modal,
+            takes_file_moves,
+            private,
+        } = self;
+        f.debug_struct("WindowOptions")
+            .field("id", id)
+            .field("title", title)
+            .field("size", size)
+            .field("min_size", min_size)
+            .field("titlebar", titlebar)
+            .field("kind", kind)
+            .field("tab_group", tab_group)
+            .field("activate", activate)
+            .field("origin", origin)
+            .field("parent", parent)
+            // Who has the token can take the focus.
+            .field("activation_token", &activation_token.as_ref().map(|_| ".."))
+            .field("modal", modal)
+            .field("takes_file_moves", takes_file_moves)
+            .field("private", private)
+            .finish()
+    }
 }
 
 /// What a window looks like to a screen share or a recording, from [`App::set_window_private`].
@@ -100,6 +141,7 @@ impl WindowOptions {
             activate: true,
             origin: None,
             parent: None,
+            activation_token: None,
             modal: false,
             takes_file_moves: false,
             private: false,
@@ -109,6 +151,12 @@ impl WindowOptions {
     /// Opens as the child of `parent`, a window of another app; see [`WindowOptions::parent`].
     pub fn child_of(mut self, parent: ForeignParent) -> Self {
         self.parent = Some(parent);
+        self
+    }
+
+    /// Opens with the focus `token` gives; see [`WindowOptions::activation_token`].
+    pub fn activated_by(mut self, token: impl Into<String>) -> Self {
+        self.activation_token = Some(token.into());
         self
     }
 

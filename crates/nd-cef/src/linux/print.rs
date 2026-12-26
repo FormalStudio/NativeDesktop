@@ -11,8 +11,6 @@ use std::os::raw::c_int;
 use cef::*;
 use zbus::zvariant::{OwnedValue, Value};
 
-const DESKTOP: &str = "org.freedesktop.portal.Desktop";
-const PATH: &str = "/org/freedesktop/portal/desktop";
 const PRINT: &str = "org.freedesktop.portal.Print";
 /// The resolution pages are laid out at, in device units per inch.
 const DPI: i32 = 300;
@@ -91,28 +89,16 @@ fn new_token() -> String {
 }
 
 /// Calls `method` on the portal, whose options carry `token` as their `handle_token`, and waits
-/// for its request's `Response`: `Ok(None)` when the user cancelled.
+/// for its answer: `Ok(None)` when the user cancelled.
 fn request<B>(method: &str, token: &str, body: &B) -> Result<Option<HashMap<String, OwnedValue>>, String>
 where
     B: serde::Serialize + zbus::zvariant::DynamicType,
 {
-    let conn = zbus::blocking::Connection::session().map_err(|e| format!("session bus: {e}"))?;
-    let sender = conn.unique_name().map(|n| n.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
-    let path = format!("{PATH}/request/{sender}/{token}");
-    let rule = zbus::MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .interface("org.freedesktop.portal.Request")
-        .and_then(|b| b.member("Response"))
-        .and_then(|b| b.path(path.as_str()))
-        .map_err(|e| e.to_string())?
-        .build();
-    let mut responses =
-        zbus::blocking::MessageIterator::for_match_rule(rule, &conn, Some(4)).map_err(|e| e.to_string())?;
-    conn.call_method(Some(DESKTOP), PATH, Some(PRINT), method, body).map_err(|e| format!("{PRINT}.{method}: {e}"))?;
-    let message = responses.next().ok_or("the portal closed the request")?.map_err(|e| e.to_string())?;
-    let (code, results): (u32, HashMap<String, OwnedValue>) =
-        message.body().deserialize().map_err(|e| format!("{method} response: {e}"))?;
-    Ok((code == 0).then_some(results))
+    futures::executor::block_on(async {
+        let conn = zbus::Connection::session().await?;
+        nd_dbus::portal_request(&conn, PRINT, method, token, body).await
+    })
+    .map_err(|e: zbus::Error| format!("{PRINT}.{method}: {e}"))
 }
 
 fn options(token: &str) -> HashMap<&'static str, Value<'_>> {

@@ -239,7 +239,8 @@ impl FilesOut {
         }
         self.handed.set(true);
         let picture = drag.picture.as_ref().map(|picture| picture.outside(drag.grab));
-        Some(gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(entries).with_picture(picture)))
+        let files = gpui::FileDragPaths::new(entries).with_picture(picture).with_moves(true);
+        Some(gpui::ExternalDragPayload::Files(files))
     }
 }
 

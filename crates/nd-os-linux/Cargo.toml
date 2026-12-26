@@ -21,6 +21,7 @@ nd-cef = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 futures = "0.3.34"
+nd-dbus.workspace = true
 notify = "8.2"
 svgtypes = "0.16"
 zbus = "5.19"
@@ -29,3 +30,6 @@ zbus = "5.19"
 ndshell.workspace = true
 nd-test.workspace = true
 nd-virtual.workspace = true
+serde.workspace = true
+tempfile = "3"
+zbus = { version = "5.19", features = ["bus-impl"] }

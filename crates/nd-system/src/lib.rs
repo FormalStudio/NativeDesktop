@@ -32,6 +32,9 @@ pub use backend::{AudioControl, Backend, Emitter, Reply};
 pub use bus::Events;
 pub use native::decode_image;
 #[doc(hidden)]
+#[cfg(target_os = "linux")]
+pub use native::file_preview;
+#[doc(hidden)]
 #[cfg(target_os = "macos")]
 pub use native::probe;
 pub use nd_core::WindowId;

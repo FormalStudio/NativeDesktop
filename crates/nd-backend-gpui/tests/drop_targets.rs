@@ -27,7 +27,7 @@ use nd_gpui::gpui::{
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
 use nd_ui::backend::WindowCommand;
 use nd_ui::prelude::*;
-use nd_ui::{DragItem, DragOver, DropAction, DropSlot, Dropped, SpringLoaded, WindowId};
+use nd_ui::{DragEnded, DragItem, DragOutcome, DragOver, DropAction, DropSlot, Dropped, SpringLoaded, WindowId};
 use nd_virtual::{ListState, RowDropped, Selection, column, grid, list, table};
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -381,6 +381,119 @@ fn rows_carry_files_out_of_the_window() {
     assert!(dragging(&r), "a drag with no files was never the platform's");
     r.dispatch(vec![up(-20., row_y(table, 3))]);
     assert!(!dragging(&r));
+}
+
+/// A picture whose file a drag carries out, beside one that has none.
+struct Carried;
+
+impl Render for Carried {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let place = || div().w(px(100.)).h(px(100.));
+        h_flex()
+            .size_full()
+            .child(place().drag_out_files(["/tmp/picture.png"]))
+            .child(place().drag_out_files(Vec::<PathBuf>::new()))
+    }
+}
+
+fn an_element_carries_its_files_out() {
+    let mut cx = headless();
+    let mut opened = None;
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+            let options = WindowOptions::main("carried").size(size(px(300.), px(200.)));
+            opened = Some(app.open_window(options, |_, cx| cx.new(|_| Carried)).id());
+        })
+    });
+    frames(&mut cx, &host, 6);
+    let handle = host.window_handle(opened.expect("window")).expect("gpui window");
+    for (x, drags) in [(20., true), (120., false)] {
+        let mut send = |event: PlatformInput| {
+            cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, cx| window.dispatch_event(event, cx));
+            });
+            frames(&mut cx, &host, 2);
+            cx.update(|cx| cx.has_active_drag())
+        };
+        let button = MouseButton::Left;
+        let modifiers = Modifiers::none();
+        let at = |x: f32| point(px(x), px(50.));
+        let down = MouseDownEvent { button, position: at(x), modifiers, click_count: 1, first_mouse: false };
+        assert!(!send(PlatformInput::MouseDown(down)), "a press alone is no drag");
+        let moved = |x| MouseMoveEvent { position: at(x), pressed_button: Some(button), modifiers };
+        assert_eq!(send(PlatformInput::MouseMove(moved(x + 12.))), drags);
+        assert!(!host.read(|app| app.is_dragging()), "the app's own drops are not asked");
+        let up = MouseUpEvent { button, position: at(x + 12.), modifiers, click_count: 1 };
+        assert!(!send(PlatformInput::MouseUp(up)));
+    }
+}
+
+/// A picture that the app drags too, and what became of that drag.
+struct CarriedBoth {
+    ends: Rc<RefCell<Vec<DragOutcome>>>,
+}
+
+impl Render for CarriedBoth {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let ends = self.ends.clone();
+        let picture = div()
+            .w(px(100.))
+            .h(px(100.))
+            .draggable(DragItem::new("picture", "one"))
+            .drag_out_files(["/tmp/picture.png"])
+            .on_drag_end(move |e: &DragEnded, _, _| ends.borrow_mut().push(e.outcome));
+        h_flex().size_full().child(picture)
+    }
+}
+
+/// The app's own drag from the same press ends with the platform's, which keeps the release. One
+/// that never left the window is not the platform's to end.
+fn an_elements_own_drag_ends_with_the_platforms() {
+    let mut cx = headless();
+    let (mut opened, ends) = (None, Rc::new(RefCell::new(Vec::new())));
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+            let options = WindowOptions::main("carried").size(size(px(300.), px(200.)));
+            opened = Some(app.open_window(options, |_, cx| cx.new(|_| CarriedBoth { ends: ends.clone() })).id());
+        })
+    });
+    frames(&mut cx, &host, 6);
+    let handle = host.window_handle(opened.expect("window")).expect("gpui window");
+    let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+    let at = |x: f32| point(px(x), px(50.));
+    let mut send = |event: PlatformInput| {
+        cx.update(|cx| {
+            let _ = handle.update(cx, |_, window, cx| window.dispatch_event(event, cx));
+        });
+        frames(&mut cx, &host, 2);
+        host.read(|app| app.is_dragging())
+    };
+    let down = || {
+        let position = at(20.);
+        PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false })
+    };
+    let moved =
+        |x| PlatformInput::MouseMove(MouseMoveEvent { position: at(x), pressed_button: Some(button), modifiers });
+    let up = |x| PlatformInput::MouseUp(MouseUpEvent { button, position: at(x), modifiers, click_count: 1 });
+    let ended = || PlatformInput::FileDrop(FileDropEvent::Ended);
+
+    send(down());
+    // The move that starts GPUI's own drag goes no further.
+    send(moved(50.));
+    assert!(send(moved(60.)), "the app drags it");
+    assert!(send(ended()), "the platform has none of it yet");
+    assert!(send(moved(-20.)), "it runs on while the platform holds the pointer");
+    assert!(!send(ended()), "and ends with the platform's");
+    assert!(matches!(ends.take()[..], [DragOutcome::Outside { .. }]));
+    // The test window refuses the platform's drag, so GPUI still holds its own until a release.
+    send(up(-20.));
+    assert!(ends.take().is_empty(), "once");
+
+    send(down());
+    send(moved(50.));
+    assert!(send(moved(60.)), "the next press drags again");
+    assert!(!send(up(60.)));
+    assert!(!send(ended()));
 }
 
 /// Three rows in a sidebar's list that takes files.
@@ -2832,6 +2945,8 @@ fn main() {
         ("gpui_drops::files_land_on_rows_items_and_tabs", files_land_on_rows_items_and_tabs),
         ("gpui_drops::rows_drag_out_with_the_selection", rows_drag_out_with_the_selection),
         ("gpui_drops::rows_carry_files_out_of_the_window", rows_carry_files_out_of_the_window),
+        ("gpui_drops::an_element_carries_its_files_out", an_element_carries_its_files_out),
+        ("gpui_drops::an_elements_own_drag_ends_with_the_platforms", an_elements_own_drag_ends_with_the_platforms),
         ("gpui_drops::drag_over_a_list_marks_the_slot", drag_over_a_list_marks_the_slot),
         ("gpui_drops::a_waiting_drop_keeps_its_target", a_waiting_drop_keeps_its_target),
         ("gpui_drops::a_drop_says_whether_it_copies", a_drop_says_whether_it_copies),
