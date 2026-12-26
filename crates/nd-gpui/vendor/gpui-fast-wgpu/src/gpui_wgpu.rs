@@ -1,4 +1,6 @@
 // Modified by Longbridge for gpui-fast.
+#[cfg(target_os = "linux")]
+mod clearstem;
 mod cosmic_text_system;
 mod fast;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

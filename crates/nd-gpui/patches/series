@@ -78,4 +78,6 @@
 0084-gpui_linux-hand-a-window-to-another-process.patch
 0085-gpui-let-files-dragged-out-only-be-copied.patch
 0087-gpui_linux-hear-only-the-portal-about-files.patch
+0090-gpui-darken-linux-outlines.patch
+0091-gpui-blend-clearstem-masks.patch
 0093-gpui_linux-read-the-files-text-and-picture-of-one-co.patch

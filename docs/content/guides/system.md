@@ -126,6 +126,20 @@ On Linux and Windows, the OS opens a second instance with the URL or path as a c
 argument. `System::open_from_args` turns those arguments into `OpenUrls` and `OpenFiles`, and the
 `nd` run does this for the launch's own arguments.
 
+## Font smoothing on Linux
+
+Set `CLEARSTEM_MODE` before launch to choose how an app draws letters. Leave it unset for
+Standard, use `coretext` or `natural` for Natural, or use `oled`, `balanced` or `1` for OLED.
+Surrounding spaces are ignored. Headless tests and audits start in Standard. Natural and OLED
+draw unhinted outlines and adjust the edges for the text colour. Line breaks, baselines and
+emoji stay in place.
+
+A settings handler can change every window of the running app with
+`nd::system::set_font_smoothing(cx, nd::system::FontSmoothing::Oled)`, where `cx` is the
+app's `&mut App`. The other choices are `Standard` and `Natural`. The call also works during
+startup and takes precedence over the environment. Save the choice in the app's settings
+to apply it again on the next launch.
+
 ## What works where
 
 | Service | macOS | Linux | Windows | Web |

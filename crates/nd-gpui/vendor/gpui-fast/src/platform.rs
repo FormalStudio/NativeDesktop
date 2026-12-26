@@ -1687,6 +1687,9 @@ pub trait PlatformTextSystem: Send + Sync {
     fn set_missing_glyph_sink(&self, _sink: Option<Arc<dyn MissingGlyphSink>>) {}
     /// Follows the desktop's text rendering settings. Font ids resolved before stay as they were.
     fn set_font_rendering(&self, _rendering: FontRendering) {}
+    /// Change outline rendering without changing font selection or shaping.
+    #[cfg(target_os = "linux")]
+    fn set_font_smoothing(&self, _mode: crate::FontSmoothing) {}
     /// Get all available font names.
     fn all_font_names(&self) -> Vec<String>;
     /// Get the font ID for a font descriptor.
@@ -1712,6 +1715,14 @@ pub trait PlatformTextSystem: Send + Sync {
     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId>;
     /// Get raster bounds for a glyph.
     fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>>;
+    /// The coverage curve belongs to the rasterized mask. Even one font can
+    /// have both scalable outlines and embedded bitmaps at a particular size.
+    fn glyph_raster_info(
+        &self,
+        params: &RenderGlyphParams,
+    ) -> Result<(Bounds<DevicePixels>, crate::FontSmoothing)> {
+        Ok((self.glyph_raster_bounds(params)?, crate::FontSmoothing::Standard))
+    }
     /// Rasterize a glyph.
     fn rasterize_glyph(
         &self,

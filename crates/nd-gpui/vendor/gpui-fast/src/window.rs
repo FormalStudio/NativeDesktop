@@ -5418,6 +5418,15 @@ impl Window {
         });
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn change_smoothing(&mut self, keys: &[crate::AtlasKey]) {
+        self.fast_glyph_bounds = Default::default();
+        self.fast_layers.layers.clear();
+        for key in keys {
+            self.sprite_atlas.remove(key);
+        }
+    }
+
     /// Paints a monochrome (non-emoji) glyph into the scene for the next frame at the current z-index.
     ///
     /// The y component of the origin is the baseline of the glyph.
@@ -5457,7 +5466,7 @@ impl Window {
             dilation,
         };
 
-        let raster_bounds = self.text_system().raster_bounds(&params)?;
+        let (raster_bounds, smoothing) = self.text_system().raster_bounds(&params)?;
         if !raster_bounds.is_zero() {
             let tile = self
                 .sprite_atlas
@@ -5475,7 +5484,7 @@ impl Window {
             if subpixel_rendering {
                 self.next_frame.scene.insert_primitive(SubpixelSprite {
                     order: 0,
-                    pad: 0,
+                    pad: smoothing as u32,
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),
@@ -5485,7 +5494,7 @@ impl Window {
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
                     order: 0,
-                    pad: 0,
+                    pad: smoothing as u32,
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),
@@ -5547,7 +5556,7 @@ impl Window {
             dilation: 0,
         };
 
-        let raster_bounds = self.text_system().raster_bounds(&params)?;
+        let (raster_bounds, _) = self.text_system().raster_bounds(&params)?;
         if !raster_bounds.is_zero() {
             let tile = self
                 .sprite_atlas

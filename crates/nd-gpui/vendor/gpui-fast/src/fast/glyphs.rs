@@ -186,7 +186,7 @@ impl Window {
             dilation,
         };
 
-        let (raster_bounds, tile, sprite_size) = match self.fast_glyph_bounds.lookup(&params) {
+        let ((raster_bounds, smoothing), tile, sprite_size) = match self.fast_glyph_bounds.lookup(&params) {
             Some(kept) => kept,
             None => {
                 let raster_bounds = self.text_system().raster_bounds(&params)?;
@@ -229,7 +229,7 @@ impl Window {
             if subpixel_rendering {
                 self.next_frame.scene.insert_primitive(SubpixelSprite {
                     order: 0,
-                    pad: 0,
+                    pad: smoothing as u32,
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),
@@ -239,7 +239,7 @@ impl Window {
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
                     order: 0,
-                    pad: 0,
+                    pad: smoothing as u32,
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),
@@ -375,7 +375,7 @@ pub(crate) struct GlyphBoundsCache {
 #[derive(Clone)]
 struct GlyphSlot {
     params: RenderGlyphParams,
-    raster_bounds: Bounds<DevicePixels>,
+    raster_bounds: (Bounds<DevicePixels>, crate::FontSmoothing),
     /// The glyph's tile, and the frame it was looked up in; kept past that
     /// frame for its size.
     tile: Option<(u64, AtlasTile)>,
@@ -417,7 +417,7 @@ impl GlyphBoundsCache {
     /// The glyph's raster bounds, if kept.
     #[cfg(test)]
     pub(crate) fn get(&self, params: &RenderGlyphParams) -> Option<Bounds<DevicePixels>> {
-        self.lookup(params).map(|(bounds, _, _)| bounds)
+        self.lookup(params).map(|((bounds, _), _, _)| bounds)
     }
 
     /// The glyph's raster bounds, if kept, its tile, if it was looked up this
@@ -428,7 +428,7 @@ impl GlyphBoundsCache {
         &self,
         params: &RenderGlyphParams,
     ) -> Option<(
-        Bounds<DevicePixels>,
+        (Bounds<DevicePixels>, crate::FontSmoothing),
         Option<AtlasTile>,
         Option<Size<DevicePixels>>,
     )> {
@@ -443,7 +443,11 @@ impl GlyphBoundsCache {
         }
     }
 
-    pub(crate) fn insert(&mut self, params: &RenderGlyphParams, bounds: Bounds<DevicePixels>) {
+    pub(crate) fn insert(
+        &mut self,
+        params: &RenderGlyphParams,
+        bounds: (Bounds<DevicePixels>, crate::FontSmoothing),
+    ) {
         self.slots[Self::slot(params)] = Some(GlyphSlot {
             params: params.clone(),
             raster_bounds: bounds,
