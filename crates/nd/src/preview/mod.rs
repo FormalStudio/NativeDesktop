@@ -390,6 +390,13 @@ impl Preview {
             let duration = self.current().and_then(|i| i.duration);
             self.transport = Transport::new(self.autoplay, duration);
             self.reveal(cx);
+            // Nobody draws the picture of an item that was left, so nothing else ends that.
+            if let Some(was) = was {
+                if let Some(page) = self.pages.get_mut(&was) {
+                    page.drawing = false;
+                }
+                self.ended(&was, cx);
+            }
             if let (Some(window), Some(item)) = (self.window, self.current()) {
                 let name = item.name.clone();
                 cx.set_window_title(window, name);

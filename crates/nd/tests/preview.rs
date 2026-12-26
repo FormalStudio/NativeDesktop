@@ -441,6 +441,34 @@ fn a_picture_that_changes_faster_than_it_is_drawn_still_shows() {
 }
 
 #[test]
+fn a_picture_left_before_it_is_drawn_is_read_again_when_it_changed() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let paths = ["a.png", "b.png"].map(|name| dir.path().join(name));
+    let write = |to: usize, n: usize| {
+        std::fs::write(&paths[to], [b"\x89PNG\r\n\x1a\n".as_slice(), &vec![0; n]].concat()).expect("a file");
+    };
+    write(0, 1);
+    write(1, 1);
+    let items = || paths.iter().map(|path| seen(path, u64::MAX)).collect::<Vec<_>>();
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, items());
+    write(0, 2);
+    let newest = items();
+    p.update(&mut cx, |p, cx| p.set_items(newest.clone(), cx));
+    press(&mut cx, id, "right");
+    p.update(&mut cx, |p, cx| p.read_now(cx));
+    cx.run_until_idle();
+    press(&mut cx, id, "left");
+    let Content::Ready(data) = &newest[0].content else { unreachable!() };
+    let views = cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some());
+    let sources: Vec<_> = views
+        .iter()
+        .filter_map(|node| cx.backend().props(*node)?.downcast_ref::<ImageViewProps>().map(|p| p.source.clone()))
+        .collect();
+    assert!(sources.contains(&data.image()), "{sources:?}");
+}
+
+#[test]
 fn a_failed_action_says_so_until_it_is_dismissed_or_works() {
     let mut cx = TestApp::new();
     let (p, id, _) = window(&mut cx, vec![notes("a.md"), notes("b.md")]);
