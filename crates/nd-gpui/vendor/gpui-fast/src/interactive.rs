@@ -785,6 +785,7 @@ pub enum ExternalDragPayload {
 pub struct FileDragPaths {
     entries: SmallVec<[(PathBuf, bool); 2]>,
     picture: Option<DragPicture>,
+    allows_moves: bool,
 }
 
 /// What follows the pointer during a native drag, on platforms that leave drawing it to the
@@ -807,7 +808,19 @@ impl FileDragPaths {
         Self {
             entries: entries.into_iter().collect(),
             picture: None,
+            allows_moves: false,
         }
+    }
+
+    /// Lets a target take the files away from where they are. Without this it can only copy them.
+    pub fn with_moves(mut self, allows: bool) -> Self {
+        self.allows_moves = allows;
+        self
+    }
+
+    /// Whether a target may move the files.
+    pub fn allows_moves(&self) -> bool {
+        self.allows_moves
     }
 
     /// Sets what follows the pointer once the platform has the drag.

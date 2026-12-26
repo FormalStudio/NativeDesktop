@@ -6,8 +6,10 @@
 
 mod activities;
 mod audio;
+pub mod file_preview;
 pub(super) mod images;
 mod mpris;
+mod notifications;
 mod tray;
 
 use std::path::PathBuf;
@@ -64,15 +66,16 @@ fn spawn(program: &str, arg: &std::ffi::OsStr) -> Result<()> {
 
 /// `org.freedesktop.FileManager1.ShowItems`, which Nautilus, Dolphin, Thunar and Nemo serve.
 fn show_items(path: &std::path::Path) -> zbus::Result<()> {
-    let bus = zbus::blocking::Connection::session()?;
-    bus.call_method(
-        Some("org.freedesktop.FileManager1"),
-        "/org/freedesktop/FileManager1",
-        Some("org.freedesktop.FileManager1"),
-        "ShowItems",
-        &(vec![crate::xbel::file_uri(path)], ""),
-    )?;
-    Ok(())
+    const MANAGER: nd_dbus::Service = nd_dbus::Service {
+        name: "org.freedesktop.FileManager1",
+        path: "/org/freedesktop/FileManager1",
+        interface: "org.freedesktop.FileManager1",
+    };
+    futures_executor::block_on(async {
+        let bus = zbus::Connection::session().await?;
+        MANAGER.call(&bus, "ShowItems", &(vec![crate::xbel::file_uri(path)], "")).await?;
+        Ok(())
+    })
 }
 
 fn icon_png(path: &std::path::Path, side: u32) -> Option<Vec<u8>> {
@@ -151,7 +154,7 @@ impl Backend for LinuxBackend {
     }
 
     fn notify(&self, id: NotificationId, notification: Notification, reply: Reply<()>) {
-        super::notify_rust::show(&self.app, self.emitter(), id, notification, reply)
+        notifications::show(&self.app, self.emitter(), id, notification, reply)
     }
 
     fn activity_set(&self, activity: Activity, reply: Reply<()>) {

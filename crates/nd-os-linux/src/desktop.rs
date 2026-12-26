@@ -211,7 +211,9 @@ impl Desktop {
         let css_tx = tx.clone();
         let fallback = desktop.borrow().clone();
         let portal = cx.background_executor().spawn(async move {
-            let _ = listen_portal(tx, fallback).await;
+            if let Ok(bus) = zbus::Connection::session().await {
+                let _ = listen_portal(&bus, tx, fallback).await;
+            }
         });
         cx.spawn(async move |cx| {
             let _keep_alive = portal;
@@ -259,26 +261,32 @@ fn titlebar_action(value: &str) -> TitlebarAction {
     }
 }
 
-async fn listen_portal(tx: mpsc::UnboundedSender<Option<Desktop>>, fallback: Desktop) -> zbus::Result<()> {
-    let bus = zbus::Connection::session().await?;
-    let proxy = zbus::Proxy::new(
-        &bus,
-        "org.freedesktop.portal.Desktop",
-        "/org/freedesktop/portal/desktop",
-        "org.freedesktop.portal.Settings",
-    )
-    .await?;
-    let mut signals = proxy.receive_signal("SettingChanged").await?;
+async fn listen_portal(
+    bus: &zbus::Connection,
+    tx: mpsc::UnboundedSender<Option<Desktop>>,
+    fallback: Desktop,
+) -> zbus::Result<()> {
+    const PORTAL: nd_dbus::Service = nd_dbus::portal("org.freedesktop.portal.Settings");
+    let changes = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(PORTAL.name)?
+        .interface(PORTAL.interface)?
+        .member("SettingChanged")?
+        .path(PORTAL.path)?
+        .build();
+    let mut listener = nd_dbus::listen(bus, &[PORTAL.name], &[changes]).await?;
     loop {
-        let settings: Settings = proxy.call("ReadAll", &(GROUPS.as_slice(),)).await?;
+        let settings: Settings = PORTAL.call(bus, "ReadAll", &(GROUPS.as_slice(),)).await?.body().deserialize()?;
         let mut next = fallback.clone();
         next.portal(settings);
         if tx.unbounded_send(Some(next)).is_err() {
             break;
         }
         loop {
-            let Some(signal) = signals.next().await else { return Ok(()) };
-            if let Ok((group, _, _)) = signal.body().deserialize::<(String, String, OwnedValue)>()
+            let Some(heard) = listener.next().await else { return Ok(()) };
+            if let Some((signal, member)) = heard.signal(PORTAL.name, PORTAL.interface)
+                && member == "SettingChanged"
+                && let Ok((group, _, _)) = signal.body().deserialize::<(String, String, OwnedValue)>()
                 && GROUPS.contains(&group.as_str())
             {
                 break;
@@ -382,6 +390,10 @@ fn named_accent(name: &str) -> Option<Hsla> {
     };
     parse_hex(hex)
 }
+
+#[cfg(test)]
+#[path = "../../nd-dbus/tests/forging_bus/mod.rs"]
+mod forging_bus;
 
 #[cfg(test)]
 mod tests {
@@ -583,6 +595,50 @@ mod tests {
             desktop.font_rendering(true),
             FontRendering { antialias: true, hinting: FontHinting::Slight, ..manual }
         );
+    }
+
+    #[test]
+    fn only_the_portal_tells_the_settings() {
+        use crate::desktop::forging_bus::{ForgingBus, STRANGER, bus_answers, member, returns, signal};
+
+        const PORTAL: (&str, &str) = ("org.freedesktop.portal.Desktop", ":1.50");
+        let settings = |font: &str| {
+            let font = OwnedValue::try_from(zbus::zvariant::Value::from(font)).unwrap();
+            HashMap::from([(INTERFACE, HashMap::from([("font-name", font)]))])
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let reads = std::sync::atomic::AtomicU32::new(0);
+        let bus = ForgingBus::start(dir.path(), move |call| match member(call).as_str() {
+            "GetNameOwner" => vec![returns(call, STRANGER, &STRANGER), bus_answers(call, &[PORTAL]).unwrap()],
+            "ReadAll" => {
+                let read = reads.fetch_add(1, Ordering::SeqCst);
+                let changed = |from| {
+                    let body = (INTERFACE, "font-name", zbus::zvariant::Value::from("x"));
+                    let (path, interface) = ("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings");
+                    signal(from, path, interface, "SettingChanged", &body)
+                };
+                let mut messages = vec![
+                    returns(call, STRANGER, &settings("Forged 11")),
+                    returns(call, PORTAL.1, &settings(&format!("Real {read}"))),
+                    changed(STRANGER),
+                ];
+                messages.extend((read == 0).then(|| changed(PORTAL.1)));
+                messages
+            }
+            _ => bus_answers(call, &[PORTAL]).into_iter().collect(),
+        });
+        let (tx, mut rx) = mpsc::unbounded();
+        std::thread::spawn(move || {
+            futures::executor::block_on(async {
+                let conn = zbus::connection::Builder::address(bus.address.as_str()).unwrap().build().await.unwrap();
+                listen_portal(&conn, tx, Desktop::default()).await
+            })
+        });
+        let mut font = || futures::executor::block_on(rx.next()).unwrap().unwrap().body;
+        assert_eq!(font().as_deref(), Some("Real 0"));
+        assert_eq!(font().as_deref(), Some("Real 1"));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(rx.try_recv().is_err(), "a stranger said that a setting changed");
     }
 
     #[test]

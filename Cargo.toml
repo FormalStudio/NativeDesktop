@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 nd-core = { path = "crates/nd-core" }
+nd-dbus = { path = "crates/nd-dbus" }
 nd-diag = { path = "crates/nd-diag" }
 nd-adwaita = { path = "crates/nd-adwaita" }
 nd-gesture = { path = "crates/nd-gesture" }
