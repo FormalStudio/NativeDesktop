@@ -209,6 +209,8 @@
                 ];
               }
             }"
+            # nd-icons takes GNOME's symbolic icons from the icon theme, which a CI runner lacks.
+            export XDG_DATA_DIRS="${pkgs.adwaita-icon-theme}/share:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
             # Scoped to the host triple: a plain RUSTFLAGS reaches the wasm32 link too, where rust-lld
             # rejects -fuse-ld=mold.
             export ${hostRustflags}="''${${hostRustflags}:+''$${hostRustflags} }-C link-arg=-fuse-ld=mold"
