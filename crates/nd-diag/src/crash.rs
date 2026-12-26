@@ -1,213 +1,235 @@
-//! Native crash capture, Zed's `crashes` pattern: the app re-launches itself as a minidump
-//! server (`<exe> --nd-crash-handler <socket> <diagnostics dir>`) and installs crash-handler's
-//! exception port, which asks the server for a dump of the whole process. A crash dumps into a
-//! new `-crash` bundle, filled from the snapshot the app last wrote; a panic or a hang asks for a
-//! dump into the bundle it already wrote.
+//! Native crash capture: the app re-launches itself as a helper (`<exe> --nd-crash-handler <app's
+//! pid> <line> <diagnostics dir>`) and installs crash-handler's exception port, which asks the
+//! helper for a dump of the whole process. A crash dumps into a new `-crash` bundle, filled from
+//! the snapshot the app last wrote; a panic or a hang asks for a dump into the bundle it already
+//! wrote.
+//!
+//! Requests go over a line of their own, whose end in the helper the arguments name: the helper
+//! runs the app's own `main` up to [`crate::init`], which may do as it likes with the standard
+//! input and output. A request is the length of a bundle's path (4 bytes, 0 for a crash), the
+//! path, and the crash context, which `sys` carries its own way on each system. The helper says
+//! one byte once it is ready and one after each request. Between requests both threads of the
+//! helper wait in the kernel without a timeout: one for the next request, one for the app's end.
 
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use crash_handler::{CrashEventResult, CrashHandler};
-use minidumper::{LoopAction, MinidumpBinary, Server, ServerHandler, SocketName};
+use crash_handler::{CrashContext, CrashEventResult, CrashHandler};
 use serde_json::json;
 
 use crate::bundle::{self, Kind, Retention, Snapshot};
 
+#[cfg(target_os = "linux")]
+#[path = "crash/linux.rs"]
+mod sys;
+#[cfg(target_os = "macos")]
+#[path = "crash/macos.rs"]
+mod sys;
+#[cfg(windows)]
+#[path = "crash/windows.rs"]
+mod sys;
+#[cfg(unix)]
+#[path = "crash/unix.rs"]
+mod unix;
+
+use sys::Line;
+
 pub const ARG: &str = "--nd-crash-handler";
 pub const SNAPSHOT: &str = ".snapshot.json";
-const DUMP_TO: u32 = 1;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the helper may take to be ready. What the app's `main` does first may hold it up.
+const READY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the helper may be silent after a request, which must not keep a crashed app from
+/// ending. It counts while the app runs: a dump on Linux and Windows holds every thread of it.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most one look for the answer counts for. A longer one was held up by the dump.
+const LOOK: Duration = Duration::from_millis(100);
 /// Exit status after a native crash was dumped. The process exits itself rather than letting
 /// the OS crash reporter take over and show its dialog.
 const CRASH_EXIT: i32 = 70;
 
+/// Who asks the helper. crash-handler runs one crash event at a time, so requests never mix.
+struct Asker {
+    line: Line,
+    contexts: sys::Sender,
+}
+
+impl Asker {
+    /// Asks for a dump into `dir`, or into a new crash bundle, and waits until it is written.
+    /// Neither allocates nor frees: it runs in a crashed process.
+    fn request(&self, dir: Option<&Path>, cx: &CrashContext) -> io::Result<bool> {
+        let dir = dir.map_or(&[][..], |dir| dir.as_os_str().as_encoded_bytes());
+        let mut line = self.line.hold(ANSWER_TIMEOUT)?;
+        line.write_all(&(dir.len() as u32).to_le_bytes())?;
+        line.write_all(dir)?;
+        self.contexts.send(&mut line, cx)?;
+        let mut dumped = [0];
+        line.read_exact(&mut dumped)?;
+        Ok(dumped[0] != 0)
+    }
+}
+
 pub(crate) struct CrashClient {
-    client: Arc<minidumper::Client>,
     handler: CrashHandler,
-    /// Serializes `DUMP_TO` and the dump it names.
+    /// The bundle a simulated crash is dumped into.
+    target: Arc<Mutex<Option<PathBuf>>>,
+    /// Serializes setting `target` and the dump into it.
     lock: Mutex<()>,
-    _server: Child,
+    _helper: Child,
 }
 
 impl CrashClient {
-    /// Spawns the server and connects to it. Blocks until connected, so callers run it off the
-    /// main thread.
+    /// Spawns the helper and waits until it is ready, so callers run it off the main thread.
     pub fn start(diagnostics: &Path) -> io::Result<Self> {
-        let socket = std::env::temp_dir().join(format!("nd-crash-{}.sock", std::process::id()));
-        let _ = fs::remove_file(&socket);
-        let server = Command::new(std::env::current_exe()?)
-            .arg(ARG)
-            .arg(&socket)
-            .arg(diagnostics)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let start = Instant::now();
-        let client = loop {
-            match minidumper::Client::with_name(SocketName::Path(&socket)) {
-                Ok(client) => break Arc::new(client),
-                Err(_) if start.elapsed() < CONNECT_TIMEOUT => std::thread::sleep(Duration::from_millis(20)),
-                Err(e) => return Err(io::Error::other(e)),
+        let app = std::process::id();
+        let (line, theirs) = Line::pair()?;
+        let mut command = Command::new(std::env::current_exe()?);
+        command.arg(ARG).arg(app.to_string());
+        theirs.hand_over(&mut command)?;
+        command.arg(diagnostics).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut helper = command.spawn()?;
+        // The line ends with the helper only once this process holds no copy of its end. Windows
+        // needs that copy until the helper is ready.
+        #[cfg(unix)]
+        drop(theirs);
+        let line = match ready(line) {
+            Ok(line) => line,
+            Err(e) => {
+                let _ = helper.kill();
+                let _ = helper.wait();
+                return Err(e);
             }
         };
-        let dumper = client.clone();
-        // SAFETY: the closure runs on crash-handler's exception thread with every other thread
-        // suspended; it only talks to the server over the already connected socket.
+        #[cfg(windows)]
+        drop(theirs);
+        let asker = Asker { line, contexts: sys::Sender::new(app)? };
+        let target = Arc::new(Mutex::new(None::<PathBuf>));
+        let next = target.clone();
+        // SAFETY: the closure runs in a signal handler or on an exception thread, with the
+        // process in an unknown state and, on macOS, every other thread suspended, so it neither
+        // allocates nor frees: it makes system calls on what is already open. `target` is read
+        // for simulated crashes alone, whose caller has let go of its lock.
         let handler = CrashHandler::attach(unsafe {
-            crash_handler::make_crash_event(move |cx: &crash_handler::CrashContext| {
-                let dumped = dumper.request_dump(cx).is_ok();
-                if is_real_crash(cx) {
-                    libc::_exit(CRASH_EXIT);
+            crash_handler::make_crash_event(move |cx: &CrashContext| {
+                // A forked copy of the app has this handler and the line too. Its crash is not the
+                // app's, whose helper goes on: it ends the way it would without a handler.
+                if std::process::id() != app {
+                    return CrashEventResult::Handled(false);
                 }
-                CrashEventResult::Handled(dumped)
+                if sys::is_real_crash(cx) {
+                    if asker.request(None, cx).is_ok() {
+                        libc::_exit(CRASH_EXIT);
+                    }
+                    // Nobody took the crash, so the system gets it.
+                    #[cfg(target_os = "macos")]
+                    sys::end_by_signal(cx);
+                    #[cfg(not(target_os = "macos"))]
+                    return CrashEventResult::Handled(false);
+                }
+                let dir = next.lock().unwrap_or_else(|e| e.into_inner());
+                let dumped = dir.as_deref().map(|dir| asker.request(Some(dir), cx));
+                CrashEventResult::Handled(matches!(dumped, Some(Ok(true))))
             })
         })
         .map_err(io::Error::other)?;
-        Ok(Self { client, handler, lock: Mutex::new(()), _server: server })
+        Ok(Self { handler, target, lock: Mutex::new(()), _helper: helper })
     }
 
     /// Writes a minidump of the running process to `<dir>/minidump.dmp`.
     pub fn dump_into(&self, dir: &Path) -> bool {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let path = dir.as_os_str().as_encoded_bytes();
-        if self.client.send_message(DUMP_TO, path).is_err() {
-            return false;
-        }
-        // The server answers pings in order, so the path has landed before the dump request.
-        self.client.ping().is_ok() && simulate(&self.handler)
+        *self.target.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir.to_owned());
+        let dumped = sys::simulate(&self.handler);
+        *self.target.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        dumped
     }
 }
 
-/// A real exception, as opposed to the simulated ones panics and hangs dump through.
-#[cfg(target_os = "macos")]
-fn is_real_crash(cx: &crash_handler::CrashContext) -> bool {
-    cx.exception.is_some()
+/// What is left of a request's limit after a look for its answer that began at `start`.
+fn left_after(left: Duration, start: Instant) -> Duration {
+    left.saturating_sub(start.elapsed().min(LOOK))
 }
 
-/// A real signal; a simulated one is sent by the process itself (`SI_USER`).
-#[cfg(target_os = "linux")]
-fn is_real_crash(cx: &crash_handler::CrashContext) -> bool {
-    cx.siginfo.ssi_code != 0
+/// Gives `line` back once the helper has said that it is ready.
+fn ready(line: Line) -> io::Result<Line> {
+    let (tell, told) = mpsc::channel();
+    std::thread::Builder::new().name("nd-crash-ready".into()).spawn(move || {
+        let said = (&line).read_exact(&mut [0]);
+        let ended = |e| io::Error::other(format!("it ended before it was ready ({e})"));
+        let _ = tell.send(said.map(|()| line).map_err(ended));
+    })?;
+    told.recv_timeout(READY_TIMEOUT).unwrap_or_else(|_| {
+        Err(io::Error::new(io::ErrorKind::TimedOut, format!("not ready after {} s", READY_TIMEOUT.as_secs())))
+    })
 }
 
-/// Simulated exceptions carry crash-handler's own `User` code.
-#[cfg(windows)]
-fn is_real_crash(cx: &crash_handler::CrashContext) -> bool {
-    cx.exception_code != crash_handler::ExceptionCode::User as i32
+/// The next request's bundle, `None` for a crash. An error is the end of the line.
+fn read_target(mut line: &Line) -> io::Result<Option<PathBuf>> {
+    let mut len = [0; 4];
+    line.read_exact(&mut len)?;
+    let mut dir = vec![0; u32::from_le_bytes(len) as usize];
+    line.read_exact(&mut dir)?;
+    // SAFETY: the bytes are `as_encoded_bytes` of a path in the app, which is this executable.
+    Ok((!dir.is_empty()).then(|| unsafe { OsString::from_encoded_bytes_unchecked(dir) }.into()))
 }
 
-#[cfg(windows)]
-fn simulate(handler: &CrashHandler) -> bool {
-    matches!(handler.simulate_exception(None), CrashEventResult::Handled(true))
-}
-
-#[cfg(target_os = "macos")]
-fn simulate(handler: &CrashHandler) -> bool {
-    handler.simulate_exception(None)
-}
-
-#[cfg(target_os = "linux")]
-fn simulate(handler: &CrashHandler) -> bool {
-    matches!(handler.simulate_signal(libc::SIGUSR1 as u32), CrashEventResult::Handled(true))
-}
-
-struct Handler {
-    diagnostics: PathBuf,
-    target: Mutex<Option<PathBuf>>,
-    current: Mutex<Option<(PathBuf, bool)>>,
-    connected: Arc<AtomicBool>,
-}
-
-impl ServerHandler for Handler {
-    fn create_minidump_file(&self) -> io::Result<(File, PathBuf)> {
-        let (dir, crash) = match self.target.lock().expect("target").take() {
-            Some(dir) => (dir, false),
-            None => (bundle::create_dir(&self.diagnostics, Kind::Crash)?, true),
-        };
-        let path = dir.join("minidump.dmp");
-        *self.current.lock().expect("current") = Some((dir, crash));
-        Ok((File::create(&path)?, path))
+/// Writes `minidump.dmp`, or `minidump-error.txt` when that fails, and the rest of the bundle
+/// after a crash.
+fn dump(diagnostics: &Path, target: Option<PathBuf>, cx: io::Result<CrashContext>) -> io::Result<bool> {
+    let crash = target.is_none();
+    let dir = match target {
+        Some(dir) => dir,
+        None => bundle::create_dir(diagnostics, Kind::Crash)?,
+    };
+    let written = cx.map_err(|e| e.to_string()).and_then(|cx| {
+        let mut file = File::create(dir.join("minidump.dmp")).map_err(|e| e.to_string())?;
+        sys::write_minidump(cx, &mut file)
+    });
+    if let Err(error) = &written {
+        let _ = fs::write(dir.join("minidump-error.txt"), error);
     }
-
-    fn on_minidump_created(&self, result: Result<MinidumpBinary, minidumper::Error>) -> LoopAction {
-        let Some((dir, crash)) = self.current.lock().expect("current").take() else { return LoopAction::Continue };
-        let error = result.err().map(|e| e.to_string());
-        if let Some(error) = &error {
-            let _ = fs::write(dir.join("minidump-error.txt"), error);
-        }
-        if !crash {
-            return LoopAction::Continue;
-        }
-        let snapshot: Snapshot = fs::read(self.diagnostics.join(SNAPSHOT))
+    if crash {
+        let snapshot: Snapshot = fs::read(diagnostics.join(SNAPSHOT))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         let _ = bundle::write_snapshot(&dir, &snapshot);
-        let crash = json!({ "kind": "native", "minidump": error.is_none(), "error": error });
+        let crash = json!({ "kind": "native", "minidump": written.is_ok(), "error": written.as_ref().err() });
         let _ = fs::write(dir.join("crash.json"), serde_json::to_vec_pretty(&crash).unwrap_or_default());
-        let _ = bundle::enforce_retention(&self.diagnostics, Retention::default());
-        LoopAction::Exit
+        let _ = bundle::enforce_retention(diagnostics, Retention::default());
     }
+    Ok(written.is_ok())
+}
 
-    fn on_message(&self, kind: u32, buffer: Vec<u8>) {
-        if kind == DUMP_TO {
-            *self.target.lock().expect("target") = Some(PathBuf::from(String::from_utf8_lossy(&buffer).into_owned()));
+/// The helper's side, run by the re-launched executable. Returns, or exits the process, once the
+/// app is gone or has crashed.
+pub fn run_helper(app: u32, line: &OsStr, diagnostics: &Path) {
+    let Ok(line) = Line::take(line, app) else { return };
+    let mut answers = &line;
+    let Ok(mut contexts) = sys::Receiver::new(app) else { return };
+    let dumping = Arc::new(Mutex::new(()));
+    let busy = dumping.clone();
+    // The line also ends with the app, but not while a process the app forked holds a copy of
+    // it. Without this thread that end is all there is to go by.
+    let _ = std::thread::Builder::new().name("nd-crash-app".into()).spawn(move || {
+        if sys::wait_for_exit(app).is_ok() {
+            let _busy = busy.lock();
+            std::process::exit(0);
+        }
+    });
+    if answers.write_all(&[1]).is_err() {
+        return;
+    }
+    while let Ok(target) = read_target(&line) {
+        let _busy = dumping.lock();
+        let crash = target.is_none();
+        let dumped = dump(diagnostics, target, contexts.receive(&line)).unwrap_or(false);
+        if answers.write_all(&[u8::from(dumped)]).is_err() || crash {
+            return;
         }
     }
-
-    fn on_client_connected(&self, _clients: usize) -> LoopAction {
-        self.connected.store(true, Ordering::SeqCst);
-        LoopAction::Continue
-    }
-
-    fn on_client_disconnected(&self, clients: usize) -> LoopAction {
-        if clients == 0 { LoopAction::Exit } else { LoopAction::Continue }
-    }
-}
-
-#[cfg(unix)]
-fn parent_pid() -> i32 {
-    // SAFETY: getppid has no preconditions.
-    unsafe { libc::getppid() }
-}
-
-/// Windows never reparents a process, so a lost connection is the only exit signal there.
-#[cfg(windows)]
-fn parent_pid() -> i32 {
-    0
-}
-
-/// The server side, run by the re-launched executable. Returns when the app disconnects, has
-/// crashed, or never connected.
-pub fn run_server(socket: &Path, diagnostics: &Path) {
-    let Ok(mut server) = Server::with_name(SocketName::Path(socket)) else { return };
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let connected = Arc::new(AtomicBool::new(false));
-    {
-        let (shutdown, connected) = (shutdown.clone(), connected.clone());
-        let parent = parent_pid();
-        std::thread::spawn(move || {
-            let start = Instant::now();
-            // The app exiting does not always surface as a disconnect, so also stop once the
-            // process is reparented.
-            while !shutdown.load(Ordering::SeqCst) {
-                let orphaned = parent_pid() != parent;
-                let never_connected = start.elapsed() > CONNECT_TIMEOUT && !connected.load(Ordering::SeqCst);
-                if orphaned || never_connected {
-                    shutdown.store(true, Ordering::SeqCst);
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-        });
-    }
-    let handler =
-        Handler { diagnostics: diagnostics.to_owned(), target: Mutex::new(None), current: Mutex::new(None), connected };
-    let _ = server.run(Box::new(handler), &shutdown, None);
-    let _ = fs::remove_file(socket);
 }

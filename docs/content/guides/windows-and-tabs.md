@@ -127,8 +127,9 @@ The close, minimize, and zoom controls belong to the OS. You choose where they s
 
 On Linux, a window whose content has a title row (a `toolbar()`, a `titlebar()`, or
 `window_controls()`) asks the desktop to leave the frame to nd, and any other window asks for the
-desktop's title bar. The request changes when the content does. The desktop has the last word: where
-it draws the title bar anyway, as Hyprland does, nd adds no frame and no controls. On X11, the frame
+desktop's title bar. The request changes when the content does: a title row counts while it shows, so
+not in a folded sidebar, a hidden page or a panel. A `WindowKind::Popup` asks for neither. The desktop
+has the last word: where it draws the title bar anyway, as Hyprland does, nd adds no frame and no controls. On X11, the frame
 nd draws has square corners and no shadow.
 
 On GNOME, nd draws the frame and places the controls over the title row. If you already placed

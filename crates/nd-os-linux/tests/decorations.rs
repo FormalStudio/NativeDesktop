@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use compositor::{Compositor, Decorates, Mode, Shell};
 use nd_backend_gpui::AppSender;
-use nd_components::toolbar;
+use nd_components::{scaffold, sidebar, titlebar, toolbar};
 use nd_os_linux::LinuxHooks;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{MouseButton, PointerPhase, SyntheticInput};
@@ -35,13 +35,41 @@ const SIZE: (u32, u32) = (640, 480);
 const NONE: (f32, f32) = (0., 0.);
 const CHILD: &str = "ND_DECORATIONS_TEST";
 
+/// What a window's `header` is.
+#[derive(Clone, Copy, Default)]
+enum Shape {
+    #[default]
+    Toolbar,
+    /// The toolbar of a page that is always there and shows only with the header.
+    HiddenPage,
+    /// A panel over the content with a title row of its own.
+    Panel,
+    /// The title row of a sidebar that folds away in a narrow window.
+    Sidebar,
+}
+
 struct Page {
     header: bool,
+    shape: Shape,
 }
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().flex().flex_col().children(self.header.then(|| toolbar().title("Header"))).child("Content")
+        let page = div().size_full().flex().flex_col();
+        match self.shape {
+            Shape::Toolbar => page.children(self.header.then(|| toolbar().title("Header"))).child("Content"),
+            Shape::HiddenPage => {
+                let tab = div().w_full().child(toolbar().title("Hidden"));
+                page.child(if self.header { tab } else { tab.invisible() }).child("Content")
+            }
+            Shape::Panel => {
+                page.children(self.header.then(|| panel("details").child(titlebar().title("Details")))).child("Content")
+            }
+            Shape::Sidebar => {
+                let places = sidebar().width(px(220.)).child(titlebar().title("Places"));
+                page.child(scaffold().sidebar(places).content(div().size_full()))
+            }
+        }
     }
 }
 
@@ -49,10 +77,10 @@ thread_local! {
     static PAGES: RefCell<Vec<(WindowId, Entity<Page>)>> = const { RefCell::new(Vec::new()) };
 }
 
-fn open(app: &mut App, options: WindowOptions, header: bool) -> WindowId {
+fn open(app: &mut App, options: WindowOptions, header: bool, shape: Shape) -> WindowId {
     let options = options.size(size(px(SIZE.0 as f32), px(SIZE.1 as f32)));
     let mut page = None;
-    let window = app.open_window(options, |_, cx| page.insert(cx.new(|_| Page { header })).clone());
+    let window = app.open_window(options, |_, cx| page.insert(cx.new(|_| Page { header, shape })).clone());
     PAGES.with_borrow_mut(|pages| pages.push((window.id(), page.expect("built"))));
     window.id()
 }
@@ -107,7 +135,7 @@ impl Driver {
 
     fn open(&self, options: WindowOptions, header: bool) {
         self.app(move |app| {
-            open(app, options, header);
+            open(app, options, header, Shape::default());
         });
     }
 
@@ -151,6 +179,16 @@ fn on(
     header: bool,
     test: impl FnOnce(&Compositor, &Driver, u32) + Send + 'static,
 ) {
+    on_shape(name, decorates, header, Shape::default(), test);
+}
+
+fn on_shape(
+    name: &str,
+    decorates: Option<Decorates>,
+    header: bool,
+    shape: Shape,
+    test: impl FnOnce(&Compositor, &Driver, u32) + Send + 'static,
+) {
     if !alone(name, &[]) {
         return;
     }
@@ -164,7 +202,7 @@ fn on(
         std::env::remove_var("DISPLAY");
     }
     let first = move |app: &mut App| {
-        open(app, WindowOptions::main("main"), header);
+        open(app, WindowOptions::main("main"), header, shape);
     };
     run(first, move |driver| {
         until("the window opens", || compositor.toplevels().len() == 1);
@@ -176,6 +214,10 @@ fn on(
 
 fn asked(compositor: &Compositor, window: u32) -> Mode {
     *compositor.surface(window).asked.last().expect("the window asked")
+}
+
+fn dimensions(compositor: &Compositor, window: u32) -> (u32, u32) {
+    compositor.surface(window).last.map_or((0, 0), |picture| (picture.width, picture.height))
 }
 
 /// Waits past the frames a change takes to draw.
@@ -323,6 +365,103 @@ fn a_custom_title_bar_asks_from_the_start() {
     });
 }
 
+#[test]
+fn a_popup_asks_for_no_frame() {
+    on("a_popup_asks_for_no_frame", Some(Decorates::AsAsked), false, |compositor, app, _| {
+        let popup = WindowOptions::main("flyout").kind(WindowKind::Popup);
+        for (at, options) in [popup.clone(), popup.titlebar(Titlebar::Custom)].into_iter().enumerate() {
+            app.open(options, at == 0);
+            until("it opens", || compositor.toplevels().len() == at + 2);
+            let popup = compositor.toplevels()[at + 1];
+            until("it draws", || compositor.surface(popup).pictures > 0);
+            settle(compositor, popup, app);
+            assert_eq!(compositor.surface(popup).asked, []);
+            assert_eq!((app.insets(at + 1), compositor.shown_children(popup)), (NONE, 0));
+        }
+    });
+}
+
+/// It stays in the tree of a tab that is not the one shown.
+#[test]
+fn a_header_that_does_not_show_is_none() {
+    let name = "a_header_that_does_not_show_is_none";
+    on_shape(name, Some(Decorates::AsAsked), true, Shape::HiddenPage, |compositor, app, window| {
+        until("the shadow shows", || compositor.shown_children(window) == 8);
+        for header in [false, true] {
+            app.header(0, header);
+            until("the shadow follows", || compositor.shown_children(window) == if header { 8 } else { 0 });
+            settle(compositor, window, app);
+            assert_eq!(asked(compositor, window), if header { Mode::ClientSide } else { Mode::ServerSide });
+        }
+    });
+}
+
+#[test]
+fn a_panels_title_row_is_not_the_windows() {
+    let name = "a_panels_title_row_is_not_the_windows";
+    on_shape(name, Some(Decorates::AsAsked), false, Shape::Panel, |compositor, app, window| {
+        settle(compositor, window, app);
+        app.header(0, true);
+        settle(compositor, window, app);
+        assert_eq!(compositor.surface(window).asked, [Mode::ServerSide]);
+    });
+}
+
+#[test]
+fn a_sidebar_that_folds_away_takes_its_title_row_with_it() {
+    let name = "a_sidebar_that_folds_away_takes_its_title_row_with_it";
+    on_shape(name, Some(Decorates::AsAsked), true, Shape::Sidebar, |compositor, app, window| {
+        for (width, wanted) in [(900, Mode::ClientSide), (390, Mode::ServerSide), (900, Mode::ClientSide)] {
+            compositor.configure_state(window, width, 600, &[State::Activated]);
+            until("the window has its size", || dimensions(compositor, window) == (width as u32, 600));
+            settle(compositor, window, app);
+            assert_eq!(asked(compositor, window), wanted, "{width} wide: {:?}", compositor.surface(window).asked);
+        }
+    });
+}
+
+/// A title bar of nd's own before the answer is lost to the size that comes with it.
+#[test]
+fn a_window_keeps_its_size_through_a_change_of_frame() {
+    let name = "a_window_keeps_its_size_through_a_change_of_frame";
+    on(name, Some(Decorates::AsAsked), true, |compositor, app, window| {
+        until("the shadow shows", || compositor.shown_children(window) == 8);
+        compositor.configure_state(window, 790, 560, &[State::Activated]);
+        until("the window has its size", || dimensions(compositor, window) == (790, 560));
+        settle(compositor, window, app);
+        for header in [false, true, false, true, false] {
+            app.header(0, header);
+            until("the frame follows", || compositor.shown_children(window) == if header { 8 } else { 0 });
+            settle(compositor, window, app);
+            assert_eq!(dimensions(compositor, window), (790, 560));
+        }
+        assert_eq!(compositor.surface(window).asked.len(), 7);
+    });
+}
+
+/// The compositor's mode is part of the configure after it.
+#[test]
+fn a_mode_waits_for_its_configure() {
+    let name = "a_mode_waits_for_its_configure";
+    on(name, Some(Decorates::AsAsked), false, |compositor, app, window| {
+        settle(compositor, window, app);
+        compositor.hold_answers(true);
+        app.header(0, true);
+        until("the window asks", || asked(compositor, window) == Mode::ClientSide);
+        settle(compositor, window, app);
+        let acked = compositor.surface(window).acked;
+        compositor.name_mode(window, Mode::ClientSide);
+        std::thread::sleep(Duration::from_millis(200));
+        app.header(0, true);
+        settle(compositor, window, app);
+        assert_eq!(compositor.surface(window).acked, acked);
+        assert_eq!((app.insets(0), compositor.shown_children(window)), (NONE, 0));
+        compositor.configure_state(window, 640, 480, &[State::Activated]);
+        until("the header makes room for the controls", || app.insets(0) != NONE);
+        until("the shadow shows", || compositor.shown_children(window) == 8);
+    });
+}
+
 /// GNOME's: without xdg-decoration every window draws its frame, with nd's title bar where the
 /// app has no header.
 #[test]
@@ -333,6 +472,8 @@ fn a_compositor_without_decorations_leaves_every_frame_to_nd() {
         app.header(0, true);
         until("the header makes room for the controls", || app.insets(0) != NONE);
         assert_eq!(compositor.shown_children(window), 8);
+        settle(compositor, window, app);
+        assert_eq!(dimensions(compositor, window), SIZE);
         assert!(compositor.surface(window).asked.is_empty());
     });
 }
@@ -407,7 +548,7 @@ fn on_x11(name: &str, client_frames: bool, test: impl FnOnce(&Manager, &Driver) 
     }
     let manager = Manager::new(client_frames);
     let first = |app: &mut App| {
-        open(app, WindowOptions::main("main"), false);
+        open(app, WindowOptions::main("main"), false, Shape::default());
     };
     run(first, move |driver| {
         until("the window opens", || manager.title_bar().is_some());

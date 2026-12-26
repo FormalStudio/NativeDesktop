@@ -44,7 +44,7 @@ The `hello` test below panics the example on purpose and asserts on the bundle t
 ## Panics, crashes and hangs
 
 A panic hook writes the `-panic` bundle, then the process exits with code 101. A helper process
-(crash-handler plus minidumper) catches native crashes. While something changes, the app refreshes
+(crash-handler plus minidump-writer) catches native crashes. While something changes, the app refreshes
 a snapshot of the tree, inputs, and log once a second. After a crash, the helper writes the
 `-crash` bundle from that snapshot and the minidump. Set `ND_DIAG_CRASH_HANDLER=0` to run without
 the helper.

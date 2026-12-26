@@ -2810,6 +2810,12 @@ impl Window {
         self.platform_window.request_decorations(decorations);
     }
 
+    /// Whether the compositor has yet to answer [`Self::request_decorations`]. Its answer brings the
+    /// size the window had when it was asked, so one that resizes itself meanwhile loses that (Wayland).
+    pub fn decorations_pending(&self) -> bool {
+        self.platform_window.decorations_pending()
+    }
+
     /// Set the exclusive zone for a layer-shell surface: how much screen space it
     /// reserves so other surfaces avoid occluding it (e.g. a panel reserving space).
     /// Positive values reserve that distance from the anchored edge, 0 lets the

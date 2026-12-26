@@ -20,7 +20,7 @@ use raw_window_handle as rwh;
 use wayland_backend::client::ObjectId;
 use wayland_client::WEnum;
 use wayland_client::{
-    Proxy,
+    Connection, Proxy,
     protocol::{wl_callback, wl_output, wl_seat, wl_surface},
 };
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1;
@@ -241,6 +241,9 @@ mod activity_tests {
     }
 }
 
+/// The user data of the round trip after a request for decorations: the window's surface.
+pub(crate) struct DecorationsSync(pub ObjectId);
+
 /// Configures in arrival order. Each one's `gpui::Configure` is made when it arrives, against
 /// what the window had committed then, so its place among the window's own resizes is fixed
 /// there. Throttling interactive resizes to one per frame holds back only applying it; a newer
@@ -256,7 +259,7 @@ impl Configures {
     fn arrive(
         &mut self,
         serial: u32,
-        configure: InProgressConfigure,
+        mut configure: InProgressConfigure,
         (geometry, surface): (Size<Pixels>, Size<Pixels>),
         decorations: WindowDecorations,
     ) -> (gpui::Configure, Option<(u32, InProgressConfigure)>) {
@@ -265,19 +268,20 @@ impl Configures {
             size: configure.size,
             geometry,
             surface,
-            decorations: match decorations {
+            decorations: match configure.decorations.unwrap_or(decorations) {
                 WindowDecorations::Server => Decorations::Server,
                 WindowDecorations::Client => Decorations::Client { tiling: configure.tiling },
             },
             maximized: configure.maximized,
             fullscreen: configure.fullscreen,
         };
+        // The compositor does not repeat the decorations it sent with the configure this one replaces.
+        let held = self.held.take().and_then(|(_, held)| held.decorations);
+        configure.decorations = configure.decorations.or(held);
         if configure.resizing && self.throttled {
             self.held = Some((serial, configure));
             return (record, None);
         }
-        // Applied now, it is newer than anything held, which must not replay after it.
-        self.held = None;
         self.throttled = configure.resizing;
         (record, Some((serial, configure)))
     }
@@ -302,6 +306,7 @@ mod configures_tests {
             resizing: true,
             visibility: WindowVisibility::Visible,
             tiling: Tiling::default(),
+            decorations: None,
         }
     }
 
@@ -342,6 +347,19 @@ mod configures_tests {
     }
 
     #[test]
+    fn a_configure_takes_the_decorations_of_the_held_one_it_replaces() {
+        let mut configures = Configures::default();
+        let committed = (size(px(400.0), px(300.0)), size(px(440.0), px(340.0)));
+        let mut decorated = resizing(600.0);
+        decorated.decorations = Some(WindowDecorations::Server);
+        for (serial, configure) in [(1, resizing(500.0)), (2, decorated), (3, resizing(700.0))] {
+            configures.arrive(serial, configure, committed, WindowDecorations::Client);
+        }
+        let (serial, configure) = configures.frame().expect("the newest configure waits");
+        assert_eq!((serial, configure.decorations), (3, Some(WindowDecorations::Server)));
+    }
+
+    #[test]
     fn a_held_configure_keeps_what_was_committed_when_it_arrived() {
         let mut configures = Configures::default();
         let before = (size(px(400.0), px(300.0)), size(px(440.0), px(340.0)));
@@ -362,6 +380,20 @@ struct InProgressConfigure {
     resizing: bool,
     visibility: WindowVisibility,
     tiling: Tiling,
+    /// Who decorates the window from this configure on, when it says so.
+    decorations: Option<WindowDecorations>,
+}
+
+/// The answer to the window's last request for decorations.
+#[derive(Default)]
+struct DecorationsAnswer {
+    awaited: bool,
+    /// Round trips under way, one for each request. What arrives before the last of them is done can
+    /// be older than the last request.
+    round_trips: usize,
+    /// The compositor has named a mode since the last request, or since the round trip of the one
+    /// before it was done.
+    named: bool,
 }
 
 pub struct WaylandWindowState {
@@ -393,6 +425,8 @@ pub struct WaylandWindowState {
     decorations: WindowDecorations,
     /// The compositor has said who decorates the window.
     decorations_configured: bool,
+    decorations_answer: DecorationsAnswer,
+    in_progress_decorations: Option<WindowDecorations>,
     background_appearance: WindowBackgroundAppearance,
     fullscreen: bool,
     maximized: bool,
@@ -634,10 +668,13 @@ impl WaylandSurfaceState {
             toplevel.set_min_size(f32::from(size.width) as i32, f32::from(size.height) as i32);
         }
 
-        // Attempt to set up window decorations based on the requested configuration
+        // Attempt to set up window decorations based on the requested configuration. A popup and a
+        // window without a titlebar have none, which is what a toplevel without the object gets.
+        let decorated = params.kind != WindowKind::PopUp && params.titlebar.is_some();
         let decoration = globals
             .decoration_manager
             .as_ref()
+            .filter(|_| decorated)
             .map(|decoration_manager| {
                 decoration_manager.get_toplevel_decoration(&toplevel, &globals.qh, surface.id())
             });
@@ -1006,6 +1043,8 @@ impl WaylandWindowState {
             input_handler: None,
             decorations: WindowDecorations::Client,
             decorations_configured: false,
+            decorations_answer: DecorationsAnswer::default(),
+            in_progress_decorations: None,
             background_appearance: WindowBackgroundAppearance::Opaque,
             fullscreen: false,
             maximized: false,
@@ -1612,14 +1651,16 @@ impl WaylandWindowStatePtr {
             }
             let (record, now) = {
                 let mut state = self.state.borrow_mut();
-                let configure = state.in_progress_configure.take().unwrap_or(InProgressConfigure {
+                let mut configure = state.in_progress_configure.take().unwrap_or(InProgressConfigure {
                     size: None,
                     fullscreen: state.fullscreen,
                     maximized: state.maximized,
                     resizing: false,
                     visibility: state.visibility,
                     tiling: state.tiling,
+                    decorations: None,
                 });
+                configure.decorations = state.in_progress_decorations.take();
                 let (committed, decorations) = (state.committed, state.decorations);
                 state.configures.arrive(serial, configure, committed, decorations)
             };
@@ -1648,6 +1689,14 @@ impl WaylandWindowStatePtr {
             state.fullscreen = configure.fullscreen;
             state.maximized = configure.maximized;
             state.tiling = configure.tiling;
+            let mut redecorated = configure.decorations.is_some();
+            if let Some(decorations) = configure.decorations {
+                state.decorations = decorations;
+                state.decorations_configured = true;
+            }
+            if state.decorations_answer.round_trips == 0 {
+                redecorated |= std::mem::take(&mut state.decorations_answer.awaited);
+            }
             if !configure.fullscreen && !configure.maximized {
                 configure.size = if got_unmaximized {
                     Some(state.window_bounds.size)
@@ -1662,6 +1711,9 @@ impl WaylandWindowStatePtr {
                 }
             }
             drop(state);
+            if redecorated {
+                self.appearance_changed();
+            }
             self.set_visibility(configure.visibility);
             self.state.borrow_mut().live_resize = configure.resizing;
             if let Some(size) = configure.size {
@@ -1691,32 +1743,12 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    /// The mode holds from the `xdg_surface.configure` after it on.
     pub fn handle_toplevel_decoration_event(&self, event: zxdg_toplevel_decoration_v1::Event) {
         if let zxdg_toplevel_decoration_v1::Event::Configure { mode } = event {
-            match mode {
-                WEnum::Value(zxdg_toplevel_decoration_v1::Mode::ServerSide) => {
-                    let mut state = self.state.borrow_mut();
-                    state.decorations = WindowDecorations::Server;
-                    state.decorations_configured = true;
-                    drop(state);
-                    let callback = self.callbacks.borrow_mut().appearance_changed.take();
-                    if let Some(mut fun) = callback {
-                        fun();
-                        self.callbacks.borrow_mut().appearance_changed = Some(fun);
-                    }
-                }
-                WEnum::Value(zxdg_toplevel_decoration_v1::Mode::ClientSide) => {
-                    let mut state = self.state.borrow_mut();
-                    state.decorations = WindowDecorations::Client;
-                    state.decorations_configured = true;
-                    drop(state);
-                    // Update background to be transparent
-                    let callback = self.callbacks.borrow_mut().appearance_changed.take();
-                    if let Some(mut fun) = callback {
-                        fun();
-                        self.callbacks.borrow_mut().appearance_changed = Some(fun);
-                    }
-                }
+            let decorations = match mode {
+                WEnum::Value(zxdg_toplevel_decoration_v1::Mode::ServerSide) => WindowDecorations::Server,
+                WEnum::Value(zxdg_toplevel_decoration_v1::Mode::ClientSide) => WindowDecorations::Client,
                 WEnum::Value(_) => {
                     log::warn!("Unknown decoration mode");
                     return;
@@ -1725,9 +1757,37 @@ impl WaylandWindowStatePtr {
                     log::warn!("Unknown decoration mode: {}", v);
                     return;
                 }
-            }
-            update_window(self.state.borrow_mut());
+            };
+            let mut state = self.state.borrow_mut();
+            state.in_progress_decorations = Some(decorations);
+            state.decorations_answer.named = true;
+        }
+    }
+
+    /// The compositor has taken a request for decorations and all before it.
+    pub fn decorations_round_trip_done(&self) {
+        let mut state = self.state.borrow_mut();
+        let unchanged = state.in_progress_decorations.is_none_or(|mode| mode == state.decorations);
+        let answer = &mut state.decorations_answer;
+        answer.round_trips = answer.round_trips.saturating_sub(1);
+        if answer.round_trips > 0 {
+            answer.named = false;
+            return;
+        }
+        // Hyprland names the mode the window has without a configure. A mode left out, or a new one,
+        // comes with the next configure.
+        if answer.named && unchanged && std::mem::take(&mut answer.awaited) {
+            drop(state);
+            self.appearance_changed();
             self.request_redraw();
+        }
+    }
+
+    fn appearance_changed(&self) {
+        let callback = self.callbacks.borrow_mut().appearance_changed.take();
+        if let Some(mut fun) = callback {
+            fun();
+            self.callbacks.borrow_mut().appearance_changed = Some(fun);
         }
     }
 
@@ -1806,6 +1866,7 @@ impl WaylandWindowStatePtr {
                     resizing,
                     visibility,
                     tiling,
+                    decorations: None,
                 });
 
                 false
@@ -1881,6 +1942,7 @@ impl WaylandWindowStatePtr {
                     resizing: false,
                     visibility: WindowVisibility::Visible,
                     tiling: Tiling::default(),
+                    decorations: None,
                 });
                 drop(state);
 
@@ -1907,6 +1969,7 @@ impl WaylandWindowStatePtr {
             resizing: false,
             visibility: state.visibility,
             tiling: Tiling::default(),
+            decorations: None,
         });
         drop(state);
         self.handle_xdg_surface_event(xdg_surface::Event::Configure { serial });
@@ -2018,6 +2081,7 @@ impl WaylandWindowStatePtr {
                     resizing: false,
                     visibility: WindowVisibility::Visible,
                     tiling: Tiling::default(),
+                    decorations: None,
                 });
 
                 false
@@ -3007,18 +3071,29 @@ impl PlatformWindow for WaylandWindow {
         self.borrow().tiling
     }
 
+    fn decorations_pending(&self) -> bool {
+        self.borrow().decorations_answer.awaited
+    }
+
     fn request_decorations(&self, decorations: WindowDecorations) {
-        let mut state = self.borrow_mut();
+        let mut guard = self.borrow_mut();
+        let state = &mut *guard;
         match state.surface_state.decoration().as_ref() {
             Some(decoration) => {
                 decoration.set_mode(decorations.to_xdg());
+                if let Some(backend) = decoration.backend().upgrade() {
+                    let sync = DecorationsSync(state.surface.id());
+                    Connection::from_backend(backend).display().sync(&state.globals.qh, sync);
+                    let answer = &mut state.decorations_answer;
+                    *answer = DecorationsAnswer { awaited: true, round_trips: answer.round_trips + 1, named: false };
+                }
                 // The compositor can answer with the other mode, so the window keeps the one it has
                 // until then.
                 if state.decorations_configured {
                     return;
                 }
                 state.decorations = decorations;
-                update_window(state);
+                update_window(guard);
             }
             None => {
                 if matches!(decorations, WindowDecorations::Server) {
@@ -3027,7 +3102,7 @@ impl PlatformWindow for WaylandWindow {
                     );
                 }
                 state.decorations = WindowDecorations::Client;
-                update_window(state);
+                update_window(guard);
             }
         }
         self.0.request_redraw();

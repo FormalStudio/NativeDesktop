@@ -36,6 +36,8 @@ pub(crate) struct Picture {
     loading: Option<Task<()>>,
     /// Asks again for what failed, once the pipeline takes it again.
     retry: Option<Task<()>>,
+    /// `wanted` failed and is to be asked for again.
+    again: bool,
     tick: Option<Task<()>>,
     started: Option<Instant>,
     /// The source changed since `shown` was decoded: the next decode restarts the clock.
@@ -154,7 +156,8 @@ impl Picture {
         }
     }
 
-    /// Hears that `request` failed, and has it asked for again once the pipeline takes it again.
+    /// Hears that `request` failed, and has it asked for again once the pipeline takes it again or
+    /// another place has loaded it.
     fn fail(
         &mut self,
         this: &Rc<RefCell<Picture>>,
@@ -165,15 +168,26 @@ impl Picture {
     ) {
         self.loading = None;
         self.report(Err(error), cx);
-        let Some(wait) = ImagePipeline::global().retry_in(&request) else { return };
+        let wait = ImagePipeline::global().retry_in(&request).unwrap_or_default();
+        let (tx, loaded) = oneshot::channel();
+        let waiting = Arc::new(());
+        let wanted = Arc::downgrade(&waiting);
+        ImagePipeline::global().when_loaded(
+            request.clone(),
+            move || wanted.strong_count() > 0,
+            move || {
+                let _ = tx.send(());
+            },
+        );
         let (weak, handle) = (Rc::downgrade(this), window.window_handle());
         self.retry = Some(cx.spawn(async move |cx| {
-            cx.background_executor().timer(wait).await;
+            let _waiting = waiting;
+            futures::future::select(cx.background_executor().timer(wait), loaded).await;
             let _ = handle.update(cx, |_, window, _| {
                 let Some(this) = weak.upgrade() else { return };
                 let mut p = this.borrow_mut();
                 if p.wanted.as_ref() == Some(&request) {
-                    p.wanted = None;
+                    p.again = true;
                     window.refresh();
                 }
             });
@@ -203,15 +217,20 @@ impl Picture {
             (p.wanted, p.retry) = (None, None);
             return;
         };
-        if p.wanted.as_ref() == Some(&request) {
+        let again = std::mem::take(&mut p.again);
+        if p.wanted.as_ref() == Some(&request) && !again {
             if p.shown.is_some() {
                 ImagePipeline::global().touch(&request);
             }
             return;
         }
+        let was_here = p.wanted.as_ref().is_some_and(|wanted| wanted.source == request.source);
         (p.wanted, p.retry) = (Some(request.clone()), None);
         let pipeline = ImagePipeline::global();
-        pipeline.comes_on_screen(&request);
+        // A place that stays and asks again must not cut short the wait of the others.
+        if !was_here {
+            pipeline.comes_on_screen(&request);
+        }
         if let Some(decoded) = pipeline.get(&request) {
             p.loading = None;
             p.report(Ok(&decoded), cx);

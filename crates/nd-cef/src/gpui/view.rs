@@ -45,6 +45,14 @@ pub(crate) fn new(id: u64) -> View {
     Rc::new(OsrView { id, st: RefCell::default(), chrome: RefCell::default() })
 }
 
+/// The view of a page that is shown in `window`.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn shown_in(window: WindowId, backend: GpuiBackend) -> View {
+    let view = new(0);
+    view.st.borrow_mut().shown_in = Some((window, backend));
+    view
+}
+
 /// The style a page gets here: one the platform cannot host falls back to off-screen.
 pub(crate) fn supported(style: nd_webview::CefStyle) -> nd_webview::CefStyle {
     chrome::supported(style)
@@ -84,8 +92,6 @@ struct Frame {
 
 /// Where the page is shown, from its last build and layout.
 struct Placement {
-    backend: GpuiBackend,
-    window_id: WindowId,
     node: NodeId,
     reporter: FocusReporter,
 }
@@ -103,6 +109,8 @@ struct St {
     /// clipped to them.
     radii: Corners<Pixels>,
     window: Option<AnyWindowHandle>,
+    /// The window the page is in, and its backend.
+    shown_in: Option<(WindowId, GpuiBackend)>,
     placement: Option<Placement>,
     focus: Option<FocusHandle>,
     focused: bool,
@@ -233,7 +241,7 @@ impl OsrView {
         }
         let (handle, backend) = {
             let st = self.st.borrow();
-            (st.window, st.placement.as_ref().map(|p| p.backend.clone()))
+            (st.window, st.shown_in.as_ref().map(|(_, backend)| backend.clone()))
         };
         let (Some(handle), Some(mut app)) = (handle, backend.and_then(|b| b.async_app())) else { return false };
         // Busy when Chromium runs from inside an update of GPUI's: the page keeps the key.
@@ -248,14 +256,13 @@ impl OsrView {
         let mut st = self.st.borrow_mut();
         let frames = [st.frame.take(), st.popup.take()];
         RETIRED.with(|r| r.borrow_mut().extend(frames.into_iter().flatten().map(|f| f.image)));
-        st.placement = None;
+        (st.shown_in, st.placement) = (None, None);
         st.interceptor = None;
     }
 
     /// The window the page is in and its backend, for dialogs and menus.
     pub(crate) fn window(&self) -> Option<(WindowId, GpuiBackend)> {
-        let st = self.st.borrow();
-        st.placement.as_ref().map(|p| (p.window_id, p.backend.clone()))
+        self.st.borrow().shown_in.clone()
     }
 
     /// The view in Chromium's view coordinates: DIPs, top-left origin.
@@ -390,11 +397,8 @@ impl OsrView {
         entries: &[Entry<'_>],
         done: impl FnOnce(Option<Choice>) + 'static,
     ) {
-        let Some((window, backend, node)) =
-            self.st.borrow().placement.as_ref().map(|p| (p.window_id, p.backend.clone(), p.node))
-        else {
-            return done(None);
-        };
+        let Some((window, backend)) = self.window() else { return done(None) };
+        let Some(node) = self.st.borrow().placement.as_ref().map(|p| p.node) else { return done(None) };
         let mut rows = Vec::new();
         let mut choices = Vec::new();
         add_model(model, &mut rows, &mut choices);
@@ -426,12 +430,8 @@ impl OsrView {
         let props = cx.props().downcast_ref::<WebViewProps>().expect("webview node needs WebViewProps");
         {
             let mut st = self.st.borrow_mut();
-            st.placement = Some(Placement {
-                backend: cx.backend().clone(),
-                window_id: cx.window_id(),
-                node: cx.node(),
-                reporter: cx.focus_reporter(),
-            });
+            st.shown_in = Some((cx.window_id(), cx.backend().clone()));
+            st.placement = Some(Placement { node: cx.node(), reporter: cx.focus_reporter() });
             if cx.take_focus_request() {
                 st.focus_requested = true;
             }

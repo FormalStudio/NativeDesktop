@@ -11,7 +11,7 @@ use crate::backend::Backend;
 use crate::element::Key;
 use crate::semantics::{
     ActionError, Capture, ControlNote, NoteTree, SemanticAction, SemanticPart, SyntheticInput, WindowState, describe,
-    note_of, note_on, part_id, part_owner, role_of,
+    invisible, note_of, note_on, part_id, part_owner, role_of,
 };
 use crate::window::Window;
 
@@ -105,6 +105,10 @@ impl NoteTree for Tree {
         let SlotKind::Node(kind) = n.ident.kind else { return None };
         note_of(kind, &n.props)
     }
+
+    fn hidden(&self, node: NodeId) -> bool {
+        self.nodes.get(&node).is_some_and(|n| invisible(&n.props))
+    }
 }
 
 impl Tree {
@@ -126,7 +130,7 @@ impl Tree {
         };
         let child_origin = laid_out.map_or(origin, |r| r.origin);
         // A hidden container (a tab page not selected) keeps its layout box but shows nothing.
-        let hidden = super::invisible(&node.props);
+        let hidden = invisible(&node.props);
         let window_visible = window_visible && !hidden;
         let probe = backend.probe(id);
         let bounds =

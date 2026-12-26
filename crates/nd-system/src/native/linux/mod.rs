@@ -1,4 +1,4 @@
-//! Linux: the portal file chooser (`rfd`), arboard over Wayland data-control or X11, the
+//! Linux: the portal file chooser, zenity alerts (`rfd`), arboard over Wayland data-control or X11, the
 //! Secret Service, freedesktop notifications, live activities, `recently-used.xbel`, `xdg-open`
 //! and the `FileManager1` interface, StatusNotifierItem (`ksni`), MPRIS (`mpris-server`) and
 //! GStreamer.
@@ -6,6 +6,7 @@
 
 mod activities;
 mod audio;
+mod dialogs;
 pub mod file_preview;
 pub(super) mod images;
 mod mpris;
@@ -118,11 +119,11 @@ impl Backend for LinuxBackend {
     }
 
     fn open_dialog(&self, options: OpenOptions, reply: Reply<Option<Vec<PathBuf>>>) {
-        desktop::dialogs::open(options, reply)
+        dialogs::open(options, reply)
     }
 
     fn save_dialog(&self, options: SaveOptions, reply: Reply<Option<PathBuf>>) {
-        desktop::dialogs::save(options, reply)
+        dialogs::save(options, reply)
     }
 
     fn message(&self, options: MessageOptions, reply: Reply<usize>) {

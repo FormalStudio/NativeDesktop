@@ -9,6 +9,8 @@ publish.workspace = true
 [features]
 # Chromium (nd-cef), the web engine of Linux web views. `nd`'s `webview` feature turns it on.
 cef = ["dep:nd-cef"]
+# Pictures of windows (`Backend::capture`); `nd`'s `audit` feature turns it on.
+capture = ["nd-backend-gpui/capture"]
 
 [dependencies]
 nd-core.workspace = true

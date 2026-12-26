@@ -82,6 +82,9 @@ objc2-io-surface = "0.3.2"
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 
+[dev-dependencies]
+nd-ui = { workspace = true, features = ["test-support"] }
+
 # The Chromium subprocess executable. `nd package mac` copies it into the five helper bundles.
 [[bin]]
 name = "nd-cef-helper"

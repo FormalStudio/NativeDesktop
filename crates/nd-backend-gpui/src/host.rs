@@ -76,21 +76,6 @@ pub struct NdView {
     host: Weak<Inner>,
     window: WindowId,
     surface: Option<SurfaceId>,
-    /// Who the compositor was last asked to have draw the frame.
-    decorations: Option<gpui::WindowDecorations>,
-}
-
-impl NdView {
-    /// Asks for the frame that goes with the tree just drawn, once per change.
-    fn ask_decorations(&mut self, host: &Inner, id: WindowId, window: &gpui::Window) {
-        if host.single_canvas {
-            return;
-        }
-        let Some(wanted) = host.owns_title_row(id).and_then(|owns| host.hooks.decorations(id, owns)) else { return };
-        if self.decorations.replace(wanted) != Some(wanted) {
-            window.request_decorations(wanted);
-        }
-    }
 }
 
 impl Render for NdView {
@@ -104,7 +89,6 @@ impl Render for NdView {
                     None => host.render_window(self.window, window, cx),
                 };
                 let id = self.surface.and_then(|s| host.selected_tab(s)).unwrap_or(self.window);
-                self.ask_decorations(&host, id, window);
                 if !crate::window_handle::applies(host.backend.state.borrow().theme.window_theme(id).preset) {
                     return content;
                 }
@@ -131,7 +115,10 @@ pub(crate) struct HostWindow {
     title: SharedString,
     /// The drawn header above the content, part of the OS window's size.
     pub(crate) header: f32,
-    pub(crate) needs_title_bar: bool,
+    /// Whether the app drew a title row in the last frame, `None` before the first.
+    pub(crate) owns_title_row: Option<bool>,
+    /// Who the compositor was last asked to have draw the frame, `None` for a window without one.
+    decorations: Option<gpui::WindowDecorations>,
 }
 
 /// The resize gate's environment switches (module docs).
@@ -866,17 +853,13 @@ impl Inner {
     /// Sizes the window's content to `size`; the header nd draws above it comes on top. The OS
     /// keeps the size of a window it maximized or made fullscreen, and Wayland that of a tiled one.
     pub(crate) fn resize_content(&self, id: WindowId, size: Size, cx: &mut gpui::App) {
-        let Some((handle, header)) = self.windows.borrow_mut().get_mut(&id).and_then(|w| {
+        let Some(handle) = self.windows.borrow_mut().get_mut(&id).and_then(|w| {
             w.requested = size;
-            Some((w.handle?, w.header))
+            w.handle
         }) else {
             return;
         };
-        // Tabs share their window's header, drawn for the selected one.
-        let header = {
-            let groups = self.groups.borrow();
-            groups.surface_of(id).and_then(|s| groups.surfaces.get(&s)).map_or(header, |s| s.header_height)
-        };
+        let header = self.header(id);
         let _ = handle.update(cx, |_, window, _| {
             if self.single_canvas {
                 window.refresh();
@@ -1000,7 +983,8 @@ impl Inner {
             requested: size,
             title: SharedString::default(),
             header: 0.,
-            needs_title_bar: false,
+            owns_title_row: None,
+            decorations: None,
         }
     }
 
@@ -1026,8 +1010,6 @@ impl Inner {
         options.focus = opened.as_ref().is_none_or(|o| o.activate);
         options.activation_token = opened.as_ref().and_then(|o| o.activation_token.clone());
         let takes_file_moves = opened.as_ref().is_some_and(|o| o.takes_file_moves);
-        let decorations = self.hooks.decorations(id, self.owns_title_row(id).unwrap_or(false));
-        options.window_decorations = decorations;
         options.window_min_size = opened.as_ref().and_then(|o| o.min_size);
         if opened.as_ref().is_some_and(|o| o.kind == nd_ui::WindowKind::Popup) {
             options.kind = gpui::WindowKind::PopUp;
@@ -1060,9 +1042,15 @@ impl Inner {
             options.foreign_parent = Some(parent);
         }
         self.hooks.window_options(id, &mut options);
+        let framed = options.titlebar.is_some()
+            && matches!(options.kind, gpui::WindowKind::Normal | gpui::WindowKind::Floating | gpui::WindowKind::Dialog);
+        if framed && options.window_decorations.is_none() {
+            options.window_decorations = self.hooks.decorations(id, self.owns_title_row(id).unwrap_or(false));
+        }
+        self.set_decorations(id, options.window_decorations.filter(|_| framed));
         let host = Rc::downgrade(self);
         let Ok(handle) = cx.open_window(options, |window, cx| {
-            let view = cx.new(|_| NdView { host, window: id, surface, decorations });
+            let view = cx.new(|_| NdView { host, window: id, surface });
             if let Some(set) = self.hooks.capture_privacy(window) {
                 self.backend.add_window_privacy(window.window_handle(), set);
             }
@@ -1264,28 +1252,19 @@ impl Inner {
         if self.single_canvas {
             return self.render_window_at(id, size, insets, None, window, cx);
         }
-        let Some(height) = self.hooks.title_bar(id, window) else {
-            self.set_header(id, 0., window);
-            let size = Size { height: window.viewport_size().height.as_f32(), ..size };
-            return self.render_window_at(id, size, insets, None, window, cx);
-        };
-        // GPUI can present the first draw before the host's first pump commits the tree.
-        let first = self.backend.state.borrow().windows.get(&id).is_none_or(|w| w.root.is_none());
-        if first && let Ok(mut app) = self.app.try_borrow_mut() {
-            app.set_window_scale(id, window.scale_factor());
-            app.set_titlebar_insets(id, insets);
-            app.frame();
+        let mut height = self.title_bar_height(id, window);
+        let mut content = self.render_under(id, height, size.width, insets, window, cx);
+        // Only drawing the tree tells whether it has a title row. Its first frame, and one where the
+        // row comes or goes, is drawn again with the right header before it shows.
+        let now = self.title_bar_height(id, window);
+        if now != height {
+            height = now;
+            content = self.render_under(id, height, size.width, insets, window, cx);
+            if self.title_bar_height(id, window) != height {
+                window.request_animation_frame();
+            }
         }
-        let drawn = self.needs_title_bar(id);
-        let height = if drawn { height } else { 0. };
-        self.set_header(id, height, window);
-        let size = Size { height: (window.viewport_size().height.as_f32() - height).max(1.), ..size };
-        let content_insets = if drawn { TitlebarInsets::default() } else { insets };
-        let content = self.render_window_at(id, size, content_insets, None, window, cx);
-        if self.needs_title_bar(id) != drawn {
-            window.request_animation_frame();
-        }
-        if !drawn {
+        if height == 0. {
             return content;
         }
         div()
@@ -1295,6 +1274,71 @@ impl Inner {
             .child(self.title_bar(id, height, insets, window))
             .child(div().flex_1().min_h_0().w_full().child(content))
             .into_any_element()
+    }
+
+    /// The app window's tree under a title bar of `height`.
+    fn render_under(
+        self: &Rc<Self>,
+        id: WindowId,
+        height: f32,
+        width: f32,
+        insets: TitlebarInsets,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> AnyElement {
+        self.set_header(id, height, window);
+        let size = Size { width, height: (window.viewport_size().height.as_f32() - height).max(1.) };
+        let insets = if height > 0. { TitlebarInsets::default() } else { insets };
+        self.render_window_at(id, size, insets, None, window, cx)
+    }
+
+    /// The height of the title bar nd draws over the window's tree, 0 for none.
+    fn title_bar_height(&self, id: WindowId, window: &gpui::Window) -> f32 {
+        let Some(height) = self.hooks.title_bar(id, window) else { return 0. };
+        // The answer comes with the size the window had when it asked, which a header that came or
+        // went since is not in.
+        if window.decorations_pending() {
+            return self.header(id);
+        }
+        match self.owns_title_row(id) {
+            Some(true) => 0.,
+            Some(false) => height,
+            None => self.header(id),
+        }
+    }
+
+    /// The height of the header nd draws in the window, a group window's for its tabs.
+    pub(crate) fn header(&self, id: WindowId) -> f32 {
+        let groups = self.groups.borrow();
+        let shared = groups.surface_of(id).and_then(|s| groups.surfaces.get(&s)).map(|s| s.header_height);
+        shared.or_else(|| Some(self.windows.borrow().get(&id)?.header)).unwrap_or_default()
+    }
+
+    /// Asks for the frame that goes with the tree just drawn, once per change.
+    fn ask_decorations(&self, id: WindowId, window: &gpui::Window) {
+        let groups = self.groups.borrow();
+        let asked = match groups.surface_of(id).and_then(|s| groups.surfaces.get(&s)) {
+            Some(s) => s.decorations,
+            None => self.windows.borrow().get(&id).and_then(|w| w.decorations),
+        };
+        drop(groups);
+        let Some(wanted) = self.owns_title_row(id).and_then(|owns| self.hooks.decorations(id, owns)) else { return };
+        if asked.is_some_and(|asked| asked != wanted) {
+            self.set_decorations(id, Some(wanted));
+            window.request_decorations(wanted);
+        }
+    }
+
+    fn set_decorations(&self, id: WindowId, decorations: Option<gpui::WindowDecorations>) {
+        if let Some(w) = self.windows.borrow_mut().get_mut(&id) {
+            w.decorations = decorations;
+        }
+        let mut groups = self.groups.borrow_mut();
+        if let Some(surface) = groups.surface_of(id)
+            && let Some(s) = groups.surfaces.get_mut(&surface)
+        {
+            s.decorations = decorations;
+        }
     }
 
     /// Sets the height GPUI adds to the window for the header nd draws in it.
@@ -1716,9 +1760,16 @@ impl Inner {
         };
         let mut paints = build.take_paints();
         let trackpad_roots = build.trackpad_roots;
+        let owns_title_row = build.owns_title_row.get();
         paints.extend(ghost_paints);
         drop(state);
         self.backend.state.borrow_mut().paints.insert(id, paints);
+        if let Some(w) = self.windows.borrow_mut().get_mut(&id) {
+            w.owns_title_row = Some(owns_title_row);
+        }
+        if !self.single_canvas {
+            self.ask_decorations(id, window);
+        }
         // Building gave a drawn target GPUI focus; a request left over means nd focus is
         // somewhere no drawn control is.
         if self.backend.focus_requests.borrow_mut().remove(&id).is_some() {

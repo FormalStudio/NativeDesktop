@@ -358,10 +358,10 @@ impl Worker {
         match bus.route {
             Route::Live => {
                 let replaces = if let Shown::Live(id) = running.shown { id } else { 0 };
-                let detail = activity.detail.as_deref().unwrap_or_default();
                 let text = Text {
                     title: &activity.title,
-                    body: &if bus.markup { escaped(detail) } else { detail.to_owned() },
+                    body: activity.detail.as_deref().unwrap_or_default(),
+                    markup: bus.markup,
                     actions: &activity.actions,
                 };
                 let hints = live_hints(activity, phase(activity.phase));
@@ -399,10 +399,11 @@ impl Worker {
         if let (Shown::Live(shown), true) = (&running.shown, bus.up) {
             let mut hints = live_hints(&running.activity, state);
             let body = notification.as_ref().map(notifications::body).unwrap_or_default();
-            let text = match &notification {
-                Some(n) => Text { title: &n.title, body: &body, actions: &n.actions },
-                None => Text { title: &running.activity.title, body: "", actions: &[] },
+            let (title, actions) = match &notification {
+                Some(n) => (&n.title, n.actions.as_slice()),
+                None => (&running.activity.title, &[][..]),
             };
+            let text = Text { title, body: &body, markup: bus.markup, actions };
             if notification.as_ref().is_some_and(|n| n.silent) {
                 hints.insert("suppress-sound", true.into());
             }

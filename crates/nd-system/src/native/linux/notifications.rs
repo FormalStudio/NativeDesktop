@@ -33,7 +33,10 @@ pub fn body(n: &Notification) -> String {
 
 pub struct Text<'a> {
     pub title: &'a str,
+    /// Plain text: [`notify`] escapes it for a server that reads markup.
     pub body: &'a str,
+    /// Whether the server reads the body as markup.
+    pub markup: bool,
     pub actions: &'a [NotificationAction],
 }
 
@@ -58,7 +61,8 @@ pub async fn notify(
     hints.insert("desktop-entry", app.id.as_str().into());
     let mut actions = vec!["default", ""];
     actions.extend(text.actions.iter().flat_map(|a| [a.id.as_str(), a.title.as_str()]));
-    let body = (app.display_name.as_str(), replaces, "", text.title, text.body, actions, hints, expires);
+    let body = if text.markup { escaped(text.body) } else { text.body.to_owned() };
+    let body = (app.display_name.as_str(), replaces, "", text.title, body, actions, hints, expires);
     SERVER.call(conn, "Notify", &body).await?.body().deserialize()
 }
 
@@ -99,16 +103,15 @@ pub fn show(app: &AppIdentity, events: Emitter, id: NotificationId, n: Notificat
 async fn send(app: &AppIdentity, n: &Notification) -> zbus::Result<(nd_dbus::Listener, u32)> {
     let conn = zbus::connection::Builder::session()?.method_timeout(ANSWERS).build().await?;
     let listener = nd_dbus::listen(&conn, &[NAME], &[signals()?]).await?;
-    let mut text = body(n);
+    let body = body(n);
     // A server that does not answer may read markup all the same.
-    if !text.is_empty() && capabilities(&conn).await.map_or(true, |c| c.iter().any(|name| name == "body-markup")) {
-        text = escaped(&text);
-    }
+    let markup =
+        !body.is_empty() && capabilities(&conn).await.map_or(true, |c| c.iter().any(|name| name == "body-markup"));
     let mut hints = Hints::new();
     if n.silent {
         hints.insert("suppress-sound", true.into());
     }
-    let text = Text { title: &n.title, body: &text, actions: &n.actions };
+    let text = Text { title: &n.title, body: &body, markup, actions: &n.actions };
     let shown = notify(app, &conn, 0, text, hints, -1).await?;
     Ok((listener, shown))
 }

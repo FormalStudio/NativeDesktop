@@ -12,9 +12,7 @@ use std::mem;
 use std::rc::Rc;
 
 use nd_core::{NodeId, Rect, Size, WindowId};
-use nd_gpui::gpui::{
-    AbsoluteLength, KeyBinding, Length, Position, Refineable, SharedString, StyleRefinement, Visibility, px,
-};
+use nd_gpui::gpui::{AbsoluteLength, KeyBinding, Length, Position, Refineable, SharedString, StyleRefinement, px};
 use nd_gpui::taffy::{self, TaffyTree, prelude::TaffyMaxContent};
 
 use crate::animation::{self, Animation, MotionSpec, MotionState, MotionTokens, Pose, Transform, Values};
@@ -25,6 +23,7 @@ use crate::dispatch::DispatchTree;
 use crate::element::{AnyElement, DispatchProps, DivProps, Element, Handler, HeroPart, Key, NodeElement, RootProps};
 use crate::layout::{to_taffy, with_titlebar_insets};
 use crate::overlay::{Modality, OverlayProps, is_overlay};
+use crate::semantics::invisible;
 use crate::transaction::{MeasureCache, Op, Transaction};
 use crate::window::{TitlebarInsets, Window};
 use nd_gpui::layout::MinMax;
@@ -188,11 +187,6 @@ fn pinned(style: &StyleRefinement, at: Rect) -> StyleRefinement {
     style.min_size = Default::default();
     style.max_size = Default::default();
     style
-}
-
-/// Whether a node keeps its layout box and shows nothing.
-fn invisible(props: &Props) -> bool {
-    props.downcast_ref::<DivProps>().is_some_and(|d| d.style.visibility == Some(Visibility::Hidden))
 }
 
 /// A div's props drawn fully transparent, its layout untouched.

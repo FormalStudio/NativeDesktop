@@ -28,8 +28,9 @@ failure (see [web](web.md#feature-checks)).
 
 App-level dialogs aren't tied to a window. `dialogs().open` takes `OpenOptions` (file or folder,
 `multiple`, and a title) and resolves to the chosen paths, or to `None` if the user cancels.
-`save` takes `SaveOptions`. `message` shows an alert and resolves to the index of the button that
-the user selected.
+`save` takes `SaveOptions`. On Linux the desktop portal shows both, or `zenity` where there is no
+portal, and `parent` names the window to open over. `message` shows an alert and resolves to the
+index of the button that the user selected.
 
 <!-- docs:snippet examples/system/src/lib.rs#dialogs -->
 

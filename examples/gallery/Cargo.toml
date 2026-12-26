@@ -24,6 +24,9 @@ nd = { path = "../../crates/nd", features = ["audit"] }
 # Tier 1 runs in a browser too; the tier 2 audit and the CLI stay native.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 nd = { path = "../../crates/nd", features = ["test"] }
+js-sys = "0.3.106"
+wasm-bindgen = "0.2.129"
+wasm-bindgen-futures = "0.4.79"
 
 # The message's menu is driven through a GPUI window's own input.
 [target.'cfg(target_os = "linux")'.dev-dependencies]

@@ -1,6 +1,7 @@
 //! Services every desktop backend shares: the clipboard through `arboard`, credentials through
 //! `keyring` (Keychain, the Secret Service over zbus, Credential Manager), and on Linux and
-//! Windows the file and message dialogs through `rfd` (the portal, `IFileDialog`).
+//! Windows the message dialogs through `rfd` (zenity, task dialogs), and on Windows the file dialogs
+//! too (`IFileDialog`).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -129,17 +130,23 @@ pub fn credential_delete(service: String, account: String, reply: Reply<()>) {
 
 #[cfg(any(target_os = "linux", windows))]
 pub mod dialogs {
+    #[cfg(windows)]
     use std::path::PathBuf;
 
-    use rfd::{AsyncFileDialog, AsyncMessageDialog, MessageButtons, MessageDialogResult};
+    #[cfg(windows)]
+    use rfd::AsyncFileDialog;
+    use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult};
 
     use crate::backend::Reply;
-    use crate::{Error, MessageLevel, MessageOptions, OpenOptions, PickKind, SaveOptions};
+    use crate::{Error, MessageLevel, MessageOptions};
+    #[cfg(windows)]
+    use crate::{OpenOptions, PickKind, SaveOptions};
 
     fn on_thread<T: Send + 'static>(reply: Reply<T>, f: impl Future<Output = crate::Result<T>> + Send + 'static) {
         std::thread::spawn(move || reply.send(futures_executor::block_on(f)));
     }
 
+    #[cfg(windows)]
     pub fn open(options: OpenOptions, reply: Reply<Option<Vec<PathBuf>>>) {
         on_thread(reply, async move {
             let mut d = AsyncFileDialog::new();
@@ -164,6 +171,7 @@ pub mod dialogs {
         })
     }
 
+    #[cfg(windows)]
     pub fn save(options: SaveOptions, reply: Reply<Option<PathBuf>>) {
         on_thread(reply, async move {
             let mut d = AsyncFileDialog::new();

@@ -354,8 +354,8 @@ impl nd_components::services::ChromeServices for PlatformFileDialogs {
 
     fn open_dialog(
         &self,
-        _cx: &mut App,
-        _window: nd_core::WindowId,
+        cx: &mut App,
+        window: nd_core::WindowId,
         dialog: nd_components::OpenDialog,
         done: nd_components::services::OpenCallback,
     ) {
@@ -367,15 +367,18 @@ impl nd_components::services::ChromeServices for PlatformFileDialogs {
             let extensions: Vec<&str> = dialog.extensions.iter().map(|e| e.as_ref()).collect();
             options = options.filter("Files", &extensions);
         }
-        spawn(system().dialogs().open(options), move |picked, cx| {
-            done(picked.unwrap_or_else(|e| dialog_failed("open", e)), cx)
-        });
+        let parent = portal_parent(cx, window);
+        let picked = async move {
+            options.parent = parent.await;
+            system().dialogs().open(options).await
+        };
+        spawn(picked, move |picked, cx| done(picked.unwrap_or_else(|e| dialog_failed("open", e)), cx));
     }
 
     fn save_dialog(
         &self,
-        _cx: &mut App,
-        _window: nd_core::WindowId,
+        cx: &mut App,
+        window: nd_core::WindowId,
         dialog: nd_components::SaveDialog,
         done: nd_components::services::SaveCallback,
     ) {
@@ -387,9 +390,28 @@ impl nd_components::services::ChromeServices for PlatformFileDialogs {
             let extensions: Vec<&str> = dialog.extensions.iter().map(|e| e.as_ref()).collect();
             options = options.filter("Files", &extensions);
         }
-        spawn(system().dialogs().save(options), move |picked, cx| {
-            done(picked.unwrap_or_else(|e| dialog_failed("save", e)), cx)
-        });
+        let parent = portal_parent(cx, window);
+        let picked = async move {
+            options.parent = parent.await;
+            system().dialogs().save(options).await
+        };
+        spawn(picked, move |picked, cx| done(picked.unwrap_or_else(|e| dialog_failed("save", e)), cx));
+    }
+}
+
+/// The window as the portal's dialogs take their parent, on Linux.
+#[cfg(all(not(target_arch = "wasm32"), any(not(target_os = "macos"), feature = "gpui")))]
+fn portal_parent(cx: &App, window: nd_core::WindowId) -> impl Future<Output = Option<String>> + Send + use<> {
+    #[cfg(target_os = "linux")]
+    let handover = cx.backend_as::<crate::gpui_backend::GpuiBackend>().map(|b| b.hand_over(window));
+    #[cfg(not(target_os = "linux"))]
+    let _ = (cx, window);
+    async move {
+        #[cfg(target_os = "linux")]
+        if let Some(handover) = handover {
+            return handover.await.parent.map(|p| p.to_portal());
+        }
+        None
     }
 }
 

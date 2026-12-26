@@ -24,7 +24,7 @@ use crate::framing::{connect, read_line, write_json};
 const FORWARD_TIMEOUT: Duration = Duration::from_secs(2);
 const ACQUIRE_ATTEMPTS: u32 = 25;
 const ACQUIRE_PAUSE: Duration = Duration::from_millis(100);
-/// `nd_diag::crash::ARG`. nd-diag re-launches the app binary with it to run the minidump server,
+/// `nd_diag::crash::ARG`. nd-diag re-launches the app binary with it as its crash helper,
 /// and an app that calls [`acquire`] before `Application::run` would otherwise forward that
 /// helper to itself as a second launch.
 const CRASH_HELPER_ARG: &str = "--nd-crash-handler";
