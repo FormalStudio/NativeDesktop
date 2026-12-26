@@ -2342,6 +2342,59 @@ fn a_folder_that_fades_out_is_no_target() {
     assert_eq!(r.take(), ["/0"], "back");
 }
 
+/// Folder `/under`, and an invisible target over the top of it.
+struct Veiled {
+    name: Option<&'static str>,
+    shown: bool,
+    log: Log,
+}
+
+impl Render for Veiled {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let target = |id: &'static str| {
+            let log = self.log.clone();
+            let d = div().id(id).w_full().accepts_drops([DragItem::FILES]);
+            d.on_drop(move |_: &Dropped, _, _| log.borrow_mut().push(id.into()))
+        };
+        let mut over = target("over").absolute().top_0().left_0().h(px(60.));
+        if let Some(name) = self.name {
+            over = over.drop_destination(name);
+        }
+        if !self.shown {
+            over = over.invisible();
+        }
+        div().relative().size_full().child(target("under").h_full().drop_destination("/under")).child(over)
+    }
+}
+
+/// An invisible target takes no drop: the folder under it does, also right as the pointer gets there.
+/// Shown again it takes them.
+fn an_invisible_target_lets_drops_through() {
+    for name in [None, Some("/over")] {
+        let (mut r, view) =
+            open_root(Log::default(), WindowOptions::main("veiled"), move |_, log| Veiled { name, shown: false, log });
+        let to = (40., 20.);
+        for (shown, lands) in [(false, "under"), (true, "over"), (false, "under")] {
+            r.cx.update(|cx| {
+                r.host.update(cx, |app| {
+                    view.update(app, |view, cx| {
+                        view.shown = shown;
+                        cx.notify();
+                    })
+                })
+            });
+            frames(&mut r.cx, &r.host, 6);
+            r.drag_over(to);
+            r.let_go(to);
+            assert_eq!(r.take(), [lands], "{name:?}, shown: {shown}, at rest");
+            r.drag_over((40., 120.));
+            let position = point(px(to.0), px(to.1));
+            r.drawn_first(vec![FileDropEvent::Pending { position }, FileDropEvent::Submit { position }], 1);
+            assert_eq!(r.take(), [lands], "{name:?}, shown: {shown}, at once");
+        }
+    }
+}
+
 /// What a window painted last goes with it.
 fn a_closed_window_keeps_no_targets() {
     let (mut r, _) = open_root(Log::default(), WindowOptions::main("main"), |_, _| Status(0));
@@ -2454,6 +2507,7 @@ fn main() {
             a_drop_never_goes_to_the_neighbour_of_the_folder_on_screen,
         ),
         ("gpui_drops::a_folder_that_fades_out_is_no_target", a_folder_that_fades_out_is_no_target),
+        ("gpui_drops::an_invisible_target_lets_drops_through", an_invisible_target_lets_drops_through),
         ("gpui_drops::a_closed_window_keeps_no_targets", a_closed_window_keeps_no_targets),
         ("gpui_drops::a_drop_has_the_keys_of_its_release", a_drop_has_the_keys_of_its_release),
         ("gpui_drops::a_drag_scrolls_a_source_list_in_every_look", a_drag_scrolls_a_source_list_in_every_look),

@@ -1429,3 +1429,34 @@ fn a_folder_let_go_on_itself_lands_in_what_it_lies_in() {
     cx.drain_events();
     assert_eq!(take(&log), ["zone"]);
 }
+
+/// A target that is invisible, or lies in something that is, takes no drop, and the one under it does.
+#[test]
+fn an_invisible_target_takes_no_drop() {
+    let at = Point { x: 5., y: 50. };
+    for (shows, lands) in [((true, true), "folder"), ((false, true), "zone"), ((true, false), "zone")] {
+        let (mut cx, log, w) = Shelf::open(shows);
+        cx.begin_external_drag(w, DragItem::new("row", "x"));
+        cx.drag_moved(w, at);
+        assert!(cx.drag_released(w, at));
+        cx.drain_events();
+        assert_eq!(take(&log), [lands], "{shows:?}");
+    }
+}
+
+/// One that was marked on screen and is invisible by the time nd hears of the release takes no drop, nor
+/// does another in its place.
+#[test]
+fn a_marked_target_that_turned_invisible_takes_no_drop() {
+    let (mut cx, log, w) = Shelf::open((false, true));
+    let (zone, folder) = (node(&cx, "zone"), node(&cx, "folder"));
+    let at = Point { x: 5., y: 50. };
+    cx.begin_external_drag(w, DragItem::new("row", "x"));
+    cx.drag_moved(w, at);
+    let painted = vec![painted(w, folder, "row", Some("folder")), painted(w, zone, "row", Some("zone"))];
+    cx.backend_mut().set_drop_release(DropRelease { marked: Some((folder, None)), painted, ..Default::default() });
+    assert!(!cx.drag_released(w, at));
+    assert!(cx.drag_refused());
+    cx.drain_events();
+    assert!(take(&log).is_empty());
+}
