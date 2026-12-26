@@ -902,6 +902,8 @@ and the one it moves to.
 - The crash helper of an app sleeps until the app crashes, hangs, panics or ends. It woke up 100 times
   a second for as long as the app ran, and quit after the first hang bundle or issue report, so a crash
   after that left no `-crash` bundle.
+- On Linux, a stack overflow on a thread other than the main one leaves a minidump.
+  `nd diagnose` no longer lists a dump that was cut short as one.
 
 ## v0.6.1
 
