@@ -1019,7 +1019,7 @@ impl Rig {
             let events: Vec<_> = inputs.iter().map(|input| (*input, self.inputs(input.step))).collect();
             let (backend, handles, windows) = (self.host.backend().clone(), self.handles, self.windows);
             let queue = self.host.read(|app| app.events().clone());
-            let mut wrong = None;
+            let (mut wrong, mut files) = (None, false);
             // One that closes takes presses until the next draw.
             let painted = windows.map(|w| backend.menu_open(w));
             self.cx.update(|cx| {
@@ -1031,7 +1031,9 @@ impl Rig {
                             continue;
                         }
                         note(input.step, model.step(input, menus));
-                        if painted[input.window] {
+                        // Files that pass in the same batch can end a drag that begins after them.
+                        files |= matches!(input.step, Step::Files);
+                        if painted[input.window] || files {
                             model.plain = None;
                         }
                         for event in events {
