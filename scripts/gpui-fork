@@ -367,7 +367,7 @@ cmd_gate() {
   cmd_patch_tests
   # The patches that have a port for gpui-fast, or whose tests run on a compositor or an X server: step 4 runs on
   # gpui-pre alone.
-  [ "$(uname -s)" != Linux ] || (cd "$root" && cargo test -q -p nd-gpui --features platform,fast --test touch --test file_drag --test x11_file_drag --test clipboard)
+  [ "$(uname -s)" != Linux ] || (cd "$root" && cargo test -q -p nd-gpui --features platform,fast --test touch --test file_drag --test x11_file_drag --test clipboard --test text_input)
   say "6/6 raw GPUI window builds"
   (cd "$root" && cargo build -q -p nd-gpui --example raw_window --features platform)
   say "gate passed for gpui-pre $version + $(queue | wc -l | tr -d ' ') patch(es)"

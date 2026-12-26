@@ -5,6 +5,10 @@ and the one it moves to.
 
 ## Unreleased
 
+- On Wayland, a text field deletes what an input method takes back (`delete_surrounding_text`):
+  Backspace in Dwerg's emoji picker, or a word that an input method replaces. What a dead key shows
+  stays when the compositor answers a commit.
+
 - `System::activities()` shows work that goes on, such as a copy or a timer, outside the app's
   windows. On Linux it uses Dwerg's live activities, Plasma's jobs, or the dock's progress bar with
   a notification at the end. Other systems answer `Unsupported` (`docs/content/guides/live-activities.md`).

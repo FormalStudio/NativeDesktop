@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Sat, 26 Dec 2026 02:24:25 +0000
+Subject: [PATCH] gpui_linux: delete the text an input method takes back
+
+`delete_surrounding_text` was ignored, so an emoji picker or an input method could not take back or
+replace what it had written. What a `done` applies now waits for it, and happens in the protocol's
+order. A `done` that only answers a commit no longer ends what a dead key shows.
+---
+ .../gpui-pre-linux/src/linux/wayland/client.rs     | 52 +++++++++++++++-------
+ .../gpui-pre-linux/src/linux/wayland/window.rs     | 42 +++++++++++++++++
+ 2 files changed, 79 insertions(+), 15 deletions(-)
+
+diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
+index fd87c9e6..2182843f 100644
+--- a/crates/gpui_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_linux/src/linux/wayland/client.rs
+@@ -400,6 +400,8 @@ pub(crate) struct WaylandClientState {
+     text_input: Option<zwp_text_input_v3::ZwpTextInputV3>,
+     pre_edit_text: Option<String>,
+     ime_pre_edit: Option<String>,
++    ime_commit: Option<String>,
++    ime_delete: Option<(u32, u32)>,
+     composing: bool,
+     last_ime_cursor_rectangle: Option<ImeCursorRectangle>,
+     // Surface to Window mapping
+@@ -1664,6 +1666,8 @@ impl WaylandConnection {
+             text_input: None,
+             pre_edit_text: None,
+             ime_pre_edit: None,
++            ime_commit: None,
++            ime_delete: None,
+             composing: false,
+             last_ime_cursor_rectangle: None,
+             outputs: HashMap::default(),
+@@ -2723,6 +2727,8 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
+                     if let Some(text_input) = state.text_input.take() {
+                         text_input.destroy();
+                         state.ime_pre_edit = None;
++                        state.ime_commit = None;
++                        state.ime_delete = None;
+                         state.composing = false;
+                     }
+                     // No leave or key release follows a removed keyboard: what its
+@@ -3127,12 +3133,36 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
+                 this.disable_ime();
+             }
+             zwp_text_input_v3::Event::CommitString { text } => {
+-                state.composing = false;
++                state.ime_commit = text;
++            }
++            zwp_text_input_v3::Event::DeleteSurroundingText {
++                before_length,
++                after_length,
++            } => {
++                state.ime_delete = Some((before_length, after_length));
++            }
++            zwp_text_input_v3::Event::PreeditString { text, .. } => {
++                state.composing = true;
++                state.ime_pre_edit = text;
++            }
++            zwp_text_input_v3::Event::Done { serial } => {
++                let last_serial = state.serial_tracker.get(SerialKind::InputMethod);
++                state.serial_tracker.update(SerialKind::InputMethod, serial);
++                let commit = state.ime_commit.take();
++                let delete = state.ime_delete.take();
++                let composed = mem::take(&mut state.composing);
+                 let Some(window) = state.keyboard_focused_window.clone() else {
+                     return;
+                 };
+ 
+-                if let Some(commit_text) = text {
++                // The protocol's order, whatever order the events came in.
++                if let Some((before, after)) = delete {
++                    drop(state);
++                    window.handle_ime(ImeInput::DeleteText);
++                    window.handle_ime(ImeInput::DeleteSurroundingText { before, after });
++                    state = client.borrow_mut();
++                }
++                if let Some(commit_text) = commit {
+                     drop(state);
+                     // IBus Intercepts keys like `a`, `b`, but those keys are needed for vim mode.
+                     // We should only send ASCII characters to Zed, otherwise a user could remap a letter like `か` or `相`.
+@@ -3149,20 +3179,11 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
+                     } else {
+                         window.handle_ime(ImeInput::InsertText(commit_text));
+                     }
++                    state = client.borrow_mut();
+                 }
+-            }
+-            zwp_text_input_v3::Event::PreeditString { text, .. } => {
+-                state.composing = true;
+-                state.ime_pre_edit = text;
+-            }
+-            zwp_text_input_v3::Event::Done { serial } => {
+-                let last_serial = state.serial_tracker.get(SerialKind::InputMethod);
+-                state.serial_tracker.update(SerialKind::InputMethod, serial);
+-                let Some(window) = state.keyboard_focused_window.clone() else {
+-                    return;
+-                };
+ 
+                 if let Some(text) = state.ime_pre_edit.take() {
++                    state.composing = true;
+                     drop(state);
+                     window.handle_ime(ImeInput::SetMarkedText(text));
+                     if let Some(area) = window.get_ime_area() {
+@@ -3174,8 +3195,9 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
+                             last_serial.as_raw() == serial,
+                         );
+                     }
+-                } else {
+-                    state.composing = false;
++                } else if composed {
++                    // A compositor also answers a commit with this event, and what a dead key
++                    // shows is not the input method's to end.
+                     drop(state);
+                     window.handle_ime(ImeInput::DeleteText);
+                 }
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+index 1c6694e2..a56a54e4 100644
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -1224,6 +1224,25 @@ pub enum ImeInput {
+     SetMarkedText(String),
+     UnmarkText,
+     DeleteText,
++    /// Bytes of UTF-8 on each side of the selection.
++    DeleteSurroundingText {
++        before: u32,
++        after: u32,
++    },
++}
++
++/// How many UTF-16 units the first characters take that fill this many bytes of UTF-8. A character
++/// that is cut in half stays.
++fn utf16_len_of_bytes(chars: impl Iterator<Item = char>, bytes: usize) -> usize {
++    let mut left = bytes;
++    chars
++        .take_while(|char| {
++            let fits = char.len_utf8() <= left;
++            left = left.saturating_sub(char.len_utf8());
++            fits
++        })
++        .map(char::len_utf16)
++        .sum()
+ }
+ 
+ impl Drop for WaylandWindow {
+@@ -2101,6 +2120,29 @@ impl WaylandWindowStatePtr {
+                         input_handler.replace_text_in_range(Some(marked), "");
+                     }
+                 }
++                ImeInput::DeleteSurroundingText { before, after } => {
++                    if let Some(selection) = input_handler.selected_text_range(false) {
++                        let selected = selection.range;
++                        let (before, after) = (before as usize, after as usize);
++                        // A character takes no more units of UTF-16 than bytes of UTF-8.
++                        let ahead = selected.end..selected.end.saturating_add(after);
++                        let behind = selected.start.saturating_sub(before)..selected.start;
++                        let ahead = input_handler
++                            .text_for_range(ahead, &mut None)
++                            .map_or(0, |text| utf16_len_of_bytes(text.chars(), after));
++                        let behind = input_handler
++                            .text_for_range(behind, &mut None)
++                            .map_or(0, |text| utf16_len_of_bytes(text.chars().rev(), before));
++                        if ahead > 0 {
++                            let range = selected.end..selected.end + ahead;
++                            input_handler.replace_text_in_range(Some(range), "");
++                        }
++                        if behind > 0 {
++                            let range = selected.start - behind..selected.start;
++                            input_handler.replace_text_in_range(Some(range), "");
++                        }
++                    }
++                }
+             }
+             self.state.borrow_mut().input_handler = Some(input_handler);
+         }

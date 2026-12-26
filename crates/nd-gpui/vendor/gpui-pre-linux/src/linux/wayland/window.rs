@@ -1224,6 +1224,25 @@ pub enum ImeInput {
     SetMarkedText(String),
     UnmarkText,
     DeleteText,
+    /// Bytes of UTF-8 on each side of the selection.
+    DeleteSurroundingText {
+        before: u32,
+        after: u32,
+    },
+}
+
+/// How many UTF-16 units the first characters take that fill this many bytes of UTF-8. A character
+/// that is cut in half stays.
+fn utf16_len_of_bytes(chars: impl Iterator<Item = char>, bytes: usize) -> usize {
+    let mut left = bytes;
+    chars
+        .take_while(|char| {
+            let fits = char.len_utf8() <= left;
+            left = left.saturating_sub(char.len_utf8());
+            fits
+        })
+        .map(char::len_utf16)
+        .sum()
 }
 
 impl Drop for WaylandWindow {
@@ -2099,6 +2118,29 @@ impl WaylandWindowStatePtr {
                 ImeInput::DeleteText => {
                     if let Some(marked) = input_handler.marked_text_range() {
                         input_handler.replace_text_in_range(Some(marked), "");
+                    }
+                }
+                ImeInput::DeleteSurroundingText { before, after } => {
+                    if let Some(selection) = input_handler.selected_text_range(false) {
+                        let selected = selection.range;
+                        let (before, after) = (before as usize, after as usize);
+                        // A character takes no more units of UTF-16 than bytes of UTF-8.
+                        let ahead = selected.end..selected.end.saturating_add(after);
+                        let behind = selected.start.saturating_sub(before)..selected.start;
+                        let ahead = input_handler
+                            .text_for_range(ahead, &mut None)
+                            .map_or(0, |text| utf16_len_of_bytes(text.chars(), after));
+                        let behind = input_handler
+                            .text_for_range(behind, &mut None)
+                            .map_or(0, |text| utf16_len_of_bytes(text.chars().rev(), before));
+                        if ahead > 0 {
+                            let range = selected.end..selected.end + ahead;
+                            input_handler.replace_text_in_range(Some(range), "");
+                        }
+                        if behind > 0 {
+                            let range = selected.start - behind..selected.start;
+                            input_handler.replace_text_in_range(Some(range), "");
+                        }
                     }
                 }
             }

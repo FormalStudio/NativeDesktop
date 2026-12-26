@@ -55,7 +55,7 @@ gpui_wgpu.workspace = true
 ndshell.workspace = true
 raw-window-handle = "0.6"
 wayland-client = { version = "0.31", features = ["system"] }
-wayland-protocols = { version = "0.32", features = ["server"] }
+wayland-protocols = { version = "0.32", features = ["server", "unstable"] }
 wayland-server = "0.31"
 x11rb = "0.13"
 
@@ -81,6 +81,11 @@ required-features = ["platform"]
 [[test]]
 name = "clipboard"
 path = "tests/wayland/clipboard.rs"
+required-features = ["platform"]
+
+[[test]]
+name = "text_input"
+path = "tests/wayland/text_input.rs"
 required-features = ["platform"]
 
 # A bare GPUI window with no nd code: the e1504g baseline (docs/plan/baselines.md).

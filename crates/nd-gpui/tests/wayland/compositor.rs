@@ -9,6 +9,10 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use wayland_protocols::wp::text_input::zv3::server::{
+    zwp_text_input_manager_v3::{self, ZwpTextInputManagerV3},
+    zwp_text_input_v3::{self, ZwpTextInputV3},
+};
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
     xdg_positioner::XdgPositioner,
@@ -90,7 +94,10 @@ struct State {
     toplevels: Vec<(XdgSurface, XdgToplevel)>,
     /// Whether the newest toplevel still waits for the configure its first commit asks for.
     unconfigured: bool,
+    seats: Vec<WlSeat>,
     pointers: Vec<WlPointer>,
+    keyboards: Vec<WlKeyboard>,
+    text_inputs: Vec<(ZwpTextInputV3, u32)>,
     touches: Vec<WlTouch>,
     /// The serial of the finger that is down.
     down: Option<u32>,
@@ -133,6 +140,7 @@ impl Compositor {
             handle.create_global::<State, WlSeat, ()>(5, ());
             handle.create_global::<State, XdgWmBase, ()>(6, ());
             handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
+            handle.create_global::<State, ZwpTextInputManagerV3, ()>(1, ());
             if cfg!(feature = "fast") {
                 handle.create_global::<State, WlSubcompositor, ()>(1, ());
             }
@@ -157,6 +165,11 @@ impl Compositor {
 
     pub fn surface(&self, id: u32) -> Surface {
         self.log.lock().expect("log").surfaces.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// How many pictures the client has shown, on all its surfaces.
+    pub fn pictures(&self) -> usize {
+        self.log.lock().expect("log").surfaces.values().map(|surface| surface.pictures).sum()
     }
 
     /// How many buffers of this size the client holds. A window's are those of its swapchain.
@@ -199,6 +212,43 @@ impl Compositor {
                     pointer.button(serial + at, at, 0x110, pressed);
                     pointer.frame();
                 }
+            }
+        });
+    }
+
+    /// Plugs in a keyboard.
+    pub fn add_keyboard(&self) {
+        self.command(|state| {
+            let capabilities =
+                wl_seat::Capability::Pointer | wl_seat::Capability::Touch | wl_seat::Capability::Keyboard;
+            state.seats.iter().for_each(|seat| seat.capabilities(capabilities));
+        });
+    }
+
+    /// Whether the client has a keyboard and a text input.
+    pub fn takes_text(&self) -> bool {
+        let (sender, receiver) = mpsc::channel();
+        self.command(move |state| {
+            let _ = sender.send(!state.keyboards.is_empty() && !state.text_inputs.is_empty());
+        });
+        receiver.recv().expect("the compositor runs")
+    }
+
+    /// Gives the newest toplevel the keyboard and the input method.
+    pub fn focus(&self) {
+        self.command(|state| {
+            let toplevel = state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface");
+            state.keyboards.iter().for_each(|keyboard| keyboard.enter(1, toplevel, Vec::new()));
+            state.text_inputs.iter().for_each(|(input, _)| input.enter(toplevel));
+        });
+    }
+
+    /// What an input method does at once: `events`, and the `done` behind them.
+    pub fn compose(&self, events: impl Fn(&ZwpTextInputV3) + Send + 'static) {
+        self.command(move |state| {
+            for (input, commits) in &state.text_inputs {
+                events(input);
+                input.done(*commits);
             }
         });
     }
@@ -424,10 +474,18 @@ global! {
         shm.format(wl_shm::Format::Argb8888);
         shm.format(wl_shm::Format::Xrgb8888);
     };
-    WlSeat => |seat| seat.capabilities(wl_seat::Capability::Pointer | wl_seat::Capability::Touch);
+    ZwpTextInputManagerV3 => |_manager| {};
     XdgWmBase => |_base| {};
     WlSubcompositor => |_subcompositor| {};
     WlDataDeviceManager => |_manager| {};
+}
+
+impl GlobalDispatch<WlSeat, ()> for State {
+    fn bind(state: &mut Self, _: &DisplayHandle, _: &Client, new: New<WlSeat>, _: &(), init: &mut DataInit<'_, Self>) {
+        let seat = init.init(new, ());
+        seat.capabilities(wl_seat::Capability::Pointer | wl_seat::Capability::Touch);
+        state.seats.push(seat);
+    }
 }
 
 macro_rules! requests {
@@ -479,9 +537,17 @@ requests! {
     };
     WlSeat, () => |state, _seat, request, _data, init| match request {
         wl_seat::Request::GetPointer { id } => state.pointers.push(init.init(id, ())),
-        wl_seat::Request::GetKeyboard { id } => drop(init.init(id, ())),
+        wl_seat::Request::GetKeyboard { id } => state.keyboards.push(init.init(id, ())),
         wl_seat::Request::GetTouch { id } => state.touches.push(init.init(id, ())),
         _ => {}
+    };
+    ZwpTextInputManagerV3, () => |state, _manager, request, _data, init| {
+        if let zwp_text_input_manager_v3::Request::GetTextInput { id, .. } = request {
+            state.text_inputs.push((init.init(id, ()), 0));
+        }
+    };
+    ZwpTextInputV3, () => |state, input, request, _data, _init| if let zwp_text_input_v3::Request::Commit = request {
+        state.text_inputs.iter_mut().filter(|(it, _)| it == input).for_each(|(_, commits)| *commits += 1);
     };
     WlDataDeviceManager, () => |state, _manager, request, _data, init| match request {
         wl_data_device_manager::Request::CreateDataSource { id } => drop(init.init(id, ())),
