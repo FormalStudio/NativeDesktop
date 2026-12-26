@@ -134,6 +134,8 @@ pub fn poster(
 /// An item's content as far as it is read, kept while the item is the current one or next to it.
 struct Page {
     data: Data,
+    /// The item's [`version`](Item::version) that was read, or is being read.
+    version: u64,
     load: u64,
     reading: Option<Reading>,
     state: State,
@@ -261,7 +263,8 @@ impl Preview {
     }
 
     /// Replaces the items. The current one stays by its id, with its zoom and playback; when it
-    /// is gone the item now in its place is current. Changed content of an item is read again.
+    /// is gone the item now in its place is current. Changed content of an item is read again, and so
+    /// is an item in another [`version`](Item::version).
     pub fn set_items(&mut self, items: impl IntoIterator<Item = Item>, cx: &mut Context<Self>) {
         let was = self.current().cloned();
         self.items = items.into_iter().collect();
@@ -405,17 +408,32 @@ impl Preview {
         self.index.saturating_sub(reach)..(self.index + reach + 1).min(self.items.len())
     }
 
-    /// Starts reading what is near and not read, and lets go of the rest.
+    /// Starts reading what is near and not read, and lets go of the rest. The current item in a new
+    /// version keeps what it shows until that is read, as in [`reload`](Self::reload).
     fn read(&mut self, cx: &mut Context<Self>) {
         let near: Vec<Item> = self.items[self.near()].to_vec();
-        self.pages
-            .retain(|id, page| near.iter().any(|i| i.id == *id && i.data().is_some_and(|data| same(data, &page.data))));
+        let current = self.current().map(|i| i.id.clone());
+        self.pages.retain(|id, page| {
+            near.iter().any(|i| {
+                i.id == *id
+                    && (i.version == page.version || current.as_ref() == Some(id))
+                    && i.data().is_some_and(|data| same(data, &page.data))
+            })
+        });
         for item in near {
-            let Some(data) = item.data().cloned().filter(|_| !self.pages.contains_key(&item.id)) else { continue };
+            let Some(data) = item.data().cloned() else { continue };
+            if let Some(page) = self.pages.get_mut(&item.id) {
+                if page.version != item.version {
+                    page.version = item.version;
+                    self.start(&item, cx);
+                }
+                continue;
+            }
             self.pages.insert(
                 item.id.clone(),
                 Page {
                     data,
+                    version: item.version,
                     load: 0,
                     reading: None,
                     state: State::Reading,

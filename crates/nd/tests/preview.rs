@@ -338,6 +338,42 @@ fn a_changed_file_is_read_again_and_its_old_content_stays_until_then() {
 }
 
 #[test]
+fn what_was_read_belongs_to_one_version_of_the_item_beside_the_current_one_too() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let paths = ["a.md", "b.md"].map(|name| dir.path().join(name));
+    let items = |versions: [u64; 2]| {
+        let of = |(path, version): (&std::path::PathBuf, u64)| Item::file(path.clone()).version(version);
+        paths.iter().zip(versions).map(of).collect::<Vec<_>>()
+    };
+    let write = |to: usize, words: &str| std::fs::write(&paths[to], words).expect("a file");
+    write(0, "Alpha one");
+    write(1, "Beta one");
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, items([1, 1]));
+    let read = |cx: &mut TestApp| {
+        p.update(cx, |p, cx| p.read_now(cx));
+        cx.run_until_idle();
+    };
+
+    write(1, "Beta two");
+    p.update(&mut cx, |p, cx| p.set_items(items([1, 2]), cx));
+    read(&mut cx);
+    press(&mut cx, id, "right");
+    let now = text(&mut cx, id);
+    assert!(now.contains("Beta two") && !now.contains("Beta one"), "{now}");
+
+    write(1, "Beta three");
+    p.update(&mut cx, |p, cx| p.set_items(items([1, 3]), cx));
+    cx.run_until_idle();
+    assert!(text(&mut cx, id).contains("Beta two"), "no blank view while the file is read");
+    press(&mut cx, id, "left");
+    read(&mut cx);
+    press(&mut cx, id, "right");
+    let now = text(&mut cx, id);
+    assert!(now.contains("Beta three") && !now.contains("Beta two"), "{now}");
+}
+
+#[test]
 fn a_failed_action_says_so_until_it_is_dismissed_or_works() {
     let mut cx = TestApp::new();
     let (p, id, _) = window(&mut cx, vec![notes("a.md"), notes("b.md")]);
