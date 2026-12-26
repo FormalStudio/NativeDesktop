@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use forging_bus::{APP, BUS, ForgingBus, NO_OWNER, STRANGER, bus_answers, member, refuses, returns, signal};
 use futures_executor::block_on;
-use nd_dbus::{Heard, Service, ask, is_there, listen, owner, portal_request};
+use nd_dbus::{Heard, RequestToken, Service, ask, is_there, listen, owner, portal_request};
 use zbus::Connection;
 use zbus::message::Message;
 use zbus::zvariant::Value;
@@ -118,15 +118,35 @@ fn a_listener_hears_the_owners_alone() {
     assert!(!listener.runs(NAME));
 }
 
+/// A program that knows a request's token can answer in the portal's place, so none may be told from
+/// the ones before it, nor from the process and the time.
+#[test]
+fn a_requests_token_says_nothing_of_the_next_one() {
+    let tokens: Vec<u128> = std::iter::repeat_with(RequestToken::new)
+        .take(64)
+        .map(|token| {
+            let digits = token.as_str().strip_prefix("nd_").expect("a token of ours");
+            assert_eq!(digits.len(), 32, "{digits}");
+            u128::from_str_radix(digits, 16).expect("sixteen bytes in hex")
+        })
+        .collect();
+    // Each bit is set in about half of random ones: all alike in 64 of them is one chance in 2^56.
+    let (set, clear) = tokens.iter().fold((0, 0), |(set, clear), token| (set | token, clear | !token));
+    assert_eq!((set, clear), (u128::MAX, u128::MAX), "a part of every token is the same");
+    // A counter hidden in any part of them has the same step each time.
+    let steps: std::collections::HashSet<_> = tokens.windows(2).map(|two| two[1].wrapping_sub(two[0])).collect();
+    assert_eq!(steps.len(), 63);
+}
+
 #[test]
 fn only_the_portal_says_what_the_user_chose() {
     const PORTAL: &str = "org.freedesktop.portal.Desktop";
-    let conn = connect(|call| {
+    let token = RequestToken::new();
+    let path = format!("/org/freedesktop/portal/desktop/request/{}/{}", APP[1..].replace('.', "_"), token.as_str());
+    let conn = connect(move |call| {
         let mut messages = forged(call, &STRANGER);
         messages.extend(bus_answers(call, &[(PORTAL, OWNER)]));
         if member(call) == "Choose" {
-            let me = APP.trim_start_matches(':').replace('.', "_");
-            let path = format!("/org/freedesktop/portal/desktop/request/{me}/t1");
             let response = |from: &str, token: u32| {
                 let results = HashMap::from([("token", Value::from(token))]);
                 signal(from, &path, "org.freedesktop.portal.Request", "Response", &(0u32, results))
@@ -137,6 +157,6 @@ fn only_the_portal_says_what_the_user_chose() {
         }
         messages
     });
-    let results = block_on(portal_request(&conn, "org.freedesktop.portal.Test", "Choose", "t1", &())).unwrap();
+    let results = block_on(portal_request(&conn, "org.freedesktop.portal.Test", "Choose", &token, &())).unwrap();
     assert_eq!(u32::try_from(&results.expect("not cancelled")["token"]).unwrap(), 7);
 }

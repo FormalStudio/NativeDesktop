@@ -5,10 +5,10 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use futures_executor::block_on;
+use nd_dbus::RequestToken;
 use percent_encoding::percent_decode_str;
 use zbus::zvariant::Value;
 
@@ -18,9 +18,9 @@ use crate::{Error, FileFilter, OpenOptions, PickKind, Result, SaveOptions};
 const CHOOSER: &str = "org.freedesktop.portal.FileChooser";
 /// How long the bus and the portal may take for a call. What the user takes is not in it.
 const PORTAL_ANSWERS: Duration = Duration::from_secs(25);
-/// What zenity writes between paths. A name can hold a line break, but no path that a file chooser
-/// gives has two slashes in a row.
-const SEPARATOR: &str = "//\n";
+/// What zenity writes between paths. A name can hold a line break, but a path that a file chooser
+/// gives has two slashes in a row only at its start.
+const SEPARATOR: &str = "\n//\n";
 
 /// What both kinds of dialog have.
 #[derive(Default)]
@@ -84,8 +84,7 @@ impl Dialog {
     }
 
     async fn portal(&self, method: &str, mut options: HashMap<&str, Value<'_>>) -> zbus::Result<Option<Vec<PathBuf>>> {
-        static NEXT: AtomicU32 = AtomicU32::new(1);
-        let token = format!("nd_file_{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let token = RequestToken::new();
         options.insert("handle_token", token.as_str().into());
         if let Some(dir) = &self.directory {
             options.insert("current_folder", [dir.as_os_str().as_bytes(), b"\0"].concat().into());
@@ -126,10 +125,12 @@ impl Dialog {
             command.arg(format!("--file-filter={} | {}", filter.name, globs.join(" ")));
         }
         let done = command.stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+        let said = String::from_utf8_lossy(&done.stderr);
         match done.status.code() {
             Some(0) => Ok(Some(zenity_paths(&done.stdout))),
-            Some(1) => Ok(None),
-            _ => Err(format!("{}: {}", done.status, String::from_utf8_lossy(&done.stderr).trim())),
+            // GTK leaves with the code of a cancel when there is no display to show the dialog on.
+            Some(1) if !said.contains("open display") => Ok(None),
+            _ => Err(format!("{}: {}", done.status, said.trim())),
         }
     }
 }
