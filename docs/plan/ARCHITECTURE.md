@@ -70,7 +70,7 @@ native widget's macOS module (checked by `nd check`, 15.4).
 | `nd-dbus` | Linux: D-Bus calls and signals that count only from the bus or from who has the name that was called. Every D-Bus client of ours goes through it | zbus |
 | `nd-ipc` | JSON lines over unix socket / named pipe, typed contracts, reconnect ladder | nd-core, tokio |
 | `nd-data` | SQLite on its own thread, async `query/mutate/transaction` | nd-core, rusqlite |
-| `nd-diag` | tracing facade, flight recorder, incident bundles, retention, crash helper, profiler HUD | nd-core, nd-ui, crash-handler, minidumper, tracy-client |
+| `nd-diag` | tracing facade, flight recorder, incident bundles, retention, crash helper, profiler HUD | nd-core, crash-handler, minidump-writer, tracing-tracy |
 | `nd-automation` | In-app automation server over the semantic tree: input, waitFor, dialog scripts, capture | nd-ui, nd-diag, nd-system |
 | `nd-update` | Velopack with our signed feed source; compiled out on Nix and web | nd-config, velopack, ed25519-dalek |
 | `nd-test` | Test harness, tiers 1-3, locators | nd, nd-automation, ndshell |
@@ -842,7 +842,7 @@ native view and layer hierarchy); pixel recording on macOS happens only under `n
 ScreenCaptureKit. Composited capture on every OS comes from `ndshell`.
 
 ### 9.3 Incident bundles
-On panic, native crash (crash-handler + minidumper server, zed's `crashes` pattern), hang, or
+On panic, native crash (crash-handler, and minidump-writer in a helper process that sleeps until asked), hang, or
 `nd::report_issue()`, written to `<data>/diagnostics/<timestamp>-<kind>/`: dump or `panic.txt` or
 `hang.json`; `log.ndjson` (last 5000 events + log tail); `tree.json` (semantic tree, windows,
 displays with Hz, focus, open overlays, and the native view and layer hierarchy on macOS; the
