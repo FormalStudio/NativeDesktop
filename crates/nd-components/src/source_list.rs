@@ -554,6 +554,12 @@ impl SourceTree {
         SourceTree(self.0.refuses_drops(f))
     }
 
+    /// What a drop of the item on the slot does whatever keys are held, such as on a sidebar's
+    /// Trash; see [`Div::drop_action`](nd_ui::Div::drop_action).
+    pub fn drop_action(self, f: impl Fn(&DragItem, Option<&DropSlot>) -> Option<nd_ui::DropAction> + 'static) -> Self {
+        SourceTree(self.0.drop_action(f))
+    }
+
     /// The list is as tall as its rows and never scrolls: no scroll view or scroller, for a
     /// few fixed rows pinned under a sidebar's main list (Trash in a [`Pane::footer`]). Its
     /// height follows the rows, so the app sets none.

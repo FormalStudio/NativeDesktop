@@ -10,12 +10,14 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use nd_core::NodeId;
 use nd_gpui::gpui::{
     self, AnyElement, App, Bounds, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels,
     Styled,
 };
+use nd_ui::backend::DropTarget;
 
 /// One overlay surface in window coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +79,8 @@ struct Cover {
 struct Painted {
     draw: u64,
     covers: Vec<Cover>,
+    /// What takes drops, in the order painted. It outlives what leaves the tree before the next paint.
+    targets: Vec<(Spot, Rc<DropTarget>)>,
 }
 
 /// Where an element was last painted.
@@ -117,7 +121,7 @@ fn painting<R>(window: &gpui::Window, f: impl FnOnce(&mut Painted) -> R) -> R {
         let painted = painted.entry(id).or_default();
         let draw = draw_of(id);
         if painted.draw != draw {
-            *painted = Painted { draw, covers: Vec::new() };
+            *painted = Painted { draw, ..Painted::default() };
         }
         f(painted)
     })
@@ -134,10 +138,13 @@ impl Spot {
     /// Its place among what is painted at `at`: none where it is clipped away, under a surface that
     /// covers it, or not in its window's last paint.
     pub(crate) fn reached(&self, at: gpui::Point<Pixels>) -> Option<u64> {
-        let there = self.clipped.contains(&at) && !self.covered(at) && {
-            PAINTED.with(|p| p.borrow().get(&self.window).is_some_and(|p| p.draw == self.draw))
-        };
-        there.then_some(self.order)
+        (self.shows(at) && !self.covered(at)).then_some(self.order)
+    }
+
+    /// Whether its window's last paint had it at `at`, not clipped away there.
+    pub(crate) fn shows(&self, at: gpui::Point<Pixels>) -> bool {
+        self.clipped.contains(&at)
+            && PAINTED.with(|p| p.borrow().get(&self.window).is_some_and(|p| p.draw == self.draw))
     }
 
     /// Whether a surface painted after it, and not a pane in it, is at `at`.
@@ -156,6 +163,28 @@ impl Spot {
             painted.get(&self.window).is_some_and(|p| p.covers.iter().any(|c| c.layer && c.bounds.contains(&at)))
         })
     }
+}
+
+/// `spot` was painted as a target of drops.
+pub(crate) fn paint_target(window: &gpui::Window, spot: Spot, target: Rc<DropTarget>) {
+    painting(window, |painted| painted.targets.push((spot, target)));
+}
+
+/// The targets that `window`'s last paint has at `at`, topmost first.
+pub(crate) fn targets_at(window: gpui::WindowId, at: gpui::Point<Pixels>) -> Vec<(NodeId, Rc<DropTarget>)> {
+    PAINTED.with(|p| {
+        let painted = p.borrow();
+        let targets = painted.get(&window).into_iter().flat_map(|p| p.targets.iter().rev());
+        targets.filter(|(spot, _)| spot.reached(at).is_some()).map(|(spot, t)| (spot.node, t.clone())).collect()
+    })
+}
+
+/// `node` as a target in `window`'s last paint.
+pub(crate) fn target_shown(window: gpui::WindowId, node: NodeId) -> Option<Rc<DropTarget>> {
+    PAINTED.with(|p| {
+        let painted = p.borrow();
+        painted.get(&window)?.targets.iter().find(|(spot, _)| spot.node == node).map(|(_, target)| target.clone())
+    })
 }
 
 fn cover_at(window: &gpui::Window, bounds: Bounds<Pixels>, layer: bool, within: Vec<NodeId>) {

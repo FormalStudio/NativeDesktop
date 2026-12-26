@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::process::{Process, Starting};
-use crate::{Bounds, ENDED, Message, NOT_STARTED, TOO_LONG, answer, process, services, sys};
+use crate::{Bounds, ENDED, ENDED_LATE, GONE, Message, NOT_STARTED, SOON, TOO_LONG, answer, process, services, sys};
 
 type Answer = Result<Message, String>;
 /// Where questions go in and their answers come out.
@@ -62,7 +62,7 @@ fn work(
             return;
         }
         Err(e) => {
-            let _ = started.send(Err(e));
+            let _ = started.send(Err(format!("{NOT_STARTED}: {e}")));
             return;
         }
     };
@@ -112,20 +112,22 @@ impl Helper {
 
     /// Asks and waits, one asker at a time, for as long as `wanted` says so: `None`, with the
     /// helper stopped, once it does not. A helper that does not answer within `bounds` is
-    /// stopped too.
+    /// stopped too. One that ended before its turn came answers [`GONE`].
     pub fn ask(&self, question: Message, bounds: &Bounds, wanted: impl Fn() -> bool) -> Option<Answer> {
         let line = self.line();
-        if self.is_stopped() {
-            return Some(Err(STOPPED.into()));
+        if !self.is_alive() {
+            return Some(Err(GONE.into()));
         }
         if line.0.send((question, *bounds)).is_err() {
             return Some(Err(ENDED.into()));
         }
-        let end = Instant::now() + bounds.deadline;
+        let asked = Instant::now();
+        let end = asked + bounds.deadline;
         loop {
             let left = end.saturating_duration_since(Instant::now());
             match line.1.recv_timeout(left.min(LOOK)) {
                 Ok(_) if self.is_stopped() => return Some(Err(STOPPED.into())),
+                Ok(Err(why)) if why == ENDED && asked.elapsed() >= SOON => return Some(Err(ENDED_LATE.into())),
                 Ok(answer) => return Some(answer),
                 Err(RecvTimeoutError::Disconnected) => return Some(Err(ENDED.into())),
                 Err(RecvTimeoutError::Timeout) => {}

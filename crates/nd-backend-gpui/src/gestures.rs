@@ -168,13 +168,7 @@ fn scaled(node: &Node, b: &Rect, at: Point) -> Option<(Rect, Point)> {
 /// the topmost one starts there, and a point on an input-taking overlay's backdrop hits nothing,
 /// so no gesture under an overlay ever fires. Scrolls pass a light-dismiss backdrop, as GPUI's
 /// own scroll handlers do.
-fn hit_start(
-    nodes: &HashMap<NodeId, Node>,
-    bounds: &HashMap<NodeId, Rect>,
-    root: NodeId,
-    at: Point,
-    scroll: bool,
-) -> Option<NodeId> {
+fn hit_start(nodes: &HashMap<NodeId, Node>, drawn: Drawn<'_>, root: NodeId, at: Point, scroll: bool) -> Option<NodeId> {
     let window = window_root(nodes, root);
     let mut overlays: Vec<(NodeId, Modality)> = nodes
         .iter()
@@ -183,7 +177,7 @@ fn hit_start(
         .collect();
     // Node ids grow with creation, and a nested overlay is created after the one holding it.
     overlays.sort_by_key(|(id, _)| std::cmp::Reverse(*id));
-    if let Some((inside, _)) = overlays.iter().find(|(o, _)| bounds.get(o).is_some_and(|b| contains(b, at))) {
+    if let Some((inside, _)) = overlays.iter().find(|(o, _)| drawn(*o).is_some_and(|b| contains(&b, at))) {
         return Some(*inside);
     }
     let blocks = |m: &Modality| !scroll || *m == Modality::Modal;
@@ -195,15 +189,15 @@ fn hit_start(
 /// a [`GestureSet`] of their own.
 fn hit_path(
     nodes: &HashMap<NodeId, Node>,
-    bounds: &HashMap<NodeId, Rect>,
+    drawn: Drawn<'_>,
     root: NodeId,
     at: Point,
     scroll: bool,
     bound: &dyn Fn(NodeId) -> bool,
 ) -> Vec<NodeId> {
-    let Some(root) = hit_start(nodes, bounds, root, at, scroll) else { return Vec::new() };
+    let Some(root) = hit_start(nodes, drawn, root, at, scroll) else { return Vec::new() };
     let takes = |n: &NodeId| bound(*n) || nodes.get(n).and_then(gestures_of).is_some();
-    let mut path = descend(nodes, bounds, root, at, &takes);
+    let mut path = descend(nodes, drawn, root, at, &takes);
     path.reverse();
     // A press on a button is the button's: the row or list around it neither taps, selects nor
     // drags. A wheel still scrolls what holds the button.
@@ -224,7 +218,7 @@ fn hit_path(
 /// conversation title) has to reach it through the bar.
 fn descend(
     nodes: &HashMap<NodeId, Node>,
-    bounds: &HashMap<NodeId, Rect>,
+    drawn: Drawn<'_>,
     node: NodeId,
     at: Point,
     takes: &dyn Fn(&NodeId) -> bool,
@@ -232,18 +226,18 @@ fn descend(
     let mut first: Option<Vec<NodeId>> = None;
     if let Some(n) = nodes.get(&node) {
         for c in n.children.iter().rev() {
-            let Some(b) = bounds.get(c).filter(|_| !nodes.get(c).is_some_and(hidden)) else { continue };
-            let (b, inside) = nodes.get(c).and_then(|n| scaled(n, b, at)).unwrap_or((*b, at));
+            let Some(b) = drawn(*c).filter(|_| !nodes.get(c).is_some_and(hidden)) else { continue };
+            let (b, inside) = nodes.get(c).and_then(|n| scaled(n, &b, at)).unwrap_or((b, at));
             if !contains(&b, at) {
                 if b.size.width <= 0. || b.size.height <= 0. {
-                    let path = descend(nodes, bounds, *c, inside, takes);
+                    let path = descend(nodes, drawn, *c, inside, takes);
                     if path.iter().any(takes) {
                         return std::iter::once(node).chain(path).collect();
                     }
                 }
                 continue;
             }
-            let path = descend(nodes, bounds, *c, inside, takes);
+            let path = descend(nodes, drawn, *c, inside, takes);
             if path.iter().any(takes) {
                 return std::iter::once(node).chain(path).collect();
             }
@@ -253,8 +247,12 @@ fn descend(
     std::iter::once(node).chain(first.unwrap_or_default()).collect()
 }
 
-/// A window's retained tree as the hit test reads it: nodes, painted bounds, root.
-pub(crate) type Tree<'a> = (&'a HashMap<NodeId, Node>, &'a HashMap<NodeId, Rect>, NodeId);
+/// A node's bounds if its window's last draw had it ([`crate::render::Layouts::drawn`]). A row scrolled
+/// out of a list stays in the tree, and its old bounds lie over the rows that show there now.
+pub(crate) type Drawn<'a> = &'a dyn Fn(NodeId) -> Option<Rect>;
+
+/// A window's retained tree as the hit test reads it: nodes, bounds, root.
+pub(crate) type Tree<'a> = (&'a HashMap<NodeId, Node>, Drawn<'a>, NodeId);
 
 impl WindowGestures {
     fn scroll(&mut self, event: &gpui::ScrollEvent, at: Point, time: f64, hit: &[HitEntry<'_>]) -> Vec<Output> {
@@ -473,13 +471,13 @@ impl Gestures {
         self.origin.elapsed().as_secs_f64()
     }
 
-    fn with_hit<R>(&self, (nodes, bounds, root): Tree<'_>, at: Point, f: impl FnOnce(&[HitEntry<'_>]) -> R) -> R {
-        let path = hit_path(nodes, bounds, root, at, false, &|_| false);
+    fn with_hit<R>(&self, (nodes, drawn, root): Tree<'_>, at: Point, f: impl FnOnce(&[HitEntry<'_>]) -> R) -> R {
+        let path = hit_path(nodes, drawn, root, at, false, &|_| false);
         let hit: Vec<HitEntry<'_>> = path
             .iter()
             .filter_map(|n| {
                 let gestures = gestures_of(nodes.get(n)?)?;
-                Some(HitEntry { node: *n, gestures, bounds: bounds.get(n).copied().unwrap_or_default() })
+                Some(HitEntry { node: *n, gestures, bounds: drawn(*n).unwrap_or_default() })
             })
             .collect();
         f(&hit)
@@ -558,7 +556,7 @@ impl Gestures {
                 let gestures = gestures_of(tree.0.get(n)?);
                 #[cfg(target_os = "linux")]
                 let gestures = if w.adwaita { bound.get(n).map(|b| &b.set).or(gestures) } else { gestures };
-                Some(HitEntry { node: *n, gestures: gestures?, bounds: tree.1.get(n).copied().unwrap_or_default() })
+                Some(HitEntry { node: *n, gestures: gestures?, bounds: tree.1(*n).unwrap_or_default() })
             })
             .collect();
         f(w, &hit)
@@ -1210,7 +1208,7 @@ mod tests {
         ]);
         let full = Rect::new(0., 0., 100., 100.);
         let bounds = HashMap::from([(root, full), (content, full), (layer, full)]);
-        let path = hit_path(&nodes, &bounds, root, Point { x: 50., y: 50. }, false, &|_| false);
+        let path = hit_path(&nodes, &|n| bounds.get(&n).copied(), root, Point { x: 50., y: 50. }, false, &|_| false);
         assert_eq!(path, vec![content, root], "the tap reaches the content under the empty layer");
     }
 
@@ -1229,8 +1227,14 @@ mod tests {
             (bar, Rect::new(0., 0., 0., 0.)),
             (title, Rect::new(40., 0., 20., 10.)),
         ]);
-        assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 50., y: 5. }, false, &|_| false), vec![title, bar, root]);
-        assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 50., y: 50. }, false, &|_| false), vec![content, root]);
+        assert_eq!(
+            hit_path(&nodes, &|n| bounds.get(&n).copied(), root, Point { x: 50., y: 5. }, false, &|_| false),
+            vec![title, bar, root]
+        );
+        assert_eq!(
+            hit_path(&nodes, &|n| bounds.get(&n).copied(), root, Point { x: 50., y: 50. }, false, &|_| false),
+            vec![content, root]
+        );
     }
 
     #[test]
@@ -1252,7 +1256,9 @@ mod tests {
         let full = Rect::new(0., 0., 100., 100.);
         let mut bounds = HashMap::from([(root, full), (sidebar, full), (other, full), (dialog, full)]);
         let at = Point { x: 50., y: 50. };
-        let hit = |bounds: &_, start, scroll| hit_path(&nodes, bounds, start, at, scroll, &|_| false);
+        let hit = |bounds: &HashMap<NodeId, Rect>, start, scroll| {
+            hit_path(&nodes, &|n| bounds.get(&n).copied(), start, at, scroll, &|_| false)
+        };
         for dialog_at in [full, Rect::new(200., 200., 50., 50.)] {
             bounds.insert(dialog, dialog_at);
             for scroll in [false, true] {
@@ -1282,10 +1288,31 @@ mod tests {
             (label, Rect::new(6., 40., 52., 39.)),
         ]);
         assert_eq!(
-            hit_path(&nodes, &bounds, root, Point { x: 32., y: 60. }, false, &|_| false),
+            hit_path(&nodes, &|n| bounds.get(&n).copied(), root, Point { x: 32., y: 60. }, false, &|_| false),
             vec![label, tile, root]
         );
-        assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 149., y: 60. }, false, &|_| false), vec![root]);
+        assert_eq!(
+            hit_path(&nodes, &|n| bounds.get(&n).copied(), root, Point { x: 149., y: 60. }, false, &|_| false),
+            vec![root]
+        );
+    }
+
+    #[test]
+    fn what_the_last_draw_left_out_takes_nothing() {
+        let (root, list, shown, gone) = (NodeId(1), NodeId(2), NodeId(3), NodeId(4));
+        let nodes = HashMap::from([
+            (root, view(None, vec![list], false)),
+            (list, view(Some(root), vec![shown, gone], true)),
+            (shown, view(Some(list), vec![], true)),
+            (gone, view(Some(list), vec![], true)),
+        ]);
+        let full = Rect::new(0., 0., 100., 100.);
+        let at = Point { x: 50., y: 50. };
+        for scroll in [false, true] {
+            let hit = |drawn: Drawn<'_>| hit_path(&nodes, drawn, root, at, scroll, &|_| false);
+            assert_eq!(hit(&|_| Some(full)), vec![gone, list, root]);
+            assert_eq!(hit(&|n| (n != gone).then_some(full)), vec![shown, list, root]);
+        }
     }
 
     #[test]
@@ -1298,6 +1325,9 @@ mod tests {
         ]);
         let full = Rect::new(0., 0., 100., 100.);
         let bounds = HashMap::from([(root, full), (under, full), (over, full)]);
-        assert_eq!(hit_path(&nodes, &bounds, root, Point { x: 50., y: 50. }, false, &|_| false), vec![over, root]);
+        assert_eq!(
+            hit_path(&nodes, &|n| bounds.get(&n).copied(), root, Point { x: 50., y: 50. }, false, &|_| false),
+            vec![over, root]
+        );
     }
 }

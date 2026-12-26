@@ -1,5 +1,5 @@
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
-index 70752f2d..7d02bad3 100644
+index 8dd1c58b..24afc52b 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
 @@ -71,7 +71,9 @@ use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xd
@@ -29,7 +29,7 @@ index 70752f2d..7d02bad3 100644
              system_bell: globals.bind(&qh, 1..=1, ()).ok(),
              toplevel_tag: globals.bind(&qh, 1..=1, ()).ok(),
              presentation: globals.bind(&qh, 1..=1, ()).ok(),
-@@ -925,6 +929,24 @@ pub(crate) enum PendingActivation {
+@@ -967,6 +971,24 @@ pub(crate) enum PendingActivation {
      Path(PathBuf),
      /// A window from ourselves to raise.
      Window(ObjectId),
@@ -54,7 +54,7 @@ index 70752f2d..7d02bad3 100644
  }
  
  impl WaylandClientState {
-@@ -935,14 +957,20 @@ impl WaylandClientState {
+@@ -987,14 +1009,20 @@ impl WaylandClientState {
              || self.wl_keyboard.is_none() && self.mouse_focused_window.is_some()
      }
  
@@ -78,7 +78,7 @@ index 70752f2d..7d02bad3 100644
      }
  }
  
-@@ -1824,6 +1852,7 @@ impl WaylandConnection {
+@@ -1891,6 +1919,7 @@ impl WaylandConnection {
  
          let appearance = state.common.borrow().appearance;
          let compositor_gpu = state.compositor_gpu.take();
@@ -86,7 +86,7 @@ index 70752f2d..7d02bad3 100644
  
          let (window, surface_id) = WaylandWindow::new(
              handle,
-@@ -1839,7 +1868,7 @@ impl WaylandConnection {
+@@ -1906,7 +1935,7 @@ impl WaylandConnection {
          )?;
  
          if window.0.toplevel().is_some() {
@@ -95,7 +95,7 @@ index 70752f2d..7d02bad3 100644
          }
          state.windows.insert(surface_id, window.0.clone());
  
-@@ -2213,6 +2242,7 @@ delegate_noop!(WaylandClientStatePtr: ignore zxdg_importer_v2::ZxdgImporterV2);
+@@ -2280,6 +2309,7 @@ delegate_noop!(WaylandClientStatePtr: ignore zxdg_importer_v2::ZxdgImporterV2);
  // `destroyed` (the parent went away) needs no answer: the compositor has already dropped the
  // relationship, and the child is left a toplevel of its own.
  delegate_noop!(WaylandClientStatePtr: ignore zxdg_imported_v2::ZxdgImportedV2);
@@ -103,7 +103,7 @@ index 70752f2d..7d02bad3 100644
  
  impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
      fn event(
-@@ -2472,6 +2502,21 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for WaylandClientStatePtr {
+@@ -2539,6 +2569,21 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for WaylandClientStatePtr {
      }
  }
  
@@ -125,7 +125,7 @@ index 70752f2d..7d02bad3 100644
  impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
      for WaylandClientStatePtr
  {
-@@ -2496,6 +2541,7 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
+@@ -2563,6 +2608,7 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
                  PendingActivation::Path(path) => {
                      reveal_path_internal(executor, path.clone(), Some(token), environment)
                  }
@@ -134,7 +134,7 @@ index 70752f2d..7d02bad3 100644
                      let activation = state.globals.activation.clone();
                      if let (Some(window), Some(activation)) =
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
-index 4b6d7eca..d9d54659 100644
+index bf136d8a..aade704e 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
 @@ -10,7 +10,11 @@ use std::{
@@ -263,10 +263,10 @@ index 4b6d7eca..d9d54659 100644
          self.borrow().activity.active()
      }
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
-index 584f63f7..6034500a 100644
+index ceecc379..4e42b2c9 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
-@@ -1627,6 +1627,16 @@ impl PlatformWindow for X11Window {
+@@ -1630,6 +1630,16 @@ impl PlatformWindow for X11Window {
          set_wm_hints_urgency(&self.0.xcb, self.0.x_window, true);
      }
  
@@ -284,10 +284,10 @@ index 584f63f7..6034500a 100644
          self.0.state.borrow().active
      }
 diff --git a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
-index 85d9b017..5a8632d9 100644
+index ca8e1f71..a0b93b70 100644
 --- a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
-@@ -1361,6 +1361,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -1370,6 +1370,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      fn activate(&self);
      /// Requests that the operating system draw attention to this window.
      fn request_attention(&self) {}
@@ -298,7 +298,7 @@ index 85d9b017..5a8632d9 100644
      fn is_active(&self) -> bool;
      /// The current [`WindowVisibility`]. Read once when the window is created;
      /// afterwards changes arrive through [`Self::on_visibility_change`].
-@@ -2747,6 +2751,11 @@ pub struct WindowOptions {
+@@ -2757,6 +2761,11 @@ pub struct WindowOptions {
      /// windows: a file chooser over the app that asked for it.
      pub foreign_parent: Option<ForeignParent>,
  
@@ -310,7 +310,7 @@ index 85d9b017..5a8632d9 100644
      /// The app's own window that a [`WindowKind::Floating`] or [`WindowKind::Dialog`] window is a
      /// child of, in place of the focused one (Linux). On Windows it owns a floating window.
      pub parent: Option<AnyWindowHandle>,
-@@ -2844,6 +2853,9 @@ pub struct WindowParams {
+@@ -2854,6 +2863,9 @@ pub struct WindowParams {
      #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
      pub foreign_parent: Option<ForeignParent>,
  
@@ -320,7 +320,7 @@ index 85d9b017..5a8632d9 100644
      #[cfg_attr(
          not(any(target_os = "linux", target_os = "freebsd", target_os = "windows")),
          allow(dead_code)
-@@ -2945,6 +2957,7 @@ impl Default for WindowOptions {
+@@ -2955,6 +2967,7 @@ impl Default for WindowOptions {
              show: true,
              kind: WindowKind::Normal,
              foreign_parent: None,
@@ -328,7 +328,7 @@ index 85d9b017..5a8632d9 100644
              parent: None,
              is_movable: true,
              app_owns_titlebar_drag: false,
-@@ -3003,6 +3016,26 @@ impl ForeignParent {
+@@ -3013,6 +3026,26 @@ impl ForeignParent {
              .filter(|id| *id != 0)
              .map(Self::X11)
      }
@@ -355,7 +355,7 @@ index 85d9b017..5a8632d9 100644
  }
  
  #[cfg(test)]
-@@ -3023,6 +3056,12 @@ mod foreign_parent_tests {
+@@ -3033,6 +3066,12 @@ mod foreign_parent_tests {
              ForeignParent::from_portal("x11:0x3c00007"),
              Some(ForeignParent::X11(0x3c00007))
          );
@@ -369,7 +369,7 @@ index 85d9b017..5a8632d9 100644
              assert_eq!(ForeignParent::from_portal(none), None, "{none:?}");
          }
 diff --git a/crates/nd-gpui/vendor/gpui-fast/src/window.rs b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
-index aa5a22d8..9fd69dad 100644
+index 2e8275e4..21b5b290 100644
 --- a/crates/nd-gpui/vendor/gpui-fast/src/window.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
 @@ -1759,6 +1759,7 @@ impl Window {
@@ -388,7 +388,7 @@ index aa5a22d8..9fd69dad 100644
                  parent,
                  is_movable,
                  app_owns_titlebar_drag,
-@@ -7458,6 +7460,13 @@ impl Window {
+@@ -7465,6 +7467,13 @@ impl Window {
          self.platform_window.request_attention();
      }
  

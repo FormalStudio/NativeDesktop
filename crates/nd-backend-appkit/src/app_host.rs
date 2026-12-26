@@ -299,6 +299,10 @@ impl KeyRouter for AppRouter {
         });
     }
 
+    fn drop_action(&self) -> Option<nd_ui::DropAction> {
+        self.host.upgrade()?.backend.drop_action_in(self.window)
+    }
+
     fn files_left(&self) {
         self.drag(|app, _| {
             app.cancel_drag();
@@ -306,7 +310,10 @@ impl KeyRouter for AppRouter {
         });
     }
 
-    fn files_dropped(&self, paths: Vec<std::path::PathBuf>, at: (f32, f32)) {
+    fn files_dropped(&self, paths: Vec<std::path::PathBuf>, at: (f32, f32), agreed: nd_ui::DropAction) {
+        if let Some(host) = self.host.upgrade() {
+            host.backend.agree(agreed);
+        }
         let taken = self.drag(|app, window| {
             let at = nd_core::Point { x: at.0, y: at.1 };
             app.drag_moved(window, at);

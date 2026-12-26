@@ -69,8 +69,9 @@ pub struct WindowOptions {
     /// With a `parent`, the parent takes no input until this window closes.
     pub modal: bool,
     /// Files dropped from other apps may be moved, not only copied, and the drop's modifiers say
-    /// which was asked for. Without it the other app is told that its files are copied. Read on
-    /// Linux.
+    /// which was asked for; a target says itself what it does with [`Div::drop_action`](crate::Div::drop_action).
+    /// Without it the other app is told that its files are copied. Read on Linux and
+    /// Windows.
     pub takes_file_moves: bool,
     /// Kept out of screen shares and recordings, where the system can;
     /// [`App::set_window_private`] says whether it does.

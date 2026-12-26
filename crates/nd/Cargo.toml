@@ -98,6 +98,11 @@ wasm-bindgen-test = { version = "0.3", optional = true }
 name = "matugen_live"
 harness = false
 
+# Its own executable is the helper, which libtest's harness would not let it be.
+[[test]]
+name = "helper"
+harness = false
+
 # Tier 2: every macOS chrome intent mapped to its system component, read back off AppKit.
 [[test]]
 name = "chrome"

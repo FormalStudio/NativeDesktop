@@ -203,17 +203,24 @@ impl ImageSlot {
             return;
         }
         *s.request.borrow_mut() = Some(request.clone());
-        *s.waiting.borrow_mut() = None;
+        ImagePipeline::global().comes_on_screen(&request);
+        s.load(request);
+    }
+}
+
+impl SlotState {
+    fn load(self: &Rc<Self>, request: DecodeRequest) {
+        *self.waiting.borrow_mut() = None;
         let pipeline = ImagePipeline::global();
         if let Some(decoded) = pipeline.get(&request) {
-            s.show(&request, Ok(decoded));
+            self.show(&request, Ok(decoded));
             return;
         }
-        let id = s.id;
+        let id = self.id;
         let req = request.clone();
         let waiting = Arc::new(());
         let wanted = Arc::downgrade(&waiting);
-        *s.waiting.borrow_mut() = Some(waiting);
+        *self.waiting.borrow_mut() = Some(waiting);
         pipeline.load_while(
             request,
             move || wanted.strong_count() > 0,
@@ -225,9 +232,21 @@ impl ImageSlot {
             },
         );
     }
-}
 
-impl SlotState {
+    /// Asks again for `request`, which failed, once the pipeline takes it again and if it is still
+    /// the one that is wanted.
+    fn retry(&self, request: &DecodeRequest) {
+        let Some(wait) = ImagePipeline::global().retry_in(request) else { return };
+        let Ok(when) = dispatch2::DispatchTime::try_from(wait) else { return };
+        let (id, request) = (self.id, request.clone());
+        let _ = DispatchQueue::main().after(when, move || {
+            let Some(slot) = SLOTS.with(|s| s.borrow().get(&id).and_then(Weak::upgrade)) else { return };
+            if slot.request.borrow().as_ref() == Some(&request) {
+                slot.load(request);
+            }
+        });
+    }
+
     fn clear(&self) {
         *self.decoded.borrow_mut() = None;
         self.frames.borrow_mut().clear();
@@ -266,7 +285,10 @@ impl SlotState {
                 self.animate_if_needed();
                 Loaded::Ready(decoded)
             }
-            Err(e) => Loaded::Failed(e),
+            Err(e) => {
+                self.retry(request);
+                Loaded::Failed(e)
+            }
         };
         if let Some(on_load) = self.on_load.borrow().as_ref() {
             on_load(&loaded);
@@ -330,7 +352,7 @@ impl CustomWidget for ImageWidget {
             slot: slot.clone(),
             props: RefCell::new(props.clone()),
             theme: RefCell::new(cx.theme().clone()),
-            reported: Cell::new(false),
+            reported: Cell::new(None),
         });
         let emit = cx.emitter();
         let wake = cx.waker();
@@ -346,12 +368,15 @@ fn props<'a>(cx: &'a CustomCx<'_>) -> &'a ImageProps {
     cx.props().downcast_ref::<ImageProps>().expect("image node needs ImageProps")
 }
 
-/// One `ImageLoaded` or `ImageFailed` per source the node shows.
+/// One `ImageLoaded` or `ImageFailed` per source the node shows, and an `ImageLoaded` after the
+/// failure if it loads after all.
 fn report(me: &Weak<ImageInner>, emit: &Emit, wake: &Waker, loaded: &Loaded) {
     let Some(me) = me.upgrade() else { return };
-    if me.reported.replace(true) {
+    let ready = matches!(loaded, Loaded::Ready(_));
+    if me.reported.get().is_some_and(|before| before || !ready) {
         return;
     }
+    me.reported.set(Some(ready));
     match loaded {
         Loaded::Ready(d) => {
             emit.emit(ImageLoaded { width: d.source_width, height: d.source_height, animated: d.is_animated() })
@@ -366,7 +391,8 @@ struct ImageInner {
     slot: ImageSlot,
     props: RefCell<ImageProps>,
     theme: RefCell<Theme>,
-    reported: Cell<bool>,
+    /// Whether the source loaded, once the app heard.
+    reported: Cell<Option<bool>>,
 }
 
 impl ImageInner {
@@ -377,7 +403,7 @@ impl ImageInner {
         self.slot.set_tint(props.tint);
         self.slot.set_source(props.source.clone(), props.fit, props.animate);
         if before != props.source {
-            self.reported.set(false);
+            self.reported.set(None);
         }
         self.view.setToolTip(props.tooltip.as_deref().map(objc2_foundation::NSString::from_str).as_deref());
         drop(props);

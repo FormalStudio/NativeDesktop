@@ -891,6 +891,32 @@ impl Div {
         self
     }
 
+    /// What a drop of the item does here whatever keys are held, or `None` where the keys decide: a
+    /// trash always moves. The pointer and the app the files come from then show it. On Linux and
+    /// Windows it is read in windows that [take file moves](crate::WindowOptions::takes_file_moves).
+    ///
+    /// The other app has the last word: one that lets its files only be copied is dropped from as a
+    /// copy, and the drop's `modifiers` hold Control then. On macOS, Option leaves nothing but a copy.
+    /// [`Dropped::action`](crate::Dropped::action) says what was agreed; a trash that hears `Copy`
+    /// leaves the files where they are and calls [`App::decline_drop`].
+    pub fn drop_action(mut self, f: impl Fn(&crate::DragItem) -> Option<crate::DropAction> + 'static) -> Self {
+        self.drag.action = Some(Rc::new(move |item, _| f(item)));
+        self
+    }
+
+    /// Names where a drop here goes, such as a folder's path. The handler must drop to the name it is
+    /// given in [`Dropped::destination`](crate::Dropped::destination), the one on screen, and never look
+    /// up where the window is: that can have changed since the user saw it.
+    ///
+    /// The element, outlined or not, takes a drop only if the screen showed it at the pointer as the button
+    /// went up, under the name it has now. An element whose destination can change must have a name: without
+    /// one, nd takes it to lead to one place, and it gets drops while its window waits to be drawn again,
+    /// unless it is outlined ([`Div::outline_drops`]). An empty name is none.
+    pub fn drop_destination(mut self, id: impl Into<SharedString>) -> Self {
+        self.drag.destination = Some(id.into());
+        self
+    }
+
     /// While a drag it takes is over the element, it is outlined as what the drop lands on.
     pub fn outline_drops(mut self) -> Self {
         self.drag.outline = true;
@@ -1169,6 +1195,15 @@ impl<P: AnyProps> NativeElement<P> {
     /// The widget takes no drop of the item on the slot, nor springs open there.
     pub fn refuses_drops(mut self, f: impl Fn(&crate::DragItem, Option<&crate::DropSlot>) -> bool + 'static) -> Self {
         self.drag.refuses = Some(Rc::new(f));
+        self
+    }
+
+    /// What a drop of the item on the slot does whatever keys are held; see [`Div::drop_action`].
+    pub fn drop_action(
+        mut self,
+        f: impl Fn(&crate::DragItem, Option<&crate::DropSlot>) -> Option<crate::DropAction> + 'static,
+    ) -> Self {
+        self.drag.action = Some(Rc::new(f));
         self
     }
 

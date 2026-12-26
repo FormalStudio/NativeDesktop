@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
-Date: Fri, 25 Dec 2026 14:11:00 +0000
+Date: Sat, 26 Dec 2026 01:05:49 +0000
 Subject: [PATCH] gpui_linux: hand a window to another process
 
 An app that has another program open a window for it had no way to say over which of its windows,
@@ -9,7 +9,7 @@ and WindowOptions::activation_token takes one.
 
 ---
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index 2715931c..ff208d3c 100644
+index fd87c9e6..5b6103bb 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
 @@ -70,7 +70,9 @@ use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xd
@@ -39,7 +39,7 @@ index 2715931c..ff208d3c 100644
              system_bell: globals.bind(&qh, 1..=1, ()).ok(),
              toplevel_tag: globals.bind(&qh, 1..=1, ()).ok(),
              presentation: globals.bind(&qh, 1..=1, ()).ok(),
-@@ -922,6 +926,24 @@ pub(crate) enum PendingActivation {
+@@ -964,6 +968,24 @@ pub(crate) enum PendingActivation {
      Path(PathBuf),
      /// A window from ourselves to raise.
      Window(ObjectId),
@@ -64,7 +64,7 @@ index 2715931c..ff208d3c 100644
  }
  
  impl WaylandClientState {
-@@ -932,14 +954,20 @@ impl WaylandClientState {
+@@ -984,14 +1006,20 @@ impl WaylandClientState {
              || self.wl_keyboard.is_none() && self.mouse_focused_window.is_some()
      }
  
@@ -88,7 +88,7 @@ index 2715931c..ff208d3c 100644
      }
  }
  
-@@ -1865,6 +1893,7 @@ impl WaylandConnection {
+@@ -1932,6 +1960,7 @@ impl WaylandConnection {
  
          let appearance = state.common.borrow().appearance;
          let compositor_gpu = state.compositor_gpu.take();
@@ -96,7 +96,7 @@ index 2715931c..ff208d3c 100644
  
          let (window, surface_id) = WaylandWindow::new(
              handle,
-@@ -1881,7 +1910,7 @@ impl WaylandConnection {
+@@ -1948,7 +1977,7 @@ impl WaylandConnection {
          )?;
  
          if window.0.toplevel().is_some() {
@@ -105,7 +105,7 @@ index 2715931c..ff208d3c 100644
          }
          state.windows.insert(surface_id, window.0.clone());
  
-@@ -2257,6 +2286,7 @@ delegate_noop!(WaylandClientStatePtr: ignore zxdg_importer_v2::ZxdgImporterV2);
+@@ -2324,6 +2353,7 @@ delegate_noop!(WaylandClientStatePtr: ignore zxdg_importer_v2::ZxdgImporterV2);
  // `destroyed` (the parent went away) needs no answer: the compositor has already dropped the
  // relationship, and the child is left a toplevel of its own.
  delegate_noop!(WaylandClientStatePtr: ignore zxdg_imported_v2::ZxdgImportedV2);
@@ -113,7 +113,7 @@ index 2715931c..ff208d3c 100644
  
  impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
      fn event(
-@@ -2516,6 +2546,21 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for WaylandClientStatePtr {
+@@ -2583,6 +2613,21 @@ impl Dispatch<xdg_wm_base::XdgWmBase, ()> for WaylandClientStatePtr {
      }
  }
  
@@ -135,7 +135,7 @@ index 2715931c..ff208d3c 100644
  impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
      for WaylandClientStatePtr
  {
-@@ -2540,6 +2585,7 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
+@@ -2607,6 +2652,7 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, PendingActivation>
                  PendingActivation::Path(path) => {
                      reveal_path_internal(executor, path.clone(), Some(token), environment)
                  }
@@ -144,7 +144,7 @@ index 2715931c..ff208d3c 100644
                      let activation = state.globals.activation.clone();
                      if let (Some(window), Some(activation)) =
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index e82aebb1..b233f3b3 100644
+index 1c6694e2..b2f9543d 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -10,7 +10,11 @@ use std::{
@@ -273,10 +273,10 @@ index e82aebb1..b233f3b3 100644
          self.borrow().activity.active()
      }
 diff --git a/crates/gpui_linux/src/linux/x11/window.rs b/crates/gpui_linux/src/linux/x11/window.rs
-index 3b08e35b..c6c54140 100644
+index 7d944123..2697a383 100644
 --- a/crates/gpui_linux/src/linux/x11/window.rs
 +++ b/crates/gpui_linux/src/linux/x11/window.rs
-@@ -1622,6 +1622,16 @@ impl PlatformWindow for X11Window {
+@@ -1625,6 +1625,16 @@ impl PlatformWindow for X11Window {
          set_wm_hints_urgency(&self.0.xcb, self.0.x_window, true);
      }
  
@@ -294,10 +294,10 @@ index 3b08e35b..c6c54140 100644
          self.0.state.borrow().active
      }
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index f334a674..703dbf39 100644
+index 56022723..e2221a53 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -1364,6 +1364,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+@@ -1373,6 +1373,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
      fn activate(&self);
      /// Requests that the operating system draw attention to this window.
      fn request_attention(&self) {}
@@ -308,7 +308,7 @@ index f334a674..703dbf39 100644
      fn is_active(&self) -> bool;
      /// The current [`WindowVisibility`]. Read once when the window is created;
      /// afterwards changes arrive through [`Self::on_visibility_change`].
-@@ -2747,6 +2751,11 @@ pub struct WindowOptions {
+@@ -2757,6 +2761,11 @@ pub struct WindowOptions {
      /// windows: a file chooser over the app that asked for it.
      pub foreign_parent: Option<ForeignParent>,
  
@@ -320,7 +320,7 @@ index f334a674..703dbf39 100644
      /// The app's own window that a [`WindowKind::Floating`] or [`WindowKind::Dialog`] window is a
      /// child of, in place of the focused one (Linux). On Windows it owns a floating window.
      pub parent: Option<AnyWindowHandle>,
-@@ -2844,6 +2853,9 @@ pub struct WindowParams {
+@@ -2854,6 +2863,9 @@ pub struct WindowParams {
      #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
      pub foreign_parent: Option<ForeignParent>,
  
@@ -330,7 +330,7 @@ index f334a674..703dbf39 100644
      #[cfg_attr(
          not(any(target_os = "linux", target_os = "freebsd", target_os = "windows")),
          allow(dead_code)
-@@ -2945,6 +2957,7 @@ impl Default for WindowOptions {
+@@ -2955,6 +2967,7 @@ impl Default for WindowOptions {
              show: true,
              kind: WindowKind::Normal,
              foreign_parent: None,
@@ -338,7 +338,7 @@ index f334a674..703dbf39 100644
              parent: None,
              is_movable: true,
              app_owns_titlebar_drag: false,
-@@ -3003,6 +3016,26 @@ impl ForeignParent {
+@@ -3013,6 +3026,26 @@ impl ForeignParent {
              .filter(|id| *id != 0)
              .map(Self::X11)
      }
@@ -365,7 +365,7 @@ index f334a674..703dbf39 100644
  }
  
  #[cfg(test)]
-@@ -3023,6 +3056,12 @@ mod foreign_parent_tests {
+@@ -3033,6 +3066,12 @@ mod foreign_parent_tests {
              ForeignParent::from_portal("x11:0x3c00007"),
              Some(ForeignParent::X11(0x3c00007))
          );
@@ -379,7 +379,7 @@ index f334a674..703dbf39 100644
              assert_eq!(ForeignParent::from_portal(none), None, "{none:?}");
          }
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
-index a4049c23..e8e921f3 100644
+index 724f0bda..8890fd37 100644
 --- a/crates/gpui/src/window.rs
 +++ b/crates/gpui/src/window.rs
 @@ -1734,6 +1734,7 @@ impl Window {
@@ -398,7 +398,7 @@ index a4049c23..e8e921f3 100644
                  parent,
                  is_movable,
                  app_owns_titlebar_drag,
-@@ -7489,6 +7491,13 @@ impl Window {
+@@ -7496,6 +7498,13 @@ impl Window {
          self.platform_window.request_attention();
      }
  

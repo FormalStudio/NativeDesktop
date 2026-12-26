@@ -78,11 +78,52 @@ fn nested_pdf(levels: usize) -> Vec<u8> {
             stream.len()
         ));
     }
+    written(objects.into_iter().map(String::into_bytes).collect())
+}
+
+/// A PDF of four pages, the first with a picture that takes more memory than a helper has.
+fn pdf_with_a_bad_page() -> Vec<u8> {
+    use std::io::Write;
+    const SIDE: usize = 20_000;
+    let mut pixels = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    for _ in 0..(SIDE * SIDE * 3).div_ceil(1 << 20) {
+        pixels.write_all(&[0; 1 << 20]).unwrap();
+    }
+    let pixels = pixels.finish().unwrap();
+    let page = |contents: u32, resources: &str| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents {contents} 0 R /Resources << {resources} >> >>"
+        )
+    };
+    let stream = |s: &str| format!("<< /Length {} >>\nstream\n{s}\nendstream", s.len());
+    let mut objects: Vec<Vec<u8>> = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>".to_owned(),
+        page(7, "/XObject << /I 9 0 R >>"),
+        page(8, ""),
+        page(8, ""),
+        page(8, ""),
+        stream("200 0 0 100 0 0 cm /I Do"),
+        stream("1 0 0 rg 0 0 100 50 re f"),
+    ]
+    .map(String::into_bytes)
+    .into();
+    let head = format!(
+        "<< /Type /XObject /Subtype /Image /Width {SIDE} /Height {SIDE} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+        pixels.len()
+    );
+    objects.push([head.as_bytes(), &pixels, b"\nendstream"].concat());
+    written(objects)
+}
+
+fn written(objects: Vec<Vec<u8>>) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut starts = Vec::new();
     for (i, object) in objects.iter().enumerate() {
         starts.push(out.len());
-        out.extend(format!("{} 0 obj\n{object}\nendobj\n", i + 1).bytes());
+        out.extend(format!("{} 0 obj\n", i + 1).bytes());
+        out.extend(object);
+        out.extend(b"\nendobj\n");
     }
     let xref = out.len();
     out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", starts.len() + 1).bytes());
@@ -113,6 +154,31 @@ fn a_page_without_end_stops_at_the_deadline_and_others_draw_meanwhile() {
     for answer in answers {
         assert!(answer.recv_timeout(AT_LAST).expect("an answer").is_err());
     }
+}
+
+#[test]
+fn a_page_that_ends_its_helper_leaves_the_others_alone() {
+    with_helper();
+    let Ok(Content::Pdf(pages)) = load(&data("bad-page", pdf_with_a_bad_page()), "a.pdf", "", &Cancel::default())
+    else {
+        panic!("it opens")
+    };
+    let page = |i: usize| pages.page(i).unwrap();
+    // The good ones wait for the same helper as the bad one, and lose it.
+    let bad = ask(page(0), 200.);
+    let good = [1, 2].map(|i| ask(page(i), 200.));
+    for answer in good {
+        answer.recv_timeout(AT_LAST).unwrap().expect("a good page");
+    }
+    assert!(bad.recv_timeout(AT_LAST).unwrap().is_err());
+    // Until it has ended as many helpers as it may.
+    for _ in 0..3 {
+        ImagePipeline::global().forget_failure(&page(0));
+        assert!(ask(page(0), 200.).recv_timeout(AT_LAST).unwrap().is_err());
+    }
+    ask(page(3), 200.).recv_timeout(AT_LAST).unwrap().expect("a good page after it");
+    ImagePipeline::global().forget_failure(&page(1));
+    ask(page(1), 300.).recv_timeout(AT_LAST).unwrap().expect("a good page once more");
 }
 
 #[test]

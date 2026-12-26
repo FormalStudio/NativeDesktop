@@ -700,6 +700,16 @@ zypper = "pkgconfig(xshmfence)"
 
 [[native]]
 kind = "bin"
+name = "Xwayland"
+apt = "xwayland"
+dnf = "/usr/bin/Xwayland"
+moss = "binary(Xwayland)"
+pacman = "xorg-xwayland"
+xbps = "xorg-server-xwayland"
+zypper = "xwayland"
+
+[[native]]
+kind = "bin"
 name = "clang"
 apt = "clang"
 dnf = "/usr/bin/clang"

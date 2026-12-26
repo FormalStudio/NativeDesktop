@@ -93,6 +93,46 @@ pub struct WindowsWindowState {
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
     pub mouse_position: Cell<Point<Pixels>>,
+    file_drag: FileDrag,
+}
+
+/// The files another app drags over the window.
+#[derive(Default)]
+struct FileDrag {
+    takes_moves: Cell<bool>,
+    /// What a drop where the drag is does, whatever the keys.
+    action: Cell<Option<FileDropAction>>,
+    /// The window has heard that the drop is to copy, as [`FileDropEvent::Modifiers`] says it.
+    copies: Cell<bool>,
+}
+
+impl FileDrag {
+    /// What a drop does now, of what the source `allowed`.
+    fn effect(&self, allowed: DROPEFFECT, keys: MODIFIERKEYS_FLAGS) -> DROPEFFECT {
+        let copies = match self.action.get() {
+            _ if !self.takes_moves.get() => return DROPEFFECT_COPY,
+            Some(action) => action == FileDropAction::Copy,
+            None => keys.contains(MK_CONTROL) && !keys.contains(MK_SHIFT),
+        };
+        let wanted = if copies {
+            [DROPEFFECT_COPY, DROPEFFECT_MOVE]
+        } else {
+            [DROPEFFECT_MOVE, DROPEFFECT_COPY]
+        };
+        let effect = wanted.into_iter().find(|effect| allowed.contains(*effect));
+        effect.unwrap_or(DROPEFFECT_NONE)
+    }
+
+    /// The keys `effect` stands for, when that is news to the window.
+    fn keys(&self, effect: DROPEFFECT) -> Option<PlatformInput> {
+        let copies = self.takes_moves.get() && effect == DROPEFFECT_COPY;
+        let modifiers = Modifiers {
+            control: copies,
+            ..Modifiers::default()
+        };
+        (self.copies.replace(copies) != copies)
+            .then_some(PlatformInput::FileDrop(FileDropEvent::Modifiers(modifiers)))
+    }
 }
 
 pub(crate) struct WindowsWindowInner {
@@ -198,6 +238,7 @@ impl WindowsWindowState {
             direct_manipulation,
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
+            file_drag: FileDrag::default(),
         })
     }
 
@@ -1028,6 +1069,14 @@ impl PlatformWindow for WindowsWindow {
         self.state.callbacks.should_close.set(Some(callback));
     }
 
+    fn set_takes_file_moves(&self, takes: bool) {
+        self.state.file_drag.takes_moves.set(takes);
+    }
+
+    fn set_file_drop_action(&self, action: Option<FileDropAction>) {
+        self.state.file_drag.action.set(action);
+    }
+
     fn on_close(&self, callback: Box<dyn FnOnce()>) {
         self.state.callbacks.close.set(Some(callback));
     }
@@ -1191,7 +1240,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
     fn DragEnter(
         &self,
         pdataobj: windows::core::Ref<IDataObject>,
-        _grfkeystate: MODIFIERKEYS_FLAGS,
+        grfkeystate: MODIFIERKEYS_FLAGS,
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
@@ -1206,7 +1255,12 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
             };
             let cursor_position = POINT { x: pt.x, y: pt.y };
             if idata_obj.QueryGetData(&config as _) == S_OK {
-                *pdweffect = DROPEFFECT_COPY;
+                let drag = &self.0.state.file_drag;
+                drag.action.set(None);
+                *pdweffect = drag.effect(*pdweffect, grfkeystate);
+                if let Some(keys) = drag.keys(*pdweffect) {
+                    self.handle_drag_drop(keys);
+                }
                 let Some(mut idata) = idata_obj.GetData(&config as _).log_err() else {
                     return Ok(());
                 };
@@ -1248,16 +1302,23 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
 
     fn DragOver(
         &self,
-        _grfkeystate: MODIFIERKEYS_FLAGS,
+        grfkeystate: MODIFIERKEYS_FLAGS,
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
+        let drag = &self.0.state.file_drag;
+        let effect = unsafe {
+            *pdweffect = drag.effect(*pdweffect, grfkeystate);
+            *pdweffect
+        };
+        if let Some(keys) = drag.keys(effect) {
+            self.handle_drag_drop(keys);
+        }
         unsafe {
-            *pdweffect = DROPEFFECT_COPY;
             self.0
                 .drop_target_helper
-                .DragOver(&cursor_position, *pdweffect)
+                .DragOver(&cursor_position, effect)
                 .log_err();
             ScreenToClient(self.0.hwnd, &mut cursor_position)
                 .ok()
@@ -1289,17 +1350,27 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
     fn Drop(
         &self,
         pdataobj: windows::core::Ref<IDataObject>,
-        _grfkeystate: MODIFIERKEYS_FLAGS,
+        grfkeystate: MODIFIERKEYS_FLAGS,
         pt: &POINTL,
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         let idata_obj = pdataobj.ok()?;
         let mut cursor_position = POINT { x: pt.x, y: pt.y };
+        let drag = &self.0.state.file_drag;
+        let effect = unsafe { drag.effect(*pdweffect, grfkeystate) };
+        if let Some(keys) = drag.keys(effect) {
+            self.handle_drag_drop(keys);
+        }
         unsafe {
-            *pdweffect = DROPEFFECT_COPY;
+            // A source deletes what it hears was moved, and the window moves the files itself.
+            *pdweffect = if effect == DROPEFFECT_MOVE {
+                DROPEFFECT_NONE
+            } else {
+                effect
+            };
             self.0
                 .drop_target_helper
-                .Drop(idata_obj, &cursor_position, *pdweffect)
+                .Drop(idata_obj, &cursor_position, effect)
                 .log_err();
             ScreenToClient(self.0.hwnd, &mut cursor_position)
                 .ok()

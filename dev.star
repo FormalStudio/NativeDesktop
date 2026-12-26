@@ -93,10 +93,10 @@ dev(
         pkg("ninja"),
     ] + ([pkg("mold")] + FONTS if linux else []),
     libs = [lib(n) for n in uniq(GPU + CEF + GST)] if linux else [],
-    # labwc and weston are the headless compositors of tier 3; dbus-daemon gives each headless
-    # run a private session bus.
+    # labwc and weston are the headless compositors of tier 3, Xwayland the X server on weston;
+    # dbus-daemon gives each headless run a private session bus.
     bins = [bin(n) for n in ["git", "rsync", "pkg-config", "clang", "wayland-scanner", "labwc", "weston",
-                             "dbus-daemon"]] if linux else [],
+                             "Xwayland", "dbus-daemon"]] if linux else [],
     shell_hook = COMMON_HOOK + (LINUX_HOOK if linux else DARWIN_HOOK),
     # Void ships no libsystemd, and moss has no file lookup for the GStreamer plugins: such a
     # host gets the shell in Debian instead.

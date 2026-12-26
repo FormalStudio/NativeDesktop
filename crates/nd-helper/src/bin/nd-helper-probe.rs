@@ -38,6 +38,12 @@ fn main() {
         never(|| ())
     });
     nd_helper::register("abort", || never(|| std::process::abort()));
+    nd_helper::register("abort-late", || {
+        never(|| {
+            std::thread::sleep(Duration::from_millis(1200));
+            std::process::abort()
+        })
+    });
     nd_helper::register("panic", || never(|| panic!("a bad file")));
     nd_helper::register("deep", || {
         fn down(n: u64) -> u64 {

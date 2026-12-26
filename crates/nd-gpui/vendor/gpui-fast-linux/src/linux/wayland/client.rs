@@ -115,7 +115,7 @@ use crate::linux::{
 };
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, CursorStyle, DevicePixels, ExternalDragPayload,
-    FileDragPaths, FileDropEvent, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
+    FileDragPaths, FileDropAction, FileDropEvent, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ResizeEdge, ScrollDelta,
@@ -506,6 +506,8 @@ struct DragState<DataOffer = wl_data_offer::WlDataOffer, Window = WaylandWindowS
     window: Option<Window>,
     /// The window under the drag moves files, and says whether it took them.
     takes_moves: bool,
+    /// What a drop where the drag is does, whatever the keys.
+    action: Option<FileDropAction>,
     position: Point<Pixels>,
     /// The keys the action agreed on with the source stands for.
     modifiers: Modifiers,
@@ -532,6 +534,27 @@ struct DraggedFiles {
 impl DraggedFiles {
     fn named(&self) -> usize {
         self.paths.len() + self.left_out
+    }
+}
+
+/// The actions to agree on with a source that lets `source` be done, and the preferred one. Of two
+/// the compositor picks Copy over the preferred one while Control is held, so an `action` that no
+/// key changes goes alone.
+fn offered_actions(
+    source: DndAction,
+    takes_moves: bool,
+    action: Option<FileDropAction>,
+) -> (DndAction, DndAction) {
+    let only = match action {
+        _ if !takes_moves => return (DndAction::Copy, DndAction::Copy),
+        Some(FileDropAction::Copy) => DndAction::Copy,
+        Some(FileDropAction::Move) => DndAction::Move,
+        None => DndAction::empty(),
+    };
+    if !only.is_empty() && source.contains(only) {
+        (only, only)
+    } else {
+        (DndAction::Copy | DndAction::Move, DndAction::Move)
     }
 }
 
@@ -577,6 +600,7 @@ where
         let deadline = Deadline::default();
         self.position = position;
         self.takes_moves = takes_moves;
+        self.action = None;
         self.modifiers = Modifiers::default();
         self.uri_read_generation = self.uri_read_generation.wrapping_add(1);
         self.reading = Some(Reading {
@@ -586,6 +610,24 @@ where
         });
         self.dropped = false;
         (self.uri_read_generation, deadline)
+    }
+
+    /// What a drop on the window `is_window` knows does now. Returns the offer to tell, if that is
+    /// news and the drop still to come.
+    fn set_action(
+        &mut self,
+        is_window: impl FnOnce(&Window) -> bool,
+        action: Option<FileDropAction>,
+    ) -> Option<DataOffer> {
+        if self.dropped || !self.takes_moves || self.action == action {
+            return None;
+        }
+        let reading = self.reading.as_ref();
+        let reading = reading.map(|reading| (&reading.data_offer, &reading.window));
+        let entered = self.data_offer.as_ref().zip(self.window.as_ref());
+        let (data_offer, _) = reading.or(entered).filter(|(_, over)| is_window(over))?;
+        self.action = action;
+        Some(data_offer.clone())
     }
 
     /// Another drag begins: what an earlier one still waited for does not come.
@@ -950,6 +992,16 @@ impl Answer {
 }
 
 impl WaylandClientState {
+    /// Tells the source of the drag over a window what a drop there does.
+    fn offer_actions(&self, data_offer: &wl_data_offer::WlDataOffer) {
+        let mut offers = self.data_offers.iter();
+        let source = offers.find(|offer| offer.inner.id() == data_offer.id());
+        let source = source.map_or(DndAction::empty(), |offer| offer.source_actions);
+        let (actions, preferred) =
+            offered_actions(source, self.drag.takes_moves, self.drag.action);
+        data_offer.set_actions(actions, preferred);
+    }
+
     /// Whether a compositor lets this application set a selection now. A seat without a keyboard has
     /// the pointer to go by.
     fn has_selection_focus(&self) -> bool {
@@ -1078,6 +1130,20 @@ impl WaylandClientStatePtr {
         let client = self.get_client();
         let settles = |over: &WaylandWindowStatePtr| over.ptr_eq(window);
         client.borrow_mut().drag.settle(settles, taken);
+    }
+
+    /// What a drop on the window does where the drag is now, or `None` where the keys decide.
+    pub fn set_file_drop_action(
+        &self,
+        window: &WaylandWindowStatePtr,
+        action: Option<FileDropAction>,
+    ) {
+        let client = self.get_client();
+        let mut state = client.borrow_mut();
+        let over = |over: &WaylandWindowStatePtr| over.ptr_eq(window);
+        if let Some(data_offer) = state.drag.set_action(over, action) {
+            state.offer_actions(&data_offer);
+        }
     }
 
     pub fn start_external_drag(
@@ -1603,6 +1669,7 @@ impl WaylandConnection {
                 modifiers: Modifiers::default(),
                 uri_read_generation: 0,
                 takes_moves: false,
+                action: None,
                 reading: None,
                 dropped: false,
                 left_out: 0,
@@ -4109,12 +4176,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     );
                     let awaited = state.drag.awaited();
 
-                    // The compositor picks Copy over the preferred one while Control is held.
-                    if takes_moves {
-                        data_offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Move);
-                    } else {
-                        data_offer.set_actions(DndAction::Copy, DndAction::Copy);
-                    }
+                    state.offer_actions(&data_offer);
 
                     let list = receive_offer(&data_offer, FILE_LIST_MIME_TYPE);
 
@@ -4219,6 +4281,17 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for WaylandClientStatePtr {
     ) {
         let client = this.get_client();
         let mut state = client.borrow_mut();
+
+        if let wl_data_offer::Event::SourceActions {
+            source_actions: WEnum::Value(actions),
+        } = event
+        {
+            let mut offers = state.data_offers.iter_mut();
+            if let Some(offer) = offers.find(|offer| offer.inner.id() == data_offer.id()) {
+                offer.source_actions = actions;
+            }
+            return;
+        }
 
         if let wl_data_offer::Event::Action {
             dnd_action: WEnum::Value(action),
@@ -4649,6 +4722,7 @@ mod tests {
             modifiers: Modifiers::default(),
             uri_read_generation: 0,
             takes_moves: false,
+            action: None,
             reading: None,
             dropped: false,
             left_out: 0,
@@ -4826,6 +4900,48 @@ mod tests {
         drag.begin_uri_read(at(1., 2.), FakeDataOffer::new("B"), "B", false);
         drag.handle_action(|_| copy);
         assert_eq!(heard(drag.handle_drop()), ["B held 1 2 copy"]);
+    }
+
+    #[test]
+    fn a_target_that_only_moves_offers_no_copy() {
+        let (copy, both) = (DndAction::Copy, DndAction::Copy | DndAction::Move);
+        let moves = Some(FileDropAction::Move);
+        assert_eq!(offered_actions(both, true, None), (both, DndAction::Move));
+        assert_eq!(
+            offered_actions(both, true, moves),
+            (DndAction::Move, DndAction::Move)
+        );
+        assert_eq!(
+            offered_actions(both, true, Some(FileDropAction::Copy)),
+            (copy, copy)
+        );
+        // Nothing would be left to agree on, and the drop would go nowhere.
+        assert_eq!(offered_actions(copy, true, moves), (both, DndAction::Move));
+        assert_eq!(offered_actions(both, false, moves), (copy, copy));
+    }
+
+    #[test]
+    fn the_action_of_a_drag_is_told_once_and_not_after_its_drop() {
+        let moves = Some(FileDropAction::Move);
+        let told = |offer: Option<FakeDataOffer>| offer.map(|offer| offer.name);
+        let mut drag = drag_state();
+        assert_eq!(told(drag.set_action(|_| true, moves)), None);
+        let (generation, _) =
+            drag.begin_uri_read(Point::default(), FakeDataOffer::new("A"), "A", true);
+        assert_eq!(told(drag.set_action(|over| *over == "B", moves)), None);
+        assert_eq!(told(drag.set_action(|over| *over == "A", moves)), Some("A"));
+        assert_eq!(told(drag.set_action(|_| true, moves)), None);
+        drag.complete_uri_read(generation, a_file());
+        assert_eq!(told(drag.set_action(|_| true, None)), Some("A"));
+        drag.handle_drop();
+        assert_eq!(told(drag.set_action(|_| true, moves)), None);
+
+        drag.begin_uri_read(Point::default(), FakeDataOffer::new("B"), "B", true);
+        drag.set_action(|_| true, moves);
+        drag.handle_drop();
+        assert_eq!(told(drag.set_action(|_| true, None)), None);
+        drag.begin_uri_read(Point::default(), FakeDataOffer::new("C"), "C", true);
+        assert_eq!(told(drag.set_action(|_| true, moves)), Some("C"));
     }
 
     #[test]

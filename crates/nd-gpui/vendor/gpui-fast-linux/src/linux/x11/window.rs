@@ -49,6 +49,7 @@ x11rb::atom_manager! {
         XdndFinished,
         XdndTypeList,
         XdndActionCopy,
+        XdndActionMove,
         TextUriList: b"text/uri-list",
         UTF8_STRING,
         TEXT,
@@ -297,6 +298,7 @@ pub struct X11WindowState {
     pub handle: AnyWindowHandle,
     last_insets: [u32; 4],
     accesskit_adapter: Option<accesskit_unix::Adapter>,
+    pub(crate) takes_file_moves: bool,
 }
 
 impl X11WindowState {
@@ -907,6 +909,7 @@ impl X11WindowState {
                 last_insets: [0, 0, 0, 0],
                 edge_constraints: None,
                 accesskit_adapter: None,
+                takes_file_moves: false,
                 counter_id: sync_request_counter,
                 last_sync_counter: None,
                 requested: bounds.to_pixels(scale_factor).size,
@@ -1817,6 +1820,15 @@ impl PlatformWindow for X11Window {
 
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>) {
         self.0.callbacks.borrow_mut().should_close = Some(callback);
+    }
+
+    fn set_takes_file_moves(&self, takes: bool) {
+        self.0.state.borrow_mut().takes_file_moves = takes;
+    }
+
+    fn set_file_drop_action(&self, action: Option<gpui::FileDropAction>) {
+        let client = self.0.state.borrow().client.clone();
+        client.set_file_drop_action(self.0.x_window, action);
     }
 
     fn on_close(&self, callback: Box<dyn FnOnce()>) {

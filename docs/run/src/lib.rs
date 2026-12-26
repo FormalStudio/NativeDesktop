@@ -20,6 +20,9 @@ pub fn opener(name: &str) -> Option<fn(&mut App)> {
         "overrides" => |cx| {
             overrides::open(cx, Appearance::System);
         },
+        "preview" => |cx| {
+            preview::open(cx);
+        },
         // The capture runs 100 000 rows; a page embed keeps it light.
         "scroll" => |cx| {
             scroll_bench::open(cx, 2_000, None);

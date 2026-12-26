@@ -582,7 +582,7 @@ pub type MenuResponse = Box<dyn FnOnce(Option<usize>)>;
 /// fitted inside its box only where it is drawn, which `picture` says for one that zooms.
 fn on_scrim(
     nodes: &std::collections::HashMap<NodeId, Node>,
-    bounds: &std::collections::HashMap<NodeId, Rect>,
+    bounds: crate::gestures::Drawn<'_>,
     cover: NodeId,
     at: Point,
     picture: &dyn Fn(NodeId) -> Option<Rect>,
@@ -592,7 +592,7 @@ fn on_scrim(
     }
     fn shows(
         nodes: &std::collections::HashMap<NodeId, Node>,
-        bounds: &std::collections::HashMap<NodeId, Rect>,
+        bounds: crate::gestures::Drawn<'_>,
         id: NodeId,
         at: Point,
         picture: &dyn Fn(NodeId) -> Option<Rect>,
@@ -604,7 +604,7 @@ fn on_scrim(
         {
             return false;
         }
-        let drawn = bounds.get(&id).is_some_and(|b| match (node.kind, div) {
+        let drawn = bounds(id).is_some_and(|b| match (node.kind, div) {
             (NodeKind::View, Some(d)) => {
                 let fill = d
                     .style
@@ -613,14 +613,14 @@ fn on_scrim(
                     .and_then(|f| f.color())
                     .and_then(|b| b.as_solid())
                     .is_some_and(|c| c.a > 0.);
-                (fill || !d.gestures.is_empty()) && contains(b, at)
+                (fill || !d.gestures.is_empty()) && contains(&b, at)
             }
             (NodeKind::View, None) => false,
             _ => match node.props.downcast_ref::<ImageProps>() {
                 Some(p) if p.fit == ImageFit::Contain => {
                     let (w, h) = p.intrinsic(ImagePipeline::global()).unwrap_or((0, 0));
                     if w == 0 || h == 0 {
-                        contains(b, at)
+                        contains(&b, at)
                     } else {
                         let scale = (b.size.width / w as f32).min(b.size.height / h as f32);
                         let size = nd_core::Size { width: w as f32 * scale, height: h as f32 * scale };
@@ -631,7 +631,7 @@ fn on_scrim(
                         contains(&Rect { origin, size }, at)
                     }
                 }
-                _ => contains(b, at) && picture(id).is_none_or(|r| contains(&r, at)),
+                _ => contains(&b, at) && picture(id).is_none_or(|r| contains(&r, at)),
             },
         });
         drawn || node.children.iter().any(|c| shows(nodes, bounds, *c, at, picture))
@@ -753,8 +753,9 @@ impl Build<'_> {
                     let Some((emit, wake, backend, window_id)) = &scrim else { return };
                     let at = Point { x: event.position.x.as_f32(), y: event.position.y.as_f32() };
                     let on_scrim = {
-                        let (state, bounds) = (backend.state.borrow(), backend.bounds.borrow());
-                        on_scrim(&state.nodes, &bounds, id, at, &|n| backend.image_view_rect(n))
+                        let state = backend.state.borrow();
+                        let shown = |n| backend.bounds(n).filter(|_| backend.laid.borrow().shows(n, at));
+                        on_scrim(&state.nodes, &shown, id, at, &|n| backend.image_view_rect(n))
                     };
                     if event.button == gpui::MouseButton::Left && on_scrim {
                         backend.swallow_release(*window_id);
@@ -1997,8 +1998,8 @@ impl GpuiBackend {
         let outputs = {
             let state = self.state.borrow();
             let Some(root) = state.windows.get(&window).and_then(|w| w.root) else { return };
-            let bounds = self.bounds.borrow();
-            self.gestures.pointer(window, phase, at, modifiers, (&state.nodes, &bounds, root))
+            let tree: crate::gestures::Tree<'_> = (&state.nodes, &|n| self.drawn_bounds(n), root);
+            self.gestures.pointer(window, phase, at, modifiers, tree)
         };
         let (queued, scrolled) = crate::gestures::deliver(self, outputs);
         if queued {

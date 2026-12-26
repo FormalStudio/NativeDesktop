@@ -2906,6 +2906,11 @@ impl PlatformWindow for WaylandWindow {
         self.borrow_mut().takes_file_moves = takes;
     }
 
+    fn set_file_drop_action(&self, action: Option<gpui::FileDropAction>) {
+        let client = self.borrow().client.clone();
+        client.set_file_drop_action(&self.0, action);
+    }
+
     fn settle_file_drop(&self, taken: bool) {
         let client = self.borrow().client.clone();
         client.settle_file_drop(&self.0, taken);

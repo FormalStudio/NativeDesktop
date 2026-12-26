@@ -53,8 +53,10 @@ pub struct TestBackend {
     previews: Vec<(NodeId, crate::DragPreview)>,
     settled: Vec<bool>,
     outlined: Option<NodeId>,
+    drop_action: Option<crate::DropAction>,
     slots: HashMap<NodeId, crate::DropSlot>,
     release: Option<crate::backend::DropRelease>,
+    agreed: Option<crate::DropAction>,
     drag_stale: bool,
     drag_scrolls: bool,
     /// The windows opened so far, when the test opens them itself.
@@ -88,8 +90,10 @@ impl TestBackend {
             previews: Vec::new(),
             settled: Vec::new(),
             outlined: None,
+            drop_action: None,
             slots: HashMap::new(),
             release: None,
+            agreed: None,
             drag_stale: false,
             drag_scrolls: false,
             hosted: None,
@@ -111,6 +115,11 @@ impl TestBackend {
         std::mem::take(&mut self.settled)
     }
 
+    /// What a drop where the drag is does whatever the keys.
+    pub fn drop_action(&self) -> Option<crate::DropAction> {
+        self.drop_action
+    }
+
     /// The element outlined as what a drag would drop on.
     pub fn outlined(&self) -> Option<NodeId> {
         self.outlined
@@ -126,6 +135,11 @@ impl TestBackend {
     /// What the screen showed as the button of the drag goes up.
     pub fn set_drop_release(&mut self, release: crate::backend::DropRelease) {
         self.release = Some(release);
+    }
+
+    /// What the app that files are dragged from agreed to.
+    pub fn set_agreed_action(&mut self, action: Option<crate::DropAction>) {
+        self.agreed = action;
     }
 
     /// Whether a drag is held where it scrolls what is under it.
@@ -536,8 +550,16 @@ impl Backend for TestBackend {
         self.drag_scrolls
     }
 
+    fn drop_action(&mut self, action: Option<(WindowId, crate::DropAction)>) {
+        self.drop_action = action.map(|(_, action)| action);
+    }
+
     fn drop_outline(&mut self, node: Option<NodeId>) {
         self.outlined = node;
+    }
+
+    fn agreed_action(&self, _window: WindowId, _modifiers: nd_gesture::KeyModifiers) -> Option<crate::DropAction> {
+        self.agreed
     }
 
     fn settle_file_drop(&mut self, _window: WindowId, taken: bool) {

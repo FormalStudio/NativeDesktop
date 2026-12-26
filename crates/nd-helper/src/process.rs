@@ -24,8 +24,8 @@ pub(crate) fn enter() {
     if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         return;
     }
-    let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|a| a == ARG) {
+    if crate::is_helper() {
+        let mut args = std::env::args_os().skip(2);
         let text = |a: Option<OsString>| a.and_then(|a| a.into_string().ok()).unwrap_or_default();
         let (service, memory) = (text(args.next()), text(args.next()).parse().unwrap_or(1 << 30));
         std::process::exit(serve(&service, memory));
