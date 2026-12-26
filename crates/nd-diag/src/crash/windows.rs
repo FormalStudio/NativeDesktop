@@ -1,25 +1,26 @@
 use std::ffi::{OsStr, c_void};
 use std::fs::File;
-use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::process::Command;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use crash_handler::{CrashContext, CrashEventResult, CrashHandler, ExceptionCode};
 use minidump_writer::minidump_writer::MinidumpWriter;
-use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, FILETIME, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
-use windows::Win32::System::Pipes::PeekNamedPipe;
+use windows::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, INFINITE, OpenProcess, OpenThread, PROCESS_ACCESS_RIGHTS, PROCESS_DUP_HANDLE,
-    PROCESS_SYNCHRONIZE, ResumeThread, THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
+    GetCurrentProcess, GetProcessTimes, INFINITE, OpenProcess, OpenThread, PROCESS_ACCESS_RIGHTS, PROCESS_DUP_HANDLE,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, ResumeThread, THREAD_SUSPEND_RESUME,
+    TerminateProcess, WaitForSingleObject,
 };
 
-use super::left_after;
+use super::{ARG, left_after, write_whole};
 
 /// One end of the two pipes between the app and its helper.
 pub struct Line {
@@ -35,6 +36,16 @@ const PAUSE: Duration = Duration::from_millis(10);
 /// How long a dump may hold the app, as on Linux.
 const DUMP_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long a helper that hangs may take to end once it is told to.
+const END_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The buffer of a pipe. No request fills it, so none waits for a helper that does not read: a path
+/// has at most 32,767 units, of up to three bytes each.
+const PIPE_SIZE: u32 = 128 << 10;
+
+/// Names no line to the relaunched app but makes it a [`Guard`].
+pub const GUARD: &str = "guard";
+
 /// The app's end for one request, which has to be over when nothing is `left`.
 pub struct Held<'a> {
     line: &'a Line,
@@ -45,15 +56,26 @@ pub struct Held<'a> {
 /// time: the helper copies it out of the app. An inheritable handle would go to every process the
 /// app starts at that moment.
 pub struct Theirs {
-    requests: PipeReader,
-    answers: PipeWriter,
+    requests: File,
+    answers: File,
 }
 
 impl Line {
     pub fn pair() -> io::Result<(Self, Theirs)> {
-        let (requests, to) = io::pipe()?;
-        let (from, answers) = io::pipe()?;
-        Ok((Self { from: file(from), to: file(to), lost: AtomicBool::new(false) }, Theirs { requests, answers }))
+        let (requests, to) = pipe()?;
+        let (from, answers) = pipe()?;
+        Ok((Self { from, to, lost: AtomicBool::new(false) }, Theirs { requests, answers }))
+    }
+
+    pub fn say_ready(self) -> io::Result<Self> {
+        (&self).write_all(&[1])?;
+        Ok(self)
+    }
+
+    /// Waits for the helper's [`Line::say_ready`].
+    pub fn until_ready(self) -> io::Result<Self> {
+        (&self).read_exact(&mut [0])?;
+        Ok(self)
     }
 
     /// The end that [`Theirs::hand_over`] named to this process.
@@ -127,8 +149,8 @@ impl Read for Held<'_> {
     }
 }
 
-/// Does not wait: a request is shorter than the pipe's buffer of 4 KiB, which is empty when it
-/// starts, as every earlier one was answered.
+/// Does not wait: a request is shorter than [`PIPE_SIZE`], and the pipe is empty when it starts, as
+/// every earlier one was answered.
 impl Write for Held<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         (&self.line.to).write(buf)
@@ -139,8 +161,14 @@ impl Write for Held<'_> {
     }
 }
 
-fn file(end: impl Into<OwnedHandle>) -> File {
-    end.into().into()
+/// The end to read from and the one to write to, which no process inherits.
+fn pipe() -> io::Result<(File, File)> {
+    let (mut from, mut to) = (HANDLE::default(), HANDLE::default());
+    // SAFETY: fills two handles on this stack, which belong to nobody else.
+    unsafe {
+        CreatePipe(&mut from, &mut to, None, PIPE_SIZE)?;
+        Ok((File::from_raw_handle(from.0), File::from_raw_handle(to.0)))
+    }
 }
 
 fn raw(handle: &impl AsRawHandle) -> HANDLE {
@@ -201,25 +229,73 @@ impl Receiver {
     }
 }
 
-/// `MiniDumpWriteDump` suspends the app's threads until it returns. Should it not, the app gets them
-/// back and this helper ends, which breaks the line and so ends the app's wait.
-pub fn write_minidump(cx: CrashContext, file: &mut File) -> Result<(), String> {
-    let app = cx.process_id;
-    let (done, is_done) = channel::<()>();
-    // Should it not start, the dump has no limit, which beats no dump.
-    let _ = std::thread::Builder::new().name("nd-crash-limit".into()).spawn(move || {
-        if is_done.recv_timeout(DUMP_TIMEOUT) == Err(RecvTimeoutError::Timeout) {
-            resume(app);
-            // SAFETY: ends this process, without the locks the stuck thread may hold.
-            let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
-        }
-    });
-    let written = MinidumpWriter::dump_crash_context(&cx, None, file).map_err(|e| e.to_string());
-    drop(done);
-    written
+pub fn write_minidump(cx: CrashContext, dir: &Path) -> Result<(), String> {
+    // Should it not start, nothing limits the dump, which beats no dump.
+    let _guard = Guard::start(cx.process_id);
+    write_whole(dir, |file| MinidumpWriter::dump_crash_context(&cx, None, file).map_err(|e| e.to_string()))
 }
 
-/// Takes one suspension back from every thread of the process `app`.
+/// A process that gives the app its threads back when this helper is killed in a dump or hangs in
+/// it. `MiniDumpWriteDump` suspends them until it returns. Windows 11 (seen on 10.0.26300) resumes
+/// them when the process that called it ends, Wine does not. A thread of the helper could do
+/// neither: it dies with the helper, and may not even start while the call holds the loader's lock.
+struct Guard(Child);
+
+impl Guard {
+    fn start(app: u32) -> io::Result<Self> {
+        let mut command = Command::new(std::env::current_exe()?);
+        // SAFETY: takes nothing.
+        let since = started(unsafe { GetCurrentProcess() })?;
+        command.args([ARG, &app.to_string(), GUARD, &format!("{}:{since}", std::process::id())]);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(Self)
+    }
+}
+
+/// The dump is over, and the app runs.
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The guard's side. The helper ends it after a dump, so it only goes on to `resume` when there is
+/// no such helper any more.
+pub fn guard(app: u32, helper: &OsStr) {
+    let Some((id, since)) = helper.to_str().and_then(|helper| helper.split_once(':')) else { return };
+    let (Ok(id), Ok(since)) = (id.parse(), since.parse()) else { return };
+    // The app's number stays its own for as long as this is open.
+    let _app = open(app, PROCESS_SYNCHRONIZE);
+    if let Ok(helper) = running(id, since) {
+        // SAFETY: the handle is open for as long as `helper` lives. It ends before the app's threads go
+        // on, or it could suspend another one.
+        unsafe {
+            if WaitForSingleObject(raw(&helper), DUMP_TIMEOUT.as_millis() as u32) != WAIT_OBJECT_0 {
+                let _ = TerminateProcess(raw(&helper), 1);
+                WaitForSingleObject(raw(&helper), END_TIMEOUT.as_millis() as u32);
+            }
+        }
+    }
+    resume(app);
+}
+
+/// The process `id` that started at `since`. An error when it is gone, also when the number is another
+/// process's by now. Only the same time will do: the clock may have been set back since.
+fn running(id: u32, since: u64) -> io::Result<OwnedHandle> {
+    let process = open(id, PROCESS_SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION)?;
+    if started(raw(&process))? == since { Ok(process) } else { Err(io::ErrorKind::NotFound.into()) }
+}
+
+/// When `process` started, by the system's clock.
+fn started(process: HANDLE) -> io::Result<u64> {
+    let [mut start, mut end, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: fills four times on this stack.
+    unsafe { GetProcessTimes(process, &mut start, &mut end, &mut kernel, &mut user)? };
+    Ok(u64::from(start.dwHighDateTime) << 32 | u64::from(start.dwLowDateTime))
+}
+
+/// Takes one suspension back from every thread of the process `app`. One that is not suspended stays
+/// as it is.
 fn resume(app: u32) {
     let mut thread = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
     // SAFETY: fills `thread`, whose size is set. The handles are left to the end of this process.

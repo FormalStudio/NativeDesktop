@@ -10,6 +10,10 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use wayland_protocols::wp::text_input::zv3::server::{
+    zwp_text_input_manager_v3::{self, ZwpTextInputManagerV3},
+    zwp_text_input_v3::{self, ZwpTextInputV3},
+};
 use wayland_protocols::wp::viewporter::server::{
     wp_viewport::WpViewport,
     wp_viewporter::{self, WpViewporter},
@@ -44,7 +48,7 @@ use wayland_server::protocol::{
     wl_data_device_manager::{self, DndAction, WlDataDeviceManager},
     wl_data_offer::{self, WlDataOffer},
     wl_data_source::{self, WlDataSource},
-    wl_keyboard::WlKeyboard,
+    wl_keyboard::{self, WlKeyboard},
     wl_pointer::{self, WlPointer},
     wl_region::WlRegion,
     wl_seat::{self, WlSeat},
@@ -142,6 +146,30 @@ pub struct Compositor {
     commands: mpsc::Sender<Command>,
 }
 
+struct TextInput {
+    input: ZwpTextInputV3,
+    commits: u32,
+    /// The next commit enables it.
+    enables: bool,
+    enabled: usize,
+}
+
+/// Which of a window's two leaves first. The protocol has no order for them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Leaves {
+    TextInput,
+    Keyboard,
+}
+
+type Answer = Box<dyn FnOnce(&ZwpTextInputV3) + Send>;
+
+impl TextInput {
+    fn enter(&mut self, surface: &WlSurface) {
+        self.enabled = 0;
+        self.input.enter(surface);
+    }
+}
+
 #[derive(Default)]
 struct State {
     log: Arc<Mutex<Log>>,
@@ -150,7 +178,12 @@ struct State {
     toplevels: Vec<(XdgSurface, XdgToplevel)>,
     /// Whether the newest toplevel still waits for the configure its first commit asks for.
     unconfigured: bool,
+    seats: Vec<WlSeat>,
     pointers: Vec<WlPointer>,
+    keyboards: Vec<WlKeyboard>,
+    text_inputs: Vec<TextInput>,
+    /// What the input method does at once when a text input is enabled.
+    answer: Option<Answer>,
     touches: Vec<WlTouch>,
     /// The serial of the finger that is down.
     down: Option<u32>,
@@ -214,6 +247,7 @@ impl Compositor {
             handle.create_global::<State, ZxdgImporterV2, ()>(1, ());
             handle.create_global::<State, XdgActivationV1, ()>(1, ());
             handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
+            handle.create_global::<State, ZwpTextInputManagerV3, ()>(1, ());
             if shell.subsurfaces {
                 handle.create_global::<State, WlSubcompositor, ()>(1, ());
             }
@@ -244,6 +278,11 @@ impl Compositor {
 
     pub fn surface(&self, id: u32) -> Surface {
         self.log.lock().expect("log").surfaces.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// How many pictures the client has shown, on all its surfaces.
+    pub fn pictures(&self) -> usize {
+        self.log.lock().expect("log").surfaces.values().map(|surface| surface.pictures).sum()
     }
 
     /// How many buffers of this size the client holds. A window's are those of its swapchain.
@@ -343,6 +382,156 @@ impl Compositor {
                 }
             }
         });
+    }
+
+    /// Plugs in a keyboard.
+    pub fn add_keyboard(&self) {
+        self.command(|state| {
+            let capabilities =
+                wl_seat::Capability::Pointer | wl_seat::Capability::Touch | wl_seat::Capability::Keyboard;
+            state.seats.iter().for_each(|seat| seat.capabilities(capabilities));
+        });
+    }
+
+    /// Whether the client has a keyboard and a text input.
+    pub fn takes_text(&self) -> bool {
+        let (sender, receiver) = mpsc::channel();
+        self.command(move |state| {
+            let _ = sender.send(!state.keyboards.is_empty() && !state.text_inputs.is_empty());
+        });
+        receiver.recv().expect("the compositor runs")
+    }
+
+    /// Gives the newest toplevel the keyboard and the input method.
+    pub fn focus(&self) {
+        self.command(|state| {
+            let toplevel = state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface");
+            state.keyboards.iter().for_each(|keyboard| keyboard.enter(1, toplevel, Vec::new()));
+            state.text_inputs.iter_mut().for_each(|text| text.enter(toplevel));
+        });
+    }
+
+    /// Moves the keyboard and the input method between two toplevels, counted from the first. What the input method
+    /// did last, `pending`, gets no `done`.
+    pub fn refocus(&self, from: usize, to: usize, first: Leaves, pending: impl Fn(&ZwpTextInputV3) + Send + 'static) {
+        self.command(move |state| {
+            let surface = |index: usize| state.toplevels[index].0.data::<WlSurface>().expect("its surface").clone();
+            let (from, to) = (surface(from), surface(to));
+            state.serial += 2;
+            let text_leaves = || {
+                for text in &state.text_inputs {
+                    pending(&text.input);
+                    text.input.leave(&from);
+                }
+            };
+            if first == Leaves::TextInput {
+                text_leaves();
+            }
+            for keyboard in &state.keyboards {
+                keyboard.leave(state.serial - 1, &from);
+                keyboard.enter(state.serial, &to, Vec::new());
+            }
+            if first == Leaves::Keyboard {
+                text_leaves();
+            }
+            state.text_inputs.iter_mut().for_each(|text| text.enter(&to));
+        });
+    }
+
+    /// Gives the keyboard a layout, in xkb's text format.
+    pub fn keymap(&self, keymap: &str) {
+        let mut file = tempfile::tempfile().expect("a file");
+        file.write_all(&[keymap.as_bytes(), b"\0"].concat()).expect("the keymap");
+        let size = keymap.len() as u32 + 1;
+        self.command(move |state| {
+            let format = wl_keyboard::KeymapFormat::XkbV1;
+            state.keyboards.iter().for_each(|keyboard| keyboard.keymap(format, file.as_fd(), size));
+        });
+    }
+
+    /// Presses a key and lets it go, with these modifiers held around it.
+    pub fn key(&self, code: Option<u32>, modifiers: u32) {
+        self.command(move |state| {
+            for keyboard in &state.keyboards {
+                state.serial += 4;
+                keyboard.modifiers(state.serial - 3, modifiers, 0, 0, 0);
+                if let Some(code) = code {
+                    keyboard.key(state.serial - 2, 0, code, wl_keyboard::KeyState::Pressed);
+                    keyboard.key(state.serial - 1, 1, code, wl_keyboard::KeyState::Released);
+                }
+                keyboard.modifiers(state.serial, 0, 0, 0, 0);
+            }
+        });
+    }
+
+    /// Presses a key, and in the same breath ends what [`Self::pend`] began.
+    pub fn key_and_done(&self, code: u32) {
+        self.command(move |state| {
+            state.serial += 1;
+            for keyboard in &state.keyboards {
+                keyboard.key(state.serial, 0, code, wl_keyboard::KeyState::Pressed);
+            }
+            state.text_inputs.iter().for_each(|text| text.input.done(text.commits));
+            for keyboard in &state.keyboards {
+                keyboard.key(state.serial, 1, code, wl_keyboard::KeyState::Released);
+            }
+        });
+    }
+
+    /// What an input method does the next time a text input is enabled, before the compositor reads on.
+    pub fn answer_enable(&self, events: impl FnOnce(&ZwpTextInputV3) + Send + 'static) {
+        self.command(move |state| state.answer = Some(Box::new(events)));
+    }
+
+    /// What an input method does at once: `events`, and the `done` behind them.
+    pub fn compose(&self, events: impl Fn(&ZwpTextInputV3) + Send + 'static) {
+        self.compose_behind(0, events);
+    }
+
+    /// What an input method does without a `done` yet.
+    pub fn pend(&self, events: impl Fn(&ZwpTextInputV3) + Send + 'static) {
+        self.command(move |state| state.text_inputs.iter().for_each(|text| events(&text.input)));
+    }
+
+    /// [`Self::compose`] by one that has not heard of the client's last `commits`.
+    pub fn compose_behind(&self, commits: u32, events: impl Fn(&ZwpTextInputV3) + Send + 'static) {
+        self.command(move |state| {
+            for text in &state.text_inputs {
+                events(&text.input);
+                text.input.done(text.commits - commits);
+            }
+        });
+    }
+
+    /// Reads nothing of the client's until `events` are sent, which is once the sender is dropped.
+    pub fn compose_late(&self, events: impl Fn(&ZwpTextInputV3) + Send + 'static) -> mpsc::Sender<()> {
+        let (sender, receiver) = mpsc::channel();
+        self.command(move |state| {
+            let _ = receiver.recv();
+            for text in &state.text_inputs {
+                events(&text.input);
+                text.input.done(text.commits);
+            }
+        });
+        sender
+    }
+
+    /// How often the client enabled its text input, since it was last entered.
+    pub fn enabled(&self) -> usize {
+        self.of_text(|text| text.enabled)
+    }
+
+    /// How many commits its text input had.
+    pub fn text_commits(&self) -> u32 {
+        self.of_text(|text| text.commits)
+    }
+
+    fn of_text<T: Default + Send + 'static>(&self, read: fn(&TextInput) -> T) -> T {
+        let (sender, receiver) = mpsc::channel();
+        self.command(move |state| {
+            let _ = sender.send(state.text_inputs.first().map(read).unwrap_or_default());
+        });
+        receiver.recv().expect("the compositor runs")
     }
 
     /// Holds a pointer button down over the newest toplevel.
@@ -657,7 +846,7 @@ global! {
         shm.format(wl_shm::Format::Argb8888);
         shm.format(wl_shm::Format::Xrgb8888);
     };
-    WlSeat => |seat| seat.capabilities(wl_seat::Capability::Pointer | wl_seat::Capability::Touch);
+    ZwpTextInputManagerV3 => |_manager| {};
     XdgWmBase => |_base| {};
     WlSubcompositor => |_subcompositor| {};
     ZxdgExporterV2 => |_exporter| {};
@@ -666,6 +855,14 @@ global! {
     ZxdgDecorationManagerV1 => |_manager| {};
     WpViewporter => |_viewporter| {};
     WlDataDeviceManager => |_manager| {};
+}
+
+impl GlobalDispatch<WlSeat, ()> for State {
+    fn bind(state: &mut Self, _: &DisplayHandle, _: &Client, new: New<WlSeat>, _: &(), init: &mut DataInit<'_, Self>) {
+        let seat = init.init(new, ());
+        seat.capabilities(wl_seat::Capability::Pointer | wl_seat::Capability::Touch);
+        state.seats.push(seat);
+    }
 }
 
 macro_rules! requests {
@@ -717,9 +914,31 @@ requests! {
     };
     WlSeat, () => |state, _seat, request, _data, init| match request {
         wl_seat::Request::GetPointer { id } => state.pointers.push(init.init(id, ())),
-        wl_seat::Request::GetKeyboard { id } => drop(init.init(id, ())),
+        wl_seat::Request::GetKeyboard { id } => state.keyboards.push(init.init(id, ())),
         wl_seat::Request::GetTouch { id } => state.touches.push(init.init(id, ())),
         _ => {}
+    };
+    ZwpTextInputManagerV3, () => |state, _manager, request, _data, init| {
+        if let zwp_text_input_manager_v3::Request::GetTextInput { id, .. } = request {
+            state.text_inputs.push(TextInput { input: init.init(id, ()), commits: 0, enables: false, enabled: 0 });
+        }
+    };
+    ZwpTextInputV3, () => |state, input, request, _data, _init| {
+        let Some(text) = state.text_inputs.iter_mut().find(|text| text.input == *input) else { return };
+        match request {
+            zwp_text_input_v3::Request::Enable => text.enables = true,
+            zwp_text_input_v3::Request::Commit => {
+                text.commits += 1;
+                if std::mem::take(&mut text.enables) {
+                    text.enabled += 1;
+                    if let Some(answer) = state.answer.take() {
+                        answer(&text.input);
+                        text.input.done(text.commits);
+                    }
+                }
+            }
+            _ => {}
+        }
     };
     WlDataDeviceManager, () => |state, _manager, request, _data, init| match request {
         wl_data_device_manager::Request::CreateDataSource { id } => {

@@ -1,8 +1,8 @@
-use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::time::Duration;
 
 use crash_handler::{CrashContext, CrashEventResult, CrashHandler};
@@ -11,6 +11,7 @@ use minidump_writer::minidump_writer::MinidumpWriterConfig;
 
 pub use super::unix::Line;
 use super::unix::{is_orphan_of, look_for_exit};
+use super::write_whole;
 
 /// How long a dump may hold the app. 200 threads took 14 seconds on a machine with a load of 66.
 const DUMP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -55,7 +56,7 @@ impl Receiver {
 /// Dumps in a child, since the app stands still for as long as the dump takes: whatever becomes of
 /// the child, this process lets the app go on. When both are gone the end of the line does, see
 /// `Held::watch`.
-pub fn write_minidump(cx: CrashContext, file: &mut File) -> Result<(), String> {
+pub fn write_minidump(cx: CrashContext, dir: &Path) -> Result<(), String> {
     let app = cx.pid;
     let (mut told, tell) = UnixStream::pair().map_err(|e| e.to_string())?;
     told.set_read_timeout(Some(DUMP_TIMEOUT)).map_err(|e| e.to_string())?;
@@ -63,10 +64,10 @@ pub fn write_minidump(cx: CrashContext, file: &mut File) -> Result<(), String> {
     let writer = unsafe { libc::fork() };
     // An app may well crash because no process or thread can be started any more.
     if writer < 0 {
-        return trace_and_write(cx, file);
+        return trace_and_write(cx, dir);
     }
     if writer == 0 {
-        let _ = match catch_unwind(AssertUnwindSafe(|| trace_and_write(cx, file))) {
+        let _ = match catch_unwind(AssertUnwindSafe(|| trace_and_write(cx, dir))) {
             Ok(Ok(())) => (&tell).write_all(&[1]),
             Ok(Err(error)) => (&tell).write_all(error.as_bytes()),
             Err(_) => Ok(()),
@@ -97,12 +98,12 @@ pub fn write_minidump(cx: CrashContext, file: &mut File) -> Result<(), String> {
     }
 }
 
-fn trace_and_write(cx: CrashContext, file: &mut File) -> Result<(), String> {
+fn trace_and_write(cx: CrashContext, dir: &Path) -> Result<(), String> {
     let mut writer = MinidumpWriterConfig::new(cx.pid, cx.tid);
     writer.set_crash_context(CrashContextExt { inner: cx });
     // A second later than the helper gives its writer up, which then tells the bundle why.
     end_in(DUMP_TIMEOUT.as_secs() as libc::c_uint + 1);
-    let written = writer.write(file).map(drop).map_err(|e| e.to_string());
+    let written = write_whole(dir, |file| writer.write(file).map(drop).map_err(|e| e.to_string()));
     // SAFETY: takes no pointer.
     unsafe { libc::alarm(0) };
     written

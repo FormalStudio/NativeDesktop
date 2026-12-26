@@ -55,6 +55,31 @@ pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
 // Leave enough room below the underline for its stroke while keeping it below the baseline.
 const UNDERLINE_DESCENT_OFFSET_FACTOR: f32 = 0.618;
 
+/// Linux outline and coverage treatment. The numeric values travel in the
+/// glyph sprite's spare word and are shared with the WGPU shaders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum FontSmoothing {
+    /// Use the platform rasterizer and the configured gamma and contrast.
+    #[default]
+    Standard = 0,
+    /// Unhinted outlines and Clearstem's CoreText coverage.
+    Natural = 1,
+    /// The same outlines with perceptual coverage for OLED panels.
+    Oled = 2,
+}
+
+#[cfg(target_os = "linux")]
+impl FontSmoothing {
+    pub(crate) fn from_env() -> Self {
+        match std::env::var("CLEARSTEM_MODE").unwrap_or_default().trim() {
+            "coretext" | "natural" => Self::Natural,
+            "oled" | "balanced" | "1" => Self::Oled,
+            _ => Self::Standard,
+        }
+    }
+}
+
 /// How far glyphs are moved to fit the pixel grid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FontHinting {
@@ -294,7 +319,7 @@ pub struct TextSystem {
     platform_text_system: Arc<dyn PlatformTextSystem>,
     font_ids_by_font: RwLock<FxHashMap<Font, CachedFont>>,
     font_metrics: RwLock<FxHashMap<FontId, FontMetrics>>,
-    raster_bounds: RwLock<FxHashMap<RenderGlyphParams, Bounds<DevicePixels>>>,
+    raster_bounds: RwLock<FxHashMap<RenderGlyphParams, (Bounds<DevicePixels>, FontSmoothing)>>,
     wrapper_pool: Mutex<FxHashMap<FontIdWithSize, Vec<CharWidthCache>>>,
     fallback_font_stack: SmallVec<[Font; 2]>,
     font_rendering: RwLock<FontRendering>,
@@ -379,6 +404,18 @@ impl TextSystem {
         self.platform_text_system.set_font_rendering(rendering);
         self.font_ids_by_font.write().clear();
         self.font_generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Return the keys to evict from every window, including windows sharing
+    /// an atlas. Layout and the metrics and bounds of emoji stay valid.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn change_smoothing(&self, mode: FontSmoothing) -> Vec<crate::AtlasKey> {
+        let mut bounds = self.raster_bounds.write();
+        self.platform_text_system.set_font_smoothing(mode);
+        bounds
+            .extract_if(|params, _| !params.is_emoji)
+            .map(|(params, _)| crate::AtlasKey::Glyph(params))
+            .collect()
     }
 
     /// How many steps a glyph's baseline has within a pixel. GTK 4 gives unhinted text as many as
@@ -638,13 +675,16 @@ impl TextSystem {
     }
 
     /// Get the rasterized size and location of a specific, rendered glyph.
-    pub(crate) fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+    pub(crate) fn raster_bounds(
+        &self,
+        params: &RenderGlyphParams,
+    ) -> Result<(Bounds<DevicePixels>, FontSmoothing)> {
         let raster_bounds = self.raster_bounds.upgradable_read();
         if let Some(bounds) = raster_bounds.get(params) {
             Ok(*bounds)
         } else {
             let mut raster_bounds = RwLockUpgradableReadGuard::upgrade(raster_bounds);
-            let bounds = self.platform_text_system.glyph_raster_bounds(params)?;
+            let bounds = self.platform_text_system.glyph_raster_info(params)?;
             raster_bounds.insert(params.clone(), bounds);
             Ok(bounds)
         }
@@ -654,7 +694,7 @@ impl TextSystem {
         &self,
         params: &RenderGlyphParams,
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
-        let raster_bounds = self.raster_bounds(params)?;
+        let (raster_bounds, _) = self.raster_bounds(params)?;
         self.platform_text_system
             .rasterize_glyph(params, raster_bounds)
     }

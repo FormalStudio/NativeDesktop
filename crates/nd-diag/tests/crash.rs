@@ -463,17 +463,19 @@ mod gate_m1 {
             assert_eq!(probe.line(), "done");
             let helper = probe.helper().expect("a helper") as libc::pid_t;
             let children = format!("/proc/{helper}/task/{helper}/children");
+            let others = fs::read_to_string(&children).expect("the helper's children");
+            let is_other = |child: &str| others.split_whitespace().any(|other| other == child);
             for _ in 0..100 {
                 let before = probe.bundles("-report");
                 let is_begun = |probe: &Probe| {
                     let reports = probe.bundles("-report").into_iter().filter(|b| !before.contains(b));
-                    reports.map(|b| b.join("minidump.dmp")).any(|d| fs::metadata(d).is_ok_and(|d| d.len() > 0))
+                    reports.map(|b| b.join("minidump.part")).any(|d| fs::metadata(d).is_ok_and(|d| d.len() > 0))
                 };
                 probe.tell("report");
                 let start = Instant::now();
                 let writer = loop {
                     let children = fs::read_to_string(&children).expect("the helper's children");
-                    if let Some(writer) = children.split_whitespace().next() {
+                    if let Some(writer) = children.split_whitespace().find(|child| !is_other(child)) {
                         break Some(writer.parse::<libc::pid_t>().expect("a number"));
                     }
                     // It came and went while this test was not running.
@@ -574,8 +576,8 @@ mod gate_m1 {
 
     /// Nobody is left to resume the app then but the kernel.
     #[cfg(target_os = "linux")]
-    fn kill_the_helper_and_its_writer(has_begun: bool) {
-        let mut probe = Probe::start();
+    fn kill_the_helper_and_its_writer(first: &str, has_begun: bool) {
+        let mut probe = Probe::start_after(first);
         let dump = MidDump::stop(&mut probe, has_begun);
         // SAFETY: takes no pointer. The writer is stopped.
         unsafe {
@@ -586,19 +588,30 @@ mod gate_m1 {
         probe.line();
         probe.tell("report");
         assert_eq!(probe.line(), "false", "a report without a dump");
+        let mut reports = probe.bundles("-report");
+        reports.retain(|bundle| bundle.join("minidump.part").exists());
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert!(!reports[0].join("minidump.dmp").exists(), "a piece passes for a dump");
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn an_app_goes_on_when_the_helper_and_its_writer_are_killed() {
-        kill_the_helper_and_its_writer(true);
+        kill_the_helper_and_its_writer("", true);
     }
 
     /// The writer has sent its `SIGSTOP` and has yet to trace the last thread.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_stopped_app_goes_on_when_the_helper_and_its_writer_are_killed() {
-        kill_the_helper_and_its_writer(false);
+        kill_the_helper_and_its_writer("", false);
+    }
+
+    /// The helper runs that `main` too, and its child outlives it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_from_before_the_diagnostics_does_not_keep_the_line() {
+        kill_the_helper_and_its_writer("child", false);
     }
 
     /// Between two requests the end of the line is no reason to resume an app that somebody stopped.
@@ -635,8 +648,7 @@ mod gate_m1 {
         let mut reports = probe.bundles("-report");
         reports.retain(|bundle| !before.contains(bundle));
         reports.sort();
-        let last = reports.last().expect("the report").join("minidump.dmp");
-        assert_eq!(fs::metadata(last).expect("its dump").len(), 0, "the writer went on");
+        assert!(!reports.last().expect("the report").join("minidump.dmp").exists(), "the writer went on");
     }
 
     /// An app that ran out of processes and threads crashes for that very reason.
@@ -644,6 +656,97 @@ mod gate_m1 {
     #[test]
     fn a_helper_that_cannot_fork_writes_the_dump() {
         crash_after("no-fork");
+    }
+
+    /// The limit of that dump would end the helper, and not a child of it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_helper_that_wrote_a_dump_itself_is_there_after_its_limit() {
+        let mut probe = Probe::start_after("no-fork");
+        probe.tell("report");
+        assert_eq!(probe.line(), "true");
+        std::thread::sleep(Duration::from_secs(63));
+        probe.tell("report");
+        assert_eq!(probe.line(), "true", "the helper is there for the next");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stack_overflow_leaves_a_minidump() {
+        for what in ["overflow", "overflow a thread"] {
+            let mut probe = Probe::start();
+            probe.tell(what);
+            assert_eq!(probe.app.wait().expect("its end").code(), Some(70), "{what}");
+            probe.assert_crash();
+        }
+    }
+
+    /// An app whose threads a stand-in for its helper has suspended.
+    #[cfg(windows)]
+    struct HeldApp {
+        probe: Probe,
+        holder: Child,
+        reports: usize,
+    }
+
+    #[cfg(windows)]
+    impl HeldApp {
+        fn start() -> Self {
+            let mut probe = Probe::start();
+            let mut holder = Command::new(env!("CARGO_BIN_EXE_nd-diag-probe"))
+                .env("ND_PROBE_FIRST", format!("hold {}", probe.app.id()))
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("the stand-in");
+            let mut said = String::new();
+            BufReader::new(holder.stdout.take().expect("its output")).read_line(&mut said).expect("a line");
+            assert_eq!(said.trim_end(), "held");
+            let reports = probe.bundles("-report").len();
+            probe.tell("report");
+            let held = Self { probe, holder, reports };
+            std::thread::sleep(Duration::from_secs(2));
+            assert!(!held.runs(), "nothing holds the app");
+            held
+        }
+
+        fn runs(&self) -> bool {
+            self.probe.bundles("-report").len() > self.reports
+        }
+
+        fn assert_goes_on(&mut self, limit: Duration) {
+            let start = Instant::now();
+            while !self.runs() {
+                assert!(start.elapsed() < limit, "the app stands still");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(self.probe.line(), "true");
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for HeldApp {
+        fn drop(&mut self) {
+            let _ = self.holder.kill();
+            let _ = self.holder.wait();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_guard_of_a_killed_helper_lets_the_app_go_on() {
+        let mut held = HeldApp::start();
+        held.holder.kill().expect("its end");
+        held.assert_goes_on(Duration::from_secs(20));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_guard_of_a_stuck_helper_ends_it_at_the_limit() {
+        let mut held = HeldApp::start();
+        std::thread::sleep(Duration::from_secs(40));
+        assert!(!held.runs(), "the guard gave the helper up before its limit");
+        held.assert_goes_on(Duration::from_secs(45));
+        assert!(held.holder.try_wait().expect("its state").is_some(), "the helper is still there");
     }
 
     /// The system's report has the thread only when the kernel's own signal ends the app.

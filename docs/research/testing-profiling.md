@@ -204,7 +204,7 @@ GPUI's real `MacPlatform` must own the main thread, so real-platform tests on ma
   `tracing_appender::non_blocking` [doc: docs.rs/logroller].
 - In-memory ring: a `tracing` layer keeping the last N events (structured, not formatted) in a
   bounded buffer, flushed only on error/crash/hang. Cheap enough for debug level.
-- Crash capture: `crash-handler` 0.8.1 + `minidump-writer` 0.13.0 [crates], in a helper process
+- Crash capture: `crash-handler` 0.8.1 + `minidump-writer` 0.15.0 [crates], in a helper process
   of nd's own that sleeps until the app asks for a dump (`nd-diag/src/crash.rs`). Zed's `crashes`
   crate runs a server subprocess over a socket, with ping/connect timeouts, installs signal
   handlers lazily, and a panic hook that forces backtraces and suppresses the macOS crash dialog

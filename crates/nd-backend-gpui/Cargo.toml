@@ -59,6 +59,11 @@ nd-virtual = { workspace = true, features = ["conformance"] }
 serde_json.workspace = true
 tempfile = "3"
 
+# The text fields' tests with an input method run on nd-gpui's test compositor.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wayland-protocols = { version = "0.32", features = ["server", "unstable"] }
+wayland-server = "0.31"
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2 = "0.6.5"
 objc2-foundation = "0.3.2"

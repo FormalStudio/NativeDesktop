@@ -1,4 +1,6 @@
 mod backdrop;
+#[cfg(target_os = "linux")]
+mod clearstem;
 mod cosmic_text_system;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod freetype;
