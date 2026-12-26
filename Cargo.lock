@@ -5258,6 +5258,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-segmentation",
+ "wayland-protocols",
+ "wayland-server",
  "windows 0.62.2",
  "windows-core 0.62.2",
 ]

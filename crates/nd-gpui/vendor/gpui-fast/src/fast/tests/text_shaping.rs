@@ -208,7 +208,7 @@ fn device_bounds(width: i32) -> Bounds<DevicePixels> {
 fn glyph_bounds_cache_answers_only_the_glyph_it_holds() {
     let mut cache = GlyphBoundsCache::default();
     assert_eq!(cache.get(&glyph(7, 0)), None);
-    cache.insert(&glyph(7, 0), device_bounds(5));
+    cache.insert(&glyph(7, 0), (device_bounds(5), crate::FontSmoothing::Natural));
     assert_eq!(cache.get(&glyph(7, 0)), Some(device_bounds(5)));
     assert_eq!(cache.get(&glyph(7, 1)), None);
     assert_eq!(
@@ -228,7 +228,7 @@ fn glyph_bounds_cache_answers_only_the_glyph_it_holds() {
 
     // Glyphs sharing a slot take it over from each other.
     for glyph_id in 0..10_000 {
-        cache.insert(&glyph(glyph_id, 2), device_bounds(glyph_id as i32));
+        cache.insert(&glyph(glyph_id, 2), (device_bounds(glyph_id as i32), crate::FontSmoothing::Standard));
     }
     for glyph_id in 0..10_000 {
         let found = cache.get(&glyph(glyph_id, 2));
@@ -255,23 +255,23 @@ fn glyph_bounds_cache_keeps_a_tile_for_its_frame() {
     cache.insert_tile(&glyph(7, 0), tile);
     assert_eq!(cache.lookup(&glyph(7, 0)), None, "no glyph, no tile");
 
-    cache.insert(&glyph(7, 0), device_bounds(5));
+    cache.insert(&glyph(7, 0), (device_bounds(5), crate::FontSmoothing::Natural));
     assert_eq!(
         cache.lookup(&glyph(7, 0)),
-        Some((device_bounds(5), None, None))
+        Some(((device_bounds(5), crate::FontSmoothing::Natural), None, None))
     );
     cache.insert_tile(&glyph(7, 0), tile);
     cache.insert_tile(&glyph(7, 1), tile);
     assert_eq!(
         cache.lookup(&glyph(7, 0)),
-        Some((device_bounds(5), Some(tile), Some(tile.bounds.size)))
+        Some(((device_bounds(5), crate::FontSmoothing::Natural), Some(tile), Some(tile.bounds.size)))
     );
     assert_eq!(cache.lookup(&glyph(7, 1)), None);
 
     cache.finish_frame();
     assert_eq!(
         cache.lookup(&glyph(7, 0)),
-        Some((device_bounds(5), None, Some(tile.bounds.size))),
+        Some(((device_bounds(5), crate::FontSmoothing::Natural), None, Some(tile.bounds.size))),
         "the tile's size outlives its frame"
     );
 }
