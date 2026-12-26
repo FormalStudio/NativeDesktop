@@ -314,6 +314,11 @@ impl Compositor {
 
     /// Drags a file of another app, which lets `source` be done with it, onto the newest toplevel.
     pub fn drag_file(&self, source: DndAction) {
+        self.drag_file_as(source, &["text/uri-list"]);
+    }
+
+    /// The same, of an app that offers the file in `types`.
+    pub fn drag_file_as(&self, source: DndAction, types: &'static [&'static str]) {
         self.command(move |state| {
             let toplevel = state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface");
             let device = state.data_devices.last().expect("a data device");
@@ -321,7 +326,9 @@ impl Compositor {
             let client = device.client().expect("the client");
             let offer = client.create_resource::<WlDataOffer, _, State>(&handle.into(), 3, ()).expect("an offer");
             device.data_offer(&offer);
-            offer.offer("text/uri-list".into());
+            for mime_type in types {
+                offer.offer(mime_type.to_string());
+            }
             offer.source_actions(source);
             state.serial += 1;
             device.enter(state.serial, toplevel, 20., 20., Some(&offer));
@@ -583,8 +590,9 @@ requests! {
         _ => {}
     };
     WlDataOffer, () => |state, offer, request, _data, _init| match request {
-        wl_data_offer::Request::Receive { fd, .. } => {
-            File::from(fd).write_all(b"file:///tmp/a%20file\r\n").expect("the client reads it");
+        wl_data_offer::Request::Receive { mime_type, fd } => {
+            let data = if mime_type == "text/uri-list" { "file:///tmp/a%20file\r\n" } else { "key" };
+            File::from(fd).write_all(data.as_bytes()).expect("the client reads it");
         }
         wl_data_offer::Request::SetActions { dnd_actions, preferred_action } => {
             if let Some(drag) = state.drag.as_mut().filter(|drag| drag.offer == *offer) {
