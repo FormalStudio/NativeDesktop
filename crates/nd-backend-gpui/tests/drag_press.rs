@@ -19,17 +19,18 @@ use nd_gpui::gpui::{
 };
 use nd_ui::prelude::*;
 use nd_ui::{DragEnded, DragEvent, DragItem, DragOutcome, DragOver, Dropped, GesturePhase, KeyModifiers, WindowId};
-use nd_virtual::{ListState, Selection, list};
+use nd_virtual::{ListState, RowDropped, Selection, list};
 
 gpui::actions!(drops, [OpenFolder]);
 
 type Log = Rc<RefCell<Vec<String>>>;
 type At = (f32, f32);
 
-/// A source list beside a card, two rows and a folder that takes all of them. The card and the rows
-/// have files to carry out of the window.
+/// A source list beside a card, two rows, and a folder and a shelf of rows that take all of them. The
+/// card and the rows have files to carry out of the window.
 struct Page {
     list: ListState<u32>,
+    shelf: ListState<u32>,
     drops: Log,
     ends: Rc<RefCell<Vec<DragOutcome>>>,
     /// What the card hears of the gesture.
@@ -38,12 +39,14 @@ struct Page {
     keys: Rc<RefCell<Vec<KeyModifiers>>>,
     /// Only the folder is left.
     opened: Rc<Cell<bool>>,
+    /// Where the folder leads.
+    leads: Option<&'static str>,
 }
 
 impl Render for Page {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let (drops, ends, phases) = (self.drops.clone(), self.ends.clone(), self.phases.clone());
-        let keys = self.keys.clone();
+        let (keys, shelved) = (self.keys.clone(), self.drops.clone());
         let places = source_list("places").section("Places", [source_item("home", "Home")]).draggable_rows("row");
         let card = div()
             .id("card")
@@ -66,16 +69,41 @@ impl Render for Page {
             .on_drag_over(move |e: &DragOver, _, _| keys.borrow_mut().push(e.modifiers))
             .on_drop(move |e: &Dropped, _, _| drops.borrow_mut().push(e.item.ids.join(" ")))
             .context_menu(|menu, _, _| menu.item("Open", OpenFolder));
+        let folder = match self.leads {
+            Some(to) => folder.drop_destination(to),
+            None => folder,
+        };
+        let shelf = list("shelf", &self.shelf, |row: u32, _, _| div().h(px(24.)).child(format!("Shelf {row}")))
+            .accepts_drops(["row", DragItem::FILES])
+            .drop_on(|_| true)
+            .on_drop(move |e: &RowDropped<u32>, _, _| {
+                shelved.borrow_mut().push(on_row(&e.item.ids.join(" "), e.key));
+            })
+            .size_full();
         if self.opened.get() {
             return h_flex().size_full().child(div().w(px(120.))).child(v_flex().flex_1().pt(px(100.)).child(folder));
         }
         let side = v_flex().flex_1().h_full().child(card).child(div().w_full().h(px(60.)).child(rows)).child(folder);
+        let side = side.child(div().w_full().h(px(100.)).child(shelf));
         h_flex().size_full().child(div().w(px(120.)).h_full().child(places)).child(side)
     }
 }
 
+/// What is logged of a drop on a row of the shelf.
+fn on_row(item: &str, row: Option<u32>) -> String {
+    row.map_or_else(|| format!("{item} between"), |row| format!("{item} on {row}"))
+}
+
+/// The middle of a row of the shelf.
+fn shelf(row: u32) -> At {
+    (200., 212. + 24. * row as f32)
+}
+
 const FOLDER: At = (200., 150.);
+const SHELF: u32 = 4;
 const OUTSIDE: At = (-20., 150.);
+/// A file of another app.
+const OTHER: &str = "/tmp/other";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
@@ -114,6 +142,8 @@ struct Rig {
     /// The keys the folder hears of.
     keys: Rc<RefCell<Vec<KeyModifiers>>>,
     opened: Rc<Cell<bool>>,
+    /// The page of the first window.
+    page: Entity<Page>,
 }
 
 fn open() -> Rig {
@@ -123,19 +153,24 @@ fn open() -> Rig {
     let (drops, ends) = (Log::default(), Rc::new(RefCell::new(Vec::new())));
     let (opened, phases) = (Rc::new(Cell::new(false)), Rc::new(RefCell::new(Vec::new())));
     let keys = Rc::new(RefCell::new(Vec::new()));
-    let mut windows = Vec::new();
+    let (mut windows, mut pages) = (Vec::new(), Vec::new());
     let host = cx.update(|cx| {
         GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
             for name in ["first", "second"] {
-                let options = WindowOptions::main(name).size(size(px(300.), px(200.)));
+                let options = WindowOptions::main(name).size(size(px(300.), px(300.)));
                 let (drops, ends) = (drops.clone(), ends.clone());
                 let (opened, phases, keys) = (opened.clone(), phases.clone(), keys.clone());
+                let pages = &mut pages;
                 let window = app.open_window(options, |_, cx| {
-                    cx.new(|cx| {
+                    let page = cx.new(|cx| {
                         let mut list = ListState::new(cx);
                         list.set_items(0..2, cx);
-                        Page { list, drops, ends, opened, phases, keys }
-                    })
+                        let mut shelf = ListState::new(cx);
+                        shelf.set_items(0..SHELF, cx);
+                        Page { list, shelf, drops, ends, opened, phases, keys, leads: None }
+                    });
+                    pages.push(page.clone());
+                    page
                 });
                 windows.push(window.id());
             }
@@ -156,6 +191,7 @@ fn open() -> Rig {
         opened,
         phases,
         keys,
+        page: pages.remove(0),
     };
     r.settle();
     let home = r.host.read(|app| {
@@ -267,7 +303,7 @@ fn dispatch(cx: &mut gpui::App, handle: AnyWindowHandle, event: PlatformInput, t
     handle
         .update(cx, |_, window, cx| {
             window.dispatch_event(event, cx);
-            leaves && takes && cx.stop_active_drag(window)
+            leaves && takes && !cx.has_platform_drag() && cx.stop_active_drag(window)
         })
         .unwrap_or(false)
 }
@@ -343,6 +379,31 @@ fn files_pass() -> [PlatformInput; 3] {
         FileDropEvent::Exited,
     ]
     .map(PlatformInput::FileDrop)
+}
+
+/// Files of another app over the window at `at`, for the first time.
+fn files_at(at: At) -> [PlatformInput; 2] {
+    let paths = ExternalPaths([PathBuf::from(OTHER)].into_iter().collect());
+    let entered = FileDropEvent::Entered { position: position((190., 140.)), paths };
+    [entered, FileDropEvent::Pending { position: position(at) }].map(PlatformInput::FileDrop)
+}
+
+/// The platform drops what it drags.
+fn delivered(at: At) -> PlatformInput {
+    PlatformInput::FileDrop(FileDropEvent::Submit { position: position(at) })
+}
+
+/// What a drag of the platform's over the folder has to do with nothing of. `on` is what drags.
+fn beside(on: At) -> [(&'static str, Vec<PlatformInput>); 6] {
+    let [middle, right] = [MouseButton::Middle, MouseButton::Navigate(gpui::NavigationDirection::Back)];
+    [
+        ("a tap", tap(FOLDER).into()),
+        ("a tap elsewhere", tap(on).into()),
+        ("a click", vec![down(FOLDER), up(FOLDER)]),
+        ("a release alone", vec![up(FOLDER)]),
+        ("the middle button", vec![press(middle, FOLDER), release(middle, FOLDER)]),
+        ("another release", vec![release(right, FOLDER)]),
+    ]
 }
 
 fn all(events: Vec<PlatformInput>) -> Vec<(usize, PlatformInput)> {
@@ -463,7 +524,12 @@ fn a_drag_the_platform_has_ends_only_with_it() {
 
             // It comes back, and is let go in its window.
             play(&mut r, out);
-            play(&mut r, vec![held((190., 140.)), held(FOLDER), up(FOLDER), platform_done()]);
+            play(&mut r, vec![held((190., 140.)), held(FOLDER)]);
+            for (what, events) in beside(r.at(source)) {
+                play(&mut r, events);
+                assert!(r.drops().is_empty() && r.dragging(), "{what}: {case}");
+            }
+            play(&mut r, vec![delivered(FOLDER), platform_done()]);
             assert_eq!(r.drops(), [source.item()], "{case}");
             assert!(!r.dragging(), "{case}");
             r.drags_again(source, &case);
@@ -618,7 +684,94 @@ fn a_drag_and_the_next_click_at_once_drop_nothing() {
         r.at_once(all([up(FOLDER)].into_iter().chain(files_pass()).collect()), false);
         assert_eq!(r.drops(), [source.item()], "{source:?}, then files");
         assert!(!r.dragging(), "{source:?}, then files");
+        // And a drag that begins once they left.
+        r.at_once(all(files_pass().into_iter().chain(carried(r.at(source), FOLDER)).collect()), false);
+        r.each(0, vec![up(FOLDER)], false);
+        assert_eq!(r.drops(), [source.item()], "files, then {source:?}");
+        // And files that drop right before Escape, or before a drag of the app's own.
+        let files: Vec<_> = files_at(FOLDER).into_iter().chain([delivered(FOLDER)]).collect();
+        r.at_once(all([files.clone(), vec![escape()]].concat()), false);
+        assert_eq!(r.drops(), [OTHER], "then Escape");
+        r.at_once(all([files, carried(r.at(source), FOLDER), vec![up(FOLDER)]].concat()), false);
+        assert_eq!(r.drops(), [OTHER, source.item()], "files that drop, then {source:?}");
     }
+}
+
+/// Each drop goes to where its own button went up, whatever the app hears of in the same update.
+fn drops_at_once_land_each_on_their_own_row() {
+    for (source, held) in SOURCES.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+        for (to, then) in [(1, 3), (3, 0)] {
+            let mut r = open();
+            let next = SOURCES[(source as usize + 1) % 3];
+            let click = [down(shelf(then)), up(shelf(then))];
+            let away = [down(FOLDER), up(FOLDER)];
+            let again = [carried(r.at(next), shelf(then)), vec![up(shelf(then))]].concat();
+            let files = files_at(shelf(then)).into_iter().chain([delivered(shelf(then))]).collect();
+            let own = on_row(source.item(), Some(to));
+            let other = |item| vec![own.clone(), on_row(item, Some(then))];
+            for (what, events, drops) in [
+                ("a click", click.to_vec(), vec![own.clone()]),
+                ("a tap", tap(shelf(then)).into(), vec![own.clone()]),
+                ("a click on the folder", away.to_vec(), vec![own.clone()]),
+                ("clicks", [click.to_vec(), away.to_vec(), click.to_vec()].concat(), vec![own.clone()]),
+                ("a drag", again.clone(), other(next.item())),
+                ("a click and a drag", [click.to_vec(), again].concat(), other(next.item())),
+                ("files", files, other(OTHER)),
+            ] {
+                let case = format!("{source:?} on row {to}, then {what} on row {then}, held before: {held}");
+                let mut batch = carried(r.at(source), shelf(to));
+                if held {
+                    r.each(0, std::mem::take(&mut batch), false);
+                }
+                batch.push(up(shelf(to)));
+                r.at_once(all([batch, events].concat()), false);
+                assert_eq!(r.drops(), drops, "{case}");
+                assert!(!r.dragging(), "{case}");
+            }
+        }
+    }
+}
+
+/// A drop is on the folder that was marked as it was let go. One that leads elsewhere by the time the app
+/// hears of it gets nothing, also when the platform drops what it had.
+fn a_drop_is_on_the_folder_that_was_marked() {
+    for (platforms, changes) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut r = open();
+        let (page, handle, host) = (r.page.clone(), r.handles[0], r.host.clone());
+        let lead = |cx: &mut gpui::App, to: &'static str| {
+            host.update(cx, |app| {
+                page.update(app, |page, cx| {
+                    page.leads = Some(to);
+                    cx.notify();
+                })
+            });
+        };
+        r.cx.update(|cx| lead(cx, "/here"));
+        r.settle();
+        r.each(0, carried(r.at(Source::Card), if platforms { OUTSIDE } else { FOLDER }), platforms);
+        if platforms {
+            r.each(0, vec![held((190., 140.)), held(FOLDER)], false);
+        }
+        assert!(r.dragging());
+        r.cx.update(|cx| {
+            cx.new(|_| ()).update(cx, |_, cx| {
+                if changes {
+                    lead(cx, "/there");
+                }
+                dispatch(cx, handle, if platforms { delivered(FOLDER) } else { up(FOLDER) }, false);
+            })
+        });
+        r.settle();
+        let drops: &[&str] = if changes { &[] } else { &["card"] };
+        assert_eq!(r.drops(), drops, "the platform's: {platforms}, changes: {changes}");
+    }
+}
+
+/// nd's frames wait for the app to hear of a release, and no longer.
+fn a_click_holds_no_frame_up() {
+    let mut r = open();
+    r.each(0, vec![down(FOLDER), up(FOLDER)], false);
+    assert!(!r.host.backend().waits_for_release());
 }
 
 /// A platform that names the last button that went down still has the first one held.
@@ -701,36 +854,129 @@ fn files_from_outside_end_a_press_that_was_never_let_go() {
     for source in SOURCES {
         let mut r = open();
         r.each(0, vec![down(r.at(source))], false);
-        let paths = || ExternalPaths([PathBuf::from("/tmp/other")].into_iter().collect());
-        let over = |at: At| PlatformInput::FileDrop(FileDropEvent::Pending { position: position(at) });
-        let entered = FileDropEvent::Entered { position: position((190., 140.)), paths: paths() };
-        let submit = FileDropEvent::Submit { position: position(FOLDER) };
-        let entered = PlatformInput::FileDrop(entered);
-        r.each(0, vec![entered.clone(), over(FOLDER), PlatformInput::FileDrop(submit)], false);
-        assert_eq!(r.drops(), ["/tmp/other"], "{source:?}");
+        r.each(0, files_at(FOLDER).into(), false);
+        assert!(r.phases.take().is_empty() && r.ends.take().is_empty(), "nothing of the app's drags: {source:?}");
+        assert!(!r.host.backend().carries_rows(), "{source:?}");
+        r.each(0, vec![delivered(FOLDER)], false);
+        assert_eq!(r.drops(), [OTHER], "{source:?}");
         assert!(!r.dragging(), "{source:?}");
-
-        // GPUI lets go of the files when a finger taps beside them, and so does the app.
-        r.each(0, vec![entered, over(FOLDER)], false);
-        r.each(0, tap(r.at(source)).into(), false);
-        assert!(!r.dragging(), "a tap beside the files: {source:?}");
         r.drags_again(source, "files from outside");
+    }
+}
+
+/// Files of another app drop once, when the platform says so, and only then. Nothing else drags
+/// meanwhile, not even from a finger that is down when they drop.
+fn files_from_outside_drop_only_when_the_platform_drops_them() {
+    for (source, at_once) in SOURCES.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+        for window in [0, 1] {
+            let case = format!("{source:?}, at once: {at_once}, window {window}");
+            let mut r = open();
+            let play = |r: &mut Rig, events: Vec<PlatformInput>| {
+                if at_once {
+                    r.at_once(events.into_iter().map(|e| (window, e)).collect(), false);
+                } else {
+                    r.each(window, events, false);
+                }
+            };
+            play(&mut r, files_at(FOLDER).into());
+            for (what, events) in beside(r.at(source)) {
+                play(&mut r, events);
+                assert!(r.drops().is_empty() && r.dragging(), "{what}: {case}");
+            }
+            play(&mut r, vec![delivered(FOLDER)]);
+            assert_eq!(r.drops(), [OTHER], "{case}");
+            assert!(!r.dragging(), "{case}");
+
+            play(&mut r, files_at(FOLDER).into());
+            let from = r.at(source);
+            play(&mut r, carried(from, FOLDER));
+            play(&mut r, vec![delivered(FOLDER)]);
+            assert_eq!(r.drops(), [OTHER], "beside a press: {case}");
+            play(&mut r, vec![up(FOLDER)]);
+            assert!(!r.dragging(), "{case}");
+            r.drags_again(source, &case);
+        }
+    }
+}
+
+/// The press that shut a menu, whose release no window saw, takes nothing from files that drop later.
+fn files_drop_after_a_menu_was_shut() {
+    let mut r = open();
+    r.each(0, vec![press(MouseButton::Right, FOLDER), release(MouseButton::Right, FOLDER)], false);
+    assert!(r.menu_open(0));
+    r.each(0, vec![down(r.at(Source::Card))], false);
+    assert!(!r.menu_open(0));
+    r.each(0, files_at(FOLDER).into_iter().chain([delivered(FOLDER)]).collect(), false);
+    assert_eq!(r.drops(), [OTHER]);
+    assert!(!r.dragging());
+}
+
+/// They are where the platform has them, whatever a finger or the pointer does in any window.
+fn files_from_outside_move_only_with_the_platform() {
+    for (over, other) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        for end in [FileDropEvent::Exited, FileDropEvent::Submit { position: position(FOLDER) }] {
+            let case = format!("over window {over}, input in {other}, {end:?}");
+            let mut r = open();
+            r.each(over, files_at(FOLDER).into(), false);
+            assert!(!r.keys.take().is_empty(), "{case}");
+            let [start, lift] = tap(shelf(1));
+            let mut swipe = start.clone();
+            if let PlatformInput::Touch(touch) = &mut swipe {
+                (touch.phase, touch.position) = (TouchPhase::Moved, position(shelf(3)));
+            }
+            let moves = [held(shelf(1)), moved(shelf(2), None), start, swipe, lift];
+            r.each(other, moves.into(), false);
+            assert!(r.keys.take().is_empty(), "the folder heard of it: {case}");
+            assert!(r.host.read(|app| app.drag_has_target()), "{case}");
+            let drops = if matches!(end, FileDropEvent::Exited) { vec![] } else { vec![OTHER] };
+            r.each(over, vec![PlatformInput::FileDrop(end)], false);
+            assert_eq!(r.drops(), drops, "{case}");
+            assert!(!r.dragging(), "{case}");
+            r.drags_again(Source::Card, &case);
+        }
+    }
+}
+
+/// A drag of the app's own that the platform has over another window of the app is files there.
+fn a_drag_the_platform_has_over_another_window_drops_when_it_says_so() {
+    for source in [Source::Card, Source::Row] {
+        let mut r = open();
+        r.each(0, carried(r.at(source), OUTSIDE), true);
+        r.each(1, files_at(FOLDER).into(), false);
+        for (what, events) in beside(r.at(source)) {
+            r.each(1, events, false);
+            assert!(r.drops().is_empty(), "{what}: {source:?}");
+        }
+        r.each(1, vec![delivered(FOLDER)], false);
+        assert_eq!(r.drops(), [OTHER], "{source:?}");
+        // The platform has yet to say that it is over.
+        r.each(0, carried(r.at(source), FOLDER), false);
+        r.each(0, vec![up(FOLDER), platform_done()], false);
+        assert_eq!(r.drops(), Vec::<String>::new(), "{source:?}");
+        assert!(!r.dragging(), "{source:?}");
+        r.drags_again(source, "dropped in another window");
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
     Down(Source),
-    /// On the folder, which drags nothing.
-    DownFolder,
+    /// On what drags nothing.
+    DownOn(Spot),
     Move(Spot, Held),
     Up(Spot),
     Middle(bool),
     /// A right click on the folder, which opens its menu.
     Menu,
-    Tap(Option<Source>),
+    Tap(Option<Source>, Spot),
     Escape,
+    /// Files of another app that pass.
     Files,
+    /// Files of another app that stay over the window.
+    FilesOver(Spot),
+    FilesLeave,
+    /// The platform drops what it has, be it files of another app or a drag of the app's own.
+    Delivered(Spot),
     PlatformDone,
     /// The first window becomes active, or the second.
     Focus(usize),
@@ -741,7 +987,19 @@ enum Spot {
     Near,
     Way,
     Folder,
+    Shelf(u32),
     Outside,
+}
+
+impl Spot {
+    /// What is logged of a drop of `item` here.
+    fn takes(self, item: &str) -> Option<String> {
+        match self {
+            Spot::Folder => Some(item.to_owned()),
+            Spot::Shelf(row) => Some(on_row(item, Some(row))),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -783,13 +1041,16 @@ struct Model {
     /// The platform was asked about this press's drag, which happens once.
     offered: bool,
     active: usize,
+    /// The window files of another app are over, and whether they were moved there with nothing
+    /// since. Those have to drop.
+    files: Option<(usize, bool)>,
 }
 
 /// What a step may drop.
 enum Drop {
     Nothing,
-    May(Source),
-    Must(Source),
+    May(String),
+    Must(String),
 }
 
 impl Model {
@@ -798,10 +1059,17 @@ impl Model {
             self.owner = Owner::Over;
         }
         self.plain = None;
+        self.disturb_files();
+    }
+
+    fn disturb_files(&mut self) {
+        if let Some((_, plain)) = &mut self.files {
+            *plain = false;
+        }
     }
 
     fn down(&mut self, window: usize, source: Option<Source>) {
-        if self.owner == Owner::Platform {
+        if self.owner == Owner::Platform || self.files.is_some() {
             self.stranger = true;
             self.plain = None;
             return;
@@ -811,17 +1079,36 @@ impl Model {
     }
 
     fn up(&mut self, window: usize, spot: Spot) -> Drop {
-        if std::mem::take(&mut self.stranger) {
+        if std::mem::take(&mut self.stranger) || self.owner == Owner::Platform {
+            self.plain = None;
             return Drop::Nothing;
         }
         let live = self.owner != Owner::Over && self.window == window;
         let plain = self.plain.take().is_some_and(|moves| moves >= 3);
-        if self.owner == Owner::App || live {
-            self.owner = Owner::Over;
+        self.owner = Owner::Over;
+        match self.source.filter(|_| live).and_then(|source| spot.takes(source.item())) {
+            Some(drop) if plain => Drop::Must(drop),
+            Some(drop) => Drop::May(drop),
+            None => Drop::Nothing,
         }
-        match self.source.filter(|_| live && spot == Spot::Folder) {
-            Some(source) if plain => Drop::Must(source),
-            Some(source) => Drop::May(source),
+    }
+
+    fn delivered(&mut self, window: usize, spot: Spot) -> Drop {
+        self.plain = None;
+        if let Some((over, plain)) = self.files.take() {
+            return match spot.takes(OTHER).filter(|_| over == window) {
+                Some(drop) if plain => Drop::Must(drop),
+                Some(drop) => Drop::May(drop),
+                None => Drop::Nothing,
+            };
+        }
+        if self.owner != Owner::Platform || self.window != window {
+            self.end();
+            return Drop::Nothing;
+        }
+        self.owner = Owner::Over;
+        match self.source.and_then(|source| spot.takes(source.item())) {
+            Some(drop) => Drop::May(drop),
             None => Drop::Nothing,
         }
     }
@@ -843,9 +1130,12 @@ impl Model {
             self.end();
         }
         let menu = menus[window];
+        if !matches!(step, Step::FilesOver(_) | Step::Delivered(_)) {
+            self.disturb_files();
+        }
         match step {
             Step::Down(source) => self.down(window, (!menu).then_some(source)),
-            Step::DownFolder => self.down(window, None),
+            Step::DownOn(_) => self.down(window, None),
             Step::Move(spot, held) => {
                 let seen = held == Held::Left || held == Held::Middle && self.middle;
                 if !seen {
@@ -864,17 +1154,24 @@ impl Model {
             }
             // The menu shows once the step is over.
             Step::Menu => self.plain = None,
-            Step::Tap(source) => {
+            Step::Tap(source, _) => {
                 self.down(window, source.filter(|_| !menu));
                 self.plain = None;
                 self.up(window, Spot::Near);
             }
             Step::Escape => self.end(),
             Step::Files => self.end(),
+            Step::FilesOver(_) => {
+                // The app gave up a drag that is still over it when Escape was pressed.
+                let still = self.files.is_none_or(|(_, plain)| plain);
+                self.end();
+                self.files = Some((window, still && !menu));
+            }
+            Step::FilesLeave => self.files = None,
+            Step::Delivered(spot) => return self.delivered(window, spot),
             Step::PlatformDone => {
                 if self.owner == Owner::Platform {
                     self.owner = Owner::Over;
-                    self.stranger = false;
                 }
                 self.plain = None;
             }
@@ -920,23 +1217,24 @@ fn sequence(seed: u64) -> Vec<Input> {
             inputs.push(Input { step, window, joined: batched && !dice.one_in(4), takes });
         };
         let source = SOURCES[dice.roll(3) as usize];
-        match dice.roll(24) {
+        let to = if dice.one_in(3) { Spot::Folder } else { Spot::Shelf(dice.roll(SHELF.into()) as u32) };
+        match dice.roll(30) {
             // Most of what the others end or complete has to be a drag.
             0..=5 => {
                 push(&mut dice, Step::Down(source));
-                for spot in [Spot::Near, Spot::Way, Spot::Folder] {
+                for spot in [Spot::Near, Spot::Way, to] {
                     push(&mut dice, Step::Move(spot, Held::Left));
                 }
             }
             6 => push(&mut dice, Step::Down(source)),
-            7 => push(&mut dice, Step::DownFolder),
-            8..=11 => push(&mut dice, Step::Up(Spot::Folder)),
+            7 => push(&mut dice, Step::DownOn(to)),
+            8..=11 => push(&mut dice, Step::Up(to)),
             12 => push(&mut dice, Step::Up(Spot::Outside)),
-            13 => push(&mut dice, Step::Move(Spot::Folder, Held::Left)),
+            13 => push(&mut dice, Step::Move(to, Held::Left)),
             14 | 15 => push(&mut dice, Step::Move(Spot::Outside, Held::Left)),
             16 => {
                 let held = [Held::Nothing, Held::Middle][dice.roll(2) as usize];
-                push(&mut dice, Step::Move(Spot::Folder, held));
+                push(&mut dice, Step::Move(to, held));
             }
             17 => {
                 let down = dice.one_in(2);
@@ -945,11 +1243,14 @@ fn sequence(seed: u64) -> Vec<Input> {
             18 => push(&mut dice, Step::Menu),
             19 => {
                 let on = dice.one_in(2).then_some(source);
-                push(&mut dice, Step::Tap(on));
+                push(&mut dice, Step::Tap(on, to));
             }
             20 => push(&mut dice, Step::Escape),
             21 => push(&mut dice, Step::Files),
             22 => push(&mut dice, Step::PlatformDone),
+            23..=25 => push(&mut dice, Step::FilesOver(to)),
+            26 => push(&mut dice, Step::FilesLeave),
+            27 | 28 => push(&mut dice, Step::Delivered(to)),
             _ => {
                 let to = dice.roll(2) as usize;
                 push(&mut dice, Step::Focus(to));
@@ -968,12 +1269,13 @@ impl Rig {
             Spot::Near => (174., 24.),
             Spot::Way => (190., 140.),
             Spot::Folder => FOLDER,
+            Spot::Shelf(row) => shelf(row),
             Spot::Outside => OUTSIDE,
         };
         let middle = MouseButton::Middle;
         match step {
             Step::Down(source) => vec![down(self.at(source))],
-            Step::DownFolder => vec![down(FOLDER)],
+            Step::DownOn(at) => vec![down(spot(at))],
             Step::Move(to, held) => {
                 let button = match held {
                     Held::Left => Some(MouseButton::Left),
@@ -986,9 +1288,12 @@ impl Rig {
             Step::Middle(true) => vec![press(middle, FOLDER)],
             Step::Middle(false) => vec![release(middle, FOLDER)],
             Step::Menu => vec![press(MouseButton::Right, FOLDER), release(MouseButton::Right, FOLDER)],
-            Step::Tap(on) => tap(on.map_or(FOLDER, |source| self.at(source))).into(),
+            Step::Tap(on, at) => tap(on.map_or(spot(at), |source| self.at(source))).into(),
             Step::Escape => vec![escape()],
             Step::Files => files_pass().into(),
+            Step::FilesOver(at) => files_at(spot(at)).into(),
+            Step::FilesLeave => vec![PlatformInput::FileDrop(FileDropEvent::Exited)],
+            Step::Delivered(at) => vec![delivered(spot(at))],
             Step::PlatformDone => vec![platform_done()],
             Step::Focus(_) => Vec::new(),
         }
@@ -997,29 +1302,22 @@ impl Rig {
     /// Plays the inputs from the first to the last that is `joined` to it, and checks what dropped.
     fn play(&mut self, model: &mut Model, inputs: &[Input]) -> Result<(), String> {
         let (mut must, mut may) = (Vec::new(), Vec::new());
-        let mut note = |step, drop| match drop {
-            // Of releases the app hears of at once, the last one's place counts for all, and a drop that
-            // was elsewhere is refused.
-            Drop::Nothing if matches!(step, Step::Up(_) | Step::Tap(_)) => must.clear(),
+        let mut note = |drop| match drop {
             Drop::Nothing => {}
-            Drop::May(source) => {
-                must.clear();
-                may.push(Some(source));
-            }
-            Drop::Must(source) => {
-                must.clear();
-                must.push(source.item().to_owned());
-                may.push(Some(source));
+            Drop::May(drop) => may.push(drop),
+            Drop::Must(drop) => {
+                must.push(drop.clone());
+                may.push(drop);
             }
         };
         if let [Input { step: Step::Focus(to), .. }] = inputs[..] {
-            note(inputs[0].step, model.step(inputs[0], [false; 2]));
+            note(model.step(inputs[0], [false; 2]));
             self.activate(to);
         } else {
             let events: Vec<_> = inputs.iter().map(|input| (*input, self.inputs(input.step))).collect();
             let (backend, handles, windows) = (self.host.backend().clone(), self.handles, self.windows);
             let queue = self.host.read(|app| app.events().clone());
-            let (mut wrong, mut files) = (None, false);
+            let mut wrong = None;
             // One that closes takes presses until the next draw.
             let painted = windows.map(|w| backend.menu_open(w));
             self.cx.update(|cx| {
@@ -1027,14 +1325,30 @@ impl Rig {
                     for (input, events) in events {
                         let (carried, menus) = (cx.has_active_drag(), windows.map(|w| backend.menu_open(w)));
                         // There is one drag at a time: files come in from outside when the app has none.
-                        if matches!(input.step, Step::Files) && (carried || model.owner == Owner::Platform) {
-                            continue;
+                        let mut input = input;
+                        match input.step {
+                            Step::Files if carried || model.owner == Owner::Platform => continue,
+                            Step::FilesOver(_)
+                                if model.files.is_none() && (carried || model.owner == Owner::Platform) =>
+                            {
+                                continue;
+                            }
+                            // Files are over one window, and leave or drop there.
+                            Step::FilesOver(_) | Step::FilesLeave | Step::Delivered(_) => {
+                                match (model.files, model.owner) {
+                                    (Some((over, _)), _) => input.window = over,
+                                    (None, Owner::Platform) => input.window = model.window,
+                                    (None, _) if matches!(input.step, Step::FilesOver(_)) => {}
+                                    // The platform has nothing.
+                                    _ => continue,
+                                }
+                            }
+                            _ => {}
                         }
-                        note(input.step, model.step(input, menus));
-                        // Files that pass in the same batch can end a drag that begins after them.
-                        files |= matches!(input.step, Step::Files);
-                        if painted[input.window] || files {
+                        note(model.step(input, menus));
+                        if painted[input.window] {
                             model.plain = None;
+                            model.disturb_files();
                         }
                         for event in events {
                             let before = queue.press_offered();
@@ -1055,14 +1369,15 @@ impl Rig {
             }
         }
         let drops = self.drops();
-        let mut left = may.into_iter().flatten().map(Source::item);
-        if !drops.iter().all(|item| left.any(|may| may == item)) {
+        let mut left = may.into_iter();
+        if !drops.iter().all(|item| left.any(|may| may == *item)) {
             return Err(format!("dropped {drops:?}, which the rule does not allow"));
         }
-        if must.iter().any(|item| !drops.contains(item)) {
+        let mut left = drops.iter();
+        if !must.iter().all(|item| left.any(|drop| drop == item)) {
             return Err(format!("dropped {drops:?}, not {must:?}"));
         }
-        if self.dragging() && model.owner == Owner::Over {
+        if self.dragging() && model.owner == Owner::Over && model.files.is_none() {
             return Err("a drag goes on whose press is over".into());
         }
         Ok(())
@@ -1095,6 +1410,9 @@ fn nothing_drops_outside_the_rule() {
             at += more + 1;
         }
         // Whatever it left, the next drag is an ordinary one.
+        if let Some((over, _)) = model.files {
+            r.each(over, vec![PlatformInput::FileDrop(FileDropEvent::Exited)], false);
+        }
         r.each(model.window, vec![up(OUTSIDE), platform_done(), release(MouseButton::Middle, FOLDER)], false);
         for window in [0, 1] {
             for _ in 0..3 {
@@ -1137,9 +1455,22 @@ fn main() {
         ),
         ("a_press_that_escape_ended_drags_nothing", a_press_that_escape_ended_drags_nothing),
         ("a_drag_and_the_next_click_at_once_drop_nothing", a_drag_and_the_next_click_at_once_drop_nothing),
+        ("drops_at_once_land_each_on_their_own_row", drops_at_once_land_each_on_their_own_row),
+        ("a_drop_is_on_the_folder_that_was_marked", a_drop_is_on_the_folder_that_was_marked),
+        ("a_click_holds_no_frame_up", a_click_holds_no_frame_up),
         ("a_second_button_leaves_a_held_drag_alone", a_second_button_leaves_a_held_drag_alone),
         ("rows_are_let_go_of_as_their_drag_ends", rows_are_let_go_of_as_their_drag_ends),
         ("files_from_outside_end_a_press_that_was_never_let_go", files_from_outside_end_a_press_that_was_never_let_go),
+        (
+            "files_from_outside_drop_only_when_the_platform_drops_them",
+            files_from_outside_drop_only_when_the_platform_drops_them,
+        ),
+        ("files_drop_after_a_menu_was_shut", files_drop_after_a_menu_was_shut),
+        ("files_from_outside_move_only_with_the_platform", files_from_outside_move_only_with_the_platform),
+        (
+            "a_drag_the_platform_has_over_another_window_drops_when_it_says_so",
+            a_drag_the_platform_has_over_another_window_drops_when_it_says_so,
+        ),
         ("files_of_an_old_press_stay_in_the_window", files_of_an_old_press_stay_in_the_window),
         ("nothing_drops_outside_the_rule", nothing_drops_outside_the_rule),
     ];

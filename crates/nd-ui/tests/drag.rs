@@ -16,6 +16,12 @@ use nd_ui::*;
 
 type Log = Rc<RefCell<Vec<String>>>;
 
+/// The screen showed this at the release that comes next.
+fn show_release(cx: &mut TestApp, shown: DropRelease) {
+    cx.backend_mut().set_drop_release(1, shown);
+    cx.drop_released(1);
+}
+
 struct Side {
     log: Log,
     name: &'static str,
@@ -957,7 +963,7 @@ fn a_release_lands_on_what_was_marked() {
             cx.backend_mut().set_drop_slot(rows, row("a2", 1));
             cx.frame();
             let release = DropRelease { marked: marked.map(|on| (rows, Some(row(on, 1)))), ..Default::default() };
-            cx.backend_mut().set_drop_release(release);
+            show_release(&mut cx, release);
             assert_eq!(cx.drag_released(w, to), marked.is_some(), "{marked:?} marked, a2 under {to:?}");
             assert_eq!(cx.drag_refused(), marked.is_none(), "a refused drop is no drop on the window");
             cx.drain_events();
@@ -982,7 +988,7 @@ fn a_release_lands_on_what_was_at_rest_under_the_pointer() {
                 marked: marked.map(|on| (rows, Some(row(on, 1)))),
                 ..Default::default()
             };
-            cx.backend_mut().set_drop_release(release);
+            show_release(&mut cx, release);
             let lands = over || marked.is_some();
             assert_eq!(cx.drag_released(w, STILL), lands);
             assert_eq!(cx.drag_refused(), !lands);
@@ -1004,7 +1010,7 @@ fn held_files_land_on_what_was_marked() {
         cx.await_external_drag(w, STILL, KeyModifiers::default());
         cx.backend_mut().set_drop_slot(rows, row("a2", 1));
         let release = DropRelease { marked: marked.map(|on| (rows, Some(row(on, 1)))), ..Default::default() };
-        cx.backend_mut().set_drop_release(release);
+        show_release(&mut cx, release);
         cx.hold_drop(w, STILL, KeyModifiers::default());
         cx.held_files(Some(DragItem::new(DragItem::FILES, "/a")), |_| panic!("not a drop on the window"));
         cx.drain_events();
@@ -1202,11 +1208,14 @@ fn a_release_misses_a_target_that_leads_elsewhere_now() {
             cx.drag_moved(w, at);
             let what = format!("drawn as {drawn:?}, now {name:?}, accepts: {accepts}, seen: {seen}");
             let place = (folder, None);
-            cx.backend_mut().set_drop_release(DropRelease {
-                seen: if seen { vec![place.clone()] } else { vec![] },
-                marked: (!seen).then_some(place),
-                painted: vec![painted(w, folder, DragItem::FILES, drawn)],
-            });
+            show_release(
+                &mut cx,
+                DropRelease {
+                    seen: if seen { vec![place.clone()] } else { vec![] },
+                    marked: (!seen).then_some(place),
+                    painted: vec![painted(w, folder, DragItem::FILES, drawn)],
+                },
+            );
             // A target that takes no files is not under the pointer for the drag, only marked.
             let lands = lands && (accepts || !seen);
             assert_eq!(cx.drag_released(w, at), lands, "{what}");
@@ -1240,13 +1249,13 @@ fn a_release_on_a_plain_target_goes_by_its_name() {
             let at = Point { x: 5., y: 50. };
             let painted = vec![painted(w, folder, DragItem::FILES, drawn)];
             if held {
-                cx.backend_mut().set_drop_release(DropRelease { painted, ..Default::default() });
+                show_release(&mut cx, DropRelease { painted, ..Default::default() });
                 cx.hold_drop(w, at, KeyModifiers::default());
                 cx.held_files(Some(DragItem::new(DragItem::FILES, "/f")), |_| panic!("no drop on the window either"));
             } else {
                 cx.begin_external_drag(w, DragItem::new(DragItem::FILES, "/f"));
                 cx.drag_moved(w, at);
-                cx.backend_mut().set_drop_release(DropRelease { painted, ..Default::default() });
+                show_release(&mut cx, DropRelease { painted, ..Default::default() });
                 assert_eq!(cx.drag_released(w, at), lands);
                 assert_eq!(cx.drag_refused(), !lands);
             }
@@ -1329,7 +1338,7 @@ fn a_name_takes_only_the_drops_on_its_own_target() {
         cx.drag_moved(w, at);
         let seen = if rests { vec![(nodes.1, None), (nodes.0, None)] } else { Vec::new() };
         let painted = shown.iter().map(shows).collect();
-        cx.backend_mut().set_drop_release(DropRelease { seen, painted, ..Default::default() });
+        show_release(&mut cx, DropRelease { seen, painted, ..Default::default() });
         let what = format!("zone {zone:?}, folder {folder:?}, {shown:?} shown, at {y}, at rest: {rests}");
         assert_eq!(cx.drag_released(w, at), lands, "{what}");
         assert_eq!(cx.drag_refused(), !lands, "{what}");
@@ -1425,7 +1434,7 @@ fn a_folder_let_go_on_itself_lands_in_what_it_lies_in() {
     drag(&mut cx, folder, GesturePhase::Began, 24., 20.);
     drag(&mut cx, folder, GesturePhase::Changed, 40., 50.);
     let painted = vec![painted(w, folder, "row", Some("folder")), painted(w, zone, "row", Some("zone"))];
-    cx.backend_mut().set_drop_release(DropRelease { painted, ..Default::default() });
+    show_release(&mut cx, DropRelease { painted, ..Default::default() });
     drag(&mut cx, folder, GesturePhase::Ended, 40., 50.);
     cx.drain_events();
     assert_eq!(take(&log), ["zone"]);
@@ -1455,7 +1464,7 @@ fn a_marked_target_that_turned_invisible_takes_no_drop() {
     cx.begin_external_drag(w, DragItem::new("row", "x"));
     cx.drag_moved(w, at);
     let painted = vec![painted(w, folder, "row", Some("folder")), painted(w, zone, "row", Some("zone"))];
-    cx.backend_mut().set_drop_release(DropRelease { marked: Some((folder, None)), painted, ..Default::default() });
+    show_release(&mut cx, DropRelease { marked: Some((folder, None)), painted, ..Default::default() });
     assert!(!cx.drag_released(w, at));
     assert!(cx.drag_refused());
     cx.drain_events();
@@ -1776,32 +1785,65 @@ fn a_source_drags_only_from_a_press_that_is_held() {
         let (mut cx, log, _, _, card) = over_folder(false);
         cx.cancel_drag();
         let queue = cx.events().clone();
-        queue.press_down(1);
-        queue.press_up(1);
+        queue.press_down(1, false);
+        queue.press_up(1, 1);
         queue.settle_press();
         report(&cx, card, gesture, GesturePhase::Began, ON_CARD);
         cx.drain_events();
         assert!(!cx.is_dragging(), "the button is up, gesture: {gesture}");
 
-        queue.press_down(1);
+        queue.press_down(1, false);
         report(&cx, card, gesture, GesturePhase::Began, ON_CARD);
         report(&cx, card, gesture, GesturePhase::Changed, ON_FOLDER);
-        queue.press_down(1);
-        queue.press_up(1);
+        queue.press_down(1, false);
+        queue.press_up(1, 1);
         report(&cx, card, gesture, GesturePhase::Ended, ON_FOLDER);
         cx.drain_events();
         assert!(!cx.is_dragging(), "gesture: {gesture}");
         assert!(take(&log).is_empty(), "the release is another press's, gesture: {gesture}");
 
         queue.settle_press();
-        queue.press_down(1);
+        queue.press_down(1, false);
         report(&cx, card, gesture, GesturePhase::Began, ON_CARD);
         report(&cx, card, gesture, GesturePhase::Changed, ON_FOLDER);
-        queue.press_up(1);
+        queue.press_up(1, 1);
         report(&cx, card, gesture, GesturePhase::Ended, ON_FOLDER);
         cx.drain_events();
         assert_eq!(take(&log).len(), 1, "gesture: {gesture}");
     }
+}
+
+/// What the screen showed at a release counts for the drag of that press alone, however many releases
+/// the app hears of at once.
+#[test]
+fn a_release_counts_for_its_own_press() {
+    let (mut cx, log, w, _, card) = over_folder(false);
+    let folder = node_in(&cx, w, "folder");
+    let on_folder = || DropRelease { marked: Some((folder, None)), ..Default::default() };
+    cx.cancel_drag();
+    let queue = cx.events().clone();
+    queue.press_down(1, false);
+    let report = |phase, at| {
+        let (item, modifiers) = (DragItem::new("note", "card"), KeyModifiers::default());
+        queue.emitter(card).emit(DragSource { item, phase, at: DragPoint::Window(at), native: false, modifiers });
+    };
+    report(GesturePhase::Began, ON_CARD);
+    report(GesturePhase::Changed, ON_FOLDER);
+    queue.press_up(1, 1);
+    report(GesturePhase::Ended, ON_CARD);
+    queue.press_down(1, false);
+    queue.press_up(1, 2);
+    cx.backend_mut().set_drop_release(1, on_folder());
+    cx.backend_mut().set_drop_release(2, DropRelease::default());
+    cx.drain_events();
+    assert_eq!(take(&log).len(), 1, "the click's release is another one");
+
+    cx.backend_mut().set_drop_release(2, on_folder());
+    cx.begin_external_drag(w, DragItem::new("note", "/a"));
+    cx.drag_moved(w, ON_CARD);
+    assert!(!cx.drag_released(w, ON_CARD), "nothing told of the release of this drag");
+    cx.drain_events();
+    assert!(take(&log).is_empty());
 }
 
 /// A cover on a page, which is invisible until it is `shown`.

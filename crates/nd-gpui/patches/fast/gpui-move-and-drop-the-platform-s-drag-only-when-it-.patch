@@ -1,0 +1,122 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/app.rs b/crates/nd-gpui/vendor/gpui-fast/src/app.rs
+index 913fc313..e6380997 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/app.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/app.rs
+@@ -3056,6 +3056,17 @@ impl App {
+         }
+     }
+ 
++    /// Whether the active drag is the platform's: files of another app, or a drag of this one that the
++    /// platform took over and that is back in its window.
++    pub fn has_platform_drag(&self) -> bool {
++        self.active_drag.as_ref().is_some_and(|active| {
++            active.value.is::<crate::ExternalPaths>()
++                || self.platform_owned_drag.as_ref().is_some_and(|drag| {
++                    matches!(&drag.state, PlatformOwnedDragState::RestoredInSourceWindow)
++                })
++        })
++    }
++
+     pub(crate) fn hand_active_drag_to_platform(&mut self, source_window: WindowId) -> bool {
+         let Some(drag) = self.active_drag.take() else {
+             return false;
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs b/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs
+index fd732efe..77909be1 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs
+@@ -369,6 +369,7 @@ impl Interactivity {
+                 if phase == DispatchPhase::Capture
+                     && let Some(drag) = &cx.active_drag
+                     && drag.value.as_ref().type_id() == TypeId::of::<T>()
++                    && window.event_is_of_active_drag(cx)
+                 {
+                     (listener)(
+                         &DragMoveEvent {
+@@ -3032,6 +3033,7 @@ impl Interactivity {
+                 move |_: &MouseUpEvent, phase, window, cx| {
+                     if let Some(drag) = &cx.active_drag
+                         && phase == DispatchPhase::Bubble
++                        && window.event_is_of_active_drag(cx)
+                         && hitbox.is_hovered(window)
+                     {
+                         let drag_state_type = drag.value.as_ref().type_id();
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/window.rs b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+index 21b5b290..781cfdad 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+@@ -1403,6 +1403,7 @@ pub struct Window {
+     prompt: Option<RenderablePromptHandle>,
+     pub(crate) client_inset: Option<Pixels>,
+     file_drop_modifiers: Modifiers,
++    platform_drag_event: bool,
+     client_titlebar_height: Pixels,
+     /// The hitbox that has captured the pointer, if any.
+     /// While captured, mouse events route to this hitbox regardless of hit testing.
+@@ -2562,6 +2563,7 @@ impl Window {
+             prompt: None,
+             client_inset: None,
+             file_drop_modifiers: Modifiers::default(),
++            platform_drag_event: false,
+             client_titlebar_height: px(0.),
+             image_cache_stack: Vec::new(),
+             captured_hitbox: None,
+@@ -6394,6 +6396,7 @@ impl Window {
+                             external_payload_source: None,
+                         });
+                     }
++                    self.platform_drag_event = true;
+                     PlatformInput::MouseMove(MouseMoveEvent {
+                         position,
+                         pressed_button: Some(MouseButton::Left),
+@@ -6402,6 +6405,7 @@ impl Window {
+                 }
+                 FileDropEvent::Pending { position } => {
+                     self.mouse_position = position;
++                    self.platform_drag_event = true;
+                     PlatformInput::MouseMove(MouseMoveEvent {
+                         position,
+                         pressed_button: Some(MouseButton::Left),
+@@ -6416,6 +6420,7 @@ impl Window {
+                         self.platform_window.settle_file_drop(drag.is_some());
+                     }
+                     self.mouse_position = position;
++                    self.platform_drag_event = true;
+                     PlatformInput::MouseUp(MouseUpEvent {
+                         button: MouseButton::Left,
+                         position,
+@@ -6491,6 +6496,7 @@ impl Window {
+         let native_target = crate::fast::composition::event_target(self, &event);
+         if let Some(any_mouse_event) = event.mouse_event() {
+             self.dispatch_mouse_event(any_mouse_event, cx);
++            self.platform_drag_event = false;
+         } else if let Some(any_key_event) = event.keyboard_event() {
+             self.dispatch_key_event(any_key_event, cx);
+         } else if let Some(touch_event) = event.touch_event() {
+@@ -6744,6 +6750,18 @@ impl Window {
+         frame.hit_test(self.mouse_position)
+     }
+ 
++    /// Whether the mouse event being dispatched is the platform moving or dropping its drag here
++    /// ([`FileDropEvent`]), and no button's, finger's or pointer's.
++    pub fn is_platform_drag_event(&self) -> bool {
++        self.platform_drag_event
++    }
++
++    /// Whether the mouse event being dispatched moves or drops the active drag. The platform's own drag
++    /// stays where it is when a finger moves or a button goes up during it.
++    pub(crate) fn event_is_of_active_drag(&self, cx: &App) -> bool {
++        self.platform_drag_event || !cx.has_platform_drag()
++    }
++
+     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
+         let hit_test = self.pointer_hit_test(&self.rendered_frame);
+         if hit_test != self.mouse_hit_test {
+@@ -6788,7 +6806,7 @@ impl Window {
+                 // If this was a mouse move event, redraw the window so that the
+                 // active drag can follow the mouse cursor.
+                 self.refresh();
+-            } else if event.is::<MouseUpEvent>() {
++            } else if event.is::<MouseUpEvent>() && self.event_is_of_active_drag(cx) {
+                 // If this was a mouse up event, cancel the active drag and redraw
+                 // the window.
+                 cx.active_drag = None;

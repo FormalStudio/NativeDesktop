@@ -214,6 +214,14 @@ and the one it moves to.
   button with `press_down` and the calls beside it on `EventQueue` (`nd_ui::press`), or only
   `press_lost`, and report a window that lost focus with `App::window_deactivated`.
 
+- On GPUI backends files of another app, and a drag that the platform carries, move and drop only when
+  the platform says so. A tap or another mouse button while files were over a folder dropped them there,
+  before the other app had let go. Files dropped right after a press had closed a menu were lost.
+
+- On GPUI backends a drop goes to the row its own release was on. When the app was busy and a click came
+  right after the release, the drop could go to the row that was clicked. `EventQueue::press_up` and
+  `Backend::take_drop_release` take a number that tells the releases apart.
+
 - Files dragged over a target on macOS whose `drop_action` is a move show a move, no longer a copy.
 
 - A file's name in a notification can no longer put a link or an image in it on Linux. The body and the

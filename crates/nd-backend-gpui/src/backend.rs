@@ -107,7 +107,7 @@ pub(crate) struct ExternalDrag {
     pub active: bool,
     /// The latest move not yet handed to the app. Every window's root sees each move; the last
     /// to write it is the topmost.
-    pub moved: Option<(WindowId, nd_core::Point, nd_ui::KeyModifiers)>,
+    pub moved: Rc<Cell<Option<(WindowId, nd_core::Point, nd_ui::KeyModifiers)>>>,
     /// The window the pointer was last over, where a release drops.
     pub over: Option<WindowId>,
     pub paths: Vec<std::path::PathBuf>,
@@ -162,6 +162,8 @@ pub struct GpuiBackend {
     pub(crate) files_left_out: Rc<Cell<usize>>,
     /// Whether the files dropped on a window were taken, for the app they come from.
     pub(crate) settled_drops: Rc<RefCell<Vec<(WindowId, bool)>>>,
+    /// The last release, or 0.
+    pub(crate) release_number: Rc<Cell<u64>>,
     /// What a drop where the drag is does, and what its window was last told.
     pub(crate) drop_action: Rc<Cell<Option<(WindowId, nd_ui::DropAction)>>>,
     pub(crate) told_action: Rc<Cell<Option<(WindowId, nd_ui::DropAction)>>>,
@@ -276,6 +278,7 @@ impl GpuiBackend {
             held_at: Rc::default(),
             files_left_out: Rc::default(),
             settled_drops: Rc::default(),
+            release_number: Rc::default(),
             drop_action: Rc::default(),
             told_action: Rc::default(),
             menu_bar: Rc::default(),
@@ -331,6 +334,13 @@ impl GpuiBackend {
     /// For services answering from a browser or OS callback (a picked file, a clipboard read).
     pub fn defer(&self, f: impl FnOnce(&mut App) + 'static) {
         self.deferred.borrow_mut().push(Box::new(f));
+        self.wake();
+    }
+
+    /// [`defer`](Self::defer), but in turn with what the widgets reported: a drag from outside that
+    /// follows one of the app's own, or comes before it.
+    pub(crate) fn in_turn(&self, f: impl FnOnce(&mut App) + 'static) {
+        self.events().push_app(f);
         self.wake();
     }
 
@@ -568,10 +578,6 @@ impl GpuiBackend {
     }
 
     /// Whether nothing waits for the next pump to run it.
-    pub(crate) fn nothing_deferred(&self) -> bool {
-        self.deferred.borrow().is_empty()
-    }
-
     /// Puts back input for the next pump, ahead of what came since.
     pub(crate) fn put_back(&self, mut events: Vec<(WindowId, gpui::PlatformInput)>) {
         let mut state = self.state.borrow_mut();
@@ -979,8 +985,8 @@ impl Backend for GpuiBackend {
             .is_some_and(|s| s.under_layer(gpui::point(gpui::px(at.x), gpui::px(at.y))))
     }
 
-    fn take_drop_release(&mut self) -> Option<DropRelease> {
-        let released = self.laid.borrow_mut().release.take()?;
+    fn take_drop_release(&mut self, release: u64) -> Option<DropRelease> {
+        let released = self.laid.borrow_mut().releases.remove(&release)?;
         Some(DropRelease {
             seen: released.seen.into_iter().filter_map(|place| self.drop_place(place)).collect(),
             marked: released.marked.and_then(|place| self.drop_place(place)),
@@ -1325,10 +1331,11 @@ impl GpuiBackend {
     }
 
     /// The button of a drag went up at `at` in `window`: what the screen shows there is what the drop
-    /// is on, however late nd hears of it.
+    /// is on, however late nd hears of it. Every window's root in a canvas says so of the one release.
     pub(crate) fn drop_released(&self, window: WindowId, at: nd_core::Point) {
         let released = self.shown_at(window, at);
-        self.laid.borrow_mut().release = Some(released);
+        let release = self.release_number.get();
+        self.laid.borrow_mut().releases.insert(release, released);
         self.wake();
     }
 

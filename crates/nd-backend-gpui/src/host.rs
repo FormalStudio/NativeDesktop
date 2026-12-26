@@ -92,7 +92,7 @@ impl Render for NdView {
                 let handles = crate::window_handle::applies(host.backend.state.borrow().theme.window_theme(id).preset);
                 div()
                     .size_full()
-                    .child(crate::press::listener(&host.backend))
+                    .child(crate::press::listener(&host.backend, id))
                     .when(handles, |d| d.child(crate::window_handle::listen(&host, id)))
                     .child(content)
                     .into_any_element()
@@ -686,9 +686,7 @@ impl Inner {
                 .collect();
             app.drain_events();
             // A release nothing dragged was a click.
-            if self.backend.nothing_deferred() {
-                self.backend.laid.borrow_mut().release = None;
-            }
+            self.backend.laid.borrow_mut().releases.clear();
             if !app.is_dragging() {
                 self.backend.clear_drop_marks();
             }
@@ -1556,7 +1554,7 @@ impl Inner {
                         app.drag_stale();
                     }
                     // The flag stays for the frame that comes after the release.
-                    let waits = laid.release.is_some();
+                    let waits = !laid.releases.is_empty();
                     if waits && laid.moved {
                         window.request_animation_frame();
                     }
@@ -1801,8 +1799,8 @@ impl Inner {
                 unclaimed.platform_focus.borrow_mut().push((id, None));
                 wake(cx);
             })
-            .capture_any_mouse_up(move |_, _, cx| {
-                if backend.take_swallow(id) {
+            .capture_any_mouse_up(move |_, window, cx| {
+                if !window.is_platform_drag_event() && backend.take_swallow(id) {
                     cx.stop_propagation();
                 }
             })
@@ -1822,16 +1820,16 @@ impl Inner {
                     file_item(&external.paths, entering.files_left_out.get())
                 });
                 external.over = Some(id);
-                if external.moved.replace((id, at, modifiers)).is_some() {
+                let moves = external.moved.clone();
+                if moves.replace(Some((id, at, modifiers))).is_some() {
                     return;
                 }
                 drop(external);
-                let moves = entering.external_drag.clone();
-                entering.defer(move |app| {
+                entering.in_turn(move |app| {
                     if let Some(item) = entered {
                         app.begin_external_drag(id, item);
                     }
-                    let Some((window, at, modifiers)) = moves.borrow_mut().moved.take() else { return };
+                    let Some((window, at, modifiers)) = moves.take() else { return };
                     app.set_drag_modifiers(modifiers);
                     app.drag_moved(window, at);
                 });
@@ -2206,16 +2204,16 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                         if external.active && external.over == Some(id) {
                             *external = Default::default();
                             drop(external);
-                            held.defer(|app| app.cancel_drag());
+                            held.in_turn(|app| app.cancel_drag());
                         }
                     }
                     gpui::FileDropEvent::LeftOut(count) => held.files_left_out.set(*count),
-                    gpui::FileDropEvent::Awaited(None) => held.defer(|app| app.forget_awaited_drag()),
+                    gpui::FileDropEvent::Awaited(None) => held.in_turn(|app| app.forget_awaited_drag()),
                     gpui::FileDropEvent::Awaited(Some((position, modifiers))) if bounds.contains(position) => {
                         let (at, modifiers) = (point_of(*position), crate::gestures::key_modifiers(modifiers));
                         held.held_at.set(Some((id, at)));
                         let topmost = held.held_at.clone();
-                        held.defer(move |app| {
+                        held.in_turn(move |app| {
                             if topmost.get().is_none_or(|(window, _)| window == id) {
                                 app.await_external_drag(id, at, modifiers);
                             }
@@ -2226,9 +2224,11 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                         let (at, modifiers) = (point_of(*position), crate::gestures::key_modifiers(modifiers));
                         held.held_at.set(Some((id, at)));
                         held.drop_released(id, at);
+                        let release = held.release_number.get();
                         let topmost = held.held_at.clone();
-                        held.defer(move |app| {
+                        held.in_turn(move |app| {
                             if topmost.get().is_none_or(|(window, _)| window == id) {
+                                app.drop_released(release);
                                 app.hold_drop(id, at, modifiers);
                             }
                         });
@@ -2238,7 +2238,7 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                         let paths = paths.as_ref().map(|p| p.paths().to_vec());
                         let files = paths.as_deref().map(|paths| file_item(paths, held.files_left_out.get()));
                         let listener = held.state.borrow().file_drop_listener.clone();
-                        held.defer(move |app| {
+                        held.in_turn(move |app| {
                             app.held_files(files, move |_| {
                                 if let Some((f, paths)) = listener.zip(paths.filter(|p| !p.is_empty())) {
                                     f(window, paths, (at.x, at.y));
@@ -2249,14 +2249,14 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                     _ => {}
                 }
             });
-            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, _| {
                 if phase != gpui::DispatchPhase::Capture {
                     return;
                 }
                 if event.button == gpui::MouseButton::Left {
                     backend.drop_released(id, point_of(event.position));
                 }
-                if !cx.has_active_drag() || !backend.external_drag.borrow().active {
+                if !window.is_platform_drag_event() || !backend.external_drag.borrow().active {
                     return;
                 }
                 let external = std::mem::take(&mut *backend.external_drag.borrow_mut());
@@ -2266,11 +2266,13 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                 let at = point_of(event.position);
                 let listener = backend.state.borrow().file_drop_listener.clone();
                 let settled = backend.settled_drops.clone();
-                backend.defer(move |app| {
+                let release = backend.release_number.get();
+                backend.in_turn(move |app| {
                     app.set_drag_modifiers(modifiers);
-                    if let Some((w, p, _)) = external.moved {
+                    if let Some((w, p, _)) = external.moved.take() {
                         app.drag_moved(w, p);
                     }
+                    app.drop_released(release);
                     if app.drag_released(window, at) || app.drag_refused() {
                         return;
                     }

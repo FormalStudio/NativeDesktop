@@ -85,9 +85,9 @@ pub(crate) struct Layouts {
     pub outline_shown: Option<(NodeId, Shown)>,
     /// What takes drops, for the next paint.
     pub targets: HashMap<NodeId, Rc<DropTarget>>,
-    /// What the screen showed at the release of a drag that nd has yet to hear of. No frame of nd's
+    /// What the screen showed at the releases, by number, that nd has yet to hear of. No frame of nd's
     /// runs until then: it would scroll, open or replace what the drop is on.
-    pub release: Option<Released>,
+    pub releases: HashMap<u64, Released>,
     /// Windows whose tree changed since their last paint.
     pub unpainted: HashSet<WindowId>,
     /// Where each node was last painted.
@@ -179,7 +179,7 @@ impl Rest {
     }
 }
 
-/// See [`Layouts::release`].
+/// See [`Layouts::releases`].
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Released {
     /// The places under the pointer at rest, as painted.
@@ -366,7 +366,7 @@ impl gpui::Element for Tracked {
         let (x, y) = ((origin.x - parent.x).as_f32(), (origin.y - parent.y).as_f32());
         let frame = Rect::new(x, y, rect.size.width, rect.size.height);
         // While nd runs no frame the glide cannot start, and the node waits where it was.
-        let waits = laid.release.is_some();
+        let waits = !laid.releases.is_empty();
         let before = laid.nodes.get(&self.node).filter(|l| l.glides).map(|l| {
             let laid = gpui::point(px(l.frame.origin.x), px(l.frame.origin.y));
             l.held.filter(|_| waits).unwrap_or(laid)

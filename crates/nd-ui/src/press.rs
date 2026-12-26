@@ -5,6 +5,9 @@
 //! and an own drag drops only on the release of the press it began with. Whatever else happens to
 //! the press ends it: another press, a move without the button, a release in another window, the
 //! loss of focus, a menu that takes the input. The end is queued behind what the press did before.
+//!
+//! A drag that the platform has, of this app or another, is no press's. It drops when the platform
+//! says so ([`EventQueue::platform_dropped`]), whatever buttons and fingers do meanwhile.
 
 use std::collections::VecDeque;
 
@@ -33,7 +36,7 @@ enum Owner {
     Over,
 }
 
-/// A press made while the platform has the drag of the one before.
+/// A press made while the platform has a drag. Nothing drags from it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Stranger {
     #[default]
@@ -101,12 +104,13 @@ impl Press {
         }
     }
 
-    fn down(&mut self, window: u64, events: &mut Events) {
+    fn down(&mut self, window: u64, platforms: bool, events: &mut Events) {
         self.lose(events);
-        if self.owner == Owner::Handed {
+        if platforms || self.owner == Owner::Handed {
             self.stranger = Stranger::Held;
             return;
         }
+        self.stranger = Stranger::None;
         self.number += 1;
         self.window = window;
         self.owner = Owner::Held;
@@ -120,15 +124,17 @@ impl Press {
         }
     }
 
-    fn up(&mut self, window: u64, events: &mut Events) {
+    fn up(&mut self, window: u64, release: u64, events: &mut Events) {
         self.settle(events);
-        if self.stranger == Stranger::Held {
+        if self.stranger == Stranger::Held || self.owner == Owner::Handed {
             self.stranger = Stranger::Released;
             return;
         }
         match self.owner {
-            // A drag the platform brings back drops with a release in its own window.
-            Owner::Held | Owner::Offered | Owner::Handed if self.window == window => self.owner = Owner::Released,
+            Owner::Held | Owner::Offered if self.window == window => {
+                self.owner = Owner::Released;
+                events.push_back(Queued::Released { press: PressId(self.number), release });
+            }
             _ => self.lose(events),
         }
     }
@@ -157,9 +163,10 @@ impl EventQueue {
         });
     }
 
-    /// The primary button went down in `window`, before anything there hears of it.
-    pub fn press_down(&self, window: u64) {
-        self.press(|p, events| p.down(window, events));
+    /// The primary button went down in `window`, before anything there hears of it. `platforms` when
+    /// the drag that is over the window is the platform's.
+    pub fn press_down(&self, window: u64, platforms: bool) {
+        self.press(|p, events| p.down(window, platforms, events));
     }
 
     /// The pointer moved with `held` down, before anything in the window hears of it.
@@ -167,10 +174,11 @@ impl EventQueue {
         self.press(|p, events| p.moved(held, events));
     }
 
-    /// The primary button went up in `window`, before anything there hears of it.
-    /// [`settle_press`](Self::settle_press) follows once all of it has.
-    pub fn press_up(&self, window: u64) {
-        self.press(|p, events| p.up(window, events));
+    /// The primary button went up in `window`, before anything there hears of it. `release` is the
+    /// number by which [`Backend::take_drop_release`](crate::backend::Backend::take_drop_release) knows
+    /// what the screen showed then. [`settle_press`](Self::settle_press) follows once all of it has.
+    pub fn press_up(&self, window: u64, release: u64) {
+        self.press(|p, events| p.up(window, release, events));
     }
 
     /// Another button went down or up.
@@ -220,13 +228,26 @@ impl EventQueue {
         });
     }
 
+    /// The platform dropped its drag at `at` of `to`, in the platform window `window`, before anything
+    /// there hears of it. One of the app's own that is back where it began drops there. Nothing that is
+    /// pressed does. `release` is as in [`press_up`](Self::press_up).
+    pub fn platform_dropped(&self, window: u64, to: WindowId, at: Point, modifiers: KeyModifiers, release: u64) {
+        self.press(|p, events| {
+            p.lose(events);
+            if p.owner == Owner::Handed && p.window == window {
+                let press = p.close();
+                events.push_back(Queued::Released { press, release });
+                events.push_back(Queued::PlatformDrop { press, window: to, at, modifiers });
+            }
+        });
+    }
+
     /// The platform's drag is over, with the pointer last seen at `at` in the window it began in. An own
     /// drag that did not drop ends there.
     pub fn platform_drag_over(&self, at: Point) {
         self.press(|p, events| {
             p.settle(events);
             if p.owner == Owner::Handed {
-                p.stranger = Stranger::None;
                 events.push_back(Queued::PlatformDragOver(p.close(), at));
             }
         });

@@ -292,6 +292,8 @@ pub struct App {
     /// The drag and drop running now.
     pub(crate) drag: Option<crate::drag::Session>,
     pub(crate) held_drop: Option<crate::drag::HeldDrop>,
+    /// The last release heard of, and the press it was of.
+    pub(crate) release: Option<(Option<crate::press::PressId>, u64)>,
     /// The last release was on a target, which did not get it.
     pub(crate) release_refused: bool,
     /// The answer to another app's drop, for the target that hears of it now.
@@ -346,6 +348,7 @@ impl App {
             motion: crate::animation::MotionTokens::default(),
             drag: None,
             held_drop: None,
+            release: None,
             release_refused: false,
             drop_answer: None,
             external_drags: 0,
@@ -1245,12 +1248,25 @@ impl App {
                     self.carry_drag(window, at, modifiers, released);
                     continue;
                 }
+                crate::events::Queued::Released { press, release } => {
+                    self.release = Some((Some(press), release));
+                    continue;
+                }
                 crate::events::Queued::PressOver(press) => {
                     self.press_over(press, None);
                     continue;
                 }
+                crate::events::Queued::PlatformDrop { press, window, at, modifiers } => {
+                    self.platform_dropped(press, window, at, modifiers);
+                    continue;
+                }
                 crate::events::Queued::PlatformDragOver(press, at) => {
                     self.press_over(press, Some(at));
+                    continue;
+                }
+                crate::events::Queued::App(call) => {
+                    call(self);
+                    self.flush_effects();
                     continue;
                 }
                 crate::events::Queued::Call(window_id, call) => {

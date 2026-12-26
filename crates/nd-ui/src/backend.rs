@@ -424,9 +424,10 @@ pub trait Backend: Any {
         None
     }
 
-    /// What was marked on screen as the button of the drag being released went up, once. `None`
+    /// What was marked on screen at the release that [`App::drop_released`] or
+    /// [`EventQueue::press_up`](crate::events::EventQueue::press_up) gave this number, once. `None`
     /// where the release arrives with nothing drawn since, and is resolved where the pointer is.
-    fn take_drop_release(&mut self) -> Option<DropRelease> {
+    fn take_drop_release(&mut self, _release: u64) -> Option<DropRelease> {
         None
     }
 

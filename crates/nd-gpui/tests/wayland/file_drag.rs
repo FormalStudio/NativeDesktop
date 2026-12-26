@@ -20,8 +20,9 @@ use forging_bus::{ForgingBus, STRANGER, bus_answers, member, refuses, returns};
 use harness::{alone, app, run, sleep, until};
 use nd_gpui::gpui::{
     App, AppContext as _, AsyncApp, Bounds, Context, DispatchPhase, Empty, ExternalDragPayload, ExternalPaths,
-    FileDragPaths, FileDropAction, FileDropEvent, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, WindowBounds, WindowOptions, canvas, div, px, rgb, size,
+    FileDragPaths, FileDropAction, FileDropEvent, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, ParentElement as _, PlatformInput, Render, StatefulInteractiveElement as _,
+    Styled as _, Window, WindowBounds, WindowHandle, WindowOptions, canvas, div, point, px, rgb, size,
 };
 use wayland_server::protocol::wl_data_device_manager::DndAction;
 
@@ -118,6 +119,62 @@ fn a_target_that_moves_says_so_under_control() {
     });
 }
 
+/// A press and a release in the middle of a window, as a finger or a button makes them.
+fn click(window: &mut Window, cx: &mut App) {
+    let (button, position, modifiers) = (MouseButton::Left, point(px(150.), px(100.)), Modifiers::default());
+    let down = MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false };
+    window.dispatch_event(PlatformInput::MouseDown(down), cx);
+    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);
+}
+
+fn files(window: &mut Window, event: FileDropEvent, cx: &mut App) {
+    window.dispatch_event(PlatformInput::FileDrop(event), cx);
+}
+
+#[test]
+fn files_over_a_window_drop_only_as_the_platform_drops_them() {
+    app("files_over_a_window_drop_only_as_the_platform_drops_them", async |compositor, cx| {
+        let target = Target::default();
+        let view = target.clone();
+        let window = cx.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| view))).expect("a window");
+        until(cx, "the first picture", || (1..200).any(|id| compositor.surface(id).pictures > 0)).await;
+        let position = point(px(150.), px(100.));
+        let paths = ExternalPaths([PathBuf::from("/tmp/a")].into_iter().collect());
+        let over = |_: &mut Target, window: &mut Window, cx: &mut Context<Target>| {
+            files(window, FileDropEvent::Entered { position, paths }, cx);
+            click(window, cx);
+            assert!(cx.has_platform_drag());
+        };
+        window.update(cx, over).expect("the window is open");
+        assert_eq!(target.drops.get(), 0);
+        window
+            .update(cx, |_, window, cx| {
+                files(window, FileDropEvent::Submit { position }, cx);
+                assert!(!cx.has_active_drag());
+            })
+            .expect("the window is open");
+        assert_eq!(target.drops.get(), 1);
+    });
+}
+
+#[test]
+fn a_drag_that_comes_back_drops_only_as_the_platform_drops_it() {
+    app("a_drag_that_comes_back_drops_only_as_the_platform_drops_it", async |compositor, cx| {
+        let window = drag_out(&compositor, cx, "/tmp/a", false).await;
+        let position = point(px(150.), px(100.));
+        window
+            .update(cx, |_, window, cx| {
+                assert!(!cx.has_platform_drag(), "it is outside");
+                files(window, FileDropEvent::Entered { position, paths: ExternalPaths::default() }, cx);
+                click(window, cx);
+                assert!(cx.has_platform_drag());
+                files(window, FileDropEvent::Submit { position }, cx);
+                assert!(!cx.has_active_drag());
+            })
+            .expect("the window is open");
+    });
+}
+
 /// A file that can be dragged out of the window.
 struct Source {
     path: PathBuf,
@@ -139,7 +196,7 @@ impl Render for Source {
 }
 
 /// Drags the file at `path` out of a window.
-async fn drag_out(compositor: &Compositor, cx: &mut AsyncApp, path: &str, allows_moves: bool) {
+async fn drag_out(compositor: &Compositor, cx: &mut AsyncApp, path: &str, allows_moves: bool) -> WindowHandle<Source> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
             origin: Default::default(),
@@ -148,7 +205,8 @@ async fn drag_out(compositor: &Compositor, cx: &mut AsyncApp, path: &str, allows
         titlebar: None,
         ..Default::default()
     };
-    cx.update(|cx| cx.open_window(options, |_, cx| cx.new(|_| Source { path: path.into(), allows_moves })))
+    let window = cx
+        .update(|cx| cx.open_window(options, |_, cx| cx.new(|_| Source { path: path.into(), allows_moves })))
         .expect("a window");
     until(cx, "a picture", || (1..400).any(|id| compositor.surface(id).pictures > 0)).await;
     compositor.hold(500, 100., 100.);
@@ -158,6 +216,7 @@ async fn drag_out(compositor: &Compositor, cx: &mut AsyncApp, path: &str, allows
     assert_eq!(compositor.given(), [], "still inside");
     compositor.point(-40., 100.);
     until(cx, "a drag out", || !compositor.given().is_empty()).await;
+    window
 }
 
 #[test]

@@ -28,13 +28,25 @@ pub(crate) enum Queued {
     /// With the press it came from, unless that is over.
     Event(NativeEvent, Option<PressId>),
     Call(WindowId, Delivery),
+    App(Box<dyn FnOnce(&mut App)>),
     Pointer {
         window: WindowId,
         at: Point,
         modifiers: nd_gesture::KeyModifiers,
         released: bool,
     },
+    /// The button of `press` went up, and what comes from it next is of this release.
+    Released {
+        press: PressId,
+        release: u64,
+    },
     PressOver(PressId),
+    PlatformDrop {
+        press: PressId,
+        window: WindowId,
+        at: Point,
+        modifiers: nd_gesture::KeyModifiers,
+    },
     /// With where the pointer was, in the window it began in.
     PlatformDragOver(PressId, Point),
 }
@@ -88,6 +100,11 @@ impl EventQueue {
         if queue.programmatic == 0 {
             queue.events.push_back(Queued::Call(window, call));
         }
+    }
+
+    /// Queues `call` in turn with what the widgets report.
+    pub fn push_app(&self, call: impl FnOnce(&mut App) + 'static) {
+        self.0.borrow_mut().events.push_back(Queued::App(Box::new(call)));
     }
 
     pub(crate) fn pop(&self) -> Option<Queued> {

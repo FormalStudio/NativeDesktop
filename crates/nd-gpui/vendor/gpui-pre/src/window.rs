@@ -1378,6 +1378,7 @@ pub struct Window {
     prompt: Option<RenderablePromptHandle>,
     pub(crate) client_inset: Option<Pixels>,
     file_drop_modifiers: Modifiers,
+    platform_drag_event: bool,
     client_titlebar_height: Pixels,
     /// The hitbox that has captured the pointer, if any.
     /// While captured, mouse events route to this hitbox regardless of hit testing.
@@ -2531,6 +2532,7 @@ impl Window {
             prompt: None,
             client_inset: None,
             file_drop_modifiers: Modifiers::default(),
+            platform_drag_event: false,
             client_titlebar_height: px(0.),
             image_cache_stack: Vec::new(),
             captured_hitbox: None,
@@ -6435,6 +6437,7 @@ impl Window {
                             external_payload_source: None,
                         });
                     }
+                    self.platform_drag_event = true;
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
                         pressed_button: Some(MouseButton::Left),
@@ -6443,6 +6446,7 @@ impl Window {
                 }
                 FileDropEvent::Pending { position } => {
                     self.mouse_position = position;
+                    self.platform_drag_event = true;
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
                         pressed_button: Some(MouseButton::Left),
@@ -6457,6 +6461,7 @@ impl Window {
                         self.platform_window.settle_file_drop(drag.is_some());
                     }
                     self.mouse_position = position;
+                    self.platform_drag_event = true;
                     PlatformInput::MouseUp(MouseUpEvent {
                         button: MouseButton::Left,
                         position,
@@ -6529,6 +6534,7 @@ impl Window {
 
         if let Some(any_mouse_event) = event.mouse_event() {
             self.dispatch_mouse_event(any_mouse_event, cx);
+            self.platform_drag_event = false;
         } else if let Some(any_key_event) = event.keyboard_event() {
             self.dispatch_key_event(any_key_event, cx);
         } else if let Some(touch_event) = event.touch_event() {
@@ -6775,6 +6781,18 @@ impl Window {
         frame.hit_test(self.mouse_position)
     }
 
+    /// Whether the mouse event being dispatched is the platform moving or dropping its drag here
+    /// ([`FileDropEvent`]), and no button's, finger's or pointer's.
+    pub fn is_platform_drag_event(&self) -> bool {
+        self.platform_drag_event
+    }
+
+    /// Whether the mouse event being dispatched moves or drops the active drag. The platform's own drag
+    /// stays where it is when a finger moves or a button goes up during it.
+    pub(crate) fn event_is_of_active_drag(&self, cx: &App) -> bool {
+        self.platform_drag_event || !cx.has_platform_drag()
+    }
+
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
         let hit_test = self.pointer_hit_test(&self.rendered_frame);
         if hit_test != self.mouse_hit_test {
@@ -6819,7 +6837,7 @@ impl Window {
                 // If this was a mouse move event, redraw the window so that the
                 // active drag can follow the mouse cursor.
                 self.refresh();
-            } else if event.is::<MouseUpEvent>() {
+            } else if event.is::<MouseUpEvent>() && self.event_is_of_active_drag(cx) {
                 // If this was a mouse up event, cancel the active drag and redraw
                 // the window.
                 cx.active_drag = None;

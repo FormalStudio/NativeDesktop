@@ -55,7 +55,7 @@ pub struct TestBackend {
     outlined: Option<NodeId>,
     drop_action: Option<crate::DropAction>,
     slots: HashMap<NodeId, crate::DropSlot>,
-    release: Option<crate::backend::DropRelease>,
+    releases: HashMap<u64, crate::backend::DropRelease>,
     agreed: Option<crate::DropAction>,
     drag_stale: bool,
     drag_scrolls: bool,
@@ -92,7 +92,7 @@ impl TestBackend {
             outlined: None,
             drop_action: None,
             slots: HashMap::new(),
-            release: None,
+            releases: Default::default(),
             agreed: None,
             drag_stale: false,
             drag_scrolls: false,
@@ -132,9 +132,9 @@ impl TestBackend {
         self.drag_stale = true;
     }
 
-    /// What the screen showed as the button of the drag goes up.
-    pub fn set_drop_release(&mut self, release: crate::backend::DropRelease) {
-        self.release = Some(release);
+    /// What the screen showed at the release with this number.
+    pub fn set_drop_release(&mut self, release: u64, shown: crate::backend::DropRelease) {
+        self.releases.insert(release, shown);
     }
 
     /// What the app that files are dragged from agreed to.
@@ -538,8 +538,8 @@ impl Backend for TestBackend {
         at.and_then(|_| self.slots.get(&node).cloned())
     }
 
-    fn take_drop_release(&mut self) -> Option<crate::backend::DropRelease> {
-        self.release.take()
+    fn take_drop_release(&mut self, release: u64) -> Option<crate::backend::DropRelease> {
+        self.releases.remove(&release)
     }
 
     fn take_drag_stale(&mut self) -> bool {

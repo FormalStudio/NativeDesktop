@@ -582,8 +582,6 @@ impl App {
     /// A drag from outside the app (files from a file manager) entered `window`. Targets that
     /// accept `item.kind` see it as any drag; [`DragEnded`] goes to the window's root.
     pub fn begin_external_drag(&mut self, window: WindowId, item: DragItem) {
-        // An own drag can have been let go right before, and still has to drop.
-        self.drain_events();
         let Some(root) = self.windows.get(&window).and_then(|w| w.tree.as_ref()).map(|t| t.root_node()) else {
             return;
         };
@@ -819,6 +817,14 @@ impl App {
         self.drag.as_ref().filter(|s| !s.native).and_then(|s| s.press)
     }
 
+    /// The platform dropped the drag that grew from `press`.
+    pub(crate) fn platform_dropped(&mut self, press: PressId, window: WindowId, at: Point, modifiers: KeyModifiers) {
+        if self.drag_press() == Some(press) {
+            self.set_drag_modifiers(modifiers);
+            self.drag_released(window, at);
+        }
+    }
+
     /// `press` is over, and with it a drag that grew from it and has not dropped by now.
     /// `platforms` is where the pointer was when the platform's drag ended, if it had this one.
     pub(crate) fn press_over(&mut self, press: PressId, platforms: Option<Point>) {
@@ -856,10 +862,24 @@ impl App {
         }
     }
 
+    /// The drop that comes right after is of `release`, a number
+    /// [`Backend::take_drop_release`](crate::backend::Backend::take_drop_release) knows. The releases of
+    /// presses come with the events that they are of.
+    pub fn drop_released(&mut self, release: u64) {
+        self.release = Some((None, release));
+    }
+
+    /// What the screen showed at the release that the drop is of. Another press's says nothing of it.
+    fn take_release(&mut self) -> Option<DropRelease> {
+        let (press, release) = self.release.take()?;
+        let own = press.is_none_or(|press| self.drag_press() == Some(press));
+        own.then(|| self.backend.take_drop_release(release)).flatten()
+    }
+
     /// Files from another app were let go at `at` in `window`, and are not known yet: what is
     /// under the pointer now is what they land on. [`App::held_files`] follows.
     pub fn hold_drop(&mut self, window: WindowId, at: Point, modifiers: KeyModifiers) {
-        let release = self.backend.take_drop_release();
+        let release = self.take_release();
         self.await_external_drag(window, at, modifiers);
         let unseen = self.drag.as_ref().is_some_and(|s| s.unnamed && s.unseen > 0);
         self.forget_awaited_drag();
@@ -968,7 +988,7 @@ impl App {
     /// The pointer of the running drag was released at `at` in `window`'s coordinates. Returns
     /// whether a target took it.
     pub fn drag_released(&mut self, window: WindowId, at: Point) -> bool {
-        let release = self.backend.take_drop_release();
+        let release = self.take_release();
         self.drag_moved(window, at);
         let refused = self.settle_release(release);
         self.release_refused = refused;

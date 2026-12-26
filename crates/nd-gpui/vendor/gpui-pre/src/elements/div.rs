@@ -368,6 +368,7 @@ impl Interactivity {
                 if phase == DispatchPhase::Capture
                     && let Some(drag) = &cx.active_drag
                     && drag.value.as_ref().type_id() == TypeId::of::<T>()
+                    && window.event_is_of_active_drag(cx)
                 {
                     (listener)(
                         &DragMoveEvent {
@@ -2996,6 +2997,7 @@ impl Interactivity {
                 move |_: &MouseUpEvent, phase, window, cx| {
                     if let Some(drag) = &cx.active_drag
                         && phase == DispatchPhase::Bubble
+                        && window.event_is_of_active_drag(cx)
                         && hitbox.is_hovered(window)
                     {
                         let drag_state_type = drag.value.as_ref().type_id();

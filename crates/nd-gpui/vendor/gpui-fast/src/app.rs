@@ -3056,6 +3056,17 @@ impl App {
         }
     }
 
+    /// Whether the active drag is the platform's: files of another app, or a drag of this one that the
+    /// platform took over and that is back in its window.
+    pub fn has_platform_drag(&self) -> bool {
+        self.active_drag.as_ref().is_some_and(|active| {
+            active.value.is::<crate::ExternalPaths>()
+                || self.platform_owned_drag.as_ref().is_some_and(|drag| {
+                    matches!(&drag.state, PlatformOwnedDragState::RestoredInSourceWindow)
+                })
+        })
+    }
+
     pub(crate) fn hand_active_drag_to_platform(&mut self, source_window: WindowId) -> bool {
         let Some(drag) = self.active_drag.take() else {
             return false;
