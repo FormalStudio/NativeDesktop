@@ -73,6 +73,63 @@ impl Line {
         Ok(line)
     }
 
+    /// Tells the app that this helper is ready, and goes on over a line of its own. A process that the
+    /// app's `main` started in the helper has the one before, and would keep it from ending with the
+    /// helper.
+    #[cfg(target_os = "linux")]
+    pub fn say_ready(self) -> io::Result<Self> {
+        let (line, theirs) = Self::pair()?;
+        let theirs = theirs.0.as_raw_fd();
+        pass(|message| {
+            // SAFETY: `pass` made room for one descriptor.
+            unsafe {
+                let part = libc::CMSG_FIRSTHDR(message);
+                (*part).cmsg_level = libc::SOL_SOCKET;
+                (*part).cmsg_type = libc::SCM_RIGHTS;
+                (*part).cmsg_len = libc::CMSG_LEN(size_of::<RawFd>() as u32) as _;
+                libc::CMSG_DATA(part).cast::<RawFd>().write_unaligned(theirs);
+                libc::sendmsg(self.socket.as_raw_fd(), message, SEND)
+            }
+        })?;
+        Ok(line)
+    }
+
+    /// Waits for the helper's [`Line::say_ready`] and returns the line it goes on over.
+    #[cfg(target_os = "linux")]
+    pub fn until_ready(self) -> io::Result<Self> {
+        let mut theirs = None;
+        let said = pass(|message| {
+            // SAFETY: `message` holds what the call filled in, a descriptor of this process now.
+            unsafe {
+                let said = libc::recvmsg(self.socket.as_raw_fd(), message, libc::MSG_CMSG_CLOEXEC);
+                let part = libc::CMSG_FIRSTHDR(message);
+                if said > 0 && !part.is_null() && (*part).cmsg_type == libc::SCM_RIGHTS {
+                    theirs = Some(OwnedFd::from_raw_fd(libc::CMSG_DATA(part).cast::<RawFd>().read_unaligned()));
+                }
+                said
+            }
+        })?;
+        if said == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let theirs = above_stdio(theirs.ok_or(io::ErrorKind::InvalidData)?)?;
+        Self::new(theirs.into())
+    }
+
+    /// Goes on over the same line. macOS may drop a socket on its way to another process, and a dump
+    /// there does not stop the app, which gives a helper up by itself.
+    #[cfg(target_os = "macos")]
+    pub fn say_ready(self) -> io::Result<Self> {
+        (&self).write_all(&[1])?;
+        Ok(self)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn until_ready(self) -> io::Result<Self> {
+        (&self).read_exact(&mut [0])?;
+        Ok(self)
+    }
+
     fn new(socket: UnixStream) -> io::Result<Self> {
         Ok(Self { identity: identity(socket.as_raw_fd())?, socket })
     }
@@ -131,6 +188,34 @@ impl Theirs {
             })
         };
         Ok(())
+    }
+}
+
+/// Has `call` move one byte with room for a descriptor beside it, again when a signal came first.
+#[cfg(target_os = "linux")]
+fn pass(mut call: impl FnMut(&mut libc::msghdr) -> isize) -> io::Result<usize> {
+    loop {
+        let mut byte = [1u8];
+        let mut bytes = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: byte.len() };
+        // The kernel's headers in it have the alignment of a `usize`.
+        let mut beside = [0usize; 8];
+        // SAFETY: takes no pointer.
+        let room = unsafe { libc::CMSG_SPACE(size_of::<RawFd>() as u32) };
+        assert!(room as usize <= size_of_val(&beside));
+        // SAFETY: all zeros is an empty message.
+        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+        message.msg_iov = &mut bytes;
+        message.msg_iovlen = 1;
+        message.msg_control = beside.as_mut_ptr().cast();
+        message.msg_controllen = room as _;
+        let moved = call(&mut message);
+        if moved >= 0 {
+            return Ok(moved as usize);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
 }
 

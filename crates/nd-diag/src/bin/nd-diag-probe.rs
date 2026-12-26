@@ -63,6 +63,13 @@ fn begin(what: &str) {
         }
         #[cfg(unix)]
         reuse if reuse.starts_with("reuse ") => take_over_descriptors(&reuse["reuse ".len()..]),
+        // It has every descriptor that is not closed for it, and lives on without this process.
+        #[cfg(unix)]
+        "child" => {
+            use std::process::{Command, Stdio};
+            let null = Stdio::null;
+            std::mem::forget(Command::new("sleep").arg("20").stdin(null()).stdout(null()).stderr(null()).spawn());
+        }
         #[cfg(target_os = "linux")]
         "no-pidfd" => refuse(libc::SYS_pidfd_open, libc::ENOSYS),
         // SAFETY: the set is on this stack.
@@ -145,7 +152,7 @@ fn crash() {
 }
 
 /// On the stack of the thread that calls it.
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 #[allow(unconditional_recursion)]
 fn overflow(depth: u64) -> u64 {
     std::hint::black_box(overflow(std::hint::black_box(depth) + 1)) + depth
@@ -154,8 +161,10 @@ fn overflow(depth: u64) -> u64 {
 fn act(diag: &nd_diag::Diag, what: &str) {
     match what {
         "crash" => crash(),
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         "overflow" => println!("{}", overflow(0)),
+        #[cfg(unix)]
+        "overflow a thread" => println!("{:?}", std::thread::spawn(|| overflow(0)).join()),
         "report" => println!("{}", report(diag)),
         // A dump of so many takes long enough to be caught at it.
         "threads" => {
