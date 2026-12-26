@@ -310,29 +310,35 @@ struct Late {
     log: Log,
     source: ImageSource,
     on_screen: bool,
+    /// The sides of the places beside it that show the same picture and stay.
+    stay: Vec<f32>,
 }
 
 impl Render for Late {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let (loaded, failed) = (self.log.clone(), self.log.clone());
-        div().size_full().children(self.on_screen.then(|| {
+        let place = |side: f32, of: &str| {
+            let (loaded, failed) = (self.log.clone(), self.log.clone());
+            let (yes, no) = (format!("{of}loaded"), format!("{of}failed"));
             image(self.source.clone())
-                .size(px(64.))
-                .on_load(move |_: &ImageLoaded, _, _| loaded.borrow_mut().push("loaded".into()))
-                .on_error(move |_: &ImageFailed, _, _| failed.borrow_mut().push("failed".into()))
-        }))
+                .size(px(side))
+                .on_load(move |_: &ImageLoaded, _, _| loaded.borrow_mut().push(yes.clone()))
+                .on_error(move |_: &ImageFailed, _, _| failed.borrow_mut().push(no.clone()))
+        };
+        let stay = self.stay.iter().map(|side| place(*side, &format!("{side} ")));
+        div().size_full().children(stay).children(self.on_screen.then(|| place(64., "")))
     }
 }
 
-/// Opens [`Late`], once its picture has failed.
-fn open_late(source: ImageSource) -> (Rig, nd_ui::Entity<Late>) {
+/// Opens [`Late`], once its picture has failed in every place.
+fn open_late(source: ImageSource, stay: Vec<f32>) -> (Rig, nd_ui::Entity<Late>) {
     let mut cx = headless();
     let log: Log = Rc::default();
-    let late = Late { log: log.clone(), source, on_screen: true };
+    let places = stay.len() + 1;
+    let late = Late { log: log.clone(), source, on_screen: true, stay };
     let (mut window, mut view) = (None, None);
     let host = cx.update(|cx| {
         GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
-            let options = WindowOptions::main("late").size(size(px(100.), px(100.)));
+            let options = WindowOptions::main("late").size(size(px(300.), px(400.)));
             let handle = app.open_window(options, |_, cx| {
                 let entity = cx.new(|_| late);
                 view = Some(entity.clone());
@@ -342,7 +348,7 @@ fn open_late(source: ImageSource) -> (Rig, nd_ui::Entity<Late>) {
         })
     });
     let mut rig = Rig { cx, host, window: window.expect("window"), log, view: Rc::default() };
-    rig.settle_until("the failure", |r| !r.log.borrow().is_empty());
+    rig.settle_until("the failure", |r| r.log.borrow().len() == places);
     (rig, view.expect("view"))
 }
 
@@ -907,7 +913,7 @@ mod media {
     pub fn a_picture_that_failed_is_asked_for_again() {
         let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("late.png");
         let _ = std::fs::remove_file(&path);
-        let (mut rig, _) = open_late(ImageSource::path(&path));
+        let (mut rig, _) = open_late(ImageSource::path(&path), Vec::new());
         std::fs::write(&path, png(8, 8, [0, 255, 0], [0, 255, 0])).expect("png");
         rig.settle_until("the picture", |r| {
             r.cx.advance_clock(Duration::from_millis(100));
@@ -916,31 +922,62 @@ mod media {
         assert_eq!(*rig.log.borrow(), ["failed", "loaded"]);
     }
 
-    /// Its server hangs up twice, after which it is left alone for four seconds. The clock of the
-    /// window stands still, so nothing but its return asks for it.
+    /// The clock of the window runs ahead of the pipeline's, so the place asks before its wait is over.
+    pub fn a_place_that_stays_does_not_cut_a_wait_short() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let url = format!("http://{}/a.png", server.local_addr().expect("a port"));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for line in server.incoming() {
+                drop(line);
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let (mut rig, _) = open_late(ImageSource::url(url), Vec::new());
+        rig.settle_until("the second fetch", |r| {
+            r.cx.advance_clock(Duration::from_millis(100));
+            asked.load(Ordering::SeqCst) == 2
+        });
+        // The third one is four seconds away.
+        let second = std::time::Instant::now();
+        while second.elapsed() < Duration::from_millis(2500) {
+            rig.cx.advance_clock(Duration::from_secs(1));
+            rig.settle();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    /// Its server hangs up twice on each size, after which it is left alone for four seconds. The
+    /// clock of the window stands still, so nothing but its return asks for it, and the places that
+    /// stay on screen, one of its size and one larger, show it only if they hear of that.
     pub fn a_picture_that_was_not_answered_is_fetched_when_it_comes_back_on_screen() {
         use std::io::{Read, Write};
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         // The downloads of an earlier run stay in the cache.
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("a time").as_nanos();
         let url = format!("http://{}/{now}.png", server.local_addr().expect("a port"));
         let asked = Arc::new(AtomicUsize::new(0));
-        let count = asked.clone();
+        let is_up = Arc::new(AtomicBool::new(false));
+        let (count, answers) = (asked.clone(), is_up.clone());
         std::thread::spawn(move || {
             for line in server.incoming() {
                 let mut line = line.expect("a connection");
                 let _ = line.read(&mut [0; 4096]);
-                if count.fetch_add(1, Ordering::SeqCst) >= 2 {
+                count.fetch_add(1, Ordering::SeqCst);
+                if answers.load(Ordering::SeqCst) {
                     let _ = line.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
                     let _ = line.write_all(&png(8, 8, [0, 255, 0], [0, 255, 0]));
                 }
             }
         });
-        let (mut rig, view) = open_late(ImageSource::url(url));
-        rig.settle_until("the second fetch", |r| {
+        let (mut rig, view) = open_late(ImageSource::url(url), vec![64., 200.]);
+        rig.settle_until("the second fetch of both sizes", |r| {
             r.cx.advance_clock(Duration::from_millis(100));
-            asked.load(Ordering::SeqCst) == 2
+            asked.load(Ordering::SeqCst) == 4
         });
         let show = |rig: &mut Rig, on_screen: bool| {
             rig.cx.update(|cx| {
@@ -955,9 +992,12 @@ mod media {
         };
         show(&mut rig, false);
         std::thread::sleep(Duration::from_secs(2));
-        assert_eq!(asked.load(Ordering::SeqCst), 2);
+        assert_eq!(asked.load(Ordering::SeqCst), 4);
+        is_up.store(true, Ordering::SeqCst);
         show(&mut rig, true);
-        rig.settle_until("the picture", |r| r.log.borrow().iter().any(|l| l == "loaded"));
+        for place in ["loaded", "64 loaded", "200 loaded"] {
+            rig.settle_until(place, |r| r.log.borrow().iter().any(|l| l == place));
+        }
     }
 
     pub fn image_placeholder_has_its_final_size_and_loads_once() {
@@ -1350,6 +1390,7 @@ fn main() {
             media::an_image_view_zooms_about_the_pointer_and_pans,
         ),
         ("media::a_picture_that_failed_is_asked_for_again", media::a_picture_that_failed_is_asked_for_again),
+        ("media::a_place_that_stays_does_not_cut_a_wait_short", media::a_place_that_stays_does_not_cut_a_wait_short),
         (
             "media::a_picture_that_was_not_answered_is_fetched_when_it_comes_back_on_screen",
             media::a_picture_that_was_not_answered_is_fetched_when_it_comes_back_on_screen,
