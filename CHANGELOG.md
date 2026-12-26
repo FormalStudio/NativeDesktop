@@ -8,6 +8,9 @@ and the one it moves to.
 - `System::activities()` shows work that goes on, such as a copy or a timer, outside the app's
   windows. On Linux it uses Dwerg's live activities, Plasma's jobs, or the dock's progress bar with
   a notification at the end. Other systems answer `Unsupported` (`docs/content/guides/live-activities.md`).
+- `nd::system::set_font_smoothing` draws letters on Linux a little darker, with the method of
+  Clearstem: `Natural` for most screens, `Oled` for bright text on black. `Standard` stays the
+  default and draws as before. The environment variable `CLEARSTEM_MODE` sets it for a whole session.
 - `WindowOptions::private()` and `App::set_window_private` keep a window out of screen shares and
   recordings on Windows, and answer `CapturePrivacy::Unsupported` elsewhere. `private = true` under
   `[app]` does it for a whole app on Dwerg.
