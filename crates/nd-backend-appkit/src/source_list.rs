@@ -120,6 +120,8 @@ pub(crate) struct Shared {
     row_menus: Cell<bool>,
     /// The app's editor (`SourceTree::editor`), laid over the editing row's title.
     editor: RefCell<Option<Retained<NSView>>>,
+    /// AppKit's dragging session from this outline runs.
+    dragging: Cell<bool>,
 }
 
 impl Shared {
@@ -253,6 +255,7 @@ define_class!(
             // failure to animate back from.
             session.setAnimatesToStartingPositionsOnCancelOrFail(false);
             let shared = &self.ivars().shared;
+            shared.dragging.set(true);
             let item = {
                 let data = shared.data.borrow();
                 items.firstObject().and_then(|o| data.node_index(Some(&o))).and_then(|i| data.drag_item(i))
@@ -266,6 +269,8 @@ define_class!(
         #[unsafe(method(outlineView:draggingSession:endedAtPoint:operation:))]
         fn drag_ended(&self, outline: &NSOutlineView, _session: &NSDraggingSession, point: NSPoint, _op: NSDragOperation) {
             let shared = &self.ivars().shared;
+            shared.dragging.set(false);
+            crate::events::drag_over();
             let item = DragItem::new(shared.data.borrow().drag_kind.clone().unwrap_or_default(), "");
             let at = DragPoint::Screen(screen_point(MainThreadMarker::from(outline), point));
             shared.report(DragSource { item, phase: GesturePhase::Ended, at, native: true, modifiers: Default::default() });
@@ -1036,6 +1041,16 @@ pub(crate) struct SourceTreeNative {
     autoscroll: Rc<RefCell<Option<Retained<NSTimer>>>>,
 }
 
+impl Drop for SourceTreeNative {
+    fn drop(&mut self) {
+        if self.source.ivars().shared.dragging.get() {
+            // The outline first: it holds its rows' objects unretained.
+            let held = (self.outline.clone(), self.source.clone(), std::mem::take(&mut self.retired));
+            crate::events::after_drag(move || drop(held));
+        }
+    }
+}
+
 /// Scrolls `outline` when `p` (its coordinates) is within [`AUTOSCROLL_EDGE`] of the visible
 /// rows' top or bottom, faster the closer it is. False when `p` is clear of both edges.
 fn edge_scroll(outline: &NSOutlineView, p: NSPoint) -> bool {
@@ -1061,6 +1076,7 @@ impl SourceTreeNative {
             programmatic: Cell::new(false),
             row_menus: Cell::new(props.row_menus),
             editor: RefCell::default(),
+            dragging: Cell::new(false),
         });
         let outline: Retained<NSOutlineView> = Retained::into_super(NdOutlineView::new(mtm, shared.clone()));
         outline.setStyle(NSTableViewStyle::SourceList);

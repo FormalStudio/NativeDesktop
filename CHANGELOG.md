@@ -183,6 +183,9 @@ and the one it moves to.
   pointer is still, so it no longer shows a move for what will be a copy. Backends report the key with
   `App::drag_keys_changed`.
 
+- A row dragged out of an AppKit list or source list that goes during the drag (a folder sprang open)
+  ends its drag where it is let go. It went on until the next press.
+
 - A drag of the app's own ends when its button goes up, wherever the pointer is, and when its window
   loses focus or closes. One let go outside the window after a folder sprang open went on, and the next
   click dropped the files on what was clicked. Backends end one with `App::own_drag` and

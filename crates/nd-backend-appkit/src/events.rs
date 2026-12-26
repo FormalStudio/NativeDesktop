@@ -52,6 +52,25 @@ pub(crate) fn defer(f: impl FnOnce() + 'static) {
     unsafe { NSRunLoop::mainRunLoop().performInModes_block(&modes, &block) };
 }
 
+thread_local! {
+    static AFTER_DRAG: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` once AppKit's running row drag has ended. A list that goes during a drag from it is held
+/// in `f`: the dragging session reports its end only to the view it began in.
+pub(crate) fn after_drag(f: impl FnOnce() + 'static) {
+    if let Some(earlier) = AFTER_DRAG.replace(Some(Box::new(f))) {
+        earlier();
+    }
+}
+
+/// The list's own callback reports the end, so what [`after_drag`] holds goes on a later turn.
+pub(crate) fn drag_over() {
+    if let Some(f) = AFTER_DRAG.take() {
+        defer(f);
+    }
+}
+
 /// Runs `f` once, `seconds` from now, on the main run loop in common modes. Invalidating the
 /// returned timer cancels it.
 pub(crate) fn after(seconds: f64, f: impl FnOnce() + 'static) -> objc2::rc::Retained<objc2_foundation::NSTimer> {

@@ -143,6 +143,8 @@ pub struct Shared {
     /// Rows drag as this kind ([`nd_virtual::List::drag_rows`]), each with its id.
     drag_kind: RefCell<Option<SharedString>>,
     drag_ids: RefCell<HashMap<RowId, SharedString>>,
+    /// AppKit's dragging session from this table runs.
+    dragging: Cell<bool>,
     /// The press NSTableView is tracking on a list whose rows drag.
     press: RefCell<Option<Press>>,
 }
@@ -179,6 +181,7 @@ impl Shared {
             selection: Cell::new(props.selection),
             drag_kind: RefCell::new(props.drag_kind.clone()),
             drag_ids: RefCell::new(props.drag_ids.clone()),
+            dragging: Cell::new(false),
             press: RefCell::default(),
         }
     }
@@ -413,6 +416,7 @@ define_class!(
         #[unsafe(method(tableView:draggingSession:willBeginAtPoint:forRowIndexes:))]
         fn drag_began(&self, _table: &NSTableView, _session: &NSDraggingSession, point: NSPoint, rows: &NSIndexSet) {
             let shared = &self.ivars().shared;
+            shared.dragging.set(true);
             let Some(kind) = shared.drag_kind.borrow().clone() else { return };
             let ids: Vec<SharedString> = {
                 let (snap, drag_ids) = (shared.snap.borrow(), shared.drag_ids.borrow());
@@ -430,6 +434,8 @@ define_class!(
         fn drag_ended(&self, table: &NSTableView, _session: &NSDraggingSession, point: NSPoint, _op: NSDragOperation) {
             settle_hovers(table);
             let shared = &self.ivars().shared;
+            shared.dragging.set(false);
+            crate::events::drag_over();
             let Some(kind) = shared.drag_kind.borrow().clone() else { return };
             shared.report_drag(DragItem::new(kind, ""), GesturePhase::Ended, point);
         }
@@ -1301,10 +1307,19 @@ fn place_clip(scroll: &NSScrollView, shared: &Shared, handle: &ListHandle) {
 
 impl Drop for TableNative {
     fn drop(&mut self) {
-        unsafe {
-            NSNotificationCenter::defaultCenter().removeObserver(&self.source);
-            self.table.setDataSource(None);
-            self.table.setDelegate(None);
+        unsafe { NSNotificationCenter::defaultCenter().removeObserver(&self.source) };
+        let (table, source) = (self.table.clone(), self.source.clone());
+        let part = move || {
+            unsafe {
+                table.setDataSource(None);
+                table.setDelegate(None);
+            }
+            drop(source);
+        };
+        if self.shared.dragging.get() {
+            crate::events::after_drag(part);
+        } else {
+            part();
         }
     }
 }
