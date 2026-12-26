@@ -98,6 +98,10 @@ stays until the user dismisses it, the action works, or another item comes.
 `reload` reads the current item's file again after it changed. The old content stays until the new
 content is ready.
 
+An app that can tell one state of a file from another says which one an item is with
+`Item::version(n)`. What was read belongs to that version alone. An item beside the current one is
+read again too when `set_items` gives it another.
+
 ## The desktop's own preview
 
 `nd::system::quick_look(window, items, index, cx)` shows files in the preview that the system has, so
