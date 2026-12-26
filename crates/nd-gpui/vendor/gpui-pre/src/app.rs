@@ -1019,7 +1019,12 @@ impl App {
         let synced_animation_epoch = background_executor.now();
 
         #[cfg(target_os = "linux")]
-        let font_smoothing = crate::FontSmoothing::from_env();
+        let font_smoothing = if background_executor.is_test() {
+            // Headless captures and audits must not inherit the desktop session.
+            crate::FontSmoothing::Standard
+        } else {
+            crate::FontSmoothing::from_env()
+        };
         let text_system = Arc::new(TextSystem::new(platform.text_system()));
         #[cfg(target_os = "linux")]
         text_system.change_smoothing(font_smoothing);

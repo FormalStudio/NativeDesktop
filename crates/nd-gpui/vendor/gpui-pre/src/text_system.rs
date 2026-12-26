@@ -72,9 +72,9 @@ pub enum FontSmoothing {
 #[cfg(target_os = "linux")]
 impl FontSmoothing {
     pub(crate) fn from_env() -> Self {
-        match std::env::var("CLEARSTEM_MODE").as_deref() {
-            Ok("coretext" | "natural") => Self::Natural,
-            Ok("oled") => Self::Oled,
+        match std::env::var("CLEARSTEM_MODE").unwrap_or_default().trim() {
+            "coretext" | "natural" => Self::Natural,
+            "oled" | "balanced" | "1" => Self::Oled,
             _ => Self::Standard,
         }
     }

@@ -222,26 +222,62 @@ mod tests {
     }
 
     #[test]
+    fn clearstem_empty_at_invalid_device_sizes() -> anyhow::Result<()> {
+        let (text, mut params) = sample(PLEX, true)?;
+        for mode in [Natural, Oled] {
+            text.set_font_smoothing(mode);
+            for size in [0., -1., f32::NAN, f32::INFINITY] {
+                for (font_size, scale) in [(size, 1.5), (14., size)] {
+                    params.font_size = px(font_size);
+                    params.scale_factor = scale;
+                    let bounds = text.glyph_raster_bounds(&params)?;
+                    assert_eq!(bounds, gpui::Bounds::default(), "{mode:?} at {font_size} x {scale}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn ink_centre(
+        text: &crate::CosmicTextSystem,
+        params: &RenderGlyphParams,
+        mode: FontSmoothing,
+    ) -> anyhow::Result<Vector> {
+        let (bounds, curve, pixels) = rasterized(text, params, mode)?;
+        assert_eq!(curve, mode);
+        let mut ink = 0.;
+        let mut moment = Vector::new(0., 0.);
+        for (row, line) in pixels.chunks_exact(bounds.size.width.0 as usize).enumerate() {
+            for (col, &alpha) in line.iter().enumerate() {
+                let x = bounds.origin.x.0 + col as i32;
+                let y = bounds.origin.y.0 + row as i32;
+                ink += f32::from(alpha);
+                moment = moment + Vector::new(x as f32, y as f32) * f32::from(alpha);
+            }
+        }
+        Ok(moment / ink)
+    }
+
+    #[test]
+    fn clearstem_centres_darkening_on_the_unhinted_outline() -> anyhow::Result<()> {
+        let (text, mut params) = sample(PLEX, true)?;
+        params.scale_factor = 1.;
+        // The stems of H balance around its centre on both axes at 14 ppem.
+        params.glyph_id = text.glyph_for_char(params.font_id, 'H').unwrap();
+        let delta = ink_centre(&text, &params, Natural)? - ink_centre(&text, &params, Standard)?;
+        assert!(delta.x.abs() < 0.05 && delta.y.abs() < 0.05, "{delta:?}");
+        Ok(())
+    }
+
+    #[test]
     fn clearstem_vertical_phases_follow_freetype() -> anyhow::Result<()> {
         let (text, mut params) = sample(PLEX, true)?;
-        let mut centre = |mode, phase| -> anyhow::Result<f32> {
-            params.subpixel_variant.y = phase;
-            let (bounds, curve, pixels) = rasterized(&text, &params, mode)?;
-            assert_eq!(curve, mode);
-            let mut ink = 0.;
-            let mut moment = 0.;
-            for (row, line) in pixels.chunks_exact(bounds.size.width.0 as usize).enumerate() {
-                let weight: f32 = line.iter().map(|&a| f32::from(a)).sum();
-                ink += weight;
-                moment += weight * (bounds.origin.y.0 + row as i32) as f32;
-            }
-            Ok(moment / ink)
-        };
-        let standard = centre(Standard, 0)?;
-        let natural = centre(Natural, 0)?;
+        let standard = ink_centre(&text, &params, Standard)?.y;
+        let natural = ink_centre(&text, &params, Natural)?.y;
         for phase in 1..=3 {
-            let ft = centre(Standard, phase)? - standard;
-            let shift = centre(Natural, phase)? - natural;
+            params.subpixel_variant.y = phase;
+            let ft = ink_centre(&text, &params, Standard)?.y - standard;
+            let shift = ink_centre(&text, &params, Natural)?.y - natural;
             assert!((ft - f32::from(phase) / 4.).abs() < 0.05, "{phase}: {ft}");
             assert!((shift - ft).abs() < 0.05, "{phase}: {ft} {shift}");
         }

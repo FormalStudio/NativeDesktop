@@ -5,10 +5,24 @@ Subject: [PATCH] gpui: blend clearstem masks once for gray and subpixel text
 
 
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index d6808ff629..2e686594c3 100644
+index d6808ff629..4e5380c543 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
-@@ -1448,7 +1448,7 @@ impl App {
+@@ -1019,7 +1019,12 @@ impl App {
+         let synced_animation_epoch = background_executor.now();
+ 
+         #[cfg(target_os = "linux")]
+-        let font_smoothing = crate::FontSmoothing::from_env();
++        let font_smoothing = if background_executor.is_test() {
++            // Headless captures and audits must not inherit the desktop session.
++            crate::FontSmoothing::Standard
++        } else {
++            crate::FontSmoothing::from_env()
++        };
+         let text_system = Arc::new(TextSystem::new(platform.text_system()));
+         #[cfg(target_os = "linux")]
+         text_system.change_smoothing(font_smoothing);
+@@ -1448,7 +1453,7 @@ impl App {
              cx.font_smoothing = mode;
              let keys = cx.text_system.change_smoothing(mode);
              for window in cx.windows.values_mut().flatten() {
@@ -37,9 +51,22 @@ index 5e4045e18a..be78870c0e 100644
      fn rasterize_glyph(
          &self,
 diff --git a/crates/gpui/src/text_system.rs b/crates/gpui/src/text_system.rs
-index 0b691477a3..afffcaa32d 100644
+index 0b691477a3..dd980e6ee2 100644
 --- a/crates/gpui/src/text_system.rs
 +++ b/crates/gpui/src/text_system.rs
+@@ -72,9 +72,9 @@ pub enum FontSmoothing {
+ #[cfg(target_os = "linux")]
+ impl FontSmoothing {
+     pub(crate) fn from_env() -> Self {
+-        match std::env::var("CLEARSTEM_MODE").as_deref() {
+-            Ok("coretext" | "natural") => Self::Natural,
+-            Ok("oled") => Self::Oled,
++        match std::env::var("CLEARSTEM_MODE").unwrap_or_default().trim() {
++            "coretext" | "natural" => Self::Natural,
++            "oled" | "balanced" | "1" => Self::Oled,
+             _ => Self::Standard,
+         }
+     }
 @@ -319,7 +319,7 @@ pub struct TextSystem {
      platform_text_system: Arc<dyn PlatformTextSystem>,
      font_ids_by_font: RwLock<FxHashMap<Font, CachedFont>>,
@@ -146,7 +173,7 @@ index f28f9aab53..8af3c356cd 100644
              let tile = self
                  .sprite_atlas
 diff --git a/crates/gpui_wgpu/src/clearstem.rs b/crates/gpui_wgpu/src/clearstem.rs
-index cd01dba7d6..07189e437a 100644
+index cd01dba7d6..d4ee402f80 100644
 --- a/crates/gpui_wgpu/src/clearstem.rs
 +++ b/crates/gpui_wgpu/src/clearstem.rs
 @@ -102,9 +102,7 @@ mod tests {
@@ -187,7 +214,7 @@ index cd01dba7d6..07189e437a 100644
              font_size: px(14.),
              scale_factor: 1.5,
              subpixel_rendering: false,
-@@ -155,6 +153,106 @@ mod tests {
+@@ -155,6 +153,142 @@ mod tests {
              is_emoji: false,
              dilation: 0,
          };
@@ -260,26 +287,62 @@ index cd01dba7d6..07189e437a 100644
 +    }
 +
 +    #[test]
++    fn clearstem_empty_at_invalid_device_sizes() -> anyhow::Result<()> {
++        let (text, mut params) = sample(PLEX, true)?;
++        for mode in [Natural, Oled] {
++            text.set_font_smoothing(mode);
++            for size in [0., -1., f32::NAN, f32::INFINITY] {
++                for (font_size, scale) in [(size, 1.5), (14., size)] {
++                    params.font_size = px(font_size);
++                    params.scale_factor = scale;
++                    let bounds = text.glyph_raster_bounds(&params)?;
++                    assert_eq!(bounds, gpui::Bounds::default(), "{mode:?} at {font_size} x {scale}");
++                }
++            }
++        }
++        Ok(())
++    }
++
++    fn ink_centre(
++        text: &crate::CosmicTextSystem,
++        params: &RenderGlyphParams,
++        mode: FontSmoothing,
++    ) -> anyhow::Result<Vector> {
++        let (bounds, curve, pixels) = rasterized(text, params, mode)?;
++        assert_eq!(curve, mode);
++        let mut ink = 0.;
++        let mut moment = Vector::new(0., 0.);
++        for (row, line) in pixels.chunks_exact(bounds.size.width.0 as usize).enumerate() {
++            for (col, &alpha) in line.iter().enumerate() {
++                let x = bounds.origin.x.0 + col as i32;
++                let y = bounds.origin.y.0 + row as i32;
++                ink += f32::from(alpha);
++                moment = moment + Vector::new(x as f32, y as f32) * f32::from(alpha);
++            }
++        }
++        Ok(moment / ink)
++    }
++
++    #[test]
++    fn clearstem_centres_darkening_on_the_unhinted_outline() -> anyhow::Result<()> {
++        let (text, mut params) = sample(PLEX, true)?;
++        params.scale_factor = 1.;
++        // The stems of H balance around its centre on both axes at 14 ppem.
++        params.glyph_id = text.glyph_for_char(params.font_id, 'H').unwrap();
++        let delta = ink_centre(&text, &params, Natural)? - ink_centre(&text, &params, Standard)?;
++        assert!(delta.x.abs() < 0.05 && delta.y.abs() < 0.05, "{delta:?}");
++        Ok(())
++    }
++
++    #[test]
 +    fn clearstem_vertical_phases_follow_freetype() -> anyhow::Result<()> {
 +        let (text, mut params) = sample(PLEX, true)?;
-+        let mut centre = |mode, phase| -> anyhow::Result<f32> {
-+            params.subpixel_variant.y = phase;
-+            let (bounds, curve, pixels) = rasterized(&text, &params, mode)?;
-+            assert_eq!(curve, mode);
-+            let mut ink = 0.;
-+            let mut moment = 0.;
-+            for (row, line) in pixels.chunks_exact(bounds.size.width.0 as usize).enumerate() {
-+                let weight: f32 = line.iter().map(|&a| f32::from(a)).sum();
-+                ink += weight;
-+                moment += weight * (bounds.origin.y.0 + row as i32) as f32;
-+            }
-+            Ok(moment / ink)
-+        };
-+        let standard = centre(Standard, 0)?;
-+        let natural = centre(Natural, 0)?;
++        let standard = ink_centre(&text, &params, Standard)?.y;
++        let natural = ink_centre(&text, &params, Natural)?.y;
 +        for phase in 1..=3 {
-+            let ft = centre(Standard, phase)? - standard;
-+            let shift = centre(Natural, phase)? - natural;
++            params.subpixel_variant.y = phase;
++            let ft = ink_centre(&text, &params, Standard)?.y - standard;
++            let shift = ink_centre(&text, &params, Natural)?.y - natural;
 +            assert!((ft - f32::from(phase) / 4.).abs() < 0.05, "{phase}: {ft}");
 +            assert!((shift - ft).abs() < 0.05, "{phase}: {ft} {shift}");
 +        }
@@ -294,7 +357,7 @@ index cd01dba7d6..07189e437a 100644
          let metrics = || -> anyhow::Result<_> {
              let m = text.font_metrics(font_id);
              Ok((m.ascent, m.descent, m.line_gap, text.advance_at_size(font_id, glyph_id, params.font_size)?))
-@@ -177,4 +275,83 @@ mod tests {
+@@ -177,4 +311,83 @@ mod tests {
          assert_eq!(metrics()?, layout);
          Ok(())
      }
@@ -379,7 +442,7 @@ index cd01dba7d6..07189e437a 100644
 +    }
  }
 diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
-index 7e2d4a10fd..7a684779f0 100644
+index 7e2d4a10fd..f00c2f80bc 100644
 --- a/crates/gpui_wgpu/src/cosmic_text_system.rs
 +++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
 @@ -332,6 +332,13 @@ impl PlatformTextSystem for CosmicTextSystem {
@@ -437,15 +500,23 @@ index 7e2d4a10fd..7a684779f0 100644
          let loaded_font = &self.loaded_fonts[params.font_id.0];
          let font_ref = loaded_font.font.as_swash();
          let pixel_size = f32::from(params.font_size);
-@@ -680,6 +690,7 @@ impl CosmicTextSystemState {
+@@ -680,18 +690,31 @@ impl CosmicTextSystemState {
          if self.font_smoothing != gpui::FontSmoothing::Standard
              && !params.is_emoji
              && !loaded_font.is_known_emoji_font
 +            && loaded_font.rendering.antialias
              && let Some(face) = self.font_system.db().face(loaded_font.font.id())
          {
++            // Swash treats a nonpositive size as unscaled font units.
++            let ppem = pixel_size * params.scale_factor;
++            if !ppem.is_finite() || ppem <= 0. {
++                return Ok((swash::scale::image::Image::new(), gpui::FontSmoothing::Standard));
++            }
              // Bypass system hinting and any system-wide darkener. Only the
-@@ -689,9 +700,16 @@ impl CosmicTextSystemState {
+             // raster changes, even when the desktop rounds font metrics.
+             let mut scaler = self.swash_scale_context.builder(font_ref)
+-                .size(pixel_size * params.scale_factor)
++                .size(ppem)
                  .hint(false)
                  .normalized_coords(&coords)
                  .build();
@@ -464,7 +535,7 @@ index 7e2d4a10fd..7a684779f0 100644
              }
          }
          #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-@@ -713,7 +731,7 @@ impl CosmicTextSystemState {
+@@ -713,7 +736,7 @@ impl CosmicTextSystemState {
                  ),
                  loaded_font.rendering,
              ) {
@@ -473,7 +544,7 @@ index 7e2d4a10fd..7a684779f0 100644
                  std::result::Result::Ok(None) => {}
                  Err(error) => {
                      if self.freetype_failures.insert(face.id) {
-@@ -763,7 +781,7 @@ impl CosmicTextSystemState {
+@@ -763,7 +786,7 @@ impl CosmicTextSystemState {
                  *alpha = if *alpha < 128 { 0 } else { 255 };
              }
          }

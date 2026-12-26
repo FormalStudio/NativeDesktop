@@ -693,10 +693,15 @@ impl CosmicTextSystemState {
             && loaded_font.rendering.antialias
             && let Some(face) = self.font_system.db().face(loaded_font.font.id())
         {
+            // Swash treats a nonpositive size as unscaled font units.
+            let ppem = pixel_size * params.scale_factor;
+            if !ppem.is_finite() || ppem <= 0. {
+                return Ok((swash::scale::image::Image::new(), gpui::FontSmoothing::Standard));
+            }
             // Bypass system hinting and any system-wide darkener. Only the
             // raster changes, even when the desktop rounds font metrics.
             let mut scaler = self.swash_scale_context.builder(font_ref)
-                .size(pixel_size * params.scale_factor)
+                .size(ppem)
                 .hint(false)
                 .normalized_coords(&coords)
                 .build();

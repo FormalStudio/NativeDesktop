@@ -123,7 +123,8 @@ argument. `System::open_from_args` turns those arguments into `OpenUrls` and `Op
 ## Font smoothing on Linux
 
 Set `CLEARSTEM_MODE` before launch to choose how an app draws letters. Leave it unset for
-Standard, use `coretext` or `natural` for Natural, or use `oled` for OLED. Natural and OLED
+Standard, use `coretext` or `natural` for Natural, or use `oled`, `balanced` or `1` for OLED.
+Surrounding spaces are ignored. Headless tests and audits start in Standard. Natural and OLED
 draw unhinted outlines and adjust the edges for the text colour. Line breaks, baselines and
 emoji stay in place.
 
