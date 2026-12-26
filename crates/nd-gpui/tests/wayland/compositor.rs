@@ -58,6 +58,8 @@ impl Picture {
 #[derive(Clone, Default)]
 pub struct Surface {
     pub pictures: usize,
+    /// The size of the first picture.
+    pub first: Option<(u32, u32)>,
     pub last: Option<Picture>,
     pub acked: Option<u32>,
 }
@@ -83,6 +85,8 @@ struct State {
     log: Arc<Mutex<Log>>,
     pending: HashMap<ObjectId, Pending>,
     surfaces: Vec<WlSurface>,
+    /// The scale each new surface hears of at once.
+    scale: Option<i32>,
     toplevels: Vec<(XdgSurface, XdgToplevel)>,
     /// Whether the newest toplevel still waits for the configure its first commit asks for.
     unconfigured: bool,
@@ -165,6 +169,11 @@ impl Compositor {
             let surface = state.surfaces.iter().find(|surface| surface.id().protocol_id() == id);
             surface.unwrap().preferred_buffer_scale(factor);
         });
+    }
+
+    /// Tells every surface made from now on this scale, before anything else.
+    pub fn prefer_scale_of_new_surfaces(&self, factor: i32) {
+        self.command(move |state| state.scale = Some(factor));
     }
 
     /// Configures the newest toplevel.
@@ -294,6 +303,7 @@ impl State {
             let mut log = self.log.lock().expect("log");
             let entry = log.surfaces.entry(surface.id().protocol_id()).or_default();
             entry.pictures += 1;
+            entry.first = entry.first.or(picture.as_ref().map(|picture| (picture.width, picture.height)));
             entry.last = picture;
             drop(log);
             buffer.release();
@@ -375,7 +385,13 @@ macro_rules! requests {
 
 requests! {
     WlCompositor, () => |state, _compositor, request, _data, init| match request {
-        wl_compositor::Request::CreateSurface { id } => state.surfaces.push(init.init(id, ())),
+        wl_compositor::Request::CreateSurface { id } => {
+            let surface = init.init(id, ());
+            if let Some(factor) = state.scale {
+                surface.preferred_buffer_scale(factor);
+            }
+            state.surfaces.push(surface);
+        }
         wl_compositor::Request::CreateRegion { id } => drop(init.init(id, ())),
         _ => {}
     };

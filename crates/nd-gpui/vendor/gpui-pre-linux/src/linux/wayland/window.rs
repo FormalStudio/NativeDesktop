@@ -16,7 +16,7 @@ use raw_window_handle as rwh;
 use wayland_backend::client::ObjectId;
 use wayland_client::WEnum;
 use wayland_client::{
-    Proxy,
+    Connection, Proxy,
     protocol::{wl_callback, wl_output, wl_seat, wl_surface},
 };
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1;
@@ -34,7 +34,7 @@ use wayland_protocols::{
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
-use crate::linux::wayland::{display::WaylandDisplay, frame::ClientFrameSurfaces, serial::{PointerPress, SerialKind},
+use crate::linux::wayland::{client::FirstRoleConfigure, display::WaylandDisplay, frame::ClientFrameSurfaces, serial::{PointerPress, SerialKind},
     surface_role::{SurfaceRoleConstructor, SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject},
 };
 use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
@@ -348,7 +348,7 @@ mod configures_tests {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 struct InProgressConfigure {
     size: Option<Size<Pixels>>,
     fullscreen: bool,
@@ -406,6 +406,8 @@ pub struct WaylandWindowState {
     presentation: PresentationState,
     pending_frame_callback: Option<wl_callback::WlCallback>,
     in_progress_configure: Option<InProgressConfigure>,
+    /// A role's configures from before the window's first frame, until GPUI's queue is read that far.
+    first_role_configures: Vec<(u32, InProgressConfigure)>,
     in_progress_activated: Option<bool>,
     /// Configures as they arrive. An interactive-resize configure that arrives before the frame
     /// for the previous one is held and acked when the next frame applies it, so the ack always
@@ -1000,6 +1002,7 @@ impl WaylandWindowState {
             tiling: Tiling::default(),
             window_bounds: options.bounds,
             in_progress_configure: None,
+            first_role_configures: Vec::new(),
             in_progress_activated: None,
             configures: Configures::default(),
             live_resize: false,
@@ -1615,7 +1618,9 @@ impl WaylandWindowStatePtr {
                     callbacks.configure = Some(fun);
                 }
             }
-            if let Some((serial, configure)) = now {
+            if let Some((serial, configure)) = now
+                && !self.keep_first_role_configure(serial, configure)
+            {
                 self.apply_configure(serial, configure);
             }
             let activated = self.state.borrow_mut().in_progress_activated.take();
@@ -1890,6 +1895,39 @@ impl WaylandWindowStatePtr {
         self.handle_xdg_surface_event(xdg_surface::Event::Configure { serial });
     }
 
+    /// Whether this configure waits until GPUI's queue is read up to it, as one of a role does before
+    /// the window's first frame.
+    ///
+    /// The role has an event queue of its own, which can be read before GPUI's. The surface's scale
+    /// may then wait in GPUI's queue although the compositor sent it first, and the first picture
+    /// would have the wrong one.
+    fn keep_first_role_configure(&self, serial: u32, configure: InProgressConfigure) -> bool {
+        let mut state = self.state.borrow_mut();
+        if self.is_configured() || !matches!(state.surface_state, WaylandSurfaceState::Role(_)) {
+            return false;
+        }
+        let Some(backend) = state.surface.backend().upgrade() else {
+            return false;
+        };
+        if state.first_role_configures.is_empty() {
+            Connection::from_backend(backend)
+                .display()
+                .sync(&state.globals.qh, FirstRoleConfigure(state.surface.id()));
+        }
+        state.first_role_configures.push((serial, configure));
+        true
+    }
+
+    /// GPUI's queue is read up to the role's first configure.
+    pub(super) fn first_role_configure(&self) {
+        let configures = std::mem::take(&mut self.state.borrow_mut().first_role_configures);
+        for (serial, mut configure) in configures {
+            // It can have changed since.
+            configure.visibility = self.state.borrow().visibility;
+            self.apply_configure(serial, configure);
+        }
+    }
+
     pub fn set_visibility(&self, visibility: WindowVisibility) {
         let was_dormant = {
             let mut state = self.state.borrow_mut();
@@ -2159,6 +2197,10 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn resize(&self, size: Size<Pixels>) {
+        // Those that still wait came before it.
+        for (_, configure) in &mut self.state.borrow_mut().first_role_configures {
+            configure.size = None;
+        }
         self.set_size_and_scale(Some(size), None, true);
     }
 

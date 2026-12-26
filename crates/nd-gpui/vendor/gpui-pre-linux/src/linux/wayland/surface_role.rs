@@ -68,7 +68,8 @@ impl SurfaceRoleEvents {
     }
 
     /// The compositor wants the window drawn, at `size` if it gives one. The window draws nothing
-    /// before the first of these.
+    /// before the first of these, and then not until GPUI has read what the compositor sent before
+    /// it, so the first picture has the surface's scale.
     pub fn configure(&self, serial: u32, size: Option<Size<Pixels>>) {
         self.send(move |window| window.handle_role_configure(serial, size));
     }
