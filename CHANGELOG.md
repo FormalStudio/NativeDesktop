@@ -152,6 +152,9 @@ and the one it moves to.
 
 - A drop target that is `.invisible()`, or in something that is, takes no drop. The one under it does.
 
+- On AppKit, a popover, panel, tooltip or cover that lies in something `.invisible()`, such as the page of
+  an unselected tab, is taken off screen until that shows again, as on GPUI backends.
+
 - After a list, a table or a grid was scrolled, a click, a middle click, a swipe or a pinch on a row could
   go to a row that had left the view, and do nothing. Only what the window drew last takes input. A
   press beside a scrolled list closes the light-dismiss cover it is on, and ends editing in a field that

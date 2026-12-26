@@ -12,7 +12,8 @@ hide it, stop rendering it. While it's open, the framework guarantees what happe
 
 `popover(id)`, `panel(id)`, and `tooltip()` come from the prelude. Each one is a container: add
 children as content, and size it with the usual style methods. An overlay takes no room in its
-parent's layout. Its parent is its anchor, so it closes with the anchor's subtree.
+parent's layout. Its parent is its anchor, so it closes with the anchor's subtree. It is not shown
+while its anchor, or anything around that, is `.invisible()`, as on the page of an unselected tab.
 
 | Element | Placed | Outside presses | Use |
 | --- | --- | --- | --- |

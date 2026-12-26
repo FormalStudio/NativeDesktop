@@ -17,7 +17,8 @@
 //!
 //! The overlay's content is an `NdLayerView` laid out by nd (Taffy), sized by the overlay node's
 //! frame; the backend shows or moves it in the transaction's commit, after frames are set, so it
-//! opens over its laid-out content.
+//! opens over its laid-out content. An overlay that lies in something invisible is taken off screen,
+//! since hiding a view does nothing to the windows declared in it.
 
 use std::cell::{Cell, RefCell};
 
@@ -73,6 +74,8 @@ pub(crate) struct OverlayNative {
     size: Cell<NSSize>,
     /// Shown, or waiting for the commit that shows it.
     attached: Cell<bool>,
+    /// On screen.
+    shown: Cell<bool>,
     dirty: Cell<bool>,
     emit: Emit,
     wake: Wake,
@@ -111,6 +114,7 @@ impl OverlayNative {
             owner: RefCell::new(None),
             size: Cell::new(NSSize::ZERO),
             attached: Cell::new(false),
+            shown: Cell::new(false),
             dirty: Cell::new(false),
             emit,
             wake,
@@ -142,6 +146,7 @@ impl OverlayNative {
 
     pub fn detach(&self) {
         self.attached.set(false);
+        self.shown.set(false);
         self.hide();
     }
 
@@ -152,9 +157,20 @@ impl OverlayNative {
         }
     }
 
-    /// Shows or moves the overlay to match its anchor, size and placement. Runs at commit.
-    pub fn present(&self) {
-        if !self.attached.get() || !self.dirty.replace(false) {
+    /// Shows or moves the overlay to match its anchor, size and placement, or takes it off screen
+    /// while something it lies in is `invisible`. Runs at commit.
+    pub fn present(&self, invisible: bool) {
+        if !self.attached.get() {
+            return;
+        }
+        if invisible {
+            if self.shown.replace(false) {
+                self.hide();
+            }
+            self.dirty.set(true);
+            return;
+        }
+        if !self.dirty.replace(false) {
             return;
         }
         let Some(owner) = self.owner.borrow().clone() else { return };
@@ -223,6 +239,7 @@ impl OverlayNative {
                 }
             }
         }
+        self.shown.set(true);
         register(self);
     }
 

@@ -719,6 +719,15 @@ impl State {
         }
     }
 
+    /// Whether something `node` lies in is invisible.
+    fn in_invisible(&self, node: NodeId) -> bool {
+        std::iter::successors(self.parents.get(&node), |n| self.parents.get(n)).any(|n| match self.nodes.get(n) {
+            Some(Native::Layer(view)) => view.isHidden(),
+            Some(Native::Overlay(overlay)) => overlay.content.isHidden(),
+            _ => false,
+        })
+    }
+
     fn attach(&mut self, parent: NodeId, node: NodeId, before: Option<NodeId>) {
         self.parents.insert(node, parent);
         if let (Some(from), Some(to)) = (self.node_window.get(&node).copied(), self.node_window.get(&parent).copied())
@@ -1768,7 +1777,7 @@ impl Backend for AppKitBackend {
         overlays.sort();
         for node in overlays {
             if let Some(Native::Overlay(overlay)) = state.nodes.get(&node) {
-                overlay.present();
+                overlay.present(state.in_invisible(node));
             }
         }
         state.open = None;
