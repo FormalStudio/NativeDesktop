@@ -605,6 +605,13 @@ mod forms {
 
         for preset in [Preset::Adwaita, Preset::MacOs] {
             let mut rig = open_in(preset, WindowAppearance::Light, false);
+            // The selected segment slides otherwise, and its shadow falls on that edge as it leaves.
+            let mut theme = ThemeRegistry::new(preset);
+            let mut os = OsTheme { scheme: Some(Scheme::Light), ..theme.os().clone() };
+            os.metrics.reduce_motion = Some(true);
+            theme.set_os(os);
+            rig.host.backend().set_theme(theme);
+            rig.settle();
             // The group's own border, halfway down its left edge.
             let edge = |rig: &Rig| {
                 let b = rig.node("seg").bounds.expect("seg laid out");
