@@ -417,12 +417,12 @@ fn a_film_put_in_the_place_of_another_has_a_player_of_its_own() {
     let (node, source) = playing(&cx);
     std::fs::write(&next, [film.as_slice(), b"more"].concat()).expect("a file");
     std::fs::rename(&next, &path).expect("replaced");
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         assert_eq!(std::fs::read(&*source).expect("the source"), film, "the player has the one that was read");
     }
     read_again(&p, &mut cx, vec![seen(&path, 1)]);
     assert_ne!(playing(&cx).0, node);
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         assert!(std::fs::read(&*playing(&cx).1).expect("the source").ends_with(b"more"));
     }
 }

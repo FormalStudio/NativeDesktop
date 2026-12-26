@@ -136,7 +136,7 @@ fn a_file_on_disk_is_played_from_where_it_is() {
         panic!("audio")
     };
     assert_eq!(file.path, path);
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         let next = dir.path().join("next");
         std::fs::write(&next, "another").expect("written");
         std::fs::rename(&next, &path).expect("replaced");
@@ -221,7 +221,9 @@ fn a_file_that_is_written_all_the_time_still_reads() {
         };
         let text = read(&log);
         // The writer may not get its turn during a read.
-        let archive = (0..200).map(|_| read(&zip)).find(|found| found.is_changing);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut reads = std::iter::repeat_with(|| read(&zip)).take_while(|_| std::time::Instant::now() < end);
+        let archive = reads.find(|found| found.is_changing);
         is_over.store(true, SeqCst);
         let length = text.stamp.expect("a stamp").length();
         let Ok(Content::Text(text)) = text.content else { panic!("{:?}", text.content) };
