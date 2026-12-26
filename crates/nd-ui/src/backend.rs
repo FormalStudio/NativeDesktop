@@ -19,6 +19,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use nd_core::{NodeId, Rect, Size, WindowId};
+use nd_gpui::gpui::SharedString;
 
 use crate::events::EventQueue;
 
@@ -204,6 +205,25 @@ pub struct DropRelease {
     pub seen: Vec<(NodeId, Option<crate::DropSlot>)>,
     /// Else the drop goes to this node, or this place in it: it was marked.
     pub marked: Option<(NodeId, Option<crate::DropSlot>)>,
+    /// The targets painted under the pointer, topmost first, also those that have left the tree since,
+    /// and last the marked one if the pointer strayed from it.
+    pub painted: Vec<PaintedTarget>,
+}
+
+/// A drop target as a paint showed it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaintedTarget {
+    pub window: WindowId,
+    pub node: NodeId,
+    pub target: Rc<DropTarget>,
+}
+
+/// What a node takes drops of, and what it calls the place they go to
+/// ([`Div::drop_destination`](crate::Div::drop_destination)).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DropTarget {
+    pub kinds: Vec<SharedString>,
+    pub name: Option<SharedString>,
 }
 
 /// A window-level request from the app, outside any transaction.
@@ -387,8 +407,22 @@ pub trait Backend: Any {
         false
     }
 
-    /// Outlines `node`, which a drag would drop on as a whole, and nothing else.
+    /// What a drop on the target under the drag does whatever the keys, and in which window. `None` where
+    /// the keys decide, and once the drag is over.
+    fn drop_action(&mut self, _action: Option<(WindowId, crate::DropAction)>) {}
+
+    /// Outlines the node, which a drag would drop on as a whole, and nothing else.
     fn drop_outline(&mut self, _node: Option<NodeId>) {}
+
+    /// Whether `node` takes drops, and which. A backend whose paints come after its transactions keeps
+    /// what each paint showed, for [`DropRelease::painted`].
+    fn drop_target(&mut self, _node: NodeId, _target: Option<Rc<DropTarget>>) {}
+
+    /// What the app that files over `window` come from agreed to, with these keys held. `None` where
+    /// the platform does not say.
+    fn agreed_action(&self, _window: WindowId, _modifiers: nd_gesture::KeyModifiers) -> Option<crate::DropAction> {
+        None
+    }
 
     /// What was marked on screen as the button of the drag being released went up, once. `None`
     /// where the release arrives with nothing drawn since, and is resolved where the pointer is.

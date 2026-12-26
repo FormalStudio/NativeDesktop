@@ -22,7 +22,7 @@ use wayland_server::protocol::{
     wl_callback::WlCallback,
     wl_compositor::{self, WlCompositor},
     wl_data_device::WlDataDevice,
-    wl_data_device_manager::{self, WlDataDeviceManager},
+    wl_data_device_manager::{self, DndAction, WlDataDeviceManager},
     wl_data_offer::{self, WlDataOffer},
     wl_data_source::WlDataSource,
     wl_keyboard::WlKeyboard,
@@ -68,6 +68,10 @@ struct Log {
     /// The size of each buffer the client holds now.
     buffers: HashMap<ObjectId, (u32, u32)>,
     grabs: Vec<u32>,
+    /// What the drag's source and target agree on now.
+    action: Option<DndAction>,
+    /// What the source of the last drop heard was done.
+    finished: Option<DndAction>,
 }
 
 type Command = Box<dyn FnOnce(&mut State) + Send>;
@@ -95,6 +99,17 @@ struct State {
     withhold: bool,
     serial: u32,
     data_devices: Vec<WlDataDevice>,
+    drag: Option<Drag>,
+    /// Control is held.
+    control: bool,
+}
+
+/// Files another app drags over the newest toplevel.
+struct Drag {
+    offer: WlDataOffer,
+    source: DndAction,
+    target: DndAction,
+    preferred: DndAction,
 }
 
 #[derive(Default)]
@@ -213,6 +228,45 @@ impl Compositor {
         });
     }
 
+    /// Drags a file of another app, which lets `source` be done with it, onto the newest toplevel.
+    pub fn drag_file(&self, source: DndAction) {
+        self.command(move |state| {
+            let toplevel = state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface");
+            let device = state.data_devices.last().expect("a data device");
+            let handle = device.handle().upgrade().expect("the display");
+            let client = device.client().expect("the client");
+            let offer = client.create_resource::<WlDataOffer, _, State>(&handle.into(), 3, ()).expect("an offer");
+            device.data_offer(&offer);
+            offer.offer("text/uri-list".into());
+            offer.source_actions(source);
+            state.serial += 1;
+            device.enter(state.serial, toplevel, 20., 20., Some(&offer));
+            state.log.lock().expect("log").action = None;
+            state.drag = Some(Drag { offer, source, target: DndAction::empty(), preferred: DndAction::empty() });
+        });
+    }
+
+    pub fn hold_control(&self, control: bool) {
+        self.command(move |state| {
+            state.control = control;
+            state.agree();
+        });
+    }
+
+    pub fn drop_file(&self) {
+        self.command(|state| state.data_devices.last().expect("a data device").drop());
+    }
+
+    /// What the source and the target of the drag agree on.
+    pub fn drag_action(&self) -> Option<DndAction> {
+        self.log.lock().expect("log").action
+    }
+
+    /// What the source of the last drop heard was done, once.
+    pub fn take_finished(&self) -> Option<DndAction> {
+        self.log.lock().expect("log").finished.take()
+    }
+
     /// Puts the text of another application on the clipboard. It answers a paste after a while.
     pub fn copy(&self, text: &'static str, after: Duration) {
         self.drip(text, after, Duration::ZERO);
@@ -278,6 +332,22 @@ pub enum Finger {
 }
 
 impl State {
+    /// As Mutter agrees: Control takes a copy where both sides let it, and otherwise the target's wish.
+    fn agree(&mut self) {
+        let Some(drag) = &self.drag else { return };
+        let both = drag.source & drag.target;
+        let action = if self.control && both.contains(DndAction::Copy) {
+            DndAction::Copy
+        } else if both.contains(drag.preferred) {
+            drag.preferred
+        } else {
+            both
+        };
+        if self.log.lock().expect("log").action.replace(action) != Some(action) {
+            drag.offer.action(action);
+        }
+    }
+
     fn configure(&mut self, width: i32, height: i32, suspended: bool) {
         self.serial += 1;
         let (surface, toplevel) = self.toplevels.last().expect("a toplevel");
@@ -416,6 +486,23 @@ requests! {
     WlDataDeviceManager, () => |state, _manager, request, _data, init| match request {
         wl_data_device_manager::Request::CreateDataSource { id } => drop(init.init(id, ())),
         wl_data_device_manager::Request::GetDataDevice { id, .. } => state.data_devices.push(init.init(id, ())),
+        _ => {}
+    };
+    WlDataOffer, () => |state, offer, request, _data, _init| match request {
+        wl_data_offer::Request::Receive { fd, .. } => {
+            File::from(fd).write_all(b"file:///tmp/a%20file\r\n").expect("the client reads it");
+        }
+        wl_data_offer::Request::SetActions { dnd_actions, preferred_action } => {
+            if let Some(drag) = state.drag.as_mut().filter(|drag| drag.offer == *offer) {
+                drag.target = dnd_actions.into_result().expect("known actions");
+                drag.preferred = preferred_action.into_result().expect("a known action");
+                state.agree();
+            }
+        }
+        wl_data_offer::Request::Finish => {
+            let mut log = state.log.lock().expect("log");
+            log.finished = log.action;
+        }
         _ => {}
     };
     WlDataOffer, mpsc::Sender<File> => |_state, _offer, request, pastes, _init| {

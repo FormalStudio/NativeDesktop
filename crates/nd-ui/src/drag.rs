@@ -9,7 +9,7 @@
 //!
 //! A source that lifts (`.lift_on_drag()`) has the backend carry a picture of it under the
 //! pointer for the whole drag ([`DragPreview`]). A target that springs (`.on_spring_load`)
-//! hears [`SpringLoaded`] once a drag has stayed over it, or over one place in it, for
+//! hears [`SpringLoaded`] once a drag has rested on it, or on one place in it, for
 //! [`SPRING_LOAD_DELAY`]: the frames of a drag over such a target keep the clock running. A drag
 //! held near the edge of a scroll view scrolls it on the same frames.
 //!
@@ -24,7 +24,7 @@ use nd_core::{NodeId, Point, Rect, Size, WindowId};
 use nd_gesture::{GesturePhase, KeyModifiers};
 use nd_gpui::gpui::SharedString;
 
-use crate::backend::DropRelease;
+use crate::backend::{DropRelease, PaintedTarget};
 use crate::events::EventQueue;
 use crate::{App, Window};
 
@@ -83,6 +83,16 @@ impl DropSlot {
     }
 }
 
+/// What a target does with what is dropped on it, whatever keys are held: see
+/// [`Div::drop_action`](crate::Div::drop_action).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropAction {
+    /// The files stay where they are.
+    Copy,
+    /// The files are gone from where they were, to another folder or to the trash.
+    Move,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DragOverPhase {
     Entered,
@@ -114,8 +124,16 @@ pub struct Dropped {
     pub local: Point,
     pub source_window: WindowId,
     pub slot: Option<DropSlot>,
+    /// The name the target goes by ([`Div::drop_destination`](crate::Div::drop_destination)): what
+    /// the screen showed, so drop there. `None` for a drop on one of its items, which `slot` names.
+    pub destination: Option<SharedString>,
     /// Held at the release.
     pub modifiers: KeyModifiers,
+    /// What the other app that the files come from agreed to: `Copy` where it lets them only be
+    /// copied, whatever the target's [`drop_action`](crate::Div::drop_action) says. On Linux and
+    /// Windows also `Copy` in a window that does not
+    /// [take file moves](crate::WindowOptions::takes_file_moves). `None` for a drag of this app's own.
+    pub action: Option<DropAction>,
 }
 
 /// What the app that dropped files hears of them: that they were taken, or, once every copy of this
@@ -256,7 +274,7 @@ pub enum DragOutcome {
     Outside { screen: Point },
 }
 
-/// A drag stayed over a target that springs for [`SPRING_LOAD_DELAY`]: open what is under
+/// A drag rested on a target that springs for [`SPRING_LOAD_DELAY`]: open what is under
 /// it (a folder) so the drag can go on inside. `slot` is where in a widget target it is, as
 /// [`DragOver`] has it.
 #[derive(Clone, Debug, PartialEq)]
@@ -265,12 +283,13 @@ pub struct SpringLoaded {
     pub slot: Option<DropSlot>,
 }
 
-/// How long a drag stays over a spring-loaded target before it opens, in seconds. GNOME opens it
+/// How long a drag rests on a spring-loaded target before it opens, in seconds. GNOME opens it
 /// after half a second, as Files does.
 pub const SPRING_LOAD_DELAY: f64 = 0.7;
 
-/// How far the pointer moves, along either axis, without a target that came under it by itself
-/// getting to open: GTK's drag threshold, which Files asks for.
+/// How far the pointer moves, along either axis, and still rests: GTK's drag threshold, which Files
+/// asks for. Past it the time to open a target starts over, so a slow drag across a folder opens
+/// nothing, and a target that came under the pointer by itself gets to open.
 const SPRING_LOAD_SLACK: f32 = 8.;
 
 /// What the picture a drag carries does, for [`Backend::drag_preview`](crate::backend::Backend::drag_preview).
@@ -321,6 +340,9 @@ pub struct DragSource {
 /// Whether an item stays off the target, or off a slot of one that has slots.
 pub(crate) type Refuses = Rc<dyn Fn(&DragItem, Option<&DropSlot>) -> bool>;
 
+/// What a target, or a slot of one that has slots, does with an item where the keys have no say.
+pub(crate) type ActsOn = Rc<dyn Fn(&DragItem, Option<&DropSlot>) -> Option<DropAction>>;
+
 /// What a node does in drags: the item it drags as, and the kinds it takes.
 #[derive(Clone, Default)]
 pub(crate) struct DragSpec {
@@ -331,6 +353,9 @@ pub(crate) struct DragSpec {
     /// It hears [`SpringLoaded`].
     pub springs: bool,
     pub refuses: Option<Refuses>,
+    pub action: Option<ActsOn>,
+    /// What the app calls the place a drop here goes to.
+    pub destination: Option<SharedString>,
     /// The backend outlines it while a drag would drop on it as a whole.
     pub outline: bool,
 }
@@ -354,6 +379,8 @@ struct Dwell {
     /// The first frame after the drag came over it. The clock only runs on frames, so the time
     /// when the drag arrived can be the last frame of an idle window, long gone.
     since: Option<f64>,
+    /// Where the pointer came to rest, in screen points.
+    at: Point,
     sprung: bool,
 }
 
@@ -493,7 +520,7 @@ impl App {
     }
 
     /// A frame of the running drag: looks again at what is under a still pointer, and opens a
-    /// spring-loaded target the drag has stayed over long enough.
+    /// spring-loaded target the drag has rested on long enough.
     pub(crate) fn drag_frame(&mut self) {
         let now = self.now();
         let scrolling = self.drag.as_ref().and_then(|s| s.scrolling);
@@ -590,22 +617,58 @@ impl App {
 
     /// Where a release drops, and whether that is what the screen showed. `under` is what is under the
     /// pointer now. `Err` when the drop is refused.
-    fn release_target(&self, release: DropRelease, under: Option<Target>, item: &DragItem) -> Result<Landing, ()> {
+    fn release_target(
+        &self,
+        release: DropRelease,
+        (window, under): (Option<WindowId>, Option<Target>),
+        item: &DragItem,
+        source: Option<NodeId>,
+    ) -> Result<Landing, ()> {
         let tree_of = |node: NodeId| {
             self.windows.iter().find_map(|(w, s)| s.tree.as_ref().filter(|t| !t.gone(node)).map(|tree| (*w, tree)))
         };
+        let renamed = |node: NodeId, slot: Option<&DropSlot>| {
+            // An item is itself wherever its list leads.
+            let whole = slot.is_none_or(|slot| slot.on.is_none());
+            let shown = release.painted.iter().find(|p| p.node == node).and_then(|p| p.target.name.clone());
+            whole && tree_of(node).is_some_and(|(_, tree)| tree.drop_destination(node) != shown)
+        };
         let node = under.as_ref().map(|(_, node, _)| *node);
-        let seen = release.seen.into_iter().find(|(seen, _)| Some(*seen) == node);
-        if let Some((node, slot)) = seen.or(release.marked) {
+        // What was on top there on screen, as `target_of` finds what is now.
+        let own = |node: NodeId| source.is_some_and(|s| tree_of(node).is_some_and(|(_, tree)| tree.within(node, s)));
+        let shown =
+            |p: &&PaintedTarget| Some(p.window) == window && p.target.kinds.contains(&item.kind) && !own(p.node);
+        let top = release.painted.iter().find(shown);
+        let named = top.is_some_and(|p| p.target.name.is_some())
+            || node.is_some_and(|n| tree_of(n).is_some_and(|(_, tree)| tree.drop_destination(n).is_some()));
+        // A name stands for one place, and the drop was on another.
+        let strayed = named && top.map(|p| p.node) != node;
+        if let Some((node, slot)) =
+            release.seen.iter().find(|(seen, _)| Some(*seen) == node && !strayed).or(release.marked.as_ref()).cloned()
+        {
             return match tree_of(node) {
-                Some((w, tree)) if !tree.refuses(node, item, slot.as_ref()) => Ok((Some((w, node, slot)), true)),
+                Some((w, tree))
+                    if !renamed(node, slot.as_ref())
+                        && tree.accepts(node, &item.kind)
+                        && !tree.refuses(node, item, slot.as_ref()) =>
+                {
+                    Ok((Some((w, node, slot)), true))
+                }
                 _ => Err(()),
             };
         }
         match under {
+            _ if strayed => Err(()),
+            Some((_, node, slot)) if renamed(node, slot.as_ref()) => Err(()),
             Some((_, node, slot)) if slot.is_some() || tree_of(node).is_some_and(|(_, t)| t.outlines(node)) => Err(()),
             under => Ok((under, false)),
         }
+    }
+
+    /// What a drop on `node` calls the place it goes to.
+    fn destination(&self, window: WindowId, node: NodeId, slot: Option<&DropSlot>) -> Option<SharedString> {
+        let tree = self.windows.get(&window)?.tree.as_ref()?;
+        tree.drop_destination(node).filter(|_| slot.is_none_or(|slot| slot.on.is_none()))
     }
 
     /// Fixes the running drag on what its release drops on. Returns whether it is refused.
@@ -614,7 +677,11 @@ impl App {
         let Some(session) = self.drag.as_ref() else { return false };
         let refused = session.refused.zip(session.last).map(|(node, (w, _))| (w, node, None));
         let under = session.over.map(|(w, node)| (w, node, session.slot.clone())).or(refused);
-        let Ok((target, shown)) = self.release_target(release, under, &session.item) else { return true };
+        let window = under.as_ref().map(|(w, ..)| *w).or(session.last.map(|(w, _)| w));
+        let source = window.and_then(|w| self.own_source(w, session));
+        let Ok((target, shown)) = self.release_target(release, (window, under), &session.item, source) else {
+            return true;
+        };
         if !shown {
             return self.drag_refused();
         }
@@ -716,7 +783,7 @@ impl App {
             (window, node, slot)
         });
         let hit = match release {
-            Some(release) => self.release_target(release, hit, &item),
+            Some(release) => self.release_target(release, (Some(window), hit), &item, None),
             None => Ok((hit, false)),
         };
         let unseen = unseen && !matches!(hit, Ok((_, true)));
@@ -729,7 +796,10 @@ impl App {
         };
         let on = hit.ok().flatten().filter(|_| !refused).map(|(_, node, slot)| {
             let local = self.local(node, at);
-            let drop = Dropped { item, position: at, local, source_window: window, slot, modifiers };
+            let destination = self.destination(window, node, slot.as_ref());
+            let action = self.backend.agreed_action(window, modifiers);
+            let drop =
+                Dropped { item, position: at, local, source_window: window, slot, destination, modifiers, action };
             let held = DropHeld { drop, files: DropFiles::awaited() };
             self.events().push(node, Box::new(held.clone()));
             (node, held)
@@ -833,7 +903,9 @@ impl App {
                 local,
                 source_window: session.source_window,
                 slot: session.slot.clone(),
+                destination: self.destination(w, node, session.slot.as_ref()),
                 modifiers: session.modifiers,
+                action: session.external.then(|| self.backend.agreed_action(w, session.modifiers)).flatten(),
             };
             if session.external {
                 let answer = DropAnswer::new(Some((self.events().clone(), w, self.external_drags)));
@@ -915,6 +987,7 @@ impl App {
     }
 
     fn end(&mut self, session: Session, outcome: DragOutcome) {
+        self.backend.drop_action(None);
         self.events().push(session.source, Box::new(DragEnded { item: session.item, outcome }));
     }
 
@@ -940,6 +1013,11 @@ impl App {
                 && self.windows.get(w).and_then(|s| s.tree.as_ref()).is_some_and(|t| t.outlines(*n))
         });
         self.backend.drop_outline(whole.map(|(_, node)| node));
+        let action = onto.and_then(|(w, n)| {
+            let tree = self.windows.get(&w)?.tree.as_ref()?;
+            Some((w, tree.drop_action(n, &item, slot.as_ref())?))
+        });
+        self.backend.drop_action(action);
         let Some(session) = self.drag.as_mut() else { return };
         let same_place = session.over == onto
             && match (&session.slot, &slot) {
@@ -987,15 +1065,17 @@ impl App {
             if let Some(session) = self.drag.as_mut() {
                 session.slot = slot.clone();
                 let on = slot.as_ref().and_then(|s| s.on.clone());
-                let same = session.dwell.as_ref().is_some_and(|d| d.node == node && d.on == on);
+                let at = session.screen.unwrap_or(position);
+                let same = session.dwell.as_ref().filter(|d| d.node == node && d.on == on);
+                let (stays, rests) = (same.is_some(), same.is_some_and(|d| d.sprung || is_shake(d.at, at)));
                 // Between the rows of a widget there is nothing to open.
                 if !springs || session.unnamed || slot.is_some() && on.is_none() {
                     session.dwell = None;
-                } else if !same {
-                    if look != Look::Moved && session.unmoved.is_none() {
+                } else if !rests {
+                    if !stays && look != Look::Moved && session.unmoved.is_none() {
                         session.unmoved = session.screen;
                     }
-                    session.dwell = Some(Dwell { node, on, since: None, sprung: false });
+                    session.dwell = Some(Dwell { node, on, since: None, at, sprung: false });
                 }
             }
             self.events()
@@ -1064,11 +1144,14 @@ impl App {
     /// with `at` from its top-left.
     fn target_at(&self, window: WindowId, at: Point) -> Option<(NodeId, Point)> {
         let session = self.drag.as_ref()?;
+        self.target_of(window, at, &session.item.kind, self.own_source(window, session))
+    }
+
+    /// The element in `window` that the drag is of. A list is a target of its own rows; an element is no
+    /// target of its own drag.
+    fn own_source(&self, window: WindowId, session: &Session) -> Option<NodeId> {
         let tree = self.windows.get(&window)?.tree.as_ref()?;
-        // A list is a target of its own rows; an element is no target of its own drag.
-        let source =
-            (session.source_window == window && tree.drag_item(session.source).is_some()).then_some(session.source);
-        self.target_of(window, at, &session.item.kind, source)
+        (session.source_window == window && tree.drag_item(session.source).is_some()).then_some(session.source)
     }
 
     fn target_of(&self, window: WindowId, at: Point, kind: &str, source: Option<NodeId>) -> Option<(NodeId, Point)> {

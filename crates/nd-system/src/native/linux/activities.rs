@@ -28,7 +28,7 @@ use zbus::zvariant::{OwnedObjectPath, Value};
 use zbus::{Connection, MatchRule, MessageStream};
 
 use crate::backend::{Emitter, Reply};
-use crate::native::notify_rust;
+use crate::native::notify_rust::{self, escaped};
 use crate::{
     Activity, ActivityEnd, ActivityId, ActivityKind, ActivityPhase, ActivityProgress, ActivityReach, AppIdentity,
     Error, Feature, NotificationAction, NotificationId, SystemEvent,
@@ -664,11 +664,6 @@ async fn notify(
     let reply =
         bus.conn.call_method(Some(NOTIFICATIONS), NOTIFICATIONS_PATH, Some(NOTIFICATIONS), "Notify", &body).await?;
     reply.body().deserialize()
-}
-
-/// Text as itself where it is read as markup: a file's name can hold a link or a picture.
-fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 fn phase(phase: ActivityPhase) -> &'static str {

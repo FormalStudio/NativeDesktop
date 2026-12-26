@@ -5,14 +5,16 @@
 
 use std::any::TypeId;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use nd_core::platform::Feature;
 use nd_core::{NodeId, Point, Rect, Size, WindowId};
 use nd_gpui::gpui::{self, AnyWindowHandle, AsyncApp};
 use nd_theme::{OsTheme, Preset, Scheme, ThemeRegistry};
-use nd_ui::backend::{Backend, Constraint, DropRelease, NodeKind, Props, PropsPatch, SurfaceOp};
+use nd_ui::backend::{
+    Backend, Constraint, DropRelease, DropTarget, NodeKind, PaintedTarget, Props, PropsPatch, SurfaceOp,
+};
 use nd_ui::events::EventQueue;
 use nd_ui::semantics::{ActionError, Capture, Paint, Probe, SemanticAction, SyntheticInput, WindowState};
 use nd_ui::{App, Button, ButtonProps, CapturePrivacy, ClickEvent, InputCounts, SurfaceProps};
@@ -90,6 +92,8 @@ pub(crate) struct State {
     pub paints: HashMap<WindowId, Vec<Paint>>,
     /// How each GPUI window is kept out of captures, where the OS can, and whether it is.
     set_private: HashMap<AnyWindowHandle, (SetPrivate, bool)>,
+    /// The OS windows that take files of other apps to move them.
+    pub moves_files: HashSet<AnyWindowHandle>,
     /// The app keeps running with no window open (it has a tray item).
     pub outlive_windows: bool,
     /// The app asked to quit; the host's next pump does.
@@ -158,6 +162,9 @@ pub struct GpuiBackend {
     pub(crate) files_left_out: Rc<Cell<usize>>,
     /// Whether the files dropped on a window were taken, for the app they come from.
     pub(crate) settled_drops: Rc<RefCell<Vec<(WindowId, bool)>>>,
+    /// What a drop where the drag is does, and what its window was last told.
+    pub(crate) drop_action: Rc<Cell<Option<(WindowId, nd_ui::DropAction)>>>,
+    pub(crate) told_action: Rc<Cell<Option<(WindowId, nd_ui::DropAction)>>>,
     /// Presenter state of each `nd-virtual` list, by its node.
     pub(crate) lists: crate::virtual_list::Presenters,
     /// Gesture recognition and scroll physics per window.
@@ -244,6 +251,7 @@ impl GpuiBackend {
                 activation_listener: None,
                 paints: HashMap::new(),
                 set_private: HashMap::new(),
+                moves_files: HashSet::new(),
                 outlive_windows: false,
                 quit: false,
             })),
@@ -266,6 +274,8 @@ impl GpuiBackend {
             held_at: Rc::default(),
             files_left_out: Rc::default(),
             settled_drops: Rc::default(),
+            drop_action: Rc::default(),
+            told_action: Rc::default(),
             menu_bar: Rc::default(),
             lists: Rc::default(),
             gestures: crate::gestures::Gestures::default(),
@@ -534,6 +544,7 @@ impl GpuiBackend {
             self.apply_privacy(handle);
         } else {
             state.set_private.remove(&handle);
+            state.moves_files.remove(&handle);
         }
     }
 
@@ -657,6 +668,11 @@ impl GpuiBackend {
         let mut app = app;
         gpui::AppContext::update_window(&mut app, handle, |_, window, cx| f(window, cx))
             .map_err(|e| not_actionable(format!("GPUI window busy or gone: {e}")))
+    }
+
+    /// The bounds of `node` if its window's last draw had it.
+    pub(crate) fn drawn_bounds(&self, node: NodeId) -> Option<Rect> {
+        self.bounds(node).filter(|_| self.laid.borrow().drawn(node))
     }
 
     fn center(&self, node: NodeId) -> Result<(WindowId, Point), ActionError> {
@@ -875,12 +891,34 @@ impl Backend for GpuiBackend {
         self.state.borrow_mut().dirty.insert(window);
     }
 
+    fn agreed_action(&self, window: WindowId, modifiers: nd_ui::KeyModifiers) -> Option<nd_ui::DropAction> {
+        // GPUI has the keys say what was agreed, and on macOS it agrees to nothing but a copy.
+        let state = self.state.borrow();
+        let handle = state.windows.get(&window).and_then(|w| w.handle);
+        let moves = cfg!(not(target_os = "macos")) && handle.is_some_and(|h| state.moves_files.contains(&h));
+        Some(if moves && !modifiers.control { nd_ui::DropAction::Move } else { nd_ui::DropAction::Copy })
+    }
+
     fn settle_file_drop(&mut self, window: WindowId, taken: bool) {
         self.settled_drops.borrow_mut().push((window, taken));
     }
 
+    fn drop_action(&mut self, action: Option<(WindowId, nd_ui::DropAction)>) {
+        self.drop_action.set(action);
+    }
+
+    fn drop_target(&mut self, node: NodeId, target: Option<Rc<DropTarget>>) {
+        let targets = &mut self.laid.borrow_mut().targets;
+        match target {
+            Some(target) => targets.insert(node, target),
+            None => targets.remove(&node),
+        };
+    }
+
     fn drop_outline(&mut self, node: Option<NodeId>) {
-        if std::mem::replace(&mut self.laid.borrow_mut().outlined, node) != node {
+        let changed = self.laid.borrow().outlined != node;
+        self.laid.borrow_mut().outlined = node;
+        if changed {
             let mut state = self.state.borrow_mut();
             let windows: Vec<WindowId> = state.windows.keys().copied().collect();
             state.dirty.extend(windows);
@@ -927,6 +965,7 @@ impl Backend for GpuiBackend {
         Some(DropRelease {
             seen: released.seen.into_iter().filter_map(|place| self.drop_place(place)).collect(),
             marked: released.marked.and_then(|place| self.drop_place(place)),
+            painted: released.painted,
         })
     }
 
@@ -1317,6 +1356,14 @@ impl GpuiBackend {
                 marked = Some(((inside, shown.order), place));
             }
         };
+        let outline = laid.outline_shown.filter(|(_, shown)| laid.on_screen(*shown));
+        let handle = |w: &WindowId| state.windows.get(w).and_then(|w| w.handle).map(|h| h.window_id());
+        let target = |node: NodeId| {
+            let window = self.window_of(node)?;
+            Some((window, crate::occlusion::target_shown(handle(&window)?, node)?))
+        };
+        // In a window about to change, a drop goes only where a name says that it is still the same.
+        let named = |node: NodeId| target(node).is_some_and(|(_, target)| target.name.is_some());
         let scrolls = laid.drag_scrolls.iter().any(|(w, frame)| {
             points.iter().any(|(window, at, _)| window == w && crate::tab_bar::contains(frame, at.x, at.y))
         });
@@ -1341,7 +1388,7 @@ impl GpuiBackend {
             }
             if let Some((drop, shown)) = &p.drop_shown
                 && laid.on_screen(*shown)
-                && (painted || drop.row.is_some())
+                && (painted || drop.row.is_some() || drop.whole && named(*node))
                 && !laid.covered(*node, at)
                 && drop.mark.holds(at, now.as_ref().map(|now| &now.mark))
             {
@@ -1406,15 +1453,28 @@ impl GpuiBackend {
             let (at, painted) = place(*node).filter(|_| hit && !widget(node))?;
             (inside(*node, at) && rests(*node, painted)).then_some(Place::Whole(*node))
         }));
-        if let Some((node, shown)) = laid.outline_shown
-            && laid.on_screen(shown)
+        if let Some((node, shown)) = outline
             && !lists.contains_key(&node)
-            && let Some((at, true)) = place(node)
+            && let Some((at, painted)) = place(node)
+            && (painted || named(node))
             && inside(node, at)
         {
             mark(true, shown, Place::Whole(node));
         }
-        Released { seen, marked: marked.map(|(_, place)| place) }
+        let marked = marked.map(|(_, place)| place);
+        let mut painted: Vec<PaintedTarget> = Vec::new();
+        for (window, at, _) in &points {
+            let Some(handle) = handle(window) else { continue };
+            let targets = crate::occlusion::targets_at(handle, gpui::point(gpui::px(at.x), gpui::px(at.y)));
+            painted.extend(targets.into_iter().map(|(node, target)| PaintedTarget { window: *window, node, target }));
+        }
+        if let Some(node) = marked.as_ref().map(Place::node)
+            && painted.iter().all(|p| p.node != node)
+            && let Some((window, target)) = target(node)
+        {
+            painted.push(PaintedTarget { window, node, target });
+        }
+        Released { seen, marked, painted }
     }
 
     /// A place among the rows, tabs or items there are now. One that has gone, or a slot between ones
@@ -1474,8 +1534,7 @@ impl GpuiBackend {
                 return;
             }
             let Some(root) = state.windows.get(&id).and_then(|w| w.root) else { return };
-            let bounds = self.bounds.borrow();
-            f(&self.gestures, (&state.nodes, &bounds, root))
+            f(&self.gestures, (&state.nodes, &|n| self.drawn_bounds(n), root))
         };
         let (queued, scrolled) = crate::gestures::deliver(self, outputs);
         if queued {

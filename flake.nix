@@ -123,9 +123,11 @@
                 mesa
                 # Headless compositors for tier 3: labwc lends each test's Hyprland a render node
                 # (ndshell::hyprland; Hyprland itself is the system's), weston is the
-                # client-decorated case (ndshell::weston).
+                # client-decorated case (ndshell::weston) and has Xwayland on it for nd-gpui's X11
+                # test.
                 labwc
                 weston
+                xwayland
                 # dbus-daemon: each headless run's compositors get a private session bus.
                 dbus
                 # nd-system's audio and the GPUI backend's video() dlopen GStreamer: playbin,

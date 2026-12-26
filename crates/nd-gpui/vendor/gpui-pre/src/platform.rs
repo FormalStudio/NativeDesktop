@@ -827,6 +827,15 @@ pub enum TitlebarGesture {
     MiddleClick,
 }
 
+/// What is done with files dropped on a window; see [`crate::Window::set_file_drop_action`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileDropAction {
+    /// The files stay where they are.
+    Copy,
+    /// The files are gone from where they were.
+    Move,
+}
+
 /// Which part of the window to resize
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResizeEdge {
@@ -1468,6 +1477,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     fn set_takes_file_moves(&self, _takes: bool) {}
+    fn set_file_drop_action(&self, _action: Option<FileDropAction>) {}
     fn settle_file_drop(&self, _taken: bool) {}
     fn start_window_resize(&self, _edge: ResizeEdge) {}
     fn set_exclusive_zone(&self, _zone: Pixels) {}

@@ -406,9 +406,14 @@ pub struct RowDropped<K> {
     /// ([`List::drop_on`]) has the slot before that row.
     pub index: usize,
     pub item: nd_ui::DragItem,
+    /// The list's [`List::drop_destination`] for a drop on no row; see
+    /// [`Dropped::destination`](nd_ui::Dropped::destination).
+    pub destination: Option<SharedString>,
     /// Held at the release: Control (Option on macOS) asks for a copy, Shift (Command on macOS)
     /// for a move.
     pub modifiers: nd_gesture::KeyModifiers,
+    /// See [`Dropped::action`](nd_ui::Dropped::action).
+    pub action: Option<nd_ui::DropAction>,
     /// From the list's top-left.
     pub local: nd_core::Point,
 }
@@ -1135,13 +1140,16 @@ pub struct List<K: RowKey> {
     accepts: Vec<SharedString>,
     drop_on: Option<DropOnFn<K>>,
     drop_whole: bool,
+    drop_destination: Option<SharedString>,
     refuses: Option<RefusesFn<K>>,
+    drop_action: Option<DropActionFn<K>>,
     on_drop: Option<DropHandler<K>>,
     on_spring_load: Option<Handler<K>>,
 }
 
 type DragIdFn<K> = Rc<dyn Fn(&K) -> Option<SharedString>>;
 type DragFileFn<K> = Rc<dyn Fn(&K) -> Option<PathBuf>>;
+type DropActionFn<K> = Rc<dyn Fn(&nd_ui::DragItem, Option<&K>) -> Option<nd_ui::DropAction>>;
 type DropOnFn<K> = Rc<dyn Fn(&K) -> bool>;
 
 fn build<K: RowKey>(id: SharedString, state: &ListState<K>, kind: ListKind, renderer: Renderer<K>) -> List<K> {
@@ -1169,7 +1177,9 @@ fn build<K: RowKey>(id: SharedString, state: &ListState<K>, kind: ListKind, rend
         accepts: Vec::new(),
         drop_on: None,
         drop_whole: false,
+        drop_destination: None,
         refuses: None,
+        drop_action: None,
         on_drop: None,
         on_spring_load: None,
     }
@@ -1401,10 +1411,27 @@ impl<K: RowKey> List<K> {
         self
     }
 
+    /// Names where a drop on the list as a whole goes; see
+    /// [`Div::drop_destination`](nd_ui::Div::drop_destination).
+    pub fn drop_destination(mut self, id: impl Into<SharedString>) -> Self {
+        self.drop_destination = Some(id.into());
+        self
+    }
+
     /// The list takes no drop of the item on the row, or on none (`None`), marks nothing there and
     /// springs nothing open.
     pub fn refuses_drops(mut self, f: impl Fn(&nd_ui::DragItem, Option<&K>) -> bool + 'static) -> Self {
         self.refuses = Some(Rc::new(f));
+        self
+    }
+
+    /// What a drop of the item on the row, or on none (`None`), does whatever keys are held; see
+    /// [`Div::drop_action`](nd_ui::Div::drop_action).
+    pub fn drop_action(
+        mut self,
+        f: impl Fn(&nd_ui::DragItem, Option<&K>) -> Option<nd_ui::DropAction> + 'static,
+    ) -> Self {
+        self.drop_action = Some(Rc::new(f));
         self
     }
 
@@ -1446,7 +1473,15 @@ fn row_dropped<K: RowKey>(state: &ListState<K>, e: &nd_ui::Dropped) -> Option<Ro
         _ => None,
     };
     let index = e.slot.as_ref().map_or_else(|| state.len(), |slot| slot.index);
-    Some(RowDropped { key, index, item: e.item.clone(), modifiers: e.modifiers, local: e.local })
+    Some(RowDropped {
+        destination: e.destination.clone().filter(|_| key.is_none()),
+        key,
+        index,
+        item: e.item.clone(),
+        modifiers: e.modifiers,
+        action: e.action,
+        local: e.local,
+    })
 }
 
 impl<K: RowKey> Styled for List<K> {
@@ -1471,8 +1506,14 @@ impl<K: RowKey> IntoElement for List<K> {
             if self.drop_whole {
                 d = d.outline_drops();
             }
+            if let Some(destination) = self.drop_destination {
+                d = d.drop_destination(destination);
+            }
             if let Some(refuses) = self.refuses {
                 d = d.refuses_drops(move |item| refuses(item, None));
+            }
+            if let Some(action) = self.drop_action {
+                d = d.drop_action(move |item| action(item, None));
             }
             d = match self.on_drop {
                 Some(DropHandler::Known(f)) => {
@@ -1525,6 +1566,13 @@ impl<K: RowKey> IntoElement for List<K> {
         }
         if self.drop_whole {
             el = el.outline_drops();
+        }
+        if let Some(destination) = self.drop_destination {
+            el = el.drop_destination(destination);
+        }
+        if let Some(action) = self.drop_action {
+            let s = state.clone();
+            el = el.drop_action(move |item, slot| action(item, slot.and_then(|slot| s.key_on(slot)).as_ref()));
         }
         let own = self.drag.filter(|_| self.drop_on.is_some());
         if own.is_some() || self.refuses.is_some() {

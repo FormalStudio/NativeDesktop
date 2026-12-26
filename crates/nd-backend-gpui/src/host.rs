@@ -676,6 +676,7 @@ impl Inner {
                 let _ = handle.update(cx, |_, window, _| window.settle_file_drop(taken));
             }
         }
+        self.tell_drop_action(cx);
         self.sync_windows(cx);
         // Those sent to the windows it just opened.
         self.window_commands(cx);
@@ -1055,6 +1056,9 @@ impl Inner {
         };
         let any: AnyWindowHandle = handle.into();
         self.backend.set_window_handle(id, any);
+        if takes_file_moves {
+            self.backend.state.borrow_mut().moves_files.insert(any);
+        }
         let weak = Rc::downgrade(self);
         let weak_appearance = weak.clone();
         let weak_close = weak.clone();
@@ -1757,15 +1761,11 @@ impl Inner {
                     return;
                 }
                 let at = point_of(event.position);
-                let inside =
-                    unclaimed.form_drawn.borrow().iter().filter(|(_, d)| d.focus == focused).any(|(node, _)| {
-                        unclaimed.bounds(*node).is_some_and(|b| {
-                            at.x >= b.origin.x
-                                && at.y >= b.origin.y
-                                && at.x < b.origin.x + b.size.width
-                                && at.y < b.origin.y + b.size.height
-                        })
-                    });
+                let inside = unclaimed
+                    .form_drawn
+                    .borrow()
+                    .iter()
+                    .any(|(node, d)| d.focus == focused && unclaimed.laid.borrow().shows(*node, at));
                 if inside {
                     return;
                 }
@@ -2099,6 +2099,30 @@ fn file_item(paths: &[std::path::PathBuf], left_out: usize) -> nd_ui::DragItem {
     nd_ui::DragItem { left_out: left_out + paths.len() - item.ids.len(), ..item }
 }
 
+impl Inner {
+    /// Tells the window under a drag what a drop there does, and the one it left that the keys decide.
+    fn tell_drop_action(&self, cx: &mut gpui::App) {
+        let action = self.backend.drop_action.get();
+        let told = self.backend.told_action.replace(action);
+        if told == action {
+            return;
+        }
+        let left = told.map(|(window, _)| window).filter(|left| action.is_none_or(|(window, _)| window != *left));
+        let now = action.map(|(window, action)| {
+            let action = match action {
+                nd_ui::DropAction::Copy => gpui::FileDropAction::Copy,
+                nd_ui::DropAction::Move => gpui::FileDropAction::Move,
+            };
+            (window, Some(action))
+        });
+        for (window, action) in left.map(|window| (window, None)).into_iter().chain(now) {
+            if let Some(handle) = self.backend.window_handle(window) {
+                let _ = handle.update(cx, |_, window, _| window.set_file_drop_action(action));
+            }
+        }
+    }
+}
+
 /// Ends an outside file drag on its release, and brings the files of one released before they were
 /// known. Window-wide listeners, since GPUI's own drop and release listeners on the root never fire
 /// under an occluding part (the tab bar).
@@ -2164,10 +2188,13 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                 }
                 let external = std::mem::take(&mut *backend.external_drag.borrow_mut());
                 let window = external.over.unwrap_or(id);
+                // The keys can have changed since the pointer last moved.
+                let modifiers = crate::gestures::key_modifiers(&event.modifiers);
                 let at = point_of(event.position);
                 let listener = backend.state.borrow().file_drop_listener.clone();
                 let settled = backend.settled_drops.clone();
                 backend.defer(move |app| {
+                    app.set_drag_modifiers(modifiers);
                     if let Some((w, p, _)) = external.moved {
                         app.drag_moved(w, p);
                     }
