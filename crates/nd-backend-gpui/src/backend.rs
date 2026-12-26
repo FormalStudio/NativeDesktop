@@ -50,7 +50,7 @@ pub(crate) type PlatformFocus = Rc<RefCell<Vec<(WindowId, Option<NodeId>)>>>;
 pub(crate) type Wake = Rc<dyn Fn(&mut gpui::App)>;
 
 /// Work for the app at the host's next pump (see [`GpuiBackend::defer`]).
-pub(crate) type Deferred = Box<dyn FnOnce(&mut App)>;
+pub type Deferred = Box<dyn FnOnce(&mut App)>;
 
 pub(crate) type ThemeListener = Rc<dyn Fn(&mut App, OsTheme)>;
 
@@ -418,7 +418,9 @@ impl GpuiBackend {
         self.state.borrow().app.clone()
     }
 
-    pub(crate) fn take_deferred(&self) -> Vec<Deferred> {
+    /// The work waiting for the host's next pump, for a test with no host to run it.
+    #[doc(hidden)]
+    pub fn take_deferred(&self) -> Vec<Deferred> {
         std::mem::take(&mut *self.deferred.borrow_mut())
     }
 

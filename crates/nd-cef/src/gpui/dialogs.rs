@@ -115,11 +115,13 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    use nd_backend_gpui::GpuiBackend;
     use nd_components::services::{AlertCallback, Chrome, ChromeServices, OpenCallback, SaveCallback};
     use nd_components::{AboutPanel, ContextMenu, Menu};
     use nd_core::NodeId;
     use nd_ui::test_app::TestApp;
 
+    use super::super::view;
     use super::*;
 
     /// The app's dialogs, whose user always picks `/tmp/a`.
@@ -150,6 +152,8 @@ mod tests {
         let dialogs = Rc::new(Dialogs::default());
         cx.set_global(Chrome(dialogs.clone()));
         let window = WindowId(7);
+        let backend = GpuiBackend::new();
+        let page = view::shown_in(window, backend.clone());
         let picked = Rc::new(RefCell::new(0));
         for (mode, default) in [
             (FileDialogMode::OPEN, ""),
@@ -158,10 +162,13 @@ mod tests {
             (FileDialogMode::SAVE, "/tmp/x/n.txt"),
         ] {
             let picked = picked.clone();
-            choose(&mut cx, window, mode, Path::new(default), move |paths| {
+            files(&page, mode, default.into(), Vec::new(), move |paths| {
                 assert_eq!(paths, Some(vec!["/tmp/a".into()]));
                 *picked.borrow_mut() += 1;
             });
+            for job in backend.take_deferred() {
+                job(&mut cx);
+            }
         }
         assert_eq!(*picked.borrow(), 4);
         let opened = [OpenDialog::file(), OpenDialog::file().multiple(), OpenDialog::directory()];
