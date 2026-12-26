@@ -126,6 +126,11 @@ harness = false
 name = "drop_targets"
 harness = false
 
+# The press a drag grows from, and all that ends it.
+[[test]]
+name = "drag_press"
+harness = false
+
 # Menu button rows, the emoji picker an app opens, and rows that act on a swipe.
 [[test]]
 name = "reactions"

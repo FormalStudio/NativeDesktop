@@ -191,9 +191,15 @@ and the one it moves to.
 
 - A drag of the app's own ends when its button goes up, wherever the pointer is, and when its window
   loses focus or closes. One let go outside the window after a folder sprang open went on, and the next
-  click dropped the files on what was clicked. Backends end one with `App::own_drag` and
-  `App::end_drag`, and report a window that lost focus with `App::window_deactivated`. A drag whose files
-  the platform carries ends with the platform's.
+  click dropped the files on what was clicked. A drag whose files the platform carries ends with the
+  platform's, and goes on in the app when the platform refuses it.
+
+- A drag of the app's own drops only on the release of the press it began with. A click after a release
+  that the window never saw could still move what was dragged or pressed before, for example a click in
+  the context menu that had opened. On GPUI backends a menu, a picker or a dialog that opens, a release
+  in another window and Escape end the press too, and nothing drops. Backends say what happens to the
+  button with `press_down` and the calls beside it on `EventQueue` (`nd_ui::press`), or only
+  `press_lost`, and report a window that lost focus with `App::window_deactivated`.
 
 - Files dragged over a target on macOS whose `drop_action` is a move show a move, no longer a copy.
 

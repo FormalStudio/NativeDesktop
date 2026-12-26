@@ -436,7 +436,8 @@ define_class!(
             let shared = &self.ivars().shared;
             shared.dragging.set(false);
             crate::events::drag_over();
-            let Some(kind) = shared.drag_kind.borrow().clone() else { return };
+            // The rows can have stopped being draggable since the drag began.
+            let kind = shared.drag_kind.borrow().clone().unwrap_or_default();
             shared.report_drag(DragItem::new(kind, ""), GesturePhase::Ended, point);
         }
     }

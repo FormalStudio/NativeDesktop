@@ -33,6 +33,7 @@ mod overlay;
 mod overshoot;
 mod pane_resize;
 mod picker;
+mod press;
 pub mod render;
 mod reveal;
 mod rich;

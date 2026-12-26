@@ -89,11 +89,13 @@ impl Render for NdView {
                     None => host.render_window(self.window, window, cx),
                 };
                 let id = self.surface.and_then(|s| host.selected_tab(s)).unwrap_or(self.window);
-                if !crate::window_handle::applies(host.backend.state.borrow().theme.window_theme(id).preset) {
-                    return content;
-                }
-                let listener = crate::window_handle::listen(&host, id);
-                div().size_full().child(listener).child(content).into_any_element()
+                let handles = crate::window_handle::applies(host.backend.state.borrow().theme.window_theme(id).preset);
+                div()
+                    .size_full()
+                    .child(crate::press::listener(&host.backend))
+                    .when(handles, |d| d.child(crate::window_handle::listen(&host, id)))
+                    .child(content)
+                    .into_any_element()
             }
             None => div().into_any_element(),
         }
@@ -453,12 +455,20 @@ impl Inner {
                 inner.backend.invoker.borrow_mut().remove(&id);
                 inner.backend.forget_menu(id);
             }
-            // Before anything open in the window: Escape during a drag means the drag.
+            // Before anything open in the window: Escape during a drag means the drag. One can be about to
+            // start.
             if event.keystroke.key == "escape"
                 && let Ok(mut app) = inner.app.try_borrow_mut()
-                && app.is_dragging()
+                && {
+                    app.drain_events();
+                    app.events().press_lost();
+                    app.is_dragging()
+                }
             {
-                app.dispatch_keystroke(id, &event.keystroke);
+                // The platform hears of the key itself when it has the drag.
+                if !app.events().press_handed() {
+                    app.dispatch_keystroke(id, &event.keystroke);
+                }
                 drop(app);
                 cx.stop_propagation();
                 (inner.wake())(cx);
@@ -535,6 +545,7 @@ impl Inner {
         let closed = cx.on_window_closed(move |cx, closed| {
             crate::occlusion::forget(closed);
             let Some(inner) = weak.upgrade() else { return };
+            inner.backend.events().press_window_closed(closed.as_u64());
             let ids: Vec<WindowId> = inner
                 .windows
                 .borrow()
@@ -663,6 +674,7 @@ impl Inner {
                 }
             }
             app.flush_effects();
+            self.backend.settle_press(cx);
             // sync_windows can draw a new window and fold its sidebar after this drain.
             // The app cannot commit that fold's reply until the next pump.
             let feedback: Vec<_> = self
@@ -679,8 +691,8 @@ impl Inner {
             }
             if !app.is_dragging() {
                 self.backend.clear_drop_marks();
-                self.backend.end_row_drags(None, cx);
             }
+            self.backend.let_go(None, cx);
             (app.needs_frame(), feedback)
         };
         for (id, taken) in self.backend.settled_drops.take() {
@@ -1219,13 +1231,11 @@ impl Inner {
                 }
                 inner.pump(cx);
             });
-        } else if !self.backend.handed_drag.get() {
+        } else {
             let weak = Rc::downgrade(self);
             cx.defer(move |cx| {
                 let Some(inner) = weak.upgrade() else { return };
-                if let Ok(mut app) = inner.app.try_borrow_mut() {
-                    app.window_deactivated(id);
-                }
+                inner.backend.press_window_inactive(id, cx);
                 inner.pump(cx);
             });
         }
@@ -1744,11 +1754,6 @@ impl Inner {
         let (expose, diag) = (self.debug.expose, self.debug.diag);
         let (backend, fresh) = (self.backend.clone(), self.backend.clone());
         let (drops, entering) = (self.backend.clone(), self.backend.clone());
-        // GPUI drops an outside drag that leaves the window and redraws it.
-        if self.backend.external_drag.borrow().active && !cx.has_active_drag() {
-            *self.backend.external_drag.borrow_mut() = Default::default();
-            self.backend.defer(|app| app.cancel_drag());
-        }
         let (unclaimed, wake) = (self.backend.clone(), self.wake());
         let held = Rc::new(RefCell::new(None::<gpui::FocusHandle>));
         let holding = held.clone();
@@ -1767,7 +1772,6 @@ impl Inner {
                     eprintln!("nd: press {}", press_line(event));
                 }
                 fresh.clear_swallow(id);
-                fresh.files_handed.take();
                 fresh.forget_due_menu(id);
                 fresh.invoker.borrow_mut().remove(&id);
                 fresh.forget_menu(id);
@@ -1804,7 +1808,9 @@ impl Inner {
             })
             .when(expose, |d| d.bg(gpui::rgb(0xff00ff)))
             .child(external_drop_listener(id, drops))
-            .on_drag_move::<gpui::ExternalPaths>(move |event, _, cx| {
+            .on_drag_move::<gpui::ExternalPaths>(move |event, window, cx| {
+                // The button is another app's.
+                entering.press_input(window, cx, |events, _| events.press_lost());
                 if !event.bounds.contains(&event.event.position) {
                     return;
                 }
@@ -1884,41 +1890,12 @@ impl Inner {
                             });
                         }
                     });
-                    let missed = up.clone();
-                    window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
-                        if phase == gpui::DispatchPhase::Capture
-                            && event.button == gpui::MouseButton::Left
-                            && let Some(inner) = missed.upgrade()
-                        {
-                            inner.release_missed(window, cx);
-                        }
-                    });
-                    let missed = up.clone();
-                    window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
-                        if phase == gpui::DispatchPhase::Capture
-                            && event.pressed_button != Some(gpui::MouseButton::Left)
-                            && let Some(inner) = missed.upgrade().filter(|inner| !inner.backend.handed_drag.get())
-                        {
-                            inner.release_missed(window, cx);
-                        }
-                    });
-                    // The release of a drag that the platform took over never reaches the window.
-                    let ended = up.clone();
-                    window.on_mouse_event(move |event: &gpui::FileDropEvent, phase, window, cx| {
-                        if phase == gpui::DispatchPhase::Capture
-                            && matches!(event, gpui::FileDropEvent::Ended)
-                            && let Some(inner) = ended.upgrade()
-                        {
-                            inner.files_landed(id, window, cx);
-                        }
-                    });
                     let up = up.clone();
                     window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Capture {
                             return;
                         }
                         let Some(inner) = up.upgrade() else { return };
-                        inner.backend.files_handed.take();
                         let at = point_of(event.position);
                         let modifiers = crate::gestures::key_modifiers(&event.modifiers);
                         if let Some(button) = crate::gestures::other_button(event.button) {
@@ -1929,8 +1906,7 @@ impl Inner {
                             inner.gesture_input(id, window, cx, |g, tree| {
                                 g.pointer(id, nd_gesture::PointerPhase::Up, at, modifiers, tree)
                             });
-                            inner.backend.handed_drag.set(false);
-                            inner.backend.defer(move |app| app.drag_pointer(id, at, modifiers, true));
+                            inner.backend.events().press_pointer(id, at, modifiers, true);
                         }
                     });
                 },
@@ -1943,7 +1919,8 @@ impl Inner {
                     inner.gesture_input(id, window, cx, |g, tree| {
                         g.pointer(id, nd_gesture::PointerPhase::Move, at, modifiers, tree)
                     });
-                    inner.backend.defer(move |app| app.drag_pointer(id, at, modifiers, false));
+                    inner.backend.events().press_pointer(id, at, modifiers, false);
+                    (inner.wake())(cx);
                 }
             })
             .on_scroll(move |event, window, cx| {
@@ -2054,44 +2031,12 @@ impl Inner {
             }
             let held = window.modifiers();
             // The platform reports the keys of a drag it took over.
-            if held != seen && !inner.backend.handed_drag.get() {
+            if held != seen && !inner.backend.events().press_handed() {
                 let modifiers = crate::gestures::key_modifiers(&held);
                 inner.backend.defer(move |app| app.drag_keys_changed(modifiers));
             }
             inner.look_at_drag_keys(id, held, window);
         });
-    }
-
-    /// The left button is up, though a drag of the app's own can still run: its release went where no
-    /// window saw it.
-    fn release_missed(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
-        self.backend.handed_drag.set(false);
-        self.backend.end_row_drags(Some(window), cx);
-        if let Some(drag) = self.app.try_borrow().ok().and_then(|app| app.own_drag()) {
-            // Behind the releases that are deferred already.
-            self.backend.defer(move |app| app.end_drag(drag));
-        }
-    }
-
-    /// The platform's drag of an element's files is over: the app's own drag from that press ends
-    /// where the pointer left the window, and nothing in the app takes it.
-    fn files_landed(&self, id: WindowId, window: &mut gpui::Window, cx: &mut gpui::App) {
-        let Some((_, item)) = self.backend.files_handed.borrow_mut().take_if(|(from, _)| *from == id) else { return };
-        let at = point_of(window.mouse_position());
-        if let Some(source) = self.backend.gestures.pointer_drag(id) {
-            let ended = nd_ui::DragSource {
-                item,
-                phase: nd_ui::GesturePhase::Ended,
-                at: nd_ui::DragPoint::Window(at),
-                native: true,
-                modifiers: Default::default(),
-            };
-            self.backend.state.borrow().events.emitter(source).emit(ended);
-        }
-        self.gesture_input(id, window, cx, |g, tree| {
-            g.pointer(id, nd_gesture::PointerPhase::Cancel, at, Default::default(), tree)
-        });
-        self.wake()(cx);
     }
 
     /// First-frame bookkeeping and the budget knobs, once GPUI has drawn this frame.
@@ -2256,16 +2201,13 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                     return;
                 }
                 match event {
-                    // A list that is still drawn reports the end itself, which this comes after.
-                    gpui::FileDropEvent::Ended => {
-                        let handed = held.handed_drag.clone();
-                        held.defer(move |app| {
-                            if handed.replace(false)
-                                && let Some(drag) = app.own_drag()
-                            {
-                                app.end_drag(drag);
-                            }
-                        });
+                    gpui::FileDropEvent::Exited => {
+                        let mut external = held.external_drag.borrow_mut();
+                        if external.active && external.over == Some(id) {
+                            *external = Default::default();
+                            drop(external);
+                            held.defer(|app| app.cancel_drag());
+                        }
                     }
                     gpui::FileDropEvent::LeftOut(count) => held.files_left_out.set(*count),
                     gpui::FileDropEvent::Awaited(None) => held.defer(|app| app.forget_awaited_drag()),

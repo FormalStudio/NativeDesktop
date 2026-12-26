@@ -1685,15 +1685,22 @@ impl<'a> Build<'a> {
         if files.is_empty() || self.ghost {
             return d;
         }
-        let (handed, over) = (self.backend.files_handed.clone(), self.window_id);
-        let platforms = self.backend.handed_drag.clone();
+        let events = self.backend.events();
+        let source = events.emitter(id);
+        let pressed = source.clone();
         let (bounds, grab) = (self.backend.bounds.clone(), Rc::new(Cell::new(gpui::Point::default())));
         let held = grab.clone();
-        d.on_drag(files.to_vec(), move |_, at, _, cx| {
+        d.on_mouse_down(MouseButton::Left, move |_, _, _| {
+            pressed.arm();
+        })
+        .on_drag(files.to_vec(), move |_, at, _, cx| {
             held.set(at);
             cx.new(|_| gpui::Empty)
         })
-        .external_drag_payload(move |files: &Vec<std::path::PathBuf>, window, _| {
+        .external_drag_payload(move |files: &Vec<std::path::PathBuf>, window, cx| {
+            if !crate::press::offer(&source, &events, cx) {
+                return None;
+            }
             let at = bounds.borrow().get(&id).map(|r| {
                 let (origin, size) = (r.origin, r.size);
                 Bounds::new(gpui::point(px(origin.x), px(origin.y)), gpui::size(px(size.width), px(size.height)))
@@ -1701,8 +1708,6 @@ impl<'a> Build<'a> {
             let picture = at.and_then(|at| crate::row_picture::small(at, grab.get(), window));
             let entries = files.iter().map(|path| (path.clone(), path.is_dir()));
             let carried = gpui::FileDragPaths::new(entries).with_picture(picture).with_moves(moves);
-            *handed.borrow_mut() = Some((over, crate::host::file_item(files, 0)));
-            platforms.set(true);
             Some(gpui::ExternalDragPayload::Files(carried))
         })
     }

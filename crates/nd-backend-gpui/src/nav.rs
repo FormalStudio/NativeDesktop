@@ -1400,9 +1400,6 @@ fn row_drag_listener(drawn: &Rc<RefCell<Drawn>>, emit: &Emit, wake: &crate::back
                 let Drawn::Tree(t) = &mut *drawn.borrow_mut() else { return };
                 let Some(press) = t.press.as_mut() else { return };
                 if event.pressed_button != Some(MouseButton::Left) {
-                    t.press = None;
-                    t.drop = None;
-                    window.refresh();
                     return;
                 }
                 press.at = event.position;
@@ -2494,7 +2491,9 @@ impl Build<'_> {
             let on_input: OnInput<TreeInput> = Rc::new(move |input, window, cx| {
                 match input {
                     TreeInput::Press(item, title, at) => {
-                        if let Drawn::Tree(t) = &mut *tree.borrow_mut() {
+                        if let Drawn::Tree(t) = &mut *tree.borrow_mut()
+                            && emit.arm()
+                        {
                             let row = t.rows.values().copied().find(|b| b.contains(&at));
                             let origin = row.map_or(at, |b| b.origin);
                             t.press = Some(RowPress {

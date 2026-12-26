@@ -272,6 +272,11 @@ impl GestureRouter {
         self.arena.is_active()
     }
 
+    /// The release of the current press has yet to arrive.
+    pub fn pointer_held(&self) -> bool {
+        self.arena.is_pressed()
+    }
+
     /// The node whose pointer recognizer won the current press.
     pub fn pointer_winner(&self) -> Option<NodeId> {
         self.arena.winner()

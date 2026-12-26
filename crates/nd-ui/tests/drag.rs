@@ -1679,8 +1679,7 @@ fn an_own_drag_ends_wherever_its_button_goes_up() {
             "outside" if springs => cx.drag_pointer(w, outside, KeyModifiers::default(), true),
             "outside" => drag_from(&mut cx, card, GesturePhase::Ended, ON_CARD, outside),
             "unseen" => {
-                let drag = cx.own_drag().expect("a drag");
-                cx.end_drag(drag);
+                cx.events().press_lost();
             }
             "focus" => {
                 cx.window_deactivated(other);
@@ -1711,7 +1710,6 @@ fn an_own_drag_ends_wherever_its_button_goes_up() {
 #[test]
 fn a_press_ends_only_the_drag_it_finds() {
     let (mut cx, log, w, _, card) = over_folder(false);
-    let drag = cx.own_drag().expect("a drag");
     let queued = |cx: &TestApp, phase, position| {
         cx.events().emitter(card).emit(DragEvent {
             phase,
@@ -1723,28 +1721,25 @@ fn a_press_ends_only_the_drag_it_finds() {
         });
     };
     queued(&cx, GesturePhase::Ended, ON_FOLDER);
-    cx.end_drag(drag);
+    cx.events().press_lost();
     cx.drain_events();
     assert_eq!(take(&log).len(), 1, "it was let go on the folder before the press");
 
     drag_from(&mut cx, card, GesturePhase::Began, ON_CARD, ON_CARD);
     cx.drain_events();
-    let left = cx.own_drag().expect("a drag");
-    cx.end_drag(left);
+    cx.events().press_lost();
     queued(&cx, GesturePhase::Began, ON_CARD);
     cx.drain_events();
-    cx.end_drag(left);
-    cx.drain_events();
-    assert!(cx.own_drag().is_some_and(|drag| drag != left));
+    assert!(cx.is_dragging());
     drag_from(&mut cx, card, GesturePhase::Ended, ON_CARD, ON_FOLDER);
     cx.drain_events();
     assert_eq!(take(&log).len(), 1);
 
     cx.begin_external_drag(w, DragItem::new("note", "/a"));
-    assert_eq!(cx.own_drag(), None, "another app's drag ends as that app says");
     cx.window_deactivated(w);
+    cx.events().press_lost();
     cx.drain_events();
-    assert!(cx.is_dragging());
+    assert!(cx.is_dragging(), "another app's drag ends as that app says");
 
     let (mut cx, _, w, _, card) = over_folder(false);
     let source = |phase, native| DragSource {
@@ -1759,6 +1754,52 @@ fn a_press_ends_only_the_drag_it_finds() {
     cx.window_deactivated(w);
     cx.drain_events();
     assert!(cx.is_dragging(), "the platform's own drag can take the keyboard with it");
+}
+
+/// With a backend that follows the button, what a source reports counts for the press it was made in, be
+/// it a gesture or a widget that drags rows.
+#[test]
+fn a_source_drags_only_from_a_press_that_is_held() {
+    let report = |cx: &TestApp, card, gesture: bool, phase, at| {
+        let (emit, modifiers) = (cx.events().emitter(card), KeyModifiers::default());
+        if gesture {
+            let (translation, velocity) = (Point::default(), Point::default());
+            emit.emit(DragEvent { phase, start: ON_CARD, position: at, translation, velocity, modifiers });
+        } else {
+            let item = DragItem::new("note", "card");
+            emit.emit(DragSource { item, phase, at: DragPoint::Window(at), native: false, modifiers });
+        }
+    };
+    for gesture in [true, false] {
+        let (mut cx, log, _, _, card) = over_folder(false);
+        cx.cancel_drag();
+        let queue = cx.events().clone();
+        queue.press_down(1);
+        queue.press_up(1);
+        queue.settle_press();
+        report(&cx, card, gesture, GesturePhase::Began, ON_CARD);
+        cx.drain_events();
+        assert!(!cx.is_dragging(), "the button is up, gesture: {gesture}");
+
+        queue.press_down(1);
+        report(&cx, card, gesture, GesturePhase::Began, ON_CARD);
+        report(&cx, card, gesture, GesturePhase::Changed, ON_FOLDER);
+        queue.press_down(1);
+        queue.press_up(1);
+        report(&cx, card, gesture, GesturePhase::Ended, ON_FOLDER);
+        cx.drain_events();
+        assert!(!cx.is_dragging(), "gesture: {gesture}");
+        assert!(take(&log).is_empty(), "the release is another press's, gesture: {gesture}");
+
+        queue.settle_press();
+        queue.press_down(1);
+        report(&cx, card, gesture, GesturePhase::Began, ON_CARD);
+        report(&cx, card, gesture, GesturePhase::Changed, ON_FOLDER);
+        queue.press_up(1);
+        report(&cx, card, gesture, GesturePhase::Ended, ON_FOLDER);
+        cx.drain_events();
+        assert_eq!(take(&log).len(), 1, "gesture: {gesture}");
+    }
 }
 
 /// A cover on a page, which is invisible until it is `shown`.

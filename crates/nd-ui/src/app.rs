@@ -298,8 +298,6 @@ pub struct App {
     pub(crate) drop_answer: Option<crate::DropAnswer>,
     /// Counts the drags that came from other apps, so a late answer goes to no drag but its own.
     pub(crate) external_drags: u64,
-    /// Drags begun so far.
-    pub(crate) drags: u64,
 }
 
 type QuitHandler = Box<dyn FnOnce(&mut App)>;
@@ -351,7 +349,6 @@ impl App {
             release_refused: false,
             drop_answer: None,
             external_drags: 0,
-            drags: 0,
         }
     }
 
@@ -1242,8 +1239,20 @@ impl App {
     /// Hosts also call it when a nested run loop (menu tracking, a modal) returns.
     pub fn drain_events(&mut self) {
         while let Some(queued) = self.events.pop() {
-            let event = match queued {
-                crate::events::Queued::Event(event) => event,
+            let (event, press) = match queued {
+                crate::events::Queued::Event(event, press) => (event, press),
+                crate::events::Queued::Pointer { window, at, modifiers, released } => {
+                    self.carry_drag(window, at, modifiers, released);
+                    continue;
+                }
+                crate::events::Queued::PressOver(press) => {
+                    self.press_over(press, None);
+                    continue;
+                }
+                crate::events::Queued::PlatformDragOver(press, at) => {
+                    self.press_over(press, Some(at));
+                    continue;
+                }
                 crate::events::Queued::Call(window_id, call) => {
                     let Some(mut window) = self.windows.get_mut(&window_id).and_then(|slot| slot.window.take()) else {
                         continue;
@@ -1263,7 +1272,7 @@ impl App {
                 self.repaint_canvas(event.node, resized.width, resized.height);
                 continue;
             }
-            if self.drag_event(event.node, any) {
+            if self.drag_event(event.node, any, press) {
                 continue;
             }
             if let Some(hover) = any.downcast_ref::<crate::HoverChanged>() {

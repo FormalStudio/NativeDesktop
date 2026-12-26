@@ -156,9 +156,6 @@ pub struct GpuiBackend {
     deferred: Rc<RefCell<Vec<Deferred>>>,
     /// An outside file drag, carried as an nd drag session.
     pub(crate) external_drag: Rc<RefCell<ExternalDrag>>,
-    /// The window whose press the platform's drag has taken over, and the files that carries
-    /// (`Div::drag_out_files`).
-    pub(crate) files_handed: Rc<RefCell<Option<(WindowId, nd_ui::DragItem)>>>,
     /// Where files were let go that the platform has not named yet.
     pub(crate) held_at: Rc<Cell<Option<(WindowId, nd_core::Point)>>>,
     /// How many things of the drag from outside have no path.
@@ -170,9 +167,6 @@ pub struct GpuiBackend {
     pub(crate) told_action: Rc<Cell<Option<(WindowId, nd_ui::DropAction)>>>,
     /// Presenter state of each `nd-virtual` list, by its node.
     pub(crate) lists: crate::virtual_list::Presenters,
-    /// The dragged rows' files went to the platform's drag when the pointer left the window: the
-    /// release then happens in another app, and the platform says when it is over.
-    pub(crate) handed_drag: Rc<Cell<bool>>,
     /// The window whose frames look at the keys held during a drag of the app's own.
     pub(crate) drag_keys: Rc<Cell<Option<WindowId>>>,
     /// Gesture recognition and scroll physics per window.
@@ -279,7 +273,6 @@ impl GpuiBackend {
             deferred: Rc::default(),
             pickers: Rc::default(),
             external_drag: Rc::default(),
-            files_handed: Rc::default(),
             held_at: Rc::default(),
             files_left_out: Rc::default(),
             settled_drops: Rc::default(),
@@ -287,7 +280,6 @@ impl GpuiBackend {
             told_action: Rc::default(),
             menu_bar: Rc::default(),
             lists: Rc::default(),
-            handed_drag: Rc::default(),
             drag_keys: Rc::default(),
             gestures: crate::gestures::Gestures::default(),
             fades: nd_adwaita::Fades::default(),
@@ -1338,26 +1330,6 @@ impl GpuiBackend {
         let released = self.shown_at(window, at);
         self.laid.borrow_mut().release = Some(released);
         self.wake();
-    }
-
-    /// The rows that lists and source lists drag are let go of, with nothing to report.
-    pub(crate) fn end_row_drags(&self, mut window: Option<&mut gpui::Window>, cx: &mut gpui::App) {
-        let mut ended = Vec::new();
-        for (node, presenter) in self.lists.borrow_mut().iter_mut() {
-            if presenter.end_drag(window.as_deref_mut(), cx) {
-                ended.push(*node);
-            }
-        }
-        for (node, drawn) in self.drawn.borrow().iter() {
-            if let crate::nav::Drawn::Tree(tree) = &mut *drawn.borrow_mut()
-                && tree.press.take_if(|press| press.dragging).is_some()
-            {
-                tree.drop = None;
-                ended.push(*node);
-            }
-        }
-        let windows: Vec<WindowId> = ended.into_iter().filter_map(|node| self.window_of(node)).collect();
-        self.state.borrow_mut().dirty.extend(windows);
     }
 
     /// The marks of a drag that is over, should it have left some.

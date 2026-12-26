@@ -140,8 +140,8 @@ source list each row is its own stay, named in `e.slot`. A list's handler gets t
 never hears a drag of itself or of an element inside it. When the folder replaces the page the drag
 came from, the drag carries on from the window's pointer and still drops. A drag that started in the app
 ends with nothing dropped on Escape, on a release outside its windows, and when the window it started in
-closes or loses focus. On the GPUI backend a drag
-held within 30 points of the edge of a scroll view, a list or a source list scrolls it that way,
+closes or loses focus. On the GPUI backend a menu, a picker or a dialog that opens in that window ends
+it too, and a drag held within 30 points of the edge of a scroll view, a list or a source list scrolls it that way,
 sideways too.
 
 Rows of a list drag files out of the app with `.drag_out_files(..)` (see

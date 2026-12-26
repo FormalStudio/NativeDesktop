@@ -115,6 +115,18 @@ fn rest(cx: &mut HeadlessAppContext, host: &GpuiHost) {
     }
 }
 
+/// Moves the drag to `at`, outside the window, where the platform takes it over: GPUI carries it no
+/// more. The test platform refuses every drag.
+fn hand_over(cx: &mut HeadlessAppContext, host: &GpuiHost, handle: gpui::AnyWindowHandle, at: (f32, f32)) {
+    cx.update(|cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            window.dispatch_event(left(TouchPhase::Moved, at), cx);
+            assert!(cx.stop_active_drag(window), "a drag of files");
+        });
+    });
+    frames(cx, host, 2);
+}
+
 type Fallback = Rc<RefCell<Vec<Vec<PathBuf>>>>;
 
 struct Rig {
@@ -367,13 +379,13 @@ fn rows_carry_files_out_of_the_window() {
     r.dispatch(vec![moved(x, row_y(table, 4)), up(x, row_y(table, 4))]);
     assert_eq!(r.take(), [r#"row Some(4) ["file-1"] alt false"#], "and drops inside the app as before");
 
-    r.dispatch(vec![down(row_y(table, 2)), moved(x, row_y(table, 2) + 12.), moved(-20., row_y(table, 2))]);
+    r.dispatch(vec![down(row_y(table, 2)), moved(x, row_y(table, 2) + 12.)]);
+    let handle = r.host.window_handle(r.window).expect("gpui window");
+    hand_over(&mut r.cx, &r.host, handle, (-20., row_y(table, 2)));
     assert!(dragging(&r), "the drag runs on while the platform holds the pointer");
     r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Ended)]);
     assert!(!dragging(&r), "the platform's drag ending ends it");
     assert!(r.take().is_empty(), "nothing in the app took it");
-    // The test window refuses the platform drag, so GPUI still holds its own until a release.
-    r.dispatch(vec![up(-20., row_y(table, 2))]);
 
     // Row 3 carries no file: leaving the window offers nothing, and the drag is the app's alone.
     r.dispatch(vec![down(row_y(table, 3)), moved(x, row_y(table, 3) + 12.), moved(-20., row_y(table, 3))]);
@@ -461,11 +473,11 @@ fn an_elements_own_drag_ends_with_the_platforms() {
     let handle = host.window_handle(opened.expect("window")).expect("gpui window");
     let (button, modifiers) = (MouseButton::Left, Modifiers::none());
     let at = |x: f32| point(px(x), px(50.));
-    let mut send = |event: PlatformInput| {
+    let send = |cx: &mut HeadlessAppContext, event: PlatformInput| {
         cx.update(|cx| {
             let _ = handle.update(cx, |_, window, cx| window.dispatch_event(event, cx));
         });
-        frames(&mut cx, &host, 2);
+        frames(cx, &host, 2);
         host.read(|app| app.is_dragging())
     };
     let down = || {
@@ -477,23 +489,23 @@ fn an_elements_own_drag_ends_with_the_platforms() {
     let up = |x| PlatformInput::MouseUp(MouseUpEvent { button, position: at(x), modifiers, click_count: 1 });
     let ended = || PlatformInput::FileDrop(FileDropEvent::Ended);
 
-    send(down());
+    send(&mut cx, down());
     // The move that starts GPUI's own drag goes no further.
-    send(moved(50.));
-    assert!(send(moved(60.)), "the app drags it");
-    assert!(send(ended()), "the platform has none of it yet");
-    assert!(send(moved(-20.)), "it runs on while the platform holds the pointer");
-    assert!(!send(ended()), "and ends with the platform's");
+    send(&mut cx, moved(50.));
+    assert!(send(&mut cx, moved(60.)), "the app drags it");
+    assert!(send(&mut cx, ended()), "the platform has none of it yet");
+    hand_over(&mut cx, &host, handle, (-20., 50.));
+    assert!(host.read(|app| app.is_dragging()), "it runs on while the platform holds the pointer");
+    assert!(!send(&mut cx, ended()), "and ends with the platform's");
     assert!(matches!(ends.take()[..], [DragOutcome::Outside { .. }]));
-    // The test window refuses the platform's drag, so GPUI still holds its own until a release.
-    send(up(-20.));
+    assert!(!send(&mut cx, ended()));
     assert!(ends.take().is_empty(), "once");
 
-    send(down());
-    send(moved(50.));
-    assert!(send(moved(60.)), "the next press drags again");
-    assert!(!send(up(60.)));
-    assert!(!send(ended()));
+    send(&mut cx, down());
+    send(&mut cx, moved(50.));
+    assert!(send(&mut cx, moved(60.)), "the next press drags again");
+    assert!(!send(&mut cx, up(60.)));
+    assert!(!send(&mut cx, ended()));
 }
 
 /// While the platform carries an element's files, the window losing focus and a move without the button
@@ -538,7 +550,8 @@ fn an_elements_drag_the_platform_took_over_ends_only_with_it() {
 
     for (from_focus, back) in [(true, false), (false, false), (true, true), (false, true)] {
         lift(&mut cx);
-        assert!(send(&mut cx, left(TouchPhase::Moved, (-20., 50.))), "the platform has its files");
+        hand_over(&mut cx, &host, handle, (-20., 50.));
+        assert!(host.read(|app| app.is_dragging()), "the platform has its files");
         if from_focus {
             activate(&mut cx, other);
             assert!(host.read(|app| app.is_dragging()), "the platform's drag can take the focus");
@@ -2833,6 +2846,9 @@ fn an_own_drag_has_the_keys_of_its_release(from: f32) {
         r.dispatch(vec![PlatformInput::MouseDown(press), moved(at(52., from)), moved(at(90., 140.)), moved(to)]);
         if springs {
             rest(&mut r.cx, &r.host);
+            while !over.borrow().iter().any(|heard| heard.starts_with("opened")) {
+                frames(&mut r.cx, &r.host, 1);
+            }
         }
         over.borrow_mut().clear();
         let keys = |copy| {
@@ -2939,7 +2955,8 @@ fn an_own_drag_ends(from: f32, end: &str) {
         match end {
             "outside" => r.dispatch(vec![left(TouchPhase::Moved, outside), left(TouchPhase::Ended, outside)]),
             "platform" => {
-                r.dispatch(vec![left(TouchPhase::Moved, outside)]);
+                let handle = r.host.window_handle(r.window).expect("gpui window");
+                hand_over(&mut r.cx, &r.host, handle, outside);
                 activate(&mut r, other);
                 assert!(dragging(&r), "the platform's drag can take the focus: {case}");
                 r.dispatch(vec![PlatformInput::FileDrop(FileDropEvent::Ended)]);
@@ -2964,15 +2981,11 @@ fn an_own_drag_ends(from: f32, end: &str) {
                         }),
                         PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }),
                     ]);
-                    assert!(dragging(&r), "a menu leaves the drag alone: {case}");
+                    assert!(!dragging(&r), "the menu takes the input: {case}");
                 }
                 let keystroke = Keystroke::parse("escape").expect("a key");
                 let key = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
-                r.dispatch(vec![PlatformInput::KeyDown(key.clone())]);
-                if end == "menu" {
-                    assert!(!dragging(&r), "the menu does not take the key: {case}");
-                    r.dispatch(vec![PlatformInput::KeyDown(key)]);
-                }
+                r.dispatch(vec![PlatformInput::KeyDown(key)]);
             }
             "move" => r.dispatch(vec![PlatformInput::MouseMove(MouseMoveEvent {
                 position: point(px(folder.0), px(folder.1)),

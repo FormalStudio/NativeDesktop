@@ -9,8 +9,9 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use nd_core::{NodeId, WindowId};
+use nd_core::{NodeId, Point, WindowId};
 
+use crate::press::{Press, PressId};
 use crate::{App, Window};
 
 /// One native event, addressed to the retained node that produced it.
@@ -24,19 +25,37 @@ pub struct NativeEvent {
 pub type Delivery = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 pub(crate) enum Queued {
-    Event(NativeEvent),
+    /// With the press it came from, unless that is over.
+    Event(NativeEvent, Option<PressId>),
     Call(WindowId, Delivery),
+    Pointer {
+        window: WindowId,
+        at: Point,
+        modifiers: nd_gesture::KeyModifiers,
+        released: bool,
+    },
+    PressOver(PressId),
+    /// With where the pointer was, in the window it began in.
+    PlatformDragOver(PressId, Point),
 }
 
 #[derive(Default)]
-struct Queue {
-    events: VecDeque<Queued>,
+pub(crate) struct Queue {
+    pub(crate) events: VecDeque<Queued>,
     programmatic: u32,
+    pub(crate) press: Press,
+}
+
+impl Queue {
+    fn push_event(&mut self, event: NativeEvent) {
+        let press = self.press.id();
+        self.events.push_back(Queued::Event(event, press));
+    }
 }
 
 /// The app-wide queue of native events. Cheap to clone; backends keep one.
 #[derive(Clone, Default)]
-pub struct EventQueue(Rc<RefCell<Queue>>);
+pub struct EventQueue(pub(crate) Rc<RefCell<Queue>>);
 
 impl EventQueue {
     pub fn emitter(&self, node: NodeId) -> Emit {
@@ -59,7 +78,7 @@ impl EventQueue {
     pub fn push(&self, node: NodeId, event: Box<dyn Any>) {
         let mut queue = self.0.borrow_mut();
         if queue.programmatic == 0 {
-            queue.events.push_back(Queued::Event(NativeEvent { node, event }));
+            queue.push_event(NativeEvent { node, event });
         }
     }
 
@@ -101,15 +120,15 @@ impl Emit {
     /// during a programmatic update, which would drop a plain [`emit`](Self::emit).
     pub fn answer<E: 'static>(&self, responder: Responder<E>, event: E) {
         let Responder(_) = responder;
-        self.queue
-            .0
-            .borrow_mut()
-            .events
-            .push_back(Queued::Event(NativeEvent { node: self.node, event: Box::new(event) }));
+        self.queue.0.borrow_mut().push_event(NativeEvent { node: self.node, event: Box::new(event) });
     }
 
     pub fn node(&self) -> NodeId {
         self.node
+    }
+
+    pub(crate) fn queue(&self) -> &EventQueue {
+        &self.queue
     }
 
     pub fn programmatic<R>(&self, f: impl FnOnce() -> R) -> R {
@@ -207,7 +226,7 @@ mod tests {
         emit.programmatic(|| emit.emit(1u8));
         assert!(queue.is_empty(), "a setter's echo is dropped");
         emit.programmatic(|| emit.answer(Responder::new(), 2u8));
-        let Some(Queued::Event(event)) = queue.pop() else { panic!("the answer was dropped") };
+        let Some(Queued::Event(event, _)) = queue.pop() else { panic!("the answer was dropped") };
         assert_eq!(event.event.downcast_ref::<u8>(), Some(&2));
     }
 }

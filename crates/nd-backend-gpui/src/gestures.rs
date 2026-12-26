@@ -516,6 +516,14 @@ impl Gestures {
         self.windows.borrow().get(&window).map(|w| w.router.pressed_nodes()).unwrap_or_default()
     }
 
+    /// Cancels the drags that still wait for the release of a press that is over.
+    pub fn cancel_drags(&self, at: Point) -> Vec<Output> {
+        let input = PointerInput::new(PointerPhase::Cancel, at, self.now());
+        let mut windows = self.windows.borrow_mut();
+        let held = windows.values_mut().filter(|w| w.router.pointer_held() && w.router.pointer_drag().is_some());
+        held.flat_map(|w| w.router.pointer(&input, &[])).collect()
+    }
+
     /// The node whose drag won the window's current press.
     pub fn pointer_drag(&self, window: WindowId) -> Option<NodeId> {
         self.windows.borrow().get(&window)?.router.pointer_drag()

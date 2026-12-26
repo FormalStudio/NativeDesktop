@@ -155,9 +155,19 @@ impl Presenter {
         self.cursor.filter(|row| selected.contains(row)).or(selected.last().copied())
     }
 
-    /// Lets go of the rows being dragged, and says whether there were any.
-    pub(crate) fn end_drag(&mut self, window: Option<&mut gpui::Window>, cx: &mut App) -> bool {
-        self.drag.take().map(|mut drag| drag.end(window, cx)).is_some()
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// The press is over: what came of it so far goes, and nothing is dragged or selected.
+    pub(crate) fn let_go(&mut self, window: Option<&mut gpui::Window>, cx: &mut App) {
+        self.press = None;
+        self.pressed_row = None;
+        self.pending = None;
+        self.marquee = None;
+        if let Some(mut drag) = self.drag.take() {
+            drag.end(window, cx);
+        }
     }
 }
 
@@ -223,21 +233,19 @@ struct FilesOut {
     node: NodeId,
     presenters: Presenters,
     files: Rc<HashMap<RowId, PathBuf>>,
-    /// [`GpuiBackend::handed_drag`].
-    handed: Rc<std::cell::Cell<bool>>,
+    events: nd_ui::events::EventQueue,
 }
 
 impl FilesOut {
     /// GPUI starts the row's drag on any press past its own threshold, so a press that never
     /// became an nd row drag (past `SLOP`) offers nothing.
-    fn payload(&self) -> Option<gpui::ExternalDragPayload> {
+    fn payload(&self, cx: &mut App) -> Option<gpui::ExternalDragPayload> {
         let mut presenters = self.presenters.borrow_mut();
         let drag = presenters.get_mut(&self.node)?.drag.as_mut()?;
         let entries = files_out(&drag.rows, &self.files);
-        if entries.is_empty() {
+        if entries.is_empty() || !crate::press::offer(&self.events.emitter(self.node), &self.events, cx) {
             return None;
         }
-        self.handed.set(true);
         let picture = drag.picture.as_ref().map(|picture| picture.outside(drag.grab));
         let files = gpui::FileDragPaths::new(entries).with_picture(picture).with_moves(true);
         Some(gpui::ExternalDragPayload::Files(files))
@@ -624,14 +632,14 @@ impl gpui::Element for VirtualList {
                         node: self.node,
                         presenters: self.presenters.clone(),
                         files: files.clone(),
-                        handed: self.backend.handed_drag.clone(),
+                        events: self.backend.events(),
                     };
                     let mut handle = gpui::div()
                         .id(ElementId::NamedInteger("drag-out".into(), p.row.0))
                         .w(b.size.width)
                         .h(b.size.height)
                         .on_drag(out, |_, _, _, cx| cx.new(|_| gpui::Empty))
-                        .external_drag_payload(|out: &FilesOut, _, _| out.payload())
+                        .external_drag_payload(|out: &FilesOut, _, cx| out.payload(cx))
                         .into_any_element();
                     handle.layout_as_root(
                         size(AvailableSpace::Definite(b.size.width), AvailableSpace::Definite(b.size.height)),
@@ -729,7 +737,7 @@ impl gpui::Element for VirtualList {
             }
         }
         // Outside the window the platform draws the picture.
-        let preview = state.drag.as_ref().filter(|_| !self.backend.handed_drag.get()).map(|d| {
+        let preview = state.drag.as_ref().filter(|_| !self.backend.events().press_handed()).map(|d| {
             let picture = d.picture.as_ref().map(|picture| (picture.image.clone(), picture.size));
             (d.at - d.grab, d.size, picture, d.item.ids.len())
         });
@@ -946,6 +954,7 @@ impl gpui::Element for VirtualList {
                 wake(cx);
                 return;
             }
+            let drags = event.button == MouseButton::Left && pick.emit.arm() && drags;
             let extend = Extend::from(crate::gestures::key_modifiers(&event.modifiers));
             let hit = row_at(&all, at).map(|(r, _)| r);
             match (event.button, hit) {
@@ -1071,24 +1080,6 @@ impl gpui::Element for VirtualList {
             if marquee.is_some() {
                 window.refresh();
             }
-        });
-        // The platform's drag ended (dropped in another app, or let go nowhere): the release
-        // never reached this window, so the drag ends where the pointer left it. A drop back in
-        // this window arrives as a release first and has already ended it.
-        let (pick, handed) = (ctx.clone(), self.backend.handed_drag.clone());
-        window.on_mouse_event(move |event: &gpui::FileDropEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || !matches!(event, gpui::FileDropEvent::Ended) {
-                return;
-            }
-            let Some(mut drag) = pick.with(|p| p.drag.take_if(|_| handed.get())).flatten() else { return };
-            drag.end(Some(window), cx);
-            pick.with(|p| p.press = None);
-            let mut source =
-                crate::nav::drag_source(&drag.item, nd_ui::GesturePhase::Ended, drag.at, &gpui::Modifiers::default());
-            source.native = true;
-            pick.emit.emit(source);
-            (pick.wake)(cx);
-            window.refresh();
         });
 
         if let (Some(header), Some(_)) = (self.header.as_mut(), prepainted.header) {

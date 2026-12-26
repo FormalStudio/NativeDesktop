@@ -26,6 +26,7 @@ use nd_gpui::gpui::SharedString;
 
 use crate::backend::{DropRelease, PaintedTarget};
 use crate::events::EventQueue;
+use crate::press::PressId;
 use crate::{App, Window};
 
 /// A node of a window, and the place in it.
@@ -402,12 +403,9 @@ enum Look {
     Laid,
 }
 
-/// One of the app's own drags, as [`App::own_drag`] names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OwnDrag(u64);
-
 pub(crate) struct Session {
-    id: OwnDrag,
+    /// The press it grew from; `None` for another app's.
+    press: Option<PressId>,
     item: DragItem,
     source_window: WindowId,
     source: NodeId,
@@ -468,12 +466,9 @@ fn contains(r: &Rect, p: Point) -> bool {
 impl App {
     /// Starts a drag of `item` from `source` in `window`. A drag already running is cancelled.
     pub fn begin_drag(&mut self, window: WindowId, source: NodeId, item: DragItem, native: bool) {
-        if self.drag.is_some() {
-            self.cancel_drag();
-        }
-        self.drags += 1;
+        self.stop_drag();
         self.drag = Some(Session {
-            id: OwnDrag(self.drags),
+            press: self.events().press_id(),
             item,
             source_window: window,
             source,
@@ -495,6 +490,12 @@ impl App {
             unseen: 0,
             rest: None,
         });
+    }
+
+    fn set_drag_press(&mut self, press: Option<PressId>) {
+        if let Some(session) = self.drag.as_mut() {
+            session.press = press;
+        }
     }
 
     /// The running drag carries a lifted picture of its source, grabbed at `at` (the press, in
@@ -581,6 +582,8 @@ impl App {
     /// A drag from outside the app (files from a file manager) entered `window`. Targets that
     /// accept `item.kind` see it as any drag; [`DragEnded`] goes to the window's root.
     pub fn begin_external_drag(&mut self, window: WindowId, item: DragItem) {
+        // An own drag can have been let go right before, and still has to drop.
+        self.drain_events();
         let Some(root) = self.windows.get(&window).and_then(|w| w.tree.as_ref()).map(|t| t.root_node()) else {
             return;
         };
@@ -588,6 +591,7 @@ impl App {
         self.external_drags += 1;
         if let Some(session) = self.drag.as_mut() {
             session.external = true;
+            session.press = None;
         }
     }
 
@@ -767,7 +771,14 @@ impl App {
     /// the page it was on), since no gesture outlives its element. While the source is there it
     /// does nothing.
     pub fn drag_pointer(&mut self, window: WindowId, at: Point, modifiers: KeyModifiers, released: bool) {
-        if self.drag.as_ref().is_none_or(|s| s.native) || !self.source_gone() {
+        if self.drag_press().is_some_and(|press| self.events().press_id() == Some(press)) {
+            self.carry_drag(window, at, modifiers, released);
+        }
+    }
+
+    /// [`App::drag_pointer`], for the press the drag grew from.
+    pub(crate) fn carry_drag(&mut self, window: WindowId, at: Point, modifiers: KeyModifiers, released: bool) {
+        if !self.source_gone() {
             return;
         }
         self.set_drag_modifiers(modifiers);
@@ -803,39 +814,29 @@ impl App {
         })
     }
 
-    /// The running drag, when it started in this app.
-    pub fn own_drag(&self) -> Option<OwnDrag> {
-        self.drag.as_ref().filter(|s| !s.external).map(|s| s.id)
+    /// The press the running drag grew from, when it is one of the app's own that the backend carries.
+    pub(crate) fn drag_press(&self) -> Option<PressId> {
+        self.drag.as_ref().filter(|s| !s.native).and_then(|s| s.press)
     }
 
-    /// The button of `drag` is up and no window saw where: a press or a move without the button
-    /// followed, or the platform's drag that carried it is over. It ends and drops nothing. A
-    /// release its source has reported and the app has yet to hear of comes first.
-    pub fn end_drag(&mut self, drag: OwnDrag) {
-        if self.own_drag() != Some(drag) {
+    /// `press` is over, and with it a drag that grew from it and has not dropped by now.
+    /// `platforms` is where the pointer was when the platform's drag ended, if it had this one.
+    pub(crate) fn press_over(&mut self, press: PressId, platforms: Option<Point>) {
+        if self.drag_press() != Some(press) {
             return;
         }
-        if self.source_gone() {
-            self.cancel_drag();
-            return;
+        let frame = self.drag.as_ref().and_then(|s| self.window_frame(s.source_window));
+        match platforms.zip(frame) {
+            Some((at, f)) => self.drag_finished(Point { x: f.origin.x + at.x, y: f.origin.y + at.y }),
+            None => self.cancel_drag(),
         }
-        let Some(window) = self.drag.as_ref().map(|s| s.source_window) else { return };
-        self.events().push_call(
-            window,
-            Box::new(move |_, cx| {
-                if cx.own_drag() == Some(drag) {
-                    cx.cancel_drag();
-                }
-            }),
-        );
     }
 
-    /// The window is no longer the key window. A drag that started in it ends, unless the backend
-    /// owns it: a platform's drag can take the keyboard with it.
+    /// The window is no longer the key window. A drag that started in it ends, unless the platform
+    /// has it: that one can take the keyboard with it.
     pub fn window_deactivated(&mut self, id: WindowId) {
-        let own = self.drag.as_ref().is_some_and(|s| !s.native && s.source_window == id);
-        if let Some(drag) = self.own_drag().filter(|_| own) {
-            self.end_drag(drag);
+        if self.drag_press().is_some() && self.drag.as_ref().is_some_and(|s| s.source_window == id) {
+            self.events().press_lost();
         }
     }
 
@@ -1036,8 +1037,15 @@ impl App {
         self.end(session, outcome);
     }
 
-    /// Escape: the drag ends where it started.
+    /// Escape: the drag ends where it started, and nothing else drags from its press.
     pub fn cancel_drag(&mut self) {
+        if let Some(press) = self.drag_press() {
+            self.events().end_press(press);
+        }
+        self.stop_drag();
+    }
+
+    fn stop_drag(&mut self) {
         self.hover(None, Look::Moved);
         let Some(session) = self.drag.take() else { return };
         let screen = session.screen.unwrap_or_default();
@@ -1272,8 +1280,9 @@ impl App {
     }
 
     /// Runs the session for a drag event on a `draggable` node, or a widget's [`DragSource`].
-    /// Returns whether the event belonged to drag and drop.
-    pub(crate) fn drag_event(&mut self, node: NodeId, event: &dyn std::any::Any) -> bool {
+    /// `press` is the one it came from, unless that is over. Returns whether the event belonged to
+    /// drag and drop.
+    pub(crate) fn drag_event(&mut self, node: NodeId, event: &dyn std::any::Any, press: Option<PressId>) -> bool {
         // The source's last events can arrive after it left the tree (its page went in the same
         // batch); they still end its drag.
         let source = self.drag.as_ref().filter(|s| s.source == node).map(|s| s.source_window);
@@ -1284,7 +1293,14 @@ impl App {
             .map(|(w, _)| *w)
             .or(source);
         let Some(window) = window else { return false };
+        // A drag the platform runs has no other end than the platform's.
+        let running =
+            self.drag.as_ref().is_some_and(|s| s.source == node && (s.native || press.is_some() && s.press == press));
         if let Some(source) = event.downcast_ref::<DragSource>() {
+            let begins = source.phase == GesturePhase::Began && (source.native || press.is_some());
+            if !begins && !running {
+                return true;
+            }
             if source.phase != GesturePhase::Began {
                 self.set_drag_modifiers(source.modifiers);
             }
@@ -1297,6 +1313,7 @@ impl App {
             match source.phase {
                 GesturePhase::Began => {
                     self.begin_drag(window, node, source.item.clone(), source.native);
+                    self.set_drag_press(press);
                     self.set_drag_modifiers(source.modifiers);
                 }
                 GesturePhase::Changed if !source.native => {
@@ -1306,15 +1323,13 @@ impl App {
                 }
                 GesturePhase::Changed => {}
                 GesturePhase::Ended | GesturePhase::Cancelled if source.native => {
-                    if self.drag.as_ref().is_some_and(|s| s.source == node) {
-                        let screen = match source.at {
-                            DragPoint::Screen(s) => s,
-                            DragPoint::Window(p) => self
-                                .window_frame(window)
-                                .map_or(p, |f| Point { x: f.origin.x + p.x, y: f.origin.y + p.y }),
-                        };
-                        self.drag_finished(screen);
-                    }
+                    let screen = match source.at {
+                        DragPoint::Screen(s) => s,
+                        DragPoint::Window(p) => {
+                            self.window_frame(window).map_or(p, |f| Point { x: f.origin.x + p.x, y: f.origin.y + p.y })
+                        }
+                    };
+                    self.drag_finished(screen);
                 }
                 GesturePhase::Ended => {
                     if let Some(p) = at(self) {
@@ -1330,33 +1345,27 @@ impl App {
         let Some(item) = item.or_else(|| source.and(self.drag.as_ref().map(|s| s.item.clone()))) else {
             return false;
         };
-        if drag.phase != GesturePhase::Began && self.drag.as_ref().is_some_and(|s| s.source == node) {
-            self.set_drag_modifiers(drag.modifiers);
-        }
         match drag.phase {
+            GesturePhase::Began if press.is_none() => {}
             GesturePhase::Began => {
                 self.begin_drag(window, node, item, false);
+                self.set_drag_press(press);
                 self.set_drag_modifiers(drag.modifiers);
                 if self.windows[&window].tree.as_ref().is_some_and(|t| t.drag_lifts(node)) {
                     self.lift(drag.start);
                 }
                 self.drag_moved(window, drag.position);
             }
+            _ if !running => {}
             GesturePhase::Changed => {
-                if self.drag.as_ref().is_some_and(|s| s.source == node) {
-                    self.drag_moved(window, drag.position);
-                }
+                self.set_drag_modifiers(drag.modifiers);
+                self.drag_moved(window, drag.position);
             }
             GesturePhase::Ended => {
-                if self.drag.as_ref().is_some_and(|s| s.source == node) {
-                    self.drag_released(window, drag.position);
-                }
+                self.set_drag_modifiers(drag.modifiers);
+                self.drag_released(window, drag.position);
             }
-            GesturePhase::Cancelled => {
-                if self.drag.as_ref().is_some_and(|s| s.source == node) {
-                    self.cancel_drag();
-                }
-            }
+            GesturePhase::Cancelled => self.cancel_drag(),
         }
         // The node's own `.on_drag` still sees the gesture.
         false

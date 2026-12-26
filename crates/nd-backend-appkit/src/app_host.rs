@@ -289,9 +289,7 @@ impl KeyRouter for AppRouter {
         let Some(host) = self.host.upgrade() else { return };
         if let Ok(mut app) = host.app.try_borrow_mut() {
             app.pointer_down(self.window);
-            if let Some(drag) = app.own_drag() {
-                app.end_drag(drag);
-            }
+            app.events().press_lost();
         }
     }
 
