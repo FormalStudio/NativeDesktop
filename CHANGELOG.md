@@ -116,6 +116,8 @@ and the one it moves to.
   a layout change right away. Before, they waited for the next redraw. With the `fast` feature a
   text field also ends its edit when it loses focus, and a scroll bar stays wide while the wheel
   turns over it.
+- With the `fast` feature `nd::audit` no longer fails the contrast of text over a dimmed background
+  that is dark enough for it.
 
 - On GNOME an nd app has the surface colors of a libadwaita app under the same theme. nd reads
   every named color that libadwaita honors from the user's `gtk.css` and the files it imports, in
