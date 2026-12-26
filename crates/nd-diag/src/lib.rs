@@ -201,6 +201,10 @@ pub fn global() -> Option<&'static Diag> {
 /// Sets up diagnostics for the app process: the tracing subscriber, the panic hook, the crash
 /// helper and the global [`Diag`]. When this process was launched as the crash helper it runs
 /// the helper and exits instead. Platform hosts call it first thing.
+///
+/// Call it before anything in `main` closes descriptors it did not open: the helper runs the same
+/// `main` and would close its line to the app. The log then says `crash helper unavailable`, and
+/// a native crash leaves no bundle.
 pub fn init(config: Config) -> Option<&'static Diag> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -217,8 +221,12 @@ pub fn init(config: Config) -> Option<&'static Diag> {
 #[cfg(not(target_arch = "wasm32"))]
 fn init_native(config: Config) -> Option<&'static Diag> {
     let args: Vec<_> = std::env::args_os().collect();
-    if args.get(1).is_some_and(|a| a == crash::ARG) && args.len() == 4 {
-        crash::run_server(Path::new(&args[2]), Path::new(&args[3]));
+    if let [_, arg, app, line, dir] = &args[..]
+        && arg == crash::ARG
+    {
+        if let Some(app) = app.to_str().and_then(|app| app.parse().ok()) {
+            crash::run_helper(app, line, Path::new(dir));
+        }
         std::process::exit(0);
     }
     if let Some(diag) = GLOBAL.get() {

@@ -125,7 +125,7 @@ mod gate_m7_ipc {
             panic!("not primary")
         };
         for first in ["--nd-crash-handler", "--nd-helper"] {
-            let helper = Launch::from_args([first.into(), "/tmp/nd-crash-1.sock".into(), "/tmp/d".into()]);
+            let helper = Launch::from_args([first.into(), "1".into(), "3".into(), "/tmp/d".into()]);
             let Instance::Primary(mut detached) = acquire(&endpoint, &helper).await.unwrap() else {
                 panic!("the helper was forwarded")
             };
