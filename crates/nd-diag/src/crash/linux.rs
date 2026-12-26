@@ -27,7 +27,7 @@ impl Sender {
         Ok(Self)
     }
 
-    pub fn send(&self, mut line: &Line, cx: &CrashContext) -> io::Result<()> {
+    pub fn send(&self, line: &mut impl Write, cx: &CrashContext) -> io::Result<()> {
         line.write_all(cx.as_bytes())
     }
 }

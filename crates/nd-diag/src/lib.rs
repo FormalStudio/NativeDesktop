@@ -201,6 +201,10 @@ pub fn global() -> Option<&'static Diag> {
 /// Sets up diagnostics for the app process: the tracing subscriber, the panic hook, the crash
 /// helper and the global [`Diag`]. When this process was launched as the crash helper it runs
 /// the helper and exits instead. Platform hosts call it first thing.
+///
+/// Call it before anything in `main` closes descriptors it did not open: the helper runs the same
+/// `main` and would close its line to the app. The log then says `crash helper unavailable`, and
+/// a native crash leaves no bundle.
 pub fn init(config: Config) -> Option<&'static Diag> {
     #[cfg(target_arch = "wasm32")]
     {

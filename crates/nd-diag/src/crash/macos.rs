@@ -1,6 +1,6 @@
 use std::ffi::CString;
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Duration;
 
@@ -15,6 +15,9 @@ use super::unix::{is_orphan_of, look_for_exit};
 /// once.
 const HANDOVER: Duration = Duration::from_secs(5);
 
+/// `EXC_SOFTWARE` of `mach/exception_types.h`, which crash-handler gives a `SIGABRT`.
+const EXC_SOFTWARE: u32 = 5;
+
 /// crash-handler gives every exception, and a `SIGABRT` of any origin, what caused it.
 pub fn is_real_crash(cx: &CrashContext) -> bool {
     cx.exception.is_some()
@@ -22,6 +25,18 @@ pub fn is_real_crash(cx: &CrashContext) -> bool {
 
 pub fn simulate(handler: &CrashHandler) -> bool {
     handler.simulate_exception(None)
+}
+
+/// Ends the app after a `SIGABRT` nobody dumped. crash-handler's handler for it only returns, which
+/// `abort()` copes with, but an app that was sent the signal would go on.
+pub fn end_if_aborted(cx: &CrashContext) {
+    if cx.exception.as_ref().is_some_and(|e| e.kind == EXC_SOFTWARE && e.subcode == Some(libc::SIGABRT as u64)) {
+        // SAFETY: takes no pointer. The thread that got the signal blocks it, and this one does not.
+        unsafe {
+            libc::signal(libc::SIGABRT, libc::SIG_DFL);
+            libc::kill(libc::getpid(), libc::SIGABRT);
+        }
+    }
 }
 
 fn port_name(app: u32) -> CString {
@@ -38,7 +53,7 @@ impl Sender {
         ipc::Client::create(&port_name(app)).map(Self).map_err(io::Error::other)
     }
 
-    pub fn send(&self, _line: &Line, cx: &CrashContext) -> io::Result<()> {
+    pub fn send(&self, _line: &mut impl Write, cx: &CrashContext) -> io::Result<()> {
         // The answer comes over the line, also for a context that did not arrive, so neither the
         // port's own acknowledgement nor a failure here ends the request.
         let _ = self.0.send_crash_context(cx, Some(HANDOVER), None);

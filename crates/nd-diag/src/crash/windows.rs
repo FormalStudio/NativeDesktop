@@ -3,6 +3,7 @@ use std::fs::File;
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::Command;
+use std::time::Duration;
 
 use crash_handler::{CrashContext, CrashEventResult, CrashHandler, ExceptionCode};
 use minidump_writer::minidump_writer::MinidumpWriter;
@@ -49,13 +50,19 @@ impl Line {
         let (requests, answers) = name.to_str().and_then(|n| n.split_once(':')).ok_or(io::ErrorKind::InvalidInput)?;
         Ok(Self { from: copy(requests)?, to: copy(answers)? })
     }
+
+    /// This end for a request, which has no limit here: a pipe's handle cannot wait with one.
+    pub fn hold(&self, _limit: Duration) -> io::Result<&Self> {
+        Ok(self)
+    }
 }
 
 impl Theirs {
     /// Names this end to the process `command` starts.
-    pub fn hand_over(&self, command: &mut Command) {
+    pub fn hand_over(&self, command: &mut Command) -> io::Result<()> {
         let value = |handle: HANDLE| handle.0 as usize;
         command.arg(format!("{}:{}", value(raw(&self.requests)), value(raw(&self.answers))));
+        Ok(())
     }
 }
 
@@ -106,7 +113,7 @@ impl Sender {
         Ok(Self)
     }
 
-    pub fn send(&self, mut line: &Line, cx: &CrashContext) -> io::Result<()> {
+    pub fn send(&self, line: &mut impl Write, cx: &CrashContext) -> io::Result<()> {
         line.write_all(&(cx.exception_pointers as u64).to_le_bytes())?;
         line.write_all(&cx.exception_code.to_le_bytes())?;
         line.write_all(&cx.process_id.to_le_bytes())?;

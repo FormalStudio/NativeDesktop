@@ -43,6 +43,8 @@ pub const ARG: &str = "--nd-crash-handler";
 pub const SNAPSHOT: &str = ".snapshot.json";
 /// How long the helper may take to be ready. What the app's `main` does first may hold it up.
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the helper may take for a dump. A silent one must not keep a crashed app from ending.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Exit status after a native crash was dumped. The process exits itself rather than letting
 /// the OS crash reporter take over and show its dialog.
 const CRASH_EXIT: i32 = 70;
@@ -58,10 +60,10 @@ impl Asker {
     /// Neither allocates nor frees: it runs in a crashed process.
     fn request(&self, dir: Option<&Path>, cx: &CrashContext) -> io::Result<bool> {
         let dir = dir.map_or(&[][..], |dir| dir.as_os_str().as_encoded_bytes());
-        let mut line = &self.line;
+        let mut line = self.line.hold(ANSWER_TIMEOUT)?;
         line.write_all(&(dir.len() as u32).to_le_bytes())?;
         line.write_all(dir)?;
-        self.contexts.send(line, cx)?;
+        self.contexts.send(&mut line, cx)?;
         let mut dumped = [0];
         line.read_exact(&mut dumped)?;
         Ok(dumped[0] != 0)
@@ -84,7 +86,7 @@ impl CrashClient {
         let (line, theirs) = Line::pair()?;
         let mut command = Command::new(std::env::current_exe()?);
         command.arg(ARG).arg(app.to_string());
-        theirs.hand_over(&mut command);
+        theirs.hand_over(&mut command)?;
         command.arg(diagnostics).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         let mut helper = command.spawn()?;
         // The line ends with the helper only once this process holds no copy of its end. Windows
@@ -116,8 +118,13 @@ impl CrashClient {
                     return CrashEventResult::Handled(false);
                 }
                 if sys::is_real_crash(cx) {
-                    let _ = asker.request(None, cx);
-                    libc::_exit(CRASH_EXIT);
+                    if asker.request(None, cx).is_ok() {
+                        libc::_exit(CRASH_EXIT);
+                    }
+                    // Nobody took the crash, so the system gets it.
+                    #[cfg(target_os = "macos")]
+                    sys::end_if_aborted(cx);
+                    return CrashEventResult::Handled(false);
                 }
                 let dir = next.lock().unwrap_or_else(|e| e.into_inner());
                 let dumped = dir.as_deref().map(|dir| asker.request(Some(dir), cx));
@@ -143,7 +150,8 @@ fn ready(line: Line) -> io::Result<Line> {
     let (tell, told) = mpsc::channel();
     std::thread::Builder::new().name("nd-crash-ready".into()).spawn(move || {
         let said = (&line).read_exact(&mut [0]);
-        let _ = tell.send(said.map(|()| line));
+        let ended = |e| io::Error::other(format!("it ended before it was ready ({e})"));
+        let _ = tell.send(said.map(|()| line).map_err(ended));
     })?;
     told.recv_timeout(READY_TIMEOUT).unwrap_or_else(|_| {
         Err(io::Error::new(io::ErrorKind::TimedOut, format!("not ready after {} s", READY_TIMEOUT.as_secs())))

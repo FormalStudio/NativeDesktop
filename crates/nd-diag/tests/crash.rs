@@ -3,9 +3,22 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::fs;
+#[cfg(unix)]
+use std::io::Read;
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
+use std::os::fd::OwnedFd;
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
+#[cfg(unix)]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 struct Probe {
@@ -51,6 +64,18 @@ impl Probe {
     fn bundles(&self, kind: &str) -> Vec<PathBuf> {
         let entries = fs::read_dir(self.data.path().join("diagnostics")).expect("diagnostics");
         entries.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(kind)).collect()
+    }
+
+    fn wait_for_log(&self, text: &str) {
+        let start = Instant::now();
+        let logged = || {
+            let logs = fs::read_dir(self.data.path().join("logs")).into_iter().flatten().flatten();
+            logs.filter_map(|log| fs::read_to_string(log.path()).ok()).any(|log| log.contains(text))
+        };
+        while !logged() {
+            assert!(start.elapsed() < Duration::from_secs(20), "nothing in the log");
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// The helper's process id, found by its arguments: the data dir is this test's alone.
@@ -213,16 +238,7 @@ mod gate_m1 {
     #[test]
     fn a_helper_that_is_never_ready_is_given_up_with_a_log_line() {
         let probe = Probe::start_after("hang");
-        let start = Instant::now();
-        let logged = || {
-            let logs = fs::read_dir(probe.data.path().join("logs")).into_iter().flatten().flatten();
-            logs.filter_map(|log| fs::read_to_string(log.path()).ok())
-                .any(|log| log.contains("crash helper unavailable: not ready after 10 s"))
-        };
-        while !logged() {
-            assert!(start.elapsed() < Duration::from_secs(20), "nothing in the log");
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        probe.wait_for_log("crash helper unavailable: not ready after 10 s");
         #[cfg(unix)]
         probe.assert_helper_ends();
     }
@@ -252,6 +268,182 @@ mod gate_m1 {
         probe.tell("crash");
         assert_eq!(probe.app.wait().expect("its end").code(), Some(70));
         probe.assert_crash();
+    }
+
+    /// Whoever the probe connects to where its descriptors were. Socket paths are short on macOS,
+    /// whose temporary directory is not.
+    #[cfg(unix)]
+    struct Strangers {
+        dir: tempfile::TempDir,
+        over: Arc<AtomicBool>,
+        connections: std::thread::JoinHandle<Vec<UnixStream>>,
+    }
+
+    #[cfg(unix)]
+    impl Strangers {
+        fn listen() -> Self {
+            let dir = tempfile::tempdir_in("/tmp").expect("tempdir");
+            let listener = UnixListener::bind(dir.path().join("s")).expect("a listener");
+            let over = Arc::new(AtomicBool::new(false));
+            let last = over.clone();
+            let connections = std::thread::spawn(move || {
+                let mut all = Vec::new();
+                while let Ok((connection, _)) = listener.accept() {
+                    all.push(connection);
+                    if last.load(Ordering::Acquire) {
+                        listener.set_nonblocking(true).expect("no more waiting");
+                    }
+                }
+                all
+            });
+            Self { dir, over, connections }
+        }
+
+        fn path(&self) -> PathBuf {
+            self.dir.path().join("s")
+        }
+
+        fn command(&self) -> String {
+            format!("reuse {}", self.path().display())
+        }
+
+        /// After the end of every process that connected.
+        fn assert_heard_nothing(self) {
+            self.over.store(true, Ordering::Release);
+            drop(UnixStream::connect(self.path()).expect("the listener"));
+            let connections = self.connections.join().expect("the connections");
+            assert!(connections.len() > 40, "{}", connections.len());
+            for mut connection in connections {
+                connection.set_nonblocking(false).expect("a wait");
+                connection.set_read_timeout(Some(Duration::from_secs(5))).expect("a limit");
+                let mut said = Vec::new();
+                connection.read_to_end(&mut said).expect("its end");
+                assert_eq!(said, b"");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Probe {
+        /// The app ends by the signal of its own crash, with no bundle.
+        fn assert_crash_is_the_systems(&mut self, limit: Duration) {
+            self.tell("crash");
+            self.assert_ends_by(&[libc::SIGSEGV, libc::SIGBUS], limit);
+        }
+
+        fn assert_ends_by(&mut self, signals: &[libc::c_int], limit: Duration) {
+            let start = Instant::now();
+            let end = loop {
+                if let Some(end) = self.app.try_wait().expect("its state") {
+                    break end;
+                }
+                assert!(start.elapsed() < limit, "the app hangs in its crash");
+                std::thread::sleep(Duration::from_millis(20));
+            };
+            assert!(end.signal().is_some_and(|signal| signals.contains(&signal)), "{end}");
+            assert!(self.bundles("-crash").is_empty());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crash_of_an_app_that_closed_the_line_ends_it_by_its_signal() {
+        let mut probe = Probe::start();
+        probe.tell("close above");
+        assert_eq!(probe.line(), "done");
+        probe.assert_helper_ends();
+        probe.assert_crash_is_the_systems(Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_from_outside_ends_an_app_that_closed_the_line() {
+        let mut probe = Probe::start();
+        probe.tell("close above");
+        assert_eq!(probe.line(), "done");
+        // SAFETY: takes no pointer. The app is this test's child and has not been waited for.
+        unsafe { libc::kill(probe.app.id() as libc::pid_t, libc::SIGABRT) };
+        probe.assert_ends_by(&[libc::SIGABRT], Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crash_leaves_a_descriptor_alone_that_took_the_lines_number() {
+        let strangers = Strangers::listen();
+        let mut probe = Probe::start();
+        probe.tell(&strangers.command());
+        assert_eq!(probe.line(), "done");
+        probe.assert_crash_is_the_systems(Duration::from_secs(5));
+        strangers.assert_heard_nothing();
+    }
+
+    /// The helper runs that `main` too and has no line then.
+    #[cfg(unix)]
+    #[test]
+    fn an_app_that_reuses_descriptors_before_its_diagnostics_runs_without_a_helper() {
+        let strangers = Strangers::listen();
+        let mut probe = Probe::start_after(&strangers.command());
+        probe.wait_for_log("crash helper unavailable: it ended before it was ready");
+        probe.assert_helper_ends();
+        probe.app.kill().expect("SIGKILL");
+        probe.app.wait().expect("its end");
+        strangers.assert_heard_nothing();
+    }
+
+    /// Its line's number is a socket with another inode, which `main` could have opened there.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_leaves_a_descriptor_alone_that_is_not_its_line() {
+        let data = tempfile::tempdir().expect("tempdir");
+        let (mut ours, theirs) = UnixStream::pair().expect("sockets");
+        let mut helper = Command::new(env!("CARGO_BIN_EXE_nd-diag-probe"))
+            .args(["--nd-crash-handler", &std::process::id().to_string(), "0:1"])
+            .arg(data.path())
+            .stdin(OwnedFd::from(theirs))
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("the helper");
+        let mut said = Vec::new();
+        ours.set_read_timeout(Some(Duration::from_secs(5))).expect("a limit");
+        let heard = ours.read_to_end(&mut said);
+        let _ = helper.kill();
+        helper.wait().expect("its end");
+        heard.expect("the helper ends");
+        assert_eq!(said, b"");
+    }
+
+    /// Runs `during` while the helper is stopped, which then goes on.
+    #[cfg(unix)]
+    fn with_a_silent_helper(probe: &mut Probe, during: impl FnOnce(&mut Probe)) {
+        let helper = probe.helper().expect("a helper") as libc::pid_t;
+        // SAFETY: takes no pointer. The app does not wait for its helper, so the number is its own.
+        unsafe { libc::kill(helper, libc::SIGSTOP) };
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| during(probe)));
+        // SAFETY: as above.
+        unsafe { libc::kill(helper, libc::SIGCONT) };
+        ended.unwrap_or_else(|e| std::panic::resume_unwind(e));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crash_gives_a_silent_helper_up() {
+        with_a_silent_helper(&mut Probe::start(), |probe| {
+            probe.assert_crash_is_the_systems(Duration::from_secs(45));
+        });
+    }
+
+    /// Its answer comes after all, which must not count for the next report.
+    #[cfg(unix)]
+    #[test]
+    fn a_report_gives_a_silent_helper_up_for_good() {
+        let mut probe = Probe::start();
+        with_a_silent_helper(&mut probe, |probe| {
+            probe.tell("report");
+            assert_eq!(probe.line(), "false", "a report without a dump");
+        });
+        probe.assert_helper_ends();
+        probe.tell("report");
+        assert_eq!(probe.line(), "false", "a report without a dump");
     }
 
     /// The wakeup budget of a helper at rest is none at all: it runs for as long as its app does.

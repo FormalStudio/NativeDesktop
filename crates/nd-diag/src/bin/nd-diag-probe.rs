@@ -19,7 +19,7 @@ fn main() {
     let diag = nd_diag::init(config).expect("diagnostics");
     // The helper starts in the background. Once a report comes with a minidump it is there.
     let start = Instant::now();
-    while first != "hang" && !report(diag) {
+    while first != "hang" && !first.starts_with("reuse ") && !report(diag) {
         assert!(start.elapsed() < UP, "no helper");
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -60,9 +60,31 @@ fn begin(what: &str) {
             // SAFETY: takes no pointer, and both are open.
             assert!(unsafe { libc::dup2(log.as_raw_fd(), 1) } >= 0);
         }
+        #[cfg(unix)]
+        reuse if reuse.starts_with("reuse ") => take_over_descriptors(&reuse["reuse ".len()..]),
         #[cfg(target_os = "linux")]
         "no-pidfd" => refuse_pidfd_open(),
         other => panic!("{other}?"),
+    }
+}
+
+/// What a daemon does that closes all it did not open.
+#[cfg(unix)]
+fn close_above_stdio() {
+    // The snapshot's writer has a file open for a moment, up to a second after a change.
+    std::thread::sleep(Duration::from_millis(1500));
+    for fd in 3..1024 {
+        // SAFETY: takes no pointer. Nothing here uses what it closes again, but for the line.
+        unsafe { libc::close(fd) };
+    }
+}
+
+/// Closes every descriptor and gives the numbers to 40 connections to `path`.
+#[cfg(unix)]
+fn take_over_descriptors(path: &str) {
+    close_above_stdio();
+    for _ in 0..40 {
+        std::mem::forget(std::os::unix::net::UnixStream::connect(path).expect("a listener"));
     }
 }
 
@@ -121,6 +143,16 @@ fn act(diag: &nd_diag::Diag, what: &str) {
                 println!("{}", libc::WIFSIGNALED(status));
             }
         },
+        #[cfg(unix)]
+        "close above" => {
+            close_above_stdio();
+            println!("done");
+        }
+        #[cfg(unix)]
+        reuse if reuse.starts_with("reuse ") => {
+            take_over_descriptors(&reuse["reuse ".len()..]);
+            println!("done");
+        }
         // SAFETY: takes no pointer.
         #[cfg(unix)]
         "default sigpipe" => unsafe {
