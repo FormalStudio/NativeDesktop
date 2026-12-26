@@ -143,12 +143,10 @@ impl VideoInner {
         unsafe { self.layer.setPlayer(None) };
         let Some(source) = source else { return };
         if let Err(error) = nd_media::check(source) {
-            self.report(VideoFailed { error });
-            return;
+            return self.fail(error);
         }
         let Some(url) = url_of(source) else {
-            self.report(VideoFailed { error: format!("not a path or URL: {source}") });
-            return;
+            return self.fail(format!("not a path or URL: {source}"));
         };
         let options = nd_media::local(source).is_some().then(nd_media::options_for_file);
         // SAFETY: the options are for this class.
@@ -185,6 +183,17 @@ impl VideoInner {
         self.seek.set(None);
         let me = Rc::downgrade(self);
         self.ticker.start(10., move || me.upgrade().is_some_and(|me| me.poll()));
+    }
+
+    /// Reports from the ticker: what is emitted while the props are applied is dropped.
+    fn fail(self: &Rc<Self>, error: String) {
+        let me = Rc::downgrade(self);
+        self.ticker.start(10., move || {
+            if let Some(me) = me.upgrade() {
+                me.report(VideoFailed { error: error.clone() });
+            }
+            false
+        });
     }
 
     /// Reports ready or failed once, then the position while it moves; `false` once there is
