@@ -164,6 +164,7 @@ pub struct Subscription {
 
 impl Subscription {
     /// Clears `active` when it is dropped.
+    #[doc(hidden)]
     pub fn new(active: Rc<Cell<bool>>) -> Self {
         Self { active, detached: false }
     }
@@ -260,7 +261,7 @@ pub struct App {
     /// click, another action's listener). While any waits, later ones queue behind it.
     deferred: VecDeque<(WindowId, Deferred)>,
     /// What waits for a window to close.
-    on_closed: Vec<(WindowId, ClosedHandler)>,
+    on_closed: Vec<(WindowId, Rc<Cell<bool>>, ClosedHandler)>,
     /// The depth of the deferred action that ran last in this flush, whose listeners or the
     /// observers they notified are running; 0 outside a flush.
     action_depth: usize,
@@ -1060,8 +1061,11 @@ impl App {
     }
 
     /// Calls `f` once the window `id` has closed, by the user or the app.
-    pub fn on_window_closed(&mut self, id: WindowId, f: impl FnOnce(&mut App) + 'static) {
-        self.on_closed.push((id, Box::new(f)));
+    pub fn on_window_closed(&mut self, id: WindowId, f: impl FnOnce(&mut App) + 'static) -> Subscription {
+        self.on_closed.retain(|(_, active, _)| active.get());
+        let active = Rc::new(Cell::new(true));
+        self.on_closed.push((id, active.clone(), Box::new(f)));
+        Subscription::new(active)
     }
 
     /// Closes the window, and the [`Floating`](crate::WindowKind::Floating) ones over it.
@@ -1088,8 +1092,13 @@ impl App {
         for window in over {
             self.close_now(window);
         }
-        for (_, f) in self.on_closed.extract_if(.., |(window, _)| *window == id) {
-            self.deferred.push_back((WindowId(0), Deferred::Call(f)));
+        for (_, active, f) in self.on_closed.extract_if(.., |(window, ..)| *window == id) {
+            let f = move |cx: &mut App| {
+                if active.get() {
+                    f(cx);
+                }
+            };
+            self.deferred.push_back((WindowId(0), Deferred::Call(Box::new(f))));
         }
     }
 

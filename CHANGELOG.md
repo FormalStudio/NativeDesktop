@@ -18,8 +18,9 @@ and the one it moves to.
   `nd::preview` in the app where there is none. `on_quick_look` hears which file the user went to and
   when the preview closed. It reports nothing on macOS yet.
 - `Div::drag_out_files` lets any element carry files out of the window, and `nd::preview` uses it.
+  What takes them copies them, unless the element has `.gives_file_moves()`.
   `WindowOptions::activated_by` opens a window with an activation token from another program, and
-  `App::on_window_closed` runs once a window is gone.
+  `App::on_window_closed` runs once a window is gone, while its `Subscription` is kept.
 - Files from strangers can't take an app down through its pictures or `nd::preview`. Every picture,
   PDF, font, archive, song tag and text is read in a helper process with a memory limit, a deadline
   and a sandbox: it opens no file, reaches no network and starts no program. The helper is the

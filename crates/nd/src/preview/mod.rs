@@ -242,8 +242,8 @@ impl Preview {
         self.space_closes = closes;
     }
 
-    /// Whether the arrow keys send [`Event::Arrow`] and do nothing else, for an app that is told
-    /// the next file only when it asks for it.
+    /// Whether the arrow keys and swipes to the side send [`Event::Arrow`] and do nothing else, for an
+    /// app that is told the next file only when it asks for it.
     pub fn set_arrows_ask(&mut self, ask: bool) {
         self.arrows_ask = ask;
     }
@@ -692,6 +692,15 @@ impl Preview {
         let over = matches!(e.phase, GesturePhase::Ended | GesturePhase::Cancelled);
         self.held = !over;
         self.glides = true;
+        if self.arrows_ask {
+            self.travel = if over { 0. } else { zoom::follow(e.travel, true, true) };
+            match zoom::turns(e.direction, e.end, true, true) {
+                0 => {}
+                by => _ = self.along(by, cx),
+            }
+            cx.notify();
+            return;
+        }
         self.travel = if over { 0. } else { zoom::follow(e.travel, previous, next) };
         self.step(zoom::turns(e.direction, e.end, previous, next), cx);
         cx.notify();
@@ -1424,7 +1433,7 @@ impl Preview {
             .on_pointer_move(move |_, cx| {
                 let _ = pointer.update(cx, |this, cx| this.reveal(cx));
             })
-            .when(self.items.len() > 1, |d| {
+            .when(self.items.len() > 1 || self.arrows_ask, |d| {
                 d.on_swipe_page(cx.listener(|this, e: &SwipePageEvent, _, cx| this.swiped(e, cx)))
             })
             .when(self.pictured(), |d| d.on_rotate(cx.listener(|this, e: &RotateEvent, _, cx| this.rotated(e, cx))))

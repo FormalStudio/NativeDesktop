@@ -80,6 +80,18 @@ fn opened(cx: &mut TestApp, app: WindowId) -> WindowId {
     }
 }
 
+fn opened_beside(cx: &mut TestApp, previews: &impl Fn(&mut TestApp) -> Vec<WindowId>) -> Vec<WindowId> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let shown = previews(cx);
+        if !shown.is_empty() {
+            return shown;
+        }
+        assert!(Instant::now() < deadline, "no preview opened");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn press(cx: &mut TestApp, window: WindowId, key: &'static str) {
     let _ = cx.dispatch_keystroke(window, &Keystroke::parse(key).expect("a key"));
     cx.run_until_idle();
@@ -148,4 +160,56 @@ fn it_closes_with_the_window_it_is_over() {
     assert!(!quick_look_open());
     assert_eq!(cx.window_ids().count(), 0);
     assert_eq!(files.heard(), [QuickLookEvent::Closed]);
+}
+
+#[test]
+fn over_another_window_it_opens_anew() {
+    let mut cx = TestApp::new();
+    let mut files = Files::new(&mut cx);
+    let a = files.app;
+    let b = cx.open_window(nd::core::Size { width: 1200., height: 800. }, |_, cx| cx.new(|_| Main)).id();
+    let previews = |cx: &mut TestApp| {
+        run_pending(cx);
+        cx.run_until_idle();
+        cx.window_ids().filter(|id| *id != a && *id != b).collect::<Vec<_>>()
+    };
+    files.show(&["a.txt"], 0, &mut cx);
+    let first = opened_beside(&mut cx, &previews);
+    files.app = b;
+    files.show(&["b.txt"], 0, &mut cx);
+    let second = previews(&mut cx);
+    assert_eq!(second.len(), 1);
+    assert_ne!(second, first);
+    assert_eq!(files.heard(), [], "the app has it open all the while");
+
+    // The first window has no part in it any more.
+    cx.close_window(a);
+    assert_eq!(previews(&mut cx), second);
+    assert!(quick_look_open());
+    assert_eq!(files.heard(), []);
+
+    // The app closes the preview's own window: the next files open another.
+    cx.close_window(second[0]);
+    assert_eq!(previews(&mut cx), []);
+    assert!(!quick_look_open());
+    assert_eq!(files.heard(), [QuickLookEvent::Closed]);
+    files.show(&["c.txt"], 0, &mut cx);
+    let third = opened_beside(&mut cx, &previews);
+    assert!(text(&mut cx, third[0]).contains("c.txt"));
+
+    cx.close_window(b);
+    assert_eq!(previews(&mut cx), []);
+    assert!(!quick_look_open());
+    assert_eq!(files.heard(), [QuickLookEvent::Closed]);
+}
+
+#[test]
+fn over_a_window_that_has_closed_it_does_not_open() {
+    let mut cx = TestApp::new();
+    let files = Files::new(&mut cx);
+    let window = cx.open_window(nd::core::Size { width: 1200., height: 800. }, |_, cx| cx.new(|_| Main)).id();
+    cx.close_window(window);
+    let item = PreviewItem { path: files.path("a.txt"), source: None };
+    assert!(!quick_look(window, vec![item], 0, &mut cx));
+    assert!(!quick_look_open());
 }

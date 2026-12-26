@@ -161,6 +161,8 @@ impl ItemAction {
     }
 }
 
+/// Where an arrow key points, or the arrow key that a swipe stands for: a swipe to the next item is
+/// [`Arrow::Right`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arrow {
     Left,
@@ -179,7 +181,7 @@ pub enum Event {
     Retry(SharedString),
     /// The [`ItemAction`] called `action` was pressed for `item`.
     Action { item: SharedString, action: SharedString },
-    /// An arrow key, for an app that turned on [`Preview::set_arrows_ask`](super::Preview::set_arrows_ask).
+    /// An arrow key or a swipe to the side, for an app that turned on [`Preview::set_arrows_ask`](super::Preview::set_arrows_ask).
     Arrow(Arrow),
     /// The platform has no way to play this item.
     CannotPlay(SharedString),

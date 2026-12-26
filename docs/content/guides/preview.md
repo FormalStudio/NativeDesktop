@@ -110,8 +110,10 @@ Space looks the same in every app:
 | Other Linux desktops | `nd::preview` in a window of the app, with the `preview` feature |
 | Windows, web, and Linux without the feature | Nothing. It returns `false` |
 
-A second call shows the new files in the same preview. `close_quick_look()` closes it, and it closes
-with your window. `quick_look_open()` tells whether it is open. On Linux `on_quick_look(cx, ..)` hears
+A second call shows the new files in the same preview, or over the other window if you name another.
+`close_quick_look()` closes it, and it closes with your window. If the desktop's program does not
+take the files within five seconds, the app shows them itself, as on a desktop without one.
+`quick_look_open()` tells whether it is open. On Linux `on_quick_look(cx, ..)` hears
 `QuickLookEvent::Moved` when the user goes to another file, so that your list can follow, and
 `QuickLookEvent::Closed`.
 

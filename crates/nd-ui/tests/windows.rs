@@ -560,3 +560,20 @@ fn bounds_of_counts_from_the_window_and_only_for_what_is_mounted() {
     assert_eq!(cx.bounds_of(window, "inner"), Some(drawn));
     assert_eq!(cx.bounds_of(window, "gone"), None);
 }
+
+#[test]
+fn a_closed_window_calls_those_who_still_listen() {
+    let mut cx = TestApp::new();
+    let window = cx.open_window(WINDOW, |_, cx| cx.new(|_| Named)).id();
+    let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let listen = |cx: &mut TestApp, name: &'static str| {
+        let heard = heard.clone();
+        cx.on_window_closed(window, move |_| heard.borrow_mut().push(name))
+    };
+    let kept = listen(&mut cx, "kept");
+    drop(listen(&mut cx, "dropped"));
+    listen(&mut cx, "detached").detach();
+    cx.close_window(window);
+    assert_eq!(*heard.borrow(), ["kept", "detached"]);
+    drop(kept);
+}

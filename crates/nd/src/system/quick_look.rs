@@ -92,7 +92,7 @@ mod viewer {
     use std::sync::Arc;
 
     use nd_system::file_preview::{self, Event, Request};
-    use nd_ui::{App, WindowId};
+    use nd_ui::{App, Subscription, WindowId};
 
     use super::super::{post, spawn};
     use super::{PreviewItem, QuickLookEvent};
@@ -105,8 +105,8 @@ mod viewer {
         turn: u64,
         /// The window it is over, while it is open.
         over: Option<WindowId>,
-        /// The windows that tell when they close.
-        watched: Vec<WindowId>,
+        /// Hears that window close.
+        closes: Option<Subscription>,
         #[cfg(feature = "preview")]
         own: Option<own::Own>,
     }
@@ -142,31 +142,22 @@ mod viewer {
     }
 
     pub fn show(window: WindowId, items: Vec<PreviewItem>, index: usize, cx: &mut App) -> bool {
-        if items.is_empty() || !(cfg!(feature = "preview") || file_preview::available()) {
+        let is_there = cx.window_ids().any(|id| id == window);
+        if items.is_empty() || !is_there || !(cfg!(feature = "preview") || file_preview::available()) {
             return false;
         }
         // Another program reads a relative path from its own folder.
         let files: Vec<PathBuf> = items.into_iter().map(|i| std::path::absolute(&i.path).unwrap_or(i.path)).collect();
         let index = index.min(files.len() - 1);
-        let (turn, watched) = NOW.with_borrow_mut(|now| {
+        let closes = cx.on_window_closed(window, |_| close());
+        let turn = NOW.with_borrow_mut(|now| {
             now.turn += 1;
             now.over = Some(window);
-            let watched = now.watched.contains(&window);
-            if !watched {
-                now.watched.push(window);
-            }
-            (now.turn, watched)
+            now.closes = Some(closes);
+            now.turn
         });
-        if !watched {
-            cx.on_window_closed(window, move |_| {
-                NOW.with_borrow_mut(|now| now.watched.retain(|w| *w != window));
-                if NOW.with_borrow(|now| now.over == Some(window)) {
-                    close();
-                }
-            });
-        }
         #[cfg(feature = "preview")]
-        if own::refill(turn, &files, index, cx) {
+        if own::show_again(turn, window, &files, index, cx) {
             return true;
         }
         let handover = cx.backend_as::<nd_os_linux::nd_backend_gpui::GpuiBackend>().map(|b| b.hand_over(window));
@@ -214,13 +205,21 @@ mod viewer {
     }
 
     fn closed(cx: &mut App) {
-        if NOW.with_borrow_mut(|now| now.over.take()).is_some() {
+        if leave().is_some() {
             tell(QuickLookEvent::Closed, cx);
         }
     }
 
+    /// It is open no more. Returns the call it was open for.
+    fn leave() -> Option<u64> {
+        NOW.with_borrow_mut(|now| {
+            now.closes = None;
+            now.over.take().map(|_| now.turn)
+        })
+    }
+
     pub fn close() {
-        let Some(turn) = NOW.with_borrow_mut(|now| now.over.take().map(|_| now.turn)) else { return };
+        let Some(turn) = leave() else { return };
         file_preview::close();
         post(Box::new(move |cx| {
             // Files shown since then are in the same preview.
@@ -243,6 +242,9 @@ mod viewer {
 
         pub struct Own {
             preview: Entity<Preview>,
+            /// The window it is over, and the call that opened it.
+            over: WindowId,
+            opened: u64,
             turn: u64,
             /// The item the app knows to be shown.
             index: usize,
@@ -252,21 +254,41 @@ mod viewer {
             let preview = cx.new(|cx| Preview::new(Form::Window, cx));
             preview.update(cx, |p, cx| {
                 p.set_actions([ItemAction::open(None).any_state()], cx);
-                p.on_event(heard);
+                p.on_event(move |event, cx| heard(turn, event, cx));
             });
-            NOW.with_borrow_mut(|now| now.own = Some(Own { preview: preview.clone(), turn, index }));
-            refill(turn, files, index, cx);
+            NOW.with_borrow_mut(|now| {
+                now.own = Some(Own { preview: preview.clone(), over: window, opened: turn, turn, index })
+            });
+            fill(&preview, files, index, cx);
             preview::open(&preview, window, cx);
+            // Behind what opens the window. The app can close that one as well.
+            cx.defer(move |cx| {
+                let Some(shown) = preview.read(cx).window_id() else { return };
+                cx.on_window_closed(shown, move |cx| heard(turn, &preview::Event::Close, cx)).detach();
+            });
         }
 
-        /// Shows the files in the preview that is open, if one is.
-        pub fn refill(turn: u64, files: &[PathBuf], index: usize, cx: &mut App) -> bool {
-            let preview = NOW.with_borrow_mut(|now| {
-                let own = now.own.as_mut()?;
+        /// Shows the files in the preview that is open, or in one over `window` where it is over
+        /// another. False if none is open.
+        pub fn show_again(turn: u64, window: WindowId, files: &[PathBuf], index: usize, cx: &mut App) -> bool {
+            let Some((preview, over)) = NOW.with_borrow(|now| now.own.as_ref().map(|o| (o.preview.clone(), o.over)))
+            else {
+                return false;
+            };
+            if over != window {
+                close(cx);
+                open(turn, window, files, index, cx);
+                return true;
+            }
+            NOW.with_borrow_mut(|now| {
+                let own = now.own.as_mut().expect("just seen");
                 (own.turn, own.index) = (turn, index);
-                Some(own.preview.clone())
             });
-            let Some(preview) = preview else { return false };
+            fill(&preview, files, index, cx);
+            true
+        }
+
+        fn fill(preview: &Entity<Preview>, files: &[PathBuf], index: usize, cx: &mut App) {
             // A file can be there twice, and another one takes its place in the next list.
             let id = |i: usize| format!("{i} {}", files[i].display());
             let items: Vec<Item> =
@@ -275,7 +297,6 @@ mod viewer {
                 p.set_items(items, cx);
                 p.show(&id(index), cx);
             });
-            true
         }
 
         pub fn close(cx: &mut App) {
@@ -284,10 +305,12 @@ mod viewer {
             }
         }
 
-        fn heard(event: &preview::Event, cx: &mut App) {
-            let Some((preview, turn, known)) =
-                NOW.with_borrow(|now| now.own.as_ref().map(|o| (o.preview.clone(), o.turn, o.index)))
-            else {
+        /// What the preview that the call `opened` made tells.
+        fn heard(opened: u64, event: &preview::Event, cx: &mut App) {
+            let Some((preview, turn, known)) = NOW.with_borrow(|now| {
+                let own = now.own.as_ref().filter(|own| own.opened == opened)?;
+                Some((own.preview.clone(), own.turn, own.index))
+            }) else {
                 return;
             };
             if !is_turn(turn) {

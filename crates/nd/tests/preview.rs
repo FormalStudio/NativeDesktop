@@ -383,4 +383,19 @@ fn the_arrows_ask_an_app_that_has_one_file_at_a_time() {
     }
     let asked = [Arrow::Right, Arrow::Left, Arrow::Down, Arrow::Up].map(Event::Arrow);
     assert_eq!(*heard.borrow(), asked);
+
+    // So do swipes, which find no other item to go to.
+    heard.borrow_mut().clear();
+    let pager = by_test_id(&mut cx, id, "nd-preview-pager").expect("the pages").id;
+    let swipes = [
+        (SwipeDirection::Forward, SwipeEnd::Committed),
+        (SwipeDirection::Back, SwipeEnd::Committed),
+        (SwipeDirection::Forward, SwipeEnd::FellShort),
+    ];
+    for (direction, end) in swipes {
+        let phase = if end == SwipeEnd::Committed { GesturePhase::Ended } else { GesturePhase::Cancelled };
+        cx.emit(pager, SwipePageEvent { direction, progress: 1., travel: 0., phase, end: Some(end) });
+        cx.run_until_idle();
+    }
+    assert_eq!(*heard.borrow(), [Arrow::Right, Arrow::Left].map(Event::Arrow));
 }
