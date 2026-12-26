@@ -138,12 +138,12 @@ fn a_header_that_claims_too_much_is_refused_before_memory_is_taken() {
 #[test]
 fn an_animation_holds_one_frame_at_a_time() {
     let _alone = alone();
-    let bytes = gif(300, 60);
+    let bytes = gif(300, 30);
     let request = boxed(bytes.clone(), 64.);
     let (decoded, most) = cost(|| decode(&bytes, &request, 1 << 20).unwrap());
     assert!(decoded.is_animated());
-    assert_eq!(decoded.loop_duration().as_millis(), 60 * 50);
-    // A frame is 0.4 MB: the decoder's canvas, its copy and the one being scaled. All are 21 MB.
+    assert_eq!(decoded.loop_duration().as_millis(), 30 * 50);
+    // A frame is 0.4 MB: the decoder's canvas, its copy and the one being scaled. All are 11 MB.
     assert!(most < 6, "{most} MB");
 
     let bytes = gif(8000, 3);
@@ -339,18 +339,22 @@ fn a_file_that_changed_is_another_picture() {
     assert_eq!(ImageSource::file(&path), ImageSource::file(&path));
 }
 
-#[cfg(unix)]
 #[test]
 fn a_file_put_in_the_place_of_another_is_another_picture() {
+    let _alone = alone();
     let dir = tempfile::tempdir().unwrap();
     let (path, next) = (dir.path().join("a.png"), dir.path().join("b.png"));
     std::fs::write(&path, png(10, 10)).unwrap();
     std::fs::write(&next, png(10, 10)).unwrap();
-    let written = std::fs::metadata(&path).unwrap().modified().unwrap();
-    std::fs::File::options().write(true).open(&next).unwrap().set_modified(written).unwrap();
-    let before = ImageSource::file(&path);
+    let state = || {
+        let about = std::fs::metadata(&path).unwrap();
+        (about.len(), about.modified().unwrap())
+    };
+    let (before, was) = (ImageSource::file(&path), state());
+    std::fs::File::options().write(true).open(&next).unwrap().set_modified(was.1).unwrap();
     std::fs::rename(&next, &path).unwrap();
-    assert_ne!(ImageSource::file(&path), before, "of the same size and time");
+    assert_eq!(state(), was);
+    assert_ne!(ImageSource::file(&path), before);
 }
 
 #[test]

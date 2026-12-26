@@ -37,6 +37,9 @@ ureq = "3.4"
 heic-rs = "0.1.5"
 tracing = "0.1.44"
 
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 # Images on the web come through the page's `fetch`.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3.106"

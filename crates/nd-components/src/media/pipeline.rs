@@ -215,22 +215,43 @@ pub fn file_stamp(_: impl AsRef<Path>) -> u64 {
     0
 }
 
-/// Names one state of the file at `path`, by its size and the time it was last written. On Unix also
-/// by which file it is and when that changed: one put in its place can have the size and time of the
-/// one before.
+/// Names one state of the file at `path`, by its size, the time it was last written and which file
+/// it is: one put in its place can have the size and time of the one before.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn file_stamp(path: impl AsRef<Path>) -> u64 {
+    let path = path.as_ref();
     let Ok(about) = std::fs::metadata(path) else { return 0 };
     let written = about.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
     let written = written.map_or(0, |t| t.as_nanos() as u64);
-    let mut state = vec![written, about.len()];
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        state.extend([about.dev(), about.ino(), about.ctime() as u64, about.ctime_nsec() as u64]);
-    }
-    let state: Vec<u8> = state.into_iter().flat_map(u64::to_le_bytes).collect();
+    let state: Vec<u8> =
+        [written, about.len()].into_iter().chain(which_file(path, &about)).flat_map(u64::to_le_bytes).collect();
     fnv1a_bytes(&state)
+}
+
+/// Its device and number there, and when what is said of it changed last.
+#[cfg(unix)]
+fn which_file(_: &Path, about: &std::fs::Metadata) -> [u64; 4] {
+    use std::os::unix::fs::MetadataExt as _;
+    [about.dev(), about.ino(), about.ctime() as u64, about.ctime_nsec() as u64]
+}
+
+/// Its volume and number there, and when it was made. That time alone does not do: Windows gives a
+/// file put in the place of another the time of the one before.
+#[cfg(windows)]
+fn which_file(path: &Path, about: &std::fs::Metadata) -> [u64; 3] {
+    use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+
+    let mut found = BY_HANDLE_FILE_INFORMATION::default();
+    // No access is asked for, so it opens a file that another program holds as well.
+    if let Ok(file) = std::fs::File::options().access_mode(0).open(path) {
+        // SAFETY: the handle is open for the call, which writes to `found` alone.
+        let _ = unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut found) };
+    }
+    let number = u64::from(found.nFileIndexHigh) << 32 | u64::from(found.nFileIndexLow);
+    [found.dwVolumeSerialNumber.into(), number, about.creation_time()]
 }
 
 /// The bytes a `data:` URL carries: base64 when it says so, else percent-encoded text.
