@@ -177,8 +177,6 @@ pub struct TextAreaProps {
     pub accepts_media: bool,
     /// Pasted files arrive as [`FilesPasted`] instead of as text.
     pub takes_files: bool,
-    /// Submits each time it changes, as Return does, behind a paste that is under way.
-    pub submit_request: u64,
     /// Opens the emoji picker at the caret each time it changes: the platform's (the Character
     /// Viewer, the Windows emoji panel) or, where there is none, nd's own. The chosen emoji goes
     /// in at the caret.
@@ -233,8 +231,8 @@ pub struct FilesPasted {
     pub files: Result<Vec<std::path::PathBuf>, FilesUnread>,
 }
 
-/// The clipboard has files, and they could not be read: the application they were copied in did not
-/// hand them over, or none of them is a file of this machine.
+/// The clipboard has files, or could have, and they were not all read: the application they were copied
+/// in did not hand them over, something else was copied meanwhile, or one is not a file of this machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FilesUnread;
 
@@ -433,7 +431,6 @@ pub fn text_area(id: impl Into<SharedString>) -> TextArea {
         submit_on_return: false,
         accepts_media: false,
         takes_files: false,
-        submit_request: 0,
         emoji_picker: 0,
         trailing_room: 0.,
         styles: None,
@@ -615,17 +612,10 @@ impl TextArea {
         self
     }
 
-    /// Return submits ([`TextInput::on_submit`]); Shift-Return inserts a line break.
+    /// Return submits ([`TextInput::on_submit`]); Shift-Return inserts a line break. A send button
+    /// submits the same way with `window.submit_id(cx, id)`.
     pub fn submit_on_return(mut self) -> Self {
         self.element.props_mut().submit_on_return = true;
-        self
-    }
-
-    /// Submits whenever `request` changes, as Return does; pass a counter the app bumps. For a send
-    /// button: what was pasted before it was pressed is in the field, or with the app, by the time
-    /// [`TextInput::on_submit`] fires.
-    pub fn submit_request(mut self, request: u64) -> Self {
-        self.element.props_mut().submit_request = request;
         self
     }
 
@@ -689,7 +679,8 @@ impl TextArea {
     /// Takes pasted files as an event, and none of their names as text. Input that comes while the
     /// clipboard's owner still has to answer waits for it, Return included, so a message is
     /// submitted after its files have arrived. If they cannot be read, the event says so, and a
-    /// submit that waited does not happen: the text stays for the user to send again.
+    /// submit that waited does not happen: the text stays for the user to send again. Nor does it when
+    /// the app replaces the text or disables the field before the files are there.
     ///
     /// A field that is gone by then takes nothing. Give the field of each conversation an id of its
     /// own, or files pasted in one can arrive in the next.

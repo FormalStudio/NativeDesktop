@@ -25,10 +25,12 @@ mod media {
     use std::time::{Duration, Instant};
 
     use nd_backend_appkit::objc2::rc::Retained;
+    use nd_backend_appkit::objc2::runtime::ProtocolObject;
     use nd_backend_appkit::objc2::{ClassType, Message, sel};
     use nd_backend_appkit::objc2_app_kit::{
-        NSButton, NSControl, NSEvent, NSEventModifierFlags, NSEventType, NSPasteboard, NSPasteboardTypeFileURL,
-        NSPasteboardTypePNG, NSScrollView, NSTextField, NSTextView, NSView,
+        NSButton, NSControl, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSPasteboard, NSPasteboardItem,
+        NSPasteboardType, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSScrollView, NSTextField, NSTextView, NSView,
+        NSWindow,
     };
     use nd_backend_appkit::objc2_foundation::{NSArray, NSData, NSPoint, NSString};
     use nd_components::forms::{FilesPasted, FilesUnread, ImagesPasted, TextSubmitted, text_area};
@@ -90,6 +92,39 @@ mod media {
             1.,
         )
         .expect("mouse event")
+    }
+
+    fn key_down(
+        window: &NSWindow,
+        key: &str,
+        code: u16,
+        modifiers: NSEventModifierFlags,
+        repeats: bool,
+    ) -> Retained<NSEvent> {
+        NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,
+            NSPoint::ZERO,
+            modifiers,
+            0.,
+            window.windowNumber(),
+            None,
+            &NSString::from_str(key),
+            &NSString::from_str(key),
+            repeats,
+            code,
+        )
+        .expect("key event")
+    }
+
+    /// Makes `event` the one AppKit handles now.
+    fn begin(event: &NSEvent) {
+        let mtm = nd_backend_appkit::objc2_foundation::MainThreadMarker::new().expect("main thread");
+        let app = nd_backend_appkit::objc2_app_kit::NSApplication::sharedApplication(mtm);
+        app.postEvent_atStart(event, true);
+        // SAFETY: a framework constant.
+        let mode = unsafe { nd_backend_appkit::objc2_foundation::NSDefaultRunLoopMode };
+        app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::KeyDown, None, mode, true);
+        assert!(app.currentEvent().is_some_and(|current| current.isARepeat() == event.isARepeat()));
     }
 
     fn fire(control: &NSControl) {
@@ -216,19 +251,7 @@ mod media {
         c.check(rig.read(&opened, |s| s.log.len()) == before, "seek: feeding the commit back emits nothing");
         let window = view.window().expect("window");
         window.makeFirstResponder(Some(&view));
-        let key = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-            NSEventType::KeyDown,
-            NSPoint::ZERO,
-            NSEventModifierFlags::empty(),
-            0.,
-            window.windowNumber(),
-            None,
-            &NSString::from_str("\u{f703}"),
-            &NSString::from_str("\u{f703}"),
-            false,
-            124,
-        )
-        .expect("key event");
+        let key = key_down(&window, "\u{f703}", 124, NSEventModifierFlags::empty(), false);
         view.keyDown(&key);
         rig.pump();
         let last = rig.read(&opened, |s| s.log.last().copied());
@@ -479,9 +502,8 @@ mod media {
 
     struct Field {
         text: SharedString,
-        submits: u32,
+        submits: Vec<SharedString>,
         images: u32,
-        requests: u64,
         files: Vec<Result<Vec<std::path::PathBuf>, FilesUnread>>,
     }
 
@@ -500,8 +522,8 @@ mod media {
                         this.text = e.text.clone();
                         cx.notify();
                     }))
-                    .on_submit(cx.listener(|this, _: &TextSubmitted, _, cx| {
-                        this.submits += 1;
+                    .on_submit(cx.listener(|this, e: &TextSubmitted, _, cx| {
+                        this.submits.push(e.text.clone());
                         this.text = SharedString::default();
                         cx.notify();
                     }))
@@ -509,7 +531,6 @@ mod media {
                         this.images += 1;
                         cx.notify();
                     }))
-                    .submit_request(self.requests)
                     .on_paste_files(cx.listener(|this, e: &FilesPasted, _, _| this.files.push(e.files.clone()))),
             )
         }
@@ -524,9 +545,21 @@ mod media {
         unsafe { nd_backend_appkit::objc2_app_kit::NSTextInputClient::insertText_replacementRange(tv, text, anywhere) };
     }
 
+    /// The input method shows `text` as composed.
+    fn compose(tv: &NSTextView, text: &str) {
+        use nd_backend_appkit::objc2_foundation::{NSNotFound, NSRange};
+        let (caret, anywhere) = (NSRange::new(text.len(), 0), NSRange::new(NSNotFound as usize, 0));
+        let text = NSString::from_str(text);
+        // SAFETY: a string is what the call takes.
+        unsafe {
+            nd_backend_appkit::objc2_app_kit::NSTextInputClient::setMarkedText_selectedRange_replacementRange(
+                tv, &text, caret, anywhere,
+            )
+        };
+    }
+
     fn composer_field(rig: &Rig, c: &mut Checks) {
-        let opened =
-            rig.open("composer", |_| Field { text: "".into(), submits: 0, images: 0, requests: 0, files: vec![] });
+        let opened = rig.open("composer", |_| Field { text: "".into(), submits: vec![], images: 0, files: vec![] });
         let win = opened.id();
         let scroll = rig.view(win, "field").downcast::<NSScrollView>().expect("scroll view");
         let tv = scroll.documentView().and_then(|v| v.downcast::<NSTextView>().ok()).expect("text view");
@@ -538,7 +571,7 @@ mod media {
         c.check(rig.read(&opened, |f| f.text.to_string()) == "hello", "composer field: typing reaches the app");
         unsafe { nd_backend_appkit::objc2_app_kit::NSTextInputClient::doCommandBySelector(&*tv, sel!(insertNewline:)) };
         rig.pump();
-        c.check(rig.read(&opened, |f| f.submits) == 1, "composer field: Return submits");
+        c.check(rig.read(&opened, |f| f.submits.clone()) == ["hello"], "composer field: Return submits");
         c.check(!tv.string().to_string().contains('\n'), "composer field: Return inserts no line break");
         c.check(tv.string().to_string().is_empty(), "composer field: the app's cleared text lands");
         type_into(&tv, &NSString::from_str("a\nb\nc\nd"));
@@ -575,14 +608,55 @@ mod media {
             files.1 == 1 && tv.string().to_string() == before,
             "composer field: files bring no picture and no text",
         );
-        let submits = rig.read(&opened, |f| f.submits);
+        let item = |kind: &NSPasteboardType, address: &str| {
+            let item = NSPasteboardItem::new();
+            item.setString_forType(&NSString::from_str(address), kind);
+            ProtocolObject::from_retained(item)
+        };
+        pb.clearContents();
+        pb.writeObjects(&NSArray::from_retained_slice(&[
+            item(url, "file:///tmp/a"),
+            item(url, "https://example.org"),
+            item(url, "file:///tmp/b"),
+        ]));
+        tv.readSelectionFromPasteboard(&pb);
+        rig.pump();
+        let last = rig.read(&opened, |f| f.files.last().cloned());
+        c.check(last == Some(Err(FilesUnread)), &format!("composer field: no shorter list, {last:?}"));
+
+        pb.clearContents();
+        pb.writeObjects(&NSArray::from_retained_slice(&[item(url, "file:///tmp/a")]));
+        let before = rig.read(&opened, |f| f.files.len());
+        for (repeats, count) in [(false, 1), (true, 1), (true, 1), (false, 2)] {
+            begin(&key_down(&window, "v", 9, NSEventModifierFlags::Command, repeats));
+            tv.readSelectionFromPasteboard(&pb);
+            rig.pump();
+            let pasted = rig.read(&opened, |f| f.files.len()) - before;
+            c.check(pasted == count, &format!("composer field: Command-V held down pastes files once, {pasted}"));
+        }
+
         rig.update(&opened, |f, cx| {
-            f.requests += 1;
+            (f.text, f.submits) = ("hi".into(), vec![]);
             cx.notify();
         });
         rig.pump();
+        let submit = || {
+            rig.app.borrow_mut().submit_id(win, "field");
+            rig.pump();
+            rig.pump();
+        };
+        submit();
+        c.check(rig.read(&opened, |f| f.submits.clone()) == ["hi"], "composer field: the app's own submit");
+        window.makeFirstResponder(Some(&tv));
+        type_into(&tv, &NSString::from_str("hi"));
+        compose(&tv, "k");
         rig.pump();
-        c.check(rig.read(&opened, |f| f.submits) == submits + 1, "composer field: a requested submit");
+        submit();
+        let (sent, text) = rig.read(&opened, |f| (f.submits.clone(), f.text.clone()));
+        c.check(
+            sent == ["hi", "hik"] && text.is_empty() && tv.string().to_string().is_empty(),
+            &format!("composer field: a submit ends a composition, {sent:?} {text:?} {:?}", tv.string()),
+        );
         rig.close(opened);
     }
 }

@@ -1113,6 +1113,18 @@ impl Platform for WindowsPlatform {
         read_from_clipboard()
     }
 
+    fn read_files_from_clipboard_async(
+        &self,
+    ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+        Task::ready(read_offer(false))
+    }
+
+    fn read_all_from_clipboard_async(
+        &self,
+    ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+        Task::ready(read_offer(true))
+    }
+
     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
         // CredWriteW rejects larger blobs with the opaque RPC error
         // 0x800706F7 "The stub received bad data", so fail with a clear

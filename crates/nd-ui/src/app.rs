@@ -269,6 +269,8 @@ pub struct App {
     leases: usize,
     /// Elements to scroll into view, by id, once the next frame has mounted and laid them out.
     scrolls: Vec<(WindowId, String)>,
+    /// Fields to submit, by id, once the next frame has given them the app's text.
+    submits: Vec<(WindowId, String)>,
     /// The views rendering now, innermost last.
     pub(crate) rendering: Vec<EntityId>,
     /// The window whose views are rendering or whose handlers are running.
@@ -332,6 +334,7 @@ impl App {
             action_depth: 0,
             leases: 0,
             scrolls: Vec::new(),
+            submits: Vec::new(),
             rendering: Vec::new(),
             current_window: None,
             moved: HashSet::new(),
@@ -807,6 +810,28 @@ impl App {
         }
     }
 
+    /// Submits the text field given `.id(id)`, as Return in it does: for a button beside the field.
+    /// It keeps its place in what the user does there. Behind a paste that is under way it waits for
+    /// what is pasted. Text an input method composes is part of it: AppKit's fields end the
+    /// composition, the others wait for that. A field that is disabled, or whose text the app
+    /// replaces before then, submits nothing.
+    pub fn submit_id(&mut self, window: WindowId, id: &str) {
+        if self.windows.contains_key(&window) {
+            self.submits.push((window, id.to_owned()));
+        }
+    }
+
+    fn run_submits(&mut self, drawn: &[WindowId]) {
+        let (now, later) = std::mem::take(&mut self.submits).into_iter().partition(|(w, _)| drawn.contains(w));
+        self.submits = later;
+        let now: Vec<(WindowId, String)> = now;
+        for (window, id) in now {
+            if let Some((node, _)) = self.node_with_id(window, &id) {
+                self.backend.submit(node);
+            }
+        }
+    }
+
     pub fn blur(&mut self, window: WindowId) {
         self.with_dispatch(window, (), |tree, _| tree.blur());
     }
@@ -1085,6 +1110,7 @@ impl App {
     fn close_now(&mut self, id: WindowId) {
         let Some(slot) = self.windows.remove(&id) else { return };
         self.scrolls.retain(|(window, _)| *window != id);
+        self.submits.retain(|(window, _)| *window != id);
         if let Some(tree) = slot.tree {
             tree.close(self);
         }
@@ -1194,7 +1220,7 @@ impl App {
     /// A frame would do work without the clock moving on.
     fn needs_render(&self) -> bool {
         self.dirty.iter().any(|e| self.view_windows.contains_key(e))
-            || self.scrolls.iter().any(|(w, _)| self.backend.hosts(*w))
+            || self.scrolls.iter().chain(&self.submits).any(|(w, _)| self.backend.hosts(*w))
             || self.windows.values().any(|w| w.window.as_ref().is_some_and(|w| w.focus_request.is_some()))
             || self.windows.values().any(|w| w.tree.as_ref().is_some_and(|t| t.needs_frame()))
     }
@@ -1212,6 +1238,7 @@ impl App {
             self.draw(*id);
         }
         self.run_scrolls(&ids);
+        self.run_submits(&ids);
         for id in ids {
             let Some(mut tree) = self.windows.get_mut(&id).and_then(|w| w.tree.take()) else { continue };
             tree.release_parked(self);

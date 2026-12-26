@@ -868,12 +868,25 @@ fn composer_stages_pasted_images_and_sends_them_with_the_text() {
     rig.perform("composer.emoji", SemanticAction::Click).unwrap();
     assert_eq!(rig.props::<TextAreaProps>("composer.field").emoji_picker, 1, "the request reaches the field");
     rig.perform("composer.send", SemanticAction::Click).unwrap();
-    assert_eq!(rig.props::<TextAreaProps>("composer.field").submit_request, 1, "the field sends, behind its pastes");
+    let field = rig.cx.node_with_id(rig.win.id(), "composer.field").expect("the field").0;
+    assert_eq!(rig.cx.backend().submitted(), [field], "the field sends, behind its pastes");
     assert!(rig.state().sent.is_empty());
     rig.emit("composer.field", TextSubmitted { text: "".into() });
     let sent = &rig.state().sent[0];
     assert_eq!((sent.text.clone(), sent.attachments.len()), (None, 1));
     assert!(rig.state().draft.attachments.is_empty());
+}
+
+#[test]
+fn a_draft_sends_the_text_it_was_sent_with() {
+    let mut draft = Draft::default();
+    draft.apply(&ComposerEvent::Edited("new".into()));
+    draft.attach("/tmp/a.txt");
+    let kept = draft.clone();
+    assert_eq!(draft.apply(&ComposerEvent::Send("hi".into())), None);
+    assert_eq!(draft, kept);
+    let sent = draft.apply(&ComposerEvent::Send("new".into())).expect("a message");
+    assert_eq!((sent.text.as_deref(), sent.attachments.len()), (Some("new"), 1));
 }
 
 #[test]

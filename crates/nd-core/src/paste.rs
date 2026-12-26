@@ -42,6 +42,11 @@ impl<T> Held<T> {
         self.queue.push_back((None, input));
     }
 
+    /// Puts input in front of what is held.
+    pub fn hold_next(&mut self, input: T) {
+        self.queue.push_front((None, input));
+    }
+
     /// The read is done, and `fill` puts what it gave into the paste.
     pub fn arrived(&mut self, read: u64, fill: impl FnOnce(&mut T)) {
         if let Some((waiting, paste)) = self.queue.iter_mut().find(|(waiting, _)| *waiting == Some(read)) {

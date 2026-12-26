@@ -19,7 +19,8 @@ use windows::Win32::{
 use windows::core::{Owned, PCWSTR};
 
 use gpui::{
-    ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat, hash,
+    ClipboardEntry, ClipboardItem, ClipboardReadError, ClipboardString, ExternalPaths, Image,
+    ImageFormat, hash,
 };
 
 const DRAGDROP_GET_FILES_COUNT: u32 = 0xFFFFFFFF;
@@ -90,8 +91,30 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) {
 }
 
 pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
-    let _clip = ClipboardGuard::open()?;
+    read_entries().ok()?.item
+}
 
+/// The clipboard for a paste that takes files, or with `all` everything that is in it.
+pub(crate) fn read_offer(all: bool) -> Result<Option<ClipboardItem>, ClipboardReadError> {
+    let read = read_entries()?;
+    if read.missed_files || (all || read.item.is_none()) && read.missed {
+        return Err(ClipboardReadError::Incomplete);
+    }
+    Ok(read.item)
+}
+
+struct Entries {
+    item: Option<ClipboardItem>,
+    /// The clipboard has files that could not be read, all of them or some.
+    missed_files: bool,
+    /// The same of any kind.
+    missed: bool,
+}
+
+fn read_entries() -> Result<Entries, ClipboardReadError> {
+    let _clip = ClipboardGuard::open().ok_or(ClipboardReadError::Incomplete)?;
+
+    let (mut text, mut image, mut files) = (false, false, false);
     let mut entries = Vec::new();
     let mut have_text = false;
     let mut have_image = false;
@@ -102,6 +125,9 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
     for _ in 0..count {
         format = unsafe { EnumClipboardFormats(format) };
 
+        text |= format == CF_UNICODETEXT.0 as u32;
+        image |= is_image_format(format);
+        files |= format == CF_HDROP.0 as u32;
         if !have_text && format == CF_UNICODETEXT.0 as u32 {
             if let Some(entry) = read_string() {
                 entries.push(entry);
@@ -122,9 +148,13 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
 
     if entries.is_empty() {
         log_unsupported_clipboard_formats();
-        return None;
     }
-    Some(ClipboardItem { entries })
+    let missed_files = files && !have_files;
+    Ok(Entries {
+        item: (!entries.is_empty()).then_some(ClipboardItem { entries }),
+        missed_files,
+        missed: missed_files || text && !have_text || image && !have_image,
+    })
 }
 
 pub(crate) fn with_file_names<F>(hdrop: HDROP, mut f: F)
@@ -269,6 +299,10 @@ fn read_files() -> Option<ClipboardEntry> {
     let hdrop = HDROP(locked.ptr as *mut _);
     let mut filenames = Vec::new();
     with_file_names(hdrop, |name| filenames.push(std::path::PathBuf::from(name)));
+    let count = unsafe { DragQueryFileW(hdrop, DRAGDROP_GET_FILES_COUNT, None) } as usize;
+    if filenames.is_empty() || filenames.len() != count {
+        return None;
+    }
     Some(ClipboardEntry::ExternalPaths(ExternalPaths(
         filenames.into(),
     )))

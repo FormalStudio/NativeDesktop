@@ -10,6 +10,10 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use wayland_protocols::wp::text_input::zv3::server::{
+    zwp_text_input_manager_v3::{self, ZwpTextInputManagerV3},
+    zwp_text_input_v3::{self, ZwpTextInputV3},
+};
 use wayland_protocols::xdg::activation::v1::server::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
     xdg_activation_v1::{self, XdgActivationV1},
@@ -36,7 +40,7 @@ use wayland_server::protocol::{
     wl_data_device_manager::{self, DndAction, WlDataDeviceManager},
     wl_data_offer::{self, WlDataOffer},
     wl_data_source::{self, WlDataSource},
-    wl_keyboard::WlKeyboard,
+    wl_keyboard::{KeyState, KeymapFormat, WlKeyboard},
     wl_pointer::{self, WlPointer},
     wl_region::WlRegion,
     wl_seat::{self, WlSeat},
@@ -124,6 +128,10 @@ struct State {
     touches: Vec<WlTouch>,
     /// The serial of the finger that is down.
     down: Option<u32>,
+    keyboard: Option<WlKeyboard>,
+    text_input: Option<ZwpTextInputV3>,
+    /// How often the client committed the state of its text input, which an answer names.
+    text_inputs: u32,
     children: Vec<(WlSurface, WlSubsurface, (i32, i32))>,
     withheld: Vec<WlCallback>,
     withhold: bool,
@@ -168,6 +176,7 @@ impl Compositor {
             handle.create_global::<State, ZxdgImporterV2, ()>(1, ());
             handle.create_global::<State, XdgActivationV1, ()>(1, ());
             handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
+            handle.create_global::<State, ZwpTextInputManagerV3, ()>(1, ());
             if nd_gpui::FAST {
                 handle.create_global::<State, WlSubcompositor, ()>(1, ());
             }
@@ -396,7 +405,7 @@ impl Compositor {
     }
 
     /// Puts an offer of these types on the clipboard, and gives the requests for them.
-    fn select(&self, types: Vec<String>) -> mpsc::Receiver<(String, File)> {
+    pub fn select(&self, types: Vec<String>) -> mpsc::Receiver<(String, File)> {
         let (pastes, asked) = mpsc::channel();
         let (sender, receiver) = mpsc::channel();
         self.command(move |state| {
@@ -417,6 +426,40 @@ impl Compositor {
         asked
     }
 
+    /// Gives the newest toplevel the keyboard and the input method.
+    pub fn focus(&self) {
+        self.command(|state| {
+            let window = state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface");
+            state.serial += 1;
+            state.keyboard.as_ref().expect("a keyboard").enter(state.serial, window, Vec::new());
+            state.text_input.as_ref().expect("a text input").enter(window);
+        });
+    }
+
+    /// Presses the key with this evdev code, or lets go of it. The client repeats one that is held.
+    pub fn key(&self, code: u32, down: bool, control: bool) {
+        self.command(move |state| {
+            state.serial += 2;
+            let keyboard = state.keyboard.as_ref().expect("a keyboard");
+            keyboard.modifiers(state.serial, if control { 4 } else { 0 }, 0, 0, 0);
+            let pressed = if down { KeyState::Pressed } else { KeyState::Released };
+            keyboard.key(state.serial + 1, 2000, code, pressed);
+        });
+    }
+
+    /// The input method shows `text` as composed, or commits it.
+    pub fn compose(&self, text: &'static str, commit: bool) {
+        self.command(move |state| {
+            let input = state.text_input.as_ref().expect("a text input");
+            if commit {
+                input.commit_string(Some(text.into()));
+            } else {
+                input.preedit_string(Some(text.into()), 0, 0);
+            }
+            input.done(state.text_inputs);
+        });
+    }
+
     /// Whether the client has placed a subsurface there.
     pub fn has_child(&self, at: (i32, i32)) -> bool {
         let (sender, receiver) = mpsc::channel();
@@ -434,6 +477,18 @@ impl Compositor {
     pub fn grabs(&self) -> Vec<u32> {
         self.log.lock().expect("log").grabs.clone()
     }
+}
+
+/// The keymap of a US keyboard, in a file, and its size.
+fn keymap() -> (File, u32) {
+    use xkbcommon::xkb;
+
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let keymap = xkb::Keymap::new_from_names(&context, "", "", "us", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS);
+    let text = keymap.expect("a US keymap").get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1) + "\0";
+    let mut file = tempfile::tempfile().expect("a file");
+    file.write_all(text.as_bytes()).expect("room for the keymap");
+    (file, text.len() as u32)
 }
 
 #[derive(Clone, Copy)]
@@ -539,7 +594,10 @@ global! {
         shm.format(wl_shm::Format::Argb8888);
         shm.format(wl_shm::Format::Xrgb8888);
     };
-    WlSeat => |seat| seat.capabilities(wl_seat::Capability::Pointer | wl_seat::Capability::Touch);
+    WlSeat => |seat| seat.capabilities(
+        wl_seat::Capability::Keyboard | wl_seat::Capability::Pointer | wl_seat::Capability::Touch
+    );
+    ZwpTextInputManagerV3 => |_manager| {};
     XdgWmBase => |_base| {};
     WlSubcompositor => |_subcompositor| {};
     ZxdgExporterV2 => |_exporter| {};
@@ -597,9 +655,25 @@ requests! {
     };
     WlSeat, () => |state, _seat, request, _data, init| match request {
         wl_seat::Request::GetPointer { id } => state.pointers.push(init.init(id, ())),
-        wl_seat::Request::GetKeyboard { id } => drop(init.init(id, ())),
+        wl_seat::Request::GetKeyboard { id } => {
+            let keyboard = init.init(id, ());
+            let (file, size) = keymap();
+            keyboard.keymap(KeymapFormat::XkbV1, file.as_fd(), size);
+            keyboard.repeat_info(15, 180);
+            state.keyboard = Some(keyboard);
+        }
         wl_seat::Request::GetTouch { id } => state.touches.push(init.init(id, ())),
         _ => {}
+    };
+    ZwpTextInputManagerV3, () => |state, _manager, request, _data, init| {
+        if let zwp_text_input_manager_v3::Request::GetTextInput { id, .. } = request {
+            state.text_input = Some(init.init(id, ()));
+        }
+    };
+    ZwpTextInputV3, () => |state, _input, request, _data, _init| {
+        if matches!(request, zwp_text_input_v3::Request::Commit) {
+            state.text_inputs += 1;
+        }
     };
     WlDataDeviceManager, () => |state, _manager, request, _data, init| match request {
         wl_data_device_manager::Request::CreateDataSource { id } => {

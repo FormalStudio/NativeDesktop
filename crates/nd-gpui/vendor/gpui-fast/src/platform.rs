@@ -605,8 +605,16 @@ pub trait Platform: 'static {
         Task::ready(Ok(self.read_from_clipboard()))
     }
 
-    /// [`Platform::read_from_clipboard_async`] of all that the clipboard has. A paste leaves out what
-    /// it does not take, such as the picture that a spreadsheet offers beside its text.
+    /// The files of the clipboard, or without any what [`Platform::read_from_clipboard_async`]
+    /// gives, which on Linux does not ask for files.
+    fn read_files_from_clipboard_async(
+        &self,
+    ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+        self.read_from_clipboard_async()
+    }
+
+    /// All that the clipboard has. A paste leaves out what it does not take, such as the picture
+    /// that a spreadsheet offers beside its text.
     fn read_all_from_clipboard_async(
         &self,
     ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
@@ -3393,6 +3401,9 @@ pub enum ClipboardReadError {
     /// The clipboard contents could not be converted into a
     /// [`ClipboardItem`].
     UnsupportedContent,
+    /// Some of what the clipboard has did not arrive: its owner was too slow, something else was
+    /// copied meanwhile, or a file has no path here.
+    Incomplete,
 }
 
 impl std::fmt::Display for ClipboardReadError {
@@ -3405,6 +3416,7 @@ impl std::fmt::Display for ClipboardReadError {
             Self::UnsupportedContent => {
                 formatter.write_str("the clipboard contents are unsupported")
             }
+            Self::Incomplete => formatter.write_str("some of the clipboard could not be read"),
         }
     }
 }
@@ -3418,7 +3430,7 @@ pub enum ClipboardEntry {
     String(ClipboardString),
     /// An image entry
     Image(Image),
-    /// A file entry. Without a path, the clipboard has files that could not be read.
+    /// A file entry
     ExternalPaths(crate::ExternalPaths),
 }
 

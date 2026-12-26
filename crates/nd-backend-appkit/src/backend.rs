@@ -1706,6 +1706,12 @@ impl Backend for AppKitBackend {
         }
     }
 
+    fn submit(&mut self, node: NodeId) {
+        if let Some(Native::Control(c)) = self.0.borrow().nodes.get(&node) {
+            c.control.submit();
+        }
+    }
+
     fn release(&mut self, node: NodeId) {
         let mut state = self.0.borrow_mut();
         let native = state.nodes.remove(&node);

@@ -69,13 +69,16 @@ enum Later {
     /// `at` is where a middle click pastes; without it a paste replaces the selection.
     Paste {
         at: Option<usize>,
-        item: Option<ClipboardItem>,
+        /// The field took files when this was made.
+        files: bool,
+        item: Pasted,
     },
     /// A paste behind a copy that is held too: what it pastes is on the clipboard, or is the primary
     /// selection, once the copy has had its turn.
     Read {
         at: Option<usize>,
         primary: bool,
+        files: bool,
     },
     Key(Keystroke),
     /// Text from the input handler, over `range`, the composed text or the selection.
@@ -107,7 +110,7 @@ enum Later {
     },
     /// The app's own text.
     Write(SharedString),
-    /// The app's own submit, for its send button.
+    /// The app's own submit, for its send button, or one that waited for a composition to end.
     Submit,
 }
 
@@ -120,6 +123,7 @@ enum Replayed {
     Read {
         place: u64,
         primary: bool,
+        files: bool,
     },
 }
 
@@ -211,8 +215,12 @@ pub(crate) struct Editor {
     accepts_media: bool,
     /// Pasted files go to the app as `FilesPasted`.
     takes_files: bool,
-    /// The submit request last seen.
-    submitted: Option<u64>,
+    /// The paste key that is held down has given the app what it attaches, and does so once.
+    attached: bool,
+    /// A submit waits for the composed text to be committed or given up.
+    submitting: bool,
+    /// The prop text last seen, which composition can keep from being adopted.
+    seen: Option<SharedString>,
     /// Files were let go over it that the platform has not named yet.
     files_held: bool,
     /// Height of the laid-out text, for an area that grows with it.
@@ -272,7 +280,9 @@ impl Editor {
             submit_on_return: false,
             accepts_media: false,
             takes_files: false,
-            submitted: None,
+            attached: false,
+            submitting: false,
+            seen: None,
             files_held: false,
             content: px(0.),
             emoji: None,
@@ -288,16 +298,18 @@ impl Editor {
 
     /// Takes `prop` unless it is the text already adopted, or composition is under way.
     pub fn sync(&mut self, prop: &SharedString) {
-        if self.synced.as_ref() == Some(prop) || self.marked.is_some() {
-            return;
-        }
+        let known = self.seen.replace(prop.clone()).as_ref() == Some(prop) || self.synced.as_ref() == Some(prop);
         let waits = self.held.waits() && !self.replaying;
-        if waits && self.held_mark().is_some() {
+        let written = self.held.iter().any(|later| matches!(later, Later::Write(_)));
+        if !known && (waits || self.marked.is_some()) && (written || self.uncomposed() != prop.as_ref()) {
+            self.replaced();
+        }
+        if self.synced.as_ref() == Some(prop) || self.marked.is_some() || waits && self.held_mark().is_some() {
             return;
         }
         self.synced = Some(prop.clone());
         // The text the field already has is the app's echo of an edit from before the paste.
-        if waits && (self.text != prop.as_ref() || self.held.iter().any(|l| matches!(l, Later::Write(_)))) {
+        if waits && (self.text != prop.as_ref() || written) {
             match self.held.iter_mut().last() {
                 Some(Later::Write(last)) => *last = prop.clone(),
                 _ => self.held.hold(Later::Write(prop.clone())),
@@ -305,6 +317,33 @@ impl Editor {
             return;
         }
         self.adopt(prop);
+    }
+
+    /// The text the app was last told of, which has none that is still composed.
+    fn uncomposed(&self) -> std::borrow::Cow<'_, str> {
+        match (&self.marked, &self.composing) {
+            (Some(marked), Some((_, original))) => {
+                let mut text = self.text.clone();
+                text.replace_range(marked.clone(), original);
+                text.into()
+            }
+            _ => self.text.as_str().into(),
+        }
+    }
+
+    /// The app put another text in place of the one the user submitted.
+    fn replaced(&mut self) {
+        if matches!(self.commit, Commit::Text) {
+            self.drop_submits();
+        }
+    }
+
+    /// Lets go of every submit that waits: the text it was for, or what goes with that, is not there.
+    fn drop_submits(&mut self) {
+        self.submitting = false;
+        let mut held = std::mem::take(&mut self.held);
+        held.retain(|later| !matches!(later, Later::Submit) && !matches!(later, Later::Key(ks) if self.submits(ks)));
+        self.held = held;
     }
 
     fn adopt(&mut self, prop: &SharedString) {
@@ -872,7 +911,7 @@ impl Editor {
     }
 
     /// The clipboard's owner has answered, or not in time.
-    fn arrived(&mut self, read: u64, item: Option<ClipboardItem>) {
+    fn arrived(&mut self, read: u64, item: Pasted) {
         self.held.arrived(read, |later| {
             if let Later::Paste { item: slot, .. } = later {
                 *slot = item;
@@ -886,16 +925,24 @@ impl Editor {
         self.replaying = next.is_some();
         match next {
             None => Replayed::Nothing,
-            Some(Later::Read { at, primary }) => {
-                let place = self.held.expect_next(Later::Paste { at, item: None });
+            Some(Later::Read { at, primary, files }) => {
+                let place = self.held.expect_next(Later::Paste { at, files, item: Ok(None) });
                 self.replaying = false;
-                Replayed::Read { place, primary }
+                Replayed::Read { place, primary, files }
             }
             Some(later) => {
                 self.apply(later, cx);
+                if self.composed() {
+                    self.held.hold_next(Later::Submit);
+                }
                 Replayed::Input
             }
         }
+    }
+
+    /// Whether the composition a submit waited for has ended.
+    fn composed(&mut self) -> bool {
+        self.marked.is_none() && std::mem::take(&mut self.submitting)
     }
 
     fn apply(&mut self, later: Later, cx: &mut App) {
@@ -903,12 +950,12 @@ impl Editor {
         let within = |this: &Self, at: usize| this.floor(at.min(this.text.len()));
         let span = |this: &Self, r: Range<usize>| within(this, r.start)..within(this, r.end);
         match later {
-            Later::Paste { item: None, .. } | Later::Read { .. } => {}
-            Later::Paste { at, item } => {
+            Later::Paste { item: Ok(None), .. } | Later::Read { .. } => {}
+            Later::Paste { at, files, item } => {
                 if let Some(at) = at {
                     self.move_to(within(self, at));
                 }
-                self.paste(item, cx);
+                self.paste(item, files, cx);
             }
             Later::Key(ks) => {
                 self.key(&ks, cx);
@@ -952,6 +999,8 @@ impl Editor {
             }
             Later::Focus(focused) => self.focus_changed(focused, cx),
             Later::Set { text, index } => self.set(text, index, cx),
+            // Half of a character is no part of a message, and its other half would start the next.
+            Later::Submit if self.marked.is_some() => self.submitting = true,
             Later::Submit => self.submit(cx),
             Later::Write(text) => {
                 let known = self.synced.as_ref() == Some(&text);
@@ -1025,34 +1074,32 @@ impl Editor {
         self.reveal = true;
     }
 
-    /// Hands the files of `item` to an app that takes them. Whether there were any.
-    fn paste_files(&mut self, item: &ClipboardItem, cx: &mut App) -> bool {
-        if !self.takes_files || !self.editable {
-            return false;
+    /// Hands pasted files to the app. A submit behind them goes only when they have got there.
+    fn paste_files(&mut self, files: Result<Vec<std::path::PathBuf>, FilesUnread>, cx: &mut App) {
+        let takes = self.takes_files && self.editable;
+        if files.is_err() || !takes {
+            self.drop_submits();
         }
-        let files = item.entries.iter().find_map(|entry| match entry {
-            gpui::ClipboardEntry::ExternalPaths(files) => Some(files.paths().to_vec()),
-            _ => None,
-        });
-        let Some(paths) = files else { return false };
-        let files = if paths.is_empty() { Err(FilesUnread) } else { Ok(paths) };
-        if files.is_err() {
-            // The message would go without them.
-            let mut held = std::mem::take(&mut self.held);
-            held.retain(|later| {
-                !matches!(later, Later::Submit) && !matches!(later, Later::Key(ks) if self.submits(ks))
-            });
-            self.held = held;
-        }
-        if let Some(sink) = &self.sink {
+        if takes && let Some(sink) = &self.sink {
+            self.attached = true;
             sink.send(FilesPasted { files }, cx);
         }
-        true
     }
 
-    fn paste(&mut self, item: Option<ClipboardItem>, cx: &mut App) {
-        if item.as_ref().is_some_and(|item| self.paste_files(item, cx)) {
-            return;
+    /// `files` is whether the field took files when the user pasted.
+    fn paste(&mut self, item: Pasted, files: bool, cx: &mut App) {
+        let item = match item {
+            Ok(item) => item,
+            Err(unread) => return self.paste_files(Err(unread), cx),
+        };
+        let paths = item.as_ref().filter(|_| files).and_then(|item| {
+            item.entries.iter().find_map(|entry| match entry {
+                gpui::ClipboardEntry::ExternalPaths(files) => Some(files.paths().to_vec()),
+                _ => None,
+            })
+        });
+        if let Some(paths) = paths {
+            return self.paste_files(if paths.is_empty() { Err(FilesUnread) } else { Ok(paths) }, cx);
         }
         let images: Vec<PastedImage> = match &item {
             Some(item) if self.accepts_media => item
@@ -1068,12 +1115,22 @@ impl Editor {
             _ => Vec::new(),
         };
         if !images.is_empty() {
+            self.attached = files;
             if let Some(sink) = &self.sink {
                 sink.send(ImagesPasted { images }, cx);
             }
         } else if let Some(text) = item.as_ref().and_then(nd_gpui::clipboard_text) {
             self.replace(self.selected.clone(), &text, cx);
         }
+    }
+}
+
+/// Does the submit that waited for the composition that has just ended, behind the app's answer to the
+/// text of it.
+fn submit_composed(editor: &Rc<std::cell::RefCell<Editor>>, cx: &mut App) {
+    if editor.borrow_mut().composed() {
+        paste_from(editor, None, false, Box::pin(std::future::ready(Ok(None))), cx);
+        editor.borrow_mut().hold(Later::Submit);
     }
 }
 
@@ -1113,6 +1170,7 @@ impl gpui::InputHandler for Input {
         let range = e.named(range);
         e.act(Later::Insert { range, text: text.to_owned() }, cx);
         drop(e);
+        submit_composed(&self.0, cx);
         window.refresh();
     }
 
@@ -1128,6 +1186,7 @@ impl gpui::InputHandler for Input {
         let range = e.named(range);
         e.act(Later::Mark { range, text: text.to_owned(), selected }, cx);
         drop(e);
+        submit_composed(&self.0, cx);
         window.refresh();
     }
 
@@ -1135,6 +1194,7 @@ impl gpui::InputHandler for Input {
         let mut e = self.0.borrow_mut();
         e.act(Later::Unmark, cx);
         drop(e);
+        submit_composed(&self.0, cx);
         window.refresh();
     }
 
@@ -1457,6 +1517,9 @@ fn editor(
 ) -> (Ctl, Rc<std::cell::RefCell<Editor>>) {
     let (ctl, editor) = b.ctl(id, f.enabled, window, cx, || Editor::new(f.multiline, commit()));
     prepare(&ctl, &editor, f, cx);
+    if !b.ghost && b.backend.submits.borrow_mut().remove(&id) && f.enabled {
+        editor.borrow_mut().act(Later::Submit, cx);
+    }
     (ctl, editor)
 }
 
@@ -1469,6 +1532,9 @@ pub(crate) fn prepare(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fi
     e.editable = f.editable && f.enabled;
     e.options = f.options.clone();
     e.completes = f.completes;
+    if !f.enabled {
+        e.drop_submits();
+    }
     if !ctl.focused {
         // What is held can be a Return, or text for the commit.
         if !e.held.waits() {
@@ -1641,13 +1707,14 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
 /// Pastes the clipboard, or the primary selection, at `at` or over the selection.
 fn paste(editor: &Rc<std::cell::RefCell<Editor>>, at: Option<usize>, primary: bool, cx: &mut App) {
     let mut e = editor.borrow_mut();
+    let files = e.takes_files && !primary;
     // The read in front of the copy goes on to this one.
     if e.held.iter().any(|later| later.copies(primary)) {
-        return e.held.hold(Later::Read { at, primary });
+        return e.held.hold(Later::Read { at, primary, files });
     }
     drop(e);
-    let read = read_selection(primary, cx);
-    paste_from(editor, at, read, cx);
+    let read = read_selection(primary, files, cx);
+    paste_from(editor, at, files, read, cx);
 }
 
 /// Whether the clipboard took `text`.
@@ -1659,22 +1726,36 @@ fn copy(text: String, cx: &mut App) -> bool {
     cx.try_write_to_clipboard(ClipboardItem::new_string(text))
 }
 
-type Read = std::pin::Pin<Box<dyn Future<Output = Option<ClipboardItem>>>>;
+/// What a paste got. It is an error when the clipboard has files, or could have, and did not give all.
+type Pasted = Result<Option<ClipboardItem>, FilesUnread>;
+type Read = std::pin::Pin<Box<dyn Future<Output = Pasted>>>;
 
-fn read_selection(primary: bool, cx: &mut App) -> Read {
+/// Only for a paste that takes `files` the clipboard's owner is asked for them: one that never
+/// answers that would keep its text from the others.
+fn read_selection(primary: bool, files: bool, cx: &mut App) -> Read {
+    #[cfg(test)]
+    if let Some(reads) = cx.try_global::<tests::Reads>() {
+        return reads.begin();
+    }
     #[cfg(target_os = "linux")]
     if primary {
-        return Box::pin(cx.read_from_primary_async());
+        let read = cx.read_from_primary_async();
+        return Box::pin(async move { Ok(read.await) });
     }
     let _ = primary;
-    let read = cx.read_from_clipboard_async();
-    Box::pin(async move { read.await.ok().flatten() })
+    let read = if files { cx.read_files_from_clipboard_async() } else { cx.read_from_clipboard_async() };
+    Box::pin(async move {
+        match read.await {
+            Err(gpui::ClipboardReadError::Incomplete) if files => Err(FilesUnread),
+            read => Ok(read.ok().flatten()),
+        }
+    })
 }
 
 /// Pastes what `read` gives. A field that is gone by then takes nothing. The field can outlive the
 /// window it is in now, and be in another one when the answer comes.
-fn paste_from(editor: &Rc<std::cell::RefCell<Editor>>, at: Option<usize>, read: Read, cx: &mut App) {
-    let mut place = editor.borrow_mut().held.expect(Later::Paste { at, item: None });
+fn paste_from(editor: &Rc<std::cell::RefCell<Editor>>, at: Option<usize>, files: bool, read: Read, cx: &mut App) {
+    let mut place = editor.borrow_mut().held.expect(Later::Paste { at, files, item: Ok(None) });
     let editor = Rc::downgrade(editor);
     cx.spawn(async move |cx| {
         let mut read = read;
@@ -1702,9 +1783,9 @@ fn paste_from(editor: &Rc<std::cell::RefCell<Editor>>, at: Option<usize>, read: 
                     Some(match replayed {
                         Replayed::Nothing => return None,
                         Replayed::Input => None,
-                        Replayed::Read { place: next, primary } => {
+                        Replayed::Read { place: next, primary, files } => {
                             place = next;
-                            Some(read_selection(primary, cx))
+                            Some(read_selection(primary, files, cx))
                         }
                     })
                 });
@@ -1727,8 +1808,12 @@ pub(crate) fn on_key(
         // On Linux the clipboard's owner can be a browser engine pumped from this thread, which a
         // blocking read would starve.
         if editor.borrow().pastes(&event.keystroke) {
-            // Ctrl+V held down against a slow owner asks it once.
-            if !event.is_held || !editor.borrow().held.waits() {
+            let mut e = editor.borrow_mut();
+            e.attached &= event.is_held;
+            // Ctrl+V held down against a slow owner asks it once, and attaches files once.
+            let paste_now = !event.is_held || !e.held.waits() && !e.attached;
+            drop(e);
+            if paste_now {
                 paste(&editor, None, false, cx);
             }
             cx.stop_propagation();
@@ -1959,10 +2044,6 @@ pub(crate) fn text_area(
         e.submit_on_return = p.submit_on_return;
         e.accepts_media = p.accepts_media;
         e.takes_files = p.takes_files;
-        let submit = e.submitted.replace(p.submit_request).is_some_and(|seen| seen != p.submit_request);
-        if submit && p.enabled {
-            e.act(Later::Submit, cx);
-        }
         e.doc.set_styler(p.styles.as_ref());
         e.styled = p.styles.is_some();
         e.max_measure = p.max_measure.map(px);
@@ -2545,7 +2626,7 @@ mod tests {
         cx.update(|cx| {
             let mut e = Editor::new(false, Commit::Text);
             e.act(Later::Insert { range: None, text: "ab".into() }, cx);
-            let read = e.held.expect(Later::Paste { at: None, item: None });
+            let read = e.held.expect(Later::Paste { at: None, files: false, item: Ok(None) });
             e.act(Later::Mark { range: None, text: "k".into(), selected: None }, cx);
             assert_eq!((e.text.as_str(), e.held_mark()), ("ab", Some(2..3)));
             // The input method takes back what it believes it composed.
@@ -2557,7 +2638,7 @@ mod tests {
             // A range in the text as the input method sees it, before the paste.
             let range = e.named(Some(0..1));
             e.act(Later::Insert { range, text: "A".into() }, cx);
-            e.arrived(read, Some(ClipboardItem::new_string("PP".into())));
+            e.arrived(read, Ok(Some(ClipboardItem::new_string("PP".into()))));
             while !matches!(e.replay(cx), Replayed::Nothing) {}
             assert_eq!(e.text, "AbPP\u{304b}");
             assert!(e.marked.is_none() && !e.held.waits());
@@ -2571,12 +2652,12 @@ mod tests {
             let mut e = Editor::new(true, Commit::Text);
             (e.takes_files, e.submit_on_return) = (true, true);
             e.act(Later::Insert { range: None, text: "ab".into() }, cx);
-            let read = e.held.expect(Later::Paste { at: None, item: None });
+            let read = e.held.expect(Later::Paste { at: None, files: true, item: Ok(None) });
             e.act(Later::Key(Keystroke::parse("enter").expect("keystroke")), cx);
             e.act(Later::Mark { range: None, text: "\u{b4}".into(), selected: None }, cx);
             e.act(Later::Insert { range: e.named(e.held_mark()), text: "\u{e9}".into() }, cx);
             let files = gpui::ExternalPaths(["/tmp/a".into()].into_iter().collect());
-            e.arrived(read, Some(ClipboardItem { entries: vec![gpui::ClipboardEntry::ExternalPaths(files)] }));
+            e.arrived(read, Ok(Some(ClipboardItem { entries: vec![gpui::ClipboardEntry::ExternalPaths(files)] })));
             for (step, text) in
                 [("the files", "ab"), ("Return", "ab"), ("the dead key", "ab\u{b4}"), ("the letter", "ab\u{e9}")]
             {
@@ -2611,7 +2692,9 @@ mod tests {
         typed(&editor, "ab", cx);
         let (answer, read) = futures::channel::oneshot::channel();
         window
-            .update(cx, |_, _, cx| paste_from(&editor, None, Box::pin(async { read.await.ok().flatten() }), cx))
+            .update(cx, |_, _, cx| {
+                paste_from(&editor, None, false, Box::pin(async { Ok(read.await.ok().flatten()) }), cx)
+            })
             .expect("the window");
         (editor, answer, window)
     }
@@ -2625,6 +2708,20 @@ mod tests {
     pub(super) struct NoFocus;
 
     impl gpui::Global for NoFocus {}
+
+    /// Pastes wait for the test to answer them, oldest first.
+    #[derive(Clone, Default)]
+    pub(super) struct Reads(Rc<std::cell::RefCell<Vec<futures::channel::oneshot::Sender<Pasted>>>>);
+
+    impl gpui::Global for Reads {}
+
+    impl Reads {
+        pub(super) fn begin(&self) -> Read {
+            let (answer, read) = futures::channel::oneshot::channel();
+            self.0.borrow_mut().push(answer);
+            Box::pin(async { read.await.unwrap_or(Ok(None)) })
+        }
+    }
 
     fn held_keys(editor: &Shared, keys: &[&str], cx: &mut gpui::HeadlessAppContext) {
         cx.update(|cx| {
@@ -2714,7 +2811,7 @@ mod tests {
         });
         editor.borrow_mut().move_to(2);
         let (answer, read) = futures::channel::oneshot::channel();
-        cx.update(|cx| paste_from(&editor, None, Box::pin(async move { read.await.ok().flatten() }), cx));
+        cx.update(|cx| paste_from(&editor, None, false, Box::pin(async move { Ok(read.await.ok().flatten()) }), cx));
         held_keys(&editor, &["c", "v"], &mut cx);
         answer.send(None).expect("the paste waits");
         cx.run_until_parked();
@@ -2724,7 +2821,7 @@ mod tests {
     #[test]
     fn a_drag_behind_a_paste_is_held_once() {
         let mut e = Editor::new(false, Commit::Text);
-        e.held.expect(Later::Paste { at: None, item: None });
+        e.held.expect(Later::Paste { at: None, files: false, item: Ok(None) });
         for at in 0..1000 {
             e.hold(Later::Drag(at));
         }
@@ -2794,15 +2891,398 @@ mod tests {
                 None
             };
             let mut e = Editor::new(false, Commit::Parse(Rc::new(parse)));
-            let read = e.held.expect(Later::Paste { at: None, item: None });
+            let read = e.held.expect(Later::Paste { at: None, files: false, item: Ok(None) });
             for key in ["enter", "left"] {
                 e.act(Later::Key(Keystroke::parse(key).expect("keystroke")), cx);
             }
-            e.arrived(read, Some(ClipboardItem::new_string("112233".into())));
+            e.arrived(read, Ok(Some(ClipboardItem::new_string("112233".into()))));
             while !matches!(e.replay(cx), Replayed::Nothing) {}
             assert_eq!(*parsed.borrow(), ["112233"]);
         });
     }
+
+    /// A composer in a window, and all that its app sent: each text with its number of files.
+    struct Composing {
+        cx: gpui::HeadlessAppContext,
+        host: crate::GpuiHost,
+        window: nd_ui::WindowId,
+        chat: nd_ui::Entity<Chat>,
+        editor: Shared,
+        reads: Reads,
+    }
+
+    struct Chat {
+        draft: nd_components::media::Draft,
+        disabled: bool,
+        sent: Vec<(String, usize)>,
+    }
+
+    impl nd_ui::Render for Chat {
+        fn render(&mut self, _: &mut nd_ui::Window, cx: &mut nd_ui::Context<Self>) -> impl nd_ui::IntoElement {
+            use nd_components::media::{ComposerEvent, composer};
+            composer("chat", &self.draft).disabled(self.disabled).on_event(cx.listener(
+                |this, event: &ComposerEvent, _, cx| {
+                    if let Some(sent) = this.draft.apply(event) {
+                        this.sent.push((sent.text.unwrap_or_default().to_string(), sent.attachments.len()));
+                    }
+                    cx.notify();
+                },
+            ))
+        }
+    }
+
+    impl Composing {
+        fn open() -> Self {
+            let mut cx = headless();
+            let reads = Reads::default();
+            let mut opened = None;
+            let host = cx.update(|cx| {
+                cx.set_global(reads.clone());
+                crate::GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                    let mut chat = None;
+                    let window = app.open_window(nd_ui::WindowOptions::main("chat"), |_, cx| {
+                        let view = cx.new(|_| Chat { draft: Default::default(), disabled: false, sent: Vec::new() });
+                        chat = Some(view.clone());
+                        view
+                    });
+                    opened = Some((window.id(), chat.expect("the view")));
+                })
+            });
+            let (window, chat) = opened.expect("a window");
+            cx.run_until_parked();
+            cx.update(|cx| host.draw(cx));
+            let field = host.read(|app| app.node_with_id(window, "chat.field")).expect("the field").0;
+            let editor = host.backend().form_drawn.borrow()[&field].state.clone();
+            let Ok(editor) = editor.downcast() else { panic!("no editor") };
+            Self { cx, host, window, chat, editor, reads }
+        }
+
+        /// The app hears what the field reported, and its answer is drawn.
+        fn settle(&mut self) {
+            for _ in 0..3 {
+                self.cx.run_until_parked();
+                self.cx.update(|cx| self.host.draw(cx));
+            }
+        }
+
+        fn in_window(&mut self, f: impl FnOnce(&Shared, &mut Window, &mut App)) {
+            let handle = self.host.window_handle(self.window).expect("the window");
+            self.cx.update(|cx| handle.update(cx, |_, window, cx| f(&self.editor, window, cx))).expect("the window");
+            self.settle();
+        }
+
+        fn key(&mut self, key: &'static str, is_held: bool) {
+            let keystroke = Keystroke::parse(key).expect("keystroke");
+            let event = KeyDownEvent { keystroke, is_held, prefer_character_input: false };
+            self.in_window(|editor, window, cx| on_key(editor)(&event, window, cx));
+        }
+
+        fn insert(&mut self, text: &str) {
+            use gpui::InputHandler as _;
+            self.in_window(|editor, window, cx| Input(editor.clone()).replace_text_in_range(None, text, window, cx));
+        }
+
+        fn compose(&mut self, text: &str) {
+            use gpui::InputHandler as _;
+            self.in_window(|editor, window, cx| {
+                Input(editor.clone()).replace_and_mark_text_in_range(None, text, None, window, cx);
+            });
+        }
+
+        fn submit(&mut self) {
+            self.cx.update(|cx| self.host.update(cx, |app| app.submit_id(self.window, "chat.field")));
+            self.settle();
+        }
+
+        fn change(&mut self, f: impl FnOnce(&mut Chat)) {
+            self.cx.update(|cx| {
+                self.host.update(cx, |app| {
+                    self.chat.update(app, |chat, cx| {
+                        f(chat);
+                        cx.notify();
+                    });
+                });
+            });
+            self.settle();
+        }
+
+        fn answer(&mut self, read: usize, answer: Pasted) {
+            let sent = self.reads.0.borrow_mut().remove(read).send(answer);
+            assert!(sent.is_ok(), "the paste waits");
+            self.settle();
+        }
+
+        fn chat<R>(&self, f: impl FnOnce(&Chat) -> R) -> R {
+            self.host.read(|app| f(self.chat.read(app)))
+        }
+    }
+
+    const PASTE: &str = if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" };
+
+    fn some_files(count: usize) -> Pasted {
+        let paths = (0..count).map(|n| format!("/tmp/{n}").into()).collect();
+        Ok(Some(ClipboardItem { entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(paths))] }))
+    }
+
+    #[test]
+    fn a_submit_ends_with_the_draft_it_was_for() {
+        let sent = |change: fn(&mut Composing), composes: bool| {
+            let mut c = Composing::open();
+            c.insert("hi");
+            c.key(PASTE, false);
+            if composes {
+                c.compose("k");
+            }
+            c.submit();
+            change(&mut c);
+            c.answer(0, some_files(1));
+            if composes {
+                c.insert("ka");
+            }
+            c.chat(|chat| chat.sent.clone())
+        };
+        for composes in [false, true] {
+            let text = if composes { "hika" } else { "hi" };
+            assert_eq!(sent(|_| {}, composes), [(text.to_owned(), 1)]);
+            assert!(sent(|c| c.change(|chat| chat.draft.text = "new".into()), composes).is_empty());
+            let disable = |c: &mut Composing| {
+                c.change(|chat| chat.disabled = true);
+                c.change(|chat| chat.disabled = false);
+            };
+            assert!(sent(disable, composes).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_held_paste_key_attaches_once() {
+        for (answer, again) in
+            [(some_files(1), 0), (Err(FilesUnread), 0), (Ok(Some(ClipboardItem::new_string("P".into()))), 1)]
+        {
+            let mut c = Composing::open();
+            c.key(PASTE, false);
+            c.key(PASTE, true);
+            assert_eq!(c.reads.0.borrow().len(), 1);
+            c.answer(0, answer);
+            c.key(PASTE, true);
+            assert_eq!(c.reads.0.borrow().len(), again, "a repeat");
+            c.key(PASTE, false);
+            assert_eq!(c.reads.0.borrow().len(), again + 1, "pressed again");
+        }
+    }
+
+    /// What was done to the composer, in the order it takes effect.
+    #[derive(Clone, Debug)]
+    enum Step {
+        Text(String),
+        Compose,
+        Commit(String),
+        Submit,
+        Write(String),
+        /// The paste with this number, and what it gave.
+        Paste(u32, Option<Given>),
+    }
+
+    #[derive(Clone, Debug)]
+    enum Given {
+        Files(usize),
+        Text(String),
+        Nothing,
+        Unread,
+    }
+
+    /// The composer as it is to behave: input waits its turn, and a submit takes the draft whole or is
+    /// dropped.
+    #[derive(Default)]
+    struct Model {
+        steps: std::collections::VecDeque<Step>,
+        text: String,
+        caret: usize,
+        files: usize,
+        composed: bool,
+        submitting: bool,
+        disabled: bool,
+        sent: Vec<(String, usize)>,
+    }
+
+    impl Model {
+        fn waits(&self) -> bool {
+            !self.steps.is_empty()
+        }
+
+        fn drop_submits(&mut self) {
+            self.submitting = false;
+            self.steps.retain(|step| !matches!(step, Step::Submit));
+        }
+
+        fn insert(&mut self, text: &str) {
+            if !self.disabled {
+                self.text.insert_str(self.caret, text);
+                self.caret += text.len();
+            }
+        }
+
+        fn submit(&mut self) {
+            if !self.text.is_empty() || self.files > 0 {
+                self.sent.push((std::mem::take(&mut self.text), std::mem::take(&mut self.files)));
+                self.caret = 0;
+            }
+        }
+
+        fn replace(&mut self, text: &str) {
+            if self.waits() {
+                if self.text != text || self.steps.iter().any(|step| matches!(step, Step::Write(_))) {
+                    self.drop_submits();
+                }
+                match self.steps.back_mut() {
+                    Some(Step::Write(last)) => *last = text.into(),
+                    _ => self.steps.push_back(Step::Write(text.into())),
+                }
+            } else {
+                self.write(text);
+            }
+        }
+
+        fn write(&mut self, text: &str) {
+            self.text = text.into();
+            self.caret = self.caret.min(text.len());
+        }
+
+        fn act(&mut self, step: Step) {
+            self.steps.push_back(step);
+            self.run();
+        }
+
+        fn run(&mut self) {
+            while !matches!(self.steps.front(), None | Some(Step::Paste(_, None))) {
+                match self.steps.pop_front().expect("a step") {
+                    Step::Text(text) => self.insert(&text),
+                    Step::Compose => self.composed = true,
+                    Step::Commit(text) => {
+                        self.composed = false;
+                        self.insert(&text);
+                        if std::mem::take(&mut self.submitting) {
+                            self.submit();
+                        }
+                    }
+                    Step::Submit if self.composed => self.submitting = true,
+                    Step::Submit => self.submit(),
+                    Step::Write(text) => self.write(&text),
+                    Step::Paste(_, given) => match given.expect("an answer") {
+                        Given::Text(text) => self.insert(&text),
+                        Given::Files(files) if !self.disabled => self.files += files,
+                        Given::Files(_) | Given::Unread => self.drop_submits(),
+                        Given::Nothing => {}
+                    },
+                }
+            }
+        }
+    }
+
+    /// A message goes once, with the text and all the files it had when it was submitted, or not at all.
+    #[test]
+    fn a_message_is_sent_whole_or_not_at_all_whatever_happens_meanwhile() {
+        for seed in 0..RANDOM_RUNS {
+            let mut random = seed * 0x9e37_79b9 + 1;
+            let mut below = move |n: u64| {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                random % n
+            };
+            let (mut c, mut model) = (Composing::open(), Model::default());
+            let (mut pastes, mut waiting, mut composing) = (0, Vec::new(), false);
+            let mut log = Vec::new();
+            for step in 0..40 {
+                let mut act = |step: Step, model: &mut Model| {
+                    log.push(format!("{step:?}"));
+                    model.act(step);
+                };
+                let letter = char::from(b'a' + (step % 26) as u8).to_string();
+                match below(13) {
+                    0..=2 if !model.disabled && !composing => {
+                        c.insert(&letter);
+                        act(Step::Text(letter), &mut model);
+                    }
+                    3 | 4 if !model.disabled && !composing => {
+                        c.key(PASTE, false);
+                        pastes += 1;
+                        waiting.push(pastes);
+                        act(Step::Paste(pastes, None), &mut model);
+                        // The key repeats while its owner has not answered.
+                        for _ in 0..below(3) {
+                            c.key(PASTE, true);
+                        }
+                    }
+                    5 | 6 if !model.disabled && !composing => {
+                        c.key("enter", false);
+                        act(Step::Submit, &mut model);
+                    }
+                    7 if !model.disabled => {
+                        c.submit();
+                        act(Step::Submit, &mut model);
+                    }
+                    8 if !model.disabled => {
+                        if composing {
+                            c.insert("\u{304b}");
+                            act(Step::Commit("\u{304b}".into()), &mut model);
+                        } else {
+                            c.compose("k");
+                            act(Step::Compose, &mut model);
+                        }
+                        composing = !composing;
+                    }
+                    9 if !composing => {
+                        let text = if below(2) == 0 { "" } else { "new" };
+                        if c.chat(|chat| chat.draft.text == text) {
+                            continue;
+                        }
+                        c.change(|chat| chat.draft.text = text.into());
+                        log.push(format!("the app writes {text:?}"));
+                        model.replace(text);
+                    }
+                    10 if !composing => {
+                        model.disabled = !model.disabled;
+                        c.change(|chat| chat.disabled = model.disabled);
+                        log.push(format!("disabled: {}", model.disabled));
+                        if model.disabled {
+                            model.drop_submits();
+                        }
+                    }
+                    11 | 12 if !waiting.is_empty() => {
+                        let at = below(waiting.len() as u64) as usize;
+                        let paste = waiting.remove(at);
+                        let (given, answer) = match below(6) {
+                            0..=2 => (Given::Files(at + 1), some_files(at + 1)),
+                            3 => (Given::Text("PP".into()), Ok(Some(ClipboardItem::new_string("PP".into())))),
+                            4 => (Given::Nothing, Ok(None)),
+                            // Another application took the clipboard, or this one did not answer.
+                            _ => (Given::Unread, Err(FilesUnread)),
+                        };
+                        log.push(format!("paste {paste} gives {given:?}"));
+                        c.answer(at, answer);
+                        for step in &mut model.steps {
+                            if let Step::Paste(id, slot) = step
+                                && *id == paste
+                            {
+                                *slot = Some(given.clone());
+                            }
+                        }
+                        model.run();
+                    }
+                    _ => continue,
+                }
+                let sent = c.chat(|chat| chat.sent.clone());
+                assert_eq!(sent, model.sent, "seed {seed}: {log:#?}");
+                assert_eq!(c.reads.0.borrow().len(), waiting.len(), "seed {seed}: {log:#?}");
+                if !model.waits() && !composing {
+                    let left = c.chat(|chat| (chat.draft.text.to_string(), chat.draft.attachments.len()));
+                    assert_eq!(left, (model.text.clone(), model.files), "seed {seed}: {log:#?}");
+                }
+            }
+        }
+    }
+
+    const RANDOM_RUNS: u64 = 100;
 
     #[test]
     fn a_held_peek_shows_a_secure_fields_text() {

@@ -169,6 +169,12 @@ enum Source {
     Area(Retained<NSTextView>),
 }
 
+/// Whether AppKit handles a key that is held down.
+fn repeated() -> bool {
+    let event = MainThreadMarker::new().and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent());
+    event.is_some_and(|e| e.r#type() == NSEventType::KeyDown && e.isARepeat())
+}
+
 /// What the control and its delegate share: the text slot and how to read and write the
 /// native text.
 struct Core {
@@ -403,9 +409,24 @@ impl Core {
 
     /// A submit can be a send, so a Return held down submits once.
     fn submitted(&self) {
-        let event = MainThreadMarker::new().and_then(|mtm| NSApplication::sharedApplication(mtm).currentEvent());
-        if event.is_some_and(|e| e.r#type() == NSEventType::KeyDown && e.isARepeat()) {
+        if repeated() {
             return;
+        }
+        self.cx.send(TextSubmitted { text: self.current().into() });
+    }
+
+    /// The app's own submit. Composed text goes in as it is, and the input method keeps none of it for
+    /// the text that follows.
+    fn submit(&self) {
+        if self.composing()
+            && let Some(editor) = self.editor().and_then(|e| e.downcast::<NSTextView>().ok())
+        {
+            // SAFETY: an `NSTextView` takes this call from the input client protocol.
+            let () = unsafe { msg_send![&*editor, unmarkText] };
+            if let Some(input) = editor.inputContext() {
+                input.discardMarkedText();
+            }
+            self.edited();
         }
         self.cx.send(TextSubmitted { text: self.current().into() });
     }
@@ -937,6 +958,12 @@ impl FormControl for TextFieldControl {
     fn perform(&self, action: &SemanticAction) -> Option<Result<(), ActionError>> {
         perform_text(&self.core, self.props.enabled, self.props.editable, action)
     }
+
+    fn submit(&self) {
+        if self.props.enabled {
+            self.core.submit();
+        }
+    }
 }
 
 impl TextFieldControl {
@@ -1052,6 +1079,12 @@ impl FormControl for ComboBoxControl {
 
     fn perform(&self, action: &SemanticAction) -> Option<Result<(), ActionError>> {
         perform_text(&self.core, self.props.enabled, self.props.editable, action)
+    }
+
+    fn submit(&self) {
+        if self.props.enabled {
+            self.core.submit();
+        }
     }
 }
 
@@ -1342,21 +1375,35 @@ fn with_types(
     NSArray::from_retained_slice(&types)
 }
 
-/// The files `board` names, each once. `None` where it names none.
+/// The files `board` names, each once. `None` where it names none. One without a path here makes it an
+/// error, as does another copy made during the read.
 pub fn pasteboard_files(board: &NSPasteboard) -> Option<Result<Vec<std::path::PathBuf>, FilesUnread>> {
-    let mut named = false;
+    let count = board.changeCount();
     let mut paths = Vec::new();
+    let mut read = None;
     for item in board.pasteboardItems().iter().flat_map(|items| items.iter().collect::<Vec<_>>()) {
         // SAFETY: a framework constant, valid for the life of the process.
-        let Some(url) = item.stringForType(unsafe { NSPasteboardTypeFileURL }) else { continue };
-        named = true;
-        let path = NSURL::URLWithString(&url)
-            .filter(|u| u.isFileURL())
-            .and_then(|u| u.path())
-            .map(|p| std::path::PathBuf::from(p.to_string()));
-        paths.extend(path.filter(|path| !paths.contains(path)));
+        let kind = unsafe { NSPasteboardTypeFileURL };
+        if !item.types().containsObject(kind) {
+            continue;
+        }
+        let path = item
+            .stringForType(kind)
+            .and_then(|url| NSURL::URLWithString(&url))
+            .filter(|url| url.isFileURL())
+            .and_then(|url| url.path())
+            .map(|path| std::path::PathBuf::from(path.to_string()));
+        match path {
+            Some(path) if paths.contains(&path) => {}
+            Some(path) => paths.push(path),
+            None => read = Some(Err(FilesUnread)),
+        }
+        read = read.or(Some(Ok(())));
     }
-    named.then_some(if paths.is_empty() { Err(FilesUnread) } else { Ok(paths) })
+    if read.is_some() && board.changeCount() != count {
+        return Some(Err(FilesUnread));
+    }
+    read.map(|read| read.map(|()| paths))
 }
 
 /// The picture on `board`, as a PNG.
@@ -1440,7 +1487,10 @@ impl NdAreaView {
         let Some(core) = self.core() else { return false };
         match pasteboard_files(pboard) {
             Some(files) if pasted => {
-                core.cx.send(FilesPasted { files });
+                // Command-V held down pastes them once.
+                if !repeated() {
+                    core.cx.send(FilesPasted { files });
+                }
                 return true;
             }
             Some(Ok(paths)) => {
@@ -1556,10 +1606,6 @@ impl TextAreaControl {
         }
         if restyle {
             self.set_styler(new.styles.as_ref(), new.enabled);
-        }
-        if old.is_some_and(|o| o.submit_request != new.submit_request) && new.enabled {
-            let core = self.core.clone();
-            defer(move || core.cx.send(TextSubmitted { text: core.current().into() }));
         }
         if old.is_some_and(|o| o.emoji_picker != new.emoji_picker) {
             let tv = tv.clone();
@@ -1762,5 +1808,11 @@ impl FormControl for TextAreaControl {
 
     fn perform(&self, action: &SemanticAction) -> Option<Result<(), ActionError>> {
         perform_text(&self.core, self.props.enabled, self.props.editable, action)
+    }
+
+    fn submit(&self) {
+        if self.props.enabled {
+            self.core.submit();
+        }
     }
 }

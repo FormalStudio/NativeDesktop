@@ -90,12 +90,10 @@ impl Attachment {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComposerEvent {
     Edited(SharedString),
-    /// The message is to go: Return, or the send button by way of [`ComposerEvent::Submit`]. What was
-    /// pasted before has arrived by now.
-    Send,
-    /// The send button. [`Draft::apply`] has the field submit, which sends once a paste that is
-    /// under way is in.
-    Submit,
+    /// The message is to go: Return or the send button, with the text the field had then. What was
+    /// pasted before is in the draft by now. Without that, or in a draft the app has replaced or
+    /// disabled meanwhile, it does not come.
+    Send(SharedString),
     /// The attach button: the app shows its file picker and calls [`Draft::attach`].
     Attach,
     EmojiPicker,
@@ -113,8 +111,6 @@ pub struct Draft {
     pub text: SharedString,
     pub attachments: Vec<Attachment>,
     pub emoji_requests: u64,
-    /// Bumped to have the field submit; see [`TextArea::submit_request`](crate::forms::TextArea::submit_request).
-    pub submit_requests: u64,
     next_id: u64,
 }
 
@@ -145,8 +141,9 @@ impl Draft {
     pub fn apply(&mut self, event: &ComposerEvent) -> Option<Outgoing> {
         match event {
             ComposerEvent::Edited(text) => self.text = text.clone(),
-            ComposerEvent::Send => {
-                if !self.can_send() {
+            ComposerEvent::Send(text) => {
+                // Another text is another draft, put in place since the user sent.
+                if self.text != *text || !self.can_send() {
                     return None;
                 }
                 let text = self.text.trim();
@@ -158,7 +155,6 @@ impl Draft {
                 return Some(out);
             }
             ComposerEvent::Attach | ComposerEvent::FilesUnread => {}
-            ComposerEvent::Submit => self.submit_requests += 1,
             ComposerEvent::EmojiPicker => self.emoji_requests += 1,
             ComposerEvent::Remove(id) => self.attachments.retain(|a| &a.id != id),
             ComposerEvent::Images(images) => {
@@ -307,7 +303,6 @@ impl IntoElement for Composer {
                 .max_lines(COMPOSER_LINES)
                 .submit_on_return()
                 .accepts_media()
-                .submit_request(draft.submit_requests)
                 .emoji_picker(draft.emoji_requests)
                 .disabled(!enabled)
                 .rounded(px(match look {
@@ -316,7 +311,7 @@ impl IntoElement for Composer {
                     _ => COMPOSER_ROW / 2.,
                 }))
                 .on_change(move |e: &TextChanged, w, cx| edit(ComposerEvent::Edited(e.text.clone()), w, cx))
-                .on_submit(move |_: &TextSubmitted, w, cx| submit(ComposerEvent::Send, w, cx))
+                .on_submit(move |e: &TextSubmitted, w, cx| submit(ComposerEvent::Send(e.text.clone()), w, cx))
                 .on_images(move |e: &ImagesPasted, w, cx| images(ComposerEvent::Images(e.images.clone()), w, cx))
                 .on_files(move |e: &FilesDropped, w, cx| files(ComposerEvent::Files(e.paths.clone()), w, cx))
                 .on_paste_files(move |e: &FilesPasted, w, cx| {
@@ -365,8 +360,8 @@ impl IntoElement for Composer {
             .when_some(send_fill, |button, fill| button.bg(fill))
             .tooltip(send_tooltip)
             .on_click({
-                let f = send(ComposerEvent::Submit);
-                move |_, w, cx| f(w, cx)
+                let field = child("field");
+                move |_, w, cx| w.submit_id(cx, &field)
             })
         });
         // Messages' bar: 9 pt between the plus button, the field and the emoji button.

@@ -9,7 +9,7 @@ use gpui::{
 use super::WaylandConnection;
 #[cfg(feature = "x11")]
 use super::X11Connection;
-use super::{HeadlessConnection, LinuxKeyboardLayout, platform::SelectionRead};
+use super::{HeadlessConnection, LinuxKeyboardLayout};
 
 /// Returns the display server `environment` selects among the windowed modes in `modes`:
 /// Wayland, then X11.
@@ -191,21 +191,37 @@ impl DisplayConnection {
         dispatch!(self, connection => connection.read_from_clipboard(), headless => None)
     }
 
-    /// Reads a selection without blocking this thread on its owner.
+    /// Reads the primary selection, or the clipboard, without blocking this thread on its owner.
     pub(crate) fn read_selection_async(
         &self,
-        read: SelectionRead,
+        primary: bool,
         executor: &gpui::BackgroundExecutor,
     ) -> gpui::Task<Option<ClipboardItem>> {
         match self {
             #[cfg(feature = "x11")]
-            DisplayConnection::X11(connection) => connection.read_selection_async(read, executor),
+            DisplayConnection::X11(connection) => connection.read_selection_async(primary, executor),
             #[cfg(feature = "wayland")]
             DisplayConnection::Wayland(connection) => {
-                connection.read_selection_async(read, executor)
+                connection.read_selection_async(primary, executor)
             }
-            _ if read == SelectionRead::Primary => gpui::Task::ready(self.read_from_primary()),
+            _ if primary => gpui::Task::ready(self.read_from_primary()),
             _ => gpui::Task::ready(self.read_from_clipboard()),
+        }
+    }
+
+    /// Reads the files of the clipboard, or with `all` everything that is in it, without blocking
+    /// this thread on its owner. It is all of one copy.
+    pub(crate) fn read_offer_async(
+        &self,
+        all: bool,
+        executor: &gpui::BackgroundExecutor,
+    ) -> gpui::Task<Result<Option<ClipboardItem>, gpui::ClipboardReadError>> {
+        match self {
+            #[cfg(feature = "x11")]
+            DisplayConnection::X11(connection) => connection.read_offer_async(all, executor),
+            #[cfg(feature = "wayland")]
+            DisplayConnection::Wayland(connection) => connection.read_offer_async(all, executor),
+            _ => gpui::Task::ready(Ok(self.read_from_clipboard())),
         }
     }
 

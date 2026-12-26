@@ -44,10 +44,12 @@ The clipboard holds text, images, and file lists. An image is
 `ClipboardImage { width, height, rgba }`, with straight RGBA bytes. A read returns `None` when
 the clipboard holds something else.
 
-`nd::clipboard::read` hands out the text, picture, and files of one copy together, and tells files
-that can't be read (`Err(FilesUnread)`) from a clipboard without any. For a paste into a text area,
-use `on_paste_files` instead: the field keeps the files in order with what the user types behind
-the paste, Return included. Give each conversation's field its own id, so that files pasted in one
+`nd::clipboard::read` hands out the text, picture, and files of one copy together, or an error when
+it can't read all of them. For a paste into a text area, use `on_paste_files` instead: the field
+keeps the files in order with what the user types behind the paste, Return included. A send button
+calls `window.submit_id(cx, id)`, which waits for a paste as Return does. A message whose files can't
+all be read isn't submitted, and neither is one whose text the app replaces, or whose field it
+disables, before they arrive. Give each conversation's field its own id, so that files pasted in one
 can't arrive in the next.
 
 <!-- docs:snippet examples/system/src/lib.rs#clipboard -->

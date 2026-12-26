@@ -5174,6 +5174,7 @@ dependencies = [
  "wasm-bindgen-test",
  "wayland-protocols",
  "wayland-server",
+ "xkbcommon",
  "zbus",
 ]
 
@@ -5262,6 +5263,7 @@ dependencies = [
  "wayland-server",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "xkbcommon",
 ]
 
 [[package]]
@@ -5505,6 +5507,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-server",
  "x11rb",
+ "xkbcommon",
  "zbus",
 ]
 

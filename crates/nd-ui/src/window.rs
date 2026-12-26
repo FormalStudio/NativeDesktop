@@ -380,6 +380,11 @@ impl Window {
         cx.scroll_into_view(self.id, id);
     }
 
+    /// Submits the text field given `.id(id)` in this window; see [`App::submit_id`].
+    pub fn submit_id(&self, cx: &mut App, id: &str) {
+        cx.submit_id(self.id, id);
+    }
+
     pub fn title(&self) -> &SharedString {
         &self.title
     }

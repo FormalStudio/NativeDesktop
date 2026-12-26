@@ -284,6 +284,8 @@ pub trait Backend: Any {
     fn surface(&mut self, node: NodeId, op: &SurfaceOp);
     /// Mirrors nd focus onto the platform (`makeFirstResponder` on AppKit). `None` clears it.
     fn focus(&mut self, node: Option<NodeId>);
+    /// Submits a text field as Return in it does ([`crate::App::submit_id`]). Outside a transaction.
+    fn submit(&mut self, node: NodeId);
     /// Drops the backend's strong reference. The node is detached or under a detached subtree.
     fn release(&mut self, node: NodeId);
     /// Closes the transaction. AppKit commits the `CATransaction`; GPUI marks the affected

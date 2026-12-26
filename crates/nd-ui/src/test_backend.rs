@@ -39,6 +39,7 @@ pub struct TestBackend {
     nodes: HashMap<NodeId, Node>,
     open: Option<(WindowId, Phase)>,
     focused: Option<NodeId>,
+    submitted: Vec<NodeId>,
     measure: MeasureFn,
     retains_frames: bool,
     events: EventQueue,
@@ -76,6 +77,7 @@ impl TestBackend {
             nodes: HashMap::new(),
             open: None,
             focused: None,
+            submitted: Vec::new(),
             measure: Box::new(|_, _, _| Size::default()),
             retains_frames: true,
             events: EventQueue::default(),
@@ -305,6 +307,11 @@ impl TestBackend {
         self.nodes.get(&node).and_then(|n| n.frame)
     }
 
+    /// Fields the app had submit, oldest first.
+    pub fn submitted(&self) -> &[NodeId] {
+        &self.submitted
+    }
+
     pub fn focused(&self) -> Option<NodeId> {
         self.focused
     }
@@ -453,6 +460,11 @@ impl Backend for TestBackend {
         }
         self.focused = node;
         self.log.push(Recorded::Op(Op::Focus { node }));
+    }
+
+    fn submit(&mut self, node: NodeId) {
+        assert!(self.open.is_none(), "TestBackend: submit inside a transaction");
+        self.submitted.push(node);
     }
 
     fn release(&mut self, node: NodeId) {

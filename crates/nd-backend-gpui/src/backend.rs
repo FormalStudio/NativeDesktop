@@ -140,6 +140,8 @@ pub struct GpuiBackend {
     /// nd focus moves the drawn controls have yet to follow, by window. The window's next draw
     /// gives the target GPUI focus, or blurs when nd focus left the drawn controls.
     pub(crate) focus_requests: Rc<RefCell<HashMap<WindowId, Option<NodeId>>>>,
+    /// Fields to submit in their window's next draw, which first gives them the app's text.
+    pub(crate) submits: Rc<RefCell<HashSet<NodeId>>>,
     /// Focus the user gave a drawn control (a click), for the host to record in nd.
     pub(crate) platform_focus: PlatformFocus,
     /// The button whose click the app is answering, by window, so a picker it asks for opens at
@@ -270,6 +272,7 @@ impl GpuiBackend {
             reported_sizes: Rc::default(),
             presses: Rc::default(),
             focus_requests: Rc::default(),
+            submits: Rc::default(),
             platform_focus: Rc::default(),
             invoker: Rc::default(),
             taken_key: Rc::default(),
@@ -389,13 +392,16 @@ impl GpuiBackend {
     }
 
     /// Reads all that the clipboard has and hands it to `done` on the app.
-    pub fn read_clipboard(&self, done: impl FnOnce(Option<gpui::ClipboardItem>, &mut App) + 'static) {
+    pub fn read_clipboard(
+        &self,
+        done: impl FnOnce(Result<Option<gpui::ClipboardItem>, gpui::ClipboardReadError>, &mut App) + 'static,
+    ) {
         let Some(app) = self.state.borrow().app.clone() else { return };
         let backend = self.clone();
         app.spawn(async move |cx| {
             let read = cx.update(|cx| cx.read_all_from_clipboard_async());
-            let item = read.await.ok().flatten();
-            backend.defer(move |app| done(item, app));
+            let read = read.await;
+            backend.defer(move |app| done(read, app));
         })
         .detach();
     }
@@ -841,7 +847,15 @@ impl Backend for GpuiBackend {
         self.focus_requests.borrow_mut().insert(window, node);
     }
 
+    fn submit(&mut self, node: NodeId) {
+        let Some(window) = self.window_of(node) else { return };
+        self.submits.borrow_mut().insert(node);
+        self.state.borrow_mut().dirty.insert(window);
+        let _ = self.with_window(window, |w, _| w.refresh());
+    }
+
     fn release(&mut self, node: NodeId) {
+        self.submits.borrow_mut().remove(&node);
         let drawn = self.form_drawn.borrow_mut().remove(&node);
         if let Some(drawn) = drawn {
             crate::media::video_released(&drawn.state);

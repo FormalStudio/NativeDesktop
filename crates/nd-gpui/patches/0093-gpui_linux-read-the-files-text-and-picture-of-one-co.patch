@@ -1,32 +1,43 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: FormalSnake <kyaniserni@gmail.com>
-Date: Sat, 26 Dec 2026 15:36:19 +0000
+Date: Sat, 26 Dec 2026 19:47:35 +0000
 Subject: [PATCH] gpui_linux: read the files, text and picture of one copy
 
-A copy of files reached an app as the text beside them, their paths, or as nothing. A read now asks
-the owner for its files too, all from the one offer, and says so when an owner names files that it
-does not hand over.
+A copy of files reached an app as the text beside them, their paths, or as nothing. An app can now
+ask for the files of a copy, or for all that is in it. All of it is of the one copy, and what cannot
+be read is an error, not left out.
 ---
- crates/gpui/src/app.rs                        |   8 +
- crates/gpui/src/platform.rs                   |  10 +-
- .../src/linux/display_connection.rs           |  12 +-
- crates/gpui_linux/src/linux/platform.rs       | 167 ++++++++++-
- crates/gpui_linux/src/linux/wayland/client.rs |  23 +-
- .../gpui_linux/src/linux/wayland/clipboard.rs | 165 +++++++----
- crates/gpui_linux/src/linux/x11/client.rs     |  19 +-
- crates/gpui_linux/src/linux/x11/clipboard.rs  | 269 ++++++++++++++----
- 8 files changed, 518 insertions(+), 155 deletions(-)
+ crates/gpui/src/app.rs                        |  17 ++
+ crates/gpui/src/platform.rs                   |  20 ++
+ .../src/linux/display_connection.rs           |  16 ++
+ crates/gpui_linux/src/linux/platform.rs       | 171 +++++++++++++++
+ crates/gpui_linux/src/linux/wayland/client.rs |  27 ++-
+ .../gpui_linux/src/linux/wayland/clipboard.rs | 118 ++++++++++-
+ crates/gpui_linux/src/linux/x11/client.rs     |  27 +++
+ crates/gpui_linux/src/linux/x11/clipboard.rs  | 194 +++++++++++++++++-
+ crates/gpui_windows/src/clipboard.rs          |  42 +++-
+ crates/gpui_windows/src/platform.rs           |  12 ++
+ 10 files changed, 615 insertions(+), 29 deletions(-)
 
 diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
-index 839a8d5e9e..05b09063c9 100644
+index 4e5380c..826060a 100644
 --- a/crates/gpui/src/app.rs
 +++ b/crates/gpui/src/app.rs
-@@ -1863,6 +1863,14 @@ impl App {
+@@ -1899,6 +1899,23 @@ impl App {
          self.platform.read_from_clipboard_async()
      }
  
-+    /// Reads all the kinds of data one copy put on the clipboard: its files, its text and its
-+    /// picture. [`App::read_from_clipboard_async`] leaves out what a paste does not take.
++    /// Reads the clipboard for a paste that takes files: the files of the copy when it has some, and
++    /// else what [`App::read_from_clipboard_async`] gives. One of its files that cannot be read is
++    /// [`ClipboardReadError::Incomplete`].
++    pub fn read_files_from_clipboard_async(
++        &self,
++    ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
++        self.platform.read_files_from_clipboard_async()
++    }
++
++    /// Reads all that one copy put on the clipboard: its files, its text and its picture. When one
++    /// of them cannot be read it is [`ClipboardReadError::Incomplete`].
 +    pub fn read_all_from_clipboard_async(
 +        &self,
 +    ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
@@ -37,15 +48,23 @@ index 839a8d5e9e..05b09063c9 100644
      pub fn set_text_rendering_mode(&mut self, mode: TextRenderingMode) {
          self.text_rendering_mode.set(mode);
 diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
-index 023c18b415..0ab39b2655 100644
+index be78870..3846c0b 100644
 --- a/crates/gpui/src/platform.rs
 +++ b/crates/gpui/src/platform.rs
-@@ -608,6 +608,14 @@ pub trait Platform: 'static {
+@@ -608,6 +608,22 @@ pub trait Platform: 'static {
          Task::ready(Ok(self.read_from_clipboard()))
      }
  
-+    /// [`Platform::read_from_clipboard_async`] of all that the clipboard has. A paste leaves out what
-+    /// it does not take, such as the picture that a spreadsheet offers beside its text.
++    /// The files of the clipboard, or without any what [`Platform::read_from_clipboard_async`]
++    /// gives, which on Linux does not ask for files.
++    fn read_files_from_clipboard_async(
++        &self,
++    ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
++        self.read_from_clipboard_async()
++    }
++
++    /// All that the clipboard has. A paste leaves out what it does not take, such as the picture
++    /// that a spreadsheet offers beside its text.
 +    fn read_all_from_clipboard_async(
 +        &self,
 +    ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
@@ -55,132 +74,120 @@ index 023c18b415..0ab39b2655 100644
      #[cfg(any(target_os = "linux", target_os = "freebsd"))]
      fn read_from_primary(&self) -> Option<ClipboardItem>;
      /// Reads the primary selection, resolving once its owner has answered.
-@@ -3404,7 +3412,7 @@ pub enum ClipboardEntry {
-     String(ClipboardString),
-     /// An image entry
-     Image(Image),
--    /// A file entry
-+    /// A file entry. Without a path, the clipboard has files that could not be read.
-     ExternalPaths(crate::ExternalPaths),
+@@ -3390,6 +3406,9 @@ pub enum ClipboardReadError {
+     /// The clipboard contents could not be converted into a
+     /// [`ClipboardItem`].
+     UnsupportedContent,
++    /// Some of what the clipboard has did not arrive: its owner was too slow, something else was
++    /// copied meanwhile, or a file has no path here.
++    Incomplete,
  }
  
-diff --git a/crates/gpui_linux/src/linux/display_connection.rs b/crates/gpui_linux/src/linux/display_connection.rs
-index f12105067e..94de8638fb 100644
---- a/crates/gpui_linux/src/linux/display_connection.rs
-+++ b/crates/gpui_linux/src/linux/display_connection.rs
-@@ -9,7 +9,7 @@ use gpui::{
- use super::WaylandConnection;
- #[cfg(feature = "x11")]
- use super::X11Connection;
--use super::{HeadlessConnection, LinuxKeyboardLayout};
-+use super::{HeadlessConnection, LinuxKeyboardLayout, platform::SelectionRead};
- 
- /// Returns the display server `environment` selects among the windowed modes in `modes`:
- /// Wayland, then X11.
-@@ -191,20 +191,20 @@ impl DisplayConnection {
-         dispatch!(self, connection => connection.read_from_clipboard(), headless => None)
-     }
- 
--    /// Reads the primary selection, or the clipboard, without blocking this thread on its owner.
-+    /// Reads a selection without blocking this thread on its owner.
-     pub(crate) fn read_selection_async(
-         &self,
--        primary: bool,
-+        read: SelectionRead,
-         executor: &gpui::BackgroundExecutor,
-     ) -> gpui::Task<Option<ClipboardItem>> {
-         match self {
-             #[cfg(feature = "x11")]
--            DisplayConnection::X11(connection) => connection.read_selection_async(primary, executor),
-+            DisplayConnection::X11(connection) => connection.read_selection_async(read, executor),
-             #[cfg(feature = "wayland")]
-             DisplayConnection::Wayland(connection) => {
--                connection.read_selection_async(primary, executor)
-+                connection.read_selection_async(read, executor)
+ impl std::fmt::Display for ClipboardReadError {
+@@ -3402,6 +3421,7 @@ impl std::fmt::Display for ClipboardReadError {
+             Self::UnsupportedContent => {
+                 formatter.write_str("the clipboard contents are unsupported")
              }
--            _ if primary => gpui::Task::ready(self.read_from_primary()),
-+            _ if read == SelectionRead::Primary => gpui::Task::ready(self.read_from_primary()),
-             _ => gpui::Task::ready(self.read_from_clipboard()),
++            Self::Incomplete => formatter.write_str("some of the clipboard could not be read"),
          }
      }
+ }
+diff --git a/crates/gpui_linux/src/linux/display_connection.rs b/crates/gpui_linux/src/linux/display_connection.rs
+index f121050..b0ebe35 100644
+--- a/crates/gpui_linux/src/linux/display_connection.rs
++++ b/crates/gpui_linux/src/linux/display_connection.rs
+@@ -209,6 +209,22 @@ impl DisplayConnection {
+         }
+     }
+ 
++    /// Reads the files of the clipboard, or with `all` everything that is in it, without blocking
++    /// this thread on its owner. It is all of one copy.
++    pub(crate) fn read_offer_async(
++        &self,
++        all: bool,
++        executor: &gpui::BackgroundExecutor,
++    ) -> gpui::Task<Result<Option<ClipboardItem>, gpui::ClipboardReadError>> {
++        match self {
++            #[cfg(feature = "x11")]
++            DisplayConnection::X11(connection) => connection.read_offer_async(all, executor),
++            #[cfg(feature = "wayland")]
++            DisplayConnection::Wayland(connection) => connection.read_offer_async(all, executor),
++            _ => gpui::Task::ready(Ok(self.read_from_clipboard())),
++        }
++    }
++
+     #[cfg(any(feature = "wayland", feature = "x11"))]
+     pub(crate) fn window_identifier(
+         &self,
 diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
-index 3b8ef10bd7..900d6842fa 100644
+index 3b8ef10..aa436bf 100644
 --- a/crates/gpui_linux/src/linux/platform.rs
 +++ b/crates/gpui_linux/src/linux/platform.rs
-@@ -1183,7 +1183,18 @@ impl Platform for LinuxPlatform {
-         let read = self
-             .connection
-             .borrow()
--            .read_selection_async(false, &self.background_executor());
-+            .read_selection_async(SelectionRead::Paste, &self.background_executor());
-+        self.foreground_executor()
-+            .spawn(async move { Ok(read.await) })
+@@ -1188,6 +1188,22 @@ impl Platform for LinuxPlatform {
+             .spawn(async move { Ok(read.await) })
+     }
+ 
++    fn read_files_from_clipboard_async(
++        &self,
++    ) -> Task<Result<Option<ClipboardItem>, gpui::ClipboardReadError>> {
++        self.connection
++            .borrow()
++            .read_offer_async(false, &self.background_executor())
 +    }
 +
 +    fn read_all_from_clipboard_async(
 +        &self,
 +    ) -> Task<Result<Option<ClipboardItem>, gpui::ClipboardReadError>> {
-+        let read = self
-+            .connection
++        self.connection
 +            .borrow()
-+            .read_selection_async(SelectionRead::All, &self.background_executor());
-         self.foreground_executor()
-             .spawn(async move { Ok(read.await) })
-     }
-@@ -1191,7 +1202,7 @@ impl Platform for LinuxPlatform {
++            .read_offer_async(true, &self.background_executor())
++    }
++
      fn read_from_primary_async(&self) -> Task<Option<ClipboardItem>> {
          self.connection
              .borrow()
--            .read_selection_async(true, &self.background_executor())
-+            .read_selection_async(SelectionRead::Primary, &self.background_executor())
-     }
- 
-     fn add_recent_document(&self, _path: &Path) {}
-@@ -1341,6 +1352,85 @@ pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::compose::S
+@@ -1341,6 +1357,82 @@ pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::compose::S
  #[cfg(any(feature = "wayland", feature = "x11"))]
  pub(super) const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(4);
  
-+/// What to read of a selection.
-+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-+pub(crate) enum SelectionRead {
-+    /// What a paste takes: the files of the clipboard, and its text or its picture.
-+    Paste,
-+    /// The same of the primary selection.
-+    Primary,
-+    /// The files, the text and the picture of the clipboard.
-+    All,
-+}
-+
-+/// The types a copy names its files in, the one to ask for first. The second has `copy` or `cut` on
-+/// a line of its own in front of them.
++/// The types a copy names its files in, the one to ask for first. That one has `copy` or `cut` on a
++/// line of its own in front of them.
 +#[cfg(any(feature = "wayland", feature = "x11"))]
-+pub(super) const FILE_LISTS: [&str; 2] = ["text/uri-list", "x-special/gnome-copied-files"];
++pub(super) const FILE_LISTS: [&str; 2] = ["x-special/gnome-copied-files", "text/uri-list"];
 +
-+/// The local files that a list of one of the [`FILE_LISTS`] names, each once. Without a path the
-+/// copy has files that cannot be read. `None` is a copy without files, of a link say.
++/// The files that a copy names in one of the [`FILE_LISTS`], each once, or none for a list of links.
++/// It is an error when one of them has no path on this machine, or the list names nothing. Only file
++/// managers write a `gnome` list, so what it names is a file wherever it is.
 +#[cfg(any(feature = "wayland", feature = "x11"))]
-+pub(super) fn copied_files(mime_type: &str, list: &[u8]) -> Option<gpui::ExternalPaths> {
-+    let Ok(list) = str::from_utf8(list) else {
-+        return Some(gpui::ExternalPaths::default());
-+    };
-+    let header = usize::from(mime_type == FILE_LISTS[1]);
-+    let lines = list.trim_end_matches('\0').lines().skip(header);
++pub(super) fn copied_files(
++    list: &[u8],
++    gnome: bool,
++) -> Result<Option<gpui::ExternalPaths>, gpui::ClipboardReadError> {
++    const UNREAD: gpui::ClipboardReadError = gpui::ClipboardReadError::Incomplete;
++    let list = str::from_utf8(list).map_err(|_| UNREAD)?;
++    let mut lines: Vec<_> = list.trim_end_matches('\0').lines().collect();
++    if gnome && matches!(lines.first(), Some(&"copy" | &"cut")) {
++        lines.remove(0);
++    }
++    lines.retain(|line| !line.is_empty() && !line.starts_with('#'));
++    if !gnome && !lines.is_empty() && !lines.iter().any(|line| is_file_url(line)) {
++        return Ok(None);
++    }
 +    let mut known = std::collections::HashSet::new();
 +    let mut paths = gpui::ExternalPaths::default();
-+    let (mut others, mut left_out) = (0, 0);
-+    for line in lines.filter(|line| !line.is_empty() && !line.starts_with('#')) {
-+        match file_of_url(line) {
-+            Some(path) if known.insert(path.clone()) => paths.0.push(path),
-+            Some(_) => {}
-+            None if is_file_url(line) => left_out += 1,
-+            None => others += 1,
++    for line in lines {
++        let Some(path) = file_of_url(line) else {
++            log::warn!("a copy has a file without a path here");
++            return Err(UNREAD);
++        };
++        if known.insert(path.clone()) {
++            paths.0.push(path);
 +        }
 +    }
-+    if left_out > 0 {
-+        log::warn!("{left_out} files of a copy have no path here");
++    if paths.0.is_empty() {
++        return Err(UNREAD);
 +    }
-+    let named = left_out > 0 || others == 0 || !paths.0.is_empty();
-+    named.then_some(paths)
++    Ok(Some(paths))
 +}
 +
 +#[cfg(any(feature = "wayland", feature = "x11"))]
@@ -222,14 +229,15 @@ index 3b8ef10bd7..900d6842fa 100644
  /// When a read has to end, which can be settled while it runs.
  #[cfg(feature = "wayland")]
  #[derive(Clone, Default)]
-@@ -1841,6 +1931,79 @@ mod tests {
+@@ -1841,6 +1933,85 @@ mod tests {
      use super::*;
      use gpui::{Point, px};
  
++    /// The paths of a list, or `Err` when there are files without one.
 +    #[cfg(any(feature = "wayland", feature = "x11"))]
-+    fn paths_of(mime_type: &str, list: &[u8]) -> Option<Vec<PathBuf>> {
-+        let files = copied_files(mime_type, list)?;
-+        Some(files.0.to_vec())
++    fn paths_of(list: &[u8], gnome: bool) -> Result<Option<Vec<PathBuf>>, ()> {
++        let files = copied_files(list, gnome).map_err(drop)?;
++        Ok(files.map(|files| files.0.to_vec()))
 +    }
 +
 +    #[cfg(any(feature = "wayland", feature = "x11"))]
@@ -239,20 +247,14 @@ index 3b8ef10bd7..900d6842fa 100644
 +
 +        let path = |bytes: &[u8]| PathBuf::from(std::ffi::OsStr::from_bytes(bytes));
 +        let list = b"# from a file manager\r\nfile:///tmp/a%0Ab\r\nfile:///tmp/%FF\r\n\
-+            file:///tmp/%FE\r\nfile:///tmp/a%0Ab\r\nhttps://example.org/c\r\n";
-+        assert_eq!(
-+            paths_of(FILE_LISTS[0], list),
-+            Some(vec![
-+                path(b"/tmp/a\nb"),
-+                path(b"/tmp/\xff"),
-+                path(b"/tmp/\xfe")
-+            ])
-+        );
-+        for action in ["copy", "cut"] {
-+            let list = format!("{action}\nfile:///tmp/a%20b\nfile:///tmp/c\0");
++            file:///tmp/%FE\r\nfile:///tmp/a%0Ab\r\n";
++        let all = [&b"/tmp/a\nb"[..], b"/tmp/\xff", b"/tmp/\xfe"].map(path);
++        assert_eq!(paths_of(list, false), Ok(Some(all.to_vec())));
++        for action in ["copy\n", "cut\n", ""] {
++            let list = format!("{action}file:///tmp/a%20b\nfile:///tmp/c\0");
 +            assert_eq!(
-+                paths_of(FILE_LISTS[1], list.as_bytes()),
-+                Some(vec![path(b"/tmp/a b"), path(b"/tmp/c")])
++                paths_of(list.as_bytes(), true),
++                Ok(Some(vec![path(b"/tmp/a b"), path(b"/tmp/c")]))
 +            );
 +        }
 +    }
@@ -270,9 +272,15 @@ index 3b8ef10bd7..900d6842fa 100644
 +        let name = name.to_str().unwrap().to_uppercase();
 +        for host in ["", "localhost", "LOCALHOST", &name] {
 +            let list = format!("file://{host}/tmp/a");
-+            let files = paths_of(FILE_LISTS[0], list.as_bytes());
-+            assert_eq!(files, Some(vec![PathBuf::from("/tmp/a")]), "{host}");
++            let files = paths_of(list.as_bytes(), false);
++            assert_eq!(files, Ok(Some(vec![PathBuf::from("/tmp/a")])), "{host}");
 +        }
++    }
++
++    /// Never a shorter list.
++    #[cfg(any(feature = "wayland", feature = "x11"))]
++    #[test]
++    fn one_file_that_cannot_be_read_spoils_the_copy() {
 +        for url in [
 +            "file://elsewhere.example/tmp/a",
 +            "file://./tmp/a",
@@ -280,44 +288,47 @@ index 3b8ef10bd7..900d6842fa 100644
 +            "file:///tmp/a?b",
 +            "file:///tmp/a#b",
 +        ] {
-+            assert_eq!(
-+                paths_of(FILE_LISTS[0], url.as_bytes()),
-+                Some(vec![]),
-+                "{url}"
-+            );
++            assert_eq!(paths_of(url.as_bytes(), false), Err(()), "{url}");
++            let list = format!("file:///tmp/fine\r\n{url}\r\nfile:///tmp/fine2");
++            assert_eq!(paths_of(list.as_bytes(), false), Err(()), "{url}");
 +        }
++        for other in ["smb://server/share/a", "trash:///a", "https://example.org"] {
++            let list = format!("file:///tmp/fine\n{other}");
++            assert_eq!(paths_of(list.as_bytes(), false), Err(()), "{other}");
++            assert_eq!(paths_of(list.as_bytes(), true), Err(()), "{other}");
++            let list = format!("copy\n{other}");
++            assert_eq!(paths_of(list.as_bytes(), true), Err(()), "{other}");
++        }
++        for list in [&b""[..], b"\r\n", b"file:///tmp/\xff"] {
++            assert_eq!(paths_of(list, false), Err(()));
++        }
++        assert_eq!(paths_of(b"copy", true), Err(()));
 +    }
 +
 +    #[cfg(any(feature = "wayland", feature = "x11"))]
 +    #[test]
-+    fn a_copy_whose_files_cannot_be_read_is_not_one_without_files() {
-+        for list in [&b""[..], b"\r\n", b"file:///tmp/\xff"] {
-+            assert_eq!(paths_of(FILE_LISTS[0], list), Some(vec![]));
-+        }
-+        assert_eq!(paths_of(FILE_LISTS[1], b"copy"), Some(vec![]));
-+        assert_eq!(paths_of(FILE_LISTS[0], b"https://example.org/\r\n"), None);
-+        assert_eq!(paths_of(FILE_LISTS[0], b"trash:///Documents"), None);
++    fn a_list_of_links_has_no_files() {
++        assert_eq!(paths_of(b"https://example.org/\r\n", false), Ok(None));
++        assert_eq!(paths_of(b"mailto:a@example.org", false), Ok(None));
 +    }
 +
      #[test]
      fn power_mode_callbacks_can_reenter_and_replace_themselves() -> anyhow::Result<()> {
          let event_loop = EventLoop::<()>::try_new()?;
 diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
-index e9c414b008..55eb1e145a 100644
+index e9c414b..ce816e0 100644
 --- a/crates/gpui_linux/src/linux/wayland/client.rs
 +++ b/crates/gpui_linux/src/linux/wayland/client.rs
-@@ -100,7 +100,9 @@ use crate::linux::{
+@@ -100,7 +100,7 @@ use crate::linux::{
      DOUBLE_CLICK_INTERVAL, Deadline, LinuxCommon, LinuxKeyboardLayout, SCROLL_LINES,
      capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state, is_within_click_distance,
      keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
 -    open_uri_internal, read_fd_until, reveal_path_internal,
-+    open_uri_internal,
-+    platform::{SelectionRead, file_of_url},
-+    read_fd_until, reveal_path_internal,
++    open_uri_internal, platform::file_of_url, read_fd_until, reveal_path_internal,
      wayland::{
          clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
          cursor::Cursor,
-@@ -848,9 +850,7 @@ fn file_names(paths: &FileDragPaths) -> String {
+@@ -848,9 +848,7 @@ fn file_names(paths: &FileDragPaths) -> String {
      names.join("\n")
  }
  
@@ -328,7 +339,7 @@ index e9c414b008..55eb1e145a 100644
  fn files_of_uri_list(list: &str) -> DraggedFiles {
      let mut files = DraggedFiles {
          paths: SmallVec::new(),
-@@ -860,12 +860,8 @@ fn files_of_uri_list(list: &str) -> DraggedFiles {
+@@ -860,12 +858,8 @@ fn files_of_uri_list(list: &str) -> DraggedFiles {
          if line.is_empty() || line.starts_with('#') {
              continue;
          }
@@ -343,361 +354,258 @@ index e9c414b008..55eb1e145a 100644
          match path {
              Some(path) => files.paths.push(path),
              None => files.left_out += 1,
-@@ -2141,13 +2137,10 @@ impl WaylandConnection {
-     /// on this thread.
-     pub(crate) fn read_selection_async(
-         &self,
--        primary: bool,
-+        read: SelectionRead,
-         executor: &gpui::BackgroundExecutor,
-     ) -> gpui::Task<Option<gpui::ClipboardItem>> {
--        self.0
--            .borrow_mut()
--            .clipboard
--            .read_async(primary, executor)
-+        self.0.borrow_mut().clipboard.read_async(read, executor)
+@@ -2150,6 +2144,19 @@ impl WaylandConnection {
+             .read_async(primary, executor)
      }
  
++    /// Reads the files of the clipboard, or with `all` everything that is in it, without blocking
++    /// on its owner.
++    pub(crate) fn read_offer_async(
++        &self,
++        all: bool,
++        executor: &gpui::BackgroundExecutor,
++    ) -> gpui::Task<Result<Option<gpui::ClipboardItem>, gpui::ClipboardReadError>> {
++        self.0
++            .borrow_mut()
++            .clipboard
++            .read_offer_async(all, executor)
++    }
++
      pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {
+         self.0
+             .borrow_mut()
 diff --git a/crates/gpui_linux/src/linux/wayland/clipboard.rs b/crates/gpui_linux/src/linux/wayland/clipboard.rs
-index 33f020dded..574110b209 100644
+index 33f020d..aaae85c 100644
 --- a/crates/gpui_linux/src/linux/wayland/clipboard.rs
 +++ b/crates/gpui_linux/src/linux/wayland/clipboard.rs
-@@ -14,8 +14,13 @@ use wayland_client::{
+@@ -14,8 +14,11 @@ use wayland_client::{
  };
  use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
  
 -use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
 -use gpui::{BackgroundExecutor, ClipboardEntry, ClipboardItem, Image, ImageFormat, Task, hash};
-+use crate::linux::platform::{
-+    FILE_LISTS, PIPE_READ_TIMEOUT, SelectionRead, copied_files, read_fd_with_timeout,
-+};
++use crate::linux::platform::{FILE_LISTS, PIPE_READ_TIMEOUT, copied_files, read_fd_with_timeout};
 +use gpui::{
-+    BackgroundExecutor, ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image,
-+    ImageFormat, Task, hash,
++    BackgroundExecutor, ClipboardEntry, ClipboardItem, ClipboardReadError, Image, ImageFormat,
++    Task, hash,
 +};
  
  /// Text mime types that we'll offer to other programs.
  pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
-@@ -89,72 +94,98 @@ impl<T: ReceiveData> DataOffer<T> {
-         self.mime_types.iter().any(|t| t == mime_type)
-     }
+@@ -43,9 +46,14 @@ pub(crate) struct Clipboard {
+     /// The last read of each offer that went to its owner.
+     reading: Option<Reading>,
+     reading_primary: Option<Reading>,
++    /// The last read of the clipboard's offer in the kinds it has, and whether of all of them.
++    reading_offer: Option<(Shared<Task<Offered>>, bool)>,
++    /// The clipboard is ours, whatever offer stands.
++    claimed: bool,
+ }
  
--    /// Asks the owner for its text, or for its picture when it has no text.
--    fn request(&self, connection: &Connection) -> Option<Request> {
-+    /// Asks the owner for its files, its text, and its picture when it has no text or `all` is
-+    /// wanted. The answers are of this one offer, whatever is copied until they are read.
-+    fn request(&self, connection: &Connection, all: bool) -> Option<Request> {
-+        let files = FILE_LISTS.into_iter().find(|list| self.has_mime_type(list));
-         let text = self
-             .mime_types
-             .iter()
-             .find(|mime_type| ALLOWED_TEXT_MIME_TYPES.contains(&mime_type.as_str()));
--        let (mime_type, image) = match text {
--            Some(mime_type) => (mime_type.clone(), None),
--            None => {
--                let format =
--                    ImageFormat::iter().find(|format| self.has_mime_type(format.mime_type()))?;
--                (format.mime_type().to_string(), Some(format))
--            }
--        };
--        let pipe = Pipe::new().unwrap();
--        self.inner.receive_data(mime_type, unsafe {
--            BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
--        });
+ type Reading = Shared<Task<Option<ClipboardItem>>>;
++type Offered = Result<Option<ClipboardItem>, ClipboardReadError>;
+ 
+ pub(crate) trait ReceiveData {
+     fn receive_data(&self, mime_type: String, fd: BorrowedFd<'_>);
+@@ -103,16 +111,73 @@ impl<T: ReceiveData> DataOffer<T> {
+                 (format.mime_type().to_string(), Some(format))
+             }
+         };
++        let fd = self.receive(mime_type);
++        connection.flush().unwrap();
++        Some(Request { fd, image })
++    }
++
++    /// Asks the owner for its files, and for its text and its picture. The answers are of this one
++    /// offer, whatever is copied until they are read.
++    fn request_all(&self, connection: &Connection) -> OfferRequest {
++        let list = FILE_LISTS.into_iter().find(|list| self.has_mime_type(list));
++        let text = self
++            .mime_types
++            .iter()
++            .find(|mime_type| ALLOWED_TEXT_MIME_TYPES.contains(&mime_type.as_str()));
++        let image = ImageFormat::iter().find(|format| self.has_mime_type(format.mime_type()));
++        let request = OfferRequest {
++            files: list.map(|list| (self.receive(list.to_owned()), list == FILE_LISTS[0])),
++            text: text.map(|mime_type| Request {
++                fd: self.receive(mime_type.clone()),
++                image: None,
++            }),
++            image: image.map(|format| Request {
++                fd: self.receive(format.mime_type().to_owned()),
++                image: Some(format),
++            }),
++        };
++        connection.flush().unwrap();
++        request
++    }
++
++    fn receive(&self, mime_type: String) -> FileDescriptor {
+         let pipe = Pipe::new().unwrap();
+         self.inner.receive_data(mime_type, unsafe {
+             BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
+         });
 -        drop(pipe.write);
-+        let image = ImageFormat::iter()
-+            .find(|format| self.has_mime_type(format.mime_type()))
-+            .filter(|_| all || text.is_none());
-+        let files = files.map(|list| (list, Part::Files(list)));
-+        let text = text.map(|mime_type| (mime_type.as_str(), Part::Text));
-+        let image = image.map(|format| (format.mime_type(), Part::Image(format)));
-+        let parts: Vec<_> = [files, text, image]
-+            .into_iter()
-+            .flatten()
-+            .map(|(mime_type, part)| {
-+                let pipe = Pipe::new().unwrap();
-+                self.inner.receive_data(mime_type.to_string(), unsafe {
-+                    BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
-+                });
-+                (part, pipe.read)
-+            })
-+            .collect();
-         connection.flush().unwrap();
+-        connection.flush().unwrap();
 -        Some(Request {
 -            fd: pipe.read,
 -            image,
 -        })
-+        (!parts.is_empty()).then_some(Request { parts })
-     }
- }
- 
--/// What the owner of a selection was asked to write to a pipe.
-+/// What the owner of a selection was asked to write, each part to a pipe of its own.
- struct Request {
--    fd: FileDescriptor,
--    /// The format of the picture that was asked for, or `None` for text.
--    image: Option<ImageFormat>,
-+    parts: Vec<(Part, FileDescriptor)>,
-+}
-+
-+enum Part {
-+    /// In this one of the [`FILE_LISTS`].
-+    Files(&'static str),
-+    Text,
-+    Image(ImageFormat),
- }
- 
- impl Request {
-     /// Blocks until the owner is done, or has taken too long.
-     fn read(self) -> Option<ClipboardItem> {
--        let bytes = match read_fd_with_timeout(self.fd, PIPE_READ_TIMEOUT) {
-+        let parts = self.parts.into_iter();
-+        let entries: Vec<_> = parts.filter_map(|(part, fd)| part.read(fd)).collect();
-+        (!entries.is_empty()).then_some(ClipboardItem { entries })
++        pipe.read
 +    }
 +}
 +
-+impl Part {
-+    /// Its time begins here, as an owner can write one part at a time.
-+    fn read(self, fd: FileDescriptor) -> Option<ClipboardEntry> {
-+        let bytes = match read_fd_with_timeout(fd, PIPE_READ_TIMEOUT) {
-             Ok(bytes) => bytes,
-             Err(err) => {
-                 log::error!("error reading clipboard pipe: {err:?}");
--                return None;
-+                let files = matches!(self, Part::Files(_));
-+                return files.then(|| ClipboardEntry::ExternalPaths(ExternalPaths::default()));
-             }
-         };
--        if let Some(format) = self.image {
--            let id = hash(&bytes);
--            return Some(ClipboardItem {
--                entries: vec![ClipboardEntry::Image(Image { format, bytes, id })],
--            });
--        }
--        let text_content = match String::from_utf8(bytes) {
--            Ok(content) => content,
--            Err(e) => {
--                log::error!("Failed to convert clipboard content to UTF-8: {}", e);
--                return None;
-+        match self {
-+            Part::Files(list) => copied_files(list, &bytes).map(ClipboardEntry::ExternalPaths),
-+            Part::Image(format) => {
-+                let id = hash(&bytes);
-+                Some(ClipboardEntry::Image(Image { format, bytes, id }))
-             }
--        };
--
--        // Normalize the text to unix line endings, otherwise
--        // copying from eg: firefox inserts a lot of blank
--        // lines, and that is super annoying.
--        let result = text_content.replace("\r\n", "\n");
--        Some(ClipboardItem::new_string(result))
-+            Part::Text => match String::from_utf8(bytes) {
-+                // Normalize the text to unix line endings, otherwise
-+                // copying from eg: firefox inserts a lot of blank
-+                // lines, and that is super annoying.
-+                Ok(text) => Some(ClipboardEntry::String(ClipboardString::new(
-+                    text.replace("\r\n", "\n"),
-+                ))),
-+                Err(e) => {
-+                    log::error!("Failed to convert clipboard content to UTF-8: {}", e);
-+                    None
-+                }
-+            },
++/// What the owner of the clipboard was asked to write, each kind to a pipe of its own.
++struct OfferRequest {
++    /// The list of files, and whether it is of GNOME's format.
++    files: Option<(FileDescriptor, bool)>,
++    text: Option<Request>,
++    image: Option<Request>,
++}
++
++impl OfferRequest {
++    /// Blocks until the owner is done, or has taken too long for one of them. The time for each
++    /// begins once the one before is there, as an owner can write one at a time.
++    fn read(self, all: bool) -> Offered {
++        let mut entries = Vec::new();
++        if let Some((fd, gnome)) = self.files {
++            let list = read_fd_with_timeout(fd, PIPE_READ_TIMEOUT).map_err(|err| {
++                log::error!("error reading the files of the clipboard: {err:?}");
++                ClipboardReadError::Incomplete
++            })?;
++            entries.extend(copied_files(&list, gnome)?.map(ClipboardEntry::ExternalPaths));
 +        }
++        for request in [self.text, self.image].into_iter().flatten() {
++            // A paste takes the first kind there is.
++            if !entries.is_empty() && !all {
++                break;
++            }
++            let item = request.read().ok_or(ClipboardReadError::Incomplete)?;
++            entries.extend(item.entries);
++        }
++        Ok((!entries.is_empty()).then_some(ClipboardItem { entries }))
      }
  }
  
-+/// Whether the owner did not answer, or not with files that can be read.
-+fn unanswered(item: &Option<ClipboardItem>) -> bool {
-+    item.as_ref().is_none_or(|item| {
-+        let mut entries = item.entries.iter();
-+        entries.any(|entry| matches!(entry, ClipboardEntry::ExternalPaths(p) if p.0.is_empty()))
-+    })
-+}
-+
- /// A selection as far as this thread can tell without waiting for its owner.
- enum Selection {
-     Known(Option<ClipboardItem>),
-@@ -232,23 +263,27 @@ impl Clipboard {
-     }
+@@ -178,6 +243,8 @@ impl Clipboard {
  
-     pub fn read(&mut self) -> Option<ClipboardItem> {
--        match self.selection(false) {
-+        match self.selection(SelectionRead::Paste) {
-             Selection::Known(item) => item,
-             Selection::Asked(request) => {
--                let item = request.read()?;
--                self.cached_read = Some(item.clone());
--                Some(item)
-+                let item = request.read();
-+                if !unanswered(&item) {
-+                    self.cached_read = item.clone();
-+                }
-+                item
-             }
+             reading: None,
+             reading_primary: None,
++            reading_offer: None,
++            claimed: false,
          }
      }
  
-     pub fn read_primary(&mut self) -> Option<ClipboardItem> {
--        match self.selection(true) {
-+        match self.selection(SelectionRead::Primary) {
-             Selection::Known(item) => item,
-             Selection::Asked(request) => {
--                let item = request.read()?;
--                self.cached_primary_read = Some(item.clone());
--                Some(item)
-+                let item = request.read();
-+                if !unanswered(&item) {
-+                    self.cached_primary_read = item.clone();
-+                }
-+                item
-             }
-         }
+@@ -193,6 +260,7 @@ impl Clipboard {
+     /// one, and a paste must not ask that offer's owner.
+     pub fn claimed(&mut self) {
+         self.cached_read = self.contents.clone();
++        self.claimed = true;
      }
-@@ -257,13 +292,13 @@ impl Clipboard {
-     /// request at a time, so its time for this one begins once it is done with the one before.
-     pub fn read_async(
-         &mut self,
--        primary: bool,
-+        read: SelectionRead,
-         executor: &BackgroundExecutor,
-     ) -> Task<Option<ClipboardItem>> {
--        match self.selection(primary) {
-+        match self.selection(read) {
+ 
+     pub fn claimed_primary(&mut self) {
+@@ -202,6 +270,8 @@ impl Clipboard {
+     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
+         self.cached_read = None;
+         self.reading = None;
++        self.reading_offer = None;
++        self.claimed = false;
+         self.current_offer = data_offer;
+     }
+ 
+@@ -263,6 +333,7 @@ impl Clipboard {
+         match self.selection(primary) {
              Selection::Known(item) => Task::ready(item),
              Selection::Asked(request) => {
--                let reading = if primary {
-+                let reading = if read == SelectionRead::Primary {
++                let of_offer = self.reading_offer.clone().filter(|_| !primary);
+                 let reading = if primary {
                      &mut self.reading_primary
                  } else {
-                     &mut self.reading
-@@ -271,8 +306,11 @@ impl Clipboard {
+@@ -270,6 +341,9 @@ impl Clipboard {
+                 };
                  let before = reading.take().filter(|before| before.peek().is_none());
                  let read = executor.spawn(async move {
++                    if let Some((of_offer, _)) = of_offer {
++                        of_offer.await.ok();
++                    }
                      if let Some(before) = before {
-+                        let answer = before.await;
                          // Without an answer to that one it has had its time.
--                        before.await?;
-+                        if unanswered(&answer) {
-+                            return answer;
-+                        }
-                     }
-                     request.read()
-                 });
-@@ -283,18 +321,21 @@ impl Clipboard {
+                         before.await?;
+@@ -283,6 +357,34 @@ impl Clipboard {
          }
      }
  
--    fn selection(&self, primary: bool) -> Selection {
--        if primary {
-+    fn selection(&self, read: SelectionRead) -> Selection {
-+        let all = read == SelectionRead::All;
-+        if read == SelectionRead::Primary {
++    /// [`Clipboard::read_async`] of the files, or with `all` of everything the offer has.
++    pub fn read_offer_async(&mut self, all: bool, executor: &BackgroundExecutor) -> Task<Offered> {
++        let Some(offer) = &self.current_offer else {
++            return Task::ready(Ok(self.contents.clone().filter(|_| self.claimed)));
++        };
++        if self.claimed || offer.has_mime_type(&self.self_mime) {
++            return Task::ready(Ok(self.contents.clone()));
++        }
++        let request = offer.request_all(&self.connection);
++        let (text, before) = (self.reading.clone(), self.reading_offer.take());
++        let read = executor.spawn(async move {
++            if let Some(text) = text {
++                text.await;
++            }
++            if let Some((before, of_all)) = before {
++                let answer = before.await;
++                // What that one missed is missing here too, and it has had its time.
++                if answer.is_err() && (all || !of_all) {
++                    return answer;
++                }
++            }
++            request.read(all)
++        });
++        let read = read.shared();
++        self.reading_offer = Some((read.clone(), all));
++        executor.spawn(read)
++    }
++
+     fn selection(&self, primary: bool) -> Selection {
+         if primary {
              self.selection_of(
-                 self.current_primary_offer.as_ref(),
-                 &self.cached_primary_read,
-                 &self.primary_contents,
-+                all,
-             )
-         } else {
-             self.selection_of(
-                 self.current_offer.as_ref(),
-                 &self.cached_read,
-                 &self.contents,
-+                all,
-             )
-         }
-     }
-@@ -304,8 +345,10 @@ impl Clipboard {
-         offer: Option<&DataOffer<T>>,
-         cached: &Option<ClipboardItem>,
-         own: &Option<ClipboardItem>,
-+        all: bool,
-     ) -> Selection {
--        if cached.is_some() {
-+        // What a paste read of another application's can lack the picture.
-+        if cached.is_some() && (!all || cached == own) {
-             return Selection::Known(cached.clone());
-         }
-         let Some(offer) = offer else {
-@@ -314,7 +357,7 @@ impl Clipboard {
-         if offer.has_mime_type(&self.self_mime) {
-             return Selection::Known(own.clone());
-         }
--        match offer.request(&self.connection) {
-+        match offer.request(&self.connection, all) {
-             Some(request) => Selection::Asked(request),
-             None => Selection::Known(None),
-         }
 diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
-index ebfb2929a7..4f6b2917dc 100644
+index ebfb292..4fc17ab 100644
 --- a/crates/gpui_linux/src/linux/x11/client.rs
 +++ b/crates/gpui_linux/src/linux/x11/client.rs
-@@ -52,7 +52,7 @@ use crate::linux::{
-     DEFAULT_CURSOR_ICON_NAME, capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state,
-     is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
-     log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context, open_uri_internal,
--    platform::{DOUBLE_CLICK_INTERVAL, SCROLL_LINES},
-+    platform::{DOUBLE_CLICK_INTERVAL, SCROLL_LINES, SelectionRead},
-     reveal_path_internal,
-     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
- };
-@@ -1933,7 +1933,8 @@ impl X11Client {
-         let state = self.0.borrow_mut();
-         state
-             .clipboard
--            .get_any(clipboard::ClipboardKind::Primary)
-+            .begin_read(clipboard::ClipboardKind::Primary)
-+            .and_then(|reading| state.clipboard.finish_read(&reading, false))
-             .context("X11: Failed to read from clipboard (primary)")
-             .log_with_level(log::Level::Debug)
-     }
-@@ -1950,7 +1951,8 @@ impl X11Client {
-         }
-         state
-             .clipboard
--            .get_any(clipboard::ClipboardKind::Clipboard)
-+            .begin_read(clipboard::ClipboardKind::Clipboard)
-+            .and_then(|reading| state.clipboard.finish_read(&reading, false))
-             .context("X11: Failed to read from clipboard (clipboard)")
-             .log_with_level(log::Level::Debug)
-     }
-@@ -1959,24 +1961,25 @@ impl X11Client {
-     /// engine run in-process and pumped from here), and a read that blocks this thread starves it.
-     pub(crate) fn read_selection_async(
-         &self,
--        primary: bool,
-+        read: SelectionRead,
-         executor: &gpui::BackgroundExecutor,
-     ) -> gpui::Task<Option<gpui::ClipboardItem>> {
-         let state = self.0.borrow();
--        let kind = if primary {
-+        let kind = if read == SelectionRead::Primary {
-             clipboard::ClipboardKind::Primary
-         } else {
-             clipboard::ClipboardKind::Clipboard
-         };
-         // Our own copy carries metadata the X selection doesn't.
--        if !primary && state.clipboard.is_owner(kind) {
-+        if read != SelectionRead::Primary && state.clipboard.is_owner(kind) {
-             return gpui::Task::ready(state.clipboard_item.clone());
-         }
-         let clipboard = state.clipboard.share();
-         drop(state);
-+        let reading = clipboard.begin_read(kind);
-         executor.spawn(async move {
--            clipboard
--                .get_any(kind)
-+            reading
-+                .and_then(|reading| clipboard.finish_read(&reading, read == SelectionRead::All))
-                 .context("X11: Failed to read a selection")
-                 .log_with_level(log::Level::Debug)
+@@ -1982,6 +1982,33 @@ impl X11Client {
          })
+     }
+ 
++    /// Reads the files of the clipboard, or with `all` everything that is in it, on `executor`'s
++    /// threads.
++    pub(crate) fn read_offer_async(
++        &self,
++        all: bool,
++        executor: &gpui::BackgroundExecutor,
++    ) -> gpui::Task<Result<Option<gpui::ClipboardItem>, gpui::ClipboardReadError>> {
++        let state = self.0.borrow();
++        if state
++            .clipboard
++            .is_owner(clipboard::ClipboardKind::Clipboard)
++        {
++            return gpui::Task::ready(Ok(state.clipboard_item.clone()));
++        }
++        let clipboard = state.clipboard.share();
++        drop(state);
++        // Here, so that what is copied from now on is not taken for what was there.
++        let reading = clipboard.begin_reading();
++        executor.spawn(async move {
++            let reading = reading
++                .context("X11: Failed to read the clipboard")
++                .log_err()
++                .ok_or(gpui::ClipboardReadError::Incomplete)?;
++            clipboard.finish_reading(&reading, all)
++        })
++    }
++
+     pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {
+         let state = self.0.borrow();
+         state.keyboard_focused_window.and_then(|focused_window| {
 diff --git a/crates/gpui_linux/src/linux/x11/clipboard.rs b/crates/gpui_linux/src/linux/x11/clipboard.rs
-index 7e95de036c..47b2cef703 100644
+index 7e95de0..c3bb9dd 100644
 --- a/crates/gpui_linux/src/linux/x11/clipboard.rs
 +++ b/crates/gpui_linux/src/linux/x11/clipboard.rs
 @@ -37,6 +37,7 @@ use x11rb::{
@@ -715,7 +623,7 @@ index 7e95de036c..47b2cef703 100644
 -use gpui::{ClipboardItem, Image, ImageFormat, hash};
 +use crate::linux::platform::{FILE_LISTS, copied_files};
 +use gpui::{
-+    ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat, hash,
++    ClipboardEntry, ClipboardItem, ClipboardReadError, ClipboardString, Image, ImageFormat, hash,
 +};
  use strum::IntoEnumIterator;
  
@@ -725,214 +633,86 @@ index 7e95de036c..47b2cef703 100644
  
          // HTML: b"text/html",
 -        // URI_LIST: b"text/uri-list",
-+        URI_LIST: FILE_LISTS[0].as_bytes(),
-+        GNOME_FILES: FILE_LISTS[1].as_bytes(),
++        GNOME_FILES: FILE_LISTS[0].as_bytes(),
++        URI_LIST: FILE_LISTS[1].as_bytes(),
  
          PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
          JPEG_MIME: ImageFormat::mime_type(ImageFormat::Jpeg).as_bytes(),
-@@ -103,6 +108,8 @@ thread_local! {
+@@ -103,6 +108,9 @@ thread_local! {
  // `SelectionNotify`. Multiple seconds long.
  const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);
  const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
-+/// How long a list of files may take. It can come in many parts from an owner that is slow.
-+const LONGEST_LIST: Duration = Duration::from_secs(60);
++/// How long one format may take in a [`Reading`]. It can come in many parts from an owner that is
++/// slow.
++const LONGEST_ANSWER: Duration = Duration::from_secs(60);
  
  #[derive(Debug, PartialEq, Eq)]
  enum ManagerHandoverState {
-@@ -118,9 +125,28 @@ struct GlobalClipboard {
-     server_handle: JoinHandle<()>,
+@@ -123,6 +131,25 @@ struct XContext {
+     win_id: u32,
  }
  
-+/// What to ask a selection's owner for.
++/// A read of what the clipboard is now, in all the formats its owner has it in.
++pub(crate) struct Reading(XContext);
++
++/// How long an owner may take for one format.
 +#[derive(Clone, Copy)]
-+struct Request {
-+    selection: Atom,
-+    target_format: Atom,
-+    time: u32,
-+    /// How long the owner may be silent between two parts of its answer.
++struct Patience {
++    /// Between two parts of its answer.
 +    silence: Duration,
 +    longest: Duration,
 +}
 +
- struct XContext {
-     conn: RustConnection,
-     win_id: u32,
-+    /// The selection that this reads has changed hands, so its new owner is asked for nothing.
-+    changed: AtomicBool,
++/// Why there is no answer.
++enum Missed {
++    /// The owner does not have the format, or there is no owner.
++    Refused(Error),
++    /// It took too long, or is the owner no more.
++    Unanswered,
 +}
 +
-+/// A read of what a selection is now.
-+pub(crate) struct Reading {
-+    context: XContext,
-+    selection: ClipboardKind,
- }
- 
  struct Inner {
-@@ -180,7 +206,11 @@ impl XContext {
-         .map_err(into_unknown)?;
-         conn.flush().map_err(into_unknown)?;
- 
--        Ok(Self { conn, win_id })
-+        Ok(Self {
-+            conn,
-+            win_id,
-+            changed: AtomicBool::new(false),
-+        })
-     }
+     /// The X display every clipboard connection uses.
+     display: String,
+@@ -141,6 +168,12 @@ struct Inner {
+     serve_stopped: AtomicBool,
  }
  
-@@ -285,7 +315,13 @@ impl Inner {
-     /// `formats` must be a slice of atoms, where each atom represents a target format.
-     /// The first format from `formats`, which the clipboard owner supports will be the
-     /// format of the return value.
--    fn read(&self, formats: &[Atom], selection: ClipboardKind) -> Result<ClipboardData> {
-+    fn read(
-+        &self,
-+        reader: &XContext,
-+        offered: Option<&[Atom]>,
-+        formats: &[Atom],
-+        selection: ClipboardKind,
-+    ) -> Result<ClipboardData> {
-         // if we are the current owner, we can get the current clipboard ourselves
-         if self.is_owner(selection)? {
-             let data = self.selection_of(selection).data.read();
-@@ -300,32 +336,10 @@ impl Inner {
-             }
-             return Err(Error::ContentNotAvailable);
-         }
--        let reader = XContext::new(&self.display)?;
--
--        let highest_precedence_format =
--            match self.read_single(&reader, selection, self.atoms.TARGETS) {
--                Err(err) => {
--                    log::trace!("Clipboard TARGETS query failed with {err:?}");
--                    None
--                }
--                Ok(ClipboardData { bytes, format }) => {
--                    if format == self.atoms.ATOM {
--                        let available_formats = Self::parse_formats(&bytes);
--                        formats
--                            .iter()
--                            .find(|format| available_formats.contains(format))
--                    } else {
--                        log::trace!(
--                            "Unexpected clipboard TARGETS format {}",
--                            self.atom_name(format)
--                        );
--                        None
--                    }
--                }
--            };
--
--        if let Some(&format) = highest_precedence_format {
--            let data = self.read_single(&reader, selection, format)?;
-+        let format =
-+            offered.and_then(|offered| formats.iter().find(|format| offered.contains(format)));
-+        if let Some(&format) = format {
-+            let data = self.read_single(reader, selection, format)?;
-             if !formats.contains(&data.format) {
-                 // This shouldn't happen since the format is from the TARGETS list.
-                 log::trace!(
-@@ -340,7 +354,7 @@ impl Inner {
- 
-         log::trace!("Falling back on attempting to convert clipboard to each format.");
-         for format in formats {
--            match self.read_single(&reader, selection, *format) {
-+            match self.read_single(reader, selection, *format) {
-                 Ok(data) => {
-                     if formats.contains(&data.format) {
-                         return Ok(data);
-@@ -366,6 +380,54 @@ impl Inner {
-         Err(Error::ContentNotAvailable)
-     }
- 
-+    /// The formats the owner has the selection in, if it says.
-+    fn offered(&self, reader: &XContext, selection: ClipboardKind) -> Option<Vec<Atom>> {
-+        match self.read_single(reader, selection, self.atoms.TARGETS) {
-+            Err(err) => {
-+                log::trace!("Clipboard TARGETS query failed with {err:?}");
-+                None
-+            }
-+            Ok(ClipboardData { bytes, format }) if format == self.atoms.ATOM => {
-+                Some(Self::parse_formats(&bytes))
-+            }
-+            Ok(ClipboardData { format, .. }) => {
-+                log::trace!(
-+                    "Unexpected clipboard TARGETS format {}",
-+                    self.atom_name(format)
-+                );
-+                None
-+            }
-+        }
++impl From<Error> for Missed {
++    fn from(err: Error) -> Self {
++        Missed::Refused(err)
 +    }
++}
 +
-+    /// The files of an owner that names some.
-+    fn read_files(
-+        &self,
-+        reader: &XContext,
-+        offered: &[Atom],
-+        selection: ClipboardKind,
-+    ) -> Option<ExternalPaths> {
-+        let lists = [self.atoms.URI_LIST, self.atoms.GNOME_FILES];
-+        let (list, mime_type) = lists
-+            .into_iter()
-+            .zip(FILE_LISTS)
-+            .find(|(list, _)| offered.contains(list))?;
-+        let request = Request {
-+            selection: self.atom_of(selection),
-+            target_format: list,
-+            time: Time::CURRENT_TIME.into(),
-+            silence: LONG_TIMEOUT_DUR,
-+            longest: LONGEST_LIST,
-+        };
-+        match self.read_requested(reader, request) {
-+            Ok(data) => copied_files(mime_type, &data.bytes),
-+            Err(err) => {
-+                log::error!("error reading the files of a selection: {err:?}");
-+                Some(ExternalPaths::default())
-+            }
-+        }
-+    }
-+
-     fn parse_formats(bytes: &[u8]) -> Vec<Atom> {
-         bytes
-             .chunks_exact(4)
-@@ -379,6 +441,21 @@ impl Inner {
+ impl XContext {
+     fn new(display: &str) -> Result<Self> {
+         // create a new connection to an X11 server
+@@ -379,6 +412,24 @@ impl Inner {
          selection: ClipboardKind,
          target_format: Atom,
      ) -> Result<ClipboardData> {
-+        let request = Request {
-+            selection: self.atom_of(selection),
-+            target_format,
-+            time: Time::CURRENT_TIME.into(),
++        let patience = Patience {
 +            silence: SHORT_TIMEOUT_DUR,
 +            longest: Duration::MAX,
 +        };
-+        self.read_requested(reader, request)
++        self.convert(reader, selection, target_format, patience)
++            .map_err(|missed| match missed {
++                Missed::Refused(err) => err,
++                Missed::Unanswered => Error::ContentNotAvailable,
++            })
 +    }
 +
-+    fn read_requested(&self, reader: &XContext, request: Request) -> Result<ClipboardData> {
-+        if reader.changed.load(Ordering::Relaxed) {
-+            return Err(Error::ContentNotAvailable);
-+        }
-+        let target_format = request.target_format;
++    fn convert(
++        &self,
++        reader: &XContext,
++        selection: ClipboardKind,
++        target_format: Atom,
++        patience: Patience,
++    ) -> Result<ClipboardData, Missed> {
          // Delete the property so that we can detect (using property notify)
          // when the selection owner receives our request.
          reader
-@@ -391,10 +468,10 @@ impl Inner {
-             .conn
-             .convert_selection(
-                 reader.win_id,
--                self.atom_of(selection),
-+                request.selection,
-                 target_format,
-                 self.atoms.ARBOARD_CLIPBOARD,
--                Time::CURRENT_TIME,
-+                request.time,
-             )
-             .map_err(into_unknown)?;
-         reader.conn.sync().map_err(into_unknown)?;
-@@ -404,9 +481,10 @@ impl Inner {
+@@ -404,9 +455,10 @@ impl Inner {
          let mut incr_data: Vec<u8> = Vec::new();
          let mut using_incr = false;
  
@@ -941,114 +721,72 @@ index 7e95de036c..47b2cef703 100644
 +        let mut timeout_end = start + LONG_TIMEOUT_DUR;
  
 -        while Instant::now() < timeout_end {
-+        while Instant::now() < timeout_end && start.elapsed() < request.longest {
++        while Instant::now() < timeout_end && start.elapsed() < patience.longest {
              let event = reader.conn.poll_for_event().map_err(into_unknown)?;
              let event = match event {
                  Some(e) => e,
-@@ -421,7 +499,7 @@ impl Inner {
-                     log::trace!("Read SelectionNotify");
-                     let result = self.handle_read_selection_notify(
-                         reader,
--                        target_format,
-+                        request,
-                         &mut using_incr,
-                         &mut incr_data,
-                         event,
-@@ -432,7 +510,7 @@ impl Inner {
+@@ -432,7 +484,7 @@ impl Inner {
                              // This means we received an indication that an the
                              // data is going to be sent INCRementally. Let's
                              // reset our timeout.
 -                            timeout_end += SHORT_TIMEOUT_DUR;
-+                            timeout_end += request.silence;
++                            timeout_end += patience.silence;
                          }
                          ReadSelNotifyResult::EventNotRecognized => (),
                      }
-@@ -443,7 +521,7 @@ impl Inner {
-                 Event::PropertyNotify(event) => {
-                     let result = self.handle_read_property_notify(
-                         reader,
--                        target_format,
-+                        request,
+@@ -447,6 +499,7 @@ impl Inner {
                          using_incr,
                          &mut incr_data,
                          &mut timeout_end,
-@@ -456,6 +534,11 @@ impl Inner {
++                        patience,
+                         event,
+                     )?;
+                     if result {
+@@ -456,6 +509,12 @@ impl Inner {
                          });
                      }
                  }
++                // Only a `Reading` asks to hear of it, and it comes in front of any answer the new
++                // owner gives.
 +                Event::XfixesSelectionNotify(_) => {
-+                    log::info!("The selection changed hands while it was read.");
-+                    reader.changed.store(true, Ordering::Relaxed);
-+                    return Err(Error::ContentNotAvailable);
++                    log::info!("Something else was copied during the read.");
++                    return Err(Missed::Unanswered);
 +                }
                  _ => log::trace!(
                      "An unexpected event arrived while reading the clipboard: {:?}",
                      event
-@@ -537,7 +620,7 @@ impl Inner {
-     fn handle_read_selection_notify(
-         &self,
-         reader: &XContext,
--        target_format: u32,
-+        request: Request,
-         using_incr: &mut bool,
-         incr_data: &mut Vec<u8>,
-         event: SelectionNotifyEvent,
-@@ -547,13 +630,11 @@ impl Inner {
+@@ -463,7 +522,7 @@ impl Inner {
+             }
+         }
+         log::info!("Time-out hit while reading the clipboard.");
+-        Err(Error::ContentNotAvailable)
++        Err(Missed::Unanswered)
+     }
  
-         // According to: https://tronche.com/gui/x/icccm/sec-2.html#s-2.4
-         // the target must be set to the same as what we requested.
--        if event.property == NONE || event.target != target_format {
-+        if event.property == NONE || event.target != request.target_format {
-             return Err(Error::ContentNotAvailable);
-         }
--        if self.kind_of(event.selection).is_none() {
--            log::info!(
--                "Received a SelectionNotify for a selection other than CLIPBOARD, PRIMARY or SECONDARY. This is unexpected."
--            );
-+        if event.selection != request.selection {
-+            log::info!("Received a SelectionNotify for a selection that was not asked for.");
-             return Ok(ReadSelNotifyResult::EventNotRecognized);
-         }
-         if *using_incr {
-@@ -622,7 +703,7 @@ impl Inner {
-     fn handle_read_property_notify(
-         &self,
-         reader: &XContext,
--        target_format: u32,
-+        request: Request,
+     fn atom_of(&self, selection: ClipboardKind) -> Atom {
+@@ -626,6 +685,7 @@ impl Inner {
          using_incr: bool,
          incr_data: &mut Vec<u8>,
          timeout_end: &mut Instant,
-@@ -642,10 +723,10 @@ impl Inner {
-                 true,
-                 event.window,
-                 event.atom,
--                if target_format == self.atoms.TARGETS {
-+                if request.target_format == self.atoms.TARGETS {
-                     self.atoms.ATOM
-                 } else {
--                    target_format
-+                    request.target_format
-                 },
-                 0,
-                 u32::MAX / 4,
-@@ -662,7 +743,7 @@ impl Inner {
++        patience: Patience,
+         event: PropertyNotifyEvent,
+     ) -> Result<bool> {
+         if event.atom != self.atoms.ARBOARD_CLIPBOARD || event.state != Property::NEW_VALUE {
+@@ -662,7 +722,7 @@ impl Inner {
          incr_data.extend(reply.value);
  
          // Let's reset our timeout, since we received a valid chunk.
 -        *timeout_end = Instant::now() + SHORT_TIMEOUT_DUR;
-+        *timeout_end = Instant::now() + request.silence;
++        *timeout_end = Instant::now() + patience.silence;
  
          // Not yet complete
          Ok(false)
-@@ -1023,7 +1104,27 @@ impl Clipboard {
-         self.inner.write(data, selection, wait)
+@@ -1072,6 +1132,126 @@ impl Clipboard {
+         Ok(ClipboardItem::new_string(text))
      }
  
--    pub(crate) fn get_any(&self, selection: ClipboardKind) -> Result<ClipboardItem> {
-+    /// Begins a read of the selection as it is now. One that takes its place before the read is
-+    /// finished is asked for nothing.
-+    pub(crate) fn begin_read(&self, selection: ClipboardKind) -> Result<Reading> {
++    /// Begins a read of what the clipboard is now.
++    pub(crate) fn begin_reading(&self) -> Result<Reading> {
 +        let context = XContext::new(&self.inner.display)?;
 +        let conn = &context.conn;
 +        let mask = SelectionEventMask::SET_SELECTION_OWNER
@@ -1056,114 +794,223 @@ index 7e95de036c..47b2cef703 100644
 +            | SelectionEventMask::SELECTION_CLIENT_CLOSE;
 +        let version = conn.xfixes_query_version(1, 0).map_err(into_unknown)?;
 +        version.reply().map_err(into_unknown)?;
-+        conn.xfixes_select_selection_input(context.win_id, self.inner.atom_of(selection), mask)
++        conn.xfixes_select_selection_input(context.win_id, self.inner.atoms.CLIPBOARD, mask)
 +            .map_err(into_unknown)?
 +            .check()
 +            .map_err(into_unknown)?;
-+        Ok(Reading { context, selection })
++        Ok(Reading(context))
 +    }
 +
-+    /// The files the owner names, and its picture, or its text when it has none. With `all`, the
-+    /// text comes beside the picture too.
-+    pub(crate) fn finish_read(&self, reading: &Reading, all: bool) -> Result<ClipboardItem> {
-+        let (reader, selection) = (&reading.context, reading.selection);
-         let image_entries = ImageFormat::iter()
-             .map(|format| (self.image_format_atom(format), format))
-             .collect::<Vec<_>>();
-@@ -1037,39 +1138,83 @@ impl Clipboard {
-             self.inner.atoms.TEXT_MIME_UNKNOWN,
-         ];
- 
-+        let image_format_atoms: Vec<_> = image_entries.iter().map(|(atom, _)| *atom).collect();
-         // image formats first, as they are more specific, and read will return the first
-         // format that the contents can be converted to
--        let mut format_atoms = Vec::with_capacity(image_entries.len() + text_format_atoms.len());
--        format_atoms.extend(image_entries.iter().map(|(atom, _)| *atom));
--        format_atoms.extend_from_slice(text_format_atoms);
--
--        let result = self.inner.read(&format_atoms, selection)?;
-+        let format_atoms = [&image_format_atoms, text_format_atoms].concat();
-+
-+        let own = self.inner.is_owner(selection)?;
-+        let offered = (!own)
-+            .then(|| self.inner.offered(reader, selection))
-+            .flatten();
-+        let Some(offered) = offered else {
-+            let data = self.inner.read(reader, None, &format_atoms, selection)?;
-+            return Ok(ClipboardItem {
-+                entries: vec![self.entry_of(data, &image_entries)?],
-+            });
++    /// The files the owner names, and with `all` its picture and its text beside them. A paste of
++    /// one without files gets the picture, or the text when there is none.
++    pub(crate) fn finish_reading(
++        &self,
++        reading: &Reading,
++        all: bool,
++    ) -> Result<Option<ClipboardItem>, ClipboardReadError> {
++        let atoms = &self.inner.atoms;
++        let offered = match self.ask(reading, atoms.TARGETS) {
++            Ok(data) if data.format == atoms.ATOM => Some(Inner::parse_formats(&data.bytes)),
++            Ok(_) | Err(Missed::Refused(_)) => None,
++            Err(Missed::Unanswered) => return Err(ClipboardReadError::Incomplete),
 +        };
-+        let files = self.inner.read_files(reader, &offered, selection);
-+        let mut entries: Vec<_> = files
++        let offered = offered.as_deref();
++        let mut entries = Vec::new();
++        let lists = [atoms.GNOME_FILES, atoms.URI_LIST];
++        if let Some(list) = lists
 +            .into_iter()
-+            .map(ClipboardEntry::ExternalPaths)
++            .find(|list| offered.is_some_and(|offered| offered.contains(list)))
++        {
++            let Ok(data) = self.ask(reading, list) else {
++                return Err(ClipboardReadError::Incomplete);
++            };
++            let files = copied_files(&data.bytes, list == atoms.GNOME_FILES)?;
++            entries.extend(files.map(ClipboardEntry::ExternalPaths));
++            if !entries.is_empty() && !all {
++                return Ok(Some(ClipboardItem { entries }));
++            }
++        }
++        let images: Vec<_> = ImageFormat::iter()
++            .map(|format| self.image_format_atom(format))
 +            .collect();
-+        let kinds = if all {
-+            vec![image_format_atoms.as_slice(), text_format_atoms]
-+        } else {
-+            vec![format_atoms.as_slice()]
-+        };
-+        let mut missing = Error::ContentNotAvailable;
-+        for formats in kinds {
-+            // An owner that offers none of them can still have one, but not beside its files.
-+            if !entries.is_empty() && !formats.iter().any(|format| offered.contains(format)) {
++        entries.extend(self.entry_in(reading, offered, &images)?);
++        if entries.is_empty() || all {
++            let texts = [
++                atoms.UTF8_STRING,
++                atoms.UTF8_MIME_0,
++                atoms.UTF8_MIME_1,
++                atoms.STRING,
++                atoms.TEXT,
++                atoms.TEXT_MIME_UNKNOWN,
++            ];
++            entries.extend(self.entry_in(reading, offered, &texts)?);
++        }
++        Ok((!entries.is_empty()).then_some(ClipboardItem { entries }))
++    }
++
++    /// The selection in the first of `formats` that the owner has it in. An owner that does not
++    /// say what it has is asked for each.
++    fn entry_in(
++        &self,
++        reading: &Reading,
++        offered: Option<&[Atom]>,
++        formats: &[Atom],
++    ) -> Result<Option<ClipboardEntry>, ClipboardReadError> {
++        let mut missed = false;
++        for format in formats {
++            if offered.is_some_and(|offered| !offered.contains(format)) {
 +                continue;
 +            }
-+            let data = self.inner.read(reader, Some(&offered), formats, selection);
-+            match data.and_then(|data| self.entry_of(data, &image_entries)) {
-+                Ok(entry) => entries.push(entry),
-+                Err(err) => missing = err,
++            match self.ask(reading, *format) {
++                Ok(data) if data.format == *format => match self.entry_of(data) {
++                    Some(entry) => return Ok(Some(entry)),
++                    None => missed = true,
++                },
++                Ok(_) | Err(Missed::Refused(_)) => missed |= offered.is_some(),
++                Err(Missed::Unanswered) => return Err(ClipboardReadError::Incomplete),
 +            }
 +        }
-+        if entries.is_empty() {
-+            return Err(missing);
++        if missed {
++            return Err(ClipboardReadError::Incomplete);
 +        }
-+        Ok(ClipboardItem { entries })
-+    }
- 
-+    fn entry_of(
-+        &self,
-+        result: ClipboardData,
-+        image_entries: &[(Atom, ImageFormat)],
-+    ) -> Result<ClipboardEntry> {
-         log::trace!(
-             "read clipboard as format {:?}",
-             self.inner.atom_name(result.format)
-         );
- 
-         for (format_atom, image_format) in image_entries {
--            if result.format == format_atom {
-+            if result.format == *format_atom {
-                 let bytes = result.bytes;
-                 let id = hash(&bytes);
--                return Ok(ClipboardItem::new_image(&Image {
-+                return Ok(ClipboardEntry::Image(Image {
-                     id,
--                    format: image_format,
-+                    format: *image_format,
-                     bytes,
-                 }));
-             }
-         }
- 
--        let text = if result.format == self.inner.atoms.STRING {
-+        let text = self.text_of(result)?;
-+        Ok(ClipboardEntry::String(ClipboardString::new(text)))
++        Ok(None)
 +    }
 +
-+    fn text_of(&self, data: ClipboardData) -> Result<String> {
-+        if data.format == self.inner.atoms.STRING {
-             // ISO Latin-1
-             // See: https://stackoverflow.com/questions/28169745/what-are-the-options-to-convert-iso-8859-1-latin-1-to-a-string-utf-8
--            result.bytes.into_iter().map(|c| c as char).collect()
-+            Ok(data.bytes.into_iter().map(|c| c as char).collect())
-         } else {
--            String::from_utf8(result.bytes).map_err(|_| Error::ConversionFailure)?
--        };
--        Ok(ClipboardItem::new_string(text))
-+            String::from_utf8(data.bytes).map_err(|_| Error::ConversionFailure)
++    fn ask(&self, reading: &Reading, format: Atom) -> Result<ClipboardData, Missed> {
++        let patience = Patience {
++            silence: LONG_TIMEOUT_DUR,
++            longest: LONGEST_ANSWER,
++        };
++        let selection = ClipboardKind::Clipboard;
++        self.inner.convert(&reading.0, selection, format, patience)
++    }
++
++    fn entry_of(&self, data: ClipboardData) -> Option<ClipboardEntry> {
++        let format =
++            ImageFormat::iter().find(|format| self.image_format_atom(*format) == data.format);
++        if let Some(format) = format {
++            let id = hash(&data.bytes);
++            return Some(ClipboardEntry::Image(Image {
++                format,
++                bytes: data.bytes,
++                id,
++            }));
 +        }
++        let text = if data.format == self.inner.atoms.STRING {
++            // ISO Latin-1, as in `get_any`.
++            data.bytes.into_iter().map(|c| c as char).collect()
++        } else {
++            String::from_utf8(data.bytes).ok()?
++        };
++        Some(ClipboardEntry::String(ClipboardString::new(text)))
++    }
++
+     pub fn is_owner(&self, selection: ClipboardKind) -> bool {
+         self.inner.is_owner(selection).unwrap_or(false)
+     }
+diff --git a/crates/gpui_windows/src/clipboard.rs b/crates/gpui_windows/src/clipboard.rs
+index 11eb2a8..083ec30 100644
+--- a/crates/gpui_windows/src/clipboard.rs
++++ b/crates/gpui_windows/src/clipboard.rs
+@@ -19,7 +19,8 @@ use windows::Win32::{
+ use windows::core::{Owned, PCWSTR};
+ 
+ use gpui::{
+-    ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat, hash,
++    ClipboardEntry, ClipboardItem, ClipboardReadError, ClipboardString, ExternalPaths, Image,
++    ImageFormat, hash,
+ };
+ 
+ const DRAGDROP_GET_FILES_COUNT: u32 = 0xFFFFFFFF;
+@@ -90,8 +91,30 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) {
+ }
+ 
+ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
+-    let _clip = ClipboardGuard::open()?;
++    read_entries().ok()?.item
++}
++
++/// The clipboard for a paste that takes files, or with `all` everything that is in it.
++pub(crate) fn read_offer(all: bool) -> Result<Option<ClipboardItem>, ClipboardReadError> {
++    let read = read_entries()?;
++    if read.missed_files || (all || read.item.is_none()) && read.missed {
++        return Err(ClipboardReadError::Incomplete);
++    }
++    Ok(read.item)
++}
++
++struct Entries {
++    item: Option<ClipboardItem>,
++    /// The clipboard has files that could not be read, all of them or some.
++    missed_files: bool,
++    /// The same of any kind.
++    missed: bool,
++}
++
++fn read_entries() -> Result<Entries, ClipboardReadError> {
++    let _clip = ClipboardGuard::open().ok_or(ClipboardReadError::Incomplete)?;
+ 
++    let (mut text, mut image, mut files) = (false, false, false);
+     let mut entries = Vec::new();
+     let mut have_text = false;
+     let mut have_image = false;
+@@ -102,6 +125,9 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
+     for _ in 0..count {
+         format = unsafe { EnumClipboardFormats(format) };
+ 
++        text |= format == CF_UNICODETEXT.0 as u32;
++        image |= is_image_format(format);
++        files |= format == CF_HDROP.0 as u32;
+         if !have_text && format == CF_UNICODETEXT.0 as u32 {
+             if let Some(entry) = read_string() {
+                 entries.push(entry);
+@@ -122,9 +148,13 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
+ 
+     if entries.is_empty() {
+         log_unsupported_clipboard_formats();
+-        return None;
+     }
+-    Some(ClipboardItem { entries })
++    let missed_files = files && !have_files;
++    Ok(Entries {
++        item: (!entries.is_empty()).then_some(ClipboardItem { entries }),
++        missed_files,
++        missed: missed_files || text && !have_text || image && !have_image,
++    })
+ }
+ 
+ pub(crate) fn with_file_names<F>(hdrop: HDROP, mut f: F)
+@@ -269,6 +299,10 @@ fn read_files() -> Option<ClipboardEntry> {
+     let hdrop = HDROP(locked.ptr as *mut _);
+     let mut filenames = Vec::new();
+     with_file_names(hdrop, |name| filenames.push(std::path::PathBuf::from(name)));
++    let count = unsafe { DragQueryFileW(hdrop, DRAGDROP_GET_FILES_COUNT, None) } as usize;
++    if filenames.is_empty() || filenames.len() != count {
++        return None;
++    }
+     Some(ClipboardEntry::ExternalPaths(ExternalPaths(
+         filenames.into(),
+     )))
+diff --git a/crates/gpui_windows/src/platform.rs b/crates/gpui_windows/src/platform.rs
+index 8418565..ccbb3af 100644
+--- a/crates/gpui_windows/src/platform.rs
++++ b/crates/gpui_windows/src/platform.rs
+@@ -1113,6 +1113,18 @@ impl Platform for WindowsPlatform {
+         read_from_clipboard()
      }
  
-     pub fn is_owner(&self, selection: ClipboardKind) -> bool {
++    fn read_files_from_clipboard_async(
++        &self,
++    ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
++        Task::ready(read_offer(false))
++    }
++
++    fn read_all_from_clipboard_async(
++        &self,
++    ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
++        Task::ready(read_offer(true))
++    }
++
+     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
+         // CredWriteW rejects larger blobs with the opaque RPC error
+         // 0x800706F7 "The stub received bad data", so fail with a clear

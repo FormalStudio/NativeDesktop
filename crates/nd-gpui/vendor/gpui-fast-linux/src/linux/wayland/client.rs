@@ -101,9 +101,7 @@ use crate::linux::{
     DOUBLE_CLICK_INTERVAL, Deadline, LinuxCommon, LinuxKeyboardLayout, SCROLL_LINES,
     capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state, is_within_click_distance,
     keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
-    open_uri_internal,
-    platform::{SelectionRead, file_of_url},
-    read_fd_until, reveal_path_internal,
+    open_uri_internal, platform::file_of_url, read_fd_until, reveal_path_internal,
     wayland::{
         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
         cursor::Cursor,
@@ -2095,10 +2093,26 @@ impl WaylandConnection {
     /// on this thread.
     pub(crate) fn read_selection_async(
         &self,
-        read: SelectionRead,
+        primary: bool,
         executor: &gpui::BackgroundExecutor,
     ) -> gpui::Task<Option<gpui::ClipboardItem>> {
-        self.0.borrow_mut().clipboard.read_async(read, executor)
+        self.0
+            .borrow_mut()
+            .clipboard
+            .read_async(primary, executor)
+    }
+
+    /// Reads the files of the clipboard, or with `all` everything that is in it, without blocking
+    /// on its owner.
+    pub(crate) fn read_offer_async(
+        &self,
+        all: bool,
+        executor: &gpui::BackgroundExecutor,
+    ) -> gpui::Task<Result<Option<gpui::ClipboardItem>, gpui::ClipboardReadError>> {
+        self.0
+            .borrow_mut()
+            .clipboard
+            .read_offer_async(all, executor)
     }
 
     pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {

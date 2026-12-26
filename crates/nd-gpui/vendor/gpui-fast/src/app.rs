@@ -1895,8 +1895,17 @@ impl App {
         self.platform.read_from_clipboard_async()
     }
 
-    /// Reads all the kinds of data one copy put on the clipboard: its files, its text and its
-    /// picture. [`App::read_from_clipboard_async`] leaves out what a paste does not take.
+    /// Reads the clipboard for a paste that takes files: the files of the copy when it has some, and
+    /// else what [`App::read_from_clipboard_async`] gives. One of its files that cannot be read is
+    /// [`ClipboardReadError::Incomplete`].
+    pub fn read_files_from_clipboard_async(
+        &self,
+    ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
+        self.platform.read_files_from_clipboard_async()
+    }
+
+    /// Reads all that one copy put on the clipboard: its files, its text and its picture. When one
+    /// of them cannot be read it is [`ClipboardReadError::Incomplete`].
     pub fn read_all_from_clipboard_async(
         &self,
     ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {

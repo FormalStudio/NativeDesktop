@@ -38,7 +38,6 @@ struct Gallery {
     emoji_requests: u64,
     /// The area is a message's, which takes files and pictures.
     message: bool,
-    submits: u64,
     combo: SharedString,
     nd: SharedString,
     check: bool,
@@ -68,7 +67,6 @@ impl Gallery {
             area: "First line\nSecond line".into(),
             emoji_requests: 0,
             message: false,
-            submits: 0,
             combo: "".into(),
             nd: "".into(),
             check: false,
@@ -148,7 +146,6 @@ impl Render for Gallery {
                     .child(
                         text_area("area")
                             .emoji_picker(self.emoji_requests)
-                            .submit_request(self.submits)
                             .when(self.message, |area| {
                                 area.submit_on_return()
                                     .accepts_media()
@@ -813,15 +810,10 @@ mod forms {
             rig.keys(&["x"]);
             rig.take();
             copied_kinds(&mut rig, Some(files), None, false);
-            let (entity, window) = (rig.view.borrow().clone().expect("view"), rig.window);
+            let window = rig.window;
             rig.cx.update(|cx| {
                 rig.host.update(cx, |app| app.synthesize(window, &key(PASTE)).expect("posted"));
-                rig.host.update(cx, |app| {
-                    entity.update(app, |g, cx| {
-                        g.submits += 1;
-                        cx.notify();
-                    })
-                });
+                rig.host.update(cx, |app| app.submit_id(window, "area"));
                 rig.host.draw(cx);
             });
             rig.settle();
@@ -829,7 +821,8 @@ mod forms {
         }
         let mut rig = message();
         rig.keys(&["x"]);
-        change(&mut rig, |g| g.submits += 1);
+        rig.cx.update(|cx| rig.host.update(cx, |app| app.submit_id(rig.window, "area")));
+        rig.settle();
         assert_eq!(rig.take(), ["area:x", "sent:x"], "at once without a paste");
     }
 
