@@ -3,20 +3,35 @@ use std::fs::File;
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crash_handler::{CrashContext, CrashEventResult, CrashHandler, ExceptionCode};
 use minidump_writer::minidump_writer::MinidumpWriter;
 use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Pipes::PeekNamedPipe;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, INFINITE, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_DUP_HANDLE, PROCESS_SYNCHRONIZE,
     WaitForSingleObject,
 };
 
+use super::left_after;
+
 /// One end of the two pipes between the app and its helper.
 pub struct Line {
     from: File,
     to: File,
+    /// A request went without its answer, which could still come and be taken for the next one's.
+    lost: AtomicBool,
+}
+
+/// Between two looks for an answer: a pipe's handle cannot be waited for with a limit.
+const PAUSE: Duration = Duration::from_millis(10);
+
+/// The app's end for one request, which has to be over when nothing is `left`.
+pub struct Held<'a> {
+    line: &'a Line,
+    left: Duration,
 }
 
 /// The helper's end, in the app. It has to stay open until the helper answered for the first
@@ -31,7 +46,7 @@ impl Line {
     pub fn pair() -> io::Result<(Self, Theirs)> {
         let (requests, to) = io::pipe()?;
         let (from, answers) = io::pipe()?;
-        Ok((Self { from: file(from), to: file(to) }, Theirs { requests, answers }))
+        Ok((Self { from: file(from), to: file(to), lost: AtomicBool::new(false) }, Theirs { requests, answers }))
     }
 
     /// The end that [`Theirs::hand_over`] named to this process.
@@ -48,12 +63,15 @@ impl Line {
             }
         };
         let (requests, answers) = name.to_str().and_then(|n| n.split_once(':')).ok_or(io::ErrorKind::InvalidInput)?;
-        Ok(Self { from: copy(requests)?, to: copy(answers)? })
+        Ok(Self { from: copy(requests)?, to: copy(answers)?, lost: AtomicBool::new(false) })
     }
 
-    /// This end for a request, which has no limit here: a pipe's handle cannot wait with one.
-    pub fn hold(&self, _limit: Duration) -> io::Result<&Self> {
-        Ok(self)
+    /// This end for a request that has to be over in `limit`.
+    pub fn hold(&self, limit: Duration) -> io::Result<Held<'_>> {
+        if self.lost.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        Ok(Held { line: self, left: limit })
     }
 }
 
@@ -75,6 +93,38 @@ impl Read for &Line {
 impl Write for &Line {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         (&self.to).write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Read for Held<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let start = Instant::now();
+            let mut ready = 0;
+            // SAFETY: fills a number on this stack. Fails once the helper is gone.
+            unsafe { PeekNamedPipe(raw(&self.line.from), None, 0, None, Some(&mut ready), None)? };
+            if ready > 0 {
+                return (&self.line.from).read(buf);
+            }
+            if self.left.is_zero() {
+                self.line.lost.store(true, Ordering::Release);
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(PAUSE);
+            self.left = left_after(self.left, start);
+        }
+    }
+}
+
+/// Does not wait: a request is shorter than the pipe's buffer of 4 KiB, which is empty when it
+/// starts, as every earlier one was answered.
+impl Write for Held<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&self.line.to).write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {

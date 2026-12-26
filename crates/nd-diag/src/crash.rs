@@ -17,7 +17,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crash_handler::{CrashContext, CrashEventResult, CrashHandler};
 use serde_json::json;
@@ -43,8 +43,11 @@ pub const ARG: &str = "--nd-crash-handler";
 pub const SNAPSHOT: &str = ".snapshot.json";
 /// How long the helper may take to be ready. What the app's `main` does first may hold it up.
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long the helper may take for a dump. A silent one must not keep a crashed app from ending.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long the helper may be silent after a request, which must not keep a crashed app from
+/// ending. It counts while the app runs: a dump on Linux and Windows holds every thread of it.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+/// The most one look for the answer counts for. A longer one was held up by the dump.
+const LOOK: Duration = Duration::from_millis(100);
 /// Exit status after a native crash was dumped. The process exits itself rather than letting
 /// the OS crash reporter take over and show its dialog.
 const CRASH_EXIT: i32 = 70;
@@ -123,7 +126,8 @@ impl CrashClient {
                     }
                     // Nobody took the crash, so the system gets it.
                     #[cfg(target_os = "macos")]
-                    sys::end_if_aborted(cx);
+                    sys::end_by_signal(cx);
+                    #[cfg(not(target_os = "macos"))]
                     return CrashEventResult::Handled(false);
                 }
                 let dir = next.lock().unwrap_or_else(|e| e.into_inner());
@@ -143,6 +147,11 @@ impl CrashClient {
         *self.target.lock().unwrap_or_else(|e| e.into_inner()) = None;
         dumped
     }
+}
+
+/// What is left of a request's limit after a look for its answer that began at `start`.
+fn left_after(left: Duration, start: Instant) -> Duration {
+    left.saturating_sub(start.elapsed().min(LOOK))
 }
 
 /// Gives `line` back once the helper has said that it is ready.

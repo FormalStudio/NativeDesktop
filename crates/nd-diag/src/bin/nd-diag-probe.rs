@@ -33,7 +33,8 @@ fn main() {
 }
 
 fn report(diag: &nd_diag::Diag) -> bool {
-    diag.report_issue("is it up").expect("a report").join("minidump.dmp").exists()
+    let bundle = diag.report_issue("is it up").expect("a report");
+    bundle.join("minidump.dmp").exists() && !bundle.join("minidump-error.txt").exists()
 }
 
 fn begin(what: &str) {
@@ -125,6 +126,13 @@ fn act(diag: &nd_diag::Diag, what: &str) {
     match what {
         "crash" => crash(),
         "report" => println!("{}", report(diag)),
+        // A dump of so many takes long enough to be caught at it.
+        "threads" => {
+            for _ in 0..400 {
+                std::thread::spawn(std::thread::park);
+            }
+            println!("done");
+        }
         // A copy of this process that runs no other program keeps every descriptor open.
         #[cfg(unix)]
         "fork" => match unsafe { libc::fork() } {

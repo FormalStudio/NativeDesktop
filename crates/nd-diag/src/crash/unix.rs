@@ -7,8 +7,10 @@ use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use super::{LOOK, left_after};
+
 /// How often a helper that the system tells nothing of its app looks for it.
-const LOOK: Duration = Duration::from_secs(5);
+const LOOK_FOR_APP: Duration = Duration::from_secs(5);
 
 /// A dead peer is an error to who writes, not a `SIGPIPE`, whose default action ends the process.
 #[cfg(target_os = "linux")]
@@ -27,11 +29,11 @@ pub struct Line {
 type Identity = (libc::dev_t, libc::ino_t, bool);
 
 /// The app's end for one request, in a signal handler: what it does is system calls that neither
-/// block for longer than `until` nor allocate.
+/// block for longer than `left` nor allocate.
 pub struct Held {
     fd: RawFd,
     is_copy: bool,
-    until: Instant,
+    left: Duration,
 }
 
 /// The helper's end, in the app.
@@ -79,9 +81,15 @@ impl Line {
         let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
         // An app that has no descriptor to spare can still use the one there is.
         let is_copy = copy >= 0;
-        let held = Held { fd: if is_copy { copy } else { fd }, is_copy, until: Instant::now() + limit };
+        let held = Held { fd: if is_copy { copy } else { fd }, is_copy, left: limit };
         if identity(held.fd)? != self.identity {
             return Err(io::ErrorKind::NotConnected.into());
+        }
+        // `poll` calls a socket ready that has room for less than there is to send, and macOS takes
+        // no `MSG_DONTWAIT` for that. The helper's end keeps blocking.
+        // SAFETY: takes no pointer.
+        if unsafe { libc::fcntl(held.fd, libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error());
         }
         Ok(held)
     }
@@ -167,14 +175,18 @@ impl Write for &Line {
 impl Held {
     /// Waits until the socket is ready for `events`. When the time is up the line ends for good: an
     /// answer that came later would be taken for the next request's.
-    fn wait(&self, events: libc::c_short) -> io::Result<()> {
+    fn wait(&mut self, events: libc::c_short) -> io::Result<()> {
         let mut poll = libc::pollfd { fd: self.fd, events, revents: 0 };
         loop {
-            let left = self.until.saturating_duration_since(Instant::now()).as_millis();
+            let start = Instant::now();
             // SAFETY: one pollfd on this stack.
-            let ready = unsafe { libc::poll(&mut poll, 1, left.min(libc::c_int::MAX as u128) as libc::c_int) };
+            let ready = unsafe { libc::poll(&mut poll, 1, self.left.min(LOOK).as_millis() as libc::c_int) };
+            self.left = left_after(self.left, start);
             if ready > 0 {
                 return Ok(());
+            }
+            if ready == 0 && !self.left.is_zero() {
+                continue;
             }
             if ready == 0 {
                 // SAFETY: takes no pointer.
@@ -189,10 +201,10 @@ impl Held {
     }
 
     /// What `call` moved, called again for as long as the socket is not ready after all.
-    fn once(&self, events: libc::c_short, call: impl Fn() -> isize) -> io::Result<usize> {
+    fn once(&mut self, events: libc::c_short, call: impl Fn(RawFd) -> isize) -> io::Result<usize> {
         loop {
             self.wait(events)?;
-            let moved = call();
+            let moved = call(self.fd);
             if moved >= 0 {
                 return Ok(moved as usize);
             }
@@ -208,15 +220,14 @@ impl Read for Held {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let (to, len) = (buf.as_mut_ptr(), buf.len());
         // SAFETY: fills `buf` alone.
-        self.once(libc::POLLIN, || unsafe { libc::recv(self.fd, to.cast(), len, libc::MSG_DONTWAIT) })
+        self.once(libc::POLLIN, |fd| unsafe { libc::recv(fd, to.cast(), len, 0) })
     }
 }
 
 impl Write for Held {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let flags = SEND | libc::MSG_DONTWAIT;
         // SAFETY: reads `buf` alone.
-        self.once(libc::POLLOUT, || unsafe { libc::send(self.fd, buf.as_ptr().cast(), buf.len(), flags) })
+        self.once(libc::POLLOUT, |fd| unsafe { libc::send(fd, buf.as_ptr().cast(), buf.len(), SEND) })
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -242,6 +253,46 @@ pub fn is_orphan_of(app: u32) -> bool {
 /// Waits for the app's end by looking for it.
 pub fn look_for_exit(app: u32) {
     while !is_orphan_of(app) {
-        std::thread::sleep(LOOK);
+        std::thread::sleep(LOOK_FOR_APP);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line() -> (Line, UnixStream) {
+        let (line, theirs) = Line::pair().expect("a line");
+        let theirs = UnixStream::from(theirs.0);
+        theirs.set_read_timeout(Some(Duration::from_secs(5))).expect("a limit");
+        (line, theirs)
+    }
+
+    #[test]
+    fn a_request_stays_on_the_line_when_its_number_changes_hands() {
+        let (line, mut theirs) = line();
+        let (stranger, mut heard) = UnixStream::pair().expect("sockets");
+        let mut held = line.hold(Duration::from_secs(5)).expect("the line");
+        // SAFETY: takes no pointer, and both are open.
+        assert!(unsafe { libc::dup2(stranger.as_raw_fd(), line.socket.as_raw_fd()) } >= 0);
+        held.write_all(b"a").expect("room");
+        let mut said = [0];
+        theirs.read_exact(&mut said).expect("the request");
+        assert_eq!(&said, b"a");
+        drop((line, stranger));
+        let mut said = Vec::new();
+        heard.read_to_end(&mut said).expect("the stranger's end");
+        assert_eq!(said, b"");
+    }
+
+    #[test]
+    fn a_request_nobody_takes_ends_at_its_limit() {
+        let (line, _theirs) = line();
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut held = line.hold(Duration::from_millis(200)).expect("the line");
+            let _ = tell.send(held.write_all(&vec![0; 8 << 20]).map_err(|e| e.kind()));
+        });
+        assert_eq!(told.recv_timeout(Duration::from_secs(10)), Ok(Err(io::ErrorKind::TimedOut)));
     }
 }

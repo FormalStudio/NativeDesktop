@@ -5387,6 +5387,7 @@ dependencies = [
  "crash-handler",
  "libc",
  "logroller",
+ "mach2",
  "minidump-writer",
  "nd-core",
  "serde",

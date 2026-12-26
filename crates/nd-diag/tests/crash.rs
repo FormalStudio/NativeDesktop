@@ -315,7 +315,8 @@ mod gate_m1 {
             assert!(connections.len() > 40, "{}", connections.len());
             for mut connection in connections {
                 connection.set_nonblocking(false).expect("a wait");
-                connection.set_read_timeout(Some(Duration::from_secs(5))).expect("a limit");
+                // macOS refuses a limit on a connection whose other end is gone, which needs none.
+                let _ = connection.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut said = Vec::new();
                 connection.read_to_end(&mut said).expect("its end");
                 assert_eq!(said, b"");
@@ -428,7 +429,7 @@ mod gate_m1 {
     #[test]
     fn a_crash_gives_a_silent_helper_up() {
         with_a_silent_helper(&mut Probe::start(), |probe| {
-            probe.assert_crash_is_the_systems(Duration::from_secs(45));
+            probe.assert_crash_is_the_systems(Duration::from_secs(25));
         });
     }
 
@@ -442,6 +443,148 @@ mod gate_m1 {
             assert_eq!(probe.line(), "false", "a report without a dump");
         });
         probe.assert_helper_ends();
+        probe.tell("report");
+        assert_eq!(probe.line(), "false", "a report without a dump");
+    }
+
+    /// The helper's child that writes a dump of the app, which stands still.
+    #[cfg(target_os = "linux")]
+    struct MidDump {
+        helper: libc::pid_t,
+        writer: libc::pid_t,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl MidDump {
+        /// Stops the writer of a report's dump before the dump is done, before or after it began
+        /// the file.
+        fn stop(probe: &mut Probe, has_begun: bool) -> Self {
+            probe.tell("threads");
+            assert_eq!(probe.line(), "done");
+            let helper = probe.helper().expect("a helper") as libc::pid_t;
+            let children = format!("/proc/{helper}/task/{helper}/children");
+            for _ in 0..100 {
+                let before = probe.bundles("-report");
+                let is_begun = |probe: &Probe| {
+                    let reports = probe.bundles("-report").into_iter().filter(|b| !before.contains(b));
+                    reports.map(|b| b.join("minidump.dmp")).any(|d| fs::metadata(d).is_ok_and(|d| d.len() > 0))
+                };
+                probe.tell("report");
+                let start = Instant::now();
+                let writer = loop {
+                    let children = fs::read_to_string(&children).expect("the helper's children");
+                    if let Some(writer) = children.split_whitespace().next() {
+                        break Some(writer.parse::<libc::pid_t>().expect("a number"));
+                    }
+                    // It came and went while this test was not running.
+                    if start.elapsed() > Duration::from_secs(1) {
+                        break None;
+                    }
+                };
+                let Some(writer) = writer else {
+                    probe.line();
+                    continue;
+                };
+                let state = || fs::read_to_string(format!("/proc/{writer}/stat")).unwrap_or_default();
+                while has_begun && !is_begun(probe) && !state().is_empty() {}
+                // SAFETY: takes no pointer. The number was the writer's a moment ago.
+                unsafe { libc::kill(writer, libc::SIGSTOP) };
+                std::thread::sleep(Duration::from_millis(20));
+                if state().contains(") T ") && probe.stands_still() && is_begun(probe) == has_begun {
+                    return Self { helper, writer };
+                }
+                // Also when it has yet to act on the signal, which would stop it later.
+                if !state().is_empty() {
+                    // SAFETY: takes no pointer. The helper waits for its writer before it answers.
+                    unsafe { libc::kill(writer, libc::SIGCONT) };
+                }
+                probe.line();
+            }
+            panic!("every dump was done too soon");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Probe {
+        /// Stopped or traced.
+        fn stands_still(&self) -> bool {
+            let stat = fs::read_to_string(format!("/proc/{}/stat", self.app.id())).expect("the app");
+            stat.contains(") T ") || stat.contains(") t ")
+        }
+
+        fn assert_goes_on(&self) {
+            let start = Instant::now();
+            while self.stands_still() {
+                assert!(start.elapsed() < Duration::from_secs(10), "the app stands still");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_killed_writer_lets_the_app_go_on() {
+        let mut probe = Probe::start();
+        let dump = MidDump::stop(&mut probe, false);
+        // SAFETY: takes no pointer. The writer is stopped.
+        unsafe { libc::kill(dump.writer, libc::SIGKILL) };
+        probe.assert_goes_on();
+        assert_eq!(probe.line(), "false", "a report without a dump");
+        probe.tell("report");
+        assert_eq!(probe.line(), "true", "the helper is there for the next");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stuck_writer_is_given_up() {
+        let mut probe = Probe::start();
+        MidDump::stop(&mut probe, false);
+        assert_eq!(probe.line(), "false", "a report without a dump");
+        probe.tell("report");
+        assert_eq!(probe.line(), "true", "the helper is there for the next");
+    }
+
+    /// Longer than the app waits for a helper that does nothing.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_slow_dump_is_waited_for() {
+        let mut probe = Probe::start();
+        let dump = MidDump::stop(&mut probe, false);
+        std::thread::sleep(Duration::from_secs(12));
+        // SAFETY: takes no pointer. The helper has not waited for the writer, which is stopped.
+        unsafe { libc::kill(dump.writer, libc::SIGCONT) };
+        assert_eq!(probe.line(), "true");
+        probe.tell("report");
+        assert_eq!(probe.line(), "true", "the line is there for the next");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dump_outlives_its_helper() {
+        let mut probe = Probe::start();
+        let dump = MidDump::stop(&mut probe, false);
+        // SAFETY: takes no pointer. The writer is stopped.
+        unsafe {
+            libc::kill(dump.helper, libc::SIGKILL);
+            libc::kill(dump.writer, libc::SIGCONT);
+        }
+        probe.assert_goes_on();
+        assert_eq!(probe.line(), "true");
+    }
+
+    /// Nobody is left to resume the app then but the kernel.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_app_goes_on_when_the_helper_and_its_writer_are_killed() {
+        let mut probe = Probe::start();
+        let dump = MidDump::stop(&mut probe, true);
+        // SAFETY: takes no pointer. The writer is stopped.
+        unsafe {
+            libc::kill(dump.helper, libc::SIGKILL);
+            libc::kill(dump.writer, libc::SIGKILL);
+        }
+        probe.assert_goes_on();
+        probe.line();
         probe.tell("report");
         assert_eq!(probe.line(), "false", "a report without a dump");
     }

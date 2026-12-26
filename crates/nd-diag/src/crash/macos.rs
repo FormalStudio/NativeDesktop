@@ -5,6 +5,16 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Duration;
 
 use crash_handler::{CrashContext, CrashHandler};
+use mach2::exception_types::*;
+use mach2::kern_return::{KERN_INVALID_ADDRESS, KERN_SUCCESS, kern_return_t};
+use mach2::mach_port::mach_port_deallocate;
+use mach2::mach_types::ipc_space_t;
+use mach2::message::mach_msg_type_number_t;
+use mach2::port::{MACH_PORT_NULL, MACH_PORT_RIGHT_SEND_ONCE, mach_port_name_t};
+use mach2::task::task_set_exception_ports;
+use mach2::thread_act::thread_resume;
+use mach2::thread_status::THREAD_STATE_NONE;
+use mach2::traps::mach_task_self;
 use minidump_writer::crash_context::ipc;
 use minidump_writer::minidump_writer::MinidumpWriter;
 
@@ -15,9 +25,6 @@ use super::unix::{is_orphan_of, look_for_exit};
 /// once.
 const HANDOVER: Duration = Duration::from_secs(5);
 
-/// `EXC_SOFTWARE` of `mach/exception_types.h`, which crash-handler gives a `SIGABRT`.
-const EXC_SOFTWARE: u32 = 5;
-
 /// crash-handler gives every exception, and a `SIGABRT` of any origin, what caused it.
 pub fn is_real_crash(cx: &CrashContext) -> bool {
     cx.exception.is_some()
@@ -27,16 +34,80 @@ pub fn simulate(handler: &CrashHandler) -> bool {
     handler.simulate_exception(None)
 }
 
-/// Ends the app after a `SIGABRT` nobody dumped. crash-handler's handler for it only returns, which
-/// `abort()` copes with, but an app that was sent the signal would go on.
-pub fn end_if_aborted(cx: &CrashContext) {
-    if cx.exception.as_ref().is_some_and(|e| e.kind == EXC_SOFTWARE && e.subcode == Some(libc::SIGABRT as u64)) {
-        // SAFETY: takes no pointer. The thread that got the signal blocks it, and this one does not.
-        unsafe {
-            libc::signal(libc::SIGABRT, libc::SIG_DFL);
-            libc::kill(libc::getpid(), libc::SIGABRT);
+/// Ends the app by the signal of its crash, with every other thread suspended. Going back to
+/// crash-handler would have it drop its handler: that waits for a lock and frees memory that one of
+/// them may be busy with, and closes the line's number, which may be something else's by now.
+pub fn end_by_signal(cx: &CrashContext) -> ! {
+    let kind = cx.exception.as_ref().map_or(EXC_SOFTWARE, |e| e.kind);
+    let signal = match kind {
+        EXC_BAD_ACCESS if cx.exception.as_ref().is_some_and(|e| e.code == KERN_INVALID_ADDRESS as u64) => libc::SIGSEGV,
+        EXC_BAD_ACCESS => libc::SIGBUS,
+        EXC_BAD_INSTRUCTION => libc::SIGILL,
+        EXC_ARITHMETIC => libc::SIGFPE,
+        EXC_BREAKPOINT => libc::SIGTRAP,
+        _ => libc::SIGABRT,
+    };
+    // SAFETY: system calls on what is on this stack. `raise` signals this very thread.
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        // A `SIGABRT` came to a handler of crash-handler's and not as an exception.
+        if kind != EXC_SOFTWARE {
+            give_back(cx);
+            libc::sleep(1);
         }
+        let mut set = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, signal);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+        libc::raise(signal);
+        libc::_exit(128 + signal)
     }
+}
+
+/// Hands the exception to the system, whose crash report then has the thread and the address that
+/// crashed. The kernel holds that thread until it is answered, and goes on to the next handler when
+/// the right to answer is dropped. crash-handler keeps the right's name to itself, so all rights of
+/// its kind go, in an app that ends now.
+///
+/// # Safety
+/// The app ends right after.
+unsafe fn give_back(cx: &CrashContext) {
+    let mask = EXC_MASK_BAD_ACCESS
+        | EXC_MASK_BAD_INSTRUCTION
+        | EXC_MASK_ARITHMETIC
+        | EXC_MASK_BREAKPOINT
+        | EXC_MASK_CRASH
+        | EXC_MASK_RESOURCE
+        | EXC_MASK_GUARD;
+    let (mut names, mut types) = (std::ptr::null_mut(), std::ptr::null_mut());
+    let (mut count, mut type_count) = (0, 0);
+    // SAFETY: fills the four on this stack. The kernel maps the two arrays, of `count` numbers each.
+    unsafe {
+        let task = mach_task_self();
+        task_set_exception_ports(task, mask, MACH_PORT_NULL, EXCEPTION_DEFAULT as _, THREAD_STATE_NONE);
+        if mach_port_names(task, &mut names, &mut count, &mut types, &mut type_count) == KERN_SUCCESS {
+            for i in 0..count as usize {
+                if *types.add(i) & MACH_PORT_TYPE_SEND_ONCE != 0 {
+                    mach_port_deallocate(task, *names.add(i));
+                }
+            }
+        }
+        thread_resume(cx.thread);
+    }
+}
+
+/// Of `mach/port.h`.
+const MACH_PORT_TYPE_SEND_ONCE: u32 = 1 << (16 + MACH_PORT_RIGHT_SEND_ONCE);
+
+unsafe extern "C" {
+    /// Of `mach/mach_port.h`.
+    fn mach_port_names(
+        task: ipc_space_t,
+        names: *mut *mut mach_port_name_t,
+        count: *mut mach_msg_type_number_t,
+        types: *mut *mut u32,
+        type_count: *mut mach_msg_type_number_t,
+    ) -> kern_return_t;
 }
 
 fn port_name(app: u32) -> CString {
