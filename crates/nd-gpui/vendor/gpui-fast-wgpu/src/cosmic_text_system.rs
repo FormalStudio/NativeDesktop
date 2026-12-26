@@ -332,6 +332,13 @@ impl PlatformTextSystem for CosmicTextSystem {
     }
 
     fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        Ok(self.glyph_raster_info(params)?.0)
+    }
+
+    fn glyph_raster_info(
+        &self,
+        params: &RenderGlyphParams,
+    ) -> Result<(Bounds<DevicePixels>, gpui::FontSmoothing)> {
         self.0.write().raster_bounds(params)
     }
 
@@ -613,8 +620,11 @@ impl CosmicTextSystemState {
         }
     }
 
-    fn raster_bounds(&mut self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
-        let image = self.render_glyph_image(params)?;
+    fn raster_bounds(
+        &mut self,
+        params: &RenderGlyphParams,
+    ) -> Result<(Bounds<DevicePixels>, gpui::FontSmoothing)> {
+        let (image, smoothing) = self.render_glyph_image(params)?;
         let bounds = Bounds {
             origin: point(image.placement.left.into(), (-image.placement.top).into()),
             size: size(image.placement.width.into(), image.placement.height.into()),
@@ -622,7 +632,7 @@ impl CosmicTextSystemState {
         if !bounds.is_zero() {
             self.pending_glyph_images.insert(params.clone(), image);
         }
-        Ok(bounds)
+        Ok((bounds, smoothing))
     }
 
     #[profiling::function]
@@ -637,7 +647,7 @@ impl CosmicTextSystemState {
 
         let mut image = match self.pending_glyph_images.remove(params) {
             Some(image) => image,
-            None => self.render_glyph_image(params)?,
+            None => self.render_glyph_image(params)?.0,
         };
         let bitmap_size = glyph_bounds.size;
         match image.content {
@@ -663,7 +673,7 @@ impl CosmicTextSystemState {
     fn render_glyph_image(
         &mut self,
         params: &RenderGlyphParams,
-    ) -> Result<swash::scale::image::Image> {
+    ) -> Result<(swash::scale::image::Image, gpui::FontSmoothing)> {
         let loaded_font = &self.loaded_fonts[params.font_id.0];
         let font_ref = loaded_font.font.as_swash();
         let pixel_size = f32::from(params.font_size);
@@ -680,6 +690,7 @@ impl CosmicTextSystemState {
         if self.font_smoothing != gpui::FontSmoothing::Standard
             && !params.is_emoji
             && !loaded_font.is_known_emoji_font
+            && loaded_font.rendering.antialias
             && let Some(face) = self.font_system.db().face(loaded_font.font.id())
         {
             // Bypass system hinting and any system-wide darkener. Only the
@@ -689,9 +700,16 @@ impl CosmicTextSystemState {
                 .hint(false)
                 .normalized_coords(&coords)
                 .build();
-            if let Some(outline) = scaler.scale_outline(params.glyph_id.0.try_into()?) {
+            let glyph = params.glyph_id.0.try_into()?;
+            // Match Render's source order, including mixed outline/bitmap faces.
+            if scaler.has_bitmaps()
+                && let Some(bitmap) = scaler.scale_bitmap(glyph, StrikeWith::ExactSize)
+            {
+                return Ok((bitmap, gpui::FontSmoothing::Standard));
+            }
+            if let Some(outline) = scaler.scale_outline(glyph) {
                 let weight = loaded_font.weight.unwrap_or(face.weight);
-                return Ok(crate::clearstem::render(outline, params, weight.0));
+                return Ok((crate::clearstem::render(outline, params, weight.0), self.font_smoothing));
             }
         }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -713,7 +731,7 @@ impl CosmicTextSystemState {
                 ),
                 loaded_font.rendering,
             ) {
-                std::result::Result::Ok(Some(image)) => return Ok(image),
+                std::result::Result::Ok(Some(image)) => return Ok((image, gpui::FontSmoothing::Standard)),
                 std::result::Result::Ok(None) => {}
                 Err(error) => {
                     if self.freetype_failures.insert(face.id) {
@@ -763,7 +781,7 @@ impl CosmicTextSystemState {
                 *alpha = if *alpha < 128 { 0 } else { 255 };
             }
         }
-        Ok(image)
+        Ok((image, gpui::FontSmoothing::Standard))
     }
 
     /// This is used when cosmic_text has chosen a fallback font instead of using the requested

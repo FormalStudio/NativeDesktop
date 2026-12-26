@@ -1707,6 +1707,14 @@ pub trait PlatformTextSystem: Send + Sync {
     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId>;
     /// Get raster bounds for a glyph.
     fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>>;
+    /// The coverage curve belongs to the rasterized mask. Even one font can
+    /// have both scalable outlines and embedded bitmaps at a particular size.
+    fn glyph_raster_info(
+        &self,
+        params: &RenderGlyphParams,
+    ) -> Result<(Bounds<DevicePixels>, crate::FontSmoothing)> {
+        Ok((self.glyph_raster_bounds(params)?, crate::FontSmoothing::Standard))
+    }
     /// Rasterize a glyph.
     fn rasterize_glyph(
         &self,

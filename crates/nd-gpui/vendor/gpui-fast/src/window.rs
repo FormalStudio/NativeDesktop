@@ -1323,8 +1323,6 @@ pub struct Window {
     pub(crate) sprite_atlas: Arc<dyn PlatformAtlas>,
     pub(crate) text_system: Rc<WindowTextSystem>,
     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
-    #[cfg(target_os = "linux")]
-    pub(crate) font_smoothing: crate::FontSmoothing,
     rem_size: Pixels,
     /// The stack of override values for the window's rem size.
     ///
@@ -2494,8 +2492,6 @@ impl Window {
             sprite_atlas,
             text_system,
             text_rendering_mode: cx.text_rendering_mode.clone(),
-            #[cfg(target_os = "linux")]
-            font_smoothing: cx.font_smoothing,
             rem_size: px(16.),
             rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
@@ -5423,8 +5419,7 @@ impl Window {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn change_smoothing(&mut self, mode: crate::FontSmoothing, keys: &[crate::AtlasKey]) {
-        self.font_smoothing = mode;
+    pub(crate) fn change_smoothing(&mut self, keys: &[crate::AtlasKey]) {
         self.fast_glyph_bounds = Default::default();
         self.fast_layers.layers.clear();
         for key in keys {
@@ -5471,12 +5466,7 @@ impl Window {
             dilation,
         };
 
-        // SVGs use the same monochrome pipeline and leave this word zero.
-        #[cfg(target_os = "linux")]
-        let smoothing = self.font_smoothing as u32;
-        #[cfg(not(target_os = "linux"))]
-        let smoothing = 0;
-        let raster_bounds = self.text_system().raster_bounds(&params)?;
+        let (raster_bounds, smoothing) = self.text_system().raster_bounds(&params)?;
         if !raster_bounds.is_zero() {
             let tile = self
                 .sprite_atlas
@@ -5494,7 +5484,7 @@ impl Window {
             if subpixel_rendering {
                 self.next_frame.scene.insert_primitive(SubpixelSprite {
                     order: 0,
-                    pad: smoothing,
+                    pad: smoothing as u32,
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),
@@ -5504,7 +5494,7 @@ impl Window {
             } else {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
                     order: 0,
-                    pad: smoothing,
+                    pad: smoothing as u32,
                     bounds,
                     content_mask,
                     color: color.opacity(element_opacity),
@@ -5566,7 +5556,7 @@ impl Window {
             dilation: 0,
         };
 
-        let raster_bounds = self.text_system().raster_bounds(&params)?;
+        let (raster_bounds, _) = self.text_system().raster_bounds(&params)?;
         if !raster_bounds.is_zero() {
             let tile = self
                 .sprite_atlas

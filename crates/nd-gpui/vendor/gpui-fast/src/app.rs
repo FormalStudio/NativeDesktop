@@ -1451,7 +1451,7 @@ impl App {
             cx.font_smoothing = mode;
             let keys = cx.text_system.change_smoothing(mode);
             for window in cx.windows.values_mut().flatten() {
-                window.change_smoothing(mode, &keys);
+                window.change_smoothing(&keys);
             }
             cx.refresh_windows();
         });

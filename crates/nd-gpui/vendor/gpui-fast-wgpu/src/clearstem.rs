@@ -102,9 +102,7 @@ mod tests {
     #[test]
     fn clearstem_keeps_the_whole_mask_at_ui_sizes() {
         use swash::{FontRef, scale::ScaleContext};
-        let font =
-            FontRef::from_index(include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"), 0)
-                .unwrap();
+        let font = FontRef::from_index(PLEX, 0).unwrap();
         let mut context = ScaleContext::new();
         for ppem in 8..=48 {
             let mut scaler = context.builder(font).size(ppem as f32).hint(false).build();
@@ -136,18 +134,18 @@ mod tests {
         }
     }
 
-    #[test]
-    fn clearstem_does_not_move_text_or_keep_an_old_mask() -> anyhow::Result<()> {
-        use gpui::{FontSmoothing::*, PlatformTextSystem, px};
+    use gpui::{FontHinting, FontRendering, FontSmoothing, FontSmoothing::*, PlatformTextSystem, px};
+
+    const PLEX: &[u8] = include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
+
+    fn sample(font: &[u8], antialias: bool) -> anyhow::Result<(crate::CosmicTextSystem, RenderGlyphParams)> {
         let text = crate::CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
-        text.add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
-            "../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"
-        ))])?;
+        text.add_fonts(vec![font.to_vec().into()])?;
+        text.set_font_rendering(FontRendering { antialias, hinting: FontHinting::None, ..Default::default() });
         let font_id = text.font_id(&gpui::font("IBM Plex Sans"))?;
-        let glyph_id = text.glyph_for_char(font_id, 'g').unwrap();
         let params = RenderGlyphParams {
             font_id,
-            glyph_id,
+            glyph_id: text.glyph_for_char(font_id, 'g').unwrap(),
             font_size: px(14.),
             scale_factor: 1.5,
             subpixel_rendering: false,
@@ -155,6 +153,106 @@ mod tests {
             is_emoji: false,
             dilation: 0,
         };
+        Ok((text, params))
+    }
+
+    fn rasterized(
+        text: &crate::CosmicTextSystem,
+        params: &RenderGlyphParams,
+        mode: FontSmoothing,
+    ) -> anyhow::Result<(gpui::Bounds<gpui::DevicePixels>, FontSmoothing, Vec<u8>)> {
+        text.set_font_smoothing(mode);
+        let (bounds, curve) = text.glyph_raster_info(params)?;
+        Ok((bounds, curve, text.rasterize_glyph(params, bounds)?.1))
+    }
+
+    #[test]
+    fn clearstem_respects_disabled_antialiasing() -> anyhow::Result<()> {
+        let (text, params) = sample(PLEX, false)?;
+        let standard = rasterized(&text, &params, Standard)?;
+        assert_eq!(standard.1, Standard);
+        assert!(standard.2.iter().all(|&a| a == 0 || a == 255));
+        for mode in [Natural, Oled] {
+            assert_eq!(rasterized(&text, &params, mode)?, standard);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn clearstem_preserves_exact_bitmap_and_its_coverage() -> anyhow::Result<()> {
+        // Add a 2 by 2 grey strike for just 'g' at 21 ppem. Reuse the first two
+        // directory slots (DSIG and GDEF) to keep table tags sorted.
+        let mut font = PLEX.to_vec();
+        let id = swash::FontRef::from_index(&font, 0).unwrap().charmap().map('g').to_be_bytes();
+        let mut eblc = [0u8; 80];
+        eblc[..20].copy_from_slice(&[0, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 56, 0, 0, 0, 24, 0, 0, 0, 1]);
+        for offset in [48, 50, 56, 58] {
+            eblc[offset..offset + 2].copy_from_slice(&id);
+        }
+        eblc[52..56].copy_from_slice(&[21, 21, 8, 1]);
+        // Index format 1, image format 1, small metrics and four alpha bytes.
+        eblc[60..].copy_from_slice(&[0, 0, 0, 8, 0, 1, 0, 1, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 9]);
+        let ebdt = [0, 2, 0, 0, 2, 2, 0, 2, 2, 0, 85, 170, 255];
+        for (slot, tag, data) in [(12, b"EBDT", &ebdt[..]), (28, b"EBLC", &eblc[..])] {
+            let start = font.len() as u32;
+            font[slot..slot + 4].copy_from_slice(tag);
+            font[slot + 8..slot + 12].copy_from_slice(&start.to_be_bytes());
+            font[slot + 12..slot + 16].copy_from_slice(&(data.len() as u32).to_be_bytes());
+            font.extend_from_slice(data);
+            font.resize(font.len().next_multiple_of(4), 0);
+        }
+        let (text, mut params) = sample(&font, true)?;
+        for lcd in [false, true] {
+            params.subpixel_rendering = lcd;
+            let standard = rasterized(&text, &params, Standard)?;
+            assert_eq!(standard.1, Standard);
+            if !lcd {
+                assert_eq!(standard.2, [0, 85, 170, 255]);
+            }
+            for mode in [Natural, Oled] {
+                assert_eq!(rasterized(&text, &params, mode)?, standard);
+            }
+        }
+        params.scale_factor = 1.;
+        assert_eq!(rasterized(&text, &params, Oled)?.1, Oled);
+        params.scale_factor = 1.5;
+        params.glyph_id = text.glyph_for_char(params.font_id, 'h').unwrap();
+        assert_eq!(rasterized(&text, &params, Natural)?.1, Natural);
+        Ok(())
+    }
+
+    #[test]
+    fn clearstem_vertical_phases_follow_freetype() -> anyhow::Result<()> {
+        let (text, mut params) = sample(PLEX, true)?;
+        let mut centre = |mode, phase| -> anyhow::Result<f32> {
+            params.subpixel_variant.y = phase;
+            let (bounds, curve, pixels) = rasterized(&text, &params, mode)?;
+            assert_eq!(curve, mode);
+            let mut ink = 0.;
+            let mut moment = 0.;
+            for (row, line) in pixels.chunks_exact(bounds.size.width.0 as usize).enumerate() {
+                let weight: f32 = line.iter().map(|&a| f32::from(a)).sum();
+                ink += weight;
+                moment += weight * (bounds.origin.y.0 + row as i32) as f32;
+            }
+            Ok(moment / ink)
+        };
+        let standard = centre(Standard, 0)?;
+        let natural = centre(Natural, 0)?;
+        for phase in 1..=3 {
+            let ft = centre(Standard, phase)? - standard;
+            let shift = centre(Natural, phase)? - natural;
+            assert!((ft - f32::from(phase) / 4.).abs() < 0.05, "{phase}: {ft}");
+            assert!((shift - ft).abs() < 0.05, "{phase}: {ft} {shift}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn clearstem_does_not_move_text_or_keep_an_old_mask() -> anyhow::Result<()> {
+        let (text, params) = sample(PLEX, true)?;
+        let font_id = params.font_id;
+        let glyph_id = params.glyph_id;
         let metrics = || -> anyhow::Result<_> {
             let m = text.font_metrics(font_id);
             Ok((m.ascent, m.descent, m.line_gap, text.advance_at_size(font_id, glyph_id, params.font_size)?))
@@ -181,8 +279,8 @@ mod tests {
     #[test]
     fn clearstem_blends_half_coverage_once() -> anyhow::Result<()> {
         use gpui::{
-            AtlasKey, Bounds, ContentMask, FontId, FontSmoothing, GlyphId, MonochromeSprite, PlatformHeadlessRenderer,
-            Quad, Scene, SubpixelSprite, TransformationMatrix, black, point, px, size, white,
+            AtlasKey, Bounds, ContentMask, FontId, GlyphId, MonochromeSprite, PlatformHeadlessRenderer, Quad, Scene,
+            SubpixelSprite, TransformationMatrix, black, point, size, white,
         };
         let mut renderer = crate::WgpuHeadlessRenderer::new()?;
         let atlas = renderer.sprite_atlas();
