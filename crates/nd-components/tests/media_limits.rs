@@ -374,6 +374,104 @@ fn a_file_rewritten_with_its_length_and_time_kept_has_another_stamp() {
     assert!(FileStamp::at(dir.path()).is_some() && FileStamp::at(dir.path().join("none")).is_none());
 }
 
+#[cfg(unix)]
+#[test]
+fn what_is_kept_of_a_file_is_kept_as_the_version_it_is_of() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let path = at("live.png");
+    std::fs::write(at("first"), png(10, 10)).unwrap();
+    std::fs::write(at("second"), png(20, 20)).unwrap();
+    let link = |to: &str| {
+        std::os::unix::fs::symlink(at(to), at("next")).unwrap();
+        std::fs::rename(at("next"), &path).unwrap();
+    };
+    link("first");
+    let p = pipeline();
+    let request = DecodeRequest::at(ImageSource::file(&path), 64., 64., 1., ImageFit::Contain);
+    link("second");
+    assert_eq!(p.intrinsic_size(&request.source), Some((20, 20)));
+    assert_eq!(load(&p, request.clone()).unwrap().source_width, 20);
+    assert!(p.get(&request).is_none() && p.known_size(&request.source).is_none());
+    link("first");
+    assert_eq!(ImageSource::file(&path), request.source);
+    assert_eq!(p.intrinsic_size(&request.source), Some((10, 10)));
+    assert_eq!(load(&p, request).unwrap().source_width, 10);
+}
+
+#[test]
+fn a_limit_holds_for_who_asked_with_it() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.png");
+    std::fs::write(&path, png(10, 10)).unwrap();
+    let of = |most| {
+        let source =
+            ImageSource::File { path: Arc::from(path.as_path()), state: FileState { most, ..FileState::now(&path) } };
+        DecodeRequest::at(source, 64., 64., 1., ImageFit::Contain)
+    };
+    let (any, small) = (of(u64::MAX), of(1));
+    let p = pipeline();
+    assert_eq!(p.intrinsic_size(&small.source), Some((10, 10)));
+    std::fs::write(&path, png(40, 40)).unwrap();
+    assert_eq!(load(&p, any).unwrap().source_width, 40);
+    let error = load(&p, small).unwrap_err();
+    assert!(is_changed(&error), "{error}");
+}
+
+#[test]
+fn a_version_is_the_open_file_and_then_the_same_one_or_none() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let (path, next) = (dir.path().join("a.png"), dir.path().join("b.png"));
+    std::fs::write(&path, png(10, 10)).unwrap();
+    std::fs::write(&next, png(40, 40)).unwrap();
+    let opened = FileState::ANY.open(&path).unwrap();
+    let of = |side: f32| DecodeRequest::at(ImageSource::Opened(opened.version()), side, side, 1., ImageFit::Contain);
+    let (now, later) = (of(64.), of(256.));
+    std::fs::rename(&next, &path).unwrap();
+    let p = pipeline();
+    // Both are read from one open file at a time.
+    let sizes = std::thread::scope(|s| {
+        let all: Vec<_> = (1..9)
+            .map(|n| {
+                s.spawn({
+                    let (p, of) = (&p, of(n as f32 * 64.));
+                    move || load(p, of)
+                })
+            })
+            .collect();
+        all.into_iter().map(|one| one.join().unwrap().unwrap().source_width).collect::<Vec<_>>()
+    });
+    assert_eq!(sizes, [10; 8]);
+    drop(opened);
+    let p = pipeline();
+    let error = load(&p, now).unwrap_err();
+    assert!(is_changed(&error), "{error}");
+    std::fs::remove_file(&path).unwrap();
+    assert!(!is_changed(&load(&p, later).unwrap_err()));
+}
+
+#[test]
+fn the_versions_of_a_file_leave_no_sizes_behind() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.png");
+    let p = pipeline();
+    let mut data = png(10, 10);
+    let mut sources = Vec::new();
+    for _ in 0..64 {
+        data.push(0);
+        std::fs::write(&path, &data).unwrap();
+        let source = ImageSource::file(&path).turned(1);
+        assert_eq!(p.intrinsic_size(&source), Some((10, 10)));
+        sources.push(source);
+    }
+    assert_eq!(sources.iter().filter(|s| p.known_size(s).is_some()).count(), 2);
+    assert!(p.known_size(&sources[63]).is_some());
+}
+
 #[test]
 fn a_file_past_a_gigabyte_is_not_read() {
     let _alone = alone();

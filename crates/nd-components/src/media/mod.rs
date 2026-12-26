@@ -61,7 +61,7 @@ pub use shelf::{
     Shelf, ShelfArrows, ShelfHandle, ShelfKind, ShelfProps, ShelfScroll, ShelfScrolled, scroll_target, shelf,
     snap_offset,
 };
-pub use stamp::{CHANGED, FileStamp, FileState};
+pub use stamp::{FileStamp, FileState, FileVersion, OpenedFile, is_changed};
 pub use transport::{
     NowPlaying, PILL, PillMetrics, PlayerBar, SEEK, SeekBar, SeekBarKind, SeekBarProps, SeekMetrics, SeekModel,
     SeekPhase, Seeked, TransportCommand, TransportLayout, player_bar, seek_bar, volume_icon,

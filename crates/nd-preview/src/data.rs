@@ -2,8 +2,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nd_components::ImageSource;
-use nd_components::media::{FileStamp, FileState};
+use nd_components::media::{FileState, OpenedFile};
+
+use crate::input::Held;
 
 /// A file's contents: on disk, or already in memory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,48 +25,56 @@ impl Data {
             Data::Bytes { .. } => None,
         }
     }
+}
 
-    /// Names the contents as they are now: a file that is written again has another key.
-    pub(crate) fn key(&self) -> String {
-        match self {
-            Data::Path(path) => key_of(path, FileStamp::at(path)),
-            Data::File { path, state } => key_of(path, state.stamp),
-            Data::Bytes { key, .. } => key.clone(),
+/// A file a player can open: the one that was read, for as long as this is kept.
+#[derive(Clone, Debug)]
+pub struct OnDisk {
+    /// Where the file was when it was read.
+    pub path: PathBuf,
+    source: PathBuf,
+    _file: Option<OpenedFile>,
+    _copy: Option<Arc<tempfile::TempPath>>,
+}
+
+impl OnDisk {
+    pub(crate) fn of(held: &Held, name: &str) -> io::Result<Self> {
+        match held {
+            Held::File(file) => Ok(Self {
+                path: file.path().to_path_buf(),
+                source: source_of(file),
+                _file: Some(file.clone()),
+                _copy: None,
+            }),
+            Held::Bytes(bytes) => Self::copy(bytes, name),
         }
     }
 
-    /// The file on disk, for the platform's players: a copy of bytes in memory, private to the
-    /// user and gone once the last clone of it is.
-    pub(crate) fn on_disk(&self, name: &str) -> io::Result<OnDisk> {
-        let bytes = match self {
-            Data::Path(path) | Data::File { path, .. } => return Ok(OnDisk { path: path.clone(), _copy: None }),
-            Data::Bytes { bytes, .. } => bytes,
-        };
-        let extension = std::path::Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or_default();
+    /// A copy of bytes in memory, private to the user and gone once the last clone of it is.
+    fn copy(bytes: &[u8], name: &str) -> io::Result<Self> {
+        let extension = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or_default();
         let suffix = if extension.is_empty() { String::new() } else { format!(".{extension}") };
         let mut file = tempfile::Builder::new().prefix("nd-preview-").suffix(&suffix).tempfile()?;
         file.write_all(bytes)?;
         let copy = file.into_temp_path();
-        Ok(OnDisk { path: copy.to_path_buf(), _copy: Some(Arc::new(copy)) })
+        Ok(Self { path: copy.to_path_buf(), source: copy.to_path_buf(), _file: None, _copy: Some(Arc::new(copy)) })
     }
 
-    /// The picture as the file is now, or in the state it is to be read in.
-    pub fn image(&self) -> ImageSource {
-        match self {
-            Data::Path(path) => ImageSource::file(path),
-            Data::File { path, state } => ImageSource::File { path: Arc::from(path.as_path()), state: *state },
-            Data::Bytes { key, bytes } => ImageSource::bytes(key.clone(), bytes.clone()),
+    /// What a player in this process opens. On Linux that is the file that was read, even with another
+    /// one in its place by now. Elsewhere a player only takes the path.
+    pub fn source(&self) -> &Path {
+        &self.source
+    }
+}
+
+fn source_of(file: &OpenedFile) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd as _;
+        let open = PathBuf::from(format!("/proc/self/fd/{}", file.file().as_raw_fd()));
+        if open.exists() {
+            return open;
         }
     }
-}
-
-fn key_of(path: &Path, stamp: Option<FileStamp>) -> String {
-    format!("{:016x}:{}", stamp.map_or(0, |stamp| stamp.name()), path.display())
-}
-
-/// A file a player can open.
-#[derive(Clone, Debug)]
-pub struct OnDisk {
-    pub path: PathBuf,
-    _copy: Option<Arc<tempfile::TempPath>>,
+    file.path().to_path_buf()
 }

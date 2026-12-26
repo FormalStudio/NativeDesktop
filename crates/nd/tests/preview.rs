@@ -4,7 +4,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nd::components::media::{ImageLoaded, ImageViewProps, VideoProps, ZoomTo};
+use nd::components::media::{
+    DecodeRequest, ImageFailed, ImageFit, ImageLoaded, ImagePipeline, ImageSource, ImageViewProps, VideoProps, ZoomTo,
+};
 use nd::core::WindowId;
 use nd::prelude::gpui::Keystroke;
 use nd::prelude::*;
@@ -344,6 +346,163 @@ fn seen(path: &std::path::Path, most: u64) -> Item {
     Item { content: Content::Ready(Data::File { path: path.to_path_buf(), state }), ..Item::file(path) }
 }
 
+/// Whether `source` is the picture of `item`, in the state the item has it in.
+fn is_of(source: &ImageSource, item: &Item) -> bool {
+    match (source, &item.content) {
+        (ImageSource::Opened(version), Content::Ready(Data::File { path, state })) => {
+            Some(version.stamp()) == state.stamp && **version.path() == **path
+        }
+        _ => false,
+    }
+}
+
+fn read_again(p: &Entity<Preview>, cx: &mut TestApp, items: Vec<Item>) {
+    p.update(cx, |p, cx| p.set_items(items, cx));
+    p.update(cx, |p, cx| p.read_now(cx));
+    cx.run_until_idle();
+}
+
+#[test]
+fn a_lower_limit_holds_for_the_next_read_of_the_same_state() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("a.md");
+    std::fs::write(&path, "a").expect("a file");
+    let mut cx = TestApp::new();
+    let (p, id, heard) = window(&mut cx, vec![seen(&path, u64::MAX)]);
+    p.update(&mut cx, |p, cx| p.set_items([seen(&path, 1)], cx));
+    std::fs::write(&path, "A long replacement").expect("a file");
+    p.update(&mut cx, |p, cx| {
+        p.reload(cx);
+        p.read_now(cx);
+    });
+    cx.run_until_idle();
+    assert!(!text(&mut cx, id).contains("A long replacement"));
+    assert!(matches!(&heard.borrow()[..], [Event::Changed(_)]), "{:?}", heard.borrow());
+}
+
+#[test]
+fn a_state_that_is_gone_is_told_once_and_the_right_one_is_read() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("a.md");
+    std::fs::write(&path, "a").expect("a file");
+    let gone = seen(&path, 1);
+    std::fs::write(&path, "Replacement").expect("a file");
+    let mut cx = TestApp::new();
+    let (p, id, heard) = window(&mut cx, vec![notes("b.md")]);
+    for _ in 0..4 {
+        read_again(&p, &mut cx, vec![notes("b.md"), gone.clone()]);
+    }
+    let changed = [Event::Changed(path.to_string_lossy().into_owned().into())];
+    assert_eq!(*heard.borrow(), changed);
+    read_again(&p, &mut cx, vec![notes("b.md"), seen(&path, 1)]);
+    press(&mut cx, id, "right");
+    assert!(text(&mut cx, id).contains("Replacement"));
+    assert_eq!(heard.borrow().iter().filter(|e| **e == changed[0]).count(), 1);
+}
+
+#[test]
+fn a_film_put_in_the_place_of_another_has_a_player_of_its_own() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let (path, next) = (dir.path().join("a.mp4"), dir.path().join("b.mp4"));
+    let film = b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom";
+    std::fs::write(&path, film).expect("a file");
+    let mut cx = TestApp::new();
+    let (p, _, _) = window(&mut cx, vec![seen(&path, 1)]);
+    let playing = |cx: &TestApp| {
+        let node = cx.backend().find(|_, props| props.downcast_ref::<VideoProps>().is_some())[0];
+        (node, player(cx).source.expect("a source"))
+    };
+    let (node, source) = playing(&cx);
+    std::fs::write(&next, [film.as_slice(), b"more"].concat()).expect("a file");
+    std::fs::rename(&next, &path).expect("replaced");
+    if cfg!(target_os = "linux") {
+        assert_eq!(std::fs::read(&*source).expect("the source"), film, "the player has the one that was read");
+    }
+    read_again(&p, &mut cx, vec![seen(&path, 1)]);
+    assert_ne!(playing(&cx).0, node);
+    if cfg!(target_os = "linux") {
+        assert!(std::fs::read(&*playing(&cx).1).expect("the source").ends_with(b"more"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_back_to_its_first_file_shows_that_again() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let at = |name: &str| dir.path().join(name);
+    let path = at("a.md");
+    std::fs::write(at("first"), "Alpha").expect("a file");
+    std::fs::write(at("second"), "Beta").expect("a file");
+    let link = |to: &str| {
+        std::os::unix::fs::symlink(at(to), at("next")).expect("a link");
+        std::fs::rename(at("next"), &path).expect("replaced");
+    };
+    link("first");
+    let item = seen(&path, 100);
+    link("second");
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, vec![item]);
+    assert!(text(&mut cx, id).contains("Beta"));
+    link("first");
+    read_again(&p, &mut cx, vec![seen(&path, 100)]);
+    let now = text(&mut cx, id);
+    assert!(now.contains("Alpha") && !now.contains("Beta"), "{now}");
+}
+
+#[test]
+fn a_read_has_the_type_of_the_state_it_is_of() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("a.bin");
+    let write = |words: &str| std::fs::write(&path, words).expect("a file");
+    write("Original");
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, vec![seen(&path, 100).mime("text/plain")]);
+    write("In between");
+    p.update(&mut cx, |p, cx| p.set_items([seen(&path, 100).mime("image/png")], cx));
+    write("The last words");
+    p.update(&mut cx, |p, cx| p.set_items([seen(&path, 100).mime("text/plain")], cx));
+    // The timer that waits for the list to settle runs in the host's part of the app.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !text(&mut cx, id).contains("The last words") {
+        assert!(std::time::Instant::now() < end, "{}", text(&mut cx, id));
+        nd::system::run_pending(&mut cx);
+        cx.run_until_idle();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_picture_whose_version_is_gone_is_read_as_it_is_now() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("a.png");
+    let write =
+        |n: usize| std::fs::write(&path, [b"\x89PNG\r\n\x1a\n".as_slice(), &vec![0; n]].concat()).expect("a file");
+    write(1);
+    let mut cx = TestApp::new();
+    let (p, _, heard) = window(&mut cx, vec![seen(&path, 20)]);
+    let view = |cx: &TestApp| cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some())[0];
+    let source = |cx: &TestApp| {
+        let props = cx.backend().props(view(cx)).and_then(|p| p.downcast_ref::<ImageViewProps>()).cloned();
+        props.expect("a picture").source
+    };
+    cx.emit(view(&cx), ImageLoaded { width: 1, height: 1, animated: false });
+    // A larger decode of it finds the file changed.
+    let gone = source(&cx);
+    let fail = |cx: &mut TestApp| {
+        let request = DecodeRequest::at(gone.clone(), 64., 64., 1., ImageFit::Contain);
+        let (tx, rx) = std::sync::mpsc::channel();
+        ImagePipeline::global().load(request, move |loaded| drop(tx.send(loaded.err())));
+        let error = rx.recv().expect("an answer").expect("no picture");
+        cx.emit(view(cx), ImageFailed { error });
+        p.update(cx, |p, cx| p.read_now(cx));
+        cx.run_until_idle();
+    };
+    write(2);
+    let now = seen(&path, 20);
+    fail(&mut cx);
+    assert!(is_of(&source(&cx), &now) && heard.borrow().is_empty());
+}
+
 #[test]
 fn what_was_read_belongs_to_one_state_of_the_file_beside_the_current_one_too() {
     let dir = tempfile::tempdir().expect("a folder");
@@ -418,10 +577,6 @@ fn a_picture_that_changes_faster_than_it_is_drawn_still_shows() {
             cx.backend().props(node).and_then(|p| p.downcast_ref::<ImageViewProps>()).map(|p| p.source.clone());
         (node, source.expect("a picture"))
     };
-    let of = |item: &Item| match &item.content {
-        Content::Ready(data) => data.image(),
-        _ => unreachable!(),
-    };
     let change = |cx: &mut TestApp, n| {
         write(n);
         let item = seen(&path, u64::MAX);
@@ -433,11 +588,11 @@ fn a_picture_that_changes_faster_than_it_is_drawn_still_shows() {
     change(&mut cx, 2);
     let newest = change(&mut cx, 3);
     let (node, now) = source(&cx);
-    assert_eq!(now, of(&first), "the first is on its way to the screen");
+    assert!(is_of(&now, &first), "the first is on its way to the screen");
     cx.emit(node, ImageLoaded { width: 1, height: 1, animated: false });
     p.update(&mut cx, |p, cx| p.read_now(cx));
     cx.run_until_idle();
-    assert_eq!(source(&cx).1, of(&newest));
+    assert!(is_of(&source(&cx).1, &newest));
 }
 
 #[test]
@@ -459,13 +614,12 @@ fn a_picture_left_before_it_is_drawn_is_read_again_when_it_changed() {
     p.update(&mut cx, |p, cx| p.read_now(cx));
     cx.run_until_idle();
     press(&mut cx, id, "left");
-    let Content::Ready(data) = &newest[0].content else { unreachable!() };
     let views = cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some());
     let sources: Vec<_> = views
         .iter()
         .filter_map(|node| cx.backend().props(*node)?.downcast_ref::<ImageViewProps>().map(|p| p.source.clone()))
         .collect();
-    assert!(sources.contains(&data.image()), "{sources:?}");
+    assert!(sources.iter().any(|source| is_of(source, &newest[0])), "{sources:?}");
 }
 
 #[test]

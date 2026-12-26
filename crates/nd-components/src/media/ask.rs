@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nd_core::time::Duration;
-use nd_helper::{Bounds, Message, Pool};
+use nd_helper::{Bounds, FromStart, Message, Pool};
 use serde::{Deserialize, Serialize};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -24,7 +24,8 @@ use super::decode::NOT_OPENED;
 use super::decode::{HERE, LARGEST, MOST_FRAMES, NO_PICTURE, TOO_LARGE, before_turn, covered, draw, finished, read};
 use super::pipeline::{DecodeRequest, Decoded, Drawn, Frame, ImageFit, ImageSource, MIN_FRAME};
 use super::sniff::{self, HEAD, Nature, nature};
-use super::stamp::FileState;
+#[cfg(not(target_arch = "wasm32"))]
+use super::stamp::{FileState, OpenedFile};
 use super::{formats, svg};
 
 const SERVICE: &str = "picture";
@@ -63,23 +64,48 @@ pub(super) enum File {
     Bytes(Arc<[u8]>),
 }
 
-/// Opens a picture's file and reads its first bytes.
 #[cfg(not(target_arch = "wasm32"))]
-fn open(path: &Path, state: Option<&FileState>) -> std::io::Result<(std::fs::File, Vec<u8>)> {
+fn not_opened(path: &Path, error: std::io::Error) -> String {
+    format!("{NOT_OPENED}: {}: {error}", path.display())
+}
+
+/// Opens the file of a picture, and tells whether it is in the state `source` is of. One in
+/// another state may be shown and is not what `source` names in a cache. `None` for a picture
+/// that is not on disk.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn open(source: &ImageSource) -> Option<Result<(OpenedFile, bool), String>> {
+    let (path, opened) = match source {
+        ImageSource::Path(path) => (path, FileState::ANY.open(path)),
+        ImageSource::File { path, state } => (path, state.open(path)),
+        ImageSource::Opened(version) => (version.path(), version.open()),
+        _ => return None,
+    };
+    let is_it = |opened: &OpenedFile| match source {
+        ImageSource::File { state, .. } => state.stamp == Some(opened.stamp()),
+        _ => true,
+    };
+    Some(
+        opened
+            .map(|opened| {
+                let is_it = is_it(&opened);
+                (opened, is_it)
+            })
+            .map_err(|e| not_opened(path, e)),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn first_bytes(file: &std::fs::File) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
-    let file = state.map_or_else(|| nd_helper::open(path), |state| state.open(path))?;
     let mut head = Vec::new();
-    (&file).take(HEAD as u64).read_to_end(&mut head)?;
-    Ok((file, head))
+    FromStart::new(file).take(HEAD as u64).read_to_end(&mut head)?;
+    Ok(head)
 }
 
 /// The picture's own size, from the first bytes of its file.
-#[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
-pub(super) fn size_of_file(path: &Path, state: Option<&FileState>) -> Option<(u32, u32)> {
-    #[cfg(target_arch = "wasm32")]
-    return None;
-    #[cfg(not(target_arch = "wasm32"))]
-    sniff::size(&open(path, state).ok()?.1)
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn size_of_file(opened: &OpenedFile) -> Option<(u32, u32)> {
+    sniff::size(&first_bytes(opened.file()).ok()?)
 }
 
 /// Whether a file that starts with `head` belongs on the threads every picture shares, or an
@@ -110,10 +136,10 @@ impl Ready {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn path(path: &Path, state: Option<&FileState>) -> Result<Self, String> {
-        let about = |e: std::io::Error| format!("{NOT_OPENED}: {}: {e}", path.display());
-        let (file, head) = open(path, state).map_err(about)?;
-        let quick = is_quick(&head, file.metadata().map_err(about)?.len())?;
+    pub(super) fn file(opened: &OpenedFile) -> Result<Self, String> {
+        let about = |e| not_opened(opened.path(), e);
+        let file = opened.file().try_clone().map_err(about)?;
+        let quick = is_quick(&first_bytes(&file).map_err(about)?, file.metadata().map_err(about)?.len())?;
         Ok(Ready::File { file: File::Open(file), quick })
     }
 
@@ -192,12 +218,10 @@ fn serve(message: Message) -> Result<Message, String> {
     Ok(Message::new(&answer, pixels))
 }
 
-fn whole(mut file: std::fs::File) -> std::io::Result<Vec<u8>> {
-    use std::io::{Read, Seek};
-    // The app read the start of it, and both have one place in it.
-    file.rewind()?;
+fn whole(file: std::fs::File) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
     let mut bytes = Vec::new();
-    file.take(LARGEST_FILE).read_to_end(&mut bytes)?;
+    FromStart::new(file).take(LARGEST_FILE).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 

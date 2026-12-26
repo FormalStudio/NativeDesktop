@@ -1,4 +1,4 @@
-use nd_components::media::{ImagePipeline, NOT_OPENED};
+use nd_components::media::{FileStamp, ImagePipeline, NOT_OPENED, OpenedFile};
 use nd_components::{ImageSource, guarded};
 
 use crate::archive::Listing;
@@ -34,31 +34,65 @@ pub enum Content {
     Nothing,
 }
 
-/// Reads what to show of `data`, a file called `name` of type `mime` (empty when unknown). It
-/// blocks, for a thread that is not the UI's, until it is done or `cancel` ends it.
-pub fn load(data: &Data, name: &str, mime: &str, cancel: &Cancel) -> Result<Content, Trouble> {
-    guarded(|| read(data, name, mime, cancel)).map_err(|error| Trouble::of(&error))
+/// What [`read`] found, and of what.
+#[derive(Debug)]
+pub struct Loaded {
+    pub content: Result<Content, Trouble>,
+    /// The state the file was in when it was read, which need not be the one that was asked for.
+    /// `None` for bytes, and for a file that was not opened.
+    pub stamp: Option<FileStamp>,
+    /// The file that was read. A picture of it ([`ImageSource::Opened`]) is decoded from this one for as
+    /// long as it is kept, and later from its path if that still leads to the same version.
+    pub file: Option<OpenedFile>,
 }
 
-fn read(data: &Data, name: &str, mime: &str, cancel: &Cancel) -> Result<Content, String> {
+/// Reads what to show of `data`, a file called `name` of type `mime` (empty when unknown). It
+/// blocks, for a thread that is not the UI's, until it is done or `cancel` ends it. A system call that
+/// hangs on a dead disk or server is not ended.
+pub fn read(data: &Data, name: &str, mime: &str, cancel: &Cancel) -> Loaded {
     reader::serve();
-    cancel.check()?;
-    let not_opened = |e: std::io::Error| format!("{NOT_OPENED}: {e}");
-    let Some(held) = Held::open(data).map_err(not_opened)? else { return Ok(Content::Nothing) };
+    let held = match cancel.check().and_then(|()| Held::open(data).map_err(not_opened)) {
+        Ok(Some(held)) => held,
+        Ok(None) => {
+            // A folder.
+            let stamp = data.path().and_then(FileStamp::at);
+            return Loaded { content: Ok(Content::Nothing), stamp, file: None };
+        }
+        Err(error) => return Loaded { content: Err(Trouble::of(&error)), stamp: None, file: None },
+    };
+    let file = if let Held::File(file) = &held { Some(file.clone()) } else { None };
+    let content = guarded(|| content(data, held, name, mime, cancel)).map_err(|error| Trouble::of(&error));
+    Loaded { content, stamp: file.as_ref().map(OpenedFile::stamp), file }
+}
+
+/// [`read`] for who only wants the content.
+pub fn load(data: &Data, name: &str, mime: &str, cancel: &Cancel) -> Result<Content, Trouble> {
+    read(data, name, mime, cancel).content
+}
+
+fn not_opened(error: std::io::Error) -> String {
+    format!("{NOT_OPENED}: {error}")
+}
+
+fn content(data: &Data, held: Held, name: &str, mime: &str, cancel: &Cancel) -> Result<Content, String> {
     let (head, _) = held.head(8192).map_err(not_opened)?;
-    let on_disk = || data.on_disk(name).map_err(not_opened);
+    let on_disk = || OnDisk::of(&held, name).map_err(not_opened);
     let kind = kind_of(name, mime, &head);
+    let key = held.key(data);
     Ok(match kind {
         Kind::Image => {
-            let source = data.image();
+            let source = match &held {
+                Held::File(file) => ImageSource::Opened(file.version()),
+                Held::Bytes(bytes) => ImageSource::bytes(key, bytes.clone()),
+            };
             // Its view asks for it on the UI thread, where no file is read.
             ImagePipeline::global().intrinsic_size(&source);
             Content::Image(source)
         }
         Kind::Video => Content::Video(on_disk()?),
-        Kind::Audio => Content::Audio(audio::read(&held, &data.key(), cancel).unwrap_or_default(), on_disk()?),
-        Kind::Pdf => Content::Pdf(Pages::open(held, data.key(), cancel)?),
-        Kind::Font => Content::Font(Specimen::open(held, data.key(), cancel)?),
+        Kind::Audio => Content::Audio(audio::read(&held, &key, cancel).unwrap_or_default(), on_disk()?),
+        Kind::Pdf => Content::Pdf(Pages::open(held, key, cancel)?),
+        Kind::Font => Content::Font(Specimen::open(held, key, cancel)?),
         Kind::Archive => reader::listing(&held, name, cancel)?.map_or(Content::Nothing, Content::Archive),
         Kind::Markdown | Kind::Table | Kind::Text => {
             writing::read(&held, kind, name, data.path().and_then(|path| path.parent()), cancel)?

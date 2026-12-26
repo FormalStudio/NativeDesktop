@@ -99,10 +99,19 @@ stays until the user dismisses it, the action works, or another item comes.
 content is ready.
 
 An app that looks at files before it shows them hands over `Data::File { path, state }`. `state` has
-the `FileStamp` the app found, and `most`, the bytes that may be read of any other state. What was
-read belongs to that state alone: an item beside the current one is read again too when `set_items`
-gives it another stamp. A file that is in another state by the time it is opened, and longer than
-`most`, is not read. `Event::Changed` says so, and the app looks at it again.
+the `FileStamp` the app found, and `most`, the bytes that may be read of any other state. The preview
+keeps the state it really read, and compares that with what the app hands over: `set_items` with
+another stamp reads the item again, one beside the current item too. A file that is in another state by
+the time it is opened, and longer than `most` then, is not read. `Event::Changed` says so once for each
+state the app hands over, and the app looks at the file again. The length is checked when the file is
+opened: one that grows while it is read may bring more than `most`.
+
+On Linux a video or a song is played from the file that was read. On macOS and Windows the player opens
+the path itself, so there it may find a newer file.
+
+A file on a dead disk or server can hang whoever reads it. The preview gives a read up after 30 seconds
+and then reads the newest state. No more than eight threads hang at a time, and the files that come
+after them say that they took too long to read.
 
 ## The desktop's own preview
 

@@ -1,6 +1,7 @@
-//! What a preview shows of a file, read off the UI thread: `nd::preview` draws it. [`load`] takes
-//! a file or its bytes and returns a [`Content`]: a picture or a PDF page as an [`ImageSource`],
-//! text with its syntax marked, Markdown as blocks, a table, an archive's names, a song's tags.
+//! What a preview shows of a file, read off the UI thread: `nd::preview` draws it. [`read`] takes
+//! a file or its bytes and returns a [`Content`] with the version of the file it is of: a picture
+//! or a PDF page as an [`ImageSource`], text with its syntax marked, Markdown as blocks, a table, an
+//! archive's names, a song's tags.
 //!
 //! Files come from anywhere, so nothing in this process parses one. The app looks at a file's
 //! name and at its first bytes to tell its [`Kind`], and hands the file, opened, to a helper
@@ -35,14 +36,14 @@ mod writing;
 pub use archive::Listing;
 pub use audio::Tags;
 pub use data::{Data, OnDisk};
-pub use document::{Content, load};
+pub use document::{Content, Loaded, load, read};
 pub use font::Specimen;
 pub use highlight::{Line, Run, Token};
 pub use input::Cancel;
 pub use kind::{Kind, kind_of, mime_of};
 pub use markdown::{After, Align, Leaf, Markdown, Marker, Picture, Row, Space, Style, Within, Words, beside};
 pub use nd_components::ImageSource;
-pub use nd_components::media::{FileStamp, FileState};
+pub use nd_components::media::{FileStamp, FileState, OpenedFile};
 pub use pdf::Pages;
 pub use poster::{Poster, poster};
 pub use reader::serve;

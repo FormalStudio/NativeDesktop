@@ -136,6 +136,12 @@ fn a_file_on_disk_is_played_from_where_it_is() {
         panic!("audio")
     };
     assert_eq!(file.path, path);
+    if cfg!(target_os = "linux") {
+        let next = dir.path().join("next");
+        std::fs::write(&next, "another").expect("written");
+        std::fs::rename(&next, &path).expect("replaced");
+        assert_eq!(std::fs::read(file.source()).expect("the player's"), wav());
+    }
     drop(file);
     assert!(path.exists());
     assert!(matches!(load(&Data::Path(dir.path().into()), "folder", "", &Cancel::default()), Ok(Content::Nothing)));

@@ -3,7 +3,10 @@ use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use nd_helper::Message;
+#[cfg(not(target_arch = "wasm32"))]
+use nd_components::media::FileState;
+use nd_components::media::OpenedFile;
+use nd_helper::{FromStart, Message};
 use serde::Serialize;
 
 use crate::data::Data;
@@ -30,7 +33,7 @@ impl Cancel {
 /// to by then.
 pub(crate) enum Held {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    File(File),
+    File(OpenedFile),
     Bytes(Arc<[u8]>),
 }
 
@@ -46,12 +49,18 @@ impl Held {
                 if !std::fs::metadata(path)?.is_file() {
                     return Ok(None);
                 }
-                let file = match data {
-                    Data::File { state, .. } => state.open(path),
-                    _ => nd_helper::open(path),
-                };
-                file.map(Held::File).map(Some)
+                let state = if let Data::File { state, .. } = data { *state } else { FileState::ANY };
+                state.open(path).map(Held::File).map(Some)
             }
+        }
+    }
+
+    /// Names these contents of `data` in a cache: another version of a file has another key.
+    pub fn key(&self, data: &Data) -> String {
+        match (self, data) {
+            (Held::File(file), _) => format!("{:016x}:{}", file.stamp().name(), file.path().display()),
+            (Held::Bytes(_), Data::Bytes { key, .. }) => key.clone(),
+            (Held::Bytes(_), _) => String::new(),
         }
     }
 
@@ -59,10 +68,8 @@ impl Held {
     pub fn head(&self, max: usize) -> io::Result<(Vec<u8>, bool)> {
         let mut out = Vec::new();
         match self {
-            Held::File(file) => {
-                let mut file = file;
-                file.rewind()?;
-                file.take(max as u64 + 1).read_to_end(&mut out)?;
+            Held::File(opened) => {
+                FromStart::new(opened.file()).take(max as u64 + 1).read_to_end(&mut out)?;
             }
             Held::Bytes(bytes) => out.extend_from_slice(&bytes[..bytes.len().min(max + 1)]),
         }
@@ -74,7 +81,7 @@ impl Held {
     /// A question about this file.
     pub fn message(&self, head: &impl Serialize) -> Result<Message, String> {
         Ok(match self {
-            Held::File(file) => Message::with_file(head, file.try_clone().map_err(|e| e.to_string())?),
+            Held::File(file) => Message::with_file(head, file.file().try_clone().map_err(|e| e.to_string())?),
             Held::Bytes(bytes) => Message::new(head, bytes.to_vec()),
         })
     }
@@ -82,18 +89,14 @@ impl Held {
 
 /// The file of a [`Held::message`], in the helper.
 pub(crate) enum Source {
-    File(BufReader<File>),
+    File(BufReader<FromStart<File>>),
     Bytes(Cursor<Vec<u8>>),
 }
 
 impl Source {
     pub fn of(message: Message) -> io::Result<Self> {
         Ok(match message.file {
-            Some(mut file) => {
-                // The app read the start of it, and both have one place in it.
-                file.rewind()?;
-                Source::File(BufReader::new(file))
-            }
+            Some(file) => Source::File(BufReader::new(FromStart::new(file))),
             None => Source::Bytes(Cursor::new(message.body)),
         })
     }

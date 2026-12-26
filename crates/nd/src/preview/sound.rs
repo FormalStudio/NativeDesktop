@@ -39,7 +39,7 @@ impl Sound {
             });
             players
         });
-        let options = PlayOptions::path(&file.path).volume(volume);
+        let options = PlayOptions::path(file.source()).volume(volume);
         let (player, started) = crate::system::system().audio().play(options);
         players.0.borrow_mut().insert(player.id(), cx.weak_entity());
         let (me, id) = (cx.weak_entity(), player.id());

@@ -17,6 +17,7 @@ mod document;
 mod item;
 mod keys;
 mod look;
+mod readers;
 mod sound;
 mod transport;
 mod zoom;
@@ -26,12 +27,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use nd_core::WindowId;
-use nd_preview::{Cancel, Content as Loaded, Tags};
+use nd_core::time::Instant;
+use nd_preview::{Cancel, Content as Shown, Loaded, OpenedFile, Tags};
 pub use nd_preview::{Data, FileStamp, FileState, Kind, Poster, Trouble, kind_of, mime_of};
 
 pub use self::item::{Arrow, COPY, Content, Event, Item, ItemAction, ItemIcon, OPEN, SAVE};
 
 use self::document::{Body, Document};
+use self::readers::Readers;
 use self::sound::Sound;
 use self::transport::{Ask, Loudness, Transport};
 use crate::components::media::{ImageZoomed, VideoEnded, VideoFailed, VideoProgress, VideoReady, ZoomTo, image_view};
@@ -49,6 +52,8 @@ const CONFIRMED: Duration = Duration::from_millis(1500);
 const SETTLE: Duration = Duration::from_millis(50);
 /// A wait shorter than this shows no spinner.
 const PATIENCE: Duration = Duration::from_millis(300);
+/// How often a read under way is looked at.
+const CHECK: Duration = Duration::from_millis(250);
 /// Turning the fingers this far turns the picture by a quarter.
 const TURN: f32 = 45.;
 
@@ -88,7 +93,7 @@ fn remember(cx: &mut App, change: impl FnOnce(&mut Session)) {
 
 type Handler = Rc<dyn Fn(&Event, &mut App)>;
 
-/// A read under way, given up once nothing holds this.
+/// Ends a read nobody waits for once nothing holds this.
 struct Reading(Cancel);
 
 impl Drop for Reading {
@@ -131,19 +136,74 @@ pub fn poster(
     PosterTask { _reading: Reading(cancel) }
 }
 
-/// An item's content as far as it is read, kept while the item is the current one or next to it.
-struct Page {
-    /// What it is to be of. The item says so.
+/// What an item asks to be read.
+#[derive(Clone, Debug)]
+struct Asked {
     data: Data,
+    name: SharedString,
+    mime: SharedString,
+}
+
+impl PartialEq for Asked {
+    fn eq(&self, other: &Self) -> bool {
+        self.is_called_as(other) && same(&self.data, &other.data)
+    }
+}
+
+impl Asked {
+    fn of(item: &Item) -> Option<Self> {
+        Some(Self { data: item.data()?.clone(), name: item.name.clone(), mime: item.mime.clone() })
+    }
+
+    /// Its name and type have a say in what kind of file it is.
+    fn is_called_as(&self, other: &Self) -> bool {
+        self.name == other.name && self.mime == other.mime
+    }
+
+    /// Whether it is about one file, in whatever state.
+    fn is_about(&self, other: &Data) -> bool {
+        self.data.path().map_or_else(|| same(&self.data, other), |path| Some(path) == other.path())
+    }
+
+    /// Whether the file may be shown in the state `found`.
+    fn allows(&self, found: FileStamp) -> bool {
+        !matches!(&self.data, Data::File { state, .. } if !state.allows(found))
+    }
+}
+
+/// A read of a page, from when it is waited for until it has ended or is given up.
+struct Read {
     load: u64,
-    reading: Option<Reading>,
-    /// The current picture was read and is not on screen yet.
-    drawing: bool,
-    /// What there is to read changed once that began. One read ends before the next one starts: a
-    /// file that is written faster than it is read would show nothing otherwise.
-    again: bool,
-    /// The file was in another state than `data` says, and was not read.
-    given_up: bool,
+    cancel: Reading,
+    since: Instant,
+    /// What it reads, once it does: until then it is to read the newest.
+    asked: Option<Asked>,
+    /// It was asked for by name, so what was found before counts for nothing.
+    is_forced: bool,
+}
+
+/// An item's content as far as it is read, kept while the item is the current one or next to it.
+/// What the item asks for, what is being read and what was read are three things: a file may change
+/// between any two of them.
+struct Page {
+    /// The newest the item asked for.
+    asked: Asked,
+    reading: Option<Read>,
+    /// What the state is of: what was asked for then, and the version of the file that was found.
+    read: Option<(Asked, Option<FileStamp>)>,
+    /// The read the state is from.
+    load: u64,
+    /// The current picture was read and is not on screen yet, since then.
+    drawing: Option<Instant>,
+    /// It was asked for while a read was under way. One read ends before the next one starts: a file
+    /// that is written faster than it is read would show nothing otherwise.
+    is_due: bool,
+    /// It is to be read again, whatever was found before.
+    is_forced: bool,
+    /// The app knows that the file is not in the state it asked for.
+    is_told: bool,
+    /// The file of a picture, open until that is on screen.
+    file: Option<OpenedFile>,
     state: State,
     document: Option<Entity<Document>>,
     /// The source of Markdown or a table.
@@ -155,9 +215,50 @@ struct Page {
     shown: bool,
 }
 
+impl Page {
+    fn new(asked: Asked) -> Self {
+        Self {
+            asked,
+            reading: None,
+            read: None,
+            load: 0,
+            drawing: None,
+            is_due: false,
+            is_forced: false,
+            is_told: false,
+            file: None,
+            state: State::Reading,
+            document: None,
+            source: None,
+            quarters: 0,
+            zoom: None,
+            zoomed: None,
+            shown: false,
+        }
+    }
+
+    /// Whether what was read is what the item asks for now.
+    fn is_answered(&self) -> bool {
+        self.read.as_ref().is_some_and(|(asked, found)| match &self.asked.data {
+            Data::File { state, .. } => self.asked.is_called_as(asked) && *found == state.stamp,
+            _ => self.asked == *asked,
+        })
+    }
+
+    /// The read that is waited for begins, of the newest that was asked for.
+    fn begin_read(&mut self) -> Option<(u64, Asked, Cancel)> {
+        let read = self.reading.as_mut().filter(|read| read.asked.is_none())?;
+        self.is_due = false;
+        read.is_forced = std::mem::take(&mut self.is_forced);
+        read.since = Instant::now();
+        read.asked = Some(self.asked.clone());
+        Some((read.load, self.asked.clone(), read.cancel.0.clone()))
+    }
+}
+
 enum State {
     Reading,
-    Ready(Loaded),
+    Ready(Shown),
     Failed(Trouble),
 }
 
@@ -190,6 +291,8 @@ pub struct Preview {
     watching: bool,
     /// Waiting took long enough to say so.
     slow: bool,
+    /// A timer looks after the reads under way.
+    tending: bool,
     width: f32,
     /// Where a swipe has the current page, and whether the fingers still hold it.
     travel: f32,
@@ -226,6 +329,7 @@ impl Preview {
             rested: Duration::ZERO,
             watching: false,
             slow: false,
+            tending: false,
             width: 0.,
             travel: 0.,
             held: false,
@@ -310,9 +414,10 @@ impl Preview {
     /// Reads the current item again: its file changed. What it held stays until the new content
     /// is there. A read under way ends first.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.current().cloned() else { return };
-        if self.pages.contains_key(&item.id) {
-            self.start(&item, cx);
+        let Some(id) = self.current().map(|i| i.id.clone()) else { return };
+        if let Some(page) = self.pages.get_mut(&id) {
+            (page.is_forced, page.is_told) = (true, false);
+            self.start(&id, cx);
         } else {
             self.read(cx);
         }
@@ -393,7 +498,7 @@ impl Preview {
             // Nobody draws the picture of an item that was left, so nothing else ends that.
             if let Some(was) = was {
                 if let Some(page) = self.pages.get_mut(&was) {
-                    page.drawing = false;
+                    page.drawing = None;
                 }
                 self.ended(&was, cx);
             }
@@ -421,158 +526,195 @@ impl Preview {
         self.index.saturating_sub(reach)..(self.index + reach + 1).min(self.items.len())
     }
 
-    /// Starts reading what is near and not read or given up, and lets go of the rest. The current item in a new
-    /// state keeps what it shows until that is read, as in [`reload`](Self::reload).
+    /// Starts reading what is near and not read, and lets go of the rest. The current item in a new state
+    /// keeps what it shows until that is read, as in [`reload`](Self::reload).
     fn read(&mut self, cx: &mut Context<Self>) {
         let near: Vec<Item> = self.items[self.near()].to_vec();
         let current = self.current().map(|i| i.id.clone());
         self.pages.retain(|id, page| {
-            near.iter().any(|i| {
-                i.id == *id
-                    && i.data().is_some_and(|data| {
-                        let is_its_file = data.path().is_some() && data.path() == page.data.path();
-                        same(data, &page.data) || current.as_ref() == Some(id) && is_its_file
-                    })
-            })
+            near.iter().any(|i| i.id == *id && i.data().is_some_and(|data| page.asked.is_about(data)))
         });
         for item in near {
-            let Some(data) = item.data().cloned() else { continue };
-            if let Some(page) = self.pages.get_mut(&item.id) {
-                if page.given_up || !same(&page.data, &data) {
-                    page.data = data;
-                    self.start(&item, cx);
-                }
+            let Some(asked) = Asked::of(&item) else { continue };
+            let page = self.pages.entry(item.id.clone()).or_insert_with(|| Page::new(asked.clone()));
+            if page.asked != asked {
+                (page.asked, page.is_told) = (asked, false);
+            }
+            if page.is_answered() {
                 continue;
             }
-            self.pages.insert(
-                item.id.clone(),
-                Page {
-                    data,
-                    load: 0,
-                    reading: None,
-                    drawing: false,
-                    again: false,
-                    given_up: false,
-                    state: State::Reading,
-                    document: None,
-                    source: None,
-                    quarters: 0,
-                    zoom: None,
-                    zoomed: None,
-                    shown: false,
-                },
-            );
-            self.start(&item, cx);
+            // The user may come to it before it is read, and is not to see what it was.
+            if current.as_ref() != Some(&item.id) && page.read.is_some() {
+                *page = Page { is_told: page.is_told, ..Page::new(page.asked.clone()) };
+            }
+            self.start(&item.id, cx);
         }
     }
 
-    /// Reads `item` once the list has settled on it, and once the read under way has ended.
-    fn start(&mut self, item: &Item, cx: &mut Context<Self>) {
+    /// Reads the item `id` once the list has settled on it, and once the read under way has ended.
+    fn start(&mut self, id: &SharedString, cx: &mut Context<Self>) {
         self.loads += 1;
-        let (load, id) = (self.loads, item.id.clone());
+        let (load, id) = (self.loads, id.clone());
         let Some(page) = self.pages.get_mut(&id) else { return };
-        page.again = page.reading.is_some() || page.drawing;
-        if page.again {
+        page.is_due = true;
+        if page.reading.is_some() || page.drawing.is_some() {
             return;
         }
-        page.given_up = false;
-        let cancel = Cancel::default();
-        (page.load, page.reading) = (load, Some(Reading(cancel.clone())));
-        let (name, mime) = (item.name.to_string(), item.mime.to_string());
-        later(SETTLE, cx, move |this, cx| {
-            if let Some(page) = this.pages.get_mut(&id).filter(|p| p.load == load && p.reading.is_some()) {
-                page.again = false;
-                let (me, data) = (cx.weak_entity(), page.data.clone());
-                off_the_ui(
-                    move || nd_preview::load(&data, &name, &mime, &cancel),
-                    move |loaded, cx| {
-                        let _ = me.update(cx, |this, cx| this.loaded(&id, load, loaded, cx));
-                    },
-                );
+        let cancel = Reading(Cancel::default());
+        page.reading = Some(Read { load, cancel, since: Instant::now(), asked: None, is_forced: false });
+        later(SETTLE, cx, move |this, cx| this.dispatch(&id, load, cx));
+        self.tend(cx);
+    }
+
+    /// Begins the read `load`, when there is a thread for it. [`tend`](Self::tend) asks again.
+    fn dispatch(&mut self, id: &SharedString, load: u64, cx: &mut Context<Self>) {
+        let readers = Readers::of(cx);
+        let page = self.pages.get_mut(id).filter(|p| p.reading.as_ref().is_some_and(|r| r.load == load));
+        let Some((load, asked, cancel)) = page.filter(|_| readers.has_room()).and_then(Page::begin_read) else {
+            return;
+        };
+        let (me, of) = (cx.weak_entity(), id.clone());
+        let has_started = readers.start(asked, cancel, move |loaded, cx| {
+            let _ = me.update(cx, |this, cx| this.loaded(&of, load, loaded, cx));
+        });
+        if !has_started {
+            self.give_up(id, Trouble::Ended, cx);
+        }
+    }
+
+    /// Looks after the reads and drawings under way until there are none, and gives up those that take
+    /// too long: nothing else ends a call that hangs. One timer runs at a time.
+    fn tend(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.tending, true) {
+            return;
+        }
+        later(CHECK, cx, |this, cx| {
+            this.tending = false;
+            let readers = Readers::of(cx);
+            for id in this.pages.keys().cloned().collect::<Vec<_>>() {
+                let Some(page) = this.pages.get_mut(&id) else { continue };
+                if page.drawing.is_some_and(|since| since.elapsed() >= readers.deadline) {
+                    page.drawing = None;
+                    this.ended(&id, cx);
+                    continue;
+                }
+                let Some(read) = &page.reading else { continue };
+                let (load, waited, waits) = (read.load, read.since.elapsed(), read.asked.is_none());
+                if waited >= if waits { readers.patience } else { readers.deadline } {
+                    this.give_up(&id, Trouble::TooLong, cx);
+                } else if waits && waited >= SETTLE {
+                    this.dispatch(&id, load, cx);
+                }
+            }
+            if this.pages.values().any(|p| p.reading.is_some() || p.drawing.is_some()) {
+                this.tend(cx);
             }
         });
     }
 
-    /// The read of `id` has ended, and what it found is on screen where it is to be. What changed
-    /// meanwhile is read now.
+    /// Ends the read under way of `id` without what it is of, which comes too late if it ever does.
+    fn give_up(&mut self, id: &SharedString, trouble: Trouble, cx: &mut Context<Self>) {
+        let Some(page) = self.pages.get_mut(id) else { return };
+        page.begin_read();
+        if let Some(load) = page.reading.as_ref().map(|read| read.load) {
+            self.loaded(id, load, Loaded { content: Err(trouble), stamp: None, file: None }, cx);
+        }
+    }
+
+    /// The read of `id` has ended, and what it found is on screen where it is to be. What was asked for
+    /// meanwhile is read now, unless that is what was found.
     fn ended(&mut self, id: &SharedString, cx: &mut Context<Self>) {
-        if self.pages.get(id).is_some_and(|p| p.again && p.reading.is_none() && !p.drawing)
-            && let Some(item) = self.items.iter().find(|i| i.id == *id).cloned()
-        {
-            self.start(&item, cx);
+        let page = self.pages.get(id).filter(|p| p.reading.is_none() && p.drawing.is_none());
+        if page.is_some_and(|p| p.is_forced || p.is_due && !p.is_answered()) {
+            self.start(id, cx);
         }
     }
 
     /// Reads the item `id` once more after it failed.
     fn again(&mut self, id: &SharedString, cx: &mut Context<Self>) {
-        let (Some(item), Some(page)) = (self.items.iter().find(|i| i.id == *id).cloned(), self.pages.get_mut(id))
-        else {
-            return;
-        };
-        (page.state, page.shown, page.drawing) = (State::Reading, false, false);
-        crate::components::media::ImagePipeline::global().forget_failure(&page.data.image());
-        self.start(&item, cx);
+        let Some(page) = self.pages.get_mut(id) else { return };
+        (page.state, page.shown, page.drawing) = (State::Reading, false, None);
+        page.is_forced = true;
+        self.start(id, cx);
         cx.notify();
     }
 
     /// Reads what is waiting to be read on this thread, for a test with no host to do it.
     #[doc(hidden)]
     pub fn read_now(&mut self, cx: &mut Context<Self>) {
-        let near: Vec<Item> = self.items[self.near()].to_vec();
-        for item in near {
-            let waiting = self.pages.get_mut(&item.id).filter(|p| p.reading.is_some());
-            if let Some(page) = waiting {
-                page.again = false;
-                let (load, data) = (page.load, page.data.clone());
-                self.loaded(&item.id, load, nd_preview::load(&data, &item.name, &item.mime, &Cancel::default()), cx);
+        let near: Vec<SharedString> = self.items[self.near()].iter().map(|i| i.id.clone()).collect();
+        for id in near {
+            if let Some((load, asked, cancel)) = self.pages.get_mut(&id).and_then(Page::begin_read) {
+                let loaded = (Readers::of(cx).read)(&asked, &cancel);
+                self.loaded(&id, load, loaded, cx);
             }
         }
     }
 
-    fn loaded(&mut self, id: &SharedString, load: u64, loaded: Result<Loaded, Trouble>, cx: &mut Context<Self>) {
+    fn loaded(&mut self, id: &SharedString, load: u64, loaded: Loaded, cx: &mut Context<Self>) {
         let is_current = self.current().is_some_and(|i| i.id == *id);
-        let Some(page) = self.pages.get_mut(id).filter(|p| p.load == load && p.reading.is_some()) else { return };
-        page.reading = None;
-        page.given_up = matches!(loaded, Err(Trouble::Changed));
-        if page.given_up {
-            self.emit(Event::Changed(id.clone()), cx);
+        let Some(page) = self.pages.get_mut(id) else { return };
+        let Some(read) = page.reading.take_if(|read| read.load == load) else { return };
+        let Some(asked) = read.asked.clone() else { return };
+        let Loaded { content, stamp, file } = loaded;
+        // The newest limit holds for a read that began before it, too.
+        if matches!(content, Err(Trouble::Changed)) || file.as_ref().is_some_and(|f| !page.asked.allows(f.stamp())) {
+            if page.asked != asked {
+                page.is_due = true;
+            } else if !std::mem::replace(&mut page.is_told, true) {
+                self.emit(Event::Changed(id.clone()), cx);
+            }
             return self.ended(id, cx);
         }
+        let is_ready = matches!((&page.state, &content), (State::Ready(_), Ok(_)));
+        let is_on_screen = is_ready
+            && stamp.is_some()
+            && page.read.as_ref().is_some_and(|(was, found)| *found == stamp && was.is_called_as(&asked));
+        page.read = Some((asked, stamp));
+        if is_on_screen && !read.is_forced {
+            return self.ended(id, cx);
+        }
+        if let (true, Ok(Shown::Image(source))) = (read.is_forced, &content) {
+            crate::components::media::ImagePipeline::global().forget_failure(source);
+        }
         let is_shown = |now: &ImageSource| {
-            page.shown && matches!(&page.state, State::Ready(Loaded::Image(source)) if source == now)
+            page.shown && matches!(&page.state, State::Ready(Shown::Image(source)) if source == now)
         };
-        page.drawing = is_current && matches!(&loaded, Ok(Loaded::Image(now)) if !is_shown(now));
+        let is_drawn = matches!(&content, Ok(Shown::Image(now)) if !is_shown(now));
+        page.drawing = (is_current && is_drawn).then(Instant::now);
+        page.file = file.filter(|_| is_drawn);
+        page.load = load;
         (page.document, page.source) = (None, None);
         // The picture on screen stays until the new one is decoded.
-        page.shown &= matches!(loaded, Ok(Loaded::Image(_) | Loaded::Font(_)));
-        let folder = page.data.path().and_then(std::path::Path::parent).map(std::path::Path::to_path_buf);
+        page.shown &= matches!(content, Ok(Shown::Image(_) | Shown::Font(_)));
+        let folder = page.asked.data.path().and_then(std::path::Path::parent).map(std::path::Path::to_path_buf);
         let mut document = |body: Body| {
             let folder = folder.clone();
             Some(cx.new(|cx| Document::new(body, folder, cx)))
         };
         // The document has what it draws; the page keeps only what kind it is.
-        page.state = match loaded {
-            Ok(Loaded::Markdown(md, source)) => {
+        page.state = match content {
+            Ok(Shown::Markdown(md, source)) => {
                 page.document = document(Body::Markdown(md));
                 page.source = document(Body::Text(source));
-                State::Ready(Loaded::Nothing)
+                State::Ready(Shown::Nothing)
             }
-            Ok(Loaded::Table(rows, source)) => {
+            Ok(Shown::Table(rows, source)) => {
                 page.document = document(Body::Table(rows));
                 page.source = document(Body::Text(source));
-                State::Ready(Loaded::Nothing)
+                State::Ready(Shown::Nothing)
             }
-            Ok(Loaded::Text(file)) => {
+            Ok(Shown::Text(file)) => {
                 page.document = document(Body::Text(file));
-                State::Ready(Loaded::Nothing)
+                State::Ready(Shown::Nothing)
             }
-            Ok(Loaded::Archive(listing)) => {
+            Ok(Shown::Archive(listing)) => {
                 page.document = document(Body::Names(listing));
-                State::Ready(Loaded::Nothing)
+                State::Ready(Shown::Nothing)
             }
-            Ok(Loaded::Pdf(pages)) => {
+            Ok(Shown::Pdf(pages)) => {
                 page.document = document(Body::Pages(pages));
-                State::Ready(Loaded::Nothing)
+                State::Ready(Shown::Nothing)
             }
             Ok(other) => State::Ready(other),
             Err(trouble) => State::Failed(trouble),
@@ -580,6 +722,9 @@ impl Preview {
         if is_current {
             self.sound = None;
             self.begin(cx);
+        }
+        if is_drawn {
+            self.tend(cx);
         }
         self.ended(id, cx);
         cx.notify();
@@ -595,7 +740,7 @@ impl Preview {
         self.pages.get_mut(&id)
     }
 
-    fn content(&self) -> Option<&Loaded> {
+    fn content(&self) -> Option<&Shown> {
         match &self.page()?.state {
             State::Ready(content) => Some(content),
             _ => None,
@@ -603,11 +748,11 @@ impl Preview {
     }
 
     fn plays(&self) -> bool {
-        matches!(self.content(), Some(Loaded::Video(_) | Loaded::Audio(..)))
+        matches!(self.content(), Some(Shown::Video(_) | Shown::Audio(..)))
     }
 
     fn pictured(&self) -> bool {
-        matches!(self.content(), Some(Loaded::Image(_) | Loaded::Font(_)))
+        matches!(self.content(), Some(Shown::Image(_) | Shown::Font(_)))
     }
 
     /// The document on screen, its source with the session set to show that.
@@ -616,9 +761,14 @@ impl Preview {
         page.source.clone().filter(|_| session(cx).source).or_else(|| page.document.clone())
     }
 
-    /// The current item's content came: a song sets off if it plays by itself.
+    /// The current item's content came. What plays does so from its start, a song by itself where a
+    /// film has its view.
     fn begin(&mut self, cx: &mut Context<Self>) {
-        if let Some(Loaded::Audio(tags, _)) = self.content() {
+        if self.plays() {
+            let duration = self.current().and_then(|i| i.duration);
+            self.transport = Transport::new(self.transport.playing, duration);
+        }
+        if let Some(Shown::Audio(tags, _)) = self.content() {
             self.transport.duration =
                 tags.duration.map(nd_core::time::Duration::from_secs_f64).or(self.transport.duration);
             if self.transport.playing {
@@ -629,7 +779,7 @@ impl Preview {
 
     /// Brings the sound in line with the transport.
     fn sound(&mut self, cx: &mut Context<Self>) {
-        let Some(Loaded::Audio(_, file)) = self.content() else { return };
+        let Some(Shown::Audio(_, file)) = self.content() else { return };
         let file = file.clone();
         let loud = session(cx).loud.heard();
         match &mut self.sound {
@@ -816,23 +966,31 @@ fn later(delay: Duration, cx: &mut Context<Preview>, f: impl FnOnce(&mut Preview
 }
 
 /// Runs `work` on a thread of its own, where one slow file holds up no other task, then `done`
-/// on the UI's.
-fn off_the_ui<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T, &mut App) + 'static) {
+/// on the UI's. False where the system gives no thread.
+fn off_the_ui<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(T, &mut App) + 'static,
+) -> bool {
     #[cfg(target_arch = "wasm32")]
-    crate::system::spawn(async move { work() }, done);
+    {
+        crate::system::spawn(async move { work() }, done);
+        true
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (tx, rx) = futures_channel::oneshot::channel();
         let started = std::thread::Builder::new().name("nd-preview".into()).spawn(move || {
             let _ = tx.send(work());
         });
-        if started.is_ok() {
+        let has_started = started.is_ok();
+        if has_started {
             crate::system::spawn(rx, move |result, cx| {
                 if let Ok(value) = result {
                     done(value, cx);
                 }
             });
         }
+        has_started
     }
 }
 
@@ -1129,15 +1287,15 @@ impl Preview {
                 let document = page.source.clone().filter(|_| session(cx).source).or_else(|| page.document.clone());
                 match (document, content) {
                     (Some(document), _) => self.leaf(document, theme),
-                    (None, Loaded::Image(source)) => self.picture(item, page, source.clone(), current, cx),
-                    (None, Loaded::Font(specimen)) => {
+                    (None, Shown::Image(source)) => self.picture(item, page, source.clone(), current, cx),
+                    (None, Shown::Font(specimen)) => {
                         let ink: Rgba = theme.text.primary.into();
                         let ink = [ink.r, ink.g, ink.b, ink.a].map(|c| (c * 255.).round() as u8);
                         self.picture(item, page, specimen.picture(ink), current, cx)
                     }
-                    (None, Loaded::Video(file)) if current => self.film(item, file, cx),
-                    (None, Loaded::Video(_)) => self.waiting(item, None, theme),
-                    (None, Loaded::Audio(tags, _)) => self.song(item, tags, current, cx),
+                    (None, Shown::Video(file)) if current => self.film(item, file, page.load, cx),
+                    (None, Shown::Video(_)) => self.waiting(item, None, theme),
+                    (None, Shown::Audio(tags, _)) => self.song(item, tags, current, cx),
                     (None, _) => self.plain(item, None, cx),
                 }
             }
@@ -1245,7 +1403,7 @@ impl Preview {
                 }
             }
         };
-        let loaded = on(|p| (p.shown, p.drawing) = (true, false));
+        let loaded = on(|p| (p.shown, p.drawing, p.file) = (true, None, None));
         let (shown, failing) = (item.id.clone(), item.id.clone());
         let zoomed = item.id.clone();
         let mut view = image_view(source.turned(page.quarters))
@@ -1259,11 +1417,13 @@ impl Preview {
             .on_error(cx.listener(move |this, e: &ImageFailed, _, cx| {
                 let trouble = Trouble::of(&e.error);
                 if let Some(page) = this.pages.get_mut(&failing) {
-                    (page.drawing, page.given_up) = (false, trouble == Trouble::Changed);
-                    page.state = State::Failed(trouble);
-                }
-                if trouble == Trouble::Changed {
-                    this.emit(Event::Changed(failing.clone()), cx);
+                    (page.drawing, page.file) = (None, None);
+                    // That version is gone, so the one that is there now is read.
+                    if trouble == Trouble::Changed {
+                        page.is_forced = true;
+                    } else {
+                        page.state = State::Failed(trouble);
+                    }
                 }
                 this.ended(&failing, cx);
                 cx.notify();
@@ -1292,10 +1452,11 @@ impl Preview {
             .into_any_element()
     }
 
-    fn film(&self, item: &Item, file: &nd_preview::OnDisk, cx: &Context<Self>) -> AnyElement {
+    fn film(&self, item: &Item, file: &nd_preview::OnDisk, load: u64, cx: &Context<Self>) -> AnyElement {
         let loud = session(cx).loud;
-        let mut player = video(file.path.to_string_lossy().into_owned())
-            .id("nd-preview-video")
+        // What was read again has another player: one opens its source once.
+        let mut player = video(file.source().to_string_lossy().into_owned())
+            .id(format!("nd-preview-video-{load}"))
             .playing(self.transport.playing)
             .muted(loud.muted)
             .volume(loud.volume)
@@ -1416,12 +1577,12 @@ impl Preview {
     fn over(&self, fullscreen: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
         let row = match self.content()? {
-            Loaded::Video(_) => {
+            Shown::Video(_) => {
                 let fullscreen = (self.form == Form::Window).then_some(fullscreen);
                 let narrow = self.width < 480.;
                 vec![transport::controls(&self.transport, session(cx).loud, fullscreen, narrow, cx)]
             }
-            Loaded::Image(_) | Loaded::Font(_) if self.form != Form::Pane && !look::is_quick_look() => {
+            Shown::Image(_) | Shown::Font(_) if self.form != Form::Pane && !look::is_quick_look() => {
                 let zoom = |id: &'static str, glyph, name: &'static str, to: ZoomTo| {
                     let button = icon_button(id, glyph).bezel(Bezel::Borderless).tooltip(name);
                     control(button, true, cx, move |this, window, cx| this.zoom_to(to, window, cx)).into_any_element()
@@ -1443,7 +1604,7 @@ impl Preview {
             }
             _ => return None,
         };
-        let wide = matches!(self.content(), Some(Loaded::Video(_)));
+        let wide = matches!(self.content(), Some(Shown::Video(_)));
         Some(
             div()
                 .absolute()
@@ -1591,7 +1752,7 @@ impl Preview {
         let place = self.place.or((self.items.len() > 1).then_some((self.index + 1, self.items.len())));
         // The page itself says the facts where there is nothing else to show.
         let plain = self.page().is_some_and(|p| match &p.state {
-            State::Ready(Loaded::Nothing) => p.document.is_none(),
+            State::Ready(Shown::Nothing) => p.document.is_none(),
             State::Failed(_) => true,
             _ => false,
         });
@@ -1630,7 +1791,7 @@ impl Preview {
             .focusable()
             .size_full()
             .when(fullscreen, |d| {
-                let dark = matches!(self.content(), Some(Loaded::Video(_) | Loaded::Image(_)));
+                let dark = matches!(self.content(), Some(Shown::Video(_) | Shown::Image(_)));
                 d.bg(if dark { nd_gpui::gpui::black() } else { cx.theme().surface.base })
             })
             .children(self.failure(cx))
@@ -1705,7 +1866,8 @@ impl Render for Preview {
 mod tests {
     use super::*;
     use crate::test::TestApp;
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::{Arc, Mutex, PoisonError};
 
     #[test]
     fn a_read_ends_before_the_next_one_and_is_given_up_once_its_item_goes() {
@@ -1715,18 +1877,112 @@ mod tests {
             Item::new(id, id, Content::Ready(Data::Bytes { key: id.into(), bytes: Arc::from(&b"text"[..]) }))
         };
         let reading = |p: &Entity<Preview>, cx: &TestApp, id: &str| {
-            p.read(cx).pages.get(id).and_then(|p| p.reading.as_ref()).map(|r| r.0.clone()).expect("a read")
+            p.read(cx).pages.get(id).and_then(|p| p.reading.as_ref()).map(|r| r.cancel.0.clone()).expect("a read")
         };
         p.update(&mut cx, |p, cx| p.set_items([item("a.txt")], cx));
         let first = reading(&p, &cx, "a.txt");
         assert!(!first.is_cancelled());
         p.update(&mut cx, |p, cx| p.reload(cx));
-        assert!(!first.is_cancelled() && p.read(&cx).pages.get("a.txt").is_some_and(|p| p.again));
+        assert!(!first.is_cancelled() && p.read(&cx).pages.get("a.txt").is_some_and(|p| p.is_forced));
         p.update(&mut cx, |p, cx| p.set_items([item("b.txt")], cx));
         assert!(first.is_cancelled());
         let second = reading(&p, &cx, "b.txt");
         drop(p);
         cx.run_until_idle();
         assert!(second.is_cancelled());
+    }
+    /// What waits for a host is one list for the process, so the tests that run it take turns.
+    static HOST: Mutex<()> = Mutex::new(());
+
+    /// Runs the host's part of the app until `is_so`, with the timers and threads it has outside a test.
+    fn until(cx: &mut TestApp, what: &str, mut is_so: impl FnMut(&mut TestApp) -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !is_so(cx) {
+            assert!(std::time::Instant::now() < end, "{what}");
+            crate::system::run_pending(cx);
+            cx.run_until_idle();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Readers that hang on files whose names start with "stuck" until the flag is set, and how many do.
+    fn hanging(cx: &mut TestApp, most: usize) -> (Arc<AtomicBool>, Arc<AtomicUsize>) {
+        let (freed, hung) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (is_free, count) = (freed.clone(), hung.clone());
+        let read = move |asked: &Asked, _: &Cancel| {
+            let stamp = asked.data.path().and_then(FileStamp::at);
+            if asked.name.starts_with("stuck") && !is_free.load(SeqCst) {
+                count.fetch_add(1, SeqCst);
+                while !is_free.load(SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                count.fetch_sub(1, SeqCst);
+            }
+            Loaded { content: Ok(Shown::Nothing), stamp, file: None }
+        };
+        let (patience, deadline) = (Duration::from_millis(300), Duration::from_millis(600));
+        cx.set_global(Readers { read: Arc::new(read), most, patience, deadline, ..Readers::default() });
+        (freed, hung)
+    }
+
+    fn trouble(p: &Entity<Preview>, cx: &TestApp) -> Option<Trouble> {
+        match p.read(cx).page()?.state {
+            State::Failed(trouble) => Some(trouble),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_read_that_hangs_holds_up_no_newer_one_and_comes_too_late() {
+        let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = tempfile::tempdir().expect("a folder");
+        let path = dir.path().join("a.txt");
+        let seen = |name: &'static str| {
+            let state = FileState { stamp: FileStamp::at(&path), most: u64::MAX };
+            Item::new("a", name, Content::Ready(Data::File { path: path.clone(), state }))
+        };
+        let mut cx = TestApp::new();
+        let (freed, hung) = hanging(&mut cx, 8);
+        let p = cx.new(|cx| Preview::new(Form::Pane, cx));
+        std::fs::write(&path, "one").expect("a file");
+        p.update(&mut cx, |p, cx| p.set_items([seen("stuck.txt")], cx));
+        until(&mut cx, "the first hangs", |_| hung.load(SeqCst) == 1);
+        std::fs::write(&path, "the second").expect("a file");
+        let newest = FileStamp::at(&path);
+        p.update(&mut cx, |p, cx| p.set_items([seen("free.txt")], cx));
+        let found = |p: &Entity<Preview>, cx: &TestApp| p.read(cx).page().and_then(|p| p.read.clone()?.1);
+        until(&mut cx, "the newest is read", |cx| found(&p, cx) == newest);
+        assert!(hung.load(SeqCst) == 1 && trouble(&p, &cx).is_none());
+        freed.store(true, SeqCst);
+        until(&mut cx, "the first ends", |_| hung.load(SeqCst) == 0);
+        std::thread::sleep(Duration::from_millis(50));
+        crate::system::run_pending(&mut cx);
+        cx.run_until_idle();
+        assert_eq!(found(&p, &cx), newest);
+    }
+
+    #[test]
+    fn files_that_hang_take_so_many_threads_and_no_more() {
+        let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cx = TestApp::new();
+        let (freed, hung) = hanging(&mut cx, 2);
+        let p = cx.new(|cx| Preview::new(Form::Pane, cx));
+        let item = |id: &'static str| {
+            Item::new(id, id, Content::Ready(Data::Bytes { key: id.into(), bytes: Arc::from(&b"text"[..]) }))
+        };
+        p.update(&mut cx, |p, cx| p.set_items(["stuck1", "stuck2", "stuck3", "a.txt"].map(item), cx));
+        for n in [1, 2] {
+            until(&mut cx, "it hangs", |_| hung.load(SeqCst) == n);
+            p.update(&mut cx, |p, cx| p.step(1, cx));
+        }
+        for _ in 0..2 {
+            until(&mut cx, "it says so", |cx| trouble(&p, cx) == Some(Trouble::TooLong));
+            assert_eq!(hung.load(SeqCst), 2);
+            p.update(&mut cx, |p, cx| p.step(1, cx));
+        }
+        freed.store(true, SeqCst);
+        until(&mut cx, "they end", |_| hung.load(SeqCst) == 0);
+        p.update(&mut cx, |p, cx| p.again(&"a.txt".into(), cx));
+        until(&mut cx, "it is read", |cx| p.read(cx).page().is_some_and(|p| matches!(p.state, State::Ready(_))));
     }
 }

@@ -14,8 +14,12 @@ and the one it moves to.
 - `nd::preview`, behind the `preview` feature, shows a file in a window, a pane or over a window's
   content: pictures with zoom and pan, video and audio with their controls, PDF, Markdown, source,
   tables, archives and fonts. See the File preview guide and `examples/preview`. `Data::File`
-  is a file in the state an app has looked at (`FileStamp`): what was read of another state is let
-  go, and one that has grown past `FileState::most` meanwhile is not read.
+  is a file in the state an app has looked at (`FileStamp`): it is read again in a new state, and one
+  that is in another state when it is opened, and longer than `FileState::most`, is not read.
+- `ImageSource::File` holds a `FileState` in place of its stamp, and `FileStamp::at` replaces
+  `file_stamp`. A picture of a file that changed before it was decoded is no longer cached as the one
+  that was asked for. `ImageSource::Opened` is new: a picture of one version of a file, for a `match`
+  that names every source.
 - `quick_look` works on Linux: files open in the desktop's viewer (`org.dwerg.FilePreview1`), or in
   `nd::preview` in the app where there is none. `on_quick_look` hears which file the user went to and
   when the preview closed. It reports nothing on macOS yet.

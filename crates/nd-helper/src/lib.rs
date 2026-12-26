@@ -30,9 +30,10 @@
 //! work ends. A page on the web has neither processes nor threads: the service runs where it is
 //! asked, inside the browser's own sandbox.
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -243,6 +244,47 @@ pub fn open(path: impl AsRef<std::path::Path>) -> io::Result<File> {
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK | libc::O_NOCTTY);
     let file = options.open(path)?;
     if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other("not a plain file")) }
+}
+
+/// Reads `file` from its start with a position of its own. A file that was handed over has one
+/// position in every process that holds it, and several may read it at once.
+#[derive(Debug)]
+pub struct FromStart<F> {
+    file: F,
+    at: u64,
+}
+
+impl<F: Borrow<File>> FromStart<F> {
+    pub fn new(file: F) -> Self {
+        Self { file, at: 0 }
+    }
+}
+
+impl<F: Borrow<File>> Read for FromStart<F> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let file: &File = self.file.borrow();
+        #[cfg(unix)]
+        let read = std::os::unix::fs::FileExt::read_at(file, buf, self.at)?;
+        #[cfg(windows)]
+        let read = std::os::windows::fs::FileExt::seek_read(file, buf, self.at)?;
+        #[cfg(not(any(unix, windows)))]
+        let read = { file }.seek(SeekFrom::Start(self.at)).and_then(|_| { file }.read(buf))?;
+        self.at += read as u64;
+        Ok(read)
+    }
+}
+
+impl<F: Borrow<File>> Seek for FromStart<F> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let (from, by) = match to {
+            SeekFrom::Start(to) => (to, 0),
+            SeekFrom::Current(by) => (self.at, by),
+            // Nobody reads from the position this leaves in the file.
+            SeekFrom::End(by) => (self.file.borrow().seek(SeekFrom::End(0))?, by),
+        };
+        self.at = from.checked_add_signed(by).ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
 }
 
 fn answer(serve: &mut Serve, question: Message) -> Result<Message, String> {

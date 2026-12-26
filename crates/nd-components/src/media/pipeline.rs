@@ -40,13 +40,13 @@ use nd_core::paths::{app_cache_dir, executable};
 use nd_core::time::{Duration, Instant};
 use nd_ui::prelude::SharedString;
 
+use super::ask::{DEADLINE, Ready};
 #[cfg(not(target_arch = "wasm32"))]
-use super::ask::HURRY;
-use super::ask::{DEADLINE, Ready, size_of_file};
+use super::ask::{HURRY, open, size_of_file};
 pub use super::decode::decode;
 use super::decode::{thinned, turn};
 use super::sniff;
-use super::stamp::FileState;
+use super::stamp::{FileState, FileVersion};
 
 /// Display-size decodes round the box up to a multiple of this many device pixels.
 pub const EDGE_STEP: u32 = 64;
@@ -75,6 +75,8 @@ pub enum ImageSource {
         path: Arc<Path>,
         state: FileState,
     },
+    /// A file that was opened, as it was then; see [`FileVersion`].
+    Opened(FileVersion),
     /// `https:` or `http:`; downloaded once into the disk cache.
     Url(SharedString),
     /// Bytes the app already holds (a pasted image, a thumbnail from a server). `key` names
@@ -155,14 +157,24 @@ impl ImageSource {
 
     /// An SVG or a drawn picture, which has no pixels of its own and renders sharp at any size.
     pub fn is_vector(&self) -> bool {
+        if let Some(path) = self.file_path() {
+            return path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+        }
         match self {
-            ImageSource::Path(p) | ImageSource::File { path: p, .. } => {
-                p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"))
-            }
             ImageSource::Url(u) => u.ends_with(".svg"),
             ImageSource::Bytes { bytes, .. } => sniff::is_svg(bytes),
             ImageSource::Drawn(_) => true,
             ImageSource::Turned(of, _) => of.is_vector(),
+            ImageSource::Path(_) | ImageSource::File { .. } | ImageSource::Opened(_) => false,
+        }
+    }
+
+    /// Where it is, for a file on disk that is not turned.
+    pub fn file_path(&self) -> Option<&Arc<Path>> {
+        match self {
+            ImageSource::Path(path) | ImageSource::File { path, .. } => Some(path),
+            ImageSource::Opened(version) => Some(version.path()),
+            _ => None,
         }
     }
 
@@ -170,7 +182,10 @@ impl ImageSource {
     pub fn key(&self) -> String {
         match self {
             ImageSource::Path(p) => format!("file:{}", p.display()),
-            ImageSource::File { path, state } => format!("file{:016x}:{}", state.name(), path.display()),
+            ImageSource::File { path, state } => format!("file{}:{}", state.name(), path.display()),
+            ImageSource::Opened(version) => {
+                format!("opened{:016x}:{}", version.stamp().name(), version.path().display())
+            }
             ImageSource::Url(u) => u.to_string(),
             ImageSource::Bytes { key, .. } => format!("bytes:{key}"),
             ImageSource::Drawn(drawn) => format!("drawn:{}", drawn.key),
@@ -184,6 +199,7 @@ impl PartialEq for ImageSource {
         match (self, other) {
             (ImageSource::Path(a), ImageSource::Path(b)) => a == b,
             (ImageSource::File { path: a, state: x }, ImageSource::File { path: b, state: y }) => x == y && a == b,
+            (ImageSource::Opened(a), ImageSource::Opened(b)) => a == b,
             (ImageSource::Url(a), ImageSource::Url(b)) => a == b,
             (ImageSource::Bytes { key: a, .. }, ImageSource::Bytes { key: b, .. }) => a == b,
             (ImageSource::Drawn(a), ImageSource::Drawn(b)) => a.key == b.key,
@@ -754,8 +770,8 @@ fn is_asked_again(error: &str, lost: u32, left: Duration) -> bool {
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct Job {
     request: DecodeRequest,
-    /// Opened and found to be slow, in the lane for those.
-    ready: Option<Ready>,
+    /// Opened and found to be slow, in the lane for those, and whether it is what the request names.
+    ready: Option<(Ready, bool)>,
     /// It looked quick and was not, which its file does not tell when it is fetched once more.
     is_slow: bool,
     /// The helpers that were lost over it, and when the next one is asked.
@@ -844,7 +860,13 @@ struct State {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     silent: HashSet<String>,
     sizes: HashMap<ImageSource, Option<(u32, u32)>>,
+    /// The versions of each file that something is remembered of, the last [`VERSIONS`] of them.
+    versions: HashMap<Arc<Path>, VecDeque<ImageSource>>,
 }
+
+/// The versions of one file whose size, or failure, is remembered: the one on screen and the one that
+/// takes its place. A file that is written all the time leaves no more behind.
+const VERSIONS: usize = 2;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl State {
@@ -884,6 +906,28 @@ impl State {
 }
 
 impl State {
+    /// Something is remembered of `source`. What is of an older version of its file goes, except pixels,
+    /// which have their budget.
+    fn remembers(&mut self, source: &ImageSource) {
+        let of = source.upright().0;
+        let (ImageSource::File { .. } | ImageSource::Opened(_), Some(path)) = (of, of.file_path()) else { return };
+        let versions = self.versions.entry(path.clone()).or_default();
+        if let Some(at) = versions.iter().position(|version| version == of) {
+            versions.remove(at);
+        }
+        versions.push_back(of.clone());
+        if versions.len() > VERSIONS
+            && let Some(old) = versions.pop_front()
+        {
+            self.cache.retain(|r, slot| matches!(slot, Slot::Ready { .. }) || r.source.upright().0 != &old);
+            let old = Arc::new(old);
+            self.sizes.remove(&*old);
+            for quarters in 1..4 {
+                self.sizes.remove(&ImageSource::Turned(old.clone(), quarters));
+            }
+        }
+    }
+
     fn has_failed(&self, request: &DecodeRequest) -> bool {
         matches!(self.cache.get(request), Some(Slot::Failed { .. }))
     }
@@ -1135,17 +1179,17 @@ impl ImagePipeline {
             let url = match job.request.source.upright().0 {
                 ImageSource::Bytes { .. } | ImageSource::Drawn(_) | ImageSource::Turned(..) => None,
                 ImageSource::Url(url) => Some(url.to_string()),
-                ImageSource::Path(path) | ImageSource::File { path, .. } => Some(path.to_string_lossy().into_owned()),
+                file => file.file_path().map(|path| path.to_string_lossy().into_owned()),
             };
             let Some(url) = url else {
                 let budget = self.0.config.animation_budget;
                 let ready = prepare(&self.0.config, &job.request, &(Arc::new(|| true) as Wanted));
-                let result = ready.and_then(|r| {
+                let result = ready.and_then(|(r, _)| {
                     let decoded = r.decode(&job.request, budget, DEADLINE, || true).unwrap_or(Err(String::new()));
                     decoded.map(Arc::new).map_err(Failure::decoding)
                 });
                 let waiters = state.waiting.remove(&job.request).unwrap_or_default();
-                finish(&self.0.config, state, &job.request, &result);
+                finish(&self.0.config, state, &job.request, &result, true);
                 let result = result.map_err(|e| e.error);
                 for waiter in waiters {
                     (waiter.done)(result.clone());
@@ -1164,7 +1208,7 @@ impl ImagePipeline {
                 };
                 let waiters = {
                     let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                    finish(&shared.config, &mut state, &request, &result);
+                    finish(&shared.config, &mut state, &request, &result, true);
                     state.waiting.remove(&request).unwrap_or_default()
                 };
                 let result = result.map_err(|e| e.error);
@@ -1201,9 +1245,15 @@ impl ImagePipeline {
         }
         let size = match source {
             // On the web a path is fetched like a URL: unknown until it has loaded.
-            ImageSource::Path(_) | ImageSource::File { .. } if cfg!(target_arch = "wasm32") => return None,
-            ImageSource::Path(p) => size_of_file(p, None),
-            ImageSource::File { path, state } => size_of_file(path, Some(state)),
+            #[cfg(target_arch = "wasm32")]
+            ImageSource::Path(_) | ImageSource::File { .. } | ImageSource::Opened(_) => return None,
+            #[cfg(not(target_arch = "wasm32"))]
+            ImageSource::Path(_) | ImageSource::File { .. } | ImageSource::Opened(_) => match open(source)? {
+                // The size of another state of the file is not remembered as this one's.
+                Ok((opened, false)) => return size_of_file(&opened),
+                Ok((opened, true)) => size_of_file(&opened),
+                Err(_) => None,
+            },
             ImageSource::Bytes { bytes, .. } => sniff::size(bytes),
             ImageSource::Drawn(drawn) => Some((drawn.width, drawn.height)),
             // Not remembered while the picture itself is not known.
@@ -1213,14 +1263,17 @@ impl ImagePipeline {
             ImageSource::Url(url) => {
                 let path = self.0.config.disk_dir.as_ref().map(|d| d.join(disk_name(url)));
                 match path {
-                    Some(p) if p.exists() => size_of_file(&p, None),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Some(p) if p.exists() => FileState::ANY.open(&p).ok().and_then(|opened| size_of_file(&opened)),
                     // Not cached yet: unknown, and not remembered, so the next ask after the
                     // download answers.
                     _ => return None,
                 }
             }
         };
-        self.state().sizes.insert(source.clone(), size);
+        let mut state = self.state();
+        state.sizes.insert(source.clone(), size);
+        state.remembers(source);
         size
     }
 
@@ -1279,7 +1332,7 @@ fn worker(shared: std::sync::Weak<Shared>, lane: usize) {
             }
         }
         if ran.is_err() {
-            pipeline.done(&request, Err("this picture failed".to_owned().into()));
+            pipeline.done(&request, Err("this picture failed".to_owned().into()), true);
         }
     }
 }
@@ -1320,31 +1373,33 @@ impl ImagePipeline {
             }
         }
         let result = match ready {
-            Some(Ok(ready)) if lane == FETCH || lane == QUICK && lane_of(&ready) != QUICK => {
-                let to = if job.is_slow { SLOW } else { lane_of(&ready) };
+            Some(Ok(ready)) if lane == FETCH || lane == QUICK && lane_of(&ready.0) != QUICK => {
+                let to = if job.is_slow { SLOW } else { lane_of(&ready.0) };
                 self.enqueue(&mut self.state(), to, Job { ready: Some(ready), ..job });
                 return;
             }
-            Some(Ok(ready)) => {
+            Some(Ok((ready, is_named))) => {
                 let deadline = if lane == QUICK { job.left.min(HURRY) } else { job.left };
                 let started = Instant::now();
                 let decoded = ready.decode(&request, self.0.config.animation_budget, deadline, wanted);
                 job.left = job.left.saturating_sub(started.elapsed());
-                decoded
+                decoded.map(|decoded| (decoded, is_named))
             }
-            Some(Err(why)) => return self.done(&request, Err(why)),
+            Some(Err(why)) => return self.done(&request, Err(why), true),
             None => None,
         };
         match result {
-            Some(Err(error)) if lane == QUICK && error == nd_helper::TOO_LONG && !job.left.is_zero() => {
+            Some((Err(error), _)) if lane == QUICK && error == nd_helper::TOO_LONG && !job.left.is_zero() => {
                 self.enqueue(&mut self.state(), SLOW, Job { is_slow: true, ..job });
             }
-            Some(Err(error)) if is_asked_again(&error, job.lost, job.left) => {
+            Some((Err(error), _)) if is_asked_again(&error, job.lost, job.left) => {
                 tracing::warn!("a picture is read once more: {error}");
                 let due = Instant::now() + NEXT_HELPER * 4u32.pow(job.lost);
                 self.enqueue(&mut self.state(), lane, Job { lost: job.lost + 1, due, ..job });
             }
-            Some(result) => self.done(&request, result.map(Arc::new).map_err(Failure::decoding)),
+            Some((result, is_named)) => {
+                self.done(&request, result.map(Arc::new).map_err(Failure::decoding), is_named);
+            }
             None => {
                 let mut state = self.state();
                 // Someone may have come to wait for it since.
@@ -1359,11 +1414,11 @@ impl ImagePipeline {
         }
     }
 
-    /// Keeps `result` and hands it to everyone who waits.
-    fn done(&self, request: &DecodeRequest, result: Result<Arc<Decoded>, Failure>) {
+    /// Keeps `result`, when the file it is of `is_named` by the request, and hands it to everyone who waits.
+    fn done(&self, request: &DecodeRequest, result: Result<Arc<Decoded>, Failure>, is_named: bool) {
         let waiters = {
             let mut state = self.state();
-            finish(&self.0.config, &mut state, request, &result);
+            finish(&self.0.config, &mut state, request, &result, is_named);
             state.waiting.remove(request).unwrap_or_default()
         };
         let result = result.map_err(|e| e.error);
@@ -1390,22 +1445,38 @@ fn host_of(source: &ImageSource) -> String {
     url.ok().and_then(|url| url.host().map(str::to_lowercase)).unwrap_or_default()
 }
 
-/// Reads what `request` is of, and finds out how it is decoded.
-fn prepare(config: &PipelineConfig, request: &DecodeRequest, wanted: &Wanted) -> Result<Ready, Failure> {
-    match request.source.upright().0 {
-        ImageSource::Drawn(drawn) => Ok(Ready::Drawn(drawn.clone())),
-        #[cfg(not(target_arch = "wasm32"))]
-        ImageSource::Path(path) => Ok(Ready::path(path, None)?),
-        #[cfg(not(target_arch = "wasm32"))]
-        ImageSource::File { path, state } => Ok(Ready::path(path, Some(state))?),
-        source => Ok(Ready::bytes(bytes_of(config, source, wanted)?)?),
+/// Reads what `request` is of, finds out how it is decoded, and whether it is what the request names:
+/// a file may be in another state by now.
+fn prepare(config: &PipelineConfig, request: &DecodeRequest, wanted: &Wanted) -> Result<(Ready, bool), Failure> {
+    let source = request.source.upright().0;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(opened) = open(source) {
+        let (opened, is_named) = opened?;
+        return Ok((Ready::file(&opened)?, is_named));
+    }
+    match source {
+        ImageSource::Drawn(drawn) => Ok((Ready::Drawn(drawn.clone()), true)),
+        source => Ok((Ready::bytes(bytes_of(config, source, wanted)?)?, true)),
     }
 }
 
-/// Records `result` in the cache and evicts over budget.
-fn finish(config: &PipelineConfig, state: &mut State, request: &DecodeRequest, result: &Result<Arc<Decoded>, Failure>) {
+/// Records `result` in the cache and evicts over budget. A picture that is not the one the request
+/// names is for those who wait for it alone. A failure is kept either way, for its wait.
+fn finish(
+    config: &PipelineConfig,
+    state: &mut State,
+    request: &DecodeRequest,
+    result: &Result<Arc<Decoded>, Failure>,
+    is_named: bool,
+) {
     let now = Instant::now();
     match result {
+        Ok(_) if !is_named => {
+            if state.has_failed(request) {
+                state.cache.remove(request);
+            }
+            state.tell_watchers(&request.source);
+        }
         Ok(image) => {
             state.inserted += 1;
             state.bytes += image.bytes();
@@ -1415,6 +1486,7 @@ fn finish(config: &PipelineConfig, state: &mut State, request: &DecodeRequest, r
             }
             // The decoder's word over that of the file's first bytes.
             state.sizes.insert(request.source.clone(), Some((image.source_width, image.source_height)));
+            state.remembers(&request.source);
             evict(config.memory_budget, state, now);
             state.tell_watchers(&request.source);
         }
@@ -1430,6 +1502,7 @@ fn finish(config: &PipelineConfig, state: &mut State, request: &DecodeRequest, r
                 request.clone(),
                 Slot::Failed { error: error.clone(), tries, again, fetch_again, is_decoding: *is_decoding },
             );
+            state.remembers(&request.source);
         }
     }
 }
@@ -1480,8 +1553,8 @@ fn disk_name(url: &str) -> String {
 /// Reads the source's bytes, downloading a URL into the disk cache first.
 fn bytes_of(config: &PipelineConfig, source: &ImageSource, wanted: &Wanted) -> Result<Arc<[u8]>, Failure> {
     match source {
-        ImageSource::Path(path) | ImageSource::File { path, .. } => {
-            Err(format!("{}: is opened", path.display()).into())
+        ImageSource::Path(_) | ImageSource::File { .. } | ImageSource::Opened(_) => {
+            Err(format!("{}: is opened", source.key()).into())
         }
         ImageSource::Bytes { bytes, .. } => Ok(bytes.clone()),
         ImageSource::Drawn(drawn) => Err(format!("{}: a drawn picture has no file", drawn.key).into()),
@@ -1546,7 +1619,7 @@ mod tests {
         let request = DecodeRequest::at(ImageSource::url("https://example.com/a"), 8., 8., 1., ImageFit::Cover);
         let fail = || {
             let failed = Err(FetchError::NoAnswer("offline".into()).into());
-            finish(pipeline.config(), &mut pipeline.state(), &request, &failed);
+            finish(pipeline.config(), &mut pipeline.state(), &request, &failed, true);
         };
         for _ in 0..8 {
             fail();
@@ -1569,7 +1642,7 @@ mod tests {
         let request = DecodeRequest::at(ImageSource::url("https://example.com/a"), 8., 8., 1., ImageFit::Cover);
         for tries in 1..5 {
             let failed = Err(FetchError::NoAnswer("offline".into()).into());
-            finish(pipeline.config(), &mut pipeline.state(), &request, &failed);
+            finish(pipeline.config(), &mut pipeline.state(), &request, &failed, true);
             assert!(pipeline.retry_in(&request).unwrap() > wait_after(tries, "offline") / 2, "{tries}");
             let now = Instant::now();
             if let Some(Slot::Failed { again, fetch_again, .. }) = pipeline.state().cache.get_mut(&request) {
@@ -1889,7 +1962,7 @@ mod tests {
             DecodeRequest::at(source, side, side, 1., ImageFit::Cover)
         };
         let ends = |request: &DecodeRequest, result: Result<Arc<Decoded>, Failure>| {
-            finish(pipeline.config(), &mut pipeline.state(), request, &result);
+            finish(pipeline.config(), &mut pipeline.state(), request, &result, true);
         };
         let watch = |request: &DecodeRequest| {
             let heard = Arc::new(AtomicBool::new(false));

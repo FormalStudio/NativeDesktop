@@ -24,12 +24,12 @@ pub(crate) fn symbol(lucide: &str) -> Option<Retained<NSImage>> {
 /// A picture the app holds or has on disk; `None` for one still to be downloaded.
 pub(crate) fn picture(source: &nd_components::ImageSource) -> Option<Retained<NSImage>> {
     use nd_components::ImageSource;
+    if let Some(path) = source.file_path() {
+        return NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&path.to_string_lossy()));
+    }
     match source {
-        ImageSource::Path(path) | ImageSource::File { path, .. } => {
-            NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&path.to_string_lossy()))
-        }
         ImageSource::Bytes { bytes, .. } => NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes)),
-        ImageSource::Url(_) | ImageSource::Drawn(_) | ImageSource::Turned(..) => None,
+        _ => None,
     }
 }
 
