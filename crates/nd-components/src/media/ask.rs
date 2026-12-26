@@ -21,7 +21,9 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::decode::NOT_OPENED;
-use super::decode::{HERE, LARGEST, MOST_FRAMES, NO_PICTURE, TOO_LARGE, before_turn, covered, draw, finished, read};
+use super::decode::{
+    HERE, LARGEST, MOST_FRAMES, NO_PICTURE, PATIENCE, TOO_LARGE, before_turn, covered, draw, finished, read,
+};
 use super::pipeline::{DecodeRequest, Decoded, Drawn, Frame, ImageFit, ImageSource, MIN_FRAME};
 use super::sniff::{self, HEAD, Nature, nature};
 use super::{formats, svg};
@@ -178,7 +180,7 @@ fn serve(message: Message) -> Result<Message, String> {
         tint: None,
         blur: 0,
     };
-    let d = read(&bytes, &request, q.animation_budget, q.memory)?;
+    let d = read(&bytes, &request, q.animation_budget, q.memory, PATIENCE)?;
     let answer = Answer {
         size: (d.width, d.height),
         source: (d.source_width, d.source_height),

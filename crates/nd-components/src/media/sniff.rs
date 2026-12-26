@@ -291,6 +291,21 @@ impl<'a> Tiff<'a> {
 mod tests {
     use super::*;
 
+    /// Whether `walk` takes less than `millis`. A busy machine can stop any one run for longer than
+    /// that, so the fastest of them counts.
+    fn within(millis: u128, walk: impl Fn()) {
+        let mut fastest = u128::MAX;
+        for _ in 0..20 {
+            let started = std::time::Instant::now();
+            walk();
+            fastest = fastest.min(started.elapsed().as_millis());
+            if fastest < millis {
+                return;
+            }
+        }
+        panic!("{fastest} ms, allowed {millis}");
+    }
+
     #[test]
     fn the_root_of_an_svg_gives_its_size_where_it_takes_no_layout() {
         let of = |attributes: &str| size(format!("<svg {attributes}><rect width=\"3\"/></svg>").as_bytes());
@@ -312,11 +327,12 @@ mod tests {
         let heic: Vec<u8> = [b"\0\0\0\x18ftypheic\0\0\0\0mif1".to_vec(), b"ispe".repeat(300_000)].concat();
         let tiff: Vec<u8> = [b"II*\0\x08\0\0\0\xff\xff".to_vec(), vec![1; 1 << 20]].concat();
         let empty = [b"RIFF\0\0\0\0WEBPVP8 \0\0\0\0".to_vec(), b"JUNK\0\0\0\0".repeat(100_000)].concat();
-        let started = std::time::Instant::now();
-        for file in [png, jpeg, filled, heic, tiff, empty] {
-            let _ = (nature(&file), size(&file), jpeg_frame(&file[..HEAD]));
-        }
-        assert!(started.elapsed().as_millis() < 1500, "{:?}", started.elapsed());
+        let files = [png, jpeg, filled, heic, tiff, empty];
+        within(1500, || {
+            for file in &files {
+                let _ = (nature(file), size(file), jpeg_frame(&file[..HEAD]));
+            }
+        });
         for n in 0..64 {
             for start in [&b"\x89PNG\r\n\x1a\n"[..], b"\xff\xd8\xff\xe1", b"RIFF1234WEBPVP8X", b"II*\0\xff\xff\xff\xff"]
             {
@@ -330,9 +346,7 @@ mod tests {
         let segment = [&b"\xff\xe1\0\x12Exif\0\0II*\0\x08\0\0\0\xff\xff"[..]].concat();
         let frame = b"\xff\xc0\0\x11\x08\0\x40\0\x40\x03\x01\x11\0\x02\x11\0\x03\x11\0";
         let file = [&b"\xff\xd8"[..], &segment.repeat((HEAD - 64) / segment.len()), frame, b"\xff\xda"].concat();
-        let started = std::time::Instant::now();
-        assert_eq!(size(&file), Some((64, 64)));
-        assert!(started.elapsed().as_millis() < 200, "{:?}", started.elapsed());
+        within(200, || assert_eq!(size(&file), Some((64, 64))));
 
         let entry = |tag: u8, value: u8| [tag, 1, 3, 0, 1, 0, 0, 0, value, 0, 0, 0];
         let tiff = [&b"II*\0\x08\0\0\0\xff\xff"[..], &entry(0, 9), &entry(1, 7), &entry(0x12, 6)].concat();

@@ -30,7 +30,7 @@ const LARGEST_FRAME: u64 = 16 << 20;
 const LONGEST: u64 = 2_000_000_000;
 pub(super) const MOST_FRAMES: usize = 5000;
 /// How long the frames of one animation may take to read. It plays as far as that got.
-const PATIENCE: Duration = Duration::from_secs(5);
+pub(super) const PATIENCE: Duration = Duration::from_secs(5);
 /// Pixels the system's decoders are let loose on.
 const SYSTEM: u64 = 100_000_000;
 /// Pixels past which a picture is averaged down before the sharper filter.
@@ -308,10 +308,10 @@ fn apply_blur(decoded: &mut Decoded, sigma: f32) {
 }
 
 /// Decodes `bytes` for `request` on this thread and in this process, for a test of what the helper
-/// does.
+/// does. An animation is read to its end however long that takes.
 #[doc(hidden)]
 pub fn decode(bytes: &[u8], request: &DecodeRequest, animation_budget: usize) -> Result<Decoded, String> {
-    finished(read(bytes, &before_turn(request), animation_budget, HERE)?, request)
+    finished(read(bytes, &before_turn(request), animation_budget, HERE, Duration::MAX)?, request)
 }
 
 /// The decode with the request's blur, tint and turn on it.
@@ -327,12 +327,14 @@ pub(super) fn finished(mut decoded: Decoded, request: &DecodeRequest) -> Result<
 }
 
 /// Animated GIF, WebP and PNG frame by frame, SVG rendered at the box size, anything else as a
-/// still with its EXIF orientation applied. `memory` bounds the pixels of one still.
+/// still with its EXIF orientation applied. `memory` bounds the pixels of one still, `patience` the
+/// time an animation's frames may take.
 pub(super) fn read(
     bytes: &[u8],
     request: &DecodeRequest,
     animation_budget: usize,
     memory: u64,
+    patience: Duration,
 ) -> Result<Decoded, String> {
     formats::guarded(|| match nature(bytes) {
         Nature::Svg => decode_svg(bytes, request),
@@ -343,7 +345,7 @@ pub(super) fn read(
             let orientation = orientation.and_then(Orientation::from_exif);
             decode_still(jpeg, ImageFormat::Jpeg, orientation, request, memory)
         }
-        Nature::Known(format) => match animation(bytes, format, request, animation_budget, memory)? {
+        Nature::Known(format) => match animation(bytes, format, request, animation_budget, memory, patience)? {
             Some(moving) => Ok(moving),
             None => decode_still(bytes, format, None, request, memory),
         },
@@ -384,6 +386,7 @@ fn animation(
     request: &DecodeRequest,
     budget: usize,
     memory: u64,
+    patience: Duration,
 ) -> Result<Option<Decoded>, String> {
     if !may_move(bytes, format) || memory_of(&reader(bytes, format, memory)?, bytes, format).0 > LARGEST_FRAME {
         return Ok(None);
@@ -406,18 +409,23 @@ fn animation(
             decoder.apng().map_err(said)?.into_frames()
         }
     };
-    animate(frames, request, budget)
+    animate(frames, request, budget, patience)
 }
 
 /// Takes the frames one at a time, each scaled as it comes. Once the kept ones pass `budget`
 /// every other goes, its delay folded into the one before, so the loop keeps its length.
-fn animate(frames: image::Frames<'_>, request: &DecodeRequest, budget: usize) -> Result<Option<Decoded>, String> {
+fn animate(
+    frames: image::Frames<'_>,
+    request: &DecodeRequest,
+    budget: usize,
+    patience: Duration,
+) -> Result<Option<Decoded>, String> {
     let mut kept: Vec<Frame> = Vec::new();
     let (mut source, mut size) = ((0, 0), (0, 0));
     let (mut stride, mut seen, mut left) = (1usize, 0usize, LONGEST);
     let started = Instant::now();
     for frame in frames.take(MOST_FRAMES) {
-        if seen > 1 && started.elapsed() > PATIENCE {
+        if seen > 1 && started.elapsed() > patience {
             break;
         }
         // One cut short plays as far as it goes.
