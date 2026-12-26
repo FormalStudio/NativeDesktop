@@ -5408,6 +5408,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-executor",
+ "getrandom 0.3.4",
  "serde",
  "tempfile",
  "zbus",

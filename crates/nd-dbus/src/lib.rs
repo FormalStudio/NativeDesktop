@@ -253,7 +253,9 @@ pub struct RequestToken(String);
 impl RequestToken {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        Self(format!("nd_{}", zbus::Guid::generate()))
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).expect("the system has random numbers");
+        Self(format!("nd_{:032x}", u128::from_ne_bytes(bytes)))
     }
 
     pub fn as_str(&self) -> &str {
