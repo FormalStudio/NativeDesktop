@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     ffi::c_void,
+    ops::Range,
     ptr::NonNull,
     rc::Rc,
     sync::Arc,
@@ -1234,7 +1235,8 @@ enum FrameLoop {
 pub(crate) struct WaylandWindow(pub WaylandWindowStatePtr);
 pub enum ImeInput {
     InsertText(String),
-    SetMarkedText(String),
+    /// With the selection in it, in UTF-16 from its start, or the caret behind it.
+    SetMarkedText(String, Option<Range<usize>>),
     UnmarkText,
     DeleteText,
     /// See `InputHandler::replace_surrounding_text`.
@@ -1587,7 +1589,8 @@ impl WaylandWindowStatePtr {
         let client = state.client.clone();
         let ime_enabled = if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
-            let accepts_text_input = input_handler.query_accepts_text_input();
+            // The focus can be in another field than the one that was drawn last.
+            let accepts_text_input = input_handler.query_accepts_focused_text_input();
             self.state.borrow_mut().input_handler = Some(input_handler);
             accepts_text_input
         } else {
@@ -2118,8 +2121,8 @@ impl WaylandWindowStatePtr {
                 ImeInput::InsertText(text) => {
                     input_handler.replace_text_in_range(None, &text);
                 }
-                ImeInput::SetMarkedText(text) => {
-                    input_handler.replace_and_mark_text_in_range(None, &text, None);
+                ImeInput::SetMarkedText(text, selected) => {
+                    input_handler.replace_and_mark_text_in_range(None, &text, selected);
                 }
                 ImeInput::UnmarkText => {
                     input_handler.unmark_text();

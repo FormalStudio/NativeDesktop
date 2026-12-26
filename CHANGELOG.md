@@ -11,6 +11,8 @@ and the one it moves to.
   the compositor answers a commit.
 - Undoing text that an input method composed puts the caret back inside the text.
 - What an input method sends after the focus moved to another field no longer ends up in that field.
+- Text that an input method is composing stays when the field or its window loses the focus, also in
+  text areas and combo boxes, and its caret stands where the input method has it.
 - Undo and redo in text fields bring back what was selected and in which direction, and undo a
   completion of a combo box as one step. What a user selects in one is no longer taken for its
   suggestion.

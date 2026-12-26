@@ -124,6 +124,15 @@ struct TextInput {
     enabled: usize,
 }
 
+/// Which of a window's two leaves first. The protocol has no order for them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Leaves {
+    TextInput,
+    Keyboard,
+}
+
+type Answer = Box<dyn FnOnce(&ZwpTextInputV3) + Send>;
+
 impl TextInput {
     fn enter(&mut self, surface: &WlSurface) {
         self.enabled = 0;
@@ -143,6 +152,8 @@ struct State {
     pointers: Vec<WlPointer>,
     keyboards: Vec<WlKeyboard>,
     text_inputs: Vec<TextInput>,
+    /// What the input method does at once when a text input is enabled.
+    answer: Option<Answer>,
     touches: Vec<WlTouch>,
     /// The serial of the finger that is down.
     down: Option<u32>,
@@ -295,18 +306,26 @@ impl Compositor {
 
     /// Moves the keyboard and the input method between two toplevels, counted from the first. What the input method
     /// did last, `pending`, gets no `done`.
-    pub fn refocus(&self, from: usize, to: usize, pending: impl Fn(&ZwpTextInputV3) + Send + 'static) {
+    pub fn refocus(&self, from: usize, to: usize, first: Leaves, pending: impl Fn(&ZwpTextInputV3) + Send + 'static) {
         self.command(move |state| {
             let surface = |index: usize| state.toplevels[index].0.data::<WlSurface>().expect("its surface").clone();
             let (from, to) = (surface(from), surface(to));
             state.serial += 2;
-            for text in &state.text_inputs {
-                pending(&text.input);
-                text.input.leave(&from);
+            let text_leaves = || {
+                for text in &state.text_inputs {
+                    pending(&text.input);
+                    text.input.leave(&from);
+                }
+            };
+            if first == Leaves::TextInput {
+                text_leaves();
             }
             for keyboard in &state.keyboards {
                 keyboard.leave(state.serial - 1, &from);
                 keyboard.enter(state.serial, &to, Vec::new());
+            }
+            if first == Leaves::Keyboard {
+                text_leaves();
             }
             state.text_inputs.iter_mut().for_each(|text| text.enter(&to));
         });
@@ -336,6 +355,25 @@ impl Compositor {
                 keyboard.modifiers(state.serial, 0, 0, 0, 0);
             }
         });
+    }
+
+    /// Presses a key, and in the same breath ends what [`Self::pend`] began.
+    pub fn key_and_done(&self, code: u32) {
+        self.command(move |state| {
+            state.serial += 1;
+            for keyboard in &state.keyboards {
+                keyboard.key(state.serial, 0, code, wl_keyboard::KeyState::Pressed);
+            }
+            state.text_inputs.iter().for_each(|text| text.input.done(text.commits));
+            for keyboard in &state.keyboards {
+                keyboard.key(state.serial, 1, code, wl_keyboard::KeyState::Released);
+            }
+        });
+    }
+
+    /// What an input method does the next time a text input is enabled, before the compositor reads on.
+    pub fn answer_enable(&self, events: impl FnOnce(&ZwpTextInputV3) + Send + 'static) {
+        self.command(move |state| state.answer = Some(Box::new(events)));
     }
 
     /// What an input method does at once: `events`, and the `done` behind them.
@@ -751,7 +789,13 @@ requests! {
             zwp_text_input_v3::Request::Enable => text.enables = true,
             zwp_text_input_v3::Request::Commit => {
                 text.commits += 1;
-                text.enabled += usize::from(std::mem::take(&mut text.enables));
+                if std::mem::take(&mut text.enables) {
+                    text.enabled += 1;
+                    if let Some(answer) = state.answer.take() {
+                        answer(&text.input);
+                        text.input.done(text.commits);
+                    }
+                }
             }
             _ => {}
         }

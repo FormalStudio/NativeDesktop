@@ -19,10 +19,11 @@ use nd_gpui::gpui::{
 use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::ZwpTextInputV3;
 
 use super::{Commit, Editor, Input, Later, Replayed, on_key};
-use compositor::Compositor;
+use compositor::{Compositor, Leaves};
 use harness::{sleep, until};
 
 const ESCAPE: u32 = 1;
+const TAB: u32 = 15;
 const Q: u32 = 16;
 const E: u32 = 18;
 const Y: u32 = 21;
@@ -34,12 +35,13 @@ const ALT: u32 = 8;
 
 /// The keys above, eight up as xkb counts them, with a dead key where the US international layout has one.
 const KEYMAP: &str = r#"xkb_keymap {
-    xkb_keycodes { <RGHT> = 114; <ESC> = 9; <Q> = 24; <E> = 26; <Y> = 29; <CTRL> = 37; <ACUT> = 48; <Z> = 52; <ALT> = 64; };
+    xkb_keycodes { <RGHT> = 114; <ESC> = 9; <TAB> = 23; <Q> = 24; <E> = 26; <Y> = 29; <CTRL> = 37; <ACUT> = 48; <Z> = 52; <ALT> = 64; };
     xkb_types { type "ONE_LEVEL" { modifiers = none; level_name[Level1] = "Any"; }; };
     xkb_compatibility { interpret Any + AnyOf(all) { action = NoAction(); }; };
     xkb_symbols {
         key <ESC> { [ Escape ] };
         key <RGHT> { [ Right ] };
+        key <TAB> { [ Tab ] };
         key <Q> { type = "ONE_LEVEL", [ q ] };
         key <E> { type = "ONE_LEVEL", [ e ] };
         key <Y> { type = "ONE_LEVEL", [ y ] };
@@ -437,8 +439,10 @@ fn what_got_no_done_before_a_leave_reaches_no_field() {
         b.open(1).await;
         b.set("ab|").await;
         b.editors[1].borrow_mut().adopt(&"cd".into());
-        for (to, case) in [(0, "the same field"), (1, "the other window's field")] {
-            b.compositor.refocus(0, to, |input| {
+        for (from, to, first) in
+            [(0, 0, Leaves::TextInput), (0, 1, Leaves::TextInput), (1, 1, Leaves::Keyboard), (1, 0, Leaves::Keyboard)]
+        {
+            b.compositor.refocus(from, to, first, |input| {
                 input.commit_string(Some("STALE".into()));
                 input.delete_surrounding_text(1, 0);
                 input.preedit_string(Some("stale".into()), 5, 5);
@@ -446,8 +450,15 @@ fn what_got_no_done_before_a_leave_reaches_no_field() {
             b.enabled().await;
             b.compositor.compose(|_| {});
             b.settle().await;
-            assert_eq!([b.shown(0), b.shown(1)], ["ab|", "|cd"], "{case}");
+            assert_eq!([b.shown(0), b.shown(1)], ["ab|", "|cd"], "from {from} to {to}, {first:?} first");
         }
+        b.compositor.refocus(0, 1, Leaves::Keyboard, |input| {
+            input.commit_string(Some("STALE".into()));
+            input.done(0);
+        });
+        b.enabled().await;
+        b.settle().await;
+        assert_eq!([b.shown(0), b.shown(1)], ["ab|", "|cd"], "the keyboard has moved, and the text input has not");
         b.compositor.compose(|input| input.commit_string(Some("new".into())));
         b.settle().await;
         assert_eq!([b.shown(0), b.shown(1)], ["ab|", "new|cd"]);
@@ -494,17 +505,198 @@ fn what_was_meant_for_one_field_reaches_no_other() {
     });
 }
 
+/// One letter of ASCII comes in as a key, which draws the window first.
+#[test]
+fn a_letter_for_one_field_reaches_no_other() {
+    bench_of(2, "a_letter_for_one_field_reaches_no_other", async |b| {
+        b.set("ab|").await;
+        b.editors[1].borrow_mut().adopt(&"cd".into());
+        let (keys, next) = (Rc::new(RefCell::new(Vec::new())), b.focuses[1].clone());
+        let pressed = keys.clone();
+        let _keys = b.cx.update(|cx| {
+            cx.intercept_keystrokes(move |event, window, cx| {
+                if event.keystroke.key != "alt" {
+                    pressed.borrow_mut().push(event.keystroke.key.clone());
+                }
+                if event.keystroke.key == "tab" {
+                    window.focus(&next, cx);
+                    cx.stop_propagation();
+                }
+            })
+        });
+        let letter = |input: &ZwpTextInputV3| input.commit_string(Some("x".into()));
+
+        b.compositor.pend(letter);
+        b.settle().await;
+        b.compositor.key_and_done(TAB);
+        b.settle().await;
+        assert_eq!([b.shown(0), b.shown(1)], ["ab|", "|cd"], "the other field was not drawn yet");
+
+        b.focus(0).await;
+        b.settle().await;
+        b.compositor.pend(letter);
+        b.settle().await;
+        let commits = b.compositor.text_commits();
+        b.cx.update(|cx| {
+            let window = cx.windows()[0].downcast::<View>().expect("the window");
+            window.update(cx, |view, window, cx| {
+                view.fields.clear();
+                window.blur(cx);
+                cx.notify();
+            })
+        })
+        .expect("the window");
+        until(&b.cx, "the input method off", || b.compositor.text_commits() > commits).await;
+        b.compositor.compose(|_| {});
+        // Without a focus no element hears of Alt.
+        b.compositor.key(Some(TAB), 0);
+        until(&b.cx, "the key", || keys.borrow().len() > 1).await;
+        assert_eq!([b.shown(0), b.shown(1)], ["ab|", "|cd"], "the field is gone");
+        assert_eq!(*keys.borrow(), ["tab", "tab"]);
+    });
+}
+
+/// An input method can answer the `enable` before the compositor reads on, and one that is behind has a serial of 0.
+#[test]
+fn what_comes_right_after_the_focus_is_for_the_new_field() {
+    bench_of(2, "what_comes_right_after_the_focus_is_for_the_new_field", async |b| {
+        b.set("ab|").await;
+        b.compositor.answer_enable(|input| input.commit_string(Some("é".into())));
+        b.focus(1).await;
+        until(&b.cx, "the answer", || b.shown(1) != "|").await;
+        b.settle().await;
+        assert_eq!([b.shown(0), b.shown(1)], ["ab|", "é|"]);
+        b.compositor.pend(|input| {
+            input.commit_string(Some("ü".into()));
+            input.done(0);
+        });
+        b.settle().await;
+        assert_eq!([b.shown(0), b.shown(1)], ["ab|", "éü|"]);
+    });
+}
+
+/// Its ends are in bytes, and a hidden one is behind the text.
+#[test]
+fn the_cursor_stands_where_the_input_method_has_it() {
+    bench("the_cursor_stands_where_the_input_method_has_it", async |b| {
+        for (text, begin, end, shown) in [
+            ("éx", 2, 2, "aXYé|x composing éx"),
+            ("éx", 0, 0, "aXY|éx composing éx"),
+            ("🔥éx", 4, 6, "aXY🔥[é]x composing 🔥éx"),
+            ("🔥éx", 6, 4, "aXY🔥[é]x composing 🔥éx"),
+            ("éx", -1, -1, "aXYéx| composing éx"),
+            ("éx", 1, 1, "aXYéx| composing éx"),
+            ("éx", 9, 9, "aXYéx| composing éx"),
+        ] {
+            b.set("ab|").await;
+            b.compositor.compose(move |input| {
+                input.delete_surrounding_text(1, 0);
+                input.commit_string(Some("XY".into()));
+                input.preedit_string(Some(text.into()), begin, end);
+            });
+            b.expect(&format!("{text} {begin} {end}"), shown).await;
+        }
+    });
+}
+
 #[test]
 fn a_window_that_loses_the_keyboard_keeps_what_was_composed() {
     bench("a_window_that_loses_the_keyboard_keeps_what_was_composed", async |mut b| {
         b.open(1).await;
-        b.set("a|").await;
-        b.compositor.compose(|input| input.preedit_string(Some("pq".into()), 2, 2));
-        b.expect("composing", "apq| composing pq").await;
-        b.compositor.refocus(0, 1, |_| {});
-        b.enabled().await;
-        b.settle().await;
-        assert_eq!([b.shown(0), b.shown(1)], ["apq|", "|"]);
+        for first in [Leaves::TextInput, Leaves::Keyboard] {
+            b.set("a|").await;
+            b.compositor.compose(|input| input.preedit_string(Some("pq".into()), 2, 2));
+            b.expect("composing", "apq| composing pq").await;
+            b.compositor.refocus(0, 1, first, |_| {});
+            b.enabled().await;
+            b.settle().await;
+            assert_eq!([b.shown(0), b.shown(1)], ["apq|", "|"], "{first:?} first");
+            b.compositor.refocus(1, 0, first, |_| {});
+            b.enabled().await;
+            b.settle().await;
+        }
+    });
+}
+
+/// nd's own window, with the fields as an app has them.
+struct Form(Rc<RefCell<Vec<String>>>);
+
+impl nd_ui::Render for Form {
+    fn render(&mut self, _: &mut nd_ui::Window, _: &mut nd_ui::Context<Self>) -> impl nd_ui::IntoElement {
+        use nd_components::{combo_box, text_area, text_field};
+        use nd_ui::prelude::*;
+        let heard = |name: &'static str| {
+            let log = self.0.clone();
+            move |event: &nd_components::forms::TextChanged, _: &mut nd_ui::Window, _: &mut nd_ui::App| {
+                log.borrow_mut().push(format!("{name}: {}", event.text));
+            }
+        };
+        v_flex()
+            .size_full()
+            .child(text_field("field").on_change(heard("field")))
+            .child(combo_box("combo", ["Apple"]).on_change(heard("combo")))
+            .child(text_area("area").on_change(heard("area")))
+    }
+}
+
+#[test]
+fn every_kind_of_field_keeps_what_was_composed_when_the_focus_moves() {
+    let module = module_path!().split_once("::").expect("a module of the crate").1;
+    let name = format!("{module}::every_kind_of_field_keeps_what_was_composed_when_the_focus_moves");
+    harness::app(&name, async |compositor, cx| {
+        compositor.add_keyboard();
+        let log: Rc<RefCell<Vec<String>>> = Rc::default();
+        let (host, window) = cx.update(|cx| {
+            let (form, mut window) = (Form(log.clone()), None);
+            let host = crate::GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                use nd_ui::prelude::*;
+                let options = nd_ui::WindowOptions::main("main").size(size(px(300.), px(300.)));
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| form)).id());
+            });
+            (host, window.expect("a window"))
+        });
+        until(cx, "a picture and a text input", || compositor.pictures() > 0 && compositor.takes_text()).await;
+        compositor.keymap(KEYMAP);
+        compositor.focus();
+
+        // Once a key has come, so has all before it. Tab would be nd's own.
+        let keys = Rc::new(Cell::new(0));
+        let pressed = keys.clone();
+        let _keys = cx.update(|cx| {
+            cx.intercept_keystrokes(move |_, _, cx| {
+                pressed.set(pressed.get() + 1);
+                cx.stop_propagation();
+            })
+        });
+        let reader = cx.clone();
+        let settle = async || {
+            let before = keys.get();
+            compositor.key(Some(RIGHT), 0);
+            until(&reader, "the key", || keys.get() > before).await;
+        };
+        let focus = async |id: &str| {
+            let before = compositor.enabled();
+            assert!(reader.update(|cx| host.update(cx, |app| app.focus_id(window, id))), "{id}");
+            until(&reader, id, || compositor.enabled() > before).await;
+            settle().await;
+        };
+        let heard = async |text: String| {
+            until(&reader, &text, || !log.borrow().is_empty()).await;
+            assert_eq!(log.take(), [text]);
+        };
+        until(&reader, "the input method", || compositor.enabled() > 0).await;
+        settle().await;
+        for (id, other) in [("combo", "field"), ("area", "combo"), ("field", "area")] {
+            focus(id).await;
+            compositor.compose(|input| input.preedit_string(Some("pq".into()), 2, 2));
+            settle().await;
+            focus(other).await;
+            heard(format!("{id}: pq")).await;
+            focus(id).await;
+            compositor.compose(|input| input.commit_string(Some("!!".into())));
+            settle().await;
+            heard(format!("{id}: pq!!")).await;
+        }
     });
 }
 

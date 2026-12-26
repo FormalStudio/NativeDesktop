@@ -675,7 +675,6 @@ impl Editor {
 
     fn focus_changed(&mut self, focused: bool, cx: &mut App) {
         if !focused {
-            self.unmark(cx);
             self.end_editing(cx);
             return;
         }
@@ -1533,8 +1532,8 @@ fn editor(
     (ctl, editor)
 }
 
-/// Brings the editor up to date with this build's props. Leaving the field commits a parsed
-/// value and closes suggestions.
+/// Brings the editor up to date with this build's props. Leaving the field ends a composition,
+/// commits a parsed value and closes suggestions.
 pub(crate) fn prepare(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Field, cx: &mut App) {
     let mut e = editor.borrow_mut();
     e.sink = Some(ctl.sink.clone());
@@ -1543,6 +1542,10 @@ pub(crate) fn prepare(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fi
     e.options = f.options.clone();
     e.completes = f.completes;
     if !ctl.focused {
+        // What is composed stays, as text the user wrote.
+        if (e.marked.is_some() || e.held_mark().is_some()) && !matches!(e.held.iter_mut().last(), Some(Later::Unmark)) {
+            e.act(Later::Unmark, cx);
+        }
         // What is held can be a Return, or text for the commit.
         if !e.held.waits() {
             e.commit(cx);
@@ -2877,14 +2880,13 @@ mod tests {
     }
 
     #[test]
-    fn a_field_that_loses_focus_keeps_what_was_composed() {
+    fn what_was_composed_stays_as_one_undo_step() {
         let mut cx = headless();
         cx.update(|cx| {
             let mut e = Editor::new(false, Commit::Text);
             e.adopt(&"a".into());
-            e.focus_moved(true, cx);
             e.mark(1..1, "pq", None);
-            e.focus_moved(false, cx);
+            e.act(Later::Unmark, cx);
             assert_eq!((e.text.as_str(), e.marked.clone()), ("apq", None));
             assert!(e.step(true, cx));
             assert_eq!(e.text, "a");
