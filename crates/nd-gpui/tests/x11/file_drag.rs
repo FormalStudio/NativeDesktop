@@ -1,4 +1,4 @@
-//! Files of another app over GPUI's X11 windows, on gpui-pre and on gpui-fast. The other app is a
+//! Files and text of another app over GPUI's X11 windows, on gpui-pre and on gpui-fast. The other app is a
 //! client of its own that speaks XDND. The X server is a rootful Xwayland on a headless Weston, both
 //! from the dev shell, never the one in `DISPLAY`.
 #![cfg(target_os = "linux")]
@@ -11,14 +11,14 @@ use std::time::{Duration, Instant};
 
 use nd_gpui::gpui::{
     App, AppContext as _, AsyncApp, Context, DispatchPhase, ExternalPaths, FileDropAction, FileDropEvent,
-    InteractiveElement as _, IntoElement, MouseUpEvent, ParentElement as _, QuitMode, Render, Styled as _, Window,
-    WindowOptions, canvas, div, rgb,
+    InteractiveElement as _, IntoElement, MouseUpEvent, ParentElement as _, QuitMode, Render, Styled as _,
+    TextDropEvent, Window, WindowOptions, canvas, div, rgb,
 };
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageData, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask, PropMode,
-    SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, WindowClass,
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageData, ClientMessageEvent, ConnectionExt as _, CreateWindowAux,
+    EventMask, PropMode, Property, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -31,11 +31,16 @@ struct Target {
     /// The release was to copy.
     released: Rc<Cell<bool>>,
     drops: Rc<Cell<usize>>,
+    /// Text dropped on it.
+    texts: Rc<Cell<usize>>,
+    /// What it heard of text dragged over it.
+    text: Rc<RefCell<Vec<&'static str>>>,
 }
 
 impl Render for Target {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let (copies, released, drops) = (self.copies.clone(), self.released.clone(), self.drops.clone());
+        let (texts, text) = (self.texts.clone(), self.text.clone());
         div().size_full().bg(rgb(0xff0000)).on_drop(move |_: &ExternalPaths, _, _| drops.set(drops.get() + 1)).child(
             canvas(
                 |_, _, _| (),
@@ -44,6 +49,21 @@ impl Render for Target {
                         FileDropEvent::Modifiers(modifiers) if phase == DispatchPhase::Capture => {
                             copies.set(modifiers.control);
                         }
+                        FileDropEvent::Text(event) if phase == DispatchPhase::Capture => {
+                            let heard = match event {
+                                TextDropEvent::BesideFiles(true) => "beside files",
+                                TextDropEvent::BesideFiles(false) => "files alone",
+                                TextDropEvent::Over(_) => "over",
+                                TextDropEvent::Left => "left",
+                                TextDropEvent::Dropped(_) => {
+                                    texts.set(texts.get() + 1);
+                                    "dropped"
+                                }
+                            };
+                            if text.borrow().last() != Some(&heard) {
+                                text.borrow_mut().push(heard);
+                            }
+                        }
                         _ => {}
                     });
                     window.on_mouse_event(move |event: &MouseUpEvent, _, _, _| released.set(event.modifiers.control));
@@ -51,6 +71,13 @@ impl Render for Target {
             ),
         )
     }
+}
+
+/// What is left of a text to go to a window, last part first.
+struct Parts {
+    window: u32,
+    kind: u32,
+    left: Vec<Vec<u8>>,
 }
 
 /// The app the files come from.
@@ -63,6 +90,13 @@ struct Source {
     finished: Cell<Option<u32>>,
     /// The files were read.
     read: Cell<bool>,
+    /// Its text, which goes in parts if it is too long for one property.
+    text: RefCell<String>,
+    parts: RefCell<Option<Parts>>,
+    /// It never answers who asks for the text.
+    silent: Cell<bool>,
+    /// The text was asked for.
+    asked: Cell<bool>,
     names: RefCell<Vec<(&'static str, u32)>>,
 }
 
@@ -79,6 +113,10 @@ impl Source {
             answer: Cell::default(),
             finished: Cell::default(),
             read: Cell::default(),
+            text: RefCell::default(),
+            parts: RefCell::default(),
+            silent: Cell::default(),
+            asked: Cell::default(),
             names: RefCell::default(),
         };
         source.x.set_selection_owner(own, source.atom("XdndSelection"), x11rb::CURRENT_TIME).unwrap();
@@ -109,9 +147,26 @@ impl Source {
     }
 
     fn enter(&self) {
+        self.enter_with(["text/uri-list", "", ""]);
+    }
+
+    fn enter_with(&self, types: [&'static str; 3]) {
         self.x.warp_pointer(x11rb::NONE, self.over, 0, 0, 0, 0, 50, 50).unwrap();
         self.finished.set(None);
-        self.send("XdndEnter", [5 << 24, self.atom("text/uri-list"), 0, 0]);
+        let [a, b, c] = types.map(|t| if t.is_empty() { x11rb::NONE } else { self.atom(t) });
+        self.send("XdndEnter", [5 << 24, a, b, c]);
+    }
+
+    /// Lets go of a text, and says what the target did with it once it says so.
+    async fn drop_text(&self, cx: &AsyncApp) -> u32 {
+        self.finished.set(None);
+        self.send("XdndDrop", [0, x11rb::CURRENT_TIME, 0, 0]);
+        until(cx, "the end of the drop", || {
+            self.heard();
+            self.finished.get().is_some()
+        })
+        .await;
+        self.finished.take().unwrap()
     }
 
     /// The pointer moved, with the keys held that ask for `action`.
@@ -130,9 +185,36 @@ impl Source {
                 Event::ClientMessage(e) if e.type_ == self.atom("XdndFinished") => {
                     self.finished.set(Some(e.data.as_data32()[2]));
                 }
+                Event::PropertyNotify(e) if e.state == Property::DELETE => {
+                    let mut parts = self.parts.borrow_mut();
+                    let Some(going) = parts.as_mut().filter(|going| going.window == e.window) else {
+                        continue;
+                    };
+                    let part = going.left.pop().unwrap_or_default();
+                    self.x.change_property8(PropMode::REPLACE, e.window, e.atom, going.kind, &part).unwrap();
+                    self.x.flush().unwrap();
+                    if part.is_empty() {
+                        *parts = None;
+                    }
+                }
                 Event::SelectionRequest(e) => {
-                    let files = b"file:///tmp/a.txt\r\n";
-                    self.x.change_property8(PropMode::REPLACE, e.requestor, e.property, e.target, files).unwrap();
+                    let files = e.target == self.atom("text/uri-list");
+                    self.asked.set(self.asked.get() || !files);
+                    let text = self.text.borrow();
+                    if !files && self.silent.get() {
+                        continue;
+                    } else if !files && text.len() > 100_000 {
+                        let watch = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+                        self.x.change_window_attributes(e.requestor, &watch).unwrap();
+                        let left = text.as_bytes().chunks(100_000).rev().map(<[u8]>::to_vec).collect();
+                        self.parts.replace(Some(Parts { window: e.requestor, kind: e.target, left }));
+                        let (incr, len) = (self.atom("INCR"), [text.len() as u32]);
+                        self.x.change_property32(PropMode::REPLACE, e.requestor, e.property, incr, &len).unwrap();
+                    } else {
+                        let data = if files { "file:///tmp/a.txt\r\n" } else { &text };
+                        let (mode, data) = (PropMode::REPLACE, data.as_bytes());
+                        self.x.change_property8(mode, e.requestor, e.property, e.target, data).unwrap();
+                    }
                     let notify = SelectionNotifyEvent {
                         response_type: SELECTION_NOTIFY_EVENT,
                         sequence: 0,
@@ -144,7 +226,7 @@ impl Source {
                     };
                     self.x.send_event(false, e.requestor, EventMask::NO_EVENT, notify).unwrap();
                     self.x.flush().unwrap();
-                    self.read.set(true);
+                    self.read.set(self.read.get() || files);
                 }
                 _ => {}
             }
@@ -207,14 +289,14 @@ impl Drop for Server {
     }
 }
 
-#[test]
-fn a_target_that_moves_says_so_whatever_the_source_asks() {
+/// Runs `test` as an application on an X server of its own.
+fn app(name: &str, test: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
     // The application gets a process of its own, with the server's name in its environment.
     const CHILD: &str = "ND_X11_TEST";
     if std::env::var_os(CHILD).is_none() {
         let server = Server::start();
         let output = Command::new(std::env::current_exe().expect("this test"))
-            .args(["a_target_that_moves_says_so_whatever_the_source_asks", "--exact", "--nocapture"])
+            .args([name, "--exact", "--nocapture"])
             .env(CHILD, "1")
             .env("DISPLAY", &server.display)
             .output()
@@ -234,13 +316,131 @@ fn a_target_that_moves_says_so_whatever_the_source_asks() {
     nd_gpui::gpui_platform::application().run(move |cx: &mut App| {
         cx.set_quit_mode(QuitMode::Explicit);
         cx.spawn(async move |cx| {
-            drags(cx).await;
+            test(cx).await;
             done.set(true);
             cx.update(|cx| cx.quit());
         })
         .detach();
     });
     assert!(finished.get(), "the application quit before the test was done");
+}
+
+#[test]
+fn a_target_that_moves_says_so_whatever_the_source_asks() {
+    app("a_target_that_moves_says_so_whatever_the_source_asks", drags);
+}
+
+#[test]
+fn text_is_asked_for_once_it_is_dropped() {
+    app("text_is_asked_for_once_it_is_dropped", texts);
+}
+
+async fn texts(cx: &mut AsyncApp) {
+    const TEXT: [&str; 3] = ["text/html", "UTF8_STRING", "text/plain;charset=utf-8"];
+    let target = Target::default();
+    let view = target.clone();
+    let window = cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| view))).expect("a window");
+    cx.background_executor().timer(Duration::from_millis(500)).await;
+    let (mut on, mut to, mut from) = (cx.clone(), cx.clone(), cx.clone());
+    let mut does = move |action| window.update(&mut on, |_, window, _| window.set_file_drop_action(action)).unwrap();
+    let mut settle = move |taken| window.update(&mut to, |_, window, _| window.settle_file_drop(taken)).unwrap();
+    let mut read = move || window.update(&mut from, |_, window, _| window.read_dropped_text()).unwrap();
+    let source = Source::new();
+    let nothing = || {
+        source.heard();
+        source.answer.get() == Some(x11rb::NONE)
+    };
+    let heard = || std::mem::take(&mut *target.text.borrow_mut());
+
+    // The source hears that text goes nowhere until the window says that it takes it.
+    source.text.replace("some\r\ntext \u{e9}".into());
+    source.enter_with(TEXT);
+    source.moved("XdndActionCopy");
+    until(cx, "a refusal", nothing).await;
+    does(Some(FileDropAction::Copy));
+    until(cx, "the window takes it", || source.told("XdndActionCopy")).await;
+    does(None);
+    until(cx, "and no longer", nothing).await;
+    source.send("XdndLeave", [0; 4]);
+    until(cx, "the end of the drag", || target.text.borrow().last() == Some(&"left")).await;
+    assert_eq!((heard(), source.asked.get()), (vec!["over", "left"], false));
+
+    let large = "large text ".repeat(100_000);
+    for text in ["some\r\ntext \u{e9}", &large] {
+        source.text.replace(text.into());
+        source.enter_with(TEXT);
+        source.moved("XdndActionCopy");
+        until(cx, "the drag", || target.text.borrow().last() == Some(&"over")).await;
+        does(Some(FileDropAction::Copy));
+        until(cx, "the window takes it", || source.told("XdndActionCopy")).await;
+        assert!(!source.asked.get());
+        let before = target.texts.get();
+        source.finished.set(None);
+        source.send("XdndDrop", [0, x11rb::CURRENT_TIME, 0, 0]);
+        until(cx, "the drop", || target.texts.get() > before).await;
+        let text = read();
+        until(cx, "the text", || {
+            source.heard();
+            text.is_ready()
+        })
+        .await;
+        assert_eq!(source.finished.get(), None, "the source hands it out until it hears of the end");
+        let expected = source.text.borrow().replace("\r\n", "\n");
+        assert!(text.await.as_deref() == Some(&*expected));
+        settle(true);
+        until(cx, "the end of the drop", || {
+            source.heard();
+            source.finished.get() == Some(source.atom("XdndActionCopy"))
+        })
+        .await;
+        source.asked.set(false);
+        does(None);
+        heard();
+    }
+
+    // Nobody asks for this one, and nobody says what became of it.
+    source.enter_with(TEXT);
+    source.moved("XdndActionCopy");
+    until(cx, "a refusal", nothing).await;
+    assert_eq!((source.drop_text(cx).await, source.asked.get()), (x11rb::NONE, false));
+
+    // One that never answers is not waited for without end.
+    source.silent.set(true);
+    source.enter_with(TEXT);
+    let before = target.texts.get();
+    source.send("XdndDrop", [0, x11rb::CURRENT_TIME, 0, 0]);
+    until(cx, "the drop", || target.texts.get() > before).await;
+    let text = read();
+    until(cx, "the end of the wait", || {
+        source.heard();
+        text.is_ready()
+    })
+    .await;
+    assert_eq!((text.await, source.asked.replace(false)), (None, true));
+    source.silent.set(false);
+    settle(false);
+    until(cx, "the end of the drop", || {
+        source.heard();
+        source.finished.get() == Some(x11rb::NONE)
+    })
+    .await;
+    heard();
+
+    // Beside files, a window that takes the files leaves the text.
+    source.enter_with(["UTF8_STRING", "text/uri-list", ""]);
+    source.moved("XdndActionCopy");
+    until(cx, "a copy", || source.told("XdndActionCopy") && source.read.get()).await;
+    cx.background_executor().timer(Duration::from_millis(200)).await;
+    source.finished.set(None);
+    source.send("XdndDrop", [0, x11rb::CURRENT_TIME, 0, 0]);
+    until(cx, "the files", || target.drops.get() == 1).await;
+    settle(true);
+    until(cx, "the end of the drop", || {
+        source.heard();
+        source.finished.get() == Some(source.atom("XdndActionCopy"))
+    })
+    .await;
+    assert_eq!((heard(), source.asked.get()), (vec!["beside files"], false));
 }
 
 async fn drags(cx: &mut AsyncApp) {

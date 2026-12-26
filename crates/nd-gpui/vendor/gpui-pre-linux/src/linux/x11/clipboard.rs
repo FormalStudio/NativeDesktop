@@ -59,6 +59,7 @@ x11rb::atom_manager! {
         CLIPBOARD,
         PRIMARY,
         SECONDARY,
+        XdndSelection,
 
         CLIPBOARD_MANAGER,
         SAVE_TARGETS,
@@ -103,6 +104,8 @@ thread_local! {
 // `SelectionNotify`. Multiple seconds long.
 const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);
 const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
+/// How long the text of a drop may take. It can come in many parts from a source that is slow.
+const LONGEST_DROP: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Eq)]
 enum ManagerHandoverState {
@@ -116,6 +119,17 @@ struct GlobalClipboard {
 
     /// Join handle to the thread which serves selection requests.
     server_handle: JoinHandle<()>,
+}
+
+/// What to ask a selection's owner for.
+#[derive(Clone, Copy)]
+struct Request {
+    selection: Atom,
+    target_format: Atom,
+    time: u32,
+    /// How long the owner may be silent between two parts of its answer.
+    silence: Duration,
+    longest: Duration,
 }
 
 struct XContext {
@@ -379,6 +393,18 @@ impl Inner {
         selection: ClipboardKind,
         target_format: Atom,
     ) -> Result<ClipboardData> {
+        let request = Request {
+            selection: self.atom_of(selection),
+            target_format,
+            time: Time::CURRENT_TIME.into(),
+            silence: SHORT_TIMEOUT_DUR,
+            longest: Duration::MAX,
+        };
+        self.read_requested(reader, request)
+    }
+
+    fn read_requested(&self, reader: &XContext, request: Request) -> Result<ClipboardData> {
+        let target_format = request.target_format;
         // Delete the property so that we can detect (using property notify)
         // when the selection owner receives our request.
         reader
@@ -391,10 +417,10 @@ impl Inner {
             .conn
             .convert_selection(
                 reader.win_id,
-                self.atom_of(selection),
+                request.selection,
                 target_format,
                 self.atoms.ARBOARD_CLIPBOARD,
-                Time::CURRENT_TIME,
+                request.time,
             )
             .map_err(into_unknown)?;
         reader.conn.sync().map_err(into_unknown)?;
@@ -404,9 +430,10 @@ impl Inner {
         let mut incr_data: Vec<u8> = Vec::new();
         let mut using_incr = false;
 
-        let mut timeout_end = Instant::now() + LONG_TIMEOUT_DUR;
+        let start = Instant::now();
+        let mut timeout_end = start + LONG_TIMEOUT_DUR;
 
-        while Instant::now() < timeout_end {
+        while Instant::now() < timeout_end && start.elapsed() < request.longest {
             let event = reader.conn.poll_for_event().map_err(into_unknown)?;
             let event = match event {
                 Some(e) => e,
@@ -421,7 +448,7 @@ impl Inner {
                     log::trace!("Read SelectionNotify");
                     let result = self.handle_read_selection_notify(
                         reader,
-                        target_format,
+                        request,
                         &mut using_incr,
                         &mut incr_data,
                         event,
@@ -432,7 +459,7 @@ impl Inner {
                             // This means we received an indication that an the
                             // data is going to be sent INCRementally. Let's
                             // reset our timeout.
-                            timeout_end += SHORT_TIMEOUT_DUR;
+                            timeout_end += request.silence;
                         }
                         ReadSelNotifyResult::EventNotRecognized => (),
                     }
@@ -443,7 +470,7 @@ impl Inner {
                 Event::PropertyNotify(event) => {
                     let result = self.handle_read_property_notify(
                         reader,
-                        target_format,
+                        request,
                         using_incr,
                         &mut incr_data,
                         &mut timeout_end,
@@ -537,7 +564,7 @@ impl Inner {
     fn handle_read_selection_notify(
         &self,
         reader: &XContext,
-        target_format: u32,
+        request: Request,
         using_incr: &mut bool,
         incr_data: &mut Vec<u8>,
         event: SelectionNotifyEvent,
@@ -547,13 +574,11 @@ impl Inner {
 
         // According to: https://tronche.com/gui/x/icccm/sec-2.html#s-2.4
         // the target must be set to the same as what we requested.
-        if event.property == NONE || event.target != target_format {
+        if event.property == NONE || event.target != request.target_format {
             return Err(Error::ContentNotAvailable);
         }
-        if self.kind_of(event.selection).is_none() {
-            log::info!(
-                "Received a SelectionNotify for a selection other than CLIPBOARD, PRIMARY or SECONDARY. This is unexpected."
-            );
+        if event.selection != request.selection {
+            log::info!("Received a SelectionNotify for a selection that was not asked for.");
             return Ok(ReadSelNotifyResult::EventNotRecognized);
         }
         if *using_incr {
@@ -622,7 +647,7 @@ impl Inner {
     fn handle_read_property_notify(
         &self,
         reader: &XContext,
-        target_format: u32,
+        request: Request,
         using_incr: bool,
         incr_data: &mut Vec<u8>,
         timeout_end: &mut Instant,
@@ -642,10 +667,10 @@ impl Inner {
                 true,
                 event.window,
                 event.atom,
-                if target_format == self.atoms.TARGETS {
+                if request.target_format == self.atoms.TARGETS {
                     self.atoms.ATOM
                 } else {
-                    target_format
+                    request.target_format
                 },
                 0,
                 u32::MAX / 4,
@@ -662,7 +687,7 @@ impl Inner {
         incr_data.extend(reply.value);
 
         // Let's reset our timeout, since we received a valid chunk.
-        *timeout_end = Instant::now() + SHORT_TIMEOUT_DUR;
+        *timeout_end = Instant::now() + request.silence;
 
         // Not yet complete
         Ok(false)
@@ -1062,14 +1087,32 @@ impl Clipboard {
             }
         }
 
-        let text = if result.format == self.inner.atoms.STRING {
+        Ok(ClipboardItem::new_string(self.text_of(result)?))
+    }
+
+    fn text_of(&self, data: ClipboardData) -> Result<String> {
+        if data.format == self.inner.atoms.STRING {
             // ISO Latin-1
             // See: https://stackoverflow.com/questions/28169745/what-are-the-options-to-convert-iso-8859-1-latin-1-to-a-string-utf-8
-            result.bytes.into_iter().map(|c| c as char).collect()
+            Ok(data.bytes.into_iter().map(|c| c as char).collect())
         } else {
-            String::from_utf8(result.bytes).map_err(|_| Error::ConversionFailure)?
+            String::from_utf8(data.bytes).map_err(|_| Error::ConversionFailure)
+        }
+    }
+
+    /// The text of the drop its source told of at `time`, in `format`.
+    pub(crate) fn get_drop(&self, format: Atom, time: u32) -> Result<String> {
+        let request = Request {
+            selection: self.inner.atoms.XdndSelection,
+            target_format: format,
+            time,
+            silence: LONG_TIMEOUT_DUR,
+            longest: LONGEST_DROP,
         };
-        Ok(ClipboardItem::new_string(text))
+        let reader = XContext::new(&self.inner.display)?;
+        let bytes = self.inner.read_requested(&reader, request)?.bytes;
+        let text = self.text_of(ClipboardData { bytes, format })?;
+        Ok(text.replace("\r\n", "\n"))
     }
 
     pub fn is_owner(&self, selection: ClipboardKind) -> bool {

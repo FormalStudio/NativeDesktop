@@ -114,12 +114,12 @@ use crate::linux::{
 };
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, CursorStyle, DevicePixels, ExternalDragPayload,
-    FileDragPaths, FileDropAction, FileDropEvent, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
-    KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
-    PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ResizeEdge, ScrollDelta,
-    ScrollEvent, ScrollSource, SharedString, Size, TouchEvent, TouchId, TouchPhase, WindowButtonLayout, WindowKind,
-    WindowParams, point, px, size,
+    FileDragPaths, FileDropAction, FileDropEvent, ForegroundExecutor, GraphicalEnvironment,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels,
+    PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow,
+    Point, ResizeEdge, ScrollDelta, ScrollEvent, ScrollSource, SharedString, Size, TextDropEvent,
+    TouchEvent, TouchId, TouchPhase, WindowButtonLayout, WindowKind, WindowParams, point, px, size,
 };
 use gpui_wgpu::{CompositorGpuHint, GpuContext};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -515,7 +515,13 @@ struct DragState<DataOffer = wl_data_offer::WlDataOffer, Window = WaylandWindowS
     dropped: bool,
     /// How many of the things the source named the window did not hear of.
     left_out: usize,
-    /// The offer of a drop whose window has yet to say whether it took the files.
+    /// The type the source offers text in.
+    text: Option<&'static str>,
+    /// The source offers no files.
+    text_only: bool,
+    /// The window asked for the text of the drop, and not for its files.
+    reads_text: bool,
+    /// The offer of a drop whose window has yet to say whether it took the files, or the text.
     unsettled: Option<(DataOffer, Window)>,
 }
 
@@ -595,18 +601,65 @@ where
         takes_moves: bool,
     ) -> (u64, Deadline) {
         let deadline = Deadline::default();
-        self.position = position;
-        self.takes_moves = takes_moves;
-        self.action = None;
-        self.modifiers = Modifiers::default();
-        self.uri_read_generation = self.uri_read_generation.wrapping_add(1);
+        self.enter(position, takes_moves);
         self.reading = Some(Reading {
             data_offer,
             window,
             deadline: deadline.clone(),
         });
-        self.dropped = false;
         (self.uri_read_generation, deadline)
+    }
+
+    fn enter(&mut self, position: Point<Pixels>, takes_moves: bool) {
+        self.position = position;
+        self.takes_moves = takes_moves;
+        self.action = None;
+        self.modifiers = Modifiers::default();
+        self.uri_read_generation = self.uri_read_generation.wrapping_add(1);
+        self.dropped = false;
+        self.left_out = 0;
+        self.text = None;
+        self.text_only = false;
+        self.reads_text = false;
+    }
+
+    /// Text without files entered `window` at `position`. It is only ever copied, and read once it
+    /// is dropped.
+    fn enter_text(
+        &mut self,
+        position: Point<Pixels>,
+        data_offer: DataOffer,
+        window: Window,
+        text: &'static str,
+    ) -> Option<(Window, PlatformInput)> {
+        self.enter(position, false);
+        self.text = Some(text);
+        self.text_only = true;
+        self.data_offer = Some(data_offer);
+        self.window = Some(window);
+        self.handle_motion(position)
+    }
+
+    /// The window `is_window` knows wants the text of the drop on it. Returns the offer to ask.
+    fn read_text(&mut self, is_window: impl Fn(&Window) -> bool) -> Option<DataOffer> {
+        self.text?;
+        let dropped = self.dropped;
+        let reading = self
+            .reading
+            .take_if(|reading| dropped && is_window(&reading.window));
+        if let Some(reading) = reading {
+            reading.deadline.set(Instant::now());
+            self.dropped = false;
+            self.unsettled = Some((reading.data_offer, reading.window));
+        }
+        let (data_offer, _) = self
+            .unsettled
+            .as_ref()
+            .filter(|(_, over)| is_window(over))?;
+        self.reads_text = true;
+        // The read has a limit of its own, which can be past that of the drop.
+        self.uri_read_generation = self.uri_read_generation.wrapping_add(1);
+        Some(data_offer.clone())
     }
 
     /// What a drop on the window `is_window` knows does now. Returns the offer to tell, if that is
@@ -616,7 +669,8 @@ where
         is_window: impl FnOnce(&Window) -> bool,
         action: Option<FileDropAction>,
     ) -> Option<DataOffer> {
-        if self.dropped || !self.takes_moves || self.action == action {
+        let fixed = !self.takes_moves && !self.text_only;
+        if self.dropped || fixed || self.action == action {
             return None;
         }
         let reading = self.reading.as_ref();
@@ -629,9 +683,7 @@ where
 
     /// Another drag begins: what an earlier one still waited for does not come.
     fn supersede(&mut self) -> Option<(Window, PlatformInput)> {
-        if let Some((data_offer, _)) = self.unsettled.take() {
-            data_offer.destroy();
-        }
+        self.settle(|_| true, false);
         self.cancel_uri_read()
     }
 
@@ -666,9 +718,10 @@ where
     }
 
     /// The files are the window's. The source can delete what it hears was moved, so it hears
-    /// nothing of a move until the window has said it took them.
+    /// nothing of a move until the window has said it took them. One that has text too is asked for
+    /// it before it hears that the drag is over.
     fn hand_over(&mut self, data_offer: DataOffer, window: Window) {
-        if self.takes_moves {
+        if self.takes_moves || self.text.is_some() {
             self.unsettled = Some((data_offer, window));
         } else {
             data_offer.finish();
@@ -681,8 +734,14 @@ where
         let Some((data_offer, _)) = self.unsettled.take_if(|(_, window)| is_window(window)) else {
             return;
         };
-        // One answer goes for every file.
-        if taken && self.left_out == 0 {
+        let done = if self.text_only || self.reads_text {
+            // The text of files that were to be moved: they stay.
+            taken && (!self.takes_moves || self.modifiers.control)
+        } else {
+            // One answer goes for every file.
+            !self.takes_moves || taken && self.left_out == 0
+        };
+        if done {
             data_offer.finish();
         }
         data_offer.destroy();
@@ -700,15 +759,17 @@ where
         let Some(window) = self.window.clone() else {
             return self.awaited();
         };
-        Some((
-            window,
-            PlatformInput::FileDrop(FileDropEvent::Pending { position }),
-        ))
+        let event = if self.text_only {
+            FileDropEvent::Text(TextDropEvent::Over(position))
+        } else {
+            FileDropEvent::Pending { position }
+        };
+        Some((window, PlatformInput::FileDrop(event)))
     }
 
     /// The source and the compositor settled on another action.
     fn handle_action(&mut self, keys: impl FnOnce(&Window) -> Modifiers) -> DragInputs<Window> {
-        if self.dropped {
+        if self.dropped || self.text_only {
             return SmallVec::new();
         }
         let reading = self.reading.as_ref().map(|reading| &reading.window);
@@ -740,7 +801,12 @@ where
         }
         let window = self.window.take()?;
         self.data_offer.take()?.destroy();
-        Some((window, PlatformInput::FileDrop(FileDropEvent::Exited {})))
+        let event = if self.text_only {
+            FileDropEvent::Text(TextDropEvent::Left)
+        } else {
+            FileDropEvent::Exited
+        };
+        Some((window, PlatformInput::FileDrop(event)))
     }
 
     /// The drop is on what is under the pointer now, whether or not the files are known yet.
@@ -761,10 +827,12 @@ where
         let window = self.window.take()?;
         let data_offer = self.data_offer.take()?;
         self.hand_over(data_offer, window.clone());
-        Some((
-            window,
-            PlatformInput::FileDrop(FileDropEvent::Submit { position }),
-        ))
+        let event = if self.text_only {
+            FileDropEvent::Text(TextDropEvent::Dropped(position))
+        } else {
+            FileDropEvent::Submit { position }
+        };
+        Some((window, PlatformInput::FileDrop(event)))
     }
 
     /// The files are known, or `None` when there is nothing to drop: the drag enters the window,
@@ -993,6 +1061,19 @@ impl WaylandClientState {
     fn offer_actions(&self, data_offer: &wl_data_offer::WlDataOffer) {
         let mut offers = self.data_offers.iter();
         let source = offers.find(|offer| offer.inner.id() == data_offer.id());
+        if self.drag.text_only {
+            let takes = self.drag.action == Some(FileDropAction::Copy);
+            let text = self.drag.text.filter(|_| takes);
+            let serial = self.serial_tracker.get(SerialKind::DataDevice);
+            data_offer.accept(serial.as_raw(), text.map(str::to_string));
+            let action = if takes {
+                DndAction::Copy
+            } else {
+                DndAction::empty()
+            };
+            data_offer.set_actions(action, action);
+            return;
+        }
         let source = source.map_or(DndAction::empty(), |offer| offer.source_actions);
         let (actions, preferred) =
             offered_actions(source, self.drag.takes_moves, self.drag.action);
@@ -1174,6 +1255,21 @@ impl WaylandClientStatePtr {
         let client = self.get_client();
         let settles = |over: &WaylandWindowStatePtr| over.ptr_eq(window);
         client.borrow_mut().drag.settle(settles, taken);
+    }
+
+    /// The text of what was last dropped on the window.
+    pub fn read_dropped_text(&self, window: &WaylandWindowStatePtr) -> gpui::Task<Option<String>> {
+        let client = self.get_client();
+        let mut state = client.borrow_mut();
+        let Some(dropped) = state.drag.read_text(|over| over.ptr_eq(window)) else {
+            return gpui::Task::ready(None);
+        };
+        let mut offers = state.data_offers.iter();
+        let Some(offer) = offers.find(|offer| offer.inner.id() == dropped.id()) else {
+            return gpui::Task::ready(None);
+        };
+        let executor = state.common.borrow().background_executor.clone();
+        state.clipboard.read_drop(offer, &executor)
     }
 
     /// What a drop on the window does where the drag is now, or `None` where the keys decide.
@@ -1714,6 +1810,9 @@ impl WaylandConnection {
                 reading: None,
                 dropped: false,
                 left_out: 0,
+                text: None,
+                text_only: false,
+                reads_text: false,
                 unsettled: None,
             },
             external_drags: Vec::new(),
@@ -4134,12 +4233,16 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     let reading = reading.map(|reading| reading.data_offer.id());
                     let unsettled = state.drag.unsettled.as_ref();
                     let unsettled = unsettled.map(|(offer, _)| offer.id());
+                    let entered = state.drag.data_offer.as_ref().map(|offer| offer.id());
                     let oldest = state
                         .data_offers
                         .iter()
                         .position(|offer| {
                             let id = Some(offer.inner.id());
-                            id != reading && id != unsettled
+                            id != reading
+                                && id != unsettled
+                                && id != entered
+                                && !state.clipboard.is_current(offer)
                         })
                         .unwrap_or(0);
                     state.data_offers.remove(oldest).inner.destroy();
@@ -4185,19 +4288,37 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     let transfer = file_transfer::MIME_TYPES
                         .into_iter()
                         .find(|mime_type| offered(mime_type));
-                    // Text or a picture, which nothing here takes.
+                    let text = state
+                        .data_offers
+                        .iter()
+                        .find(|offer| offer.inner.id() == data_offer.id())
+                        .and_then(|offer| offer.text_mime_type());
+                    let position = Point::new(x.into(), y.into());
                     if !offered(FILE_LIST_MIME_TYPE) {
-                        data_offer.destroy();
+                        // A picture, which nothing here takes.
+                        let Some(text) = text else {
+                            data_offer.destroy();
+                            return;
+                        };
+                        let input =
+                            state
+                                .drag
+                                .enter_text(position, data_offer.clone(), drag_window, text);
+                        state.offer_actions(&data_offer);
+                        drop(state);
+                        if let Some((drag_window, input)) = input {
+                            drag_window.handle_input(input);
+                        }
                         return;
                     }
-                    let position = Point::new(x.into(), y.into());
                     let takes_moves = drag_window.takes_file_moves();
                     let (uri_read_generation, deadline) = state.drag.begin_uri_read(
                         position,
                         data_offer.clone(),
-                        drag_window,
+                        drag_window.clone(),
                         takes_moves,
                     );
+                    state.drag.text = text;
                     let awaited = state.drag.awaited();
 
                     state.offer_actions(&data_offer);
@@ -4241,6 +4362,8 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                         })
                         .detach();
                     drop(state);
+                    let beside = TextDropEvent::BesideFiles(text.is_some());
+                    drag_window.handle_input(PlatformInput::FileDrop(FileDropEvent::Text(beside)));
                     if let Some((drag_window, input)) = awaited {
                         drag_window.handle_input(input);
                     }
@@ -4750,6 +4873,9 @@ mod tests {
             reading: None,
             dropped: false,
             left_out: 0,
+            text: None,
+            text_only: false,
+            reads_text: false,
             unsettled: None,
         }
     }
@@ -4790,6 +4916,16 @@ mod tests {
                     FileDropEvent::Awaited(None) => "awaits none".into(),
                     FileDropEvent::Exited => "exited".into(),
                     FileDropEvent::Ended => "ended".into(),
+                    FileDropEvent::Text(TextDropEvent::BesideFiles(beside)) => {
+                        format!("beside text {beside}")
+                    }
+                    FileDropEvent::Text(TextDropEvent::Over(position)) => {
+                        format!("text {}", at(position))
+                    }
+                    FileDropEvent::Text(TextDropEvent::Left) => "text left".into(),
+                    FileDropEvent::Text(TextDropEvent::Dropped(position)) => {
+                        format!("text dropped {}", at(position))
+                    }
                 };
                 format!("{window} {event}")
             })
@@ -4816,6 +4952,79 @@ mod tests {
         assert_eq!(heard(drag.handle_motion(at(20., 30.))), ["A moved 20 30"]);
         assert_eq!(heard(drag.handle_drop()), ["A dropped 20 30"]);
         assert!(offer.finished.get() && offer.destroyed.get());
+    }
+
+    #[test]
+    fn text_is_finished_once_it_was_taken() {
+        for (taken, leaves) in [(true, false), (false, false), (true, true)] {
+            let mut drag = drag_state();
+            let offer = FakeDataOffer::new("A");
+            let entered = drag.enter_text(at(1., 2.), offer.clone(), "A", "UTF8_STRING");
+            assert_eq!(heard(entered), ["A text 1 2"]);
+            assert!(drag.set_action(|_| true, None).is_none());
+            let copies = Some(FileDropAction::Copy);
+            assert!(drag.set_action(|_| true, copies).is_some());
+            assert_eq!(heard(drag.handle_motion(at(3., 4.))), ["A text 3 4"]);
+            assert!(drag.read_text(|_| true).is_none(), "not before the drop");
+            if leaves {
+                assert_eq!(heard(drag.handle_leave()), ["A text left"]);
+                assert!(offer.destroyed.get() && !offer.finished.get());
+                continue;
+            }
+            assert_eq!(heard(drag.handle_drop()), ["A text dropped 3 4"]);
+            assert!(drag.handle_leave().is_none());
+            let generation = drag.uri_read_generation;
+            assert!(drag.read_text(|window| *window == "B").is_none());
+            assert!(drag.read_text(|_| true).is_some());
+            assert!(drag.expire(generation).is_none());
+            assert!(!offer.finished.get() && !offer.destroyed.get());
+            drag.settle(|_| true, taken);
+            assert_eq!(offer.finished.get(), taken);
+            assert!(offer.destroyed.get());
+        }
+    }
+
+    #[test]
+    fn files_with_text_are_finished_once_the_window_knows_which_it_takes() {
+        let mut drag = drag_state();
+        let mixed = |drag: &mut DragState<FakeDataOffer, &'static str>, moves| {
+            let offer = FakeDataOffer::new("A");
+            let (generation, _) = drag.begin_uri_read(at(1., 2.), offer.clone(), "A", moves);
+            drag.text = Some("UTF8_STRING");
+            (generation, offer)
+        };
+        let (generation, files) = mixed(&mut drag, false);
+        drag.complete_uri_read(generation, a_file());
+        assert_eq!(heard(drag.handle_drop()), ["A dropped 1 2"]);
+        assert!(!files.finished.get());
+        drag.settle(|_| true, false);
+        assert!(
+            files.finished.get(),
+            "files are copied whatever the window says"
+        );
+
+        // The text is asked for while the files are still read.
+        let (generation, text) = mixed(&mut drag, false);
+        assert_eq!(heard(drag.handle_drop()), ["A held 1 2"]);
+        assert!(drag.read_text(|_| true).is_some());
+        assert!(drag.complete_uri_read(generation, a_file()).is_empty());
+        assert!(!text.destroyed.get());
+        drag.settle(|_| true, true);
+        assert!(text.finished.get());
+
+        // The source would delete the files it hears were moved.
+        let (generation, moved) = mixed(&mut drag, true);
+        drag.complete_uri_read(generation, a_file());
+        drag.handle_drop();
+        assert!(drag.read_text(|_| true).is_some());
+        drag.settle(|_| true, true);
+        assert!(moved.destroyed.get() && !moved.finished.get());
+
+        let (generation, next) = mixed(&mut drag, false);
+        drag.complete_uri_read(generation, a_file());
+        drag.handle_drop();
+        drag.supersede();
+        assert!(next.finished.get());
     }
 
     #[test]

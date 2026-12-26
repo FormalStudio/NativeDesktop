@@ -23,6 +23,9 @@ use nd_gpui::gpui::SharedString;
 
 use crate::events::EventQueue;
 
+/// What to do with the text of a drop once it is read.
+pub type TakeText = Box<dyn FnOnce(&mut crate::App, Option<String>)>;
+
 /// What a retained node is, decided at create time and never changed. A node whose kind changes
 /// is released and recreated by the reconciler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -400,6 +403,21 @@ pub trait Backend: Any {
     fn drop_topmost(&self, _window: WindowId, _at: nd_core::Point, _nodes: &[NodeId]) -> Option<Option<NodeId>> {
         None
     }
+
+    /// Text of another app was dropped at `at` on `node`. A widget that puts it in itself (a text field)
+    /// reads it, says to `answer` that it took it, and returns true.
+    fn drop_text(
+        &mut self,
+        _window: WindowId,
+        _node: NodeId,
+        _at: nd_core::Point,
+        _answer: &crate::DropAnswer,
+    ) -> bool {
+        false
+    }
+
+    /// Reads the text last dropped on `window` for `then`, which gets `None` when it does not come.
+    fn read_dropped_text(&mut self, _window: WindowId, _then: TakeText) {}
 
     /// Whether a popover, a menu or a dialog of `window` is at `at`, so that a drop there is not on
     /// the window itself.

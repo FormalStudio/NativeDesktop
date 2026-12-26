@@ -66,6 +66,8 @@ The Gallery shows one page per component. Select a component in its source list,
   (Escape, which ends the edit without `TextEditingEnded`). A press in the field stays the
   field's: the list under it doesn't select, activate, or take the keys. A `text_area` that is
   the whole page (a notes editor) takes `.borderless()`: no bezel, focus ring or fill.
+  Text dragged from another app goes in where it is dropped, see
+  [drag and drop](../guides/gestures.md#drag-and-drop).
 - `emoji_picker("id").open(window, cx, |emoji, cx| ..)`: a popover at any element that hands
   back the emoji chosen, the system Character Viewer on macOS. See
   [overlays](../guides/overlays.md#emoji-picker).

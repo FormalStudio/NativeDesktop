@@ -672,6 +672,12 @@ impl Inner {
             }
             (app.needs_frame(), feedback)
         };
+        // A drop that is settled gives no text any more.
+        for (id, read) in self.backend.text_reads.take() {
+            if let Some(handle) = self.backend.window_handle(id) {
+                let _ = handle.update(cx, |_, window, cx| read(window.read_dropped_text(), window, cx));
+            }
+        }
         for (id, taken) in self.backend.settled_drops.take() {
             if let Some(handle) = self.backend.window_handle(id) {
                 let _ = handle.update(cx, |_, window, _| window.settle_file_drop(taken));
@@ -2206,6 +2212,38 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                                     f(window, paths, (at.x, at.y));
                                 }
                             });
+                        });
+                    }
+                    gpui::FileDropEvent::Text(gpui::TextDropEvent::BesideFiles(text)) => {
+                        let text = *text;
+                        held.defer(move |app| app.text_beside_files(text));
+                    }
+                    gpui::FileDropEvent::Text(gpui::TextDropEvent::Left) => {
+                        held.defer(|app| app.forget_awaited_drag());
+                    }
+                    gpui::FileDropEvent::Text(gpui::TextDropEvent::Over(position)) if bounds.contains(position) => {
+                        let at = point_of(*position);
+                        held.held_at.set(Some((id, at)));
+                        let topmost = held.held_at.clone();
+                        held.defer(move |app| {
+                            if topmost.get().is_none_or(|(window, _)| window == id) {
+                                app.text_dragged(id, at);
+                            }
+                        });
+                    }
+                    gpui::FileDropEvent::Text(gpui::TextDropEvent::Dropped(position)) if bounds.contains(position) => {
+                        let at = point_of(*position);
+                        held.held_at.set(Some((id, at)));
+                        held.drop_released(id, at);
+                        let topmost = held.held_at.clone();
+                        let settled = held.settled_drops.clone();
+                        held.defer(move |app| {
+                            if topmost.get().is_none_or(|(window, _)| window == id)
+                                && !app.drag_released(id, at)
+                                && !app.drag_refused()
+                            {
+                                settled.borrow_mut().push((id, false));
+                            }
                         });
                     }
                     _ => {}

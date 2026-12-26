@@ -52,6 +52,7 @@ pub struct TestBackend {
     windows: HashMap<WindowId, Rect>,
     previews: Vec<(NodeId, crate::DragPreview)>,
     settled: Vec<bool>,
+    text_reads: Vec<crate::backend::TakeText>,
     outlined: Option<NodeId>,
     drop_action: Option<crate::DropAction>,
     slots: HashMap<NodeId, crate::DropSlot>,
@@ -89,6 +90,7 @@ impl TestBackend {
             windows: HashMap::new(),
             previews: Vec::new(),
             settled: Vec::new(),
+            text_reads: Vec::new(),
             outlined: None,
             drop_action: None,
             slots: HashMap::new(),
@@ -113,6 +115,11 @@ impl TestBackend {
     /// Whether the files of each drop from outside were taken, since the last call.
     pub fn take_settled(&mut self) -> Vec<bool> {
         std::mem::take(&mut self.settled)
+    }
+
+    /// The reads of a dropped text that wait for [`TakeText`](crate::backend::TakeText) to be called.
+    pub fn take_text_reads(&mut self) -> Vec<crate::backend::TakeText> {
+        std::mem::take(&mut self.text_reads)
     }
 
     /// What a drop where the drag is does whatever the keys.
@@ -564,6 +571,10 @@ impl Backend for TestBackend {
 
     fn settle_file_drop(&mut self, _window: WindowId, taken: bool) {
         self.settled.push(taken);
+    }
+
+    fn read_dropped_text(&mut self, _window: WindowId, then: crate::backend::TakeText) {
+        self.text_reads.push(then);
     }
 
     /// A button answers clicks the way its native control would, by emitting [`ClickEvent`].

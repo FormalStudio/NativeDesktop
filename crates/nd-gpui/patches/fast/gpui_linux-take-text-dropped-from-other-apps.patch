@@ -1,0 +1,1257 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
+index 3dd916a8..867e56d6 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
+@@ -115,12 +115,12 @@ use crate::linux::{
+ };
+ use gpui::{
+     AnyWindowHandle, Bounds, Capslock, CursorStyle, DevicePixels, ExternalDragPayload,
+-    FileDragPaths, FileDropAction, FileDropEvent, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
+-    KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
+-    PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ResizeEdge, ScrollDelta,
+-    ScrollEvent, ScrollSource, SharedString, Size, TouchEvent, TouchId, TouchPhase, WindowButtonLayout, WindowKind,
+-    WindowParams, point, px, size,
++    FileDragPaths, FileDropAction, FileDropEvent, ForegroundExecutor, GraphicalEnvironment,
++    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
++    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels,
++    PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow,
++    Point, ResizeEdge, ScrollDelta, ScrollEvent, ScrollSource, SharedString, Size, TextDropEvent,
++    TouchEvent, TouchId, TouchPhase, WindowButtonLayout, WindowKind, WindowParams, point, px, size,
+ };
+ use gpui_wgpu::{CompositorGpuHint, GpuContext};
+ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+@@ -518,7 +518,13 @@ struct DragState<DataOffer = wl_data_offer::WlDataOffer, Window = WaylandWindowS
+     dropped: bool,
+     /// How many of the things the source named the window did not hear of.
+     left_out: usize,
+-    /// The offer of a drop whose window has yet to say whether it took the files.
++    /// The type the source offers text in.
++    text: Option<&'static str>,
++    /// The source offers no files.
++    text_only: bool,
++    /// The window asked for the text of the drop, and not for its files.
++    reads_text: bool,
++    /// The offer of a drop whose window has yet to say whether it took the files, or the text.
+     unsettled: Option<(DataOffer, Window)>,
+ }
+ 
+@@ -598,20 +604,67 @@ where
+         takes_moves: bool,
+     ) -> (u64, Deadline) {
+         let deadline = Deadline::default();
+-        self.position = position;
+-        self.takes_moves = takes_moves;
+-        self.action = None;
+-        self.modifiers = Modifiers::default();
+-        self.uri_read_generation = self.uri_read_generation.wrapping_add(1);
++        self.enter(position, takes_moves);
+         self.reading = Some(Reading {
+             data_offer,
+             window,
+             deadline: deadline.clone(),
+         });
+-        self.dropped = false;
+         (self.uri_read_generation, deadline)
+     }
+ 
++    fn enter(&mut self, position: Point<Pixels>, takes_moves: bool) {
++        self.position = position;
++        self.takes_moves = takes_moves;
++        self.action = None;
++        self.modifiers = Modifiers::default();
++        self.uri_read_generation = self.uri_read_generation.wrapping_add(1);
++        self.dropped = false;
++        self.left_out = 0;
++        self.text = None;
++        self.text_only = false;
++        self.reads_text = false;
++    }
++
++    /// Text without files entered `window` at `position`. It is only ever copied, and read once it
++    /// is dropped.
++    fn enter_text(
++        &mut self,
++        position: Point<Pixels>,
++        data_offer: DataOffer,
++        window: Window,
++        text: &'static str,
++    ) -> Option<(Window, PlatformInput)> {
++        self.enter(position, false);
++        self.text = Some(text);
++        self.text_only = true;
++        self.data_offer = Some(data_offer);
++        self.window = Some(window);
++        self.handle_motion(position)
++    }
++
++    /// The window `is_window` knows wants the text of the drop on it. Returns the offer to ask.
++    fn read_text(&mut self, is_window: impl Fn(&Window) -> bool) -> Option<DataOffer> {
++        self.text?;
++        let dropped = self.dropped;
++        let reading = self
++            .reading
++            .take_if(|reading| dropped && is_window(&reading.window));
++        if let Some(reading) = reading {
++            reading.deadline.set(Instant::now());
++            self.dropped = false;
++            self.unsettled = Some((reading.data_offer, reading.window));
++        }
++        let (data_offer, _) = self
++            .unsettled
++            .as_ref()
++            .filter(|(_, over)| is_window(over))?;
++        self.reads_text = true;
++        // The read has a limit of its own, which can be past that of the drop.
++        self.uri_read_generation = self.uri_read_generation.wrapping_add(1);
++        Some(data_offer.clone())
++    }
++
+     /// What a drop on the window `is_window` knows does now. Returns the offer to tell, if that is
+     /// news and the drop still to come.
+     fn set_action(
+@@ -619,7 +672,8 @@ where
+         is_window: impl FnOnce(&Window) -> bool,
+         action: Option<FileDropAction>,
+     ) -> Option<DataOffer> {
+-        if self.dropped || !self.takes_moves || self.action == action {
++        let fixed = !self.takes_moves && !self.text_only;
++        if self.dropped || fixed || self.action == action {
+             return None;
+         }
+         let reading = self.reading.as_ref();
+@@ -632,9 +686,7 @@ where
+ 
+     /// Another drag begins: what an earlier one still waited for does not come.
+     fn supersede(&mut self) -> Option<(Window, PlatformInput)> {
+-        if let Some((data_offer, _)) = self.unsettled.take() {
+-            data_offer.destroy();
+-        }
++        self.settle(|_| true, false);
+         self.cancel_uri_read()
+     }
+ 
+@@ -669,9 +721,10 @@ where
+     }
+ 
+     /// The files are the window's. The source can delete what it hears was moved, so it hears
+-    /// nothing of a move until the window has said it took them.
++    /// nothing of a move until the window has said it took them. One that has text too is asked for
++    /// it before it hears that the drag is over.
+     fn hand_over(&mut self, data_offer: DataOffer, window: Window) {
+-        if self.takes_moves {
++        if self.takes_moves || self.text.is_some() {
+             self.unsettled = Some((data_offer, window));
+         } else {
+             data_offer.finish();
+@@ -684,8 +737,14 @@ where
+         let Some((data_offer, _)) = self.unsettled.take_if(|(_, window)| is_window(window)) else {
+             return;
+         };
+-        // One answer goes for every file.
+-        if taken && self.left_out == 0 {
++        let done = if self.text_only || self.reads_text {
++            // The text of files that were to be moved: they stay.
++            taken && (!self.takes_moves || self.modifiers.control)
++        } else {
++            // One answer goes for every file.
++            !self.takes_moves || taken && self.left_out == 0
++        };
++        if done {
+             data_offer.finish();
+         }
+         data_offer.destroy();
+@@ -703,15 +762,17 @@ where
+         let Some(window) = self.window.clone() else {
+             return self.awaited();
+         };
+-        Some((
+-            window,
+-            PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+-        ))
++        let event = if self.text_only {
++            FileDropEvent::Text(TextDropEvent::Over(position))
++        } else {
++            FileDropEvent::Pending { position }
++        };
++        Some((window, PlatformInput::FileDrop(event)))
+     }
+ 
+     /// The source and the compositor settled on another action.
+     fn handle_action(&mut self, keys: impl FnOnce(&Window) -> Modifiers) -> DragInputs<Window> {
+-        if self.dropped {
++        if self.dropped || self.text_only {
+             return SmallVec::new();
+         }
+         let reading = self.reading.as_ref().map(|reading| &reading.window);
+@@ -743,7 +804,12 @@ where
+         }
+         let window = self.window.take()?;
+         self.data_offer.take()?.destroy();
+-        Some((window, PlatformInput::FileDrop(FileDropEvent::Exited {})))
++        let event = if self.text_only {
++            FileDropEvent::Text(TextDropEvent::Left)
++        } else {
++            FileDropEvent::Exited
++        };
++        Some((window, PlatformInput::FileDrop(event)))
+     }
+ 
+     /// The drop is on what is under the pointer now, whether or not the files are known yet.
+@@ -764,10 +830,12 @@ where
+         let window = self.window.take()?;
+         let data_offer = self.data_offer.take()?;
+         self.hand_over(data_offer, window.clone());
+-        Some((
+-            window,
+-            PlatformInput::FileDrop(FileDropEvent::Submit { position }),
+-        ))
++        let event = if self.text_only {
++            FileDropEvent::Text(TextDropEvent::Dropped(position))
++        } else {
++            FileDropEvent::Submit { position }
++        };
++        Some((window, PlatformInput::FileDrop(event)))
+     }
+ 
+     /// The files are known, or `None` when there is nothing to drop: the drag enters the window,
+@@ -996,6 +1064,19 @@ impl WaylandClientState {
+     fn offer_actions(&self, data_offer: &wl_data_offer::WlDataOffer) {
+         let mut offers = self.data_offers.iter();
+         let source = offers.find(|offer| offer.inner.id() == data_offer.id());
++        if self.drag.text_only {
++            let takes = self.drag.action == Some(FileDropAction::Copy);
++            let text = self.drag.text.filter(|_| takes);
++            let serial = self.serial_tracker.get(SerialKind::DataDevice);
++            data_offer.accept(serial.as_raw(), text.map(str::to_string));
++            let action = if takes {
++                DndAction::Copy
++            } else {
++                DndAction::empty()
++            };
++            data_offer.set_actions(action, action);
++            return;
++        }
+         let source = source.map_or(DndAction::empty(), |offer| offer.source_actions);
+         let (actions, preferred) =
+             offered_actions(source, self.drag.takes_moves, self.drag.action);
+@@ -1132,6 +1213,21 @@ impl WaylandClientStatePtr {
+         client.borrow_mut().drag.settle(settles, taken);
+     }
+ 
++    /// The text of what was last dropped on the window.
++    pub fn read_dropped_text(&self, window: &WaylandWindowStatePtr) -> gpui::Task<Option<String>> {
++        let client = self.get_client();
++        let mut state = client.borrow_mut();
++        let Some(dropped) = state.drag.read_text(|over| over.ptr_eq(window)) else {
++            return gpui::Task::ready(None);
++        };
++        let mut offers = state.data_offers.iter();
++        let Some(offer) = offers.find(|offer| offer.inner.id() == dropped.id()) else {
++            return gpui::Task::ready(None);
++        };
++        let executor = state.common.borrow().background_executor.clone();
++        state.clipboard.read_drop(offer, &executor)
++    }
++
+     /// What a drop on the window does where the drag is now, or `None` where the keys decide.
+     pub fn set_file_drop_action(
+         &self,
+@@ -1673,6 +1769,9 @@ impl WaylandConnection {
+                 reading: None,
+                 dropped: false,
+                 left_out: 0,
++                text: None,
++                text_only: false,
++                reads_text: false,
+                 unsettled: None,
+             },
+             external_drags: Vec::new(),
+@@ -4107,12 +4206,16 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                     let reading = reading.map(|reading| reading.data_offer.id());
+                     let unsettled = state.drag.unsettled.as_ref();
+                     let unsettled = unsettled.map(|(offer, _)| offer.id());
++                    let entered = state.drag.data_offer.as_ref().map(|offer| offer.id());
+                     let oldest = state
+                         .data_offers
+                         .iter()
+                         .position(|offer| {
+                             let id = Some(offer.inner.id());
+-                            id != reading && id != unsettled
++                            id != reading
++                                && id != unsettled
++                                && id != entered
++                                && !state.clipboard.is_current(offer)
+                         })
+                         .unwrap_or(0);
+                     state.data_offers.remove(oldest).inner.destroy();
+@@ -4161,19 +4264,37 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                     let transfer = file_transfer::MIME_TYPES
+                         .into_iter()
+                         .find(|mime_type| offered(mime_type));
+-                    // Text or a picture, which nothing here takes.
++                    let text = state
++                        .data_offers
++                        .iter()
++                        .find(|offer| offer.inner.id() == data_offer.id())
++                        .and_then(|offer| offer.text_mime_type());
++                    let position = Point::new(x.into(), y.into());
+                     if !offered(FILE_LIST_MIME_TYPE) {
+-                        data_offer.destroy();
++                        // A picture, which nothing here takes.
++                        let Some(text) = text else {
++                            data_offer.destroy();
++                            return;
++                        };
++                        let input =
++                            state
++                                .drag
++                                .enter_text(position, data_offer.clone(), drag_window, text);
++                        state.offer_actions(&data_offer);
++                        drop(state);
++                        if let Some((drag_window, input)) = input {
++                            drag_window.handle_input(input);
++                        }
+                         return;
+                     }
+-                    let position = Point::new(x.into(), y.into());
+                     let takes_moves = drag_window.takes_file_moves();
+                     let (uri_read_generation, deadline) = state.drag.begin_uri_read(
+                         position,
+                         data_offer.clone(),
+-                        drag_window,
++                        drag_window.clone(),
+                         takes_moves,
+                     );
++                    state.drag.text = text;
+                     let awaited = state.drag.awaited();
+ 
+                     state.offer_actions(&data_offer);
+@@ -4217,6 +4338,8 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                         })
+                         .detach();
+                     drop(state);
++                    let beside = TextDropEvent::BesideFiles(text.is_some());
++                    drag_window.handle_input(PlatformInput::FileDrop(FileDropEvent::Text(beside)));
+                     if let Some((drag_window, input)) = awaited {
+                         drag_window.handle_input(input);
+                     }
+@@ -4726,6 +4849,9 @@ mod tests {
+             reading: None,
+             dropped: false,
+             left_out: 0,
++            text: None,
++            text_only: false,
++            reads_text: false,
+             unsettled: None,
+         }
+     }
+@@ -4766,6 +4892,16 @@ mod tests {
+                     FileDropEvent::Awaited(None) => "awaits none".into(),
+                     FileDropEvent::Exited => "exited".into(),
+                     FileDropEvent::Ended => "ended".into(),
++                    FileDropEvent::Text(TextDropEvent::BesideFiles(beside)) => {
++                        format!("beside text {beside}")
++                    }
++                    FileDropEvent::Text(TextDropEvent::Over(position)) => {
++                        format!("text {}", at(position))
++                    }
++                    FileDropEvent::Text(TextDropEvent::Left) => "text left".into(),
++                    FileDropEvent::Text(TextDropEvent::Dropped(position)) => {
++                        format!("text dropped {}", at(position))
++                    }
+                 };
+                 format!("{window} {event}")
+             })
+@@ -4794,6 +4930,79 @@ mod tests {
+         assert!(offer.finished.get() && offer.destroyed.get());
+     }
+ 
++    #[test]
++    fn text_is_finished_once_it_was_taken() {
++        for (taken, leaves) in [(true, false), (false, false), (true, true)] {
++            let mut drag = drag_state();
++            let offer = FakeDataOffer::new("A");
++            let entered = drag.enter_text(at(1., 2.), offer.clone(), "A", "UTF8_STRING");
++            assert_eq!(heard(entered), ["A text 1 2"]);
++            assert!(drag.set_action(|_| true, None).is_none());
++            let copies = Some(FileDropAction::Copy);
++            assert!(drag.set_action(|_| true, copies).is_some());
++            assert_eq!(heard(drag.handle_motion(at(3., 4.))), ["A text 3 4"]);
++            assert!(drag.read_text(|_| true).is_none(), "not before the drop");
++            if leaves {
++                assert_eq!(heard(drag.handle_leave()), ["A text left"]);
++                assert!(offer.destroyed.get() && !offer.finished.get());
++                continue;
++            }
++            assert_eq!(heard(drag.handle_drop()), ["A text dropped 3 4"]);
++            assert!(drag.handle_leave().is_none());
++            let generation = drag.uri_read_generation;
++            assert!(drag.read_text(|window| *window == "B").is_none());
++            assert!(drag.read_text(|_| true).is_some());
++            assert!(drag.expire(generation).is_none());
++            assert!(!offer.finished.get() && !offer.destroyed.get());
++            drag.settle(|_| true, taken);
++            assert_eq!(offer.finished.get(), taken);
++            assert!(offer.destroyed.get());
++        }
++    }
++
++    #[test]
++    fn files_with_text_are_finished_once_the_window_knows_which_it_takes() {
++        let mut drag = drag_state();
++        let mixed = |drag: &mut DragState<FakeDataOffer, &'static str>, moves| {
++            let offer = FakeDataOffer::new("A");
++            let (generation, _) = drag.begin_uri_read(at(1., 2.), offer.clone(), "A", moves);
++            drag.text = Some("UTF8_STRING");
++            (generation, offer)
++        };
++        let (generation, files) = mixed(&mut drag, false);
++        drag.complete_uri_read(generation, a_file());
++        assert_eq!(heard(drag.handle_drop()), ["A dropped 1 2"]);
++        assert!(!files.finished.get());
++        drag.settle(|_| true, false);
++        assert!(
++            files.finished.get(),
++            "files are copied whatever the window says"
++        );
++
++        // The text is asked for while the files are still read.
++        let (generation, text) = mixed(&mut drag, false);
++        assert_eq!(heard(drag.handle_drop()), ["A held 1 2"]);
++        assert!(drag.read_text(|_| true).is_some());
++        assert!(drag.complete_uri_read(generation, a_file()).is_empty());
++        assert!(!text.destroyed.get());
++        drag.settle(|_| true, true);
++        assert!(text.finished.get());
++
++        // The source would delete the files it hears were moved.
++        let (generation, moved) = mixed(&mut drag, true);
++        drag.complete_uri_read(generation, a_file());
++        drag.handle_drop();
++        assert!(drag.read_text(|_| true).is_some());
++        drag.settle(|_| true, true);
++        assert!(moved.destroyed.get() && !moved.finished.get());
++
++        let (generation, next) = mixed(&mut drag, false);
++        drag.complete_uri_read(generation, a_file());
++        drag.handle_drop();
++        drag.supersede();
++        assert!(next.finished.get());
++    }
++
+     #[test]
+     fn a_leave_gives_up_on_the_files_being_read() {
+         let mut drag = drag_state();
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
+index 33f020dd..0f624679 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/clipboard.rs
+@@ -89,14 +89,17 @@ impl<T: ReceiveData> DataOffer<T> {
+         self.mime_types.iter().any(|t| t == mime_type)
+     }
+ 
++    /// The type to ask the owner for its text in.
++    pub(crate) fn text_mime_type(&self) -> Option<&'static str> {
++        ALLOWED_TEXT_MIME_TYPES
++            .into_iter()
++            .find(|mime_type| self.has_mime_type(mime_type))
++    }
++
+     /// Asks the owner for its text, or for its picture when it has no text.
+     fn request(&self, connection: &Connection) -> Option<Request> {
+-        let text = self
+-            .mime_types
+-            .iter()
+-            .find(|mime_type| ALLOWED_TEXT_MIME_TYPES.contains(&mime_type.as_str()));
+-        let (mime_type, image) = match text {
+-            Some(mime_type) => (mime_type.clone(), None),
++        let (mime_type, image) = match self.text_mime_type() {
++            Some(mime_type) => (mime_type.to_string(), None),
+             None => {
+                 let format =
+                     ImageFormat::iter().find(|format| self.has_mime_type(format.mime_type()))?;
+@@ -283,6 +286,24 @@ impl Clipboard {
+         }
+     }
+ 
++    /// Asks the source of a drop for its text, which is read on `executor`'s threads.
++    pub fn read_drop(
++        &self,
++        offer: &DataOffer<WlDataOffer>,
++        executor: &BackgroundExecutor,
++    ) -> Task<Option<String>> {
++        match offer.request(&self.connection) {
++            Some(request) => executor.spawn(async move { request.read()?.text() }),
++            None => Task::ready(None),
++        }
++    }
++
++    /// Whether a paste would ask `offer`'s owner.
++    pub fn is_current(&self, offer: &DataOffer<WlDataOffer>) -> bool {
++        let current = self.current_offer.as_ref();
++        current.is_some_and(|current| current.inner == offer.inner)
++    }
++
+     fn selection(&self, primary: bool) -> Selection {
+         if primary {
+             self.selection_of(
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
+index aade704e..7f150be8 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
+@@ -2722,6 +2722,11 @@ impl PlatformWindow for WaylandWindow {
+         client.settle_file_drop(&self.0, taken);
+     }
+ 
++    fn read_dropped_text(&self) -> gpui::Task<Option<String>> {
++        let client = self.borrow().client.clone();
++        client.read_dropped_text(&self.0)
++    }
++
+     fn start_window_resize(&self, edge: gpui::ResizeEdge) {
+         let state = self.borrow();
+         if let Some(toplevel) = state.surface_state.toplevel() {
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/client.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/client.rs
+index 8b55cdab..bab24a75 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/client.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/client.rs
+@@ -63,8 +63,8 @@ use gpui::{
+     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropAction, FileDropEvent,
+     FrameRequestSource, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels,
+     PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow,
+-    Point, RequestFrameOptions, ScrollDelta, Size, TouchPhase, WindowButtonLayout, WindowParams,
+-    WindowVisibility, point, px,
++    Point, RequestFrameOptions, ScrollDelta, Size, TextDropEvent, TouchPhase, WindowButtonLayout,
++    WindowParams, WindowVisibility, point, px,
+ };
+ use gpui_wgpu::{CompositorGpuHint, GpuContext};
+ 
+@@ -155,7 +155,9 @@ impl From<xim::ClientError> for EventHandlerError {
+ #[derive(Debug, Default)]
+ pub struct Xdnd {
+     other_window: xproto::Window,
++    /// The type the source offers files in, and the one it offers text in, or 0.
+     drag_type: u32,
++    text_type: u32,
+     retrieved: bool,
+     position: Point<Pixels>,
+     /// The window the drag is over, once it has said where.
+@@ -165,14 +167,45 @@ pub struct Xdnd {
+     asks_move: bool,
+     /// What a drop where the drag is does, whatever the keys.
+     action: Option<FileDropAction>,
+-    /// What the source last heard a drop does.
+-    told: Option<FileDropAction>,
++    /// What the source last heard a drop does, `Some(None)` for nothing.
++    told: Option<Option<FileDropAction>>,
+     /// Whether the window heard that the drop is to copy, as [`FileDropEvent::Modifiers`] says it.
+     /// `None` until this drag has said it: the window still goes by what the one before said.
+     copies: Option<bool>,
+ }
+ 
++/// A drop of text, or of files with text, whose source has yet to hear that it is over: it hands out
++/// the text until then.
++#[derive(Debug)]
++pub struct XdndDropped {
++    window: xproto::Window,
++    source: xproto::Window,
++    text_type: u32,
++    time: u32,
++    /// What the source hears once the files are taken, or `None` when it offers none.
++    files: Option<xproto::Atom>,
++    /// The window asked for the text.
++    reads_text: bool,
++}
++
++/// How long a window has to say what it does with a drop.
++const DROP_LIMIT: Duration = Duration::from_secs(10);
++
+ impl Xdnd {
++    fn text_only(&self) -> bool {
++        self.drag_type == 0 && self.text_type != 0
++    }
++
++    /// What the source is told a drop does: nothing until the window says that it takes the text.
++    fn answer(&self) -> Option<FileDropAction> {
++        if self.drag_type != 0 {
++            Some(self.does())
++        } else {
++            self.action
++                .filter(|action| self.text_only() && *action == FileDropAction::Copy)
++        }
++    }
++
+     /// What a drop does now.
+     fn does(&self) -> FileDropAction {
+         match self.action {
+@@ -278,6 +311,7 @@ pub struct X11ClientState {
+     pub(crate) clipboard: Clipboard,
+     pub(crate) clipboard_item: Option<ClipboardItem>,
+     pub(crate) xdnd_state: Xdnd,
++    pub(crate) xdnd_dropped: Option<XdndDropped>,
+ }
+ 
+ #[derive(Clone)]
+@@ -324,11 +358,45 @@ impl X11ClientStatePtr {
+             return;
+         }
+         state.xdnd_state.action = action;
+-        if state.xdnd_state.told != Some(state.xdnd_state.does()) {
++        if state.xdnd_state.told != Some(state.xdnd_state.answer()) {
+             state.answer_drag(x_window);
+         }
+     }
+ 
++    /// Whether the window took what was last dropped on it.
++    pub fn settle_file_drop(&self, x_window: xproto::Window, taken: bool) {
++        let Some(client) = self.get_client() else {
++            return;
++        };
++        let mut state = client.0.borrow_mut();
++        let dropped = state.xdnd_dropped.take_if(|drop| drop.window == x_window);
++        if let Some(dropped) = dropped {
++            state.finish_drop(dropped, taken);
++        }
++    }
++
++    /// The text of what was last dropped on the window.
++    pub fn read_dropped_text(&self, x_window: xproto::Window) -> gpui::Task<Option<String>> {
++        let Some(client) = self.get_client() else {
++            return gpui::Task::ready(None);
++        };
++        let mut state = client.0.borrow_mut();
++        let dropped = state.xdnd_dropped.as_mut();
++        let Some(dropped) = dropped.filter(|drop| drop.window == x_window) else {
++            return gpui::Task::ready(None);
++        };
++        dropped.reads_text = true;
++        let (format, time) = (dropped.text_type, dropped.time);
++        let clipboard = state.clipboard.share();
++        let executor = state.common.borrow().background_executor.clone();
++        executor.spawn(async move {
++            clipboard
++                .get_drop(format, time)
++                .context("X11: Failed to read a dropped text")
++                .log_err()
++        })
++    }
++
+     pub fn update_ime_position(&self, bounds: Bounds<Pixels>) {
+         let Some(client) = self.get_client() else {
+             return;
+@@ -610,6 +678,7 @@ impl X11Connection {
+                 clipboard,
+                 clipboard_item: None,
+                 xdnd_state: Xdnd::default(),
++                xdnd_dropped: None,
+             })
+         })));
+         // From here on, `Drop` removes whatever was registered if a later step fails.
+@@ -948,6 +1017,30 @@ impl X11Client {
+             .or_else(|| crate::fast::composition::x11::input_window(win))
+     }
+ 
++    /// Keeps the drop until its window says what it did with it. One that says nothing took nothing.
++    fn expire_drop(&self, state: &mut X11ClientState, dropped: XdndDropped) {
++        let drop = (dropped.source, dropped.time);
++        state.xdnd_dropped = Some(dropped);
++        let common = state.common.clone();
++        let limit = common.borrow().background_executor.timer(DROP_LIMIT);
++        let this = Rc::downgrade(&self.0);
++        let expiry = async move {
++            limit.await;
++            let Some(client) = this.upgrade() else {
++                return;
++            };
++            let mut state = client.borrow_mut();
++            // The read of a text has a limit of its own.
++            let expired = state
++                .xdnd_dropped
++                .take_if(|dropped| (dropped.source, dropped.time) == drop && !dropped.reads_text);
++            if let Some(expired) = expired {
++                state.finish_drop(expired, false);
++            }
++        };
++        common.borrow().foreground_executor.spawn(expiry).detach();
++    }
++
+     fn handle_event(&self, event: Event) -> Option<()> {
+         match event {
+             Event::UnmapNotify(event) => {
+@@ -995,27 +1088,37 @@ impl X11Client {
+                 }
+ 
+                 if event.type_ == state.atoms.XdndEnter {
+-                    state.xdnd_state.other_window = atom;
+-                    if (arg1 & 0x1) == 0x1 {
+-                        state.xdnd_state.drag_type = xdnd_get_supported_atom(
+-                            &state.xcb_connection,
+-                            &state.atoms,
+-                            state.xdnd_state.other_window,
+-                        );
++                    let types = if (arg1 & 0x1) == 0x1 {
++                        xdnd_get_types(&state.xcb_connection, &state.atoms, atom)
+                     } else {
+-                        if let Some(atom) = [arg2, arg3, arg4]
+-                            .into_iter()
+-                            .find(|atom| xdnd_is_atom_supported(*atom, &state.atoms))
+-                        {
+-                            state.xdnd_state.drag_type = atom;
+-                        }
++                        vec![arg2, arg3, arg4]
++                    };
++                    let files = types.contains(&state.atoms.TextUriList);
++                    let text_type = xdnd_text_type(&types, &state.atoms);
++                    state.xdnd_state = Xdnd {
++                        other_window: atom,
++                        drag_type: if files { state.atoms.TextUriList } else { 0 },
++                        text_type,
++                        ..Xdnd::default()
++                    };
++                    drop(state);
++                    if files {
++                        let beside = TextDropEvent::BesideFiles(text_type != 0);
++                        window.handle_input(PlatformInput::FileDrop(FileDropEvent::Text(beside)));
+                     }
+                 } else if event.type_ == state.atoms.XdndLeave {
+                     let position = state.xdnd_state.position;
++                    let text_only = state.xdnd_state.text_only();
+                     drop(state);
+-                    window
+-                        .handle_input(PlatformInput::FileDrop(FileDropEvent::Pending { position }));
+-                    window.handle_input(PlatformInput::FileDrop(FileDropEvent::Exited {}));
++                    if text_only {
++                        let left = FileDropEvent::Text(TextDropEvent::Left);
++                        window.handle_input(PlatformInput::FileDrop(left));
++                    } else {
++                        window.handle_input(PlatformInput::FileDrop(FileDropEvent::Pending {
++                            position,
++                        }));
++                        window.handle_input(PlatformInput::FileDrop(FileDropEvent::Exited {}));
++                    }
+                     self.0.borrow_mut().xdnd_state = Xdnd::default();
+                 } else if event.type_ == state.atoms.XdndPosition {
+                     if let Ok(pos) = get_reply(
+@@ -1025,6 +1128,17 @@ impl X11Client {
+                         state.xdnd_state.position =
+                             Point::new(px(pos.win_x as f32), px(pos.win_y as f32));
+                     }
++                    if state.xdnd_state.drag_type == 0 {
++                        state.xdnd_state.window = Some(event.window);
++                        state.answer_drag(event.window);
++                        let over = TextDropEvent::Over(state.xdnd_state.position);
++                        let text_only = state.xdnd_state.text_only();
++                        drop(state);
++                        if text_only {
++                            window.handle_input(PlatformInput::FileDrop(FileDropEvent::Text(over)));
++                        }
++                        return Some(());
++                    }
+                     if !state.xdnd_state.retrieved {
+                         check_reply(
+                             || "Failed to convert selection for drag and drop",
+@@ -1051,21 +1165,42 @@ impl X11Client {
+                     window
+                         .handle_input(PlatformInput::FileDrop(FileDropEvent::Pending { position }));
+                 } else if event.type_ == state.atoms.XdndDrop {
++                    let before = state.xdnd_dropped.take();
++                    if let Some(before) = before {
++                        state.finish_drop(before, false);
++                    }
++                    let text_only = state.xdnd_state.text_only();
++                    let has_files = state.xdnd_state.drag_type != 0;
+                     // A source deletes what it hears was moved, and the window moves the files itself.
+                     let action = match state.xdnd_state.does() {
+                         FileDropAction::Copy => state.atoms.XdndActionCopy,
+                         FileDropAction::Move => x11rb::NONE,
+                     };
+-                    xdnd_send_finished(
+-                        &state.xcb_connection,
+-                        &state.atoms,
+-                        event.window,
+-                        state.xdnd_state.other_window,
+-                        action,
+-                    );
++                    let dropped = XdndDropped {
++                        window: event.window,
++                        source: state.xdnd_state.other_window,
++                        text_type: state.xdnd_state.text_type,
++                        time: arg2,
++                        files: has_files.then_some(action),
++                        reads_text: false,
++                    };
++                    if dropped.text_type == 0 {
++                        state.finish_drop(dropped, false);
++                        if !has_files {
++                            return Some(());
++                        }
++                    } else {
++                        self.expire_drop(&mut state, dropped);
++                    }
+                     let keys = state.xdnd_state.keys();
+                     let position = state.xdnd_state.position;
+                     drop(state);
++                    if text_only {
++                        let dropped = FileDropEvent::Text(TextDropEvent::Dropped(position));
++                        window.handle_input(PlatformInput::FileDrop(dropped));
++                        self.0.borrow_mut().xdnd_state = Xdnd::default();
++                        return Some(());
++                    }
+                     if let Some(keys) = keys {
+                         window.handle_input(keys);
+                     }
+@@ -2662,41 +2797,65 @@ fn check_gtk_frame_extents_supported(
+ impl X11ClientState {
+     /// Tells the source of the drag over `x_window` what a drop does now.
+     fn answer_drag(&mut self, x_window: xproto::Window) {
+-        let does = self.xdnd_state.does();
+-        self.xdnd_state.told = Some(does);
+-        let action = match does {
+-            FileDropAction::Copy => self.atoms.XdndActionCopy,
+-            FileDropAction::Move => self.atoms.XdndActionMove,
++        let answer = self.xdnd_state.answer();
++        self.xdnd_state.told = Some(answer);
++        let action = match answer {
++            Some(FileDropAction::Copy) => self.atoms.XdndActionCopy,
++            Some(FileDropAction::Move) => self.atoms.XdndActionMove,
++            None => x11rb::NONE,
+         };
+         xdnd_send_status(
+             &self.xcb_connection,
+             &self.atoms,
+             x_window,
+             self.xdnd_state.other_window,
++            answer.is_some(),
++            action,
++        );
++    }
++
++    /// Tells the source that the drop is over.
++    fn finish_drop(&self, dropped: XdndDropped, taken: bool) {
++        let (accepted, action) = match dropped.files {
++            Some(action) if !dropped.reads_text => (true, action),
++            _ if taken => (true, self.atoms.XdndActionCopy),
++            _ => (false, x11rb::NONE),
++        };
++        xdnd_send_finished(
++            &self.xcb_connection,
++            &self.atoms,
++            dropped.window,
++            dropped.source,
++            accepted,
+             action,
+         );
+     }
+ }
+ 
+-fn xdnd_is_atom_supported(atom: u32, atoms: &XcbAtoms) -> bool {
+-    atom == atoms.TEXT
+-        || atom == atoms.STRING
+-        || atom == atoms.UTF8_STRING
+-        || atom == atoms.TEXT_PLAIN
+-        || atom == atoms.TEXT_PLAIN_UTF8
+-        || atom == atoms.TextUriList
++/// The type of `types` to ask for text in, or 0.
++fn xdnd_text_type(types: &[u32], atoms: &XcbAtoms) -> u32 {
++    [
++        atoms.TEXT_PLAIN_UTF8,
++        atoms.UTF8_STRING,
++        atoms.TEXT_PLAIN,
++        atoms.STRING,
++        atoms.TEXT,
++    ]
++    .into_iter()
++    .find(|atom| types.contains(atom))
++    .unwrap_or(0)
+ }
+ 
+-fn xdnd_get_supported_atom(
++fn xdnd_get_types(
+     xcb_connection: &XCBConnection,
+     supported_atoms: &XcbAtoms,
+-    target: xproto::Window,
+-) -> u32 {
++    source: xproto::Window,
++) -> Vec<u32> {
+     if let Some(reply) = get_reply(
+         || "Failed to get XDnD supported atoms",
+         xcb_connection.get_property(
+             false,
+-            target,
++            source,
+             supported_atoms.XdndTypeList,
+             AtomEnum::ANY,
+             0,
+@@ -2706,13 +2865,9 @@ fn xdnd_get_supported_atom(
+     .log_with_level(Level::Warn)
+         && let Some(atoms) = reply.value32()
+     {
+-        for atom in atoms {
+-            if xdnd_is_atom_supported(atom, supported_atoms) {
+-                return atom;
+-            }
+-        }
++        return atoms.collect();
+     }
+-    0
++    Vec::new()
+ }
+ 
+ fn xdnd_send_finished(
+@@ -2720,13 +2875,14 @@ fn xdnd_send_finished(
+     atoms: &XcbAtoms,
+     source: xproto::Window,
+     target: xproto::Window,
++    accepted: bool,
+     action: u32,
+ ) {
+     let message = ClientMessageEvent {
+         format: 32,
+         window: target,
+         type_: atoms.XdndFinished,
+-        data: ClientMessageData::from([source, 1, action, 0, 0]),
++        data: ClientMessageData::from([source, accepted.into(), action, 0, 0]),
+         sequence: 0,
+         response_type: xproto::CLIENT_MESSAGE_EVENT,
+     };
+@@ -2743,13 +2899,14 @@ fn xdnd_send_status(
+     atoms: &XcbAtoms,
+     source: xproto::Window,
+     target: xproto::Window,
++    accepted: bool,
+     action: u32,
+ ) {
+     let message = ClientMessageEvent {
+         format: 32,
+         window: target,
+         type_: atoms.XdndStatus,
+-        data: ClientMessageData::from([source, 1, 0, 0, action]),
++        data: ClientMessageData::from([source, accepted.into(), 0, 0, action]),
+         sequence: 0,
+         response_type: xproto::CLIENT_MESSAGE_EVENT,
+     };
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/clipboard.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/clipboard.rs
+index 7e95de03..bfb5c1bb 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/clipboard.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/clipboard.rs
+@@ -59,6 +59,7 @@ x11rb::atom_manager! {
+         CLIPBOARD,
+         PRIMARY,
+         SECONDARY,
++        XdndSelection,
+ 
+         CLIPBOARD_MANAGER,
+         SAVE_TARGETS,
+@@ -103,6 +104,8 @@ thread_local! {
+ // `SelectionNotify`. Multiple seconds long.
+ const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);
+ const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
++/// How long the text of a drop may take. It can come in many parts from a source that is slow.
++const LONGEST_DROP: Duration = Duration::from_secs(60);
+ 
+ #[derive(Debug, PartialEq, Eq)]
+ enum ManagerHandoverState {
+@@ -118,6 +121,17 @@ struct GlobalClipboard {
+     server_handle: JoinHandle<()>,
+ }
+ 
++/// What to ask a selection's owner for.
++#[derive(Clone, Copy)]
++struct Request {
++    selection: Atom,
++    target_format: Atom,
++    time: u32,
++    /// How long the owner may be silent between two parts of its answer.
++    silence: Duration,
++    longest: Duration,
++}
++
+ struct XContext {
+     conn: RustConnection,
+     win_id: u32,
+@@ -379,6 +393,18 @@ impl Inner {
+         selection: ClipboardKind,
+         target_format: Atom,
+     ) -> Result<ClipboardData> {
++        let request = Request {
++            selection: self.atom_of(selection),
++            target_format,
++            time: Time::CURRENT_TIME.into(),
++            silence: SHORT_TIMEOUT_DUR,
++            longest: Duration::MAX,
++        };
++        self.read_requested(reader, request)
++    }
++
++    fn read_requested(&self, reader: &XContext, request: Request) -> Result<ClipboardData> {
++        let target_format = request.target_format;
+         // Delete the property so that we can detect (using property notify)
+         // when the selection owner receives our request.
+         reader
+@@ -391,10 +417,10 @@ impl Inner {
+             .conn
+             .convert_selection(
+                 reader.win_id,
+-                self.atom_of(selection),
++                request.selection,
+                 target_format,
+                 self.atoms.ARBOARD_CLIPBOARD,
+-                Time::CURRENT_TIME,
++                request.time,
+             )
+             .map_err(into_unknown)?;
+         reader.conn.sync().map_err(into_unknown)?;
+@@ -404,9 +430,10 @@ impl Inner {
+         let mut incr_data: Vec<u8> = Vec::new();
+         let mut using_incr = false;
+ 
+-        let mut timeout_end = Instant::now() + LONG_TIMEOUT_DUR;
++        let start = Instant::now();
++        let mut timeout_end = start + LONG_TIMEOUT_DUR;
+ 
+-        while Instant::now() < timeout_end {
++        while Instant::now() < timeout_end && start.elapsed() < request.longest {
+             let event = reader.conn.poll_for_event().map_err(into_unknown)?;
+             let event = match event {
+                 Some(e) => e,
+@@ -421,7 +448,7 @@ impl Inner {
+                     log::trace!("Read SelectionNotify");
+                     let result = self.handle_read_selection_notify(
+                         reader,
+-                        target_format,
++                        request,
+                         &mut using_incr,
+                         &mut incr_data,
+                         event,
+@@ -432,7 +459,7 @@ impl Inner {
+                             // This means we received an indication that an the
+                             // data is going to be sent INCRementally. Let's
+                             // reset our timeout.
+-                            timeout_end += SHORT_TIMEOUT_DUR;
++                            timeout_end += request.silence;
+                         }
+                         ReadSelNotifyResult::EventNotRecognized => (),
+                     }
+@@ -443,7 +470,7 @@ impl Inner {
+                 Event::PropertyNotify(event) => {
+                     let result = self.handle_read_property_notify(
+                         reader,
+-                        target_format,
++                        request,
+                         using_incr,
+                         &mut incr_data,
+                         &mut timeout_end,
+@@ -537,7 +564,7 @@ impl Inner {
+     fn handle_read_selection_notify(
+         &self,
+         reader: &XContext,
+-        target_format: u32,
++        request: Request,
+         using_incr: &mut bool,
+         incr_data: &mut Vec<u8>,
+         event: SelectionNotifyEvent,
+@@ -547,13 +574,11 @@ impl Inner {
+ 
+         // According to: https://tronche.com/gui/x/icccm/sec-2.html#s-2.4
+         // the target must be set to the same as what we requested.
+-        if event.property == NONE || event.target != target_format {
++        if event.property == NONE || event.target != request.target_format {
+             return Err(Error::ContentNotAvailable);
+         }
+-        if self.kind_of(event.selection).is_none() {
+-            log::info!(
+-                "Received a SelectionNotify for a selection other than CLIPBOARD, PRIMARY or SECONDARY. This is unexpected."
+-            );
++        if event.selection != request.selection {
++            log::info!("Received a SelectionNotify for a selection that was not asked for.");
+             return Ok(ReadSelNotifyResult::EventNotRecognized);
+         }
+         if *using_incr {
+@@ -622,7 +647,7 @@ impl Inner {
+     fn handle_read_property_notify(
+         &self,
+         reader: &XContext,
+-        target_format: u32,
++        request: Request,
+         using_incr: bool,
+         incr_data: &mut Vec<u8>,
+         timeout_end: &mut Instant,
+@@ -642,10 +667,10 @@ impl Inner {
+                 true,
+                 event.window,
+                 event.atom,
+-                if target_format == self.atoms.TARGETS {
++                if request.target_format == self.atoms.TARGETS {
+                     self.atoms.ATOM
+                 } else {
+-                    target_format
++                    request.target_format
+                 },
+                 0,
+                 u32::MAX / 4,
+@@ -662,7 +687,7 @@ impl Inner {
+         incr_data.extend(reply.value);
+ 
+         // Let's reset our timeout, since we received a valid chunk.
+-        *timeout_end = Instant::now() + SHORT_TIMEOUT_DUR;
++        *timeout_end = Instant::now() + request.silence;
+ 
+         // Not yet complete
+         Ok(false)
+@@ -1062,14 +1087,32 @@ impl Clipboard {
+             }
+         }
+ 
+-        let text = if result.format == self.inner.atoms.STRING {
++        Ok(ClipboardItem::new_string(self.text_of(result)?))
++    }
++
++    fn text_of(&self, data: ClipboardData) -> Result<String> {
++        if data.format == self.inner.atoms.STRING {
+             // ISO Latin-1
+             // See: https://stackoverflow.com/questions/28169745/what-are-the-options-to-convert-iso-8859-1-latin-1-to-a-string-utf-8
+-            result.bytes.into_iter().map(|c| c as char).collect()
++            Ok(data.bytes.into_iter().map(|c| c as char).collect())
+         } else {
+-            String::from_utf8(result.bytes).map_err(|_| Error::ConversionFailure)?
++            String::from_utf8(data.bytes).map_err(|_| Error::ConversionFailure)
++        }
++    }
++
++    /// The text of the drop its source told of at `time`, in `format`.
++    pub(crate) fn get_drop(&self, format: Atom, time: u32) -> Result<String> {
++        let request = Request {
++            selection: self.inner.atoms.XdndSelection,
++            target_format: format,
++            time,
++            silence: LONG_TIMEOUT_DUR,
++            longest: LONGEST_DROP,
+         };
+-        Ok(ClipboardItem::new_string(text))
++        let reader = XContext::new(&self.inner.display)?;
++        let bytes = self.inner.read_requested(&reader, request)?.bytes;
++        let text = self.text_of(ClipboardData { bytes, format })?;
++        Ok(text.replace("\r\n", "\n"))
+     }
+ 
+     pub fn is_owner(&self, selection: ClipboardKind) -> bool {
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
+index 4e42b2c9..fb5ed435 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/x11/window.rs
+@@ -1831,6 +1831,16 @@ impl PlatformWindow for X11Window {
+         client.set_file_drop_action(self.0.x_window, action);
+     }
+ 
++    fn settle_file_drop(&self, taken: bool) {
++        let client = self.0.state.borrow().client.clone();
++        client.settle_file_drop(self.0.x_window, taken);
++    }
++
++    fn read_dropped_text(&self) -> gpui::Task<Option<String>> {
++        let client = self.0.state.borrow().client.clone();
++        client.read_dropped_text(self.0.x_window)
++    }
++
+     fn on_close(&self, callback: Box<dyn FnOnce()>) {
+         self.0.callbacks.borrow_mut().close = Some(callback);
+     }
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/interactive.rs b/crates/nd-gpui/vendor/gpui-fast/src/interactive.rs
+index 46f0cfae..9c9de2da 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/interactive.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/interactive.rs
+@@ -892,6 +892,24 @@ pub enum FileDropEvent {
+     Exited,
+     /// The platform-owned drag session has ended.
+     Ended,
++    /// Text of another app, by itself or beside files.
++    Text(TextDropEvent),
++}
++
++/// A drag of text from another app. The text is read once it is dropped, with
++/// [`Window::read_dropped_text`].
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub enum TextDropEvent {
++    /// Whether the files that enter the window next come with text. Sent ahead of them.
++    BesideFiles(bool),
++    /// Text without files is over the window, at this position. The source is told that nothing takes
++    /// it until [`Window::set_file_drop_action`] says that it is copied.
++    Over(Point<Pixels>),
++    /// Text without files has left the window.
++    Left,
++    /// Text without files was let go over the window. [`Window::settle_file_drop`] says whether
++    /// something took it.
++    Dropped(Point<Pixels>),
+ }
+ 
+ impl Sealed for FileDropEvent {}
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
+index 73ef10dc..a79cc110 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
+@@ -1492,6 +1492,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn set_takes_file_moves(&self, _takes: bool) {}
+     fn set_file_drop_action(&self, _action: Option<FileDropAction>) {}
+     fn settle_file_drop(&self, _taken: bool) {}
++    fn read_dropped_text(&self) -> Task<Option<String>> {
++        Task::ready(None)
++    }
+     fn start_window_resize(&self, _edge: ResizeEdge) {}
+     fn set_exclusive_zone(&self, _zone: Pixels) {}
+     #[cfg(all(target_os = "linux", feature = "wayland"))]
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/window.rs b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+index 21b5b290..30274654 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+@@ -3449,6 +3449,13 @@ impl Window {
+         self.platform_window.settle_file_drop(taken);
+     }
+ 
++    /// Reads the text last dropped on this window, by itself or beside files. `None` when there is
++    /// none, or its source did not write it in time. Ask before [`Window::settle_file_drop`], and
++    /// settle once it is here (Wayland and X11).
++    pub fn read_dropped_text(&self) -> Task<Option<String>> {
++        self.platform_window.read_dropped_text()
++    }
++
+     /// Called once per compositor configure, in order, as it arrives (Wayland and X11). A later
+     /// registration replaces an earlier one.
+     pub fn on_configure(&self, callback: impl FnMut(crate::Configure) + 'static) {
+@@ -6307,7 +6314,10 @@ impl Window {
+         }
+         let exited = matches!(
+             event,
+-            PlatformInput::MouseExited(_) | PlatformInput::FileDrop(FileDropEvent::Exited)
++            PlatformInput::MouseExited(_)
++                | PlatformInput::FileDrop(
++                    FileDropEvent::Exited | FileDropEvent::Text(crate::TextDropEvent::Left)
++                )
+         );
+         // A touch says where the pointer is once it is recognized.
+         let without_pointer = matches!(
+@@ -6321,6 +6331,7 @@ impl Window {
+                         | FileDropEvent::LeftOut(_)
+                         | FileDropEvent::Arrived(_)
+                         | FileDropEvent::Awaited(None)
++                        | FileDropEvent::Text(crate::TextDropEvent::BesideFiles(_))
+                         | FileDropEvent::Ended,
+                 )
+         );
+@@ -6450,6 +6461,16 @@ impl Window {
+                 FileDropEvent::Arrived(paths) => {
+                     PlatformInput::FileDrop(FileDropEvent::Arrived(paths))
+                 }
++                FileDropEvent::Text(text) => {
++                    use crate::TextDropEvent::{Dropped, Over};
++                    if let Over(position) | Dropped(position) = text {
++                        self.mouse_position = position;
++                    }
++                    if matches!(text, Dropped(_)) {
++                        cx.activate(true);
++                    }
++                    PlatformInput::FileDrop(FileDropEvent::Text(text))
++                }
+                 FileDropEvent::Exited => {
+                     if !cx.hand_restored_drag_to_platform(self.handle.window_id()) {
+                         cx.active_drag.take();

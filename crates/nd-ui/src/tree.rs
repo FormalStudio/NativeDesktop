@@ -578,6 +578,10 @@ impl Tree {
         self.nodes.get(&node).and_then(|n| n.drag.refuses.as_ref()).is_some_and(|refuses| refuses(item, slot))
     }
 
+    pub(crate) fn keeps_files(&self, node: NodeId) -> bool {
+        self.nodes.get(&node).is_some_and(|n| n.drag.keeps_files)
+    }
+
     /// What `node` calls the place its drops go to (`.drop_destination()`). An empty name is none.
     pub(crate) fn drop_destination(&self, node: NodeId) -> Option<SharedString> {
         self.nodes.get(&node)?.drag.destination.clone().filter(|name| !name.is_empty())

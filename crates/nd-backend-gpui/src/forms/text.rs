@@ -71,6 +71,11 @@ enum Later {
         at: Option<usize>,
         item: Option<ClipboardItem>,
     },
+    /// Text another app dropped at `at`.
+    Drop {
+        at: usize,
+        item: Option<ClipboardItem>,
+    },
     /// A paste behind a copy that is held too: what it pastes is on the clipboard, or is the primary
     /// selection, once the copy has had its turn.
     Read {
@@ -148,6 +153,7 @@ impl Later {
         match self {
             Later::Paste { at: Some(at), .. }
             | Later::Read { at: Some(at), .. }
+            | Later::Drop { at, .. }
             | Later::Press { at, .. }
             | Later::Drag(at) => moved(at),
             Later::Insert { range: Some(range), .. }
@@ -207,6 +213,8 @@ pub(crate) struct Editor {
     submit_on_return: bool,
     /// Pasted images go to the app as `ImagesPasted` instead of as text.
     accepts_media: bool,
+    /// Where text dragged over it would go in.
+    drop_caret: Option<usize>,
     /// Files were let go over it that the platform has not named yet.
     files_held: bool,
     /// Height of the laid-out text, for an area that grows with it.
@@ -265,6 +273,7 @@ impl Editor {
             sink: None,
             submit_on_return: false,
             accepts_media: false,
+            drop_caret: None,
             files_held: false,
             content: px(0.),
             emoji: None,
@@ -673,7 +682,7 @@ impl Editor {
     }
 
     /// The text offset nearest `at`, in window coordinates.
-    fn offset_at(&self, at: Point<Pixels>) -> usize {
+    pub fn offset_at(&self, at: Point<Pixels>) -> usize {
         let Some((_, origin)) = self.painted else { return 0 };
         let local = at - origin;
         if self.multiline {
@@ -866,7 +875,7 @@ impl Editor {
     /// The clipboard's owner has answered, or not in time.
     fn arrived(&mut self, read: u64, item: Option<ClipboardItem>) {
         self.held.arrived(read, |later| {
-            if let Later::Paste { item: slot, .. } = later {
+            if let Later::Paste { item: slot, .. } | Later::Drop { item: slot, .. } = later {
                 *slot = item;
             }
         });
@@ -895,7 +904,11 @@ impl Editor {
         let within = |this: &Self, at: usize| this.floor(at.min(this.text.len()));
         let span = |this: &Self, r: Range<usize>| within(this, r.start)..within(this, r.end);
         match later {
-            Later::Paste { item: None, .. } | Later::Read { .. } => {}
+            Later::Paste { item: None, .. } | Later::Drop { item: None, .. } | Later::Read { .. } => {}
+            Later::Drop { at, item: Some(item) } => {
+                let at = within(self, at);
+                self.insert_drop(at, &item.text().unwrap_or_default(), cx);
+            }
             Later::Paste { at, item } => {
                 if let Some(at) = at {
                     self.move_to(within(self, at));
@@ -1014,6 +1027,24 @@ impl Editor {
         self.selected = caret;
         self.reversed = false;
         self.reveal = true;
+    }
+
+    /// Puts dropped text in at `at`, over the selection only if that is in it. It undoes by itself.
+    fn insert_drop(&mut self, at: usize, text: &str, cx: &mut App) {
+        if text.is_empty() || self.secure {
+            return;
+        }
+        let over = self.selected.start < at && at < self.selected.end;
+        let range = if over { self.selected.clone() } else { at..at };
+        let close = |this: &mut Self| this.undo.last_mut().into_iter().for_each(|step| step.open = false);
+        close(self);
+        self.replace(range, text, cx);
+        close(self);
+    }
+
+    /// Shows where text dragged over the field at `at` would go in, or nothing.
+    pub fn show_drop(&mut self, at: Option<nd_core::Point>) {
+        self.drop_caret = at.map(|at| self.offset_at(point(px(at.x), px(at.y))));
     }
 
     fn paste(&mut self, item: Option<ClipboardItem>, cx: &mut App) {
@@ -1260,8 +1291,8 @@ impl gpui::Element for EditorElement {
             let (a, b) = (e.position(e.selected.start), e.position(e.selected.end));
             selection.push(Bounds::from_corners(origin + a, origin + point(b.x, b.y + line_height)));
         }
-        let caret = (self.enabled && e.selected.is_empty() && self.focus.is_focused(window))
-            .then(|| Bounds::new(origin + caret, size(px(1.5), line_height)));
+        let caret =
+            self.shown_caret(&e, window).map(|at| Bounds::new(origin + e.position(at), size(px(1.5), line_height)));
         Prepainted { origin, placeholder, selection, caret, view: px(0.)..bounds.size.height }
     }
 
@@ -1309,6 +1340,12 @@ impl gpui::Element for EditorElement {
 }
 
 impl EditorElement {
+    /// Where the caret shows: at the pointer while text is dragged over the field.
+    fn shown_caret(&self, e: &Editor, window: &Window) -> Option<usize> {
+        let typed = self.enabled && e.selected.is_empty() && self.focus.is_focused(window);
+        e.drop_caret.map(|at| e.floor(at.min(e.text.len()))).or(typed.then(|| e.cursor()))
+    }
+
     /// A text area: its paragraphs laid out in the column, the caret kept in view, and the
     /// selection and caret in the caret paragraph's line height.
     fn prepaint_area(
@@ -1385,9 +1422,9 @@ impl EditorElement {
             .into_iter()
             .map(|r| Bounds::new(r.origin + origin, r.size))
             .collect();
-        let caret = (self.enabled && e.selected.is_empty() && self.focus.is_focused(window)).then(|| {
+        let caret = self.shown_caret(e, window).map(|offset| {
             let (at, line_height, font_size) =
-                e.doc.caret(e.cursor()).unwrap_or((Point::default(), look.line_height, look.text_size));
+                e.doc.caret(offset).unwrap_or((Point::default(), look.line_height, look.text_size));
             // A tall line (a heading, 1.6 leading) keeps the caret near the glyphs' height.
             let height = line_height.min(font_size * 1.3);
             Bounds::new(origin + at + point(px(0.), (line_height - height) / 2.), size(px(1.5), height))
@@ -1622,7 +1659,7 @@ fn copy(text: String, cx: &mut App) -> bool {
     cx.try_write_to_clipboard(ClipboardItem::new_string(text))
 }
 
-type Read = std::pin::Pin<Box<dyn Future<Output = Option<ClipboardItem>>>>;
+pub(crate) type Read = std::pin::Pin<Box<dyn Future<Output = Option<ClipboardItem>>>>;
 
 fn read_selection(primary: bool, cx: &mut App) -> Read {
     #[cfg(target_os = "linux")]
@@ -1637,7 +1674,16 @@ fn read_selection(primary: bool, cx: &mut App) -> Read {
 /// Pastes what `read` gives. A field that is gone by then takes nothing. The field can outlive the
 /// window it is in now, and be in another one when the answer comes.
 fn paste_from(editor: &Rc<std::cell::RefCell<Editor>>, at: Option<usize>, read: Read, cx: &mut App) {
-    let mut place = editor.borrow_mut().held.expect(Later::Paste { at, item: None });
+    put(editor, Later::Paste { at, item: None }, read, cx);
+}
+
+/// Puts the text `read` gives in at `at`, as [`paste_from`] does.
+pub(crate) fn drop_from(editor: &Rc<std::cell::RefCell<Editor>>, at: usize, read: Read, cx: &mut App) {
+    put(editor, Later::Drop { at, item: None }, read, cx);
+}
+
+fn put(editor: &Rc<std::cell::RefCell<Editor>>, later: Later, read: Read, cx: &mut App) {
+    let mut place = editor.borrow_mut().held.expect(later);
     let editor = Rc::downgrade(editor);
     cx.spawn(async move |cx| {
         let mut read = read;
@@ -2631,6 +2677,50 @@ mod tests {
         cx.run_until_parked();
         let e = editor.borrow();
         assert_eq!((e.text.as_str(), e.editing, e.held.waits()), ("app", false, false));
+    }
+
+    #[test]
+    fn dropped_text_goes_in_where_it_is_dropped_and_undoes_by_itself() {
+        let mut cx = headless();
+        let editor = Rc::new(std::cell::RefCell::new(Editor::new(false, Commit::Text)));
+        let dropped = |at: usize, text: &str, cx: &mut gpui::HeadlessAppContext| {
+            let item = Some(ClipboardItem::new_string(text.into()));
+            cx.update(|cx| drop_from(&editor, at, Box::pin(async move { item }), cx));
+            cx.run_until_parked();
+        };
+        typed(&editor, "abcdef", &mut cx);
+        dropped(2, "XX", &mut cx);
+        assert_eq!((editor.borrow().text.as_str(), editor.borrow().selected.clone()), ("abXXcdef", 4..4));
+        typed(&editor, "y", &mut cx);
+        assert_eq!(editor.borrow().text, "abXXycdef");
+        for before in ["abXXcdef", "abcdef"] {
+            held_keys(&editor, &["z"], &mut cx);
+            assert_eq!(editor.borrow().text, before);
+        }
+
+        // The selection goes only if the text is dropped in it, not beside it.
+        for (at, text) in [(0, "Pabcdef"), (2, "abPcdef"), (3, "abPef"), (4, "abcdPef"), (99, "abcdefP")] {
+            editor.borrow_mut().selected = 2..4;
+            dropped(at, "P", &mut cx);
+            assert_eq!(editor.borrow().text, text, "dropped at {at}");
+            held_keys(&editor, &["z"], &mut cx);
+            assert_eq!(editor.borrow().text, "abcdef");
+        }
+    }
+
+    /// What is typed while the text is on its way moves the place it goes to.
+    #[test]
+    fn dropped_text_waits_its_turn() {
+        let mut cx = headless();
+        let (editor, answer, _) = waiting(&mut cx);
+        let (give, read) = futures::channel::oneshot::channel();
+        cx.update(|cx| drop_from(&editor, 1, Box::pin(async { read.await.ok().flatten() }), cx));
+        give.send(Some(ClipboardItem::new_string("D".into()))).expect("the drop waits");
+        cx.run_until_parked();
+        assert_eq!(editor.borrow().text, "ab", "the paste before it has yet to come");
+        answer.send(Some(ClipboardItem::new_string("PP".into()))).expect("the paste waits");
+        cx.run_until_parked();
+        assert_eq!((editor.borrow().text.as_str(), editor.borrow().held.waits()), ("aDbPP", false));
     }
 
     #[test]

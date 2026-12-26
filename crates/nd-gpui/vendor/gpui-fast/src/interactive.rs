@@ -892,6 +892,24 @@ pub enum FileDropEvent {
     Exited,
     /// The platform-owned drag session has ended.
     Ended,
+    /// Text of another app, by itself or beside files.
+    Text(TextDropEvent),
+}
+
+/// A drag of text from another app. The text is read once it is dropped, with
+/// [`Window::read_dropped_text`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TextDropEvent {
+    /// Whether the files that enter the window next come with text. Sent ahead of them.
+    BesideFiles(bool),
+    /// Text without files is over the window, at this position. The source is told that nothing takes
+    /// it until [`Window::set_file_drop_action`] says that it is copied.
+    Over(Point<Pixels>),
+    /// Text without files has left the window.
+    Left,
+    /// Text without files was let go over the window. [`Window::settle_file_drop`] says whether
+    /// something took it.
+    Dropped(Point<Pixels>),
 }
 
 impl Sealed for FileDropEvent {}

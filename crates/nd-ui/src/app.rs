@@ -292,6 +292,8 @@ pub struct App {
     /// The drag and drop running now.
     pub(crate) drag: Option<crate::drag::Session>,
     pub(crate) held_drop: Option<crate::drag::HeldDrop>,
+    /// The files another app drags in next come with text.
+    pub(crate) text_beside_files: bool,
     /// The last release was on a target, which did not get it.
     pub(crate) release_refused: bool,
     /// The answer to another app's drop, for the target that hears of it now.
@@ -346,6 +348,7 @@ impl App {
             motion: crate::animation::MotionTokens::default(),
             drag: None,
             held_drop: None,
+            text_beside_files: false,
             release_refused: false,
             drop_answer: None,
             external_drags: 0,

@@ -1492,6 +1492,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_takes_file_moves(&self, _takes: bool) {}
     fn set_file_drop_action(&self, _action: Option<FileDropAction>) {}
     fn settle_file_drop(&self, _taken: bool) {}
+    fn read_dropped_text(&self) -> Task<Option<String>> {
+        Task::ready(None)
+    }
     fn start_window_resize(&self, _edge: ResizeEdge) {}
     fn set_exclusive_zone(&self, _zone: Pixels) {}
     #[cfg(all(target_os = "linux", feature = "wayland"))]

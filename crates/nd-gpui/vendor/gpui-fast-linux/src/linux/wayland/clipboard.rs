@@ -89,14 +89,17 @@ impl<T: ReceiveData> DataOffer<T> {
         self.mime_types.iter().any(|t| t == mime_type)
     }
 
+    /// The type to ask the owner for its text in.
+    pub(crate) fn text_mime_type(&self) -> Option<&'static str> {
+        ALLOWED_TEXT_MIME_TYPES
+            .into_iter()
+            .find(|mime_type| self.has_mime_type(mime_type))
+    }
+
     /// Asks the owner for its text, or for its picture when it has no text.
     fn request(&self, connection: &Connection) -> Option<Request> {
-        let text = self
-            .mime_types
-            .iter()
-            .find(|mime_type| ALLOWED_TEXT_MIME_TYPES.contains(&mime_type.as_str()));
-        let (mime_type, image) = match text {
-            Some(mime_type) => (mime_type.clone(), None),
+        let (mime_type, image) = match self.text_mime_type() {
+            Some(mime_type) => (mime_type.to_string(), None),
             None => {
                 let format =
                     ImageFormat::iter().find(|format| self.has_mime_type(format.mime_type()))?;
@@ -281,6 +284,24 @@ impl Clipboard {
                 executor.spawn(read)
             }
         }
+    }
+
+    /// Asks the source of a drop for its text, which is read on `executor`'s threads.
+    pub fn read_drop(
+        &self,
+        offer: &DataOffer<WlDataOffer>,
+        executor: &BackgroundExecutor,
+    ) -> Task<Option<String>> {
+        match offer.request(&self.connection) {
+            Some(request) => executor.spawn(async move { request.read()?.text() }),
+            None => Task::ready(None),
+        }
+    }
+
+    /// Whether a paste would ask `offer`'s owner.
+    pub fn is_current(&self, offer: &DataOffer<WlDataOffer>) -> bool {
+        let current = self.current_offer.as_ref();
+        current.is_some_and(|current| current.inner == offer.inner)
     }
 
     fn selection(&self, primary: bool) -> Selection {

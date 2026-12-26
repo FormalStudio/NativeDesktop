@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use nd_ui::prelude::*;
 use nd_ui::semantics::{Response, SemanticAction, Semantics, WidgetSemantics};
-use nd_ui::{DispatchProps, EntityId, Key, Role, StyleRefinement, Styler, TextStyler, deferred};
+use nd_ui::{DispatchProps, DragItem, EntityId, Key, Role, StyleRefinement, Styler, TextStyler, deferred};
 
 use super::guard;
 use crate::icon::Icon;
@@ -253,11 +253,18 @@ pub trait TextProps: WidgetSemantics + Clone {
     fn tooltip_mut(&mut self) -> &mut Option<SharedString>;
     fn label_mut(&mut self) -> &mut Option<SharedString>;
     fn editable_mut(&mut self) -> &mut bool;
+    /// Whether text dropped on it goes in.
+    fn takes_text(&self) -> bool;
+    /// Whether it reports files dropped on it.
+    fn takes_files(&self) -> bool {
+        false
+    }
 }
 
 macro_rules! text_props {
-    ($props:ty) => {
+    ($props:ty, $($takes:tt)*) => {
         impl TextProps for $props {
+            $($takes)*
             fn text_mut(&mut self) -> &mut SharedString {
                 &mut self.text
             }
@@ -283,9 +290,27 @@ macro_rules! text_props {
     };
 }
 
-text_props!(TextFieldProps);
-text_props!(TextAreaProps);
-text_props!(ComboBoxProps);
+text_props! {
+    TextFieldProps,
+    fn takes_text(&self) -> bool {
+        self.enabled && self.editable && self.field != FieldStyle::Secure
+    }
+}
+text_props! {
+    TextAreaProps,
+    fn takes_text(&self) -> bool {
+        self.enabled && self.editable
+    }
+    fn takes_files(&self) -> bool {
+        self.enabled && self.accepts_media
+    }
+}
+text_props! {
+    ComboBoxProps,
+    fn takes_text(&self) -> bool {
+        self.enabled && self.editable
+    }
+}
 
 fn respond_text(text: &str, enabled: bool, editable: bool, action: &SemanticAction) -> Option<Response> {
     let next = match action {
@@ -679,6 +704,13 @@ impl<P: TextProps> InteractiveElement for TextInput<P> {
 
 impl<P: TextProps> IntoElement for TextInput<P> {
     fn into_any_element(mut self) -> AnyElement {
+        let props = self.element.props();
+        let (text, files) = (props.takes_text(), props.takes_files());
+        // A field that takes no text keeps it from what the field is in, too.
+        self.element = self.element.accepts_drops([DragItem::TEXT]).refuses_drops(move |_, _| !text);
+        if files {
+            self.element = self.element.keeps_dropped_files();
+        }
         match self.bound.take() {
             None => self.finish(None),
             // The state is read while the tree reconciles, so the field shows its latest text.

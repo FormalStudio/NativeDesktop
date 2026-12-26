@@ -78,3 +78,4 @@
 0084-gpui_linux-hand-a-window-to-another-process.patch
 0085-gpui-let-files-dragged-out-only-be-copied.patch
 0087-gpui_linux-hear-only-the-portal-about-files.patch
+0090-gpui_linux-take-text-dropped-from-other-apps.patch

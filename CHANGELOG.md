@@ -5,6 +5,11 @@ and the one it moves to.
 
 ## Unreleased
 
+- Text dragged from another app goes into text fields on Linux, where the caret shows it will. It is one
+  undo step, and leaves a selection it is not dropped in. An element takes text with
+  `.accepts_drops([DragItem::TEXT])` and hears it in `on_drop`. Files still go to what takes files, but a
+  file dropped on a field that takes none now goes in as its path instead of to `FileDrop`. A second drag
+  over a Wayland window no longer loses what another app had copied.
 - `System::activities()` shows work that goes on, such as a copy or a timer, outside the app's
   windows. On Linux it uses Dwerg's live activities, Plasma's jobs, or the dock's progress bar with
   a notification at the end. Other systems answer `Unsupported` (`docs/content/guides/live-activities.md`).

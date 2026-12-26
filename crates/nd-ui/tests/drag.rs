@@ -1460,3 +1460,184 @@ fn a_marked_target_that_turned_invisible_takes_no_drop() {
     cx.drain_events();
     assert!(take(&log).is_empty());
 }
+
+/// Targets of 50 points, each named after what it takes; the one that refuses text lies in one that
+/// takes it.
+struct Kinds(Log);
+
+impl Render for Kinds {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let target = |id: &'static str, kinds: &[&'static str]| {
+            let (over, drop) = (self.0.clone(), self.0.clone());
+            div()
+                .id(id)
+                .w_full()
+                .h(px(50.))
+                .accepts_drops(kinds.iter().copied())
+                .on_drag_over(move |e: &DragOver, _, _| {
+                    if e.phase != DragOverPhase::Moved {
+                        over.borrow_mut().push(format!("{id} {:?} {}", e.phase, e.item.kind))
+                    }
+                })
+                .on_drop(move |e: &Dropped, _, _| {
+                    drop.borrow_mut().push(format!("{id} {} {:?} {:?}", e.item.kind, e.item.ids, e.action))
+                })
+        };
+        let refusing = div().id("inner").size_full().accepts_drops([DragItem::TEXT]).refuses_drops(|_| true);
+        v_flex()
+            .size_full()
+            .child(target("files", &[DragItem::FILES]))
+            .child(target("text", &[DragItem::TEXT]))
+            .child(target("both", &[DragItem::TEXT, DragItem::FILES]))
+            .child(target("refused", &[DragItem::TEXT]).child(refusing))
+    }
+}
+
+const ON_FILES: Point = Point { x: 5., y: 25. };
+const ON_TEXT: Point = Point { x: 5., y: 75. };
+const ON_BOTH: Point = Point { x: 5., y: 125. };
+const ON_REFUSED: Point = Point { x: 5., y: 175. };
+
+fn open_kinds() -> (TestApp, Log, WindowId) {
+    let log: Log = Rc::default();
+    let l = log.clone();
+    let mut cx = TestApp::new();
+    let w = cx.open_window(SIZE, move |_, cx| cx.new(|_| Kinds(l))).id();
+    cx.backend_mut().set_window_frame(w, Rect::new(0., 0., 400., 300.));
+    (cx, log, w)
+}
+
+/// Answers the one read of a dropped text there is.
+fn give(cx: &mut TestApp, text: Option<&str>) {
+    let read = cx.backend_mut().take_text_reads().pop().expect("the text is read");
+    read(cx, text.map(str::to_owned));
+    cx.drain_events();
+}
+
+#[test]
+fn text_of_another_app_is_read_once_something_takes_it() {
+    let (mut cx, log, w) = open_kinds();
+    cx.text_dragged(w, ON_FILES);
+    cx.drain_events();
+    assert_eq!((take(&log), cx.backend().drop_action()), (vec![], None));
+    cx.text_dragged(w, ON_TEXT);
+    cx.drain_events();
+    assert_eq!(take(&log), ["text Entered nd.text"]);
+    assert_eq!(cx.backend().drop_action(), Some(DropAction::Copy));
+    cx.text_dragged(w, ON_REFUSED);
+    cx.drain_events();
+    assert_eq!((take(&log), cx.backend().drop_action()), (vec!["text Exited nd.text".to_owned()], None));
+    cx.text_dragged(w, ON_TEXT);
+    assert!(cx.drag_released(w, ON_TEXT));
+    cx.drain_events();
+    assert_eq!(take(&log), ["text Entered nd.text"]);
+    assert!(cx.backend_mut().take_settled().is_empty(), "the text is still on its way");
+    give(&mut cx, Some("dropped"));
+    assert_eq!(take(&log), [r#"text nd.text ["dropped"] Some(Copy)"#]);
+    assert_eq!(cx.backend_mut().take_settled(), [true]);
+
+    for text in [None, Some("")] {
+        cx.text_dragged(w, ON_TEXT);
+        assert!(cx.drag_released(w, ON_TEXT));
+        cx.drain_events();
+        take(&log);
+        give(&mut cx, text);
+        assert_eq!((take(&log), cx.backend_mut().take_settled()), (vec![], vec![false]), "{text:?}");
+    }
+    cx.text_dragged(w, ON_REFUSED);
+    cx.drag_released(w, ON_REFUSED);
+    cx.drain_events();
+    assert!(cx.backend_mut().take_text_reads().is_empty() && take(&log).is_empty());
+
+    // The drag went elsewhere.
+    cx.text_dragged(w, ON_TEXT);
+    cx.forget_awaited_drag();
+    cx.drain_events();
+    assert_eq!(take(&log), ["text Entered nd.text", "text Exited nd.text"]);
+    assert!(!cx.is_dragging());
+}
+
+#[test]
+fn a_drag_of_files_with_text_is_of_what_its_target_takes() {
+    let (mut cx, log, w) = open_kinds();
+    let files = || DragItem::many(DragItem::FILES, ["/a"]);
+    let begin = |cx: &mut TestApp, text: bool| {
+        cx.text_beside_files(text);
+        cx.begin_external_drag(w, files());
+    };
+    begin(&mut cx, true);
+    for at in [ON_FILES, ON_TEXT, ON_BOTH, ON_REFUSED] {
+        cx.drag_moved(w, at);
+    }
+    cx.drain_events();
+    assert_eq!(
+        take(&log),
+        [
+            "files Entered files",
+            "files Exited files",
+            "text Entered nd.text",
+            "text Exited nd.text",
+            "both Entered files",
+            "both Exited files"
+        ]
+    );
+    cx.drag_moved(w, ON_TEXT);
+    assert!(cx.drag_released(w, ON_TEXT));
+    cx.drain_events();
+    take(&log);
+    give(&mut cx, Some("/a"));
+    assert_eq!(take(&log), [r#"text nd.text ["/a"] Some(Copy)"#]);
+    assert_eq!(cx.backend_mut().take_settled(), [true]);
+
+    begin(&mut cx, true);
+    assert!(cx.drag_released(w, ON_BOTH));
+    cx.drain_events();
+    assert!(take(&log).last().unwrap().starts_with(r#"both files ["/a"]"#));
+    assert!(cx.backend_mut().take_text_reads().is_empty());
+    begin(&mut cx, false);
+    assert!(!cx.drag_released(w, ON_TEXT), "these files come without text");
+    cx.drain_events();
+    assert!(take(&log).is_empty());
+}
+
+/// The files are let go before their app has named them, and a link then names none.
+#[test]
+fn text_beside_files_that_are_none_is_what_was_dropped() {
+    let (mut cx, log, w) = open_kinds();
+    let none = || DragItem::many(DragItem::FILES, std::iter::empty::<SharedString>());
+    let nowhere = |log: &Log| {
+        let log = log.clone();
+        move |_: &mut App| log.borrow_mut().push("the window".into())
+    };
+    let keys = KeyModifiers::default();
+    cx.text_beside_files(true);
+    cx.hold_drop(w, ON_BOTH, keys);
+    cx.held_files(Some(none()), nowhere(&log));
+    cx.drain_events();
+    take(&log);
+    give(&mut cx, Some("https://example.com/"));
+    assert_eq!(take(&log), [r#"both nd.text ["https://example.com/"] Some(Copy)"#]);
+
+    cx.hold_drop(w, ON_BOTH, keys);
+    cx.held_files(Some(DragItem::new(DragItem::FILES, "/a")), nowhere(&log));
+    cx.drain_events();
+    assert!(take(&log).last().unwrap().starts_with(r#"both files ["/a"]"#));
+    assert!(cx.backend_mut().take_text_reads().is_empty());
+
+    // Nothing but text is taken there, so the files need no name.
+    cx.hold_drop(w, ON_TEXT, keys);
+    cx.drain_events();
+    take(&log);
+    give(&mut cx, Some("text"));
+    assert_eq!(take(&log), [r#"text nd.text ["text"] Some(Copy)"#]);
+
+    // A link known to be one before the release.
+    cx.text_beside_files(true);
+    cx.begin_external_drag(w, none());
+    cx.drag_moved(w, ON_BOTH);
+    assert!(cx.drag_released(w, ON_BOTH));
+    cx.drain_events();
+    take(&log);
+    give(&mut cx, Some("link"));
+    assert_eq!(take(&log), [r#"both nd.text ["link"] Some(Copy)"#]);
+}

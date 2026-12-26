@@ -1826,6 +1826,16 @@ impl PlatformWindow for X11Window {
         client.set_file_drop_action(self.0.x_window, action);
     }
 
+    fn settle_file_drop(&self, taken: bool) {
+        let client = self.0.state.borrow().client.clone();
+        client.settle_file_drop(self.0.x_window, taken);
+    }
+
+    fn read_dropped_text(&self) -> gpui::Task<Option<String>> {
+        let client = self.0.state.borrow().client.clone();
+        client.read_dropped_text(self.0.x_window)
+    }
+
     fn on_close(&self, callback: Box<dyn FnOnce()>) {
         self.0.callbacks.borrow_mut().close = Some(callback);
     }

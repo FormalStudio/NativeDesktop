@@ -16,6 +16,9 @@
 //! Files from another app can be let go before it has said which they are. The target is the one
 //! under the pointer then ([`App::hold_drop`]); it hears [`Dropped`] once they are known if it is
 //! still there, or with [`DropFiles`] at once.
+//!
+//! Another app can offer text, by itself or beside files. Beside files the drag is of the files
+//! wherever a target takes them, and of the text ([`DragItem::TEXT`]) over any other that takes it.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -48,9 +51,18 @@ impl DragItem {
     /// The kind of files dragged in from outside the app (a file manager's), each id a path.
     pub const FILES: &str = "files";
 
+    /// The kind of text dragged in from outside the app (a browser's selection). `id` is the text once
+    /// it is dropped, and empty while it is dragged: the other app is asked for it at the drop.
+    pub const TEXT: &str = "nd.text";
+
     pub fn new(kind: impl Into<SharedString>, id: impl Into<SharedString>) -> Self {
         let id = id.into();
         Self { kind: kind.into(), id: id.clone(), ids: vec![id], left_out: 0 }
+    }
+
+    /// Files or text of another app that it has yet to give.
+    fn unknown(kind: &'static str) -> Self {
+        Self::many(kind, std::iter::empty::<SharedString>())
     }
 
     /// Several things dragged together, such as the selected rows of a list.
@@ -262,6 +274,8 @@ pub(crate) struct HeldDrop {
     /// What was under it takes drops, but not this one.
     refused: bool,
     on: Option<(NodeId, DropHeld)>,
+    /// What there takes the text beside the files, should there be no files after all.
+    text: Option<(NodeId, Dropped)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -358,6 +372,8 @@ pub(crate) struct DragSpec {
     pub destination: Option<SharedString>,
     /// The backend outlines it while a drag would drop on it as a whole.
     pub outline: bool,
+    /// The widget takes files without the app's `accepts`, and reports them as it does pasted ones.
+    pub keeps_files: bool,
 }
 
 /// The frames it takes until what a frame changed is on screen: that frame's own paint, and the
@@ -406,8 +422,10 @@ pub(crate) struct Session {
     native: bool,
     /// Another app's, which hears whether its files were taken.
     external: bool,
-    /// Another app's files, which it has yet to name. Nothing opens for them.
+    /// Another app's files or text, which it has yet to give. Nothing opens for them.
     unnamed: bool,
+    /// The text beside another app's files, or the files while the drag is of the text.
+    beside: Option<DragItem>,
     over: Option<(WindowId, NodeId)>,
     /// What is under the pointer takes drops, but not this one here.
     refused: Option<NodeId>,
@@ -461,6 +479,7 @@ impl App {
             native,
             external: false,
             unnamed: false,
+            beside: None,
             over: None,
             refused: None,
             slot: None,
@@ -534,6 +553,7 @@ impl App {
         }
         let look = std::mem::take(&mut session.stale) || scrolled;
         if let Some((window, at)) = session.last {
+            self.choose_kind(window, at);
             let hit = self.target_at(window, at).map(|(n, local)| (window, n, at, local));
             if look || hit.map(|h| h.1) != self.drag.as_ref().and_then(|s| s.over).map(|o| o.1) {
                 self.hover(hit, if scrolled { Look::Scrolled } else { Look::Laid });
@@ -565,10 +585,64 @@ impl App {
         let Some(root) = self.windows.get(&window).and_then(|w| w.tree.as_ref()).map(|t| t.root_node()) else {
             return;
         };
+        let beside =
+            (self.text_beside_files && item.kind == DragItem::FILES).then(|| DragItem::unknown(DragItem::TEXT));
         self.begin_drag(window, root, item, false);
         self.external_drags += 1;
         if let Some(session) = self.drag.as_mut() {
             session.external = true;
+            session.beside = beside;
+        }
+    }
+
+    /// Whether the app that drags files in next offers text beside them.
+    pub fn text_beside_files(&mut self, text: bool) {
+        self.text_beside_files = text;
+    }
+
+    /// Text of another app is over `window` at `at`. [`App::forget_awaited_drag`] or
+    /// [`App::drag_released`] follows.
+    pub fn text_dragged(&mut self, window: WindowId, at: Point) {
+        if self.drag.is_none() {
+            self.begin_external_drag(window, DragItem::unknown(DragItem::TEXT));
+            if let Some(session) = self.drag.as_mut() {
+                session.unnamed = true;
+            }
+        }
+        if self.drags_text() {
+            self.drag_moved(window, at);
+        }
+    }
+
+    fn drags_text(&self) -> bool {
+        self.drag.as_ref().is_some_and(|s| s.external && s.item.kind == DragItem::TEXT)
+    }
+
+    /// What takes text at `at`, by itself or, with `files`, beside files that nothing there takes.
+    fn text_target(&self, window: WindowId, at: Point, files: bool) -> Option<(NodeId, Point)> {
+        let (node, local) = self.target_of(window, at, DragItem::TEXT, None)?;
+        let tree = self.windows.get(&window)?.tree.as_ref()?;
+        let takes_files = || tree.keeps_files(node) || self.target_of(window, at, DragItem::FILES, None).is_some();
+        let refused = tree.refuses(node, &DragItem::unknown(DragItem::TEXT), None);
+        (!refused && !(files && takes_files())).then_some((node, local))
+    }
+
+    /// Makes a drag of files with text one of either, for what is under it at `at` in `window`.
+    fn choose_kind(&mut self, window: WindowId, at: Point) {
+        let Some(session) = self.drag.as_ref() else { return };
+        let Some(beside) = &session.beside else { return };
+        let is_text = session.item.kind == DragItem::TEXT;
+        let files = if is_text { beside } else { &session.item };
+        // A link comes as a list that names no file.
+        let has_files = session.unnamed || !files.ids.is_empty();
+        if self.text_target(window, at, has_files).is_some() == is_text {
+            return;
+        }
+        self.hover(None, Look::Moved);
+        if let Some(session) = self.drag.as_mut()
+            && let Some(beside) = session.beside.as_mut()
+        {
+            std::mem::swap(&mut session.item, beside);
         }
     }
 
@@ -580,7 +654,7 @@ impl App {
             return;
         }
         if self.drag.is_none() {
-            self.begin_external_drag(window, DragItem::many(DragItem::FILES, std::iter::empty::<SharedString>()));
+            self.begin_external_drag(window, DragItem::unknown(DragItem::FILES));
         }
         if let Some(session) = self.drag.as_mut() {
             session.unnamed = true;
@@ -729,6 +803,9 @@ impl App {
             Look::Moved
         };
         let target = if session.native { Some((window, at)) } else { self.window_at(screen, window) };
+        if let Some((window, at)) = target {
+            self.choose_kind(window, at);
+        }
         let hit = target.and_then(|(w, p)| self.target_at(w, p).map(|(n, local)| (w, n, p, local)));
         if let Some(session) = self.drag.as_mut() {
             session.last = target;
@@ -773,10 +850,20 @@ impl App {
     /// under the pointer now is what they land on. [`App::held_files`] follows.
     pub fn hold_drop(&mut self, window: WindowId, at: Point, modifiers: KeyModifiers) {
         let release = self.backend.take_drop_release();
+        self.held_drop = None;
         self.await_external_drag(window, at, modifiers);
+        if self.drags_text() {
+            self.release_drag(window, at, release);
+            return;
+        }
+        let text = self.drag.as_ref().is_some_and(|s| s.beside.is_some());
+        let text = text
+            .then(|| self.text_target(window, at, false))
+            .flatten()
+            .map(|(node, local)| (node, self.dropped_text(window, node, at, local, modifiers)));
         let unseen = self.drag.as_ref().is_some_and(|s| s.unnamed && s.unseen > 0);
         self.forget_awaited_drag();
-        let item = DragItem::many(DragItem::FILES, std::iter::empty::<SharedString>());
+        let item = DragItem::unknown(DragItem::FILES);
         let hit = self.target_of(window, at, &item.kind, None).map(|(node, _)| {
             let slot = self.backend.drop_slot(node, Some(at), &item);
             let _ = self.backend.drop_slot(node, None, &item);
@@ -805,7 +892,7 @@ impl App {
             (node, held)
         });
         self.external_drags += 1;
-        self.held_drop = Some(HeldDrop { window, refused, on });
+        self.held_drop = Some(HeldDrop { window, refused, on, text });
     }
 
     /// The files of the last [`App::hold_drop`], or `None` when they never came. They go to what
@@ -818,13 +905,18 @@ impl App {
         self.events().push_call(
             window,
             Box::new(move |handle, cx| {
-                let Some(item) = item else {
+                // A link comes as a list that names no file.
+                let text = held.text.filter(|_| item.as_ref().is_some_and(|item| item.ids.is_empty()));
+                let Some(item) = item.filter(|_| text.is_none()) else {
                     let lost = held.on.and_then(|(_, held)| match &mut *held.files.0.borrow_mut() {
                         Files::Awaited { lost, .. } => lost.take(),
                         Files::Known(..) => None,
                     });
                     if let Some(lost) = lost {
                         lost(handle, cx);
+                    }
+                    if let Some((node, drop)) = text {
+                        cx.drop_text(window, node, drop);
                     }
                     return;
                 };
@@ -849,6 +941,45 @@ impl App {
                 }
             }),
         );
+    }
+
+    fn dropped_text(
+        &self,
+        window: WindowId,
+        node: NodeId,
+        position: Point,
+        local: Point,
+        modifiers: KeyModifiers,
+    ) -> Dropped {
+        Dropped {
+            item: DragItem::unknown(DragItem::TEXT),
+            position,
+            local,
+            source_window: window,
+            slot: None,
+            destination: self.destination(window, node, None),
+            modifiers,
+            action: Some(DropAction::Copy),
+        }
+    }
+
+    /// Another app's text was dropped on `node`: the widget puts it in, or the element hears it once it
+    /// is read.
+    fn drop_text(&mut self, window: WindowId, node: NodeId, drop: Dropped) {
+        let answer = DropAnswer::new(Some((self.events().clone(), window, self.external_drags)));
+        if self.backend.drop_text(window, node, drop.position, &answer) {
+            return;
+        }
+        let deliver = move |app: &mut App, text: Option<String>| {
+            let Some(text) = text.filter(|text| !text.is_empty()) else { return };
+            let item = DragItem::new(DragItem::TEXT, text);
+            let tree = app.windows.get(&window).and_then(|w| w.tree.as_ref());
+            if tree.is_some_and(|t| t.refuses(node, &item, drop.slot.as_ref())) {
+                return;
+            }
+            app.deliver_files(answer, window, node, Dropped { item, ..drop });
+        };
+        self.backend.read_dropped_text(window, Box::new(deliver));
     }
 
     /// The drop a handler is hearing of did nothing: another app it came from keeps its files.
@@ -882,6 +1013,10 @@ impl App {
     /// whether a target took it.
     pub fn drag_released(&mut self, window: WindowId, at: Point) -> bool {
         let release = self.backend.take_drop_release();
+        self.release_drag(window, at, release)
+    }
+
+    fn release_drag(&mut self, window: WindowId, at: Point, release: Option<DropRelease>) -> bool {
         self.drag_moved(window, at);
         let refused = self.settle_release(release);
         self.release_refused = refused;
@@ -907,7 +1042,9 @@ impl App {
                 modifiers: session.modifiers,
                 action: session.external.then(|| self.backend.agreed_action(w, session.modifiers)).flatten(),
             };
-            if session.external {
+            if session.external && session.item.kind == DragItem::TEXT {
+                self.drop_text(w, node, Dropped { action: Some(DropAction::Copy), ..dropped });
+            } else if session.external {
                 let answer = DropAnswer::new(Some((self.events().clone(), w, self.external_drags)));
                 self.deliver_files(answer, w, node, dropped);
             } else {
@@ -1013,7 +1150,11 @@ impl App {
                 && self.windows.get(w).and_then(|s| s.tree.as_ref()).is_some_and(|t| t.outlines(*n))
         });
         self.backend.drop_outline(whole.map(|(_, node)| node));
+        let text = self.drags_text();
         let action = onto.and_then(|(w, n)| {
+            if text {
+                return Some((w, DropAction::Copy));
+            }
             let tree = self.windows.get(&w)?.tree.as_ref()?;
             Some((w, tree.drop_action(n, &item, slot.as_ref())?))
         });

@@ -84,6 +84,12 @@ struct Log {
     action: Option<DndAction>,
     /// What the source of the last drop heard was done.
     finished: Option<DndAction>,
+    /// The type the target last said it takes the drag in.
+    accepted: Option<String>,
+    /// The types the target asked the source of the drag for its data in.
+    asked: Vec<String>,
+    /// The target is done with the offer of the last drag.
+    destroyed: bool,
     /// What the client lets be done with each drag of its own.
     given: Vec<DndAction>,
     /// The types the client offered its newest data in.
@@ -136,7 +142,18 @@ struct State {
     control: bool,
 }
 
-/// Files another app drags over the newest toplevel.
+/// What another app writes when it is asked for what it drags.
+#[derive(Clone)]
+pub enum Data {
+    Text(String),
+    /// Some of the text, and never the end of it.
+    Stall(&'static str),
+}
+
+/// What another app drags, by type.
+pub type Contents = Vec<(&'static str, Data)>;
+
+/// Files or text another app drags over the newest toplevel.
 struct Drag {
     offer: WlDataOffer,
     source: DndAction,
@@ -168,7 +185,7 @@ impl Compositor {
             handle.create_global::<State, ZxdgImporterV2, ()>(1, ());
             handle.create_global::<State, XdgActivationV1, ()>(1, ());
             handle.create_global::<State, WlDataDeviceManager, ()>(3, ());
-            if cfg!(feature = "fast") {
+            if !nd_gpui::backdrop::BLURS {
                 handle.create_global::<State, WlSubcompositor, ()>(1, ());
             }
             handle.insert_client(server, Arc::new(NoData)).expect("client");
@@ -319,22 +336,36 @@ impl Compositor {
 
     /// The same, of an app that offers the file in `types`.
     pub fn drag_file_as(&self, source: DndAction, types: &'static [&'static str]) {
+        let data = |mime_type: &str| if mime_type == "text/uri-list" { "file:///tmp/a%20file\r\n" } else { "key" };
+        self.drag(source, types.iter().map(|t| (*t, Data::Text(data(t).into()))).collect(), (20., 20.));
+    }
+
+    /// Drags `contents` of another app onto the newest toplevel, at `at`. What the target said of the drag
+    /// before is gone when this returns.
+    pub fn drag(&self, source: DndAction, contents: Contents, at: (f64, f64)) {
+        let (sender, receiver) = mpsc::channel();
         self.command(move |state| {
             let toplevel = state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface");
             let device = state.data_devices.last().expect("a data device");
             let handle = device.handle().upgrade().expect("the display");
             let client = device.client().expect("the client");
-            let offer = client.create_resource::<WlDataOffer, _, State>(&handle.into(), 3, ()).expect("an offer");
+            let offer = client.create_resource::<WlDataOffer, _, State>(&handle.into(), 3, contents.clone());
+            let offer = offer.expect("an offer");
             device.data_offer(&offer);
-            for mime_type in types {
+            for (mime_type, _) in &contents {
                 offer.offer(mime_type.to_string());
             }
             offer.source_actions(source);
             state.serial += 1;
-            device.enter(state.serial, toplevel, 20., 20., Some(&offer));
-            state.log.lock().expect("log").action = None;
+            device.enter(state.serial, toplevel, at.0, at.1, Some(&offer));
+            let mut log = state.log.lock().expect("log");
+            (log.action, log.accepted, log.destroyed) = (None, None, false);
+            log.asked.clear();
+            drop(log);
             state.drag = Some(Drag { offer, source, target: DndAction::empty(), preferred: DndAction::empty() });
+            let _ = sender.send(());
         });
+        receiver.recv().expect("the compositor runs");
     }
 
     pub fn hold_control(&self, control: bool) {
@@ -344,8 +375,39 @@ impl Compositor {
         });
     }
 
+    /// Moves the drag of another app, or away from the window.
+    pub fn drag_to(&self, to: Option<(f64, f64)>) {
+        self.command(move |state| {
+            let device = state.data_devices.last().expect("a data device");
+            match to {
+                Some((x, y)) => device.motion(0, x, y),
+                None => device.leave(),
+            }
+        });
+    }
+
+    /// Lets go of what another app drags. The target hears of a drop only if it agreed to an action.
     pub fn drop_file(&self) {
-        self.command(|state| state.data_devices.last().expect("a data device").drop());
+        self.command(|state| {
+            let agreed = state.log.lock().expect("log").action.is_some_and(|action| !action.is_empty());
+            let device = state.data_devices.last().expect("a data device");
+            if agreed { device.drop() } else { device.leave() }
+        });
+    }
+
+    /// The type the target last said it takes the drag in.
+    pub fn accepted(&self) -> Option<String> {
+        self.log.lock().expect("log").accepted.clone()
+    }
+
+    /// The types the target asked for the data of the last drag in.
+    pub fn asked(&self) -> Vec<String> {
+        self.log.lock().expect("log").asked.clone()
+    }
+
+    /// Whether the target is done with the last drag.
+    pub fn let_go(&self) -> bool {
+        self.log.lock().expect("log").destroyed
     }
 
     /// What the source and the target of the drag agree on.
@@ -589,10 +651,27 @@ requests! {
         wl_data_device_manager::Request::GetDataDevice { id, .. } => state.data_devices.push(init.init(id, ())),
         _ => {}
     };
-    WlDataOffer, () => |state, offer, request, _data, _init| match request {
+    WlDataOffer, Contents => |state, offer, request, contents, _init| match request {
         wl_data_offer::Request::Receive { mime_type, fd } => {
-            let data = if mime_type == "text/uri-list" { "file:///tmp/a%20file\r\n" } else { "key" };
-            File::from(fd).write_all(data.as_bytes()).expect("the client reads it");
+            state.log.lock().expect("log").asked.push(mime_type.clone());
+            let data = contents.iter().find(|(t, _)| *t == mime_type).expect("a type it offers").1.clone();
+            // A long text fills the pipe until the client reads it.
+            std::thread::spawn(move || {
+                let mut pipe = File::from(fd);
+                match data {
+                    Data::Text(text) => drop(pipe.write_all(text.as_bytes())),
+                    Data::Stall(text) => {
+                        let _ = pipe.write_all(text.as_bytes());
+                        std::thread::sleep(Duration::from_secs(60));
+                    }
+                }
+            });
+        }
+        wl_data_offer::Request::Accept { mime_type, .. } if state.drag.as_ref().is_some_and(|d| d.offer == *offer) => {
+            state.log.lock().expect("log").accepted = mime_type;
+        }
+        wl_data_offer::Request::Destroy if state.drag.as_ref().is_some_and(|d| d.offer == *offer) => {
+            state.log.lock().expect("log").destroyed = true;
         }
         wl_data_offer::Request::SetActions { dnd_actions, preferred_action } => {
             if let Some(drag) = state.drag.as_mut().filter(|drag| drag.offer == *offer) {

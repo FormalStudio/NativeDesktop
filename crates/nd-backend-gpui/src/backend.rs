@@ -113,6 +113,9 @@ pub(crate) struct ExternalDrag {
     pub paths: Vec<std::path::PathBuf>,
 }
 
+/// Gets the read of a dropped text, in the window it was dropped on.
+type ReadText = Box<dyn FnOnce(gpui::Task<Option<String>>, &mut gpui::Window, &mut gpui::App)>;
+
 /// The GPUI backend. A cheap handle: `nd-ui`'s `App` owns one clone as its `Box<dyn Backend>`, the
 /// host and every window view keep others.
 #[derive(Clone)]
@@ -165,6 +168,8 @@ pub struct GpuiBackend {
     pub(crate) files_left_out: Rc<Cell<usize>>,
     /// Whether the files dropped on a window were taken, for the app they come from.
     pub(crate) settled_drops: Rc<RefCell<Vec<(WindowId, bool)>>>,
+    /// What wants the text dropped on its window, which the host asks that for.
+    pub(crate) text_reads: Rc<RefCell<Vec<(WindowId, ReadText)>>>,
     /// What a drop where the drag is does, and what its window was last told.
     pub(crate) drop_action: Rc<Cell<Option<(WindowId, nd_ui::DropAction)>>>,
     pub(crate) told_action: Rc<Cell<Option<(WindowId, nd_ui::DropAction)>>>,
@@ -278,6 +283,7 @@ impl GpuiBackend {
             held_at: Rc::default(),
             files_left_out: Rc::default(),
             settled_drops: Rc::default(),
+            text_reads: Rc::default(),
             drop_action: Rc::default(),
             told_action: Rc::default(),
             menu_bar: Rc::default(),
@@ -923,6 +929,40 @@ impl Backend for GpuiBackend {
         self.settled_drops.borrow_mut().push((window, taken));
     }
 
+    fn drop_text(&mut self, window: WindowId, node: NodeId, at: nd_core::Point, answer: &nd_ui::DropAnswer) -> bool {
+        let Some(field) = self.text_field(node) else { return false };
+        let to = field.borrow().offset_at(gpui::point(gpui::px(at.x), gpui::px(at.y)));
+        let (backend, answer) = (self.clone(), answer.clone());
+        let read = move |read: gpui::Task<Option<String>>, window: &mut gpui::Window, cx: &mut gpui::App| {
+            let focus = backend.form_drawn.borrow().get(&node).map(|d| d.focus.clone());
+            if let Some(focus) = focus {
+                window.focus(&focus, cx);
+            }
+            let read = async move {
+                let text = read.await.filter(|text| !text.is_empty());
+                // The other app hears how it went once nd is out of GPUI's update.
+                let taken = text.is_some();
+                backend.defer(move |_| if taken { answer.taken() } else { drop(answer) });
+                text.map(gpui::ClipboardItem::new_string)
+            };
+            crate::forms::text::drop_from(&field, to, Box::pin(read), cx);
+        };
+        self.text_reads.borrow_mut().push((window, Box::new(read)));
+        true
+    }
+
+    fn read_dropped_text(&mut self, window: WindowId, then: nd_ui::backend::TakeText) {
+        let backend = self.clone();
+        let read = move |read: gpui::Task<Option<String>>, _: &mut gpui::Window, cx: &mut gpui::App| {
+            cx.spawn(async move |_| {
+                let text = read.await;
+                backend.defer(move |app| then(app, text));
+            })
+            .detach();
+        };
+        self.text_reads.borrow_mut().push((window, Box::new(read)));
+    }
+
     fn drop_action(&mut self, action: Option<(WindowId, nd_ui::DropAction)>) {
         self.drop_action.set(action);
     }
@@ -949,8 +989,17 @@ impl Backend for GpuiBackend {
         &mut self,
         node: NodeId,
         at: Option<nd_core::Point>,
-        _item: &nd_ui::DragItem,
+        item: &nd_ui::DragItem,
     ) -> Option<nd_ui::DropSlot> {
+        if item.kind == nd_ui::DragItem::TEXT
+            && let Some(field) = self.text_field(node)
+        {
+            field.borrow_mut().show_drop(at);
+            let mut state = self.state.borrow_mut();
+            let windows: Vec<WindowId> = state.windows.keys().copied().collect();
+            state.dirty.extend(windows);
+            return None;
+        }
         if let Some(slot) = self.list_drop_slot(node, at) {
             return slot;
         }
@@ -1323,6 +1372,11 @@ impl GpuiBackend {
             None => seam.drop_on.remove(&node),
         };
         Some(slot)
+    }
+
+    /// The editor of a drawn text field.
+    fn text_field(&self, node: NodeId) -> Option<Rc<RefCell<crate::forms::text::Editor>>> {
+        self.form_drawn.borrow().get(&node)?.state.clone().downcast().ok()
     }
 
     /// The button of a drag went up at `at` in `window`: what the screen shows there is what the drop

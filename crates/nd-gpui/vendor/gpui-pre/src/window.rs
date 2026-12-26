@@ -3426,6 +3426,13 @@ impl Window {
         self.platform_window.settle_file_drop(taken);
     }
 
+    /// Reads the text last dropped on this window, by itself or beside files. `None` when there is
+    /// none, or its source did not write it in time. Ask before [`Window::settle_file_drop`], and
+    /// settle once it is here (Wayland and X11).
+    pub fn read_dropped_text(&self) -> Task<Option<String>> {
+        self.platform_window.read_dropped_text()
+    }
+
     /// Called once per compositor configure, in order, as it arrives (Wayland and X11). A later
     /// registration replaces an earlier one.
     pub fn on_configure(&self, callback: impl FnMut(crate::Configure) + 'static) {
@@ -6349,7 +6356,10 @@ impl Window {
         }
         let exited = matches!(
             event,
-            PlatformInput::MouseExited(_) | PlatformInput::FileDrop(FileDropEvent::Exited)
+            PlatformInput::MouseExited(_)
+                | PlatformInput::FileDrop(
+                    FileDropEvent::Exited | FileDropEvent::Text(crate::TextDropEvent::Left)
+                )
         );
         // A touch says where the pointer is once it is recognized.
         let without_pointer = matches!(
@@ -6363,6 +6373,7 @@ impl Window {
                         | FileDropEvent::LeftOut(_)
                         | FileDropEvent::Arrived(_)
                         | FileDropEvent::Awaited(None)
+                        | FileDropEvent::Text(crate::TextDropEvent::BesideFiles(_))
                         | FileDropEvent::Ended,
                 )
         );
@@ -6490,6 +6501,16 @@ impl Window {
                 }
                 FileDropEvent::Arrived(paths) => {
                     PlatformInput::FileDrop(FileDropEvent::Arrived(paths))
+                }
+                FileDropEvent::Text(text) => {
+                    use crate::TextDropEvent::{Dropped, Over};
+                    if let Over(position) | Dropped(position) = text {
+                        self.mouse_position = position;
+                    }
+                    if matches!(text, Dropped(_)) {
+                        cx.activate(true);
+                    }
+                    PlatformInput::FileDrop(FileDropEvent::Text(text))
                 }
                 FileDropEvent::Exited => {
                     if !cx.hand_restored_drag_to_platform(self.handle.window_id()) {

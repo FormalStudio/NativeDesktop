@@ -86,6 +86,30 @@ UTF-8: tell the user when it is not 0. `ids` is empty when nothing dragged along
 with a link from a browser: the drag still reaches the target, so never index into `ids`. A drop that no
 target takes still reaches `FileDrop` (see [system](system.md)).
 
+Text dragged in from another app, such as a selection in a browser, is a `DragItem` of kind
+`DragItem::TEXT`. A target taking that kind hears the drag like any other, with an empty `id`: the other
+app hands its text out at the drop, so `Dropped` arrives once it is read, with the text in `e.item.id`.
+Text that does not come arrives nowhere. The other app keeps its text, so `e.action` is always `Copy`.
+
+```rust
+div().id("notes").accepts_drops([DragItem::TEXT]).on_drop(cx.listener(|this, e: &Dropped, _, cx| {
+    this.add_note(e.item.id.clone());
+    cx.notify();
+}))
+```
+
+Text fields need none of this: a drop goes in at the pointer, where the caret shows during the drag, and
+undoes in one step. It replaces the selection only when dropped inside it. A secure, read-only or
+disabled field takes no text, and neither does what the field lies in.
+
+A file manager offers its files as text too. Such a drag is one of files wherever something under the
+pointer takes files, and one of text over a target or a field that takes only that. So a file dropped on a
+plain text field goes in as its path, and `FileDrop` does not hear of it. A link names no file, so it is
+text wherever text is taken.
+
+Text comes from other apps on Wayland and X11. On macOS the native fields take it by themselves and
+elements hear nothing of it; on Windows nothing takes it yet.
+
 On Wayland the app the files come from can take a while to name them, and the user can let go
 before it has. Targets show their outline meanwhile. The drop belongs to what was under the pointer at the release: `Dropped` arrives
 there once the files are known, or nowhere when that element, row or window has gone by then.

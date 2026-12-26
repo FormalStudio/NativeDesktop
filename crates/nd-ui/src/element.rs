@@ -1220,6 +1220,12 @@ impl<P: AnyProps> NativeElement<P> {
         self
     }
 
+    /// The widget takes files dropped on it and reports them itself, so text beside them stays out of it.
+    pub fn keeps_dropped_files(mut self) -> Self {
+        self.drag.keeps_files = true;
+        self
+    }
+
     /// The widget takes drags of these kinds; where in it they land is the backend's
     /// [`drop_slot`](crate::backend::Backend::drop_slot).
     pub fn accepts_drops(mut self, kinds: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {

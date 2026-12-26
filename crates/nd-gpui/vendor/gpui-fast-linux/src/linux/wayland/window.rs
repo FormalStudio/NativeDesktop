@@ -2722,6 +2722,11 @@ impl PlatformWindow for WaylandWindow {
         client.settle_file_drop(&self.0, taken);
     }
 
+    fn read_dropped_text(&self) -> gpui::Task<Option<String>> {
+        let client = self.borrow().client.clone();
+        client.read_dropped_text(&self.0)
+    }
+
     fn start_window_resize(&self, edge: gpui::ResizeEdge) {
         let state = self.borrow();
         if let Some(toplevel) = state.surface_state.toplevel() {
