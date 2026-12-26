@@ -1,4 +1,7 @@
-#!/bin/sh
+#!/usr/bin/env bash
+# Not sh: dash, which is that on Ubuntu, drops variables with a hyphen in their name, and the tests
+# take a helper's path from CARGO_BIN_EXE_nd-preview-helper as they compile.
+#
 # Cargo runs this in place of rustc (build.rustc-wrapper in .cargo/config.toml), including for
 # its `rustc -vV` probe, which happens before the build dir is created. Failing here keeps a
 # build from landing on the internal disk when the cache drive is not mounted. It only applies
