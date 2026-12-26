@@ -18,6 +18,9 @@ and the one it moves to.
   has the text that was sent. `Draft::apply` sends nothing when the draft has another text by then.
 - `nd::clipboard::read` gives the text, the picture and the files of one copy, or an error when it
   could not read all of them.
+- Text fields, text areas and combo boxes lose no letter when keys come faster than the app answers. An
+  answer to an older edit used to replace what was typed after it. The app's own text (a clear after
+  sending, a completion, a formatted value) still replaces the field's.
 - `System::activities()` shows work that goes on, such as a copy or a timer, outside the app's
   windows. On Linux it uses Dwerg's live activities, Plasma's jobs, or the dock's progress bar with
   a notification at the end. Other systems answer `Unsupported` (`docs/content/guides/live-activities.md`).

@@ -20,8 +20,8 @@ use nd_components::forms::{
     TextFieldProps, TextSubmitted,
 };
 use nd_core::Size;
+use nd_ui::answers::{Answer, Answers, Write};
 use nd_ui::backend::Props;
-use nd_ui::events::Synced;
 use nd_ui::prelude::SharedString;
 use nd_ui::semantics::{ActionError, Probe, SemanticAction};
 use nd_ui::{EditKey, Styler};
@@ -183,8 +183,9 @@ struct Core {
     search: bool,
     /// Return submits and Shift- or Option-Return breaks the line (a composer's text area).
     submit_on_return: Cell<bool>,
-    text: RefCell<Synced<SharedString>>,
-    pending: RefCell<Option<SharedString>>,
+    answers: RefCell<Answers>,
+    /// The app's own text, waiting for composition to end.
+    pending: RefCell<Option<Write>>,
     options: RefCell<Vec<SharedString>>,
     /// Escape abandoned the edit: the end of editing that follows is no commit.
     cancelled: Cell<bool>,
@@ -202,7 +203,7 @@ impl Core {
             source,
             search,
             submit_on_return: Cell::new(false),
-            text: RefCell::default(),
+            answers: RefCell::default(),
             pending: RefCell::default(),
             options: RefCell::default(),
             cancelled: Cell::new(false),
@@ -355,40 +356,46 @@ impl Core {
 
     /// The app's text, applied unless the user is composing.
     fn apply(&self, text: &SharedString) {
-        if self.text.borrow().value() == Some(text) {
-            self.pending.take();
-            return;
-        }
-        // Cloned out so a delegate the setter fires can still borrow the slot.
-        let mut synced = self.text.borrow().clone();
-        synced.apply(text, |v| {
-            if self.composing() {
-                *self.pending.borrow_mut() = Some(v.clone());
-                return self.current().into();
+        let answer = self.answers.borrow_mut().answer(text, self.cx.emit.is_heard());
+        match answer {
+            Answer::Nothing => {}
+            Answer::Current => drop(self.pending.take()),
+            Answer::Write(write) if self.composing() => *self.pending.borrow_mut() = Some(write.waits()),
+            Answer::Write(write) => {
+                self.pending.take();
+                if let Some(text) = self.put(&write) {
+                    self.answers.borrow_mut().reported(text.clone());
+                    self.cx.send_normalised(TextChanged { text });
+                }
             }
-            self.pending.take();
-            self.set_native(v);
-            v.clone()
-        });
-        *self.text.borrow_mut() = synced;
+        }
     }
 
-    /// A user edit: report, emit, wake. With composition over, an app write that waited wins.
+    /// Writes the app's text. Returns the field's when something the user typed stays in it, for the
+    /// app to hear.
+    fn put(&self, write: &Write) -> Option<SharedString> {
+        let text = write.over(&self.current());
+        self.set_native(&text);
+        (text != write.text).then_some(text)
+    }
+
+    /// A user edit: report, emit, wake. With composition over, an app write that waited goes in under
+    /// what was composed.
     fn edited(&self) {
         self.paint_styles();
         if !self.composing()
-            && let Some(text) = self.pending.take()
+            && let Some(write) = self.pending.take()
+            && self.put(&write).is_none()
         {
-            self.set_native(&text);
-            self.text.borrow_mut().report(text);
+            self.answers.borrow_mut().written(write.text);
             return;
         }
         let text: SharedString = self.current().into();
-        if self.text.borrow().value() == Some(&text) {
+        if *self.answers.borrow().held() == text {
             return;
         }
         self.cancelled.set(false);
-        self.text.borrow_mut().report(text.clone());
+        self.answers.borrow_mut().reported(text.clone());
         self.cx.send(TextChanged { text });
     }
 
@@ -399,12 +406,7 @@ impl Core {
             return;
         }
         let core = self.clone();
-        defer(move || {
-            if let Some(text) = core.pending.take() {
-                core.set_native(&text);
-                core.text.borrow_mut().report(text);
-            }
-        });
+        defer(move || core.edited());
     }
 
     /// A submit can be a send, so a Return held down submits once.
@@ -435,7 +437,7 @@ impl Core {
         let Some(text) = usize::try_from(index).ok().and_then(|i| self.options.borrow().get(i).cloned()) else {
             return;
         };
-        self.text.borrow_mut().report(text.clone());
+        self.answers.borrow_mut().reported(text.clone());
         self.cx.emit.emit(SelectChanged { index: index as usize });
         self.cx.send(TextChanged { text });
     }

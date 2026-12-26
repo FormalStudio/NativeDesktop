@@ -41,6 +41,12 @@ loop. If a handler refuses a change by leaving the state alone, the framework se
 to the app's value on the next frame. When the control normalizes a value (a slider snapping to its
 step), the app receives the normalized value once.
 
+Text fields allow for an app that answers late, since the user goes on typing meanwhile. A text the
+field reported before is the answer to that older edit and changes nothing. Any other text is the
+app's own and replaces what the field holds, except that a field you empty keeps the letters typed
+since. A handler can refuse an edit by leaving the state alone once the app has answered one edit in
+the frame it heard of it; until then, or in an app that stores the text later, write the text you want.
+
 ## Background work
 
 `nd-ui` has no `cx.spawn` or executor timer yet. Run off-thread work through

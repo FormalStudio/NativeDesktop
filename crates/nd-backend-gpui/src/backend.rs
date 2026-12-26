@@ -825,6 +825,9 @@ impl Backend for GpuiBackend {
     /// Drawn controls show their props every frame; the window repaints so a refused change
     /// (props unchanged) replaces what the control showed during the gesture.
     fn reaffirm(&mut self, node: NodeId) {
+        if let Some(drawn) = self.form_drawn.borrow().get(&node) {
+            drawn.answers.set(drawn.answers.get() + 1);
+        }
         let mut state = self.state.borrow_mut();
         let mut at = node;
         while let Some(parent) = state.nodes.get(&at).and_then(|n| n.parent) {

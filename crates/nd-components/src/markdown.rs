@@ -368,8 +368,8 @@ fn finish(line: &str, marks: Marks, look: Line, paragraph: ParagraphStyle, state
     let mut runs: Vec<(Range<usize>, SpanStyle)> = Vec::new();
     let mut start = 0;
     let mut current = run_style(marks.flags.first().copied().unwrap_or(0), 0, &look);
-    for at in 1..=line.len() {
-        let next = (at < line.len()).then(|| run_style(marks.flags[at], at, &look));
+    let styles = marks.flags.iter().enumerate().skip(1).map(|(at, flags)| (at, Some(run_style(*flags, at, &look))));
+    for (at, next) in styles.chain([(line.len(), None)]) {
         if next.as_ref() == Some(&current) {
             continue;
         }

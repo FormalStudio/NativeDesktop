@@ -27,9 +27,10 @@ mod app {
     use nd_backend_appkit::objc2::rc::Retained;
     use nd_backend_appkit::objc2::runtime::AnyObject;
     use nd_backend_appkit::objc2_app_kit::NSWindowWillBeginSheetNotification;
-    use nd_backend_appkit::objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow};
+    use nd_backend_appkit::objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSTextField, NSView, NSWindow};
     use nd_backend_appkit::objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSString};
-    use nd_backend_appkit::{AppHost, NdAppKitPlatform};
+    use nd_backend_appkit::{AppHost, NdAppKitPlatform, defer_with_app};
+    use nd_components::forms::{TextChanged, TextSubmitted, text_field};
     use nd_gpui::gpui;
     use nd_ui::prelude::*;
     use nd_ui::{KeyBinding, NodeId, Subscription, WindowId, WindowKind};
@@ -38,6 +39,11 @@ mod app {
 
     struct List {
         log: Vec<&'static str>,
+        /// Shows a field. The app answers `q` on the next turn, `r` never, and the rest at once in capitals, and a
+        /// Return empties the field.
+        typing: bool,
+        text: SharedString,
+        sent: Vec<String>,
         _sheet: Subscription,
     }
 
@@ -61,6 +67,31 @@ mod app {
                 )
                 .child(text("not focusable"))
                 .child(row("third"))
+                .when(self.typing, |list| {
+                    list.child(
+                        text_field("typed")
+                            .text(self.text.clone())
+                            .on_change(cx.listener(|this, e: &TextChanged, _, cx| {
+                                let (typed, text) = (cx.entity(), e.text.clone());
+                                let give = move |this: &mut Self, cx: &mut Context<Self>, text: SharedString| {
+                                    this.text = text;
+                                    cx.notify();
+                                };
+                                match e.text.chars().last() {
+                                    Some('q') => {
+                                        defer_with_app(move |app| typed.update(app, |this, cx| give(this, cx, text)))
+                                    }
+                                    Some('r') => {}
+                                    _ => give(this, cx, text.to_uppercase().into()),
+                                }
+                            }))
+                            .on_submit(cx.listener(|this, e: &TextSubmitted, _, cx| {
+                                this.sent.push(e.text.to_string());
+                                this.text = "".into();
+                                cx.notify();
+                            })),
+                    )
+                })
         }
     }
 
@@ -88,6 +119,11 @@ mod app {
     }
 
     fn post_key(platform: &NdAppKitPlatform, window: &NSWindow, chars: &str, code: u16, flags: NSEventModifierFlags) {
+        queue_key(platform, window, chars, code, flags);
+        platform.pump(Duration::from_millis(30), Duration::from_secs(2));
+    }
+
+    fn queue_key(platform: &NdAppKitPlatform, window: &NSWindow, chars: &str, code: u16, flags: NSEventModifierFlags) {
         let chars = NSString::from_str(chars);
         let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
             NSEventType::KeyDown,
@@ -103,7 +139,6 @@ mod app {
         )
         .expect("key event");
         platform.app().postEvent_atStart(&event, false);
-        platform.pump(Duration::from_millis(30), Duration::from_secs(2));
     }
 
     fn body_view(host: &AppHost, window: WindowId) -> Option<Retained<NSView>> {
@@ -136,7 +171,7 @@ mod app {
                         let options = WindowOptions::main("sheet").title("Sheet").kind(WindowKind::Sheet { parent });
                         cx.open_window(options, |_, cx| cx.new(|_| Second));
                     });
-                    List { log: Vec::new(), _sheet: sheet }
+                    List { log: Vec::new(), typing: false, text: "".into(), sent: Vec::new(), _sheet: sheet }
                 })
             });
             sheet_trigger = Some(trigger);
@@ -196,6 +231,42 @@ mod app {
             host.update(|app| app.close_window(id));
         }
         platform.pump(Duration::from_millis(50), Duration::from_millis(200));
+
+        // Keys that come in one go, into a field.
+        host.update(|app| {
+            root.update(app, |list, cx| {
+                list.typing = true;
+                cx.notify();
+            });
+            app.frame();
+        });
+        let node = host.update(|app| {
+            let tree = app.semantic_window(window_id).expect("the window");
+            tree.root.iter().find(|n| n.test_id.as_deref() == Some("typed")).map(|n| n.id).expect("the field")
+        });
+        let field = host.backend().view(node).and_then(|v| v.downcast::<NSTextField>().ok()).expect("a text field");
+        window.makeKeyAndOrderFront(None);
+        window.makeFirstResponder(Some(&field));
+        platform.pump(Duration::from_millis(50), Duration::from_millis(200));
+        let burst = |keys: &str| {
+            for key in keys.chars() {
+                let code = if key == '\r' { 0x24 } else { 0 };
+                queue_key(platform, &window, &key.to_string(), code, NSEventModifierFlags::empty());
+            }
+            platform.pump(Duration::from_millis(60), Duration::from_secs(2));
+        };
+        burst("hi\ryo");
+        let (text, sent) = host.update(|app| (root.read(app).text.to_string(), root.read(app).sent.clone()));
+        let shown = field.currentEditor().map(|e| e.string().to_string()).unwrap_or_default();
+        c.check(
+            text == "YO" && shown == "YO" && sent == ["HI"],
+            &format!("a burst across a clear: {text:?}, shown {shown:?}, sent {sent:?}"),
+        );
+        burst("\r");
+        burst("q");
+        burst("r");
+        let shown = field.currentEditor().map(|e| e.string().to_string()).unwrap_or_default();
+        c.check(shown == "qr", &format!("answered on the next turn, then not yet: {shown:?}"));
 
         // The observer runs in the effects the next frame flushes, inside the window's layout
         // pass, so the sheet exists in the app before AppKit has a window for it.

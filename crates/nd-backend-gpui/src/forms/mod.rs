@@ -45,6 +45,8 @@ pub(crate) struct Drawn {
     pub focus: FocusHandle,
     /// The pointer gave the focus, so no ring shows until a key arrives.
     pub pointer: Rc<Cell<bool>>,
+    /// How often the app has answered an event of the control, with its props.
+    pub answers: Rc<Cell<u64>>,
     pub state: Rc<dyn Any>,
 }
 
@@ -91,6 +93,7 @@ pub(crate) struct Sink {
     wake: Wake,
     pub focus: FocusHandle,
     pointer: Rc<Cell<bool>>,
+    answers: Rc<Cell<u64>>,
     node: NodeId,
     window: WindowId,
     /// The GPUI window that showed the control last.
@@ -108,6 +111,11 @@ impl Sink {
     pub fn send_boxed(&self, event: Box<dyn Any>, cx: &mut gpui::App) {
         self.emit.emit_boxed(event);
         (self.wake)(cx);
+    }
+
+    /// How often the app has answered an event of the control, with its props.
+    pub fn answers(&self) -> u64 {
+        self.answers.get()
     }
 
     /// The user focused the control: GPUI focus now, nd focus on the host's next pump.
@@ -193,22 +201,24 @@ impl Build<'_> {
         cx: &mut gpui::App,
         make: impl FnOnce() -> T,
     ) -> (Ctl, Rc<RefCell<T>>) {
-        let (focus, pointer, state) = {
+        let (focus, pointer, answers, state) = {
             let mut drawn = self.backend.form_drawn.borrow_mut();
             let found = drawn.get(&id).and_then(|d| {
-                Some((d.focus.clone(), d.pointer.clone(), d.state.clone().downcast::<RefCell<T>>().ok()?))
+                let state = d.state.clone().downcast::<RefCell<T>>().ok()?;
+                Some((d.focus.clone(), d.pointer.clone(), d.answers.clone(), state))
             });
             match found {
                 Some(found) => found,
                 None => {
                     let focus = cx.focus_handle();
                     let pointer = Rc::new(Cell::new(false));
+                    let answers = Rc::new(Cell::new(0));
                     let state = Rc::new(RefCell::new(make()));
                     if !self.ghost {
-                        drawn
-                            .insert(id, Drawn { focus: focus.clone(), pointer: pointer.clone(), state: state.clone() });
+                        let (focus, pointer, answers) = (focus.clone(), pointer.clone(), answers.clone());
+                        drawn.insert(id, Drawn { focus, pointer, answers, state: state.clone() });
                     }
-                    (focus, pointer, state)
+                    (focus, pointer, answers, state)
                 }
             }
         };
@@ -226,6 +236,7 @@ impl Build<'_> {
             wake: self.wake.clone(),
             focus: focus.clone(),
             pointer,
+            answers,
             node: id,
             window: self.window_id,
             shown: window.window_handle(),

@@ -157,6 +157,19 @@ impl Host {
         }
     }
 
+    /// Gives controls the app's answer to their events before other work changes the app: a text field
+    /// can tell an answer given at once from a later one.
+    fn answer(self: &Rc<Self>) {
+        if !self.app.try_borrow().is_ok_and(|app| app.owes_answers()) {
+            return;
+        }
+        self.sync_windows();
+        if let Ok(mut app) = self.app.try_borrow_mut() {
+            self.frame_now(&mut app);
+        }
+        self.after_frame();
+    }
+
     fn after_frame(self: &Rc<Self>) {
         let opened = self.app.borrow().window_ids().count() != self.windows.borrow().len();
         if opened {
@@ -397,6 +410,7 @@ impl AppSender {
 
 fn run_jobs(jobs: &Jobs) {
     let Some(host) = HOST.with(|h| h.borrow().upgrade()) else { return };
+    host.answer();
     loop {
         let Some(job) = jobs.lock().expect("job queue").pop_front() else { break };
         let Ok(mut app) = host.app.try_borrow_mut() else {
@@ -434,6 +448,7 @@ pub fn defer_with_app(f: impl FnOnce(&mut App) + 'static) {
 fn defer_task(task: AppTask) {
     crate::events::defer(move || {
         let Some(host) = HOST.with(|h| h.borrow().upgrade()) else { return };
+        host.answer();
         let Ok(mut app) = host.app.try_borrow_mut() else {
             // A nested run loop holds the app; come back next turn.
             defer_task(task);

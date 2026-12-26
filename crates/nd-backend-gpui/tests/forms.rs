@@ -519,6 +519,129 @@ fn open_pages() -> Rig {
     Rig { cx, host, window: window.expect("window"), log: Rc::default(), view: Rc::default() }
 }
 
+/// One field of each kind, over an app that answers their edits at once or when it is told to.
+struct Fields {
+    texts: [SharedString; 5],
+    /// What the app makes of an edit; without it the edit is owed.
+    at_once: Option<fn(&str) -> String>,
+    owed: std::collections::VecDeque<(usize, SharedString)>,
+    log: Log,
+}
+
+const FIELDS: [&str; 5] = ["text", "secure", "search", "area", "combo"];
+
+impl Fields {
+    fn heard(&mut self, at: usize, text: &SharedString) {
+        self.log.borrow_mut().push(text.to_string());
+        match self.at_once {
+            Some(answer) => self.texts[at] = answer(text).into(),
+            None => self.owed.push_back((at, text.clone())),
+        }
+    }
+}
+
+macro_rules! wired {
+    ($this:ident, $cx:ident, $at:literal, $field:expr) => {
+        $field
+            .text($this.texts[$at].clone())
+            .w(px(200.))
+            .on_change($cx.listener(|this: &mut Fields, e: &TextChanged, _, cx| {
+                this.heard($at, &e.text);
+                if this.at_once.is_some() {
+                    cx.notify();
+                }
+            }))
+            .on_submit($cx.listener(|this: &mut Fields, e: &TextSubmitted, _, cx| {
+                this.log.borrow_mut().push(format!("sent {}", e.text));
+                if this.at_once.is_some() {
+                    this.texts[$at] = "".into();
+                    cx.notify();
+                }
+            }))
+    };
+}
+
+impl Render for Fields {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .p(px(16.))
+            .gap(px(12.))
+            .child(wired!(self, cx, 0, text_field("text")))
+            .child(wired!(self, cx, 1, secure_field("secure")))
+            .child(wired!(self, cx, 2, text_field("search").search()))
+            .child(wired!(self, cx, 3, text_area("area").submit_on_return()))
+            .child(wired!(self, cx, 4, combo_box("combo", ["North", "South"])))
+    }
+}
+
+struct FieldsRig {
+    rig: Rig,
+    fields: nd_ui::Entity<Fields>,
+}
+
+impl FieldsRig {
+    fn open(at_once: Option<fn(&str) -> String>) -> Self {
+        let mut cx = headless();
+        let log = Log::default();
+        let (heard, opened) = (log.clone(), Rc::new(RefCell::new(None)));
+        let sink = opened.clone();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("fields").size(size(px(400.), px(400.)));
+                let handle = app.open_window(options, |_, cx| {
+                    let owed = Default::default();
+                    let fields = cx.new(|_| Fields { texts: Default::default(), at_once, owed, log: heard });
+                    *sink.borrow_mut() = Some(fields.clone());
+                    fields
+                });
+                window = Some(handle.id());
+            })
+        });
+        settle(&mut cx, &host);
+        let fields = opened.take().expect("the view");
+        Self { rig: Rig { cx, host, window: window.expect("window"), log, view: Rc::default() }, fields }
+    }
+
+    /// The app does something, in an update of its own.
+    fn app(&mut self, f: impl FnOnce(&mut Fields)) {
+        self.rig.cx.update(|cx| {
+            self.rig.host.update(cx, |app| {
+                self.fields.update(app, |fields, cx| {
+                    f(fields);
+                    cx.notify();
+                })
+            })
+        });
+        self.rig.settle();
+    }
+
+    /// The app answers the oldest edits it owes.
+    fn answer(&mut self, edits: usize) {
+        self.app(|fields| {
+            for (at, text) in fields.owed.drain(..edits.min(fields.owed.len())) {
+                fields.texts[at] = text;
+            }
+        });
+    }
+
+    fn text(&self, at: usize) -> String {
+        self.rig.host.read(|app| self.fields.read(app).texts[at].to_string())
+    }
+
+    /// What is in the field with the focus, as the next key finds it.
+    fn shown(&mut self) -> String {
+        self.rig.take();
+        self.rig.keys(&["end", "!"]);
+        let mut text = self.rig.take().pop().expect("the edit");
+        assert_eq!(text.pop(), Some('!'), "{text}");
+        self.rig.keys(&["backspace"]);
+        self.rig.take();
+        text
+    }
+}
+
 /// Settling again produces nothing: the value the app fed back is no new report.
 fn quiet(rig: &mut Rig) {
     rig.settle();
@@ -652,6 +775,94 @@ mod forms {
         let select_all = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
         rig.keys(&[select_all, "x"]);
         assert_eq!(rig.take(), ["text:x"], "select all, then typing replaces it");
+    }
+
+    /// What the app makes of a text, the keys, and what they leave in the field and sent.
+    type Burst<'a> = (fn(&str) -> String, &'a [&'a str], &'a str, &'a [&'a str]);
+
+    pub fn a_burst_ends_as_single_keys_do() {
+        let cases: [Burst; 4] = [
+            (str::to_owned, &["h", "i", "x", "left", "backspace", "o"], "hox", &[]),
+            (str::to_owned, &["h", "i", "enter", "y", "o"], "yo", &["sent hi"]),
+            (str::to_uppercase, &["a", "b", "left", "c"], "ACB", &[]),
+            (|text| text.chars().filter(char::is_ascii_digit).collect(), &["1", "a", "b", "2", "c"], "12", &[]),
+        ];
+        for (at, id) in FIELDS.into_iter().enumerate() {
+            for (answer, keys, text, sent) in cases {
+                let mut rig = FieldsRig::open(Some(answer));
+                rig.rig.click(id);
+                rig.rig.keys(keys);
+                let log = rig.rig.take();
+                let heard: Vec<_> = log.iter().map(String::as_str).filter(|e| e.starts_with("sent")).collect();
+                assert_eq!((rig.text(at).as_str(), heard), (text, sent.to_vec()), "{id} {keys:?}: {log:?}");
+                rig.rig.keys(&["end", "7"]);
+                assert_eq!(rig.text(at), format!("{text}7"), "{id} {keys:?}: what the field shows");
+            }
+        }
+    }
+
+    pub fn an_app_that_answers_late_loses_no_key() {
+        for (at, id) in FIELDS.into_iter().enumerate() {
+            let mut rig = FieldsRig::open(None);
+            rig.rig.click(id);
+            rig.rig.keys(&["h", "i"]);
+            rig.answer(1);
+            rig.rig.keys(&["x", "left", "y"]);
+            assert_eq!(rig.rig.take(), ["h", "hi", "hix", "hiyx"], "{id}");
+            rig.answer(2);
+            assert_eq!(rig.shown(), "hiyx", "{id}: answered up to hix");
+            rig.answer(usize::MAX);
+            assert_eq!((rig.text(at).as_str(), rig.shown().as_str()), ("hiyx", "hiyx"), "{id}");
+            rig.answer(usize::MAX);
+
+            // It empties the field after more was typed.
+            rig.rig.keys(&["enter", "y", "o"]);
+            rig.app(|fields| fields.texts[at] = "".into());
+            assert_eq!(rig.rig.take().last().map(String::as_str), Some("yo"), "{id}");
+            rig.answer(usize::MAX);
+            assert_eq!((rig.text(at).as_str(), rig.shown().as_str()), ("yo", "yo"), "{id}");
+            rig.answer(usize::MAX);
+            rig.app(|fields| fields.texts[at] = "own".into());
+            assert_eq!(rig.shown(), "own", "{id}");
+        }
+    }
+
+    pub fn random_bursts_end_as_single_keys_do() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut roll = |sides: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % sides) as usize
+        };
+        for at_once in [Some(str::to_owned as fn(&str) -> String), Some(|text: &str| text.to_uppercase()), None] {
+            let mut rig = FieldsRig::open(at_once);
+            for _ in 0..60 {
+                let at = roll(FIELDS.len() as u64);
+                rig.rig.click_at(FIELDS[at], 0.1, 0.5);
+                rig.app(|fields| fields.texts[at] = "".into());
+                let (mut keys, mut text) = (Vec::new(), String::new());
+                for _ in 0..roll(12) {
+                    let key = ["a", "b", "c", "d", "backspace", "enter"][roll(if at_once.is_some() { 6 } else { 5 })];
+                    match key {
+                        "enter" => text.clear(),
+                        "backspace" => drop(text.pop()),
+                        letter => text.push_str(letter),
+                    }
+                    keys.push(key);
+                    if roll(4) == 0 {
+                        rig.rig.keys(&std::mem::take(&mut keys));
+                        rig.answer(roll(4));
+                    }
+                }
+                rig.rig.keys(&keys);
+                rig.answer(usize::MAX);
+                let text = at_once.map_or(text.clone(), |answer| answer(&text));
+                let log = rig.rig.take();
+                assert_eq!((rig.text(at), rig.shown()), (text.clone(), text), "{} {keys:?} {log:?}", FIELDS[at]);
+                rig.answer(usize::MAX);
+            }
+        }
     }
 
     pub fn an_app_write_replaces_the_text() {
@@ -1370,6 +1581,9 @@ fn main() {
         ("forms::fluent_switch_knob_is_centred", forms::fluent_switch_knob_is_centred),
         ("forms::a_click_draws_no_focus_ring", forms::a_click_draws_no_focus_ring),
         ("forms::typing_arrives_as_text_changed", forms::typing_arrives_as_text_changed),
+        ("forms::a_burst_ends_as_single_keys_do", forms::a_burst_ends_as_single_keys_do),
+        ("forms::an_app_that_answers_late_loses_no_key", forms::an_app_that_answers_late_loses_no_key),
+        ("forms::random_bursts_end_as_single_keys_do", forms::random_bursts_end_as_single_keys_do),
         ("forms::an_app_write_replaces_the_text", forms::an_app_write_replaces_the_text),
         ("forms::secure_and_search_fields", forms::secure_and_search_fields),
         (

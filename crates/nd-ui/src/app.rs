@@ -1333,6 +1333,11 @@ impl App {
         }
     }
 
+    /// Whether handlers ran for events of some control and no frame has given it the app's answer.
+    pub fn owes_answers(&self) -> bool {
+        self.windows.values().any(|slot| slot.tree.as_ref().is_some_and(|tree| !tree.reaffirm.is_empty()))
+    }
+
     /// Frames and drains until nothing is dirty and no event is queued. Panics after 100
     /// rounds, which only an update loop (a handler re-notifying itself each frame) reaches.
     pub fn run_until_idle(&mut self) {

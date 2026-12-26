@@ -2,10 +2,12 @@
 //! single-line fields of the date picker, colour well and stepper, which commit a parsed value
 //! on Return or when focus leaves instead of reporting every edit.
 //!
-//! The [`Editor`] holds a copy of the text while the user edits. A prop text it has not seen
-//! replaces the copy (the app wrote it) and clamps the caret; the prop it already adopted leaves
-//! the copy alone, so an app feeding the reported text back moves nothing. An app write during
-//! IME composition waits until composition ends.
+//! The [`Editor`] holds a copy of the text while the user edits. [`Answers`] tells a prop text that
+//! answers an edit from one the app wrote, which replaces the copy and clamps the caret. An app
+//! write during IME composition waits until composition ends, and goes in under the composed text.
+//!
+//! What the app makes of an edit is in the text before the next input is, as long as it answers in
+//! the frame it hears of the edit: input that comes sooner is held like input behind a paste.
 //!
 //! A paste is in the text once the clipboard's owner has answered. What the user does to the field
 //! before that (`Later`), and what the app writes, is held and done behind the paste, in order and
@@ -30,6 +32,7 @@ use nd_gpui::gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use nd_ui::answers::{Answer, Answers, Write};
 use nd_ui::{EditKey, TextEdit};
 
 use super::glyph::{Glyph, glyph};
@@ -169,8 +172,17 @@ impl Later {
 
 pub(crate) struct Editor {
     text: String,
-    /// The prop text last adopted.
+    /// The prop text a parsed field last adopted.
     synced: Option<SharedString>,
+    /// A parsed field's value went to the app, which has not given one since.
+    committed: bool,
+    answers: Answers,
+    /// The app's own text, waiting for composition to end.
+    write: Option<Write>,
+    /// The sink's count of answers when the app was last sent something, until the field is built
+    /// with the answer to it.
+    asked: Option<u64>,
+    this: std::rc::Weak<std::cell::RefCell<Editor>>,
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -219,8 +231,6 @@ pub(crate) struct Editor {
     attached: bool,
     /// A submit waits for the composed text to be committed or given up.
     submitting: bool,
-    /// The prop text last seen, which composition can keep from being adopted.
-    seen: Option<SharedString>,
     /// Files were let go over it that the platform has not named yet.
     files_held: bool,
     /// Height of the laid-out text, for an area that grows with it.
@@ -249,6 +259,11 @@ impl Editor {
         Self {
             text: String::new(),
             synced: None,
+            committed: false,
+            answers: Answers::default(),
+            write: None,
+            asked: None,
+            this: std::rc::Weak::new(),
             selected: 0..0,
             reversed: false,
             marked: None,
@@ -282,7 +297,6 @@ impl Editor {
             takes_files: false,
             attached: false,
             submitting: false,
-            seen: None,
             files_held: false,
             content: px(0.),
             emoji: None,
@@ -296,46 +310,72 @@ impl Editor {
         }
     }
 
-    /// Takes `prop` unless it is the text already adopted, or composition is under way.
-    pub fn sync(&mut self, prop: &SharedString) {
-        let known = self.seen.replace(prop.clone()).as_ref() == Some(prop) || self.synced.as_ref() == Some(prop);
-        let waits = self.held.waits() && !self.replaying;
-        let written = self.held.iter().any(|later| matches!(later, Later::Write(_)));
-        if !known && (waits || self.marked.is_some()) && (written || self.uncomposed() != prop.as_ref()) {
-            self.replaced();
+    /// Takes the app's text: `prop` as this build has it.
+    pub fn sync(&mut self, prop: &SharedString, cx: &mut App) {
+        let heard = self.sink.as_ref().is_none_or(|sink| self.asked != Some(sink.answers()));
+        if heard {
+            self.asked = None;
         }
+        if matches!(self.commit, Commit::Parse(_)) {
+            return self.sync_value(prop);
+        }
+        let waits = self.held.waits() && !self.replaying;
+        match self.answers.answer(prop, heard) {
+            Answer::Nothing => {}
+            Answer::Current => self.write = None,
+            Answer::Write(write) => {
+                // Another text than the user submitted.
+                if waits || self.marked.is_some() {
+                    self.drop_submits();
+                }
+                self.write = Some(write);
+            }
+        }
+        if self.marked.is_some() || waits && self.held_mark().is_some() {
+            self.write = self.write.take().map(Write::waits);
+        } else if let Some(write) = self.write.take() {
+            if waits {
+                self.hold_write(write.text);
+            } else if self.put(&write) {
+                self.report(self.text.clone().into(), None, cx);
+            }
+        }
+    }
+
+    fn sync_value(&mut self, prop: &SharedString) {
+        let waits = self.held.waits() && !self.replaying;
         if self.synced.as_ref() == Some(prop) || self.marked.is_some() || waits && self.held_mark().is_some() {
             return;
         }
         self.synced = Some(prop.clone());
-        // The text the field already has is the app's echo of an edit from before the paste.
-        if waits && (self.text != prop.as_ref() || written) {
-            match self.held.iter_mut().last() {
-                Some(Later::Write(last)) => *last = prop.clone(),
-                _ => self.held.hold(Later::Write(prop.clone())),
-            }
+        // The answer to the value before the one the user is typing now.
+        if std::mem::take(&mut self.committed) && self.dirty {
             return;
+        }
+        if waits && (self.text != prop.as_ref() || self.held.iter().any(|l| matches!(l, Later::Write(_)))) {
+            return self.hold_write(prop.clone());
         }
         self.adopt(prop);
     }
 
-    /// The text the app was last told of, which has none that is still composed.
-    fn uncomposed(&self) -> std::borrow::Cow<'_, str> {
-        match (&self.marked, &self.composing) {
-            (Some(marked), Some((_, original))) => {
-                let mut text = self.text.clone();
-                text.replace_range(marked.clone(), original);
-                text.into()
-            }
-            _ => self.text.as_str().into(),
+    fn hold_write(&mut self, text: SharedString) {
+        match self.held.iter_mut().last() {
+            Some(Later::Write(last)) => *last = text,
+            _ => self.held.hold(Later::Write(text)),
         }
     }
 
-    /// The app put another text in place of the one the user submitted.
-    fn replaced(&mut self) {
-        if matches!(self.commit, Commit::Text) {
-            self.drop_submits();
+    /// Puts the app's text in. Whether something the user typed stays in it, which the app has to hear.
+    fn put(&mut self, write: &Write) -> bool {
+        let text = write.over(&self.text);
+        let caret = nd_ui::styled_text::changed_range(&self.text, &text);
+        let end = self.selected.end;
+        self.adopt(&text);
+        let kept = text != write.text;
+        if kept && end >= caret.0.end {
+            self.move_to(end - caret.0.len() + caret.1);
         }
+        kept
     }
 
     /// Lets go of every submit that waits: the text it was for, or what goes with that, is not there.
@@ -582,14 +622,22 @@ impl Editor {
 
     fn edited(&mut self, cx: &mut App) {
         self.editing = true;
-        match self.commit {
-            Commit::Text => {
-                if let Some(sink) = &self.sink {
-                    sink.send(TextChanged { text: self.text.clone().into() }, cx);
-                }
-            }
-            Commit::Parse(_) => self.dirty = true,
+        if matches!(self.commit, Commit::Parse(_)) {
+            self.dirty = true;
+            return;
         }
+        if self.marked.is_none()
+            && let Some(write) = self.write.take()
+            && !self.put(&write)
+        {
+            return;
+        }
+        self.report(self.text.clone().into(), None, cx);
+    }
+
+    /// The app was sent something it can change the text for.
+    fn ask(&mut self) {
+        self.asked = self.sink.as_ref().map(Sink::answers);
     }
 
     fn submit(&mut self, cx: &mut App) {
@@ -598,6 +646,7 @@ impl Editor {
                 if let Some(sink) = &self.sink {
                     sink.send(TextSubmitted { text: self.text.clone().into() }, cx);
                 }
+                self.ask();
                 self.end_editing(cx);
             }
             Commit::Parse(_) => self.commit(cx),
@@ -643,7 +692,10 @@ impl Editor {
             return;
         }
         match (parse(&self.text), &self.sink) {
-            (Some(event), Some(sink)) => sink.send_boxed(event, cx),
+            (Some(event), Some(sink)) => {
+                sink.send_boxed(event, cx);
+                self.committed = true;
+            }
             _ => {
                 if let Some(prop) = self.synced.clone() {
                     self.text = prop.to_string();
@@ -894,9 +946,27 @@ impl Editor {
         range.filter(|r| self.held_mark().as_ref() != Some(r)).map(|r| self.utf16_to_range(&r))
     }
 
-    /// Does `later` now, or behind the paste the field waits for.
+    /// Does `later` now, or behind what the field waits for.
     fn act(&mut self, later: Later, cx: &mut App) {
-        if self.held.waits() { self.hold(later) } else { self.apply(later, cx) }
+        if self.waits(cx) {
+            return self.hold(later);
+        }
+        self.apply(later, cx);
+        if self.composed() {
+            self.act(Later::Submit, cx);
+        }
+    }
+
+    /// Whether input has to be held: behind a paste, or until the app's answer to the input before it is
+    /// in the text.
+    fn waits(&mut self, cx: &mut App) -> bool {
+        if self.asked.is_some() && !self.held.waits() && self.this.strong_count() > 0 {
+            let place = self.held.expect(Later::Paste { at: None, files: false, item: Ok(None) });
+            // The app's text goes in front of what is held.
+            self.replaying = true;
+            follow(self.this.clone(), place, Box::pin(std::future::ready(Ok(None))), cx);
+        }
+        self.held.waits()
     }
 
     fn hold(&mut self, later: Later) {
@@ -1003,8 +1073,12 @@ impl Editor {
             Later::Submit if self.marked.is_some() => self.submitting = true,
             Later::Submit => self.submit(cx),
             Later::Write(text) => {
-                let known = self.synced.as_ref() == Some(&text);
+                let known = match self.commit {
+                    Commit::Text => self.answers.app() == Some(&text),
+                    Commit::Parse(_) => self.synced.as_ref() == Some(&text),
+                };
                 self.adopt(&text);
+                self.answers.written(text.clone());
                 // The app has since taken what the field reported of the input in front of this.
                 if !known {
                     match self.commit {
@@ -1019,24 +1093,17 @@ impl Editor {
         }
     }
 
-    /// A control beside the text replaces it. The app hears that and writes the text back, except
-    /// behind a paste, whose own report could hide a text the app had before.
-    fn give(&mut self, text: SharedString, index: Option<usize>, cx: &mut App) {
-        if self.held.waits() {
-            self.held.hold(Later::Set { text, index });
-        } else {
-            self.report(text, index, cx);
-        }
-    }
-
-    fn report(&self, text: SharedString, index: Option<usize>, cx: &mut App) {
+    fn report(&mut self, text: SharedString, index: Option<usize>, cx: &mut App) {
+        self.answers.reported(text.clone());
         let Some(sink) = &self.sink else { return };
         sink.send(TextChanged { text }, cx);
         if let Some(index) = index {
             sink.send(SelectChanged { index }, cx);
         }
+        self.ask();
     }
 
+    /// A control beside the text replaces it.
     fn set(&mut self, text: SharedString, index: Option<usize>, cx: &mut App) {
         // Steps from before would not fit the new text.
         self.undo.clear();
@@ -1125,15 +1192,6 @@ impl Editor {
     }
 }
 
-/// Does the submit that waited for the composition that has just ended, behind the app's answer to the
-/// text of it.
-fn submit_composed(editor: &Rc<std::cell::RefCell<Editor>>, cx: &mut App) {
-    if editor.borrow_mut().composed() {
-        paste_from(editor, None, false, Box::pin(std::future::ready(Ok(None))), cx);
-        editor.borrow_mut().hold(Later::Submit);
-    }
-}
-
 /// The editor as GPUI's platform input handler: text, IME composition, candidate placement.
 struct Input(Rc<std::cell::RefCell<Editor>>);
 
@@ -1170,7 +1228,6 @@ impl gpui::InputHandler for Input {
         let range = e.named(range);
         e.act(Later::Insert { range, text: text.to_owned() }, cx);
         drop(e);
-        submit_composed(&self.0, cx);
         window.refresh();
     }
 
@@ -1186,7 +1243,6 @@ impl gpui::InputHandler for Input {
         let range = e.named(range);
         e.act(Later::Mark { range, text: text.to_owned(), selected }, cx);
         drop(e);
-        submit_composed(&self.0, cx);
         window.refresh();
     }
 
@@ -1194,7 +1250,6 @@ impl gpui::InputHandler for Input {
         let mut e = self.0.borrow_mut();
         e.act(Later::Unmark, cx);
         drop(e);
-        submit_composed(&self.0, cx);
         window.refresh();
     }
 
@@ -1527,6 +1582,7 @@ fn editor(
 /// value and closes suggestions.
 pub(crate) fn prepare(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Field, cx: &mut App) {
     let mut e = editor.borrow_mut();
+    e.this = Rc::downgrade(editor);
     e.sink = Some(ctl.sink.clone());
     e.secure = f.secure;
     e.editable = f.editable && f.enabled;
@@ -1543,7 +1599,7 @@ pub(crate) fn prepare(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fi
         e.open = false;
         e.selecting = false;
     }
-    e.sync(&f.text);
+    e.sync(&f.text, cx);
 }
 
 /// A single-line field: chrome, keys and text.
@@ -1618,11 +1674,14 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
             if event.click_count == 1
                 && !event.modifiers.shift
                 && let Some(run) = e.task_at(event.position)
-                && (e.held.waits() || e.toggle_task(run.clone(), cx))
-            {
-                if e.held.waits() {
-                    e.held.hold(Later::Toggle(run));
+                && {
+                    let waits = e.waits(cx);
+                    if waits {
+                        e.hold(Later::Toggle(run.clone()));
+                    }
+                    waits || e.toggle_task(run, cx)
                 }
+            {
                 drop(e);
                 window.refresh();
                 return;
@@ -1707,6 +1766,7 @@ pub(crate) fn chrome(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fie
 /// Pastes the clipboard, or the primary selection, at `at` or over the selection.
 fn paste(editor: &Rc<std::cell::RefCell<Editor>>, at: Option<usize>, primary: bool, cx: &mut App) {
     let mut e = editor.borrow_mut();
+    e.waits(cx);
     let files = e.takes_files && !primary;
     // The read in front of the copy goes on to this one.
     if e.held.iter().any(|later| later.copies(primary)) {
@@ -1755,8 +1815,12 @@ fn read_selection(primary: bool, files: bool, cx: &mut App) -> Read {
 /// Pastes what `read` gives. A field that is gone by then takes nothing. The field can outlive the
 /// window it is in now, and be in another one when the answer comes.
 fn paste_from(editor: &Rc<std::cell::RefCell<Editor>>, at: Option<usize>, files: bool, read: Read, cx: &mut App) {
-    let mut place = editor.borrow_mut().held.expect(Later::Paste { at, files, item: Ok(None) });
-    let editor = Rc::downgrade(editor);
+    let place = editor.borrow_mut().held.expect(Later::Paste { at, files, item: Ok(None) });
+    follow(Rc::downgrade(editor), place, read, cx);
+}
+
+/// Fills the paste at `place` with what `read` gives, then does what is held behind it.
+fn follow(editor: std::rc::Weak<std::cell::RefCell<Editor>>, mut place: u64, read: Read, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut read = read;
         loop {
@@ -1825,7 +1889,7 @@ pub(crate) fn on_key(
             return;
         }
         let mut e = editor.borrow_mut();
-        if e.held.waits() {
+        if e.waits(cx) {
             let uses = e.uses(&event.keystroke);
             // Escape ends the edit behind the paste, and what the field is in hears it now.
             if uses || event.keystroke.key == "escape" {
@@ -1986,7 +2050,7 @@ pub(crate) fn text_field(
     if p.field == FieldStyle::Search && !p.text.is_empty() && p.editable {
         let clear = {
             let editor = editor.clone();
-            move |cx: &mut App| editor.borrow_mut().give(SharedString::default(), None, cx)
+            move |cx: &mut App| editor.borrow_mut().act(Later::Set { text: SharedString::default(), index: None }, cx)
         };
         field = field.child(edge_button(&ctl, "clear", Glyph::Clear, "Clear".into(), clear, p.enabled));
     }
@@ -2337,7 +2401,7 @@ pub(crate) fn combo_box(
             let mut e = editor.borrow_mut();
             e.open = false;
             e.highlight = None;
-            e.give(option.clone(), Some(index), cx);
+            e.act(Later::Set { text: option.clone(), index: Some(index) }, cx);
             drop(e);
             window.refresh();
         })
@@ -2668,6 +2732,57 @@ mod tests {
         });
     }
 
+    /// The accent is on the way while the app answers what was typed before it, or empties the field.
+    #[test]
+    fn composition_outlives_what_the_app_gives_meanwhile() {
+        headless().update(|cx| {
+            let insert = |text: &str| Later::Insert { range: None, text: text.into() };
+            let mark = |text: &str| Later::Mark { range: None, text: text.into(), selected: None };
+            let mut e = Editor::new(true, Commit::Text);
+            e.sync(&"".into(), cx);
+            e.act(insert("h"), cx);
+            e.act(insert("i"), cx);
+            e.act(mark("\u{b4}"), cx);
+            for text in ["h", "hi"] {
+                e.sync(&text.into(), cx);
+                assert_eq!((e.text.as_str(), e.marked.clone()), ("hi\u{b4}", Some(2..4)), "{text}");
+            }
+            e.act(insert("\u{e9}"), cx);
+            e.sync(&"hi".into(), cx);
+            assert_eq!(e.text, "hi\u{e9}");
+            e.sync(&"hi\u{e9}".into(), cx);
+
+            e.act(mark("\u{b4}"), cx);
+            e.sync(&"".into(), cx);
+            assert_eq!(e.text, "hi\u{e9}\u{b4}", "the app's text waits");
+            e.act(insert("\u{f3}"), cx);
+            assert_eq!((e.text.as_str(), e.selected.clone()), ("\u{f3}", 2..2));
+            assert_eq!(&**e.answers.held(), "\u{f3}", "the app hears what stayed");
+            e.sync(&"\u{f3}".into(), cx);
+
+            e.act(mark("\u{b4}"), cx);
+            e.sync(&"".into(), cx);
+            e.act(mark(""), cx);
+            e.sync(&"".into(), cx);
+            assert_eq!(e.text, "", "nothing came of the accent");
+        });
+    }
+
+    #[test]
+    fn the_answer_to_a_value_leaves_the_next_one_alone() {
+        headless().update(|cx| {
+            let mut e = Editor::new(false, Commit::Parse(Rc::new(|text| Some(Box::new(text.to_owned())))));
+            e.sync(&"1".into(), cx);
+            e.committed = true;
+            e.act(Later::Insert { range: None, text: "7".into() }, cx);
+            let typed = e.text.clone();
+            e.sync(&"5".into(), cx);
+            assert_eq!(e.text, typed);
+            e.sync(&"6".into(), cx);
+            assert_eq!(e.text, "6", "a value of the app's own");
+        });
+    }
+
     struct Nothing;
 
     impl gpui::Render for Nothing {
@@ -2909,11 +3024,15 @@ mod tests {
         chat: nd_ui::Entity<Chat>,
         editor: Shared,
         reads: Reads,
+        /// Input goes on before the app has answered.
+        hurry: bool,
     }
 
     struct Chat {
         draft: nd_components::media::Draft,
         disabled: bool,
+        /// The app writes every text in capitals.
+        capitals: bool,
         sent: Vec<(String, usize)>,
     }
 
@@ -2922,7 +3041,11 @@ mod tests {
             use nd_components::media::{ComposerEvent, composer};
             composer("chat", &self.draft).disabled(self.disabled).on_event(cx.listener(
                 |this, event: &ComposerEvent, _, cx| {
-                    if let Some(sent) = this.draft.apply(event) {
+                    let sent = this.draft.apply(event);
+                    if this.capitals {
+                        this.draft.text = this.draft.text.to_uppercase().into();
+                    }
+                    if let Some(sent) = sent {
                         this.sent.push((sent.text.unwrap_or_default().to_string(), sent.attachments.len()));
                     }
                     cx.notify();
@@ -2941,7 +3064,12 @@ mod tests {
                 crate::GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
                     let mut chat = None;
                     let window = app.open_window(nd_ui::WindowOptions::main("chat"), |_, cx| {
-                        let view = cx.new(|_| Chat { draft: Default::default(), disabled: false, sent: Vec::new() });
+                        let view = cx.new(|_| Chat {
+                            draft: Default::default(),
+                            disabled: false,
+                            capitals: false,
+                            sent: Vec::new(),
+                        });
                         chat = Some(view.clone());
                         view
                     });
@@ -2954,7 +3082,7 @@ mod tests {
             let field = host.read(|app| app.node_with_id(window, "chat.field")).expect("the field").0;
             let editor = host.backend().form_drawn.borrow()[&field].state.clone();
             let Ok(editor) = editor.downcast() else { panic!("no editor") };
-            Self { cx, host, window, chat, editor, reads }
+            Self { cx, host, window, chat, editor, reads, hurry: false }
         }
 
         /// The app hears what the field reported, and its answer is drawn.
@@ -2968,7 +3096,9 @@ mod tests {
         fn in_window(&mut self, f: impl FnOnce(&Shared, &mut Window, &mut App)) {
             let handle = self.host.window_handle(self.window).expect("the window");
             self.cx.update(|cx| handle.update(cx, |_, window, cx| f(&self.editor, window, cx))).expect("the window");
-            self.settle();
+            if !self.hurry {
+                self.settle();
+            }
         }
 
         fn key(&mut self, key: &'static str, is_held: bool) {
@@ -2991,7 +3121,9 @@ mod tests {
 
         fn submit(&mut self) {
             self.cx.update(|cx| self.host.update(cx, |app| app.submit_id(self.window, "chat.field")));
-            self.settle();
+            if !self.hurry {
+                self.settle();
+            }
         }
 
         fn change(&mut self, f: impl FnOnce(&mut Chat)) {
@@ -3050,6 +3182,35 @@ mod tests {
                 c.change(|chat| chat.disabled = false);
             };
             assert!(sent(disable, composes).is_empty());
+        }
+    }
+
+    /// Its answer to what was typed in front of the paste is no other draft.
+    #[test]
+    fn a_submit_outlives_an_app_that_rewrites_the_text() {
+        for burst in [false, true] {
+            let mut c = Composing::open();
+            c.change(|chat| chat.capitals = true);
+            if burst {
+                c.in_window(|editor, window, cx| {
+                    use gpui::InputHandler as _;
+                    Input(editor.clone()).replace_text_in_range(None, "a", window, cx);
+                    for key in [PASTE, "enter"] {
+                        let keystroke = Keystroke::parse(key).expect("keystroke");
+                        let event = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+                        on_key(editor)(&event, window, cx);
+                    }
+                    Input(editor.clone()).replace_text_in_range(None, "b", window, cx);
+                });
+            } else {
+                c.insert("a");
+                c.key(PASTE, false);
+                c.key("enter", false);
+                c.insert("b");
+            }
+            c.answer(0, some_files(1));
+            let left = c.chat(|chat| (chat.sent.clone(), chat.draft.text.to_string()));
+            assert_eq!(left, (vec![("A".to_owned(), 1)], "B".to_owned()), "in a burst: {burst}");
         }
     }
 
@@ -3198,7 +3359,13 @@ mod tests {
                     model.act(step);
                 };
                 let letter = char::from(b'a' + (step % 26) as u8).to_string();
-                match below(13) {
+                let kind = below(13);
+                // What the app does by itself is not in a burst: it has no order among the keys.
+                c.hurry = below(2) == 0 && kind < 9;
+                if kind >= 9 {
+                    c.settle();
+                }
+                match kind {
                     0..=2 if !model.disabled && !composing => {
                         c.insert(&letter);
                         act(Step::Text(letter), &mut model);
@@ -3271,6 +3438,10 @@ mod tests {
                     }
                     _ => continue,
                 }
+                if c.hurry {
+                    continue;
+                }
+                c.settle();
                 let sent = c.chat(|chat| chat.sent.clone());
                 assert_eq!(sent, model.sent, "seed {seed}: {log:#?}");
                 assert_eq!(c.reads.0.borrow().len(), waiting.len(), "seed {seed}: {log:#?}");

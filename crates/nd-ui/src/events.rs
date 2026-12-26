@@ -112,6 +112,11 @@ impl Emit {
         self.node
     }
 
+    /// Whether the app has been given every event there was.
+    pub fn is_heard(&self) -> bool {
+        self.queue.is_empty()
+    }
+
     pub fn programmatic<R>(&self, f: impl FnOnce() -> R) -> R {
         self.queue.programmatic(f)
     }

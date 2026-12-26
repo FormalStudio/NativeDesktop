@@ -26,6 +26,10 @@ struct Texts {
     submits: Vec<String>,
     upper: SharedString,
     upper_changes: u32,
+    late: SharedString,
+    /// The edits of `late` the app has not answered.
+    owed: Vec<SharedString>,
+    digits: SharedString,
     pass: SharedString,
     icons: Vec<IconEdge>,
     off: bool,
@@ -63,6 +67,19 @@ impl Render for Texts {
                     this.upper = e.text.to_uppercase().into();
                     this.upper_changes += 1;
                     cx.notify();
+                },
+            )))
+            .child(
+                text_field("late")
+                    .text(self.late.clone())
+                    .on_change(cx.listener(|this, e: &TextChanged, _, _| this.owed.push(e.text.clone()))),
+            )
+            .child(text_field("digits").text(self.digits.clone()).on_change(cx.listener(
+                |this, e: &TextChanged, _, cx| {
+                    if e.text.chars().all(|c| c.is_ascii_digit()) {
+                        this.digits = e.text.clone();
+                        cx.notify();
+                    }
                 },
             )))
             .child(
@@ -139,6 +156,9 @@ pub fn run(rig: &Rig, c: &mut Checks) {
             submits: Vec::new(),
             upper: SharedString::default(),
             upper_changes: 0,
+            late: "".into(),
+            owed: Vec::new(),
+            digits: "".into(),
             pass: SharedString::default(),
             icons: Vec::new(),
             off: true,
@@ -300,6 +320,45 @@ pub fn run(rig: &Rig, c: &mut Checks) {
     c.check(rig.read(&w, |v| v.upper == "ABC" && v.upper_changes == 1), "handler rewrite emits once");
     c.check(upper.stringValue().to_string() == "ABC", "handler rewrite reaches the field");
 
+    // An app that answers an edit when the user has typed on, and one that leaves its text as it was.
+    let late = field(rig, id, "late");
+    let editor = editor_of(&content, &late);
+    let give = |text: &'static str| {
+        rig.update(&w, |v, cx| {
+            v.late = text.into();
+            cx.notify();
+        });
+        rig.pump();
+    };
+    for (typed, answer, shown) in
+        [("a", None, "a"), ("b", None, "ab"), ("c", Some("a"), "abc"), ("d", Some("abc"), "abcd")]
+    {
+        insert(&editor, typed);
+        rig.pump();
+        if let Some(answer) = answer {
+            give(answer);
+        }
+        let text = late.stringValue().to_string();
+        c.check(text == shown, &format!("typed {typed}, answered {answer:?}: {text}"));
+    }
+    give("abcd");
+    insert(&editor, "yo");
+    rig.pump();
+    give("");
+    rig.pump();
+    let text = late.stringValue().to_string();
+    c.check(text == "yo", &format!("emptied late, what was typed since stays ({text})"));
+    c.check(rig.read(&w, |v| v.owed.last().is_some_and(|t| t == "yo")), "and the app hears it");
+    let digits = field(rig, id, "digits");
+    let editor = editor_of(&content, &digits);
+    for typed in ["1", "x", "2"] {
+        insert(&editor, typed);
+        rig.pump();
+        rig.pump();
+    }
+    let text = digits.stringValue().to_string();
+    c.check(text == "12" && rig.read(&w, |v| v.digits == "12"), &format!("a refused letter goes ({text})"));
+
     // Automation.
     let r = rig.perform(id, "name", SemanticAction::SetValue("Grace".into()));
     c.check(r.is_ok() && rig.read(&w, |v| v.name == "Grace"), "SetValue reaches the app");
@@ -329,7 +388,7 @@ pub fn run(rig: &Rig, c: &mut Checks) {
     rig.pump();
     rig.pump();
     let landed = name.stringValue().to_string();
-    c.check(landed == "Reset", &format!("app write lands when composition ends ({landed})"));
+    c.check(landed == "Resetか", &format!("app write lands when composition ends, under what was composed ({landed})"));
 
     // Text area.
     w.window.makeFirstResponder(Some(&notes));
@@ -380,7 +439,7 @@ pub fn run(rig: &Rig, c: &mut Checks) {
     // Semantic tree.
     let node = rig.node(id, "name").expect("name node");
     c.check(node.role == Role::TextField, "text field role");
-    c.check(node.value.as_deref() == Some("Reset"), &format!("text field value ({:?})", node.value));
+    c.check(node.value.as_deref() == Some("Resetか"), &format!("text field value ({:?})", node.value));
     c.check(node.placeholder.as_deref() == Some("Name"), "text field placeholder");
     c.check(rig.node(id, "search").is_some_and(|n| n.role == Role::SearchBox), "search field role");
     c.check(rig.node(id, "notes").is_some_and(|n| n.role == Role::TextArea), "text area role");

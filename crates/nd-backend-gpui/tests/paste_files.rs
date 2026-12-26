@@ -175,12 +175,10 @@ impl Bench {
         self.input(keys.iter().map(|key| SyntheticInput::Key(Keystroke::parse(key).expect("a key"))));
     }
 
-    /// One at a time: the app's answer to a key can come between two that are posted together.
     async fn type_in(&self, text: &'static str) {
-        for (at, _) in text.char_indices() {
-            self.keys(&[&text[at..=at]]);
-            until(&self.cx, "the letter", || self.text() == text[..=at]).await;
-        }
+        let letters: Vec<_> = text.char_indices().map(|(at, c)| &text[at..at + c.len_utf8()]).collect();
+        self.keys(&letters);
+        until(&self.cx, "the letters", || self.text() == text).await;
     }
 
     /// Presses and lets go of a key on the compositor's keyboard, where the input method sees it.
