@@ -102,7 +102,7 @@ It runs only with `ND_WEB_GOLDEN=1` (`just web-test` sets it). For more, see
 
 - `webview()` isn't available. The iframe host waits on the native surface seam from the overlays
   work, and CEF is desktop only.
-- Image URLs fail on the web until fetch support lands there.
+- An image from another host needs that host to allow it with CORS headers.
 - Diagnostics are only the console panic hook. There's no flight recorder, no bundles, and no
   crash helper. `nd::report_issue` returns `None`.
 - Updates and theme watchers are compiled out, so you update a web app by redeploying it.

@@ -73,11 +73,17 @@ async fn call(
             .destination(BUS)?
             .interface(BUS)
     };
-    // The portal starts with the first call.
-    let start = to_bus("StartServiceByName")?.build(&(PORTAL, 0u32))?;
-    answer(connection, start, BUS).await?;
     let owner = to_bus("GetNameOwner")?.build(&PORTAL)?;
-    let owner = answer(connection, owner, BUS).await?;
+    let owner = match answer(connection, owner, BUS).await {
+        // The portal starts with the first call. One that runs without a service file cannot be started.
+        Err(zbus::Error::MethodError(..)) => {
+            let start = to_bus("StartServiceByName")?.build(&(PORTAL, 0u32))?;
+            answer(connection, start, BUS).await?;
+            let again = to_bus("GetNameOwner")?.build(&PORTAL)?;
+            answer(connection, again, BUS).await?
+        }
+        owner => owner?,
+    };
     let owner: String = owner.body().deserialize()?;
     let call = Message::method_call(PORTAL_PATH, method)?
         .destination(owner.as_str())?

@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 use forging_bus::{ForgingBus, STRANGER, bus_answers, member, returns, signal, wants_answer};
 use futures_executor::block_on;
 use nd_system::{
-    Activity, ActivityId, ActivityKind, ActivityReach, Events, Notification, NotificationId, System, SystemEvent,
+    Activity, ActivityEnd, ActivityId, ActivityKind, ActivityReach, Events, Notification, NotificationId, System,
+    SystemEvent,
 };
 use zbus::message::Message;
-use zbus::zvariant::ObjectPath;
+use zbus::zvariant::{ObjectPath, Structure};
 
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const JOBS: &str = "org.kde.JobViewServer";
@@ -110,4 +111,33 @@ fn a_stranger_that_answers_for_a_server_changes_nothing() {
     block_on(activities.set(copy())).unwrap();
     assert_eq!(next_event(&mut events), action("cancel"));
     assert_eq!(updated.lock().unwrap()[0], "/real");
+    block_on(activities.end(ActivityId("a".into()), ActivityEnd::Cancelled)).unwrap();
+
+    // A server that reads markup gets every body escaped, and one that does not gets it as it is.
+    let raw = "<a href='http://x'>file</a> & co";
+    let escaped = "&lt;a href='http://x'&gt;file&lt;/a&gt; &amp; co";
+    for (capability, expected) in [("body-markup", escaped), ("body", raw)] {
+        let bodies: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (log, answers) = (bodies.clone(), notifies(true));
+        bus.restart(move |call| match member(call).as_str() {
+            "GetCapabilities" => vec![returns(call, SERVER, &vec![capability, "x-dwerg-live-1"])],
+            "Notify" => {
+                let body = call.body();
+                let body: Structure = body.deserialize().unwrap();
+                log.lock().unwrap().push(String::try_from(body.fields()[4].try_clone().unwrap()).unwrap());
+                answers(call)
+            }
+            _ => answers(call),
+        });
+        let started = Instant::now();
+        // The question is what connects it again.
+        while block_on(activities.reach()).unwrap() != ActivityReach::Live || bus.connected() == 0 {
+            assert!(started.elapsed() < Duration::from_secs(10), "no live activities");
+        }
+        block_on(activities.set(Activity { detail: Some(raw.into()), ..copy() })).unwrap();
+        block_on(activities.end(ActivityId("a".into()), ActivityEnd::Done(Notification::new("Copied").body(raw))))
+            .unwrap();
+        block_on(sys.notifications().show(Notification::new("Hello").body(raw))).unwrap();
+        assert_eq!(*bodies.lock().unwrap(), [expected; 3], "{capability}: an activity, its end and a notification");
+    }
 }

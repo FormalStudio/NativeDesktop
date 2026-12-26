@@ -32,7 +32,9 @@ emojis = "0.9.0"
 unicode-segmentation = "1.13.3"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-ureq = "3.4"
+# The download's meter is a `ureq::unversioned` transport, which a minor release may change. Before
+# 3.5.2 the limit on a body is on its packed size.
+ureq = ">=3.5.2, <3.7"
 # Pure-Rust HEIC (iPhone photos); the system libheif and ffmpeg on many distros carry no HEVC.
 heic-rs = "0.1.5"
 tracing = "0.1.44"
@@ -43,7 +45,7 @@ js-sys = "0.3.106"
 heic-rs = { version = "0.1.5", default-features = false, features = ["std"] }
 wasm-bindgen = "0.2.129"
 wasm-bindgen-futures = "0.4.79"
-web-sys = { version = "0.3.106", features = ["Window", "Response"] }
+web-sys = { version = "0.3.106", features = ["AbortController", "AbortSignal", "ReadableStream", "ReadableStreamDefaultReader", "Location", "RequestInit", "Response", "Url", "Window"] }
 
 [dev-dependencies]
 nd-ui = { workspace = true, features = ["test-support"] }

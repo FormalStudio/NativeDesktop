@@ -47,7 +47,7 @@ fn pipeline(fetch: impl Fn(&str) -> Result<Vec<u8>, FetchError> + Send + Sync + 
         animation_budget: 48 << 20,
         disk_dir: None,
         workers: 2,
-        fetch: Arc::new(fetch),
+        fetch: Arc::new(move |url, _| fetch(url)),
     })
 }
 
@@ -203,7 +203,7 @@ fn downloads_land_on_disk_and_a_new_process_reads_them_back() {
         ImagePipeline::new(PipelineConfig {
             disk_dir: Some(dir.path().to_owned()),
             workers: 1,
-            fetch: Arc::new(move |_| {
+            fetch: Arc::new(move |_, _| {
                 fetches.fetch_add(1, Ordering::SeqCst);
                 Ok(png(20, 10))
             }),
@@ -309,7 +309,7 @@ fn memory_evicts_least_recent_but_never_what_was_just_shown() {
         memory_budget: 2 * 32 * 32 * 4,
         disk_dir: None,
         workers: 1,
-        fetch: Arc::new(|_| Err(FetchError::Refused("no".into()))),
+        fetch: Arc::new(|_, _| Err(FetchError::Refused("no".into()))),
         ..PipelineConfig::default()
     });
     let req = |k: &str| DecodeRequest {

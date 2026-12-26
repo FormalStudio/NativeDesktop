@@ -1,5 +1,5 @@
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/file_transfer.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/file_transfer.rs
-index 7fa21e09e7..1782fc66e4 100644
+index 7fa21e09e7..c7fd88a18c 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/file_transfer.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/file_transfer.rs
 @@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
@@ -49,7 +49,7 @@ index 7fa21e09e7..1782fc66e4 100644
      static CONNECTION: OnceLock<Connection> = OnceLock::new();
      if let Some(connection) = CONNECTION.get() {
          return Ok(connection);
-@@ -46,14 +59,52 @@ async fn connection() -> ashpd::zbus::Result<&'static Connection> {
+@@ -46,14 +59,58 @@ async fn connection() -> ashpd::zbus::Result<&'static Connection> {
      Ok(CONNECTION.get_or_init(|| connection))
  }
  
@@ -75,11 +75,17 @@ index 7fa21e09e7..1782fc66e4 100644
 +            .destination(BUS)?
 +            .interface(BUS)
 +    };
-+    // The portal starts with the first call.
-+    let start = to_bus("StartServiceByName")?.build(&(PORTAL, 0u32))?;
-+    answer(connection, start, BUS).await?;
 +    let owner = to_bus("GetNameOwner")?.build(&PORTAL)?;
-+    let owner = answer(connection, owner, BUS).await?;
++    let owner = match answer(connection, owner, BUS).await {
++        // The portal starts with the first call. One that runs without a service file cannot be started.
++        Err(zbus::Error::MethodError(..)) => {
++            let start = to_bus("StartServiceByName")?.build(&(PORTAL, 0u32))?;
++            answer(connection, start, BUS).await?;
++            let again = to_bus("GetNameOwner")?.build(&PORTAL)?;
++            answer(connection, again, BUS).await?
++        }
++        owner => owner?,
++    };
 +    let owner: String = owner.body().deserialize()?;
 +    let call = Message::method_call(PORTAL_PATH, method)?
 +        .destination(owner.as_str())?
@@ -110,7 +116,7 @@ index 7fa21e09e7..1782fc66e4 100644
  }
  
  /// The portal turns the whole transfer down when it is asked to let the receiver write a file this
-@@ -65,7 +116,6 @@ fn writable(path: &Path) -> bool {
+@@ -65,7 +122,6 @@ fn writable(path: &Path) -> bool {
  
  /// Registers `paths` with the portal and returns the key for them.
  pub(crate) async fn register(paths: Vec<PathBuf>) -> anyhow::Result<String> {
@@ -118,7 +124,7 @@ index 7fa21e09e7..1782fc66e4 100644
      let options = HashMap::from_iter([
          (
              "writable",
-@@ -73,7 +123,8 @@ pub(crate) async fn register(paths: Vec<PathBuf>) -> anyhow::Result<String> {
+@@ -73,7 +129,8 @@ pub(crate) async fn register(paths: Vec<PathBuf>) -> anyhow::Result<String> {
          ),
          ("autostop", Value::from(true)),
      ]);
@@ -128,7 +134,7 @@ index 7fa21e09e7..1782fc66e4 100644
      let none = HashMap::<&str, Value>::default();
      for paths in paths.chunks(FILES_PER_CALL) {
          let files = paths
-@@ -86,9 +137,7 @@ pub(crate) async fn register(paths: Vec<PathBuf>) -> anyhow::Result<String> {
+@@ -86,9 +143,7 @@ pub(crate) async fn register(paths: Vec<PathBuf>) -> anyhow::Result<String> {
                  Ok(Fd::from(OwnedFd::from(file)))
              })
              .collect::<std::io::Result<Vec<_>>>()?;
@@ -139,7 +145,7 @@ index 7fa21e09e7..1782fc66e4 100644
      }
      Ok(key)
  }
-@@ -96,6 +145,7 @@ pub(crate) async fn register(paths: Vec<PathBuf>) -> anyhow::Result<String> {
+@@ -96,6 +151,7 @@ pub(crate) async fn register(paths: Vec<PathBuf>) -> anyhow::Result<String> {
  /// The paths another app registered under `key`.
  pub(crate) async fn retrieve(key: &str) -> anyhow::Result<Vec<PathBuf>> {
      let none = HashMap::<&str, Value>::default();
