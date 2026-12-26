@@ -72,9 +72,9 @@ pub enum Feature {
     MediaSession,
     /// Audio playback with a spectrum (`nd::system`).
     Audio,
-    /// List rows dragged out of the app's windows carry files to other apps
-    /// (`List::drag_out_files`). Linux sessions under Wayland only: GPUI starts no outbound drag
-    /// on X11, and the AppKit and Windows lists have no row drags yet.
+    /// List rows and elements dragged out of the app's windows carry files to other apps
+    /// (`List::drag_out_files`, `Div::drag_out_files`). Linux sessions under Wayland only: GPUI starts no outbound drag
+    /// on X11, and the AppKit and Windows backends drag nothing out yet.
     DragFilesOut,
     /// The window's toolbar shows the window's title itself (macOS's unified toolbar), so an
     /// app leaves its own title or location out of the toolbar there.

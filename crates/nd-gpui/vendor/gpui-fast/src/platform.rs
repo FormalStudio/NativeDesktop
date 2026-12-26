@@ -1370,6 +1370,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn activate(&self);
     /// Requests that the operating system draw attention to this window.
     fn request_attention(&self) {}
+    /// See [`Window::hand_over`].
+    fn hand_over(&self) -> futures::future::BoxFuture<'static, WindowHandover> {
+        Box::pin(async { WindowHandover::default() })
+    }
     fn is_active(&self) -> bool;
     /// The current [`WindowVisibility`]. Read once when the window is created;
     /// afterwards changes arrive through [`Self::on_visibility_change`].
@@ -2757,6 +2761,11 @@ pub struct WindowOptions {
     /// windows: a file chooser over the app that asked for it.
     pub foreign_parent: Option<ForeignParent>,
 
+    /// The token another process got for the window it asks for, as
+    /// [`WindowHandover::activation_token`] is one: the window opens with the focus that process
+    /// may give away. Only Wayland reads it.
+    pub activation_token: Option<String>,
+
     /// The app's own window that a [`WindowKind::Floating`] or [`WindowKind::Dialog`] window is a
     /// child of, in place of the focused one (Linux). On Windows it owns a floating window.
     pub parent: Option<AnyWindowHandle>,
@@ -2853,6 +2862,9 @@ pub struct WindowParams {
 
     #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
     pub foreign_parent: Option<ForeignParent>,
+
+    #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
+    pub activation_token: Option<String>,
 
     #[cfg_attr(
         not(any(target_os = "linux", target_os = "freebsd", target_os = "windows")),
@@ -2955,6 +2967,7 @@ impl Default for WindowOptions {
             show: true,
             kind: WindowKind::Normal,
             foreign_parent: None,
+            activation_token: None,
             parent: None,
             is_movable: true,
             app_owns_titlebar_drag: false,
@@ -3013,6 +3026,36 @@ impl ForeignParent {
             .filter(|id| *id != 0)
             .map(Self::X11)
     }
+
+    /// The form [`from_portal`](Self::from_portal) reads.
+    pub fn to_portal(&self) -> String {
+        match self {
+            Self::Wayland(handle) => format!("wayland:{handle}"),
+            Self::X11(xid) => format!("x11:{xid:x}"),
+        }
+    }
+}
+
+/// What another process needs to open a window over one of this app's; see
+/// [`Window::hand_over`].
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct WindowHandover {
+    /// The window, for the other process's [`WindowOptions::foreign_parent`]. It holds until the
+    /// window closes.
+    pub parent: Option<ForeignParent>,
+    /// The right to take the focus from the last key or button pressed in this app, for
+    /// [`WindowOptions::activation_token`]. It works once.
+    pub activation_token: Option<String>,
+}
+
+impl std::fmt::Debug for WindowHandover {
+    /// Leaves out the token: who has it can take the focus.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowHandover")
+            .field("parent", &self.parent)
+            .field("activation_token", &self.activation_token.as_ref().map(|_| ".."))
+            .finish()
+    }
 }
 
 #[cfg(test)]
@@ -3033,6 +3076,12 @@ mod foreign_parent_tests {
             ForeignParent::from_portal("x11:0x3c00007"),
             Some(ForeignParent::X11(0x3c00007))
         );
+        for portal in ["wayland:5f1e-aa", "x11:3c00007"] {
+            assert_eq!(
+                ForeignParent::from_portal(portal).map(|parent| parent.to_portal()),
+                Some(portal.into())
+            );
+        }
         for none in ["", "wayland:", "x11:", "x11:0", "x11:zz", "mir:1"] {
             assert_eq!(ForeignParent::from_portal(none), None, "{none:?}");
         }

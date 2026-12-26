@@ -15,9 +15,9 @@ use nd_core::time::Instant;
 use nd_core::{NodeId, Point, Rect, WindowId};
 use nd_gpui::gpui::prelude::FluentBuilder as _;
 use nd_gpui::gpui::{
-    self, AnyElement, App, Bounds, ContentMask, Decorations, ElementId, FontFeatures, FontWeight, GlobalElementId,
-    Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Refineable, StatefulInteractiveElement, StyleRefinement, Styled, WindowControlArea, div, px,
+    self, AnyElement, App, AppContext as _, Bounds, ContentMask, Decorations, ElementId, FontFeatures, FontWeight,
+    GlobalElementId, Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Refineable, StatefulInteractiveElement, StyleRefinement, Styled, WindowControlArea, div, px,
 };
 use nd_theme::color::{over, with_alpha};
 use nd_theme::{Ground, Preset, Theme, ThemeRefinement, ThemeRegistry};
@@ -1639,7 +1639,8 @@ impl<'a> Build<'a> {
             if props.tracks_hover {
                 let emit = self.backend.state.borrow().events.emitter(id);
                 let wake = self.wake.clone();
-                return describe(d.id(ElementId::NamedInteger("hover".into(), id.0)))
+                return self
+                    .files_out(describe(d.id(ElementId::NamedInteger("hover".into(), id.0))), id, props)
                     .on_hover(move |hovered: &bool, _, cx| {
                         emit.emit(nd_ui::HoverChanged { hovered: *hovered });
                         wake(cx);
@@ -1647,8 +1648,9 @@ impl<'a> Build<'a> {
                     .children(children)
                     .into_any_element();
             }
-            if semantics.is_some() {
-                return describe(d.id(ElementId::Integer(id.0))).children(children).into_any_element();
+            if semantics.is_some() || !props.files_out.is_empty() {
+                let d = describe(d.id(ElementId::Integer(id.0)));
+                return self.files_out(d, id, props).children(children).into_any_element();
             }
             return d.children(children).into_any_element();
         }
@@ -1675,6 +1677,32 @@ impl<'a> Build<'a> {
         .on_scroll(pan_title_bar)
         .children(children)
         .into_any_element()
+    }
+
+    /// `d`, whose drag carries its files once it leaves the window (`Div::drag_out_files`).
+    fn files_out(&self, d: gpui::Stateful<gpui::Div>, id: NodeId, props: &DivProps) -> gpui::Stateful<gpui::Div> {
+        let (files, moves) = (&props.files_out, props.files_move_out);
+        if files.is_empty() || self.ghost {
+            return d;
+        }
+        let (handed, over) = (self.backend.files_handed.clone(), self.window_id);
+        let (bounds, grab) = (self.backend.bounds.clone(), Rc::new(Cell::new(gpui::Point::default())));
+        let held = grab.clone();
+        d.on_drag(files.to_vec(), move |_, at, _, cx| {
+            held.set(at);
+            cx.new(|_| gpui::Empty)
+        })
+        .external_drag_payload(move |files: &Vec<std::path::PathBuf>, window, _| {
+            let at = bounds.borrow().get(&id).map(|r| {
+                let (origin, size) = (r.origin, r.size);
+                Bounds::new(gpui::point(px(origin.x), px(origin.y)), gpui::size(px(size.width), px(size.height)))
+            });
+            let picture = at.and_then(|at| crate::row_picture::small(at, grab.get(), window));
+            let entries = files.iter().map(|path| (path.clone(), path.is_dir()));
+            let carried = gpui::FileDragPaths::new(entries).with_picture(picture).with_moves(moves);
+            *handed.borrow_mut() = Some((over, crate::host::file_item(files, 0)));
+            Some(gpui::ExternalDragPayload::Files(carried))
+        })
     }
 
     /// Reports the div's laid-out size (`nd_ui::Resized`) when it changes, from a canvas filling

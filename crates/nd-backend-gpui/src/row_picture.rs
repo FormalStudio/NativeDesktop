@@ -1,6 +1,6 @@
 //! The card rows dragged out of a list carry: the pressed row as the window last drew it, on
 //! sheets when there are more. The window draws it while the pointer is inside, and the platform
-//! gets the same pixels when the drag leaves.
+//! gets the same pixels when the drag leaves. And the picture of any other element dragged out.
 
 use std::sync::Arc;
 
@@ -45,6 +45,27 @@ impl RowPicture {
     pub fn outside(&self, grab: Point<Pixels>) -> gpui::DragPicture {
         gpui::DragPicture { rgba: self.rgba.clone(), pixels: self.pixels, size: self.size, grab }
     }
+}
+
+/// The longest side of the picture of one thing dragged out of the window.
+const LONGEST: f32 = 192.;
+
+/// The part `of` of `window` made small, for the platform's drag, held where `grab` was in it.
+pub(crate) fn small(of: Bounds<Pixels>, grab: Point<Pixels>, window: &Window) -> Option<gpui::DragPicture> {
+    let of = of.intersect(&Bounds::new(Point::default(), window.viewport_size()));
+    let (pixels, rgba) = window.read_pixels(of).ok()?;
+    let [width, height] = [pixels.width, pixels.height].map(u32::from);
+    let read = image::RgbaImage::from_raw(width, height, rgba)?;
+    let longest = of.size.width.max(of.size.height).as_f32();
+    let part = (LONGEST / longest).min(1.);
+    let scaled = |side: u32| ((side as f32 * part).round() as u32).max(1);
+    let small = image::imageops::thumbnail(&read, scaled(width), scaled(height));
+    Some(gpui::DragPicture {
+        pixels: size(DevicePixels::from(small.width()), DevicePixels::from(small.height())),
+        rgba: small.into_raw().into(),
+        size: size(of.size.width * part, of.size.height * part),
+        grab: gpui::point(grab.x * part, grab.y * part),
+    })
 }
 
 /// The colours of the card.

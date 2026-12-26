@@ -45,7 +45,7 @@ objc2-image-io = "0.3.2"
 objc2-media-player = "0.3.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-notify-rust = "4.18.2"
+nd-dbus.workspace = true
 ksni = { version = "0.3.6", default-features = false, features = ["blocking", "async-io"] }
 mpris-server = "0.10.0"
 libloading = "0.8.9"
@@ -53,6 +53,7 @@ png = "0.17"
 nd-icons.workspace = true
 image = { version = "0.25", default-features = false, features = ["gif", "webp", "png", "jpeg"] }
 resvg = { version = "0.46", default-features = false }
+async-io = "2.6"
 zbus = "5.19"
 
 [target.'cfg(windows)'.dependencies]
@@ -94,3 +95,7 @@ harness = false
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 ndshell.workspace = true
+
+# tests/linux_forged_*.rs play a session bus.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5.19", features = ["bus-impl"] }

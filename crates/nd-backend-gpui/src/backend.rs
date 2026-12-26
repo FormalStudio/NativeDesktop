@@ -156,6 +156,9 @@ pub struct GpuiBackend {
     deferred: Rc<RefCell<Vec<Deferred>>>,
     /// An outside file drag, carried as an nd drag session.
     pub(crate) external_drag: Rc<RefCell<ExternalDrag>>,
+    /// The window whose press the platform's drag has taken over, and the files that carries
+    /// (`Div::drag_out_files`).
+    pub(crate) files_handed: Rc<RefCell<Option<(WindowId, nd_ui::DragItem)>>>,
     /// Where files were let go that the platform has not named yet.
     pub(crate) held_at: Rc<Cell<Option<(WindowId, nd_core::Point)>>>,
     /// How many things of the drag from outside have no path.
@@ -271,6 +274,7 @@ impl GpuiBackend {
             deferred: Rc::default(),
             pickers: Rc::default(),
             external_drag: Rc::default(),
+            files_handed: Rc::default(),
             held_at: Rc::default(),
             files_left_out: Rc::default(),
             settled_drops: Rc::default(),
@@ -378,6 +382,22 @@ impl GpuiBackend {
             backend.defer(move |app| done(text, app));
         })
         .detach();
+    }
+
+    /// What another program needs to open a window over `window` and give it the focus, asked of
+    /// the display server on the next turn. Empty for a window that is not there. Call it while
+    /// the key or press that wants the other window is handled.
+    pub fn hand_over(&self, window: WindowId) -> impl Future<Output = gpui::WindowHandover> + Send + use<> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        if let (Some(app), Some(handle)) = (self.async_app(), self.window_handle(window)) {
+            app.spawn(async move |cx| {
+                if let Ok(handover) = handle.update(cx, |_, window, _| window.hand_over()) {
+                    let _ = tx.send(handover.await);
+                }
+            })
+            .detach();
+        }
+        async move { rx.await.unwrap_or_default() }
     }
 
     /// Schedules the host's pump, which delivers the events nodes queued, from outside a GPUI

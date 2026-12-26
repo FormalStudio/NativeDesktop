@@ -1,0 +1,47 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/interactive.rs b/crates/nd-gpui/vendor/gpui-fast/src/interactive.rs
+index 2a2b4b3cb7..46f0cfae5c 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/interactive.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/interactive.rs
+@@ -785,6 +785,7 @@ pub enum ExternalDragPayload {
+ pub struct FileDragPaths {
+     entries: SmallVec<[(PathBuf, bool); 2]>,
+     picture: Option<DragPicture>,
++    allows_moves: bool,
+ }
+ 
+ /// What follows the pointer during a native drag, on platforms that leave drawing it to the
+@@ -807,9 +808,21 @@ impl FileDragPaths {
+         Self {
+             entries: entries.into_iter().collect(),
+             picture: None,
++            allows_moves: false,
+         }
+     }
+ 
++    /// Lets a target take the files away from where they are. Without this it can only copy them.
++    pub fn with_moves(mut self, allows: bool) -> Self {
++        self.allows_moves = allows;
++        self
++    }
++
++    /// Whether a target may move the files.
++    pub fn allows_moves(&self) -> bool {
++        self.allows_moves
++    }
++
+     /// Sets what follows the pointer once the platform has the drag.
+     pub fn with_picture(mut self, picture: Option<DragPicture>) -> Self {
+         self.picture = picture;
+diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
+index 24afc52b6a..3dd916a8f3 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/client.rs
+@@ -1184,7 +1184,7 @@ impl WaylandClientStatePtr {
+             source.offer(mime_type.to_string());
+         }
+         // wlroots leaves the keys to the source, and takes its actions only ahead of the drag.
+-        source.set_actions(if state.modifiers.control {
++        source.set_actions(if state.modifiers.control || !paths.allows_moves() {
+             DndAction::Copy
+         } else {
+             DndAction::Copy | DndAction::Move
