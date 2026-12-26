@@ -91,6 +91,8 @@ pub(crate) struct State {
     /// Windows whose retained tree changed since GPUI last drew them.
     pub dirty: BTreeSet<WindowId>,
     pub app: Option<AsyncApp>,
+    #[cfg(target_os = "linux")]
+    pub initial_smoothing: Option<gpui::FontSmoothing>,
     pub wake: Option<Wake>,
     /// Synthetic input waiting for the host's next pump, which dispatches it with the app free.
     pending: Vec<(WindowId, gpui::PlatformInput)>,
@@ -263,6 +265,8 @@ impl GpuiBackend {
                 events: EventQueue::default(),
                 dirty: BTreeSet::new(),
                 app: None,
+                #[cfg(target_os = "linux")]
+                initial_smoothing: None,
                 wake: None,
                 pending: Vec::new(),
                 menus: HashMap::new(),
@@ -451,6 +455,16 @@ impl GpuiBackend {
         let mut state = self.state.borrow_mut();
         state.app = Some(app);
         state.wake = Some(wake);
+    }
+
+    /// Also accepts a choice made during startup, before GPUI attaches to the backend.
+    #[cfg(target_os = "linux")]
+    pub fn set_font_smoothing(&self, mode: gpui::FontSmoothing) {
+        if let Some(app) = self.async_app() {
+            app.spawn(async move |cx| cx.update(|cx| cx.set_font_smoothing(mode))).detach();
+        } else {
+            self.state.borrow_mut().initial_smoothing = Some(mode);
+        }
     }
 
     /// The theme registry the windows paint from. Every window redraws.

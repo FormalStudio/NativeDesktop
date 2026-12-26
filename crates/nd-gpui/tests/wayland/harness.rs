@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use nd_gpui::gpui::{App, AsyncApp, QuitMode};
 
-use crate::compositor::{Compositor, Shell};
+use super::compositor::{Compositor, Shell};
 
 /// Runs `test` in a process of its own, as an application has one connection, named by the
 /// environment, and one main thread.
@@ -23,7 +23,7 @@ pub fn alone(name: &str, test: impl FnOnce(Compositor)) {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&text));
         return;
     }
-    let (compositor, socket) = Compositor::start(Shell { subsurfaces: cfg!(feature = "fast"), ..Shell::default() });
+    let (compositor, socket) = Compositor::start(Shell { subsurfaces: nd_gpui::FAST, ..Shell::default() });
     let socket = std::os::fd::IntoRawFd::into_raw_fd(socket);
     // SAFETY: the process runs this one test, and nothing reads the environment beside it.
     unsafe {

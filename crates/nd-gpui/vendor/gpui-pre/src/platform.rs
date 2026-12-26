@@ -1682,6 +1682,9 @@ pub trait PlatformTextSystem: Send + Sync {
     fn set_missing_glyph_sink(&self, _sink: Option<Arc<dyn MissingGlyphSink>>) {}
     /// Follows the desktop's text rendering settings. Font ids resolved before stay as they were.
     fn set_font_rendering(&self, _rendering: FontRendering) {}
+    /// Change outline rendering without changing font selection or shaping.
+    #[cfg(target_os = "linux")]
+    fn set_font_smoothing(&self, _mode: crate::FontSmoothing) {}
     /// Get all available font names.
     fn all_font_names(&self) -> Vec<String>;
     /// Get the font ID for a font descriptor.
@@ -1707,6 +1710,14 @@ pub trait PlatformTextSystem: Send + Sync {
     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId>;
     /// Get raster bounds for a glyph.
     fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>>;
+    /// The coverage curve belongs to the rasterized mask. Even one font can
+    /// have both scalable outlines and embedded bitmaps at a particular size.
+    fn glyph_raster_info(
+        &self,
+        params: &RenderGlyphParams,
+    ) -> Result<(Bounds<DevicePixels>, crate::FontSmoothing)> {
+        Ok((self.glyph_raster_bounds(params)?, crate::FontSmoothing::Standard))
+    }
     /// Rasterize a glyph.
     fn rasterize_glyph(
         &self,
@@ -2276,6 +2287,17 @@ impl PlatformInputHandler {
             .ok();
     }
 
+    /// See [`InputHandler::replace_surrounding_text`].
+    #[allow(dead_code)]
+    pub fn replace_surrounding_text(&mut self, before: usize, after: usize, text: Option<&str>) {
+        self.cx
+            .update(|window, cx| {
+                self.handler
+                    .replace_surrounding_text(before, after, text, window, cx)
+            })
+            .ok();
+    }
+
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn unmark_text(&mut self) {
         self.cx
@@ -2471,6 +2493,20 @@ pub struct UTF16Selection {
     pub reversed: bool,
 }
 
+/// How many UTF-16 units the first characters take that fill this many bytes of UTF-8. A character
+/// that is cut in half stays.
+fn utf16_len_of_bytes(chars: impl Iterator<Item = char>, bytes: usize) -> usize {
+    let mut left = bytes;
+    chars
+        .take_while(|char| {
+            let fits = char.len_utf8() <= left;
+            left = left.saturating_sub(char.len_utf8());
+            fits
+        })
+        .map(char::len_utf16)
+        .sum()
+}
+
 /// GPUI's interface for native text input, IME composition, and selection.
 /// Platform backends translate their native text protocols into these operations.
 ///
@@ -2535,6 +2571,61 @@ pub trait InputHandler: 'static {
     /// Remove the IME 'composing' state from the document
     /// Corresponds to [unmarkText()](https://developer.apple.com/documentation/appkit/nstextinputclient/1438239-unmarktext)
     fn unmark_text(&mut self, window: &mut Window, cx: &mut App);
+
+    /// Replace the composed text, or else the selection, with `text`, along with this many bytes
+    /// of UTF-8 on each side of it. It is one edit. Without a text the selection stays, and only
+    /// what is around it goes. A character that is cut in half stays.
+    ///
+    /// Corresponds to `delete_surrounding_text` and `commit_string` of Wayland's text-input-v3.
+    ///
+    /// The default needs [`Self::text_for_range`] to count in, and [`Self::set_selected_text_range`]
+    /// to keep a selection.
+    fn replace_surrounding_text(
+        &mut self,
+        before: usize,
+        after: usize,
+        text: Option<&str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let marked = self.marked_text_range(window, cx);
+        let composed = marked.is_some();
+        let selected = marked.or_else(|| {
+            self.selected_text_range(false, window, cx)
+                .map(|selection| selection.range)
+        });
+        let Some(inner) = selected else {
+            if let Some(text) = text {
+                self.replace_text_in_range(None, text, window, cx);
+            }
+            return;
+        };
+        // A character takes no more units of UTF-16 than bytes of UTF-8.
+        let behind = inner.start.saturating_sub(before)..inner.start;
+        let ahead = inner.end..inner.end.saturating_add(after);
+        let behind = self
+            .text_for_range(behind, &mut None, window, cx)
+            .map_or(0, |text| utf16_len_of_bytes(text.chars().rev(), before));
+        let ahead = self
+            .text_for_range(ahead, &mut None, window, cx)
+            .map_or(0, |text| utf16_len_of_bytes(text.chars(), after));
+        let range = inner.start - behind..inner.end + ahead;
+        if text.is_some() || composed || inner.is_empty() {
+            if text.is_some() || !range.is_empty() {
+                self.replace_text_in_range(Some(range), text.unwrap_or_default(), window, cx);
+            }
+        } else if range != inner
+            && let Some(kept) = self.text_for_range(inner.clone(), &mut None, window, cx)
+        {
+            let kept_range = range.start..range.start + inner.len();
+            self.replace_text_in_range(Some(range), &kept, window, cx);
+            // A field can refuse a replacement or shorten it, and then the caret is not behind it.
+            let after = self.selected_text_range(false, window, cx);
+            if after.is_some_and(|after| after.range == (kept_range.end..kept_range.end)) {
+                self.set_selected_text_range(kept_range, window, cx);
+            }
+        }
+    }
 
     /// Insert a platform-initiated paste at the current selection.
     ///

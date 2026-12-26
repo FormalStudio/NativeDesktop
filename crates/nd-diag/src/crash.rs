@@ -154,13 +154,12 @@ fn left_after(left: Duration, start: Instant) -> Duration {
     left.saturating_sub(start.elapsed().min(LOOK))
 }
 
-/// Gives `line` back once the helper has said that it is ready.
+/// The line for the requests, once the helper has said over `line` that it is ready.
 fn ready(line: Line) -> io::Result<Line> {
     let (tell, told) = mpsc::channel();
     std::thread::Builder::new().name("nd-crash-ready".into()).spawn(move || {
-        let said = (&line).read_exact(&mut [0]);
         let ended = |e| io::Error::other(format!("it ended before it was ready ({e})"));
-        let _ = tell.send(said.map(|()| line).map_err(ended));
+        let _ = tell.send(line.until_ready().map_err(ended));
     })?;
     told.recv_timeout(READY_TIMEOUT).unwrap_or_else(|_| {
         Err(io::Error::new(io::ErrorKind::TimedOut, format!("not ready after {} s", READY_TIMEOUT.as_secs())))
@@ -177,6 +176,14 @@ fn read_target(mut line: &Line) -> io::Result<Option<PathBuf>> {
     Ok((!dir.is_empty()).then(|| unsafe { OsString::from_encoded_bytes_unchecked(dir) }.into()))
 }
 
+/// A dump gets its name in `dir` when it is whole, from the process that `write`s it: the helper may
+/// be gone by then, and a piece of a dump would pass for one.
+fn write_whole(dir: &Path, write: impl FnOnce(&mut File) -> Result<(), String>) -> Result<(), String> {
+    let piece = dir.join("minidump.part");
+    write(&mut File::create(&piece).map_err(|e| e.to_string())?)?;
+    fs::rename(piece, dir.join("minidump.dmp")).map_err(|e| e.to_string())
+}
+
 /// Writes `minidump.dmp`, or `minidump-error.txt` when that fails, and the rest of the bundle
 /// after a crash.
 fn dump(diagnostics: &Path, target: Option<PathBuf>, cx: io::Result<CrashContext>) -> io::Result<bool> {
@@ -185,10 +192,7 @@ fn dump(diagnostics: &Path, target: Option<PathBuf>, cx: io::Result<CrashContext
         Some(dir) => dir,
         None => bundle::create_dir(diagnostics, Kind::Crash)?,
     };
-    let written = cx.map_err(|e| e.to_string()).and_then(|cx| {
-        let mut file = File::create(dir.join("minidump.dmp")).map_err(|e| e.to_string())?;
-        sys::write_minidump(cx, &mut file)
-    });
+    let written = cx.map_err(|e| e.to_string()).and_then(|cx| sys::write_minidump(cx, &dir));
     if let Err(error) = &written {
         let _ = fs::write(dir.join("minidump-error.txt"), error);
     }
@@ -208,8 +212,12 @@ fn dump(diagnostics: &Path, target: Option<PathBuf>, cx: io::Result<CrashContext
 /// The helper's side, run by the re-launched executable. Returns, or exits the process, once the
 /// app is gone or has crashed.
 pub fn run_helper(app: u32, line: &OsStr, diagnostics: &Path) {
+    // A guard gets the number of its helper where a helper gets the directory.
+    #[cfg(windows)]
+    if line == sys::GUARD {
+        return sys::guard(app, diagnostics.as_os_str());
+    }
     let Ok(line) = Line::take(line, app) else { return };
-    let mut answers = &line;
     let Ok(mut contexts) = sys::Receiver::new(app) else { return };
     let dumping = Arc::new(Mutex::new(()));
     let busy = dumping.clone();
@@ -221,9 +229,8 @@ pub fn run_helper(app: u32, line: &OsStr, diagnostics: &Path) {
             std::process::exit(0);
         }
     });
-    if answers.write_all(&[1]).is_err() {
-        return;
-    }
+    let Ok(line) = line.say_ready() else { return };
+    let mut answers = &line;
     while let Ok(target) = read_target(&line) {
         let _busy = dumping.lock();
         let crash = target.is_none();

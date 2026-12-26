@@ -16,9 +16,23 @@ and the one it moves to.
   `SemanticNode` has them as `description` and `invalid`.
 - On the GPUI backend a window with an open popover, panel or tooltip comes to rest. It redrew on every
   frame until the overlay closed.
+- On Wayland, nd's own text fields, text areas and combo boxes delete what an input method takes back
+  (`delete_surrounding_text`): Backspace in Dwerg's emoji picker, or a word that an input method
+  replaces, as one step to undo. Web pages and terminals ignore it. What a dead key shows stays when
+  the compositor answers a commit.
+- Undoing text that an input method composed puts the caret back inside the text.
+- What an input method sends after the focus moved to another field no longer ends up in that field.
+- Text that an input method is composing stays when the field or its window loses the focus, also in
+  text areas and combo boxes, and its caret stands where the input method has it.
+- Undo and redo in text fields bring back what was selected and in which direction, and undo a
+  completion of a combo box as one step. What a user selects in one is no longer taken for its
+  suggestion.
 - `System::activities()` shows work that goes on, such as a copy or a timer, outside the app's
   windows. On Linux it uses Dwerg's live activities, Plasma's jobs, or the dock's progress bar with
   a notification at the end. Other systems answer `Unsupported` (`docs/content/guides/live-activities.md`).
+- `nd::system::set_font_smoothing` draws letters on Linux a little darker, with the method of
+  Clearstem: `Natural` for most screens, `Oled` for bright text on black. `Standard` stays the
+  default and draws as before. The environment variable `CLEARSTEM_MODE` sets it for a whole session.
 - `WindowOptions::private()` and `App::set_window_private` keep a window out of screen shares and
   recordings on Windows, and answer `CapturePrivacy::Unsupported` elsewhere. `private = true` under
   `[app]` does it for a whole app on Dwerg.
@@ -913,6 +927,8 @@ and the one it moves to.
 - The crash helper of an app sleeps until the app crashes, hangs, panics or ends. It woke up 100 times
   a second for as long as the app ran, and quit after the first hang bundle or issue report, so a crash
   after that left no `-crash` bundle.
+- On Linux, a stack overflow on a thread other than the main one leaves a minidump.
+  `nd diagnose` no longer lists a dump that was cut short as one.
 
 ## v0.6.1
 

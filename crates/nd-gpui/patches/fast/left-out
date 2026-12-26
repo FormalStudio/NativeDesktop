@@ -1,0 +1,10 @@
+# Patches of the queue that gpui-fast goes without: they change code it has rewritten, and have no port.
+gpui-multiply-a-backdrop-by-a-coverage-mask-for-clip.patch
+gpui-mirror-a-backdrop-s-sample-region-at-its-edge-a.patch
+gpui-default-a-window-s-tiling-to-what-its-client-si.patch
+gpui-open-a-window-whose-Wayland-surface-role-is-the.patch
+gpui_wgpu-one-atlas-and-one-set-of-pipelines-for-a-d.patch
+gpui-give-a-hidden-window-s-swapchain-back-until-it-.patch
+gpui_wgpu-start-a-window-s-instance-buffer-at-64-KB.patch
+gpui_wgpu-make-an-app-s-first-colour-texture-a-small.patch
+gpui_linux-give-the-swapchain-of-a-role-that-draws-n.patch

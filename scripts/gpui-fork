@@ -90,9 +90,10 @@ scratch_fork() {
 # crates reaches the fast crates whole or not at all: one whose change to some fast crate does not
 # apply is left out of all of them. A fast crate that a patch of its own does not reach gets no
 # patch but its ports, as gpui-fast-windows 0.1.13 does with the vsync loop 0006 changes; its
-# directory is listed in <dir>/unpatched. nd-gpui/fast is opt-in and no app ships it.
+# directory is listed in <dir>/unpatched. patches/fast/left-out names the patches that no fast crate takes.
+# nd-gpui/fast is opt-in and no app ships it.
 fast_fork() {
-  local version=$1 rev tmp patch tree dirs dir pkg src
+  local version=$1 rev tmp patch dirs dir pkg src
   rev=$(get zed_rev)
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/nd-gpui-fast.XXXXXX")
   : >"$tmp/unpatched"
@@ -102,12 +103,10 @@ fast_fork() {
     # gpui-fast has its own frame recorder and Wayland composition. A port against the
     # published source is applied after the shared changes, independent of queue numbering.
     [ ! -f "$fork_dir/patches/fast/${patch#*-}" ] || continue
-    # A failed 3-way apply leaves unmerged entries that would block every later patch on those files.
-    tree=$(git -C "$tmp/zed" write-tree)
-    if ! git -C "$tmp/zed" apply --index --3way "$fork_dir/patches/$patch" >/dev/null 2>&1; then
-      git -C "$tmp/zed" read-tree --reset -u "$tree"
-      continue
-    fi
+    ! grep -qxF "${patch#*-}" "$fork_dir/patches/fast/left-out" || continue
+    # Whether a 3-way apply works can depend on the blobs the zed clone holds, so no failure is passed over.
+    git -C "$tmp/zed" apply --index --3way "$fork_dir/patches/$patch" >"$tmp/log" 2>&1 ||
+      { cat "$tmp/log" >&2; die "$patch does not apply for gpui-fast: give it a port in patches/fast, or name it in patches/fast/left-out"; }
     dirs=$(sed -n 's#^diff --git a/crates/\([^/]*\)/.*#\1#p' "$fork_dir/patches/$patch" | sort -u)
     for dir in $dirs; do
       pkg=$(fast_package_for "$dir")
@@ -286,12 +285,47 @@ patch_tests() {
        { t = 0 }' "$1"
 }
 
+# Published WGPU crates omit Zed's test fonts. Run both vendored implementations
+# with the pinned fixtures. The Zed checkout alone cannot exercise gpui-fast.
+clearstem_tests() (
+  local tmp rev pkg name
+  rev=$(get zed_rev)
+  ensure_rev "$rev"
+  mkdir -p "$root/target"
+  tmp=$(mktemp -d "$root/target/nd-clearstem.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  mkdir "$tmp/crates"
+  git -C "$zed" archive "$rev" assets/fonts/ibm-plex-sans assets/fonts/lilex | tar -x -C "$tmp"
+  cp -R "$vendor_dir/gpui-pre-wgpu" "$vendor_dir/gpui-fast-wgpu" "$tmp/crates/"
+  # The fast renderer also includes a shared rounded-clip test fixture.
+  ln -s "$vendor_dir/gpui-fast" "$tmp/crates/gpui"
+  cp "$root/Cargo.lock" "$tmp/"
+  cat >"$tmp/Cargo.toml" <<EOF
+[workspace]
+members = ["crates/gpui-pre-wgpu", "crates/gpui-fast-wgpu"]
+resolver = "3"
+[patch.crates-io]
+gpui-pre = { path = "../../crates/nd-gpui/vendor/gpui-pre" }
+gpui-fast = { path = "../../crates/nd-gpui/vendor/gpui-fast" }
+EOF
+  cd "$root"
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
+  for pkg in gpui-pre-wgpu gpui-fast-wgpu; do
+    cargo test --manifest-path "$tmp/Cargo.toml" -p "$pkg" --features test-support --lib clearstem::tests:: \
+      -- --test-threads=1 --format pretty | tee "$tmp/results"
+    for name in "$@"; do
+      grep -Fxq "test clearstem::tests::$name ... ok" "$tmp/results" || die "$pkg did not pass $name"
+    done
+  done
+)
+
 # Runs each patch's tests in the vendored crates that carry them, on the OS those crates build on.
 # A published crate whose test target does not build on its own (tests that read zed's assets or
 # use dev-dependencies publishing drops, such as zed's test helpers) runs the test in the fork
 # checkout instead, where it was written. A patch without tests is reported and skipped.
 cmd_patch_tests() {
   local patch name pkg os dir log tested="" fork=""
+  local -a clearstem=()
   case "$(uname -s)" in Linux) os=linux ;; Darwin) os=macos ;; *) os=windows ;; esac
   log=$(mktemp "${TMPDIR:-/tmp}/nd-gpui-test.XXXXXX")
   while read -r patch; do
@@ -300,6 +334,10 @@ cmd_patch_tests() {
       continue
     fi
     for name in $(patch_tests "$fork_dir/patches/$patch"); do
+      if [[ "$name" == clearstem_* ]]; then
+        clearstem+=("$name")
+        continue
+      fi
       for pkg in $(grep -rl "fn $name(" "$vendor_dir" 2>/dev/null | sed "s#^$vendor_dir/\([^/]*\)/.*#\1#" | sort -u); do
         case "$pkg:$os" in
           *linux*:linux | *wgpu*:linux | *windows*:windows | *macos*:macos | *apple*:macos) ;;
@@ -334,6 +372,10 @@ cmd_patch_tests() {
   done < <(queue)
   rm -f "$log"
   [ -z "$fork" ] || rm -rf "$(dirname "$fork")"
+  if [ "$os" = linux ]; then
+    [ "${#clearstem[@]}" -gt 0 ] || die "no Clearstem patch tests found"
+    clearstem_tests "${clearstem[@]}"
+  fi
 }
 
 cmd_gate() {
@@ -367,7 +409,24 @@ cmd_gate() {
   cmd_patch_tests
   # The patches that have a port for gpui-fast, or whose tests run on a compositor or an X server: step 4 runs on
   # gpui-pre alone.
-  [ "$(uname -s)" != Linux ] || (cd "$root" && cargo test -q -p nd-gpui --features platform,fast --test touch --test handover --test file_drag --test x11_file_drag --test clipboard)
+  if [ "$(uname -s)" = Linux ]; then
+    (cd "$root"
+      cargo test -q -p nd-gpui --features platform,fast --test touch --test handover --test file_drag --test x11_file_drag --test clipboard --test text_input
+      cargo test -q -p nd-backend-gpui --features nd-gpui/fast --lib input_method
+      # Check that a desktop session requesting OLED cannot change headless defaults.
+      local log
+      log=$(mktemp "${TMPDIR:-/tmp}/nd-clearstem.XXXXXX")
+      trap 'rm -f "$log"' EXIT
+      for features in platform,test-support platform,fast,test-support; do
+        CLEARSTEM_MODE=" balanced " cargo test -p nd-gpui --features "$features" --test clearstem -- --format pretty |
+          tee "$log"
+        grep -Fxq 'test smoothing_switches_in_the_window_that_requested_it ... ok' "$log" || die "no Clearstem switch test for $features"
+        if [[ "$features" == *,fast,* ]]; then
+          grep -Fxq 'test smoothing_discards_composited_scroll_layers ... ok' "$log" || die "no Clearstem layer test"
+        fi
+      done
+    )
+  fi
   say "6/6 raw GPUI window builds"
   (cd "$root" && cargo build -q -p nd-gpui --example raw_window --features platform)
   say "gate passed for gpui-pre $version + $(queue | wc -l | tr -d ' ') patch(es)"
