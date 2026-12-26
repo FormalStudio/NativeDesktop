@@ -50,6 +50,8 @@ pub fn end_by_signal(cx: &CrashContext) -> ! {
     // SAFETY: system calls on what is on this stack. `raise` signals this very thread.
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
+        // The system gives a stack overflow of the main thread this one, whatever its exception says.
+        libc::signal(libc::SIGSEGV, libc::SIG_DFL);
         // A `SIGABRT` came to a handler of crash-handler's and not as an exception.
         if kind != EXC_SOFTWARE {
             give_back(cx);

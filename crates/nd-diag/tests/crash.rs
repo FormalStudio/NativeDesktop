@@ -574,10 +574,9 @@ mod gate_m1 {
 
     /// Nobody is left to resume the app then but the kernel.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn an_app_goes_on_when_the_helper_and_its_writer_are_killed() {
+    fn kill_the_helper_and_its_writer(has_begun: bool) {
         let mut probe = Probe::start();
-        let dump = MidDump::stop(&mut probe, true);
+        let dump = MidDump::stop(&mut probe, has_begun);
         // SAFETY: takes no pointer. The writer is stopped.
         unsafe {
             libc::kill(dump.helper, libc::SIGKILL);
@@ -587,6 +586,77 @@ mod gate_m1 {
         probe.line();
         probe.tell("report");
         assert_eq!(probe.line(), "false", "a report without a dump");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_app_goes_on_when_the_helper_and_its_writer_are_killed() {
+        kill_the_helper_and_its_writer(true);
+    }
+
+    /// The writer has sent its `SIGSTOP` and has yet to trace the last thread.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stopped_app_goes_on_when_the_helper_and_its_writer_are_killed() {
+        kill_the_helper_and_its_writer(false);
+    }
+
+    /// Between two requests the end of the line is no reason to resume an app that somebody stopped.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_end_of_a_helper_at_rest_leaves_a_stopped_app_alone() {
+        let probe = Probe::start();
+        let helper = probe.helper().expect("a helper");
+        // SAFETY: takes no pointer. The app is this test's child, and does not wait for its helper.
+        unsafe {
+            libc::kill(probe.app.id() as libc::pid_t, libc::SIGSTOP);
+            libc::kill(helper as libc::pid_t, libc::SIGKILL);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(probe.stands_still());
+    }
+
+    /// Also when the app's `main` wants nothing of the signal that ends it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stuck_writer_ends_without_its_helper() {
+        let mut probe = Probe::start_after("no-alarm");
+        let before = probe.bundles("-report");
+        let dump = MidDump::stop(&mut probe, false);
+        // SAFETY: takes no pointer. The writer is stopped, and only this test lets it go on, which
+        // is when it takes the signal of its limit.
+        unsafe {
+            libc::kill(dump.helper, libc::SIGKILL);
+            std::thread::sleep(Duration::from_secs(63));
+            libc::kill(dump.writer, libc::SIGCONT);
+        }
+        probe.assert_goes_on();
+        probe.line();
+        let mut reports = probe.bundles("-report");
+        reports.retain(|bundle| !before.contains(bundle));
+        reports.sort();
+        let last = reports.last().expect("the report").join("minidump.dmp");
+        assert_eq!(fs::metadata(last).expect("its dump").len(), 0, "the writer went on");
+    }
+
+    /// An app that ran out of processes and threads crashes for that very reason.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_helper_that_cannot_fork_writes_the_dump() {
+        crash_after("no-fork");
+    }
+
+    /// The system's report has the thread only when the kernel's own signal ends the app.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_stack_overflow_without_the_helper_ends_the_app_by_its_signal() {
+        let mut probe = Probe::start();
+        let helper = probe.helper().expect("a helper");
+        // SAFETY: takes no pointer. The app does not wait for its helper, so the number is its own.
+        unsafe { libc::kill(helper as libc::pid_t, libc::SIGKILL) };
+        probe.assert_helper_ends();
+        probe.tell("overflow");
+        probe.assert_ends_by(&[libc::SIGSEGV], Duration::from_secs(10));
     }
 
     /// The wakeup budget of a helper at rest is none at all: it runs for as long as its app does.

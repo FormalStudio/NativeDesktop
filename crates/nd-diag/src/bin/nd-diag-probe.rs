@@ -64,7 +64,30 @@ fn begin(what: &str) {
         #[cfg(unix)]
         reuse if reuse.starts_with("reuse ") => take_over_descriptors(&reuse["reuse ".len()..]),
         #[cfg(target_os = "linux")]
-        "no-pidfd" => refuse_pidfd_open(),
+        "no-pidfd" => refuse(libc::SYS_pidfd_open, libc::ENOSYS),
+        // SAFETY: the set is on this stack.
+        #[cfg(target_os = "linux")]
+        "no-alarm" => unsafe {
+            libc::signal(libc::SIGALRM, libc::SIG_IGN);
+            let mut set = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGALRM);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        },
+        // What `fork` says at the limit of processes, which does not hold for root.
+        #[cfg(target_os = "linux")]
+        "no-fork" => {
+            if std::env::args().nth(1).is_some_and(|a| a == "--nd-crash-handler") {
+                refuse(libc::SYS_clone, libc::EAGAIN);
+                // SAFETY: a child, should there be one, ends here.
+                unsafe {
+                    match libc::fork() {
+                        0 => libc::_exit(0),
+                        copy => assert_eq!(copy, -1),
+                    }
+                }
+            }
+        }
         other => panic!("{other}?"),
     }
 }
@@ -100,12 +123,12 @@ fn tempfile_for_output() -> std::fs::File {
 /// What a sandbox with a list of system calls does to one it does not know. It holds for the
 /// helper as well.
 #[cfg(target_os = "linux")]
-fn refuse_pidfd_open() {
+fn refuse(call: libc::c_long, error: libc::c_int) {
     let op = |code: u32, k: u32, jf: u8| libc::sock_filter { code: code as u16, jt: 0, jf, k };
     let mut filter = [
         op(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-        op(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, libc::SYS_pidfd_open as u32, 1),
-        op(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32, 0),
+        op(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, call as u32, 1),
+        op(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ERRNO | error as u32, 0),
         op(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ALLOW, 0),
     ];
     let program = libc::sock_fprog { len: filter.len() as u16, filter: filter.as_mut_ptr() };
@@ -113,7 +136,6 @@ fn refuse_pidfd_open() {
     unsafe {
         assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
         assert_eq!(libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &raw const program), 0);
-        assert_eq!(libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0), -1);
     }
 }
 
@@ -122,9 +144,18 @@ fn crash() {
     unsafe { std::ptr::null_mut::<u32>().write_volatile(1) }
 }
 
+/// On the stack of the thread that calls it.
+#[cfg(target_os = "macos")]
+#[allow(unconditional_recursion)]
+fn overflow(depth: u64) -> u64 {
+    std::hint::black_box(overflow(std::hint::black_box(depth) + 1)) + depth
+}
+
 fn act(diag: &nd_diag::Diag, what: &str) {
     match what {
         "crash" => crash(),
+        #[cfg(target_os = "macos")]
+        "overflow" => println!("{}", overflow(0)),
         "report" => println!("{}", report(diag)),
         // A dump of so many takes long enough to be caught at it.
         "threads" => {

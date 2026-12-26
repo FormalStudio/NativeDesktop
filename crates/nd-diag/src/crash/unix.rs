@@ -18,6 +18,10 @@ const SEND: libc::c_int = libc::MSG_NOSIGNAL;
 #[cfg(target_os = "macos")]
 const SEND: libc::c_int = 0;
 
+/// From the kernel's `asm-generic/fcntl.h`: the libc crate has it for other systems alone.
+#[cfg(target_os = "linux")]
+const F_SETSIG: libc::c_int = 10;
+
 /// One end of the socket between the app and its helper.
 pub struct Line {
     socket: UnixStream,
@@ -33,6 +37,7 @@ type Identity = (libc::dev_t, libc::ino_t, bool);
 pub struct Held {
     fd: RawFd,
     is_copy: bool,
+    is_watched: bool,
     left: Duration,
 }
 
@@ -81,7 +86,7 @@ impl Line {
         let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
         // An app that has no descriptor to spare can still use the one there is.
         let is_copy = copy >= 0;
-        let held = Held { fd: if is_copy { copy } else { fd }, is_copy, left: limit };
+        let held = Held { fd: if is_copy { copy } else { fd }, is_copy, is_watched: false, left: limit };
         if identity(held.fd)? != self.identity {
             return Err(io::ErrorKind::NotConnected.into());
         }
@@ -91,6 +96,8 @@ impl Line {
         if unsafe { libc::fcntl(held.fd, libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
             return Err(io::Error::last_os_error());
         }
+        #[cfg(target_os = "linux")]
+        let held = held.watch();
         Ok(held)
     }
 
@@ -173,6 +180,24 @@ impl Write for &Line {
 }
 
 impl Held {
+    /// Has the kernel send this process a `SIGCONT` when the line ends, which it does with the last
+    /// process that holds the other end: the helper, or the child of it that writes the dump. That
+    /// child stops the app with a `SIGSTOP`, and with one more for each thread it traces. The death of
+    /// a tracer lets its threads go but ends no such stop, and this process cannot run to end it.
+    ///
+    /// A process that is not stopped ignores the signal, which an answer sends as well.
+    #[cfg(target_os = "linux")]
+    fn watch(mut self) -> Self {
+        // SAFETY: takes no pointer. Without the first call the signal would be `SIGIO`, which ends the
+        // process.
+        self.is_watched = unsafe {
+            libc::fcntl(self.fd, F_SETSIG, libc::SIGCONT) >= 0
+                && libc::fcntl(self.fd, libc::F_SETOWN, libc::getpid()) >= 0
+                && libc::fcntl(self.fd, libc::F_SETFL, libc::O_NONBLOCK | libc::O_ASYNC) >= 0
+        };
+        self
+    }
+
     /// Waits until the socket is ready for `events`. When the time is up the line ends for good: an
     /// answer that came later would be taken for the next request's.
     fn wait(&mut self, events: libc::c_short) -> io::Result<()> {
@@ -237,6 +262,10 @@ impl Write for Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
+        if self.is_watched {
+            // SAFETY: takes no pointer. The flags are those of the line, which outlives the copy.
+            unsafe { libc::fcntl(self.fd, libc::F_SETFL, libc::O_NONBLOCK) };
+        }
         if self.is_copy {
             // SAFETY: takes no pointer, and the copy is this one's own.
             unsafe { libc::close(self.fd) };

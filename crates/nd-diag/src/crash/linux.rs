@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -53,15 +53,17 @@ impl Receiver {
 }
 
 /// Dumps in a child, since the app stands still for as long as the dump takes: whatever becomes of
-/// the child, this process lets the app go on.
+/// the child, this process lets the app go on. When both are gone the end of the line does, see
+/// `Held::watch`.
 pub fn write_minidump(cx: CrashContext, file: &mut File) -> Result<(), String> {
     let app = cx.pid;
     let (mut told, tell) = UnixStream::pair().map_err(|e| e.to_string())?;
     told.set_read_timeout(Some(DUMP_TIMEOUT)).map_err(|e| e.to_string())?;
     // SAFETY: the helper's other thread waits in the kernel and holds no lock the child could need.
     let writer = unsafe { libc::fork() };
+    // An app may well crash because no process or thread can be started any more.
     if writer < 0 {
-        return Err(io::Error::last_os_error().to_string());
+        return trace_and_write(cx, file);
     }
     if writer == 0 {
         let _ = match catch_unwind(AssertUnwindSafe(|| trace_and_write(cx, file))) {
@@ -97,42 +99,27 @@ pub fn write_minidump(cx: CrashContext, file: &mut File) -> Result<(), String> {
 
 fn trace_and_write(cx: CrashContext, file: &mut File) -> Result<(), String> {
     let mut writer = MinidumpWriterConfig::new(cx.pid, cx.tid);
-    let mut file = Dump { file, stopped: Some(cx.pid) };
     writer.set_crash_context(CrashContextExt { inner: cx });
-    writer.write(&mut file).map(drop).map_err(|e| e.to_string())
+    // A second later than the helper gives its writer up, which then tells the bundle why.
+    end_in(DUMP_TIMEOUT.as_secs() as libc::c_uint + 1);
+    let written = writer.write(file).map(drop).map_err(|e| e.to_string());
+    // SAFETY: takes no pointer.
+    unsafe { libc::alarm(0) };
+    written
 }
 
-/// Takes the `SIGSTOP` back that minidump-writer sent the app, once it traces every thread, which is
-/// before it turns to the file. The threads stand still all the same, and the kernel lets them go
-/// when their tracer dies. It would not end the stop.
-struct Dump<'a> {
-    file: &'a mut File,
-    stopped: Option<libc::pid_t>,
-}
-
-impl Dump<'_> {
-    fn file(&mut self) -> &mut File {
-        if let Some(app) = self.stopped.take() {
-            // SAFETY: takes no pointer. The app is traced, so the number is its own.
-            unsafe { libc::kill(app, libc::SIGCONT) };
-        }
-        self.file
-    }
-}
-
-impl Write for Dump<'_> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.file().write(buf)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.file().flush()
-    }
-}
-
-impl Seek for Dump<'_> {
-    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        self.file().seek(to)
+/// Ends this process by a signal in so many seconds, whatever it hangs in and with no helper left to
+/// give it up.
+fn end_in(seconds: libc::c_uint) {
+    // SAFETY: the set is on this stack. The app's `main`, which ran in the helper, may have blocked
+    // or handled the signal.
+    unsafe {
+        libc::signal(libc::SIGALRM, libc::SIG_DFL);
+        let mut set = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGALRM);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+        libc::alarm(seconds);
     }
 }
 

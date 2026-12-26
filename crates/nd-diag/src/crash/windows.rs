@@ -4,15 +4,19 @@ use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 use crash_handler::{CrashContext, CrashEventResult, CrashHandler, ExceptionCode};
 use minidump_writer::minidump_writer::MinidumpWriter;
 use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
 use windows::Win32::System::Pipes::PeekNamedPipe;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, INFINITE, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_DUP_HANDLE, PROCESS_SYNCHRONIZE,
-    WaitForSingleObject,
+    GetCurrentProcess, INFINITE, OpenProcess, OpenThread, PROCESS_ACCESS_RIGHTS, PROCESS_DUP_HANDLE,
+    PROCESS_SYNCHRONIZE, ResumeThread, THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
 };
 
 use super::left_after;
@@ -27,6 +31,9 @@ pub struct Line {
 
 /// Between two looks for an answer: a pipe's handle cannot be waited for with a limit.
 const PAUSE: Duration = Duration::from_millis(10);
+
+/// How long a dump may hold the app, as on Linux.
+const DUMP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The app's end for one request, which has to be over when nothing is `left`.
 pub struct Held<'a> {
@@ -194,8 +201,40 @@ impl Receiver {
     }
 }
 
+/// `MiniDumpWriteDump` suspends the app's threads until it returns. Should it not, the app gets them
+/// back and this helper ends, which breaks the line and so ends the app's wait.
 pub fn write_minidump(cx: CrashContext, file: &mut File) -> Result<(), String> {
-    MinidumpWriter::dump_crash_context(&cx, None, file).map_err(|e| e.to_string())
+    let app = cx.process_id;
+    let (done, is_done) = channel::<()>();
+    // Should it not start, the dump has no limit, which beats no dump.
+    let _ = std::thread::Builder::new().name("nd-crash-limit".into()).spawn(move || {
+        if is_done.recv_timeout(DUMP_TIMEOUT) == Err(RecvTimeoutError::Timeout) {
+            resume(app);
+            // SAFETY: ends this process, without the locks the stuck thread may hold.
+            let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+        }
+    });
+    let written = MinidumpWriter::dump_crash_context(&cx, None, file).map_err(|e| e.to_string());
+    drop(done);
+    written
+}
+
+/// Takes one suspension back from every thread of the process `app`.
+fn resume(app: u32) {
+    let mut thread = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+    // SAFETY: fills `thread`, whose size is set. The handles are left to the end of this process.
+    unsafe {
+        let Ok(threads) = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) else { return };
+        let mut found = Thread32First(threads, &mut thread);
+        while found.is_ok() {
+            if thread.th32OwnerProcessID == app
+                && let Ok(thread) = OpenThread(THREAD_SUSPEND_RESUME, false, thread.th32ThreadID)
+            {
+                ResumeThread(thread);
+            }
+            found = Thread32Next(threads, &mut thread);
+        }
+    }
 }
 
 /// Returns once the process `app` is gone. Should its number be another process's by now, the
