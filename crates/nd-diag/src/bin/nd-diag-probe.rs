@@ -4,7 +4,8 @@
 //! in the helper too.
 
 use std::io::BufRead;
-use std::time::{Duration, Instant};
+
+use nd_core::time::{Duration, Instant};
 
 /// Long enough for a helper on a busy machine.
 const UP: Duration = Duration::from_secs(20);

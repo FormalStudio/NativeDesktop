@@ -342,7 +342,8 @@ mod windows {
         c.check(backend.node_window(page_node) == Some(b.id()), "for the page's root too");
 
         // Alerts: a modal one, then two sheets on one window.
-        let answers: Rc<RefCell<Vec<(&'static str, Option<usize>)>>> = Rc::default();
+        type Answer = (&'static str, Option<usize>);
+        let answers: Rc<RefCell<Vec<Answer>>> = Rc::default();
         let saw_modal = Rc::new(Cell::new(false));
         let stopper = {
             let saw = saw_modal.clone();
