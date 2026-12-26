@@ -236,9 +236,9 @@ pub fn write_minidump(cx: CrashContext, dir: &Path) -> Result<(), String> {
 }
 
 /// A process that gives the app its threads back when this helper is killed in a dump or hangs in
-/// it. `MiniDumpWriteDump` suspends them until it returns, and the system does not resume them when
-/// the process that suspended them ends. A thread of the helper could do neither: it dies with the
-/// helper, and may not even start while the call holds the loader's lock.
+/// it. `MiniDumpWriteDump` suspends them until it returns. Windows 11 (seen on 10.0.26300) resumes
+/// them when the process that called it ends, Wine does not. A thread of the helper could do
+/// neither: it dies with the helper, and may not even start while the call holds the loader's lock.
 struct Guard(Child);
 
 impl Guard {
