@@ -15,9 +15,11 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use compositor::{Compositor, Decorates, Mode, Shell};
-use nd_backend_gpui::AppSender;
+use nd_backend_gpui::{AppSender, GpuiBackend, OsHooks};
 use nd_components::{scaffold, sidebar, titlebar, toolbar};
+use nd_gpui::gpui;
 use nd_os_linux::LinuxHooks;
+use nd_theme::{Preset, ThemeRegistry};
 use nd_ui::prelude::*;
 use nd_ui::semantics::{MouseButton, PointerPhase, SyntheticInput};
 use nd_ui::{Titlebar, WindowId, WindowKind};
@@ -95,6 +97,14 @@ fn until(what: &str, mut condition: impl FnMut() -> bool) {
 
 /// Runs `test` on a thread beside the app, in a process of its own.
 fn run(open_first: impl FnOnce(&mut App) + 'static, test: impl FnOnce(&Driver) + Send + 'static) -> ! {
+    run_with(LinuxHooks::new("nd-decorations"), open_first, test)
+}
+
+fn run_with(
+    hooks: impl OsHooks + 'static,
+    open_first: impl FnOnce(&mut App) + 'static,
+    test: impl FnOnce(&Driver) + Send + 'static,
+) -> ! {
     let started = move |sender: AppSender| {
         std::thread::spawn(move || {
             let passed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&Driver(sender)))).is_ok();
@@ -103,7 +113,7 @@ fn run(open_first: impl FnOnce(&mut App) + 'static, test: impl FnOnce(&Driver) +
             unsafe { libc::_exit(if passed { 0 } else { 101 }) };
         });
     };
-    nd_backend_gpui::run_with(LinuxHooks::new("nd-decorations"), open_first, started);
+    nd_backend_gpui::run_with(hooks, open_first, started);
     panic!("the application quit before the test was done");
 }
 
@@ -200,6 +210,17 @@ fn on_shape(
     shape: Shape,
     test: impl FnOnce(&Compositor, &Driver, u32) + Send + 'static,
 ) {
+    on_hooks(name, decorates, header, shape, || LinuxHooks::new("nd-decorations"), test);
+}
+
+fn on_hooks<H: OsHooks + 'static>(
+    name: &str,
+    decorates: Option<Decorates>,
+    header: bool,
+    shape: Shape,
+    hooks: impl FnOnce() -> H,
+    test: impl FnOnce(&Compositor, &Driver, u32) + Send + 'static,
+) {
     if !alone(name, &[]) {
         return;
     }
@@ -215,7 +236,7 @@ fn on_shape(
     let first = move |app: &mut App| {
         open(app, WindowOptions::main("main"), header, shape);
     };
-    run(first, move |driver| {
+    run_with(hooks(), first, move |driver| {
         until("the window opens", || compositor.toplevels().len() == 1);
         let window = compositor.toplevels()[0];
         until("the window draws", || compositor.surface(window).pictures > 0);
@@ -307,7 +328,10 @@ fn a_window_keeps_its_frame_until_the_compositor_answers() {
         app.header(0, true);
         until("the window asks", || asked(compositor, window) == Mode::ClientSide);
         settle(compositor, window, app);
+        app.header(0, true);
+        settle(compositor, window, app);
         assert_eq!((app.insets(0), compositor.shown_children(window)), (NONE, 0));
+        assert_eq!(compositor.surface(window).asked, [Mode::ServerSide, Mode::ClientSide]);
         compositor.hold_answers(false);
         until("the header makes room for the controls", || app.insets(0) != NONE);
     });
@@ -554,6 +578,107 @@ fn a_tiled_window_keeps_its_size_when_the_frame_changes() {
         until("the window floats", || dimensions(compositor, window) == (790, 560));
         settle(compositor, window, app);
         assert_eq!((app.content(0), dimensions(compositor, window)), ((790, 560), (790, 560)));
+    });
+}
+
+#[test]
+fn a_mode_costs_a_sized_window_nothing() {
+    let name = "a_mode_costs_a_sized_window_nothing";
+    on(name, Some(Decorates::AsAsked), true, |compositor, app, window| {
+        until("the shadow shows", || compositor.shown_children(window) == 8);
+        let asks = compositor.surface(window).asked;
+        let configure = |size: (i32, i32), states: &[State]| {
+            let acked = compositor.surface(window).acked;
+            compositor.configure_state(window, size.0, size.1, states);
+            until("the window takes the configure", || compositor.surface(window).acked != acked);
+            settle(compositor, window, app);
+        };
+        configure((790, 560), &[State::Activated]);
+        for state in [State::Maximized, State::TiledLeft] {
+            configure((1000, 700), &[state, State::Activated]);
+            for mode in [Mode::ServerSide, Mode::ClientSide] {
+                compositor.name_mode(window, mode);
+                configure((1000, 700), &[state, State::Activated]);
+                assert_eq!((app.content(0), dimensions(compositor, window)), ((1000, 700), (1000, 700)));
+                assert_eq!(app.insets(0) != NONE, mode == Mode::ClientSide);
+            }
+            configure((790, 560), &[State::Activated]);
+            assert_eq!((app.content(0), compositor.shown_children(window)), ((790, 560), 8));
+        }
+        assert_eq!(compositor.surface(window).asked, asks);
+    });
+}
+
+#[test]
+fn a_look_and_an_open_panel_leave_every_frame() {
+    let name = "a_look_and_an_open_panel_leave_every_frame";
+    on_shape(name, Some(Decorates::AsAsked), false, Shape::Panel, |compositor, app, window| {
+        app.header(0, true);
+        let parent = app.app(|_| PAGES.with_borrow(|pages| pages[0].0));
+        app.open(WindowOptions::main("sheet").kind(WindowKind::Sheet { parent }), true);
+        app.open(WindowOptions::main("other"), true);
+        until("the others open", || compositor.toplevels().len() == 3);
+        let others = &compositor.toplevels()[1..];
+        until("they have their shadows", || others.iter().all(|&other| compositor.shown_children(other) == 8));
+        for preset in [Preset::Fluent, Preset::MacOs, Preset::Plain, Preset::Adwaita] {
+            app.app(move |app| {
+                app.backend_as::<GpuiBackend>().expect("the backend").set_theme(ThemeRegistry::new(preset));
+                app.remeasure();
+                app.refresh_windows();
+            });
+            settle(compositor, window, app);
+            assert_eq!(compositor.surface(window).asked, [Mode::ServerSide], "{preset:?}");
+            for (at, &other) in others.iter().enumerate() {
+                settle(compositor, other, app);
+                assert_eq!(compositor.surface(other).asked, [Mode::ServerSide, Mode::ClientSide], "{preset:?}");
+                assert_eq!((app.content(at + 1), compositor.shown_children(other)), (SIZE, 8), "{preset:?}");
+                assert_ne!(app.insets(at + 1), NONE, "{preset:?}");
+            }
+        }
+    });
+}
+
+/// Opens every window without a title bar, as this kind.
+struct Unframed(fn() -> gpui::WindowKind);
+
+impl OsHooks for Unframed {
+    fn window_options(&self, _: WindowId, options: &mut gpui::WindowOptions) {
+        options.kind = self.0();
+        options.titlebar = None;
+    }
+}
+
+#[test]
+fn a_window_without_a_title_bar_asks_for_no_frame() {
+    let name = "a_window_without_a_title_bar_asks_for_no_frame";
+    let hooks = || Unframed(|| gpui::WindowKind::Dialog);
+    on_hooks(name, Some(Decorates::AsAsked), false, Shape::default(), hooks, |compositor, app, window| {
+        settle(compositor, window, app);
+        assert_eq!(compositor.surface(window).asked, []);
+    });
+}
+
+/// On labwc, which has layers and names its own mode for a window that asks.
+#[test]
+fn real_layer_surface_asks_for_no_frame() {
+    if std::env::var_os(CHILD).is_none() {
+        let labwc = ndshell::labwc::Labwc::start().expect("a headless labwc");
+        let mut command = labwc.command(std::env::current_exe().expect("this test"));
+        command.args(["real_layer_surface_asks_for_no_frame", "--exact", "--nocapture"]);
+        let output = command.env(CHILD, "1").env("WAYLAND_DEBUG", "client").output().expect("the test's process");
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        assert!(log.contains(".get_layer_surface(") && log.contains(".attach(wl_buffer"), "{log}");
+        assert!(!log.contains(".get_toplevel_decoration(") && !log.contains(".set_mode("), "{log}");
+        return;
+    }
+    let first = |app: &mut App| {
+        open(app, WindowOptions::main("layer"), true, Shape::default());
+    };
+    run_with(Unframed(|| gpui::WindowKind::LayerShell(Default::default())), first, |app| {
+        std::thread::sleep(Duration::from_secs(1));
+        app.header(0, false);
+        std::thread::sleep(Duration::from_millis(500));
     });
 }
 

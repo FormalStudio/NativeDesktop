@@ -409,3 +409,16 @@ fn a_form_error_is_about_the_control_that_shows() {
     check(|s, _| field(s, |id, shown| text_field(id).when(!shown, |f| f.invisible()).into_any_element()));
     check(|s, _| field(s, |id, shown| text_field(id).when(!shown, |f| f.hidden()).into_any_element()));
 }
+
+#[test]
+fn a_secure_field_is_described_by_its_help_as_it_changes() {
+    fn view(s: &Noted, _: &mut Context<Host<Noted>>) -> AnyElement {
+        let control = secure_field("private").text("not for a screen reader");
+        form_field("Passphrase").help(if s.error { "Updated" } else { "Initial" }).control(control).into_any_element()
+    }
+    let mut rig = Rig::new(Noted::default(), view);
+    assert_eq!(rig.sem("private").description.as_deref(), Some("Initial"));
+    rig.mutate(|s| s.error = true);
+    assert_eq!(rig.sem("private").description.as_deref(), Some("Updated"));
+    assert!(!rig.cx.semantic_tree().snapshot().contains("not for a screen reader"));
+}
