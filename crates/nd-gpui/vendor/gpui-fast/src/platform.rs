@@ -2603,9 +2603,13 @@ pub trait InputHandler: 'static {
         } else if range != inner
             && let Some(kept) = self.text_for_range(inner.clone(), &mut None, window, cx)
         {
-            let start = range.start;
+            let kept_range = range.start..range.start + inner.len();
             self.replace_text_in_range(Some(range), &kept, window, cx);
-            self.set_selected_text_range(start..start + inner.len(), window, cx);
+            // A field can refuse a replacement or shorten it, and then the caret is not behind it.
+            let after = self.selected_text_range(false, window, cx);
+            if after.is_some_and(|after| after.range == (kept_range.end..kept_range.end)) {
+                self.set_selected_text_range(kept_range, window, cx);
+            }
         }
     }
 

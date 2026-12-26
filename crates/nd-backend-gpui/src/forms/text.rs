@@ -51,13 +51,23 @@ pub(crate) enum Commit {
 /// Typing within this long of the last keystroke, next to it, undoes with it.
 const UNDO_MERGE: std::time::Duration = std::time::Duration::from_millis(700);
 
-/// One undo step: `inserted` replaced `removed` at `at`; `selection` is what was selected
-/// before it.
+/// What is selected in a text.
+#[derive(Clone, Default)]
+struct Selection {
+    range: Range<usize>,
+    /// The caret is at its start.
+    reversed: bool,
+    /// It is the ending that a suggestion added to what was typed.
+    suggested: bool,
+}
+
+/// One undo step: `inserted` replaced `removed` at `at`.
 struct Step {
     at: usize,
     removed: String,
     inserted: String,
-    selection: Range<usize>,
+    before: Selection,
+    after: Selection,
     when: nd_core::time::Instant,
     /// More typing may join it.
     open: bool,
@@ -189,8 +199,9 @@ pub(crate) struct Editor {
     styled: bool,
     undo: Vec<Step>,
     redo: Vec<Step>,
-    /// The text composition replaced, and where: what undoing the composed text puts back.
-    composing: Option<(usize, String)>,
+    /// The text composition replaced, where, and what was selected: what undoing the composed text
+    /// puts back.
+    composing: Option<(usize, String, Selection)>,
     /// Where the text was last painted: the element's bounds and the text origin.
     painted: Option<(Bounds<Pixels>, Point<Pixels>)>,
     line_height: Pixels,
@@ -203,8 +214,8 @@ pub(crate) struct Editor {
     /// Combo box suggestions and whether typed text completes from them.
     options: Vec<SharedString>,
     completes: bool,
-    /// The ending a suggestion added to what was typed, until the text changes.
-    suggested: Option<Range<usize>>,
+    /// See [`Selection::suggested`].
+    suggested: bool,
     open: bool,
     highlight: Option<usize>,
     commit: Commit,
@@ -266,7 +277,7 @@ impl Editor {
             editable: true,
             options: Vec::new(),
             completes: false,
-            suggested: None,
+            suggested: false,
             open: false,
             highlight: None,
             commit,
@@ -314,7 +325,7 @@ impl Editor {
             let (old, new_len) = nd_ui::styled_text::changed_range(&self.text, prop);
             self.held.iter_mut().for_each(|later| later.shift(&old, new_len));
             self.text = prop.to_string();
-            self.suggested = None;
+            self.suggested = false;
             self.doc.edit(&self.text, old, new_len);
             self.undo.clear();
             self.redo.clear();
@@ -327,7 +338,7 @@ impl Editor {
     fn splice(&mut self, range: Range<usize>, new: &str) {
         self.held.iter_mut().for_each(|later| later.shift(&range, new.len()));
         self.text.replace_range(range.clone(), new);
-        self.suggested = None;
+        self.suggested = false;
         if self.multiline {
             self.doc.edit(&self.text, range, new.len());
         }
@@ -335,7 +346,8 @@ impl Editor {
 
     /// Remembers an edit for undo, folding it into the last step when it is more typing right
     /// after it.
-    fn record(&mut self, at: usize, removed: String, inserted: &str, selection: Range<usize>) {
+    fn record(&mut self, at: usize, removed: String, inserted: &str, before: Selection) {
+        let after = self.selection();
         self.redo.clear();
         let now = nd_core::time::Instant::now();
         if let Some(last) = self.undo.last_mut()
@@ -347,11 +359,12 @@ impl Editor {
             && now.duration_since(last.when) < UNDO_MERGE
         {
             last.inserted.push_str(inserted);
+            last.after = after;
             last.when = now;
             return;
         }
         let open = removed.is_empty() && !inserted.contains('\n');
-        self.undo.push(Step { at, removed, inserted: inserted.to_owned(), selection, when: now, open });
+        self.undo.push(Step { at, removed, inserted: inserted.to_owned(), before, after, when: now, open });
     }
 
     /// Undoes (`back`) or redoes the last step, and reports the text. False with nothing to
@@ -363,14 +376,10 @@ impl Editor {
         let Some(step) = (if back { self.undo.pop() } else { self.redo.pop() }) else { return false };
         let (gone, put) = if back { (&step.inserted, &step.removed) } else { (&step.removed, &step.inserted) };
         self.splice(step.at..step.at + gone.len(), put);
-        if back {
-            self.selected = step.selection.clone();
-            self.reversed = false;
-            self.reveal = true;
-        } else {
-            self.move_to(step.at + put.len());
-        }
-        self.marked = None;
+        let Selection { range, reversed, suggested } = if back { &step.before } else { &step.after }.clone();
+        self.select(range, reversed);
+        self.suggested = suggested;
+        self.reveal = true;
         let when = nd_core::time::Instant::now();
         if back { &mut self.redo } else { &mut self.undo }.push(Step { when, open: false, ..step });
         self.edited(cx);
@@ -395,17 +404,18 @@ impl Editor {
         let range = range.start + start..range.end + start;
         if !range.is_empty() || !text.is_empty() {
             let removed = self.text[range.clone()].to_owned();
-            let before = self.selected.clone();
+            let before = self.selection();
             self.splice(range.clone(), &text);
+            self.select_within(selection.start + start..selection.end + start);
             // Its own undo step, even straight after typing.
             let when = nd_core::time::Instant::now();
-            self.undo.push(Step { at: range.start, removed, inserted: text, selection: before, when, open: false });
+            let after = self.selection();
+            self.undo.push(Step { at: range.start, removed, inserted: text, before, after, when, open: false });
             self.redo.clear();
             self.edited(cx);
+        } else {
+            self.select_within(selection.start + start..selection.end + start);
         }
-        let end = self.text.len();
-        self.selected = (selection.start + start).min(end)..(selection.end + start).min(end);
-        self.reversed = false;
         self.reveal = true;
         true
     }
@@ -413,12 +423,16 @@ impl Editor {
     /// A click on the task box over `run`: the styler ticks or clears it, and the selection
     /// stays where it was.
     fn toggle_task(&mut self, run: Range<usize>, cx: &mut App) -> bool {
-        let before = self.selected.clone();
+        let (before, steps) = (self.selection(), self.undo.len());
         self.selected = run;
         let toggled = self.styled_edit(EditKey::Toggle, cx);
-        let end = self.text.len();
-        self.selected = before.start.min(end)..before.end.min(end);
+        self.select_within(before.range.clone());
+        self.reversed = before.reversed;
         self.reveal = false;
+        let after = self.selection();
+        if let Some(step) = self.undo.get_mut(steps) {
+            (step.before, step.after) = (before, after);
+        }
         toggled
     }
 
@@ -439,13 +453,29 @@ impl Editor {
         if self.reversed { self.selected.start } else { self.selected.end }
     }
 
+    fn selection(&self) -> Selection {
+        Selection { range: self.selected.clone(), reversed: self.reversed, suggested: self.suggested }
+    }
+
+    /// Selects `range`. An ending that was suggested is the user's own text from here on.
+    fn select(&mut self, range: Range<usize>, reversed: bool) {
+        self.selected = range;
+        self.reversed = reversed;
+        self.suggested = false;
+    }
+
+    fn select_within(&mut self, range: Range<usize>) {
+        let end = self.text.len();
+        self.select(range.start.min(end)..range.end.min(end), false);
+    }
+
     fn move_to(&mut self, offset: usize) {
-        self.selected = offset..offset;
-        self.reversed = false;
+        self.select(offset..offset, false);
         self.reveal = true;
     }
 
     fn select_to(&mut self, offset: usize) {
+        self.suggested = false;
         if self.reversed {
             self.selected.start = offset;
         } else {
@@ -517,67 +547,89 @@ impl Editor {
         let inner = self.marked.clone().unwrap_or(self.selected.clone());
         let range = inner.start - whole(self.text[..inner.start].chars().rev(), before)
             ..inner.end + whole(self.text[inner.end..].chars(), after);
-        if text.is_some() || self.marked.is_some() || self.suggested.as_ref() == Some(&inner) {
+        if text.is_some() || self.marked.is_some() || self.suggested {
             self.replace(range, text.unwrap_or_default(), cx);
-        } else if range != inner && self.editable {
-            let (kept, reversed) = (self.text[inner].to_owned(), self.reversed);
-            let start = range.start;
-            self.put(range, &kept, false, cx);
-            self.selected = start..start + kept.len();
-            self.reversed = reversed;
+        } else if range != inner {
+            let kept = self.text[inner].to_owned();
+            self.put(range, &kept, Some(self.reversed), cx);
         }
     }
 
     /// Replaces `range` with `new`, leaving the caret after it, and reports the edit.
     fn replace(&mut self, range: Range<usize>, new: &str, cx: &mut App) {
-        self.put(range, new, self.completes, cx);
+        self.put(range, new, None, cx);
     }
 
-    /// [`Editor::replace`], and whether a suggestion may complete the text.
-    fn put(&mut self, range: Range<usize>, new: &str, completes: bool, cx: &mut App) {
+    /// [`Editor::replace`], or with `keeps`, `new` was selected before, in this direction, and still is.
+    fn put(&mut self, range: Range<usize>, new: &str, keeps: Option<bool>, cx: &mut App) {
         if !self.editable {
             return;
         }
-        let new = if self.multiline { new.to_owned() } else { new.replace(['\n', '\r'], " ") };
-        let mut selection = self.selected.clone();
+        let mut new = if self.multiline { new.to_owned() } else { new.replace(['\n', '\r'], " ") };
+        let mut before = self.selection();
         let mut removed = self.text[range.clone()].to_owned();
         // Composition ends: undo puts back what it replaced, and the selection that was.
-        if let Some((at, original)) = self.composing.take() {
+        if let Some((at, original, selection)) = self.composing.take() {
             let composed = self.marked.clone().unwrap_or(at..at);
             let ends = self.marked.is_some() || self.selected == composed;
             if ends && range.start <= composed.start && composed.end <= range.end {
                 removed.replace_range(composed.start - range.start..composed.end - range.start, &original);
-                selection = composed.start..composed.start + original.len();
+                before = selection;
             }
         }
-        let changed = removed != new;
+        let mut changed = removed != new;
         self.splice(range.clone(), &new);
-        let caret = range.start + new.len();
-        self.move_to(caret);
         self.marked = None;
-        if completes && caret == self.text.len() && !new.is_empty() {
-            self.complete();
+        let mut at = range.start;
+        let end = at + new.len();
+        match keeps {
+            Some(reversed) => {
+                self.select(at..end, reversed);
+                self.reveal = true;
+            }
+            None => self.move_to(end),
+        }
+        if keeps.is_none() && self.completes && end == self.text.len() && !new.is_empty() {
+            let typed = self.text[..at].to_owned();
+            // The suggestion is there as the app writes it, which can be other letters than those typed.
+            if self.complete() {
+                removed.insert_str(0, &typed);
+                (at, new, changed) = (0, self.text.clone(), true);
+            }
         }
         if changed {
-            self.record(range.start, removed, &new, selection);
+            self.record(at, removed, &new, before);
             self.edited(cx);
         }
     }
 
+    /// Composition ends with its text where it is.
+    fn unmark(&mut self, cx: &mut App) {
+        let Some(marked) = self.marked.take() else { return };
+        if let Some((at, original, before)) = self.composing.take() {
+            let composed = self.text[marked].to_owned();
+            if composed != original {
+                self.record(at, original, &composed, before);
+            }
+        }
+        self.edited(cx);
+    }
+
     /// Takes the first suggestion the typed text starts (ignoring case), selecting what it added.
-    fn complete(&mut self) {
+    /// Says whether there is one.
+    fn complete(&mut self) -> bool {
         let typed = self.text.to_lowercase();
         let Some(option) =
             self.options.iter().find(|o| o.to_lowercase().starts_with(&typed) && o.len() > self.text.len())
         else {
-            return;
+            return false;
         };
         let typed_chars = self.text.chars().count();
         let start = option.char_indices().nth(typed_chars).map_or(option.len(), |(i, _)| i);
         self.text = option.to_string();
-        self.selected = start..self.text.len();
-        self.suggested = Some(self.selected.clone());
-        self.reversed = false;
+        self.select(start..self.text.len(), false);
+        self.suggested = true;
+        true
     }
 
     fn edited(&mut self, cx: &mut App) {
@@ -623,14 +675,14 @@ impl Editor {
 
     fn focus_changed(&mut self, focused: bool, cx: &mut App) {
         if !focused {
+            self.unmark(cx);
             self.end_editing(cx);
             return;
         }
         self.editing = true;
         if let Some(r) = self.select_on_focus.clone() {
             let at = |n: usize| self.text.char_indices().nth(n).map_or(self.text.len(), |(i, _)| i);
-            self.selected = at(r.start)..at(r.end.max(r.start));
-            self.reversed = false;
+            self.select(at(r.start)..at(r.end.max(r.start)), false);
             self.reveal = true;
         }
     }
@@ -646,7 +698,7 @@ impl Editor {
             (Some(event), Some(sink)) => sink.send_boxed(event, cx),
             _ => {
                 if let Some(prop) = self.synced.clone() {
-                    self.text = prop.to_string();
+                    self.adopt(&prop);
                     let end = self.text.len();
                     self.move_to(end);
                 }
@@ -834,8 +886,7 @@ impl Editor {
                 return false;
             }
             "a" if shortcut => {
-                self.selected = 0..self.text.len();
-                self.reversed = false;
+                self.select(0..self.text.len(), false);
             }
             "c" | "x" if shortcut => {
                 if !self.secure && !self.selected.is_empty() {
@@ -960,19 +1011,15 @@ impl Editor {
                 let range = range.map(|r| span(self, r)).or(self.marked.clone()).unwrap_or(self.selected.clone());
                 self.mark(range, &text, selected);
             }
-            Later::Unmark => {
-                if self.marked.take().is_some() {
-                    self.edited(cx);
-                }
-            }
+            Later::Unmark => self.unmark(cx),
             Later::Surround { before, after, text } => self.surround(before, after, text.as_deref(), cx),
             Later::Press { at, clicks, extend } => {
                 let at = within(self, at);
                 if clicks >= 3 {
-                    self.selected = self.line_start(at)..self.line_end(at);
+                    self.select(self.line_start(at)..self.line_end(at), false);
                 } else if clicks == 2 {
                     let (start, end) = (self.previous_word(self.next_boundary(at)), self.next_word(at));
-                    self.selected = start..end.max(start);
+                    self.select(start..end.max(start), false);
                 } else if extend {
                     self.select_to(at);
                 } else {
@@ -1046,7 +1093,7 @@ impl Editor {
         }
         if self.marked.is_none() {
             let original = self.text[range.clone()].to_owned();
-            self.composing = Some((range.start, original));
+            self.composing = Some((range.start, original, self.selection()));
         }
         self.splice(range.clone(), text);
         self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
@@ -1059,8 +1106,7 @@ impl Editor {
             }
             None => range.start + text.len()..range.start + text.len(),
         };
-        self.selected = caret;
-        self.reversed = false;
+        self.select(caret, false);
         self.reveal = true;
     }
 
@@ -2815,5 +2861,33 @@ mod tests {
         e.peek = true;
         assert_eq!(e.display(), "pw\u{e9}");
         assert_eq!(e.text_to_display(2), 2);
+    }
+
+    #[test]
+    fn an_edit_that_does_not_parse_leaves_nothing_to_undo() {
+        let mut cx = headless();
+        cx.update(|cx| {
+            let mut e = Editor::new(false, Commit::Parse(Rc::new(|_| None)));
+            e.sync(&"5".into());
+            e.replace(0..1, "abcd", cx);
+            e.commit(cx);
+            assert_eq!(e.text, "5");
+            assert!(!e.step(true, cx));
+        });
+    }
+
+    #[test]
+    fn a_field_that_loses_focus_keeps_what_was_composed() {
+        let mut cx = headless();
+        cx.update(|cx| {
+            let mut e = Editor::new(false, Commit::Text);
+            e.adopt(&"a".into());
+            e.focus_moved(true, cx);
+            e.mark(1..1, "pq", None);
+            e.focus_moved(false, cx);
+            assert_eq!((e.text.as_str(), e.marked.clone()), ("apq", None));
+            assert!(e.step(true, cx));
+            assert_eq!(e.text, "a");
+        });
     }
 }

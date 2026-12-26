@@ -10,6 +10,10 @@ and the one it moves to.
   replaces, as one step to undo. Web pages and terminals ignore it. What a dead key shows stays when
   the compositor answers a commit.
 - Undoing text that an input method composed puts the caret back inside the text.
+- What an input method sends after the focus moved to another field no longer ends up in that field.
+- Undo and redo in text fields bring back what was selected and in which direction, and undo a
+  completion of a combo box as one step. What a user selects in one is no longer taken for its
+  suggestion.
 
 - `System::activities()` shows work that goes on, such as a copy or a timer, outside the app's
   windows. On Linux it uses Dwerg's live activities, Plasma's jobs, or the dock's progress bar with

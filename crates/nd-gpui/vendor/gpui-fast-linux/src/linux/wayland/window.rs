@@ -44,7 +44,7 @@ use crate::linux::{
 };
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, ClientFrame, Corners, Decorations, DevicePixels, ExternalDragPayload,
-    ForeignParent, FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
+    FocusId, ForeignParent, FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
     PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
@@ -1467,7 +1467,13 @@ impl WaylandWindowStatePtr {
         self.schedule_frame();
     }
 
-    fn update_ime_enabled(&self) {
+    /// The field that has the input.
+    pub fn input_field(&self) -> Option<FocusId> {
+        let state = self.state.borrow();
+        state.input_handler.as_ref().and_then(|handler| handler.focus_id())
+    }
+
+    pub fn update_ime_enabled(&self) {
         let mut state = self.state.borrow_mut();
         if !state.activity.keyboard {
             return;
@@ -1482,12 +1488,15 @@ impl WaylandWindowStatePtr {
             drop(state);
             false
         };
-        if Some(ime_enabled) == client.ime_enabled() {
+        // Another field is enabled anew, so that it hears nothing of what was meant for the last one.
+        let field = self.input_field();
+        if Some(ime_enabled) == client.ime_enabled() && (!ime_enabled || field == client.ime_field())
+        {
             return;
         }
 
         if ime_enabled {
-            client.enable_ime();
+            client.enable_ime(field);
         } else {
             client.disable_ime();
         }

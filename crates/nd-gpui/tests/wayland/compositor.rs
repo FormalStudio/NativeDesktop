@@ -116,6 +116,21 @@ pub struct Compositor {
     commands: mpsc::Sender<Command>,
 }
 
+struct TextInput {
+    input: ZwpTextInputV3,
+    commits: u32,
+    /// The next commit enables it.
+    enables: bool,
+    enabled: usize,
+}
+
+impl TextInput {
+    fn enter(&mut self, surface: &WlSurface) {
+        self.enabled = 0;
+        self.input.enter(surface);
+    }
+}
+
 #[derive(Default)]
 struct State {
     log: Arc<Mutex<Log>>,
@@ -127,7 +142,7 @@ struct State {
     seats: Vec<WlSeat>,
     pointers: Vec<WlPointer>,
     keyboards: Vec<WlKeyboard>,
-    text_inputs: Vec<(ZwpTextInputV3, u32)>,
+    text_inputs: Vec<TextInput>,
     touches: Vec<WlTouch>,
     /// The serial of the finger that is down.
     down: Option<u32>,
@@ -274,7 +289,7 @@ impl Compositor {
         self.command(|state| {
             let toplevel = state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface");
             state.keyboards.iter().for_each(|keyboard| keyboard.enter(1, toplevel, Vec::new()));
-            state.text_inputs.iter().for_each(|(input, _)| input.enter(toplevel));
+            state.text_inputs.iter_mut().for_each(|text| text.enter(toplevel));
         });
     }
 
@@ -285,15 +300,15 @@ impl Compositor {
             let surface = |index: usize| state.toplevels[index].0.data::<WlSurface>().expect("its surface").clone();
             let (from, to) = (surface(from), surface(to));
             state.serial += 2;
-            for (input, _) in &state.text_inputs {
-                pending(input);
-                input.leave(&from);
+            for text in &state.text_inputs {
+                pending(&text.input);
+                text.input.leave(&from);
             }
             for keyboard in &state.keyboards {
                 keyboard.leave(state.serial - 1, &from);
                 keyboard.enter(state.serial, &to, Vec::new());
             }
-            state.text_inputs.iter().for_each(|(input, _)| input.enter(&to));
+            state.text_inputs.iter_mut().for_each(|text| text.enter(&to));
         });
     }
 
@@ -325,12 +340,53 @@ impl Compositor {
 
     /// What an input method does at once: `events`, and the `done` behind them.
     pub fn compose(&self, events: impl Fn(&ZwpTextInputV3) + Send + 'static) {
+        self.compose_behind(0, events);
+    }
+
+    /// What an input method does without a `done` yet.
+    pub fn pend(&self, events: impl Fn(&ZwpTextInputV3) + Send + 'static) {
+        self.command(move |state| state.text_inputs.iter().for_each(|text| events(&text.input)));
+    }
+
+    /// [`Self::compose`] by one that has not heard of the client's last `commits`.
+    pub fn compose_behind(&self, commits: u32, events: impl Fn(&ZwpTextInputV3) + Send + 'static) {
         self.command(move |state| {
-            for (input, commits) in &state.text_inputs {
-                events(input);
-                input.done(*commits);
+            for text in &state.text_inputs {
+                events(&text.input);
+                text.input.done(text.commits - commits);
             }
         });
+    }
+
+    /// Reads nothing of the client's until `events` are sent, which is once the sender is dropped.
+    pub fn compose_late(&self, events: impl Fn(&ZwpTextInputV3) + Send + 'static) -> mpsc::Sender<()> {
+        let (sender, receiver) = mpsc::channel();
+        self.command(move |state| {
+            let _ = receiver.recv();
+            for text in &state.text_inputs {
+                events(&text.input);
+                text.input.done(text.commits);
+            }
+        });
+        sender
+    }
+
+    /// How often the client enabled its text input, since it was last entered.
+    pub fn enabled(&self) -> usize {
+        self.of_text(|text| text.enabled)
+    }
+
+    /// How many commits its text input had.
+    pub fn text_commits(&self) -> u32 {
+        self.of_text(|text| text.commits)
+    }
+
+    fn of_text<T: Default + Send + 'static>(&self, read: fn(&TextInput) -> T) -> T {
+        let (sender, receiver) = mpsc::channel();
+        self.command(move |state| {
+            let _ = sender.send(state.text_inputs.first().map(read).unwrap_or_default());
+        });
+        receiver.recv().expect("the compositor runs")
     }
 
     /// Holds a pointer button down over the newest toplevel.
@@ -686,11 +742,19 @@ requests! {
     };
     ZwpTextInputManagerV3, () => |state, _manager, request, _data, init| {
         if let zwp_text_input_manager_v3::Request::GetTextInput { id, .. } = request {
-            state.text_inputs.push((init.init(id, ()), 0));
+            state.text_inputs.push(TextInput { input: init.init(id, ()), commits: 0, enables: false, enabled: 0 });
         }
     };
-    ZwpTextInputV3, () => |state, input, request, _data, _init| if let zwp_text_input_v3::Request::Commit = request {
-        state.text_inputs.iter_mut().filter(|(it, _)| it == input).for_each(|(_, commits)| *commits += 1);
+    ZwpTextInputV3, () => |state, input, request, _data, _init| {
+        let Some(text) = state.text_inputs.iter_mut().find(|text| text.input == *input) else { return };
+        match request {
+            zwp_text_input_v3::Request::Enable => text.enables = true,
+            zwp_text_input_v3::Request::Commit => {
+                text.commits += 1;
+                text.enabled += usize::from(std::mem::take(&mut text.enables));
+            }
+            _ => {}
+        }
     };
     WlDataDeviceManager, () => |state, _manager, request, _data, init| match request {
         wl_data_device_manager::Request::CreateDataSource { id } => {

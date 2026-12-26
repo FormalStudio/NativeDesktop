@@ -114,7 +114,7 @@ use crate::linux::{
 };
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, CursorStyle, DevicePixels, ExternalDragPayload,
-    FileDragPaths, FileDropAction, FileDropEvent, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
+    FileDragPaths, FileDropAction, FileDropEvent, FocusId, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ResizeEdge, ScrollDelta,
@@ -178,32 +178,21 @@ fn set_ime_cursor_rectangle(
     );
 }
 
+/// Says whether it was another one, and so whether there was a commit.
 fn update_ime_cursor_rectangle(
     text_input: &impl ImeCursorRectangleSink,
     last_ime_cursor_rectangle: &mut Option<ImeCursorRectangle>,
     bounds: Bounds<Pixels>,
-) {
+) -> bool {
     let cursor_rectangle = ImeCursorRectangle::from(bounds);
     if *last_ime_cursor_rectangle == Some(cursor_rectangle) {
-        return;
+        return false;
     }
 
     *last_ime_cursor_rectangle = Some(cursor_rectangle);
     set_ime_cursor_rectangle(text_input, cursor_rectangle);
     text_input.commit_ime_state();
-}
-
-fn set_ime_cursor_rectangle_after_done(
-    text_input: &impl ImeCursorRectangleSink,
-    last_ime_cursor_rectangle: &mut Option<ImeCursorRectangle>,
-    bounds: Bounds<Pixels>,
-    should_commit: bool,
-) {
-    if should_commit {
-        update_ime_cursor_rectangle(text_input, last_ime_cursor_rectangle, bounds);
-    } else {
-        set_ime_cursor_rectangle(text_input, ImeCursorRectangle::from(bounds));
-    }
+    true
 }
 
 /// Pacing for retry ticks: a fixed 60Hz interval. Retries only occur for throttled or
@@ -408,6 +397,15 @@ pub(crate) struct WaylandClientState {
     ime_delete: Option<(u32, u32)>,
     composing: bool,
     last_ime_cursor_rectangle: Option<ImeCursorRectangle>,
+    /// The field that the input method is for.
+    ime_field: Option<FocusId>,
+    /// Answered once the compositor has read the newest `enable`. What the input method says before
+    /// that was meant for the field that had the input until then.
+    ime_enabling: Option<wl_callback::WlCallback>,
+    /// How many commits there were, which is the serial of a `done` that knows of all of them.
+    ime_commits: u32,
+    /// The last `done` did not, and until one does no state is sent.
+    ime_behind: bool,
     // Surface to Window mapping
     windows: HashMap<ObjectId, WaylandWindowStatePtr>,
     // Output to scale mapping
@@ -1253,15 +1251,18 @@ impl WaylandClientStatePtr {
         true
     }
 
-    pub fn enable_ime(&self) {
+    pub fn enable_ime(&self, field: Option<FocusId>) {
         let client = self.get_client();
         let mut state = client.borrow_mut();
         state.ime_enabled = Some(true);
+        state.ime_field = field;
         state.last_ime_cursor_rectangle = None;
-        // `enable` resets what waits for a `done`, which can have been meant for another window.
+        // `enable` resets what waits for a `done`, which can have been meant for another field.
         state.ime_pre_edit = None;
         state.ime_commit = None;
         state.ime_delete = None;
+        state.composing = false;
+        state.ime_behind = false;
         let Some(text_input) = state.text_input.take() else {
             return;
         };
@@ -1279,6 +1280,12 @@ impl WaylandClientStatePtr {
             state = client.borrow_mut();
         }
         text_input.commit();
+        state.ime_commits = state.ime_commits.wrapping_add(1);
+        state.ime_enabling = text_input.backend().upgrade().map(|backend| {
+            Connection::from_backend(backend)
+                .display()
+                .sync(&state.globals.qh, ImeEnabled)
+        });
         state.last_ime_cursor_rectangle = cursor_rectangle;
         state.text_input = Some(text_input);
     }
@@ -1291,10 +1298,11 @@ impl WaylandClientStatePtr {
             return;
         };
         if state.composing && state.text_input.is_some() {
+            let field = state.ime_field;
             drop(state);
             // text_input_v3 don't have something like a reset function
             self.disable_ime();
-            self.enable_ime();
+            self.enable_ime(field);
             window.handle_ime(ImeInput::UnmarkText);
         } else if let (Some(text), Some(compose)) =
             (state.pre_edit_text.take(), state.compose_state.as_mut())
@@ -1313,6 +1321,7 @@ impl WaylandClientStatePtr {
         if let Some(text_input) = &state.text_input {
             text_input.disable();
             text_input.commit();
+            state.ime_commits = state.ime_commits.wrapping_add(1);
         }
     }
 
@@ -1321,16 +1330,23 @@ impl WaylandClientStatePtr {
         client.borrow().ime_enabled
     }
 
+    pub fn ime_field(&self) -> Option<FocusId> {
+        let client = self.get_client();
+        client.borrow().ime_field
+    }
+
     pub fn update_ime_position(&self, bounds: Bounds<Pixels>) {
         let client = self.get_client();
         let mut state = client.borrow_mut();
-        if state.pre_edit_text.is_some() {
+        if state.pre_edit_text.is_some() || state.ime_behind {
             return;
         }
         let Some(text_input) = state.text_input.clone() else {
             return;
         };
-        update_ime_cursor_rectangle(&text_input, &mut state.last_ime_cursor_rectangle, bounds);
+        if update_ime_cursor_rectangle(&text_input, &mut state.last_ime_cursor_rectangle, bounds) {
+            state.ime_commits = state.ime_commits.wrapping_add(1);
+        }
     }
 
     pub fn handle_keyboard_layout_change(&self) {
@@ -1702,6 +1718,10 @@ impl WaylandConnection {
             ime_delete: None,
             composing: false,
             last_ime_cursor_rectangle: None,
+            ime_field: None,
+            ime_enabling: None,
+            ime_commits: 0,
+            ime_behind: false,
             outputs: HashMap::default(),
             in_progress_outputs,
             output_globals,
@@ -2363,6 +2383,26 @@ delegate_noop!(WaylandClientStatePtr: ignore zxdg_importer_v2::ZxdgImporterV2);
 delegate_noop!(WaylandClientStatePtr: ignore zxdg_imported_v2::ZxdgImportedV2);
 delegate_noop!(WaylandClientStatePtr: ignore zxdg_exporter_v2::ZxdgExporterV2);
 
+/// Of the callback behind an `enable`.
+struct ImeEnabled;
+
+impl Dispatch<WlCallback, ImeEnabled> for WaylandClientStatePtr {
+    fn event(
+        this: &mut Self,
+        callback: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        _: &ImeEnabled,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let client = this.get_client();
+        let mut state = client.borrow_mut();
+        if state.ime_enabling.as_ref() == Some(callback) {
+            state.ime_enabling = None;
+        }
+    }
+}
+
 impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
     fn event(
         state: &mut WaylandClientStatePtr,
@@ -2768,6 +2808,9 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                         .text_input_manager
                         .as_ref()
                         .map(|text_input_manager| text_input_manager.get_text_input(seat, qh, ()));
+                    state.ime_commits = 0;
+                    state.ime_enabling = None;
+                    state.ime_behind = false;
                     state.wl_keyboard = Some(seat.get_keyboard(qh, ()));
                 }
                 SeatDevice::Release => {
@@ -3174,14 +3217,22 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
             return;
         }
         match event {
-            zwp_text_input_v3::Event::Enter { .. } => {
+            zwp_text_input_v3::Event::Enter { surface } => {
+                let window = state.windows.get(&surface.id()).cloned();
                 drop(state);
-                this.enable_ime();
+                this.enable_ime(window.and_then(|window| window.input_field()));
             }
-            zwp_text_input_v3::Event::Leave { .. } => {
+            zwp_text_input_v3::Event::Leave { surface } => {
+                // What is being composed stays where it is, as with a press elsewhere.
+                let composed = state.composing;
+                let window = state.windows.get(&surface.id()).cloned();
                 drop(state);
                 this.disable_ime();
+                if let Some(window) = window.filter(|_| composed) {
+                    window.handle_ime(ImeInput::UnmarkText);
+                }
             }
+            _ if state.ime_enabling.is_some() => {}
             zwp_text_input_v3::Event::CommitString { text } => {
                 state.ime_commit = text;
             }
@@ -3195,12 +3246,23 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                 state.ime_pre_edit = text;
             }
             zwp_text_input_v3::Event::Done { serial } => {
-                let last_serial = state.serial_tracker.get(SerialKind::InputMethod);
                 state.serial_tracker.update(SerialKind::InputMethod, serial);
+                let window = state.keyboard_focused_window.clone();
+                if let Some(window) = &window {
+                    // Another field can have been drawn since the last frame of the loop.
+                    drop(state);
+                    window.update_ime_enabled();
+                    state = client.borrow_mut();
+                    if state.ime_enabling.is_some() {
+                        return;
+                    }
+                }
+                let is_behind = serial != state.ime_commits;
+                let was_behind = mem::replace(&mut state.ime_behind, is_behind);
                 let commit = state.ime_commit.take();
                 let delete = state.ime_delete.take().filter(|lengths| *lengths != (0, 0));
                 let composed = mem::take(&mut state.composing);
-                let Some(window) = state.keyboard_focused_window.clone() else {
+                let Some(window) = window else {
                     return;
                 };
 
@@ -3238,19 +3300,18 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                     drop(state);
                     window.handle_ime(ImeInput::SetMarkedText(text));
                     if let Some(area) = window.get_ime_area() {
-                        let mut state = client.borrow_mut();
-                        set_ime_cursor_rectangle_after_done(
-                            text_input,
-                            &mut state.last_ime_cursor_rectangle,
-                            area,
-                            last_serial.as_raw() == serial,
-                        );
+                        this.update_ime_position(area);
                     }
-                } else if composed {
+                } else {
+                    drop(state);
                     // A compositor also answers a commit with this event, and what a dead key
                     // shows is not the input method's to end.
-                    drop(state);
-                    window.handle_ime(ImeInput::DeleteText);
+                    if composed {
+                        window.handle_ime(ImeInput::DeleteText);
+                    }
+                    if was_behind && let Some(area) = window.get_ime_area() {
+                        this.update_ime_position(area);
+                    }
                 }
             }
             _ => {}
@@ -5187,44 +5248,6 @@ mod tests {
 
     fn ime_cursor_bounds(x: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(20.25)), size(px(1.0), px(18.75)))
-    }
-
-    #[test]
-    fn caches_cursor_rectangle_committed_after_done() {
-        let text_input = FakeImeCursorRectangleSink::default();
-        let mut last_ime_cursor_rectangle = None;
-        let initial_bounds = ime_cursor_bounds(10.0);
-        let updated_bounds = ime_cursor_bounds(20.0);
-
-        update_ime_cursor_rectangle(&text_input, &mut last_ime_cursor_rectangle, initial_bounds);
-        set_ime_cursor_rectangle_after_done(
-            &text_input,
-            &mut last_ime_cursor_rectangle,
-            updated_bounds,
-            true,
-        );
-        update_ime_cursor_rectangle(&text_input, &mut last_ime_cursor_rectangle, updated_bounds);
-
-        assert_eq!(text_input.commit_count.get(), 2);
-        assert_eq!(text_input.cursor_rectangles.borrow().len(), 2);
-    }
-
-    #[test]
-    fn skips_unchanged_cursor_rectangle_after_done() {
-        let text_input = FakeImeCursorRectangleSink::default();
-        let mut last_ime_cursor_rectangle = None;
-        let bounds = ime_cursor_bounds(10.0);
-
-        update_ime_cursor_rectangle(&text_input, &mut last_ime_cursor_rectangle, bounds);
-        set_ime_cursor_rectangle_after_done(
-            &text_input,
-            &mut last_ime_cursor_rectangle,
-            bounds,
-            true,
-        );
-
-        assert_eq!(text_input.commit_count.get(), 1);
-        assert_eq!(text_input.cursor_rectangles.borrow().len(), 1);
     }
 
     #[test]
