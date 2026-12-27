@@ -258,7 +258,7 @@ mod settings {
             let app = rig.host.platform().app();
             let yes: Retained<AnyObject> = msg_send![nd_backend_appkit::objc2::class!(NSNumber), numberWithBool: true];
             let name = NSString::from_str("AXEnhancedUserInterface");
-            let _: () = msg_send![&*app, accessibilitySetValue: &*yes, forAttribute: &*name];
+            let _: () = msg_send![app, accessibilitySetValue: &*yes, forAttribute: &*name];
         }
         rig.settle();
 
