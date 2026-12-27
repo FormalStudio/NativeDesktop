@@ -331,6 +331,21 @@ impl Compositor {
         });
     }
 
+    /// Sends configures in one go, some with who decorates the window from it on.
+    pub fn configure_burst(&self, id: u32, burst: &[(Option<Mode>, i32, i32, &[xdg_toplevel::State])]) {
+        let burst: Vec<_> = burst.iter().map(|(mode, w, h, states)| (*mode, *w, *h, states.to_vec())).collect();
+        self.command(move |state| {
+            let at = state.toplevels.iter().position(|(xdg, _)| surface_id(xdg) == id).expect("a toplevel");
+            for (mode, width, height, states) in burst {
+                if let Some(mode) = mode {
+                    let decorates = |d: &&Decoration| d.toplevel == state.toplevels[at].1;
+                    state.decorations.iter().find(decorates).expect("a decoration").object.configure(mode);
+                }
+                state.configure_at(at, width, height, states);
+            }
+        });
+    }
+
     /// Keeps back who decorates a window until this is called with `false`.
     pub fn hold_answers(&self, hold: bool) {
         self.command(move |state| {

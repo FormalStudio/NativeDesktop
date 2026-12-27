@@ -1,8 +1,8 @@
 diff --git a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
-index 4eec07c..b326ced 100644
+index 4eec07c..baf6149 100644
 --- a/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
 +++ b/crates/nd-gpui/vendor/gpui-fast-linux/src/linux/wayland/window.rs
-@@ -237,7 +237,7 @@ impl Configures {
+@@ -237,16 +237,19 @@ impl Configures {
      fn arrive(
          &mut self,
          serial: u32,
@@ -11,7 +11,11 @@ index 4eec07c..b326ced 100644
          (geometry, surface): (Size<Pixels>, Size<Pixels>),
          decorations: WindowDecorations,
      ) -> (gpui::Configure, Option<(u32, InProgressConfigure)>) {
-@@ -246,19 +246,20 @@ impl Configures {
++        // The compositor does not repeat the decorations it sent with the configure this one replaces.
++        let held = self.held.take().and_then(|(_, held)| held.decorations);
++        configure.decorations = configure.decorations.or(held);
+         let record = gpui::Configure {
+             serial,
              size: configure.size,
              geometry,
              surface,
@@ -20,13 +24,7 @@ index 4eec07c..b326ced 100644
                  WindowDecorations::Server => Decorations::Server,
                  WindowDecorations::Client => Decorations::Client { tiling: configure.tiling },
              },
-             maximized: configure.maximized,
-             fullscreen: configure.fullscreen,
-         };
-+        // The compositor does not repeat the decorations it sent with the configure this one replaces.
-+        let held = self.held.take().and_then(|(_, held)| held.decorations);
-+        configure.decorations = configure.decorations.or(held);
-         if configure.resizing && self.throttled {
+@@ -257,8 +260,6 @@ impl Configures {
              self.held = Some((serial, configure));
              return (record, None);
          }
@@ -68,7 +66,7 @@ index 4eec07c..b326ced 100644
          }
      }
  
-@@ -322,6 +342,19 @@ mod configures_tests {
+@@ -322,6 +342,22 @@ mod configures_tests {
          assert_eq!(applied, [1, 3]);
      }
  
@@ -78,9 +76,12 @@ index 4eec07c..b326ced 100644
 +        let committed = (size(px(400.0), px(300.0)), size(px(440.0), px(340.0)));
 +        let mut decorated = resizing(600.0);
 +        decorated.decorations = Some(WindowDecorations::Server);
++        let mut records = Vec::new();
 +        for (serial, configure) in [(1, resizing(500.0)), (2, decorated), (3, resizing(700.0))] {
-+            configures.arrive(serial, configure, committed, WindowDecorations::Client);
++            let (record, _) = configures.arrive(serial, configure, committed, WindowDecorations::Client);
++            records.push(matches!(record.decorations, Decorations::Server));
 +        }
++        assert_eq!(records, [false, true, true]);
 +        let (serial, configure) = configures.frame().expect("the newest configure waits");
 +        assert_eq!((serial, configure.decorations), (3, Some(WindowDecorations::Server)));
 +    }
@@ -88,7 +89,7 @@ index 4eec07c..b326ced 100644
      #[test]
      fn a_held_configure_keeps_what_was_committed_when_it_arrived() {
          let mut configures = Configures::default();
-@@ -343,6 +376,30 @@ struct InProgressConfigure {
+@@ -343,6 +379,30 @@ struct InProgressConfigure {
      resizing: bool,
      visibility: WindowVisibility,
      tiling: Tiling,
@@ -119,7 +120,7 @@ index 4eec07c..b326ced 100644
  }
  
  pub struct WaylandWindowState {
-@@ -371,6 +428,12 @@ pub struct WaylandWindowState {
+@@ -371,6 +431,12 @@ pub struct WaylandWindowState {
      scale: f32,
      input_handler: Option<PlatformInputHandler>,
      decorations: WindowDecorations,
@@ -132,7 +133,7 @@ index 4eec07c..b326ced 100644
      background_appearance: WindowBackgroundAppearance,
      fullscreen: bool,
      maximized: bool,
-@@ -405,6 +468,8 @@ pub struct WaylandWindowState {
+@@ -405,6 +471,8 @@ pub struct WaylandWindowState {
      takes_file_moves: bool,
      /// The window geometry and the surface size last committed, for `Configure`.
      committed: (Size<Pixels>, Size<Pixels>),
@@ -141,7 +142,7 @@ index 4eec07c..b326ced 100644
      client_corner_radii: Corners<Pixels>,
      client_content_min: Option<Size<Pixels>>,
      fixed_size: bool,
-@@ -578,10 +643,13 @@ impl WaylandSurfaceState {
+@@ -578,10 +646,13 @@ impl WaylandSurfaceState {
              toplevel.set_min_size(f32::from(size.width) as i32, f32::from(size.height) as i32);
          }
  
@@ -156,7 +157,7 @@ index 4eec07c..b326ced 100644
              .map(|decoration_manager| {
                  decoration_manager.get_toplevel_decoration(&toplevel, &globals.qh, surface.id())
              });
-@@ -959,6 +1027,9 @@ impl WaylandWindowState {
+@@ -959,6 +1030,9 @@ impl WaylandWindowState {
              scale: 1.0,
              input_handler: None,
              decorations: WindowDecorations::Client,
@@ -166,7 +167,7 @@ index 4eec07c..b326ced 100644
              background_appearance: WindowBackgroundAppearance::Opaque,
              fullscreen: false,
              maximized: false,
-@@ -985,6 +1056,8 @@ impl WaylandWindowState {
+@@ -985,6 +1059,8 @@ impl WaylandWindowState {
              client_inset: None,
              takes_file_moves: false,
              committed: (Size::default(), Size::default()),
@@ -175,7 +176,7 @@ index 4eec07c..b326ced 100644
              client_corner_radii: Corners::default(),
              client_content_min: if options.is_resizable {
                  options.window_min_size
-@@ -1052,7 +1125,14 @@ impl WaylandWindowState {
+@@ -1052,7 +1128,14 @@ impl WaylandWindowState {
              window_geometry.size.width,
              window_geometry.size.height,
          );
@@ -191,7 +192,7 @@ index 4eec07c..b326ced 100644
      }
  
      pub fn inset(&self) -> Pixels {
-@@ -1521,14 +1601,16 @@ impl WaylandWindowStatePtr {
+@@ -1521,14 +1604,16 @@ impl WaylandWindowStatePtr {
              }
              let (record, now) = {
                  let mut state = self.state.borrow_mut();
@@ -209,7 +210,7 @@ index 4eec07c..b326ced 100644
                  let (committed, decorations) = (state.committed, state.decorations);
                  state.configures.arrive(serial, configure, committed, decorations)
              };
-@@ -1557,13 +1639,26 @@ impl WaylandWindowStatePtr {
+@@ -1557,13 +1642,26 @@ impl WaylandWindowStatePtr {
              state.fullscreen = configure.fullscreen;
              state.maximized = configure.maximized;
              state.tiling = configure.tiling;
@@ -237,7 +238,7 @@ index 4eec07c..b326ced 100644
                  };
                  if let Some(size) = configure.size {
                      state.window_bounds = Bounds {
-@@ -1573,6 +1668,9 @@ impl WaylandWindowStatePtr {
+@@ -1573,6 +1671,9 @@ impl WaylandWindowStatePtr {
                  }
              }
              drop(state);
@@ -247,7 +248,7 @@ index 4eec07c..b326ced 100644
              if visibility_changed {
                  self.report_visibility(configure.visibility);
              }
-@@ -1604,26 +1702,12 @@ impl WaylandWindowStatePtr {
+@@ -1604,26 +1705,12 @@ impl WaylandWindowStatePtr {
          }
      }
  
@@ -278,7 +279,7 @@ index 4eec07c..b326ced 100644
                  WEnum::Value(_) => {
                      log::warn!("Unknown decoration mode");
                      return;
-@@ -1632,9 +1716,16 @@ impl WaylandWindowStatePtr {
+@@ -1632,9 +1719,16 @@ impl WaylandWindowStatePtr {
                      log::warn!("Unknown decoration mode: {}", v);
                      return;
                  }
@@ -298,7 +299,7 @@ index 4eec07c..b326ced 100644
          }
      }
  
-@@ -1713,6 +1804,7 @@ impl WaylandWindowStatePtr {
+@@ -1713,6 +1807,7 @@ impl WaylandWindowStatePtr {
                      resizing,
                      visibility,
                      tiling,
@@ -306,7 +307,7 @@ index 4eec07c..b326ced 100644
                  });
  
                  false
-@@ -1788,6 +1880,7 @@ impl WaylandWindowStatePtr {
+@@ -1788,6 +1883,7 @@ impl WaylandWindowStatePtr {
                      resizing: false,
                      visibility: WindowVisibility::Visible,
                      tiling: Tiling::default(),
@@ -314,7 +315,7 @@ index 4eec07c..b326ced 100644
                  });
                  drop(state);
  
-@@ -1823,6 +1916,7 @@ impl WaylandWindowStatePtr {
+@@ -1823,6 +1919,7 @@ impl WaylandWindowStatePtr {
                      resizing: false,
                      visibility: WindowVisibility::Visible,
                      tiling: Tiling::default(),
@@ -322,7 +323,7 @@ index 4eec07c..b326ced 100644
                  });
  
                  false
-@@ -2277,7 +2371,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -2277,7 +2374,7 @@ impl PlatformWindow for WaylandWindow {
          let committed = (window_geometry.size.map(|v| px(v as f32)), size);
          drop(state);
          let mut state = self.borrow_mut();
@@ -331,7 +332,7 @@ index 4eec07c..b326ced 100644
          state.window_bounds.size = size;
          // A fixed-size window's limits are its size, so they move with it.
          if state.fixed_size
-@@ -2825,13 +2919,28 @@ impl PlatformWindow for WaylandWindow {
+@@ -2825,13 +2922,28 @@ impl PlatformWindow for WaylandWindow {
          }
      }
  
@@ -362,7 +363,7 @@ index 4eec07c..b326ced 100644
              }
              None => {
                  if matches!(decorations, WindowDecorations::Server) {
-@@ -2840,7 +2949,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -2840,7 +2952,7 @@ impl PlatformWindow for WaylandWindow {
                      );
                  }
                  state.decorations = WindowDecorations::Client;
@@ -371,7 +372,7 @@ index 4eec07c..b326ced 100644
              }
          }
          self.0.request_redraw();
-@@ -2870,6 +2979,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -2870,6 +2982,7 @@ impl PlatformWindow for WaylandWindow {
  
      fn set_client_titlebar_height(&mut self, height: Pixels, size: Size<Pixels>) {
          let mut state = self.borrow_mut();

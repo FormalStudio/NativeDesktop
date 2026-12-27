@@ -11,7 +11,7 @@ mod server;
 
 use std::cell::RefCell;
 use std::process::Command;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use compositor::{Compositor, Decorates, Mode, Shell};
@@ -554,6 +554,59 @@ fn a_configure_from_before_the_request_costs_no_size() {
         settle(compositor, window, app);
         assert_eq!((app.content(0), dimensions(compositor, window)), ((790, 560), (790, 560)));
     });
+}
+
+/// Keeps what the window hears of each configure, and the decorations it last drew with.
+#[derive(Clone, Default)]
+struct Watch {
+    heard: Arc<Mutex<Vec<gpui::Configure>>>,
+    drawn: Arc<Mutex<Option<gpui::Decorations>>>,
+}
+
+impl OsHooks for Watch {
+    fn titlebar_insets(&self, _: WindowId, window: &gpui::Window) -> Option<nd_ui::TitlebarInsets> {
+        *self.drawn.lock().expect("drawn") = Some(window.window_decorations());
+        Some(nd_ui::TitlebarInsets::default())
+    }
+
+    fn window_opened(&self, _: WindowId, window: &mut gpui::Window, _: &mut gpui::App) {
+        let heard = self.heard.clone();
+        window.on_configure(move |configure| heard.lock().expect("heard").push(configure));
+    }
+}
+
+#[test]
+fn a_configure_is_told_with_the_mode_a_held_one_named() {
+    let name = "a_configure_is_told_with_the_mode_a_held_one_named";
+    let watch = Watch::default();
+    let hooks = watch.clone();
+    on_hooks(
+        name,
+        Some(Decorates::AsAsked),
+        false,
+        Shape::Toolbar,
+        move || hooks,
+        move |compositor, app, window| {
+            settle(compositor, window, app);
+            watch.heard.lock().expect("heard").clear();
+            let resizing = [State::Resizing, State::Activated];
+            compositor.configure_burst(
+                window,
+                &[
+                    (None, 810, 560, &resizing),
+                    (Some(Mode::ClientSide), 820, 560, &resizing),
+                    (None, 830, 560, &[State::Activated]),
+                ],
+            );
+            until("the window hears all three", || watch.heard.lock().expect("heard").len() == 3);
+            settle(compositor, window, app);
+            let heard = watch.heard.lock().expect("heard");
+            let client = |d: &gpui::Decorations| matches!(d, gpui::Decorations::Client { .. });
+            assert_eq!(heard.iter().map(|c| client(&c.decorations)).collect::<Vec<_>>(), [false, true, true]);
+            assert_eq!(compositor.surface(window).acked, Some(heard[2].serial));
+            assert_eq!(*watch.drawn.lock().expect("drawn"), Some(heard[2].decorations));
+        },
+    );
 }
 
 #[test]

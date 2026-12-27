@@ -241,6 +241,9 @@ impl Configures {
         (geometry, surface): (Size<Pixels>, Size<Pixels>),
         decorations: WindowDecorations,
     ) -> (gpui::Configure, Option<(u32, InProgressConfigure)>) {
+        // The compositor does not repeat the decorations it sent with the configure this one replaces.
+        let held = self.held.take().and_then(|(_, held)| held.decorations);
+        configure.decorations = configure.decorations.or(held);
         let record = gpui::Configure {
             serial,
             size: configure.size,
@@ -253,9 +256,6 @@ impl Configures {
             maximized: configure.maximized,
             fullscreen: configure.fullscreen,
         };
-        // The compositor does not repeat the decorations it sent with the configure this one replaces.
-        let held = self.held.take().and_then(|(_, held)| held.decorations);
-        configure.decorations = configure.decorations.or(held);
         if configure.resizing && self.throttled {
             self.held = Some((serial, configure));
             return (record, None);
@@ -348,9 +348,12 @@ mod configures_tests {
         let committed = (size(px(400.0), px(300.0)), size(px(440.0), px(340.0)));
         let mut decorated = resizing(600.0);
         decorated.decorations = Some(WindowDecorations::Server);
+        let mut records = Vec::new();
         for (serial, configure) in [(1, resizing(500.0)), (2, decorated), (3, resizing(700.0))] {
-            configures.arrive(serial, configure, committed, WindowDecorations::Client);
+            let (record, _) = configures.arrive(serial, configure, committed, WindowDecorations::Client);
+            records.push(matches!(record.decorations, Decorations::Server));
         }
+        assert_eq!(records, [false, true, true]);
         let (serial, configure) = configures.frame().expect("the newest configure waits");
         assert_eq!((serial, configure.decorations), (3, Some(WindowDecorations::Server)));
     }
