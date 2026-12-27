@@ -53,7 +53,7 @@ pub struct Loaded {
 }
 
 /// How often a file is read that is written meanwhile, before it is taken as it comes.
-const TRIES: u32 = 3;
+pub(crate) const TRIES: u32 = 3;
 
 /// Reads what to show of `data`, a file called `name` of type `mime` (empty when unknown). It
 /// blocks, for a thread that is not the UI's, until it is done or `cancel` ends it. A system call that
@@ -96,7 +96,7 @@ fn read_once(data: &Data, name: &str, mime: &str, cancel: &Cancel, as_it_comes: 
     }
 }
 
-fn has_changed(file: &OpenedFile) -> bool {
+pub(crate) fn has_changed(file: &OpenedFile) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     return file.check().is_err();
     #[cfg(target_arch = "wasm32")]
@@ -126,7 +126,7 @@ fn content(
 ) -> Result<Content, String> {
     let not_opened = |e: std::io::Error| not_opened(data, &e);
     let (head, _) = held.head(8192).map_err(not_opened)?;
-    let on_disk = || OnDisk::of(&held, name).map_err(not_opened);
+    let on_disk = || OnDisk::of(&held, data, name).map_err(not_opened);
     let kind = kind_of(name, mime, &head);
     let key = held.key(data);
     Ok(match kind {

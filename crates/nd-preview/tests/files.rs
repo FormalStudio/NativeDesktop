@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use nd_preview::{Cancel, Content, Data, Leaf, Trouble, load};
+use nd_preview::{Cancel, Content, Data, FileState, Leaf, Trouble, load};
 
 /// A one page PDF, 200 by 100 points, with a line across it.
 fn pdf() -> Vec<u8> {
@@ -231,4 +231,69 @@ fn a_file_that_is_written_all_the_time_still_reads() {
         let archive = archive.expect("one that was written meanwhile");
         assert!(archive.stamp.expect("a stamp").length() > zipped().len() as u64);
     });
+}
+
+/// Whatever is appended, written or put in its place, a player gets the bytes that the request allows.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_player_gets_no_more_of_a_file_than_was_allowed() {
+    const HEAD: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom";
+    let dir = tempfile::tempdir().expect("a folder");
+    let (path, next) = (dir.path().join("a.mp4"), dir.path().join("next"));
+    let mut seed = 0x9e37_79b9_u32;
+    let mut below = |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % n
+    };
+    let film = |mark: u32, length: usize| {
+        let mut film = [HEAD, &mark.to_le_bytes()].concat();
+        film.resize(length, mark as u8);
+        film
+    };
+    std::fs::write(&path, film(0, 60)).expect("a film");
+    let mut held = Vec::new();
+    let (mut played, mut refused) = (0, 0);
+    for mark in 1..400 {
+        let most = [100, 1 << 20][below(2) as usize];
+        let state = FileState { most, ..FileState::now(&path) };
+        for _ in 0..below(3) {
+            let length = 60 + below(100) as usize;
+            match below(3) {
+                0 => std::fs::write(&path, film(mark, length)).expect("written"),
+                1 => {
+                    std::fs::write(&next, film(mark, length)).expect("written");
+                    std::fs::rename(&next, &path).expect("replaced");
+                }
+                _ => {
+                    let mut file = std::fs::File::options().append(true).open(&path).expect("the film");
+                    file.write_all(&vec![0; length]).expect("written");
+                }
+            }
+        }
+        let data = Data::File { path: path.clone(), state };
+        let loaded = nd_preview::read(&data, "a.mp4", "", &Cancel::default());
+        match loaded.content {
+            Ok(Content::Video(film)) => {
+                let stamp = loaded.stamp.expect("a stamp");
+                assert!(stamp.length() <= most || Some(stamp) == state.stamp);
+                played += 1;
+                held.push((film, stamp.length()));
+            }
+            Err(Trouble::Changed) => refused += 1,
+            other => panic!("{other:?}"),
+        }
+        if held.len() > 4 {
+            held.remove(0);
+        }
+        for (film, length) in &held {
+            assert!(film.is_pinned());
+            #[cfg(target_os = "linux")]
+            assert_eq!(nd_media::cut_at(film.source()), Some(*length));
+            #[cfg(target_os = "macos")]
+            assert_eq!(std::fs::metadata(film.source()).expect("the copy").len(), *length);
+        }
+    }
+    assert!(played > 100 && refused > 50, "{played} played, {refused} refused");
 }

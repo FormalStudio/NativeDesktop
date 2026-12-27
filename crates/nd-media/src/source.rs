@@ -27,10 +27,11 @@ impl Source {
         Self { head, rest: Some(Part { file, from, length }) }
     }
 
-    pub fn file(mut file: File) -> io::Result<Self> {
+    /// The first `most` bytes of `file`.
+    pub fn file(mut file: File, most: u64) -> io::Result<Self> {
         // A confined helper has no `statx`, and the standard library goes on asking for it once it
         // was there.
-        let length = file.seek(io::SeekFrom::End(0))?;
+        let length = file.seek(io::SeekFrom::End(0))?.min(most);
         Ok(Self::new(Vec::new(), file, 0, length))
     }
 

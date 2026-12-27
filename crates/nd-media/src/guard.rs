@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crate::caf;
 use crate::gst::{Api, Handler, Object, Probe, api, read};
 use crate::sizes::{Reader, TOO_LARGE as ANY_SIZE};
+use crate::source::Source;
 
 type Change = unsafe extern "C" fn(Object, Object, Object, *mut c_void);
 type PadAdded = unsafe extern "C" fn(Object, Object, *mut c_void);
@@ -225,6 +226,8 @@ impl Guard {
     /// or decoders than a film has, and a picture past [`LARGEST`]. Subtitles are not drawn. Other
     /// pipelines keep theirs.
     ///
+    /// Of a [`Cut`](crate::Cut) it plays no more than that is of.
+    ///
     /// GStreamer has no reader for CAF. A file of that kind is read here and handed over as the
     /// MP4 it amounts to.
     ///
@@ -233,8 +236,12 @@ impl Guard {
     pub unsafe fn open(playbin: *mut c_void, path: &Path) -> Result<Self, String> {
         let about = |e: String| format!("{}: {e}", path.display());
         let mut file = File::open(path).map_err(|e| about(e.to_string()))?;
+        let cut = crate::cut_at(path);
         let mut head = Vec::new();
-        file.by_ref().take(crate::HEAD as u64).read_to_end(&mut head).map_err(|e| about(e.to_string()))?;
+        file.by_ref()
+            .take(cut.unwrap_or(u64::MAX).min(crate::HEAD as u64))
+            .read_to_end(&mut head)
+            .map_err(|e| about(e.to_string()))?;
         if !crate::is_media(&head) {
             return Err(about("no video or sound".into()));
         }
@@ -242,7 +249,9 @@ impl Guard {
         unsafe {
             let guard = Self::watch(playbin, false)?;
             if head.starts_with(caf::MARK) {
-                caf::read(file).map_err(about)?.feed(playbin)?;
+                caf::read(file, cut.unwrap_or(u64::MAX)).map_err(about)?.feed(playbin)?;
+            } else if let Some(length) = cut {
+                Source::new(Vec::new(), file, 0, length).feed(playbin)?;
             } else {
                 let api = api()?;
                 let full = std::path::absolute(path).map_err(|e| about(e.to_string()))?;

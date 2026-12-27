@@ -51,8 +51,9 @@ fn number(from: &[u8], at: usize) -> Option<u32> {
     bytes(from, at).map(u32::from_be_bytes)
 }
 
-pub fn read(file: File) -> Result<Source, String> {
-    let length = file.metadata().map_err(|e| e.to_string())?.len();
+/// The recording in the first `most` bytes of `file`.
+pub fn read(file: File, most: u64) -> Result<Source, String> {
+    let length = file.metadata().map_err(|e| e.to_string())?.len().min(most);
     let part = |at: u64, count: u64| -> Result<Vec<u8>, String> {
         let mut bytes = vec![0; count as usize];
         file.read_exact_at(&mut bytes, at).map_err(|e| match e.kind() {

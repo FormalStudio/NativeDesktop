@@ -118,14 +118,21 @@ pub fn poster(
 ) -> PosterTask {
     let cancel = Cancel::default();
     let (reads, asks) = (cancel.clone(), cancel.clone());
-    off_the_ui(
-        move || nd_preview::poster(&data, at, side, &reads),
-        move |poster, cx| {
-            if !asks.is_cancelled() {
-                done(poster, cx);
-            }
-        },
-    );
+    let work = move || nd_preview::poster(&data, at, side, &reads);
+    let done = move |poster, cx: &mut App| {
+        if !asks.is_cancelled() {
+            done(poster, cx);
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    off_the_ui(work, done);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static POSTERS: readers::Queue = readers::Queue::new(3);
+        let (tx, rx) = futures_channel::oneshot::channel();
+        POSTERS.push(cancel.clone(), move || drop(tx.send(work())));
+        when_sent(rx, done);
+    }
     PosterTask { _reading: Reading(cancel) }
 }
 
@@ -285,7 +292,7 @@ impl Preview {
     }
 
     /// Reads the current item again: its file changed. What is on screen stays until the new content is
-    /// there. A read under way that goes on for long is given up for this one.
+    /// there. A read under way that goes on for long is given up for this one, which is then let finish.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(item) = self.current().cloned() else { return };
         self.told.remove(&item.id);
@@ -366,7 +373,7 @@ impl Preview {
             let duration = self.current().and_then(|i| i.duration);
             self.transport = Transport::new(self.autoplay, duration);
             self.reveal(cx);
-            self.drop_stale();
+            self.drop_loose();
             if let Some(id) = now {
                 self.emit(Event::Current(id.clone()), cx);
                 later(PATIENCE, cx, move |this, cx| {
@@ -378,6 +385,10 @@ impl Preview {
             }
         }
         self.read(cx);
+        // One that was read before the user came to it.
+        if was != self.current().map(|i| i.id.clone()) && self.screen().is_some() {
+            self.begin(cx);
+        }
         cx.notify();
     }
 
@@ -397,8 +408,29 @@ impl Preview {
 
     /// Takes the current item off the screen when its player would open a file that may be another one by
     /// now, and says whether it did: it has to be read then.
-    fn drop_stale(&mut self) -> bool {
-        self.page_mut().and_then(|page| page.screen.take_if(|screen| screen.is_stale())).is_some()
+    fn drop_loose(&mut self) -> bool {
+        self.page_mut().and_then(|page| page.screen.take_if(|screen| screen.is_loose())).is_some()
+    }
+
+    /// The player has opened what the read `turn` found. Where it was told no more than a path, what is there
+    /// now is looked at, and read again when the request does not allow it.
+    fn opened(&mut self, turn: u64, cx: &mut Context<Self>) {
+        let Some(screen) = self.screen().filter(|screen| screen.turn == turn && screen.is_loose()) else { return };
+        let (id, asked) = (screen.item.id.clone(), screen.asked.clone());
+        let Some(path) = asked.data.path().map(std::path::Path::to_path_buf) else { return };
+        let me = cx.weak_entity();
+        off_the_ui(
+            move || FileStamp::at(path),
+            move |now, cx| {
+                let _ = me.update(cx, |this, cx| {
+                    let is_on_screen = this.screen().is_some_and(|screen| screen.turn == turn);
+                    if is_on_screen && !asked.allows(now) {
+                        this.sound = None;
+                        this.again(&id, cx);
+                    }
+                });
+            },
+        );
     }
 
     /// The items to have at hand: the current one, and outside a pane the ones a swipe reaches.
@@ -443,6 +475,7 @@ impl Preview {
         }
         let last = page.reading.take();
         if let Some(screen) = &mut page.screen {
+            screen.before.take_if(|before| !before.fits(&page.asked));
             if screen.answers(&page.asked) && !is_forced && last.is_none() {
                 (screen.item, screen.asked) = (page.item.clone(), page.asked.clone());
                 return;
@@ -457,7 +490,7 @@ impl Preview {
         let (turn, id) = (self.turns, item.id.clone());
         let since = last.filter(|read| read.begun.is_none()).map_or_else(Instant::now, |read| read.since);
         let cancel = Reading(Cancel::default());
-        page.reading = Some(Read { turn, cancel, since, begun: None, is_forced, is_due: false });
+        page.reading = Some(Read { turn, cancel, since, begun: None, is_forced, is_due: false, is_second: false });
         later(SETTLE.saturating_sub(since.elapsed()), cx, move |this, cx| this.dispatch(&id, turn, cx));
         self.tend(cx);
     }
@@ -495,10 +528,13 @@ impl Preview {
                     None if waited >= readers.patience => this.give_up(&id, turn, Trouble::TooLong, cx),
                     None if waited >= SETTLE => this.dispatch(&id, turn, cx),
                     Some(_) if waited >= readers.deadline => this.give_up(&id, turn, Trouble::TooLong, cx),
-                    Some(_) if read.is_due && waited >= readers.patience => {
+                    Some(_) if read.is_due && !read.is_second && waited >= readers.patience => {
                         page.reading = None;
                         let item = page.item.clone();
                         this.request(&item, true, cx);
+                        if let Some(read) = this.pages.get_mut(&id).and_then(|page| page.reading.as_mut()) {
+                            read.is_second = true;
+                        }
                     }
                     _ => {}
                 }
@@ -552,25 +588,23 @@ impl Preview {
         let last = page.screen.take_if(|screen| screen.content.is_ok() && content.is_ok());
         page.screen = Some(match last {
             // The file is as it was.
-            Some(screen)
-                if !read.is_forced
-                    && !is_changing
-                    && !screen.is_changing
-                    && found.is_some()
-                    && screen.found == found =>
-            {
+            Some(screen) if !read.is_forced && !is_changing && screen.is_of(&asked, found) => {
                 Screen { item, asked, ..screen }
             }
             last => {
                 if let (true, Ok(Shown::Image(source))) = (read.is_forced, &content) {
                     crate::components::media::ImagePipeline::global().forget_failure(source);
                 }
-                let picture = content.as_ref().ok().and_then(page::picture);
-                // The picture on screen stays until the new one is decoded.
-                let last = last.filter(|_| picture.is_some());
-                let same = last.as_ref().filter(|screen| screen.picture() == picture);
-                let drawing = same.map_or(turn, |screen| screen.drawing);
-                let is_drawn = same.is_some_and(|screen| screen.is_drawn);
+                let picture = content.as_ref().ok().and_then(|content| page::picture(content, [0; 4]));
+                let mut last = last.filter(|_| picture.is_some());
+                let mut before = last.as_mut().and_then(|screen| screen.before.take());
+                let quarters = last.as_ref().map_or(0, |screen| screen.quarters);
+                let same = last.take_if(|screen| !is_changing && !screen.is_changing && screen.picture() == picture);
+                // The picture that the user sees stays until the new one is decoded.
+                before = last.filter(|screen| screen.is_drawn).map(Box::new).or(before);
+                let (drawing, is_drawn, zoom, zoomed) = same.map_or((turn, false, None, None), |screen| {
+                    (screen.drawing, screen.is_drawn, screen.zoom, screen.zoomed)
+                });
                 let folder = asked.data.path().and_then(std::path::Path::parent).map(std::path::Path::to_path_buf);
                 let mut document = |body: Body| {
                     let folder = folder.clone();
@@ -610,17 +644,15 @@ impl Preview {
                     is_changing,
                     content,
                     turn,
-                    view: last.as_ref().map_or(turn, |screen| screen.view),
                     drawing,
-                    read_at: Instant::now(),
                     file: file.filter(|_| picture.is_some() && !is_drawn),
                     document: shown,
                     source,
-                    quarters: last.as_ref().map_or(0, |screen| screen.quarters),
-                    zoom: last.as_ref().and_then(|screen| screen.zoom),
-                    zoomed: last.as_ref().and_then(|screen| screen.zoomed),
-                    is_drawn: last.as_ref().is_some_and(|screen| screen.is_drawn),
-                    before: last.filter(|screen| screen.is_drawn && !is_drawn).map(|screen| screen.labelled().clone()),
+                    quarters,
+                    zoom,
+                    zoomed,
+                    is_drawn,
+                    before,
                 }
             }
         });
@@ -644,7 +676,10 @@ impl Preview {
     fn drawn(&mut self, id: &SharedString, drawing: u64, result: Result<(), Trouble>, cx: &mut Context<Self>) {
         let Some(page) = self.pages.get_mut(id) else { return };
         let Some(screen) = page.screen.as_mut().filter(|screen| screen.drawing == drawing) else { return };
-        (screen.file, screen.before) = (None, None);
+        screen.file = None;
+        if !matches!(result, Err(Trouble::Changed)) {
+            screen.before = None;
+        }
         match result {
             Ok(()) => {
                 screen.is_drawn = true;
@@ -703,24 +738,30 @@ impl Preview {
         if let Some(Shown::Audio(tags, _)) = self.content() {
             self.transport.duration =
                 tags.duration.map(nd_core::time::Duration::from_secs_f64).or(self.transport.duration);
-            if self.transport.playing {
-                self.sound(cx);
-            }
+            self.follow(cx);
         }
     }
 
     /// Brings the sound in line with the transport.
     fn sound(&mut self, cx: &mut Context<Self>) {
         let is_song = matches!(self.content(), Some(Shown::Audio(..)));
-        if is_song && self.sound.is_none() && self.transport.playing && self.drop_stale() {
+        if is_song && self.sound.is_none() && self.transport.playing && self.drop_loose() {
             return self.read(cx);
         }
+        self.follow(cx);
+    }
+
+    /// The same for a song that was read just now.
+    fn follow(&mut self, cx: &mut Context<Self>) {
         let Some(Shown::Audio(_, file)) = self.content() else { return };
         let file = file.clone();
         let loud = session(cx).loud.heard();
         match &mut self.sound {
             Some(sound) => sound.follow(&self.transport, loud),
-            None if self.transport.playing => self.sound = Some(Sound::play(file, &self.transport, loud, cx)),
+            None if self.transport.playing => {
+                let Some(turn) = self.screen().map(|screen| screen.turn) else { return };
+                self.sound = Some(Sound::play(file, turn, &self.transport, loud, cx));
+            }
             None => {}
         }
     }
@@ -892,6 +933,16 @@ fn later(delay: Duration, cx: &mut Context<Preview>, f: impl FnOnce(&mut Preview
     crate::system::after(delay, run);
 }
 
+/// Calls `done` on the UI's thread with what `rx` is sent, if it is.
+#[cfg(not(target_arch = "wasm32"))]
+fn when_sent<T: Send + 'static>(rx: futures_channel::oneshot::Receiver<T>, done: impl FnOnce(T, &mut App) + 'static) {
+    crate::system::spawn(rx, move |result, cx| {
+        if let Ok(value) = result {
+            done(value, cx);
+        }
+    });
+}
+
 /// Runs `work` on a thread of its own, where one slow file holds up no other task, then `done`
 /// on the UI's. False where the system gives no thread.
 fn off_the_ui<T: Send + 'static>(
@@ -911,11 +962,7 @@ fn off_the_ui<T: Send + 'static>(
         });
         let has_started = started.is_ok();
         if has_started {
-            crate::system::spawn(rx, move |result, cx| {
-                if let Ok(value) = result {
-                    done(value, cx);
-                }
-            });
+            when_sent(rx, done);
         }
         has_started
     }
@@ -1220,11 +1267,11 @@ impl Preview {
                 let document = screen.source.clone().filter(|_| session(cx).source).or_else(|| screen.document.clone());
                 match (document, content) {
                     (Some(document), _) => self.leaf(document, theme),
-                    (None, Shown::Image(source)) => self.picture(screen, source.clone(), current, cx),
-                    (None, Shown::Font(specimen)) => {
+                    (None, Shown::Image(_)) => self.pictures(screen, [0; 4], current, cx),
+                    (None, Shown::Font(_)) => {
                         let ink: Rgba = theme.text.primary.into();
                         let ink = [ink.r, ink.g, ink.b, ink.a].map(|c| (c * 255.).round() as u8);
-                        self.picture(screen, specimen.picture(ink), current, cx)
+                        self.pictures(screen, ink, current, cx)
                     }
                     (None, Shown::Video(file)) if current => self.film(item, file, screen.turn, cx),
                     (None, Shown::Video(_)) => self.waiting(item, None, theme),
@@ -1326,12 +1373,24 @@ impl Preview {
             .into_any_element()
     }
 
+    /// The picture of `screen`, over the one that shows until it is drawn. Each has a view of its own, so
+    /// what a view shows and tells is of one picture.
+    fn pictures(&self, screen: &Screen, ink: [u8; 4], current: bool, cx: &Context<Self>) -> AnyElement {
+        let all = screen.before.as_deref().into_iter().chain([screen]);
+        let layers = all.filter_map(|screen| {
+            let source = page::picture(screen.content()?, ink)?;
+            let id = format!("nd-preview-layer-{}-{}", screen.drawing, screen.item.id);
+            Some(div().id(id).absolute().inset_0().child(self.picture(screen, source, current, cx)))
+        });
+        div().size_full().relative().children(layers).into_any_element()
+    }
+
     fn picture(&self, screen: &Screen, source: ImageSource, current: bool, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (item, drawing) = (&screen.item, screen.drawing);
         let (loaded, failed, zoomed) = (item.id.clone(), item.id.clone(), item.id.clone());
         let mut view = image_view(source.turned(screen.quarters))
-            .id(format!("nd-preview-picture-{}-{}", screen.view, item.id))
+            .id(format!("nd-preview-picture-{drawing}-{}", item.id))
             .alt(item.name.clone())
             .on_load(cx.listener(move |this, _: &ImageLoaded, _, cx| this.drawn(&loaded, drawing, Ok(()), cx)))
             .on_error(cx.listener(move |this, e: &ImageFailed, _, cx| {
@@ -1339,7 +1398,7 @@ impl Preview {
             }))
             .on_zoom(cx.listener(move |this, e: &ImageZoomed, _, cx| {
                 let screen = this.pages.get_mut(&zoomed).and_then(|page| page.screen.as_mut());
-                if let Some(screen) = screen.filter(|screen| screen.drawing == drawing) {
+                if let Some(screen) = screen.and_then(|screen| screen.of(drawing)) {
                     screen.zoomed = Some(*e);
                     cx.notify();
                 }
@@ -1355,7 +1414,7 @@ impl Preview {
             .relative()
             .drag_out_files(self.carried(item).filter(|_| whole))
             .child(view)
-            .when(!screen.is_drawn, |d| {
+            .when(!screen.is_drawn && screen.before.is_none(), |d| {
                 let progress = (self.slow && current).then_some(None);
                 d.child(div().absolute().inset_0().child(self.waiting(item, progress, theme)))
             })
@@ -1375,6 +1434,7 @@ impl Preview {
             .on_ready(cx.listener(move |this, e: &VideoReady, _, cx| {
                 if is_on_screen(this) {
                     this.transport.duration = e.duration.map(nd_core::time::Duration::from_secs_f64);
+                    this.opened(turn, cx);
                     cx.notify();
                 }
             }))

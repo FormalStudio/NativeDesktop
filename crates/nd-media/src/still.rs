@@ -88,10 +88,10 @@ impl Stills {
         Ok(Self(api))
     }
 
-    /// The picture of the film in `file` at the key frame nearest to `at`, or its first one, no side
-    /// longer than `side`.
-    pub fn take(&self, file: File, at: Duration, side: u32) -> Result<Still, NoStill> {
-        self.of(Source::file(file).map_err(|_| NoStill::Damaged)?, at, side)
+    /// The picture of the film in the first `length` bytes of `file` at the key frame nearest to `at`, or
+    /// its first one, no side longer than `side`.
+    pub fn take(&self, file: File, length: u64, at: Duration, side: u32) -> Result<Still, NoStill> {
+        self.of(Source::file(file, length).map_err(|_| NoStill::Damaged)?, at, side)
     }
 
     /// The same of a film in memory.

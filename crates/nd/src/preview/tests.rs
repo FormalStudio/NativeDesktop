@@ -1,5 +1,7 @@
 use super::page::Job;
+use super::readers::Queue;
 use super::*;
+use crate::components::media::{ImageProps, ImageViewProps};
 use crate::test::{TestApp, text};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
@@ -228,6 +230,234 @@ fn a_file_that_is_written_all_the_time_is_shown_and_told_of_once() {
     assert_eq!((changed("a.log"), changed("b.log")), (2, 1));
 }
 
+/// A song as an item of the test, which nothing plays.
+fn song(id: &'static str) -> Item {
+    let wave = b"RIFF\x24\0\0\0WAVEfmt ";
+    Item::new(id, id, Content::Ready(Data::Bytes { key: id.into(), bytes: Arc::from(&wave[..]) }))
+}
+
+#[test]
+fn a_song_that_was_read_beforehand_plays_once_the_user_comes_to_it() {
+    let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut cx = TestApp::new();
+    let p = cx.new(|cx| Preview::new(Form::Window, cx));
+    p.update(&mut cx, |p, cx| {
+        p.set_items([words("a.txt"), song("b.wav")], cx);
+        p.read_now(cx);
+        assert!(p.sound.is_none());
+        p.step(1, cx);
+        assert!(matches!(p.content(), Some(Shown::Audio(..))));
+        assert!(p.is_playing() && p.sound.is_some());
+        p.set_autoplay(false);
+        p.step(-1, cx);
+        p.step(1, cx);
+        assert!(!p.is_playing() && p.sound.is_none());
+    });
+}
+
+/// Eight reads hang, seven go on hanging, and the one that waits has the thread of the eighth.
+#[test]
+fn a_thread_that_is_free_is_used() {
+    let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut cx = TestApp::new();
+    let (hung, freed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (count, free) = (hung.clone(), freed.clone());
+    let read = move |job: &Job, _: &Cancel| {
+        let number: usize = job.asked.name.parse().expect("a number");
+        count.fetch_add(1, SeqCst);
+        while number < 8 && free.load(SeqCst) <= number {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        count.fetch_sub(1, SeqCst);
+        Loaded { content: Ok(Shown::Nothing), stamp: None, is_changing: false, file: None }
+    };
+    let patience = Duration::from_secs(10);
+    cx.set_global(Readers { read: Arc::new(read), patience, ..Readers::default() });
+    let running = Readers::of(&mut cx).running;
+    let p = cx.new(|cx| Preview::new(Form::Pane, cx));
+    for (number, name) in ["0", "1", "2", "3", "4", "5", "6", "7", "8"].into_iter().enumerate() {
+        p.update(&mut cx, |p, cx| p.set_items([words(name)], cx));
+        if number < 8 {
+            until(&mut cx, "it hangs", |_| hung.load(SeqCst) == number + 1);
+        }
+    }
+    let waits = std::time::Instant::now();
+    until(&mut cx, "the ninth would have begun", |_| waits.elapsed() > SETTLE * 3);
+    assert!(hung.load(SeqCst) == 8 && running.load(SeqCst) == 8 && p.read(&cx).screen().is_none());
+    freed.store(1, SeqCst);
+    until(&mut cx, "the ninth is read", |cx| p.read(cx).screen().is_some());
+    assert!(trouble(&p, &cx).is_none() && running.load(SeqCst) == 7);
+    freed.store(8, SeqCst);
+    until(&mut cx, "the threads end", |_| running.load(SeqCst) == 0);
+}
+
+/// Each read takes longer than a newer one of the same file waits for it.
+#[test]
+fn a_file_that_is_asked_for_all_the_time_is_shown() {
+    let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    for slow in [20, 600] {
+        let mut cx = TestApp::new();
+        let read = move |_: &Job, _: &Cancel| {
+            std::thread::sleep(Duration::from_millis(slow));
+            Loaded { content: Ok(Shown::Nothing), stamp: None, is_changing: false, file: None }
+        };
+        let patience = Duration::from_millis(200);
+        cx.set_global(Readers { read: Arc::new(read), patience, ..Readers::default() });
+        let running = Readers::of(&mut cx).running;
+        let p = cx.new(|cx| Preview::new(Form::Pane, cx));
+        p.update(&mut cx, |p, cx| p.set_items([words("a.log")], cx));
+        let mut turns = std::collections::HashSet::new();
+        until(&mut cx, "it shows and is read again", |cx| {
+            p.update(cx, |p, cx| p.reload(cx));
+            turns.extend(p.read(cx).screen().map(|screen| screen.turn));
+            turns.len() > 1
+        });
+        p.update(&mut cx, |p, cx| p.close(cx));
+        until(&mut cx, "the threads end", |_| running.load(SeqCst) == 0);
+    }
+}
+
+#[test]
+fn what_waits_for_a_thread_has_none() {
+    static QUEUE: Queue = Queue::new(3);
+    static IS_FREE: AtomicBool = AtomicBool::new(false);
+    static BEGUN: AtomicUsize = AtomicUsize::new(0);
+    let here = std::thread::current().id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tasks: Vec<_> = (0..14)
+        .map(|n| {
+            let (cancel, tx) = (Cancel::default(), tx.clone());
+            QUEUE.push(cancel.clone(), move || {
+                BEGUN.fetch_add(1, SeqCst);
+                while !IS_FREE.load(SeqCst) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                assert_ne!(std::thread::current().id(), here);
+                assert_ne!(n, 1, "one that panics keeps no other from its turn");
+                tx.send(n).expect("the test");
+            });
+            cancel
+        })
+        .collect();
+    while BEGUN.load(SeqCst) < 3 {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(BEGUN.load(SeqCst), 3);
+    for task in &tasks[3..12] {
+        task.cancel();
+    }
+    IS_FREE.store(true, SeqCst);
+    drop(tx);
+    let mut done: Vec<i32> = [(); 4].map(|()| rx.recv_timeout(Duration::from_secs(20)).expect("its turn")).into();
+    done.sort_unstable();
+    assert_eq!(done, [0, 2, 12, 13]);
+    assert!(rx.recv_timeout(Duration::from_secs(20)).is_err() && BEGUN.load(SeqCst) == 5);
+}
+
+/// A film that its player is told no more of than its path, in the state it was read in.
+fn loose_films(cx: &mut TestApp) {
+    answering(cx, |job| {
+        let Asked { data, name, mime } = &job.asked;
+        let mut loaded = nd_preview::read(data, name, mime, &Cancel::default());
+        if let Ok(Shown::Video(film)) = &mut loaded.content {
+            *film = nd_preview::OnDisk::by_path(&film.path);
+        }
+        loaded
+    });
+}
+
+const FILM: &[u8] = b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom";
+
+#[test]
+fn a_film_that_cannot_be_pinned_is_never_one_that_was_read_beforehand() {
+    let mut cx = TestApp::new();
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("clip.mp4");
+    std::fs::write(&path, FILM).expect("a film");
+    loose_films(&mut cx);
+    let p = cx.new(|cx| Preview::new(Form::Window, cx));
+    p.update(&mut cx, |p, cx| {
+        p.set_items([words("a.txt"), seen(&path, "clip.mp4", "video/mp4", 24)], cx);
+        p.read_now(cx);
+        std::fs::write(dir.path().join("next"), "another file, which is longer").expect("a file");
+        std::fs::rename(dir.path().join("next"), &path).expect("replaced");
+        p.step(1, cx);
+        assert!(p.content().is_none(), "nothing plays before it is read");
+        p.read_now(cx);
+        assert!(matches!(p.screen().expect("why").content, Err(Trouble::Changed)));
+    });
+}
+
+/// The file is another one by the time its player opens it.
+#[test]
+fn a_film_that_cannot_be_pinned_is_looked_at_once_its_player_has_it() {
+    let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut cx = TestApp::new();
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("clip.mp4");
+    std::fs::write(&path, FILM).expect("a film");
+    loose_films(&mut cx);
+    let p = cx.new(|cx| Preview::new(Form::Pane, cx));
+    let ready = |cx: &mut TestApp| {
+        p.update(cx, |p, cx| {
+            let turn = p.screen().expect("a film").turn;
+            p.opened(turn, cx);
+        });
+    };
+    p.update(&mut cx, |p, cx| {
+        p.set_items([seen(&path, "clip.mp4", "video/mp4", 24)], cx);
+        p.read_now(cx);
+    });
+    let turn = p.read(&cx).screen().expect("a film").turn;
+    ready(&mut cx);
+    let looks = std::time::Instant::now();
+    until(&mut cx, "it was looked at", |_| looks.elapsed() > Duration::from_millis(100));
+    assert!(p.read(&cx).plays() && p.read(&cx).screen().expect("a film").turn == turn);
+    std::fs::write(&path, [FILM, b"and more"].concat()).expect("a file");
+    ready(&mut cx);
+    until(&mut cx, "it is taken off", |cx| trouble(&p, cx) == Some(Trouble::Changed));
+}
+
+/// Each of these is another request, so what was read for the one before does not answer it.
+#[test]
+fn only_a_request_that_is_the_same_in_all_its_parts_is_answered_without_a_read() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let (path, other) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
+    std::fs::write(&path, "text").expect("a file");
+    std::fs::hard_link(&path, &other).expect("a link");
+    let first = seen(&path, "a.txt", "text/plain", 9);
+    let of = |data| Item { content: Content::Ready(data), ..first.clone() };
+    let unknown = FileState { stamp: None, most: 9 };
+    let mut cx = TestApp::new();
+    let p = cx.new(|cx| Preview::new(Form::Pane, cx));
+    let mut is_read = |last: &Item, next: &Item| {
+        p.update(&mut cx, |p, cx| {
+            p.close(cx);
+            p.set_items([last.clone()], cx);
+            p.read_now(cx);
+            assert!(p.screen().is_some_and(|screen| screen.content.is_ok()));
+            p.set_items([next.clone()], cx);
+            p.page_mut().expect("a page").reading.is_some()
+        })
+    };
+    assert!(!is_read(&first, &first));
+    assert!(!is_read(&first, &first.clone().facts(["others"])));
+    for next in [
+        seen(&path, "a.txt", "text/plain", 10),
+        seen(&other, "a.txt", "text/plain", 9),
+        seen(&path, "b.txt", "text/plain", 9),
+        seen(&path, "a.txt", "text/markdown", 9),
+        of(Data::Path(path.clone())),
+        of(Data::Bytes { key: "a".into(), bytes: Arc::from(&b"text"[..]) }),
+    ] {
+        assert!(is_read(&first, &next) && is_read(&next, &first), "{next:?}");
+    }
+    let unknown = of(Data::File { path: path.clone(), state: unknown });
+    assert!(is_read(&first, &unknown) && is_read(&unknown, &unknown), "nothing is known of the file");
+    assert!(!is_read(&unknown, &first), "it was found in the state that is asked for now");
+}
+
 /// Where a player only takes a path, what is there may be another file once the user comes to it.
 #[test]
 fn a_film_that_cannot_be_pinned_is_read_again_when_the_user_comes_to_it() {
@@ -246,7 +476,6 @@ fn a_film_that_cannot_be_pinned_is_read_again_when_the_user_comes_to_it() {
         p.set_items(["a.txt", "b.mp4"].map(words), cx);
         p.read_now(cx);
         assert_eq!(reads.load(SeqCst), 1);
-        std::thread::sleep(Duration::from_millis(1100));
         p.step(1, cx);
         assert!(p.content().is_none(), "nothing plays before that");
         p.read_now(cx);
@@ -278,6 +507,8 @@ impl Render for Main {
 /// The longest a file may be that is not in the state it was asked for in, where there is a limit.
 const SHORT: u64 = 200;
 const FILES: [&str; 3] = ["p", "q", "r"];
+/// Each file is in both under one name, as two links to it. A picture of another is beside each.
+const FOLDERS: [&str; 2] = ["first", "second"];
 
 /// A request, as the test remembers it.
 #[derive(Clone, Debug)]
@@ -285,6 +516,8 @@ struct Request {
     file: usize,
     /// The write that the file was looked at after.
     write: usize,
+    /// The folder it is in, or `None` for its bytes in memory.
+    folder: Option<usize>,
     name: &'static str,
     mime: &'static str,
     most: u64,
@@ -296,9 +529,11 @@ struct Trial {
     p: Entity<Preview>,
     window: WindowId,
     dir: tempfile::TempDir,
+    /// The same without links in its path, which pictures are found by.
+    root: PathBuf,
     random: Random,
-    /// The writes to each file, by length.
-    writes: [Vec<u64>; 3],
+    /// What was written to each file.
+    writes: [Vec<String>; 3],
     requests: Vec<Request>,
     /// The newest request of each item.
     newest: [usize; 2],
@@ -321,6 +556,7 @@ impl Trial {
             p,
             window,
             dir: tempfile::tempdir().expect("a folder"),
+            root: PathBuf::new(),
             random: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
             writes: Default::default(),
             requests: Vec::new(),
@@ -329,6 +565,12 @@ impl Trial {
             taken: Vec::new(),
             done: Vec::new(),
         };
+        trial.root = trial.dir.path().canonicalize().expect("a folder");
+        for folder in FOLDERS {
+            let folder = trial.dir.path().join(folder);
+            std::fs::create_dir(&folder).expect("a folder");
+            std::fs::write(folder.join("beside.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>").expect("a file");
+        }
         for file in 0..FILES.len() {
             trial.write(file);
         }
@@ -337,8 +579,8 @@ impl Trial {
         trial
     }
 
-    fn path(&self, file: usize) -> PathBuf {
-        self.dir.path().join(FILES[file])
+    fn path(&self, folder: usize, file: usize) -> PathBuf {
+        self.dir.path().join(FOLDERS[folder]).join(FILES[file])
     }
 
     /// Writes a file anew: over itself, longer or shorter, or by putting another in its place. No two
@@ -347,37 +589,66 @@ impl Trial {
         let write = self.writes[file].len();
         let least = if self.random.below(2) == 0 { 60 } else { 1000 };
         let length = least + write;
-        self.writes[file].push(length as u64);
-        let words = format!("body-{}-{write}-end ", FILES[file]);
+        let words = format!("body-{}-{write}-end ![](beside.svg) ", FILES[file]);
         let words = format!("{words}{}", "z".repeat(length - words.len()));
-        let path = self.path(file);
-        if self.random.below(2) == 0 {
-            std::fs::write(&path, words).expect("a file");
+        let paths = [0, 1].map(|folder| self.path(folder, file));
+        if write > 0 && self.random.below(2) == 0 {
+            std::fs::write(&paths[0], &words).expect("a file");
         } else {
             let next = self.dir.path().join("next");
-            std::fs::write(&next, words).expect("a file");
-            std::fs::rename(next, path).expect("replaced");
+            std::fs::write(&next, &words).expect("a file");
+            std::fs::rename(&next, &paths[0]).expect("replaced");
+            std::fs::hard_link(&paths[0], &next).expect("a link");
+            std::fs::rename(&next, &paths[1]).expect("replaced");
         }
+        self.writes[file].push(words);
     }
 
     /// Looks at a file and asks for it as an item, as the last time or under another name and type.
     fn ask(&mut self, to: usize) {
+        let is_known = self.random.below(8) > 0;
+        self.ask_for(to, is_known);
+    }
+
+    /// The same, with the state of the file known or not.
+    fn ask_for(&mut self, to: usize, is_known: bool) {
         let last = self.requests.get(self.newest[to]).filter(|_| self.requests.len() > 1).cloned();
-        let (file, name, mime) = match last {
-            Some(last) if self.random.below(3) > 0 => (last.file, last.name, last.mime),
+        let any = [SHORT, u64::MAX][self.random.below(2)];
+        let (file, folder, name, mime, most) = match last {
+            Some(last) if self.random.below(2) > 0 => (last.file, last.folder, last.name, last.mime, any),
+            // The same file from somewhere else.
+            Some(last) if self.random.below(2) > 0 => {
+                (last.file, [None, Some(0), Some(1)][self.random.below(3)], last.name, last.mime, last.most)
+            }
             _ => {
                 let (name, mime) =
                     [("a.txt", "text/plain"), ("a.md", "text/markdown"), ("b.txt", "text/plain")][self.random.below(3)];
-                (if to == 1 { 2 } else { self.random.below(2) }, name, mime)
+                let folder = [None, Some(0), Some(1)][self.random.below(3)];
+                (if to == 1 { 2 } else { self.random.below(2) }, folder, name, mime, any)
             }
         };
-        let most = if self.random.below(2) == 0 { SHORT } else { u64::MAX };
         let write = self.writes[file].len() - 1;
         let facts = format!("asked-{}-end", self.requests.len());
-        let item = seen(&self.path(file), name, mime, most).facts([facts]);
-        self.items[to] = Item { id: ["one", "two"][to].into(), ..item };
+        let item = match folder {
+            // Now and then of a file that nothing is known of, which is no reason to take it for another.
+            Some(folder) => {
+                let mut item = seen(&self.path(folder, file), name, mime, most);
+                if let Content::Ready(Data::File { state, .. }) = &mut item.content
+                    && !is_known
+                {
+                    state.stamp = None;
+                }
+                item
+            }
+            None => {
+                let bytes = self.writes[file][write].as_bytes().into();
+                let data = Data::Bytes { key: format!("{}-{write}", FILES[file]), bytes };
+                Item::new("one", name, Content::Ready(data)).mime(mime)
+            }
+        };
+        self.items[to] = Item { id: ["one", "two"][to].into(), ..item.facts([facts]) };
         self.newest[to] = self.requests.len();
-        self.requests.push(Request { file, write, name, mime, most });
+        self.requests.push(Request { file, write, folder, name, mime, most });
     }
 
     fn submit(&mut self) {
@@ -419,7 +690,16 @@ impl Trial {
         let shown = p.shown().expect("an item");
         assert_eq!(title, asked(shown).name, "{screen}");
         assert!(screen.contains(asked(shown).name) && screen.contains(&*shown.facts[0]), "{screen}");
-        [(0, "one"), (1, "two")].map(|(to, id)| {
+        let beside = self.cx.backend().find(|_, props| props.downcast_ref::<ImageProps>().is_some());
+        let beside: Vec<_> = beside
+            .into_iter()
+            .filter_map(|node| {
+                let source = self.cx.backend().props(node)?.downcast_ref::<ImageProps>()?.source.clone()?;
+                source.file_path().and_then(|path| path.parent().map(Path::to_path_buf))
+            })
+            .collect();
+        let mut folders = Vec::new();
+        let shown = [(0, "one"), (1, "two")].map(|(to, id)| {
             let newest = &self.requests[self.newest[to]];
             let bodies: Vec<_> = [&[0, 1][..], &[2]][to]
                 .iter()
@@ -434,12 +714,19 @@ impl Trial {
             let found = found.expect("what is on screen");
             let shown = asked(&found.item);
             assert_eq!((file, shown.name, shown.mime), (newest.file, newest.name, newest.mime), "{screen}");
-            assert_eq!(shown.file, file, "{screen}");
-            assert!(self.writes[file][write] <= newest.most || write == newest.write, "{newest:?}: {screen}");
+            assert_eq!((shown.file, shown.folder), (file, newest.folder), "{screen}");
+            let length = self.writes[file][write].len() as u64;
+            assert!(write == newest.write || newest.folder.is_some() && length <= newest.most, "{newest:?}: {screen}");
             assert_eq!(found.source.is_some(), newest.mime == "text/markdown", "{screen}");
-            assert_eq!(found.found.expect("a stamp").length(), self.writes[file][write], "{screen}");
+            assert_eq!(found.found.map(|stamp| stamp.length()), newest.folder.map(|_| length), "{screen}");
+            if let (Some(folder), "text/markdown") = (newest.folder, newest.mime) {
+                folders.push(self.root.join(FOLDERS[folder]));
+            }
             Some(write)
-        })
+        });
+        assert!(beside.iter().all(|folder| folders.contains(folder)), "{beside:?} beside {folders:?}");
+        assert!(folders.is_empty() || !beside.is_empty(), "{screen}");
+        shown
     }
 
     fn step(&mut self) {
@@ -459,7 +746,11 @@ impl Trial {
                 let to = ["one", "two"][self.random.below(2)];
                 self.p.update(&mut self.cx, |p, cx| p.show(to, cx));
             }
-            6 => self.p.update(&mut self.cx, |p, cx| p.reload(cx)),
+            6 => {
+                for _ in 0..=self.random.below(4) {
+                    self.p.update(&mut self.cx, |p, cx| p.reload(cx));
+                }
+            }
             7..=9 => self.take(),
             10..=12 => self.run(),
             _ => self.deliver(),
@@ -468,8 +759,8 @@ impl Trial {
 
     /// Nothing is written any more, and all that was asked is read.
     fn settle(&mut self) {
-        self.ask(0);
-        self.ask(1);
+        self.ask_for(0, true);
+        self.ask_for(1, true);
         self.submit();
         loop {
             self.take();
@@ -507,7 +798,7 @@ fn the_screen_shows_only_what_was_read_for_what_is_asked() {
             let mut trial = Trial::new(seed);
             trial.submit();
             let mut shown = 0;
-            for _ in 0..80 {
+            for _ in 0..100 {
                 trial.step();
                 shown += trial.check().iter().flatten().count();
             }
@@ -523,4 +814,95 @@ fn the_screen_shows_only_what_was_read_for_what_is_asked() {
         }
     }
     assert!(shown > 3000, "something was on screen {shown} times");
+}
+
+/// A picture that is asked for, written, read, drawn and refused in any order. The user sees one that the
+/// newest request allows, with the facts it was asked for with, whichever is on its way.
+#[test]
+fn the_picture_on_screen_is_one_that_is_allowed_and_has_its_own_facts() {
+    let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    let (mut seen_drawn, mut seen_both) = (0, 0);
+    for seed in 1..=60_u64 {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut cx = TestApp::new();
+        cx.set_reduce_motion(true);
+        let main = cx.open_window(nd_core::Size { width: 1200., height: 800. }, |_, cx| cx.new(|_| Main)).id();
+        let p = cx.new(|cx| Preview::new(Form::Window, cx));
+        open(&p, main, &mut cx);
+        cx.run_until_idle();
+        let window = p.read(&cx).window_id().expect("a window");
+        let dir = tempfile::tempdir().expect("a folder");
+        let write = |to: usize, length: usize| {
+            let picture = [b"\x89PNG\r\n\x1a\n".as_slice(), &vec![0; length]].concat();
+            std::fs::write(dir.path().join(["a.png", "b.png"][to]), picture).expect("a picture");
+        };
+        write(0, 10);
+        write(1, 11);
+        let mut items: Vec<Item> = Vec::new();
+        let (mut taken, mut done, mut drawn) = (Vec::<Taken>::new(), Vec::<(Taken, Loaded)>::new(), Vec::new());
+        for step in 0..80 {
+            let doing = if step == 0 { 2 } else { random.below(12) };
+            match doing {
+                0 | 1 => write(random.below(2), 12 + step + [0, 1000][random.below(2)]),
+                2 | 3 => {
+                    let last = items.last().map_or(0, |item| usize::from(&*item.name == "b.png"));
+                    let to = if random.below(8) == 0 { 1 - last } else { last };
+                    let name = ["a.png", "b.png"][to];
+                    let most = [SHORT, u64::MAX, u64::MAX][random.below(3)];
+                    let item = seen(&dir.path().join(name), name, "image/png", most);
+                    items.push(item.facts([format!("asked-{}-end", items.len())]));
+                    let item = items.last().cloned();
+                    p.update(&mut cx, |p, cx| p.set_items(item, cx));
+                }
+                4 => p.update(&mut cx, |p, cx| p.reload(cx)),
+                5 => {
+                    let views = cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some());
+                    if let Some(view) = views.last() {
+                        cx.emit(*view, ImageLoaded { width: 1, height: 1, animated: false });
+                        drawn = vec![*view];
+                    }
+                }
+                _ => {}
+            }
+            // One step of a read, or all of them.
+            if matches!(doing, 6 | 7 | 11) {
+                taken.extend(p.update(&mut cx, |p, _| take(p, "one")));
+            }
+            if matches!(doing, 8 | 11) && !taken.is_empty() {
+                let one = taken.swap_remove(random.below(taken.len()));
+                let found = run(&one);
+                done.push((one, found));
+            }
+            if doing > 8 && !done.is_empty() {
+                let (one, found) = done.swap_remove(random.below(done.len()));
+                p.update(&mut cx, |p, cx| p.loaded(&one.id, one.turn, found, cx));
+            }
+            cx.run_until_idle();
+            let screen = text(&mut cx, window);
+            let newest = Asked::of(items.last().expect("a request")).expect("a file");
+            let views = cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some());
+            drawn.retain(|view| views.contains(view));
+            let stamp = |view| {
+                let props = cx.backend().props(view).and_then(|p| p.downcast_ref::<ImageViewProps>()).expect("a view");
+                let ImageSource::Opened(version) = &props.source else { panic!("{:?}", props.source) };
+                assert_eq!(Some(&**version.path()), newest.data.path());
+                version.stamp()
+            };
+            for view in &views {
+                assert!(newest.allows(Some(stamp(*view))), "seed {seed}: {newest:?}");
+            }
+            assert!(views.len() <= 1 + drawn.len(), "seed {seed}: a picture that is not drawn shows for no other");
+            let p = p.read(&cx);
+            assert!(screen.contains(&*p.shown().expect("an item").facts[0]), "seed {seed}: {screen}");
+            if let Some(view) = drawn.first() {
+                let page = p.screen().expect("a picture");
+                let seen = page.before.as_deref().unwrap_or(page);
+                assert_eq!(seen.found, Some(stamp(*view)), "seed {seed}");
+                assert!(screen.contains(&*seen.item.facts[0]), "seed {seed}: {screen}");
+                seen_drawn += 1;
+                seen_both += usize::from(views.len() == 2);
+            }
+        }
+    }
+    assert!(seen_drawn > 500 && seen_both > 100, "{seen_drawn} drawn, {seen_both} with another on its way");
 }

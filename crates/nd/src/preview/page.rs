@@ -37,13 +37,23 @@ impl Asked {
         self.name == other.name && self.mime == other.mime
     }
 
-    /// Whether it is about one file, in whatever state.
-    fn is_about(&self, other: &Data) -> bool {
-        self.data.path().map_or_else(|| same(&self.data, other), |path| Some(path) == other.path())
+    /// Whether both ask for one file in the same way, in whatever state. Another path to a file is another
+    /// one: what it links to is found from its folder.
+    fn is_about(&self, other: &Self) -> bool {
+        self.is_called_as(other)
+            && match (&self.data, &other.data) {
+                (Data::File { path: a, .. }, Data::File { path: b, .. }) => a == b,
+                (a, b) => same(a, b),
+            }
+    }
+
+    /// The most that is read of the file in another state.
+    fn most(&self) -> Option<u64> {
+        if let Data::File { state, .. } = &self.data { Some(state.most) } else { None }
     }
 
     /// Whether the file may be shown in the state `found`.
-    fn allows(&self, found: Option<FileStamp>) -> bool {
+    pub fn allows(&self, found: Option<FileStamp>) -> bool {
         match &self.data {
             Data::File { state, .. } => found.is_some_and(|found| state.allows(found)),
             _ => true,
@@ -81,6 +91,9 @@ pub(super) struct Read {
     pub is_forced: bool,
     /// It was asked for by name after it had begun, so another one follows it.
     pub is_due: bool,
+    /// It took the place of one that took long and was due. This one is let finish, or a file that is asked
+    /// for all the time would never show.
+    pub is_second: bool,
 }
 
 /// What a thread has to read.
@@ -132,11 +145,8 @@ pub(super) struct Screen {
     pub content: Result<Box<Shown>, Trouble>,
     /// The read it is from.
     pub turn: u64,
-    /// The first of the reads that share a view, one after the other.
-    pub view: u64,
-    /// The first of the reads that found this picture.
+    /// The first of the reads that found this picture. Its view has no other one.
     pub drawing: u64,
-    pub read_at: Instant,
     /// The file of a picture, open until that is drawn.
     pub file: Option<OpenedFile>,
     pub document: Option<Entity<Document>>,
@@ -147,8 +157,8 @@ pub(super) struct Screen {
     pub zoomed: Option<ImageZoomed>,
     /// A picture is drawn, so nothing stands in for it.
     pub is_drawn: bool,
-    /// The item of the picture that is drawn, while that is still the one before this.
-    pub before: Option<Item>,
+    /// The picture that the user sees until this one is drawn, with all that was read of it.
+    pub before: Option<Box<Screen>>,
 }
 
 impl Screen {
@@ -158,47 +168,57 @@ impl Screen {
 
     /// The item whose name and facts go with what the user sees.
     pub fn labelled(&self) -> &Item {
-        self.before.as_ref().unwrap_or(&self.item)
+        self.before.as_ref().map_or(&self.item, |before| &before.item)
     }
 
     /// Whether it is what `asked` would find, as far as anybody knows without a look at the file.
     pub fn answers(&self, asked: &Asked) -> bool {
-        if self.is_changing || self.content.as_ref().is_err_and(|t| *t == Trouble::Changed) {
-            return false;
-        }
         match &asked.data {
-            Data::File { state, .. } => asked.is_called_as(&self.asked) && self.found == state.stamp,
-            _ => *asked == self.asked,
+            Data::File { state, .. } => self.is_of(asked, state.stamp),
+            _ => self.is_steady() && *asked == self.asked,
         }
+    }
+
+    /// Whether it is what a read for `asked` finds in the state `found`. Two files that nothing is known of
+    /// are not the same.
+    pub fn is_of(&self, asked: &Asked, found: Option<FileStamp>) -> bool {
+        self.is_steady()
+            && asked.is_about(&self.asked)
+            && asked.most() == self.asked.most()
+            && found.is_some()
+            && found == self.found
+    }
+
+    fn is_steady(&self) -> bool {
+        !self.is_changing && !matches!(self.content, Err(Trouble::Changed))
     }
 
     /// Whether it may stay on screen while `asked` is read.
     pub fn fits(&self, asked: &Asked) -> bool {
-        *asked == self.asked
-            || self.content.is_ok()
-                && asked.is_called_as(&self.asked)
-                && asked.is_about(&self.asked.data)
-                && asked.allows(self.found)
+        *asked == self.asked || self.content.is_ok() && asked.is_about(&self.asked) && asked.allows(self.found)
     }
 
     /// The picture it is, or none.
     pub fn picture(&self) -> Option<ImageSource> {
-        picture(self.content()?)
+        picture(self.content()?, [0; 4])
     }
 
-    /// Whether a player that opens this now may get another file than the one that was read.
-    pub fn is_stale(&self) -> bool {
-        const FRESH: std::time::Duration = std::time::Duration::from_secs(1);
+    /// This or the one before it, whichever is `drawing`.
+    pub fn of(&mut self, drawing: u64) -> Option<&mut Self> {
+        if self.drawing == drawing { Some(self) } else { self.before.as_deref_mut()?.of(drawing) }
+    }
+
+    /// Whether a player that opens this later may get another file than the one that was read.
+    pub fn is_loose(&self) -> bool {
         matches!(self.content(), Some(Shown::Video(file) | Shown::Audio(_, file)) if !file.is_pinned())
-            && self.read_at.elapsed() > FRESH
     }
 }
 
-/// The picture that `content` is, whatever its ink.
-pub(super) fn picture(content: &Shown) -> Option<ImageSource> {
+/// The picture that `content` is, a font's in `ink`.
+pub(super) fn picture(content: &Shown, ink: [u8; 4]) -> Option<ImageSource> {
     match content {
         Shown::Image(source) => Some(source.clone()),
-        Shown::Font(specimen) => Some(specimen.picture([0; 4])),
+        Shown::Font(specimen) => Some(specimen.picture(ink)),
         _ => None,
     }
 }

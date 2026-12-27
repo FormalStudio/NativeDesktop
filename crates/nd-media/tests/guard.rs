@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use libloading::Library;
-use nd_media::Guard;
+use nd_media::{Cut, Guard};
 
 type Object = *mut c_void;
 
@@ -89,6 +89,39 @@ impl Gst {
             let is_open = Guard::open(playbin, file).is_ok();
             unref(playbin);
             is_open
+        }
+    }
+
+    /// Whether `file` plays to its end, and once more after it is told to start over there.
+    fn plays_twice(&self, file: &Path) -> bool {
+        const TIME: c_int = 3;
+        const FLUSH: c_int = 1;
+        // SAFETY: as above.
+        unsafe {
+            let make: extern "C" fn(*const c_char, *const c_char) -> Object =
+                *self.gst.get(b"gst_element_factory_make").unwrap();
+            let set: unsafe extern "C" fn(Object, *const c_char, ...) = *self.gobject.get(b"g_object_set").unwrap();
+            let state: extern "C" fn(Object, c_int) -> c_int = *self.gst.get(b"gst_element_set_state").unwrap();
+            let bus: extern "C" fn(Object) -> Object = *self.gst.get(b"gst_element_get_bus").unwrap();
+            let pop: extern "C" fn(Object, u64, c_uint) -> Object =
+                *self.gst.get(b"gst_bus_timed_pop_filtered").unwrap();
+            let seek: extern "C" fn(Object, c_int, c_int, i64) -> c_int =
+                *self.gst.get(b"gst_element_seek_simple").unwrap();
+            let playbin = make(c"playbin".as_ptr(), std::ptr::null());
+            let _guard = Guard::open(playbin, file).unwrap();
+            for sink in [c"video-sink", c"audio-sink"] {
+                let fake = make(c"fakesink".as_ptr(), std::ptr::null());
+                set(playbin, sink.as_ptr(), fake, std::ptr::null::<c_char>());
+            }
+            let bus = bus(playbin);
+            let ends = || {
+                let message = pop(bus, 20_000_000_000, EOS | ERROR);
+                !message.is_null() && *message.byte_add(64).cast::<c_uint>() == EOS
+            };
+            state(playbin, PLAYING);
+            let is_twice = ends() && seek(playbin, TIME, FLUSH, 0) != 0 && ends();
+            state(playbin, 1);
+            is_twice
         }
     }
 
@@ -270,6 +303,16 @@ fn common_films_and_songs_play_and_nothing_else_is_decoded() {
         }
         let (came, why, used) = g.plays(&at(name), PAUSED);
         assert!(came && why.is_none(), "{name}: {why:?} {used:?}");
+        // The same as far as the file goes now, and nothing of one that was let through when it was short.
+        let file = std::fs::File::open(at(name)).unwrap();
+        let whole = Cut::new(&file, file.metadata().unwrap().len()).unwrap();
+        let (came, why, used) = g.plays(whole.path(), PAUSED);
+        assert!(came && why.is_none(), "{name}, cut at its end: {why:?} {used:?}");
+        assert!(g.plays_twice(whole.path()), "{name}, cut at its end: not once more");
+        if ["vp8.webm", "a.ogg"].contains(&name) {
+            let short = Cut::new(&file, 64).unwrap();
+            assert!(!g.plays(short.path(), PLAYING).0, "{name}: played past its cut");
+        }
         played.push(name);
     }
     // GStreamer's own writer of AIFF leaves its length out.

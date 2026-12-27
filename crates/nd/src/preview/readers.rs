@@ -2,7 +2,12 @@
 //! for as long as the system lets it and cannot be ended, so a read is given up after a time while
 //! its thread stays, and there are only so many of those.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use nd_preview::{Cancel, Loaded};
@@ -22,8 +27,8 @@ pub(super) struct Readers {
     pub patience: Duration,
     /// How long a read may take: longer than any helper gets.
     pub deadline: Duration,
-    /// One clone for each thread.
-    pub running: Arc<()>,
+    /// The threads there are now.
+    pub running: Arc<AtomicUsize>,
 }
 
 impl Default for Readers {
@@ -53,13 +58,12 @@ impl Readers {
     }
 
     pub fn has_room(&self) -> bool {
-        // The app's own and this one are no threads.
-        Arc::strong_count(&self.running) < self.most + 2
+        self.running.load(Ordering::SeqCst) < self.most
     }
 
     /// Does `job` on a thread of its own. False where the system gives none.
     pub fn start(&self, job: Job, cancel: Cancel, done: impl FnOnce(Loaded, &mut App) + 'static) -> bool {
-        let (read, running) = (self.read.clone(), self.running.clone());
+        let (read, running) = (self.read.clone(), Running::one(&self.running));
         off_the_ui(
             move || {
                 let _running = running;
@@ -67,5 +71,73 @@ impl Readers {
             },
             done,
         )
+    }
+}
+
+/// One thread among those that are counted, until it ends or was never there.
+struct Running(Arc<AtomicUsize>);
+
+impl Running {
+    fn one(all: &Arc<AtomicUsize>) -> Self {
+        all.fetch_add(1, Ordering::SeqCst);
+        Self(all.clone())
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type Work = Box<dyn FnOnce() + Send>;
+
+/// What waits for a thread without having one: a folder of videos asks for all of its posters at once.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct Queue {
+    /// Threads at once.
+    most: usize,
+    waiting: Mutex<(usize, VecDeque<(Cancel, Work)>)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Queue {
+    pub const fn new(most: usize) -> Self {
+        Self { most, waiting: Mutex::new((0, VecDeque::new())) }
+    }
+
+    /// Does `work` in its turn, on a thread that goes on with the next one. What was cancelled before that
+    /// is dropped.
+    pub fn push(&'static self, cancel: Cancel, work: impl FnOnce() + Send + 'static) {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        let (threads, queue) = &mut *waiting;
+        queue.retain(|(cancel, _)| !cancel.is_cancelled());
+        queue.push_back((cancel, Box::new(work)));
+        if *threads < self.most {
+            let started = std::thread::Builder::new().name("nd-preview".into()).spawn(|| {
+                while let Some(work) = self.next() {
+                    // One that panics costs its own answer and no thread.
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+                }
+            });
+            *threads += usize::from(started.is_ok());
+            if *threads == 0 {
+                queue.clear();
+            }
+        }
+    }
+
+    /// What a thread does now, or `None` for it to end.
+    fn next(&self) -> Option<Work> {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        let (threads, queue) = &mut *waiting;
+        while let Some((cancel, work)) = queue.pop_front() {
+            if !cancel.is_cancelled() {
+                return Some(work);
+            }
+        }
+        *threads -= 1;
+        None
     }
 }

@@ -14,6 +14,8 @@ mod asset;
 #[cfg(target_os = "linux")]
 mod caf;
 #[cfg(target_os = "linux")]
+mod cut;
+#[cfg(target_os = "linux")]
 mod gst;
 #[cfg(target_os = "linux")]
 mod guard;
@@ -26,6 +28,8 @@ mod still;
 
 #[cfg(target_os = "macos")]
 pub use asset::options_for_file;
+#[cfg(target_os = "linux")]
+pub use cut::{Cut, cut_at};
 #[cfg(target_os = "linux")]
 pub use guard::Guard;
 #[cfg(target_os = "linux")]

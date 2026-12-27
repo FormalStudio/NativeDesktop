@@ -45,16 +45,16 @@ impl FileStamp {
         Ok(Self::said(&file.metadata()?))
     }
 
-    /// Whether a file that is still open and was in the state `self` has the same bytes in the state
-    /// `now`. `is_unlinked` says that a name of it went since, which is a change of the file as well,
-    /// though not of what is in it: so it is for one that another was put in the place of.
+    /// Whether `now` differs from this in no more than the time of its last change, which a file also gets
+    /// when a name of it goes: so it is for one that another was put in the place of. A program that
+    /// writes a file and sets its time back leaves the same.
     #[cfg(not(target_arch = "wasm32"))]
-    fn is_kept(&self, now: &Self, is_unlinked: bool) -> bool {
+    fn may_be(&self, now: &Self) -> bool {
         let but_changed = |mut stamp: Self| {
             stamp.file[2] = 0;
             stamp
         };
-        self == now || cfg!(unix) && is_unlinked && but_changed(*self) == but_changed(*now)
+        cfg!(unix) && but_changed(*self) == but_changed(*now)
     }
 
     /// The state of the open `file`, whatever its path leads to by now.
@@ -160,7 +160,7 @@ impl FileState {
         if !self.allows(stamp) {
             return Err(std::io::Error::other(Changed));
         }
-        Ok(OpenedFile { path: Arc::from(path), stamp, links: links_of(&file)?, file: Arc::new(file) })
+        Ok(OpenedFile { path: Arc::from(path), stamp, links: links_of(&file)?, print: None, file: Arc::new(file) })
     }
 
     /// Its name in the key of a cache.
@@ -189,8 +189,14 @@ pub struct OpenedFile {
     stamp: FileStamp,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     links: u64,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    print: Option<u64>,
     file: Arc<File>,
 }
+
+/// The longest file that a print is taken of: it is read whole for that.
+#[cfg(not(target_arch = "wasm32"))]
+const PRINTED: u64 = 64 << 20;
 
 impl OpenedFile {
     pub fn path(&self) -> &Path {
@@ -216,20 +222,60 @@ impl OpenedFile {
     /// before this is of its [`stamp`](Self::stamp) only where this finds nothing.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn check(&self) -> std::io::Result<()> {
-        let is_unlinked = links_of(&self.file)? < self.links;
-        let is_kept = self.stamp.is_kept(&FileStamp::of(&self.file)?, is_unlinked);
+        let now = FileStamp::of(&self.file)?;
+        let is_kept = now == self.stamp
+            || self.stamp.may_be(&now)
+                && links_of(&self.file)? < self.links
+                && self.print.is_some()
+                && self.print_in(now) == self.print;
         if is_kept { Ok(()) } else { Err(std::io::Error::other(Changed)) }
     }
 
+    /// What tells its bytes from others, when the file is in the state `stamp` before and after they are
+    /// read. `None` for a long one as well.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn print_in(&self, stamp: FileStamp) -> Option<u64> {
+        use std::hash::Hasher as _;
+        use std::io::Read as _;
+
+        let is_so = || FileStamp::of(&self.file).is_ok_and(|now| now == stamp);
+        if stamp.length > PRINTED || !is_so() {
+            return None;
+        }
+        let (mut print, mut reader) = (std::hash::DefaultHasher::new(), self.reader());
+        let mut part = vec![0; 128 << 10];
+        loop {
+            match reader.read(&mut part) {
+                Ok(0) => break,
+                Ok(read) => print.write(&part[..read]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
+        is_so().then(|| print.finish())
+    }
+
+    /// The file as it is, for a picture of it. It is read once here, unless it is a long one: by its bytes
+    /// it is still known once another file was put in its place.
     pub fn version(&self) -> FileVersion {
-        let file = Arc::downgrade(&self.file);
-        FileVersion { path: self.path.clone(), stamp: self.stamp, links: self.links, file, is_changing: false }
+        #[cfg(not(target_arch = "wasm32"))]
+        let print = self.print.or_else(|| self.print_in(self.stamp));
+        #[cfg(target_arch = "wasm32")]
+        let print = None;
+        FileVersion { print, is_changing: false, ..self.version_of_changing() }
     }
 
     /// This one for a file that is written all the time, of which no version can be had: while it is
     /// open it is read as it is then, up to the length it was opened with.
     pub fn version_of_changing(&self) -> FileVersion {
-        FileVersion { is_changing: true, ..self.version() }
+        FileVersion {
+            path: self.path.clone(),
+            stamp: self.stamp,
+            links: self.links,
+            print: None,
+            file: Arc::downgrade(&self.file),
+            is_changing: true,
+        }
     }
 }
 
@@ -242,6 +288,8 @@ pub struct FileVersion {
     stamp: FileStamp,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     links: u64,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    print: Option<u64>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     file: Weak<File>,
     pub(super) is_changing: bool,
@@ -267,7 +315,8 @@ impl FileVersion {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn open(&self) -> std::io::Result<OpenedFile> {
         if let Some(file) = self.file.upgrade() {
-            let opened = OpenedFile { path: self.path.clone(), stamp: self.stamp, links: self.links, file };
+            let (path, print) = (self.path.clone(), self.print);
+            let opened = OpenedFile { path, stamp: self.stamp, links: self.links, print, file };
             return if self.is_changing { Ok(opened) } else { opened.check().map(|()| opened) };
         }
         let opened = FileState::ANY.open(&self.path)?;

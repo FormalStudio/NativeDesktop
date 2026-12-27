@@ -428,7 +428,8 @@ fn a_version_is_the_open_file_and_then_the_same_one_or_none() {
     std::fs::write(&path, png(10, 10)).unwrap();
     std::fs::write(&next, png(40, 40)).unwrap();
     let opened = FileState::ANY.open(&path).unwrap();
-    let of = |side: f32| DecodeRequest::at(ImageSource::Opened(opened.version()), side, side, 1., ImageFit::Contain);
+    let version = ImageSource::Opened(opened.version());
+    let of = |side: f32| DecodeRequest::at(version.clone(), side, side, 1., ImageFit::Contain);
     let (now, later) = (of(64.), of(256.));
     std::fs::rename(&next, &path).unwrap();
     let p = pipeline();
@@ -472,6 +473,49 @@ fn a_file_written_over_while_it_is_open_is_not_the_version_it_was() {
     let error = load(&p, strict.clone()).unwrap_err();
     assert!(is_changed(&error) && p.get(&strict).is_none(), "{error}");
     assert_eq!(load(&p, changing).unwrap().source_width, 1);
+}
+
+/// Rewritten with its length and time kept, and with another name of it gone, it looks like a file that
+/// another was put in the place of.
+#[cfg(unix)]
+#[test]
+fn a_rewrite_that_looks_like_a_lost_name_is_no_version_of_the_file() {
+    let _alone = alone();
+    let picture = |ink: [u8; 3]| [b"P6\n1 1\n255\n".as_slice(), &ink].concat();
+    for is_known in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, other) = (dir.path().join("live.ppm"), dir.path().join("other.ppm"));
+        std::fs::write(&path, picture([255, 0, 0])).unwrap();
+        std::fs::hard_link(&path, &other).unwrap();
+        let opened = FileState::ANY.open(&path).unwrap();
+        let before = is_known.then(|| opened.version());
+        let written = opened.file().metadata().unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(&path, picture([0, 0, 255])).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(written).unwrap();
+        std::fs::remove_file(other).unwrap();
+        assert!(opened.check().is_err());
+        let source = ImageSource::Opened(before.unwrap_or_else(|| opened.version()));
+        let request = DecodeRequest::at(source, 1., 1., 1., ImageFit::Contain);
+        let p = pipeline();
+        let error = load(&p, request.clone()).unwrap_err();
+        assert!(is_changed(&error) && p.get(&request).is_none(), "{error}");
+    }
+}
+
+#[test]
+fn a_picture_that_grows_is_decoded_no_further_than_it_went() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live.png");
+    let whole = png(72, 49);
+    std::fs::write(&path, &whole[..16]).unwrap();
+    let opened = FileState { most: 16, ..FileState::ANY }.open(&path).unwrap();
+    std::fs::write(&path, &whole).unwrap();
+    let p = pipeline();
+    let source = ImageSource::Opened(opened.version_of_changing());
+    assert_eq!(p.intrinsic_size(&source), None);
+    assert!(load(&p, DecodeRequest::at(source, 100., 100., 1., ImageFit::Contain)).is_err());
 }
 
 #[test]

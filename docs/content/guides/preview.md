@@ -70,7 +70,9 @@ of the video and its duration. `poster.image(key)` is an `ImageSource` for `imag
 
 - The call returns at once, and the closure runs on the UI thread. Drop the `PosterTask` to give up.
 - nd keeps nothing. Keep the picture yourself, by the file's path and its time of change.
-- Three videos are read at a time, and the others wait. Ask for what is on screen.
+- Three videos are read at a time, and the others wait without a thread. Ask for what is on screen.
+- A video that is written while it is read is read again, up to three times, and then taken as it comes. No
+  more of it is read than it had when it was opened.
 - On a thread of your own, `nd_preview::poster` does the same and blocks.
 
 The helper decodes the video, in the sandbox [below](#files-from-strangers) and with the limits that
@@ -104,8 +106,9 @@ in another state by the time it is opened, and longer than `most` then, is not r
 
 An item with another path, state, name or type is a new request. The preview reads it at once and drops
 what it was reading for the one before. The content on screen stays meanwhile only if it has the same
-path, name and type, and the new state allows it. The title and the facts change together with the
-content. The same request again reads a file only if it was not found in the state you asked for.
+path, name and type, and the new state allows it. A picture stays until the next one is decoded, under the
+same terms. The title and the facts change together with the content. The same request again reads a file
+only if it was not found in the state you asked for.
 
 `Event::Changed` says, once for each request, that the app should look at the file again:
 
@@ -115,15 +118,19 @@ content. The same request again reads a file only if it was not found in the sta
   last read. It is never longer than the file was when it was opened, but parts of it may be from
   different moments.
 
-A video or a song is played from the file itself, so one that is still being recorded plays as far as it
-has come. On Linux the player opens the file that was read, even if another one has taken its place. On
-macOS it opens a clone of that file, which takes no space. Windows and disks without clones, such as an
-exFAT drive, only have the path. There the preview reads the file again when the user comes to it, and a
-file that is replaced between that read and the start of the player is played without a check.
+A video or a song is played from the file itself. On Linux the player opens the file that was read, even
+if another one has taken its place. With `most` set, it plays the file as far as it went when it was opened,
+and without it a recording under way plays as far as it has come. On macOS the player opens a clone of the
+file as it was, which takes no space. Windows and disks without clones, such as an exFAT drive, only have
+the path. There the preview reads the file each time the user comes to it, and looks at it once more when
+the player has opened it. If the state you asked for does not allow what is there by then, the player stops
+and the preview says that the file has changed.
 
 A file on a dead disk or server can hang whoever reads it. The preview gives a read up after 30 seconds,
-and a newer request does not wait for it. No more than eight threads hang at a time, and the files that
-come after them say that they took too long to read.
+and a newer request does not wait for it. No more than eight threads read the files of previews, those that
+hang included, and the files that come after them say that they took too long to read. Posters have three
+threads of their own. Pictures are opened on eight others, so a file that hangs there holds up no picture
+that is in memory or was opened before.
 
 ## The desktop's own preview
 

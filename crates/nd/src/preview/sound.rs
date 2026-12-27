@@ -25,7 +25,8 @@ pub(super) struct Sound {
 }
 
 impl Sound {
-    pub fn play(file: OnDisk, transport: &Transport, volume: f32, cx: &mut Context<Preview>) -> Self {
+    /// Plays the `file` that the read `turn` found.
+    pub fn play(file: OnDisk, turn: u64, transport: &Transport, volume: f32, cx: &mut Context<Preview>) -> Self {
         let players = cx.try_global::<Players>().cloned().unwrap_or_else(|| {
             let players = Players::default();
             cx.set_global(players.clone());
@@ -44,13 +45,11 @@ impl Sound {
         players.0.borrow_mut().insert(player.id(), cx.weak_entity());
         let (me, id) = (cx.weak_entity(), player.id());
         crate::system::spawn(started, move |result, cx| {
-            if result.is_err() {
-                let _ = me.update(cx, |p, cx| {
-                    if p.sound.as_ref().is_some_and(|s| s.player.id() == id) {
-                        p.unplayable(cx);
-                    }
-                });
-            }
+            let _ = me.update(cx, |p, cx| {
+                if p.sound.as_ref().is_some_and(|s| s.player.id() == id) {
+                    if result.is_ok() { p.opened(turn, cx) } else { p.unplayable(cx) }
+                }
+            });
         });
         let mut sound = Self { player, players, _file: file, playing: true, volume, seek: None };
         sound.follow(transport, volume);

@@ -106,6 +106,11 @@ fn player(cx: &TestApp) -> VideoProps {
     cx.backend().props(found[0]).and_then(|p| p.downcast_ref::<VideoProps>()).cloned().expect("a player")
 }
 
+/// The pictures on screen, the one that shows first and the newest last.
+fn views(cx: &TestApp) -> Vec<nd::core::NodeId> {
+    cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some())
+}
+
 #[test]
 fn space_and_escape_close_the_window() {
     for key in ["space", "escape", "secondary-w"] {
@@ -326,7 +331,7 @@ fn a_changed_file_is_read_again_and_its_old_content_stays_until_then() {
     assert!(now.contains("Second") && !now.contains("First"), "{now}");
 
     press(&mut cx, id, "right");
-    let view = |cx: &TestApp| cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some())[0];
+    let view = |cx: &TestApp| *views(cx).last().expect("a picture");
     let source = |cx: &TestApp| {
         cx.backend().props(view(cx)).and_then(|p| p.downcast_ref::<ImageViewProps>()).map(|p| p.source.clone())
     };
@@ -482,7 +487,7 @@ fn a_picture_whose_version_is_gone_is_read_as_it_is_now() {
     write(1);
     let mut cx = TestApp::new();
     let (p, _, heard) = window(&mut cx, vec![seen(&path, 20)]);
-    let view = |cx: &TestApp| cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some())[0];
+    let view = |cx: &TestApp| *views(cx).last().expect("a picture");
     let source = |cx: &TestApp| {
         let props = cx.backend().props(view(cx)).and_then(|p| p.downcast_ref::<ImageViewProps>()).cloned();
         props.expect("a picture").source
@@ -577,9 +582,9 @@ fn a_file_that_is_another_one_by_the_time_it_is_read_is_given_up_when_it_is_too_
     }
 }
 
-/// The picture on screen.
+/// The newest picture.
 fn drawn(cx: &TestApp) -> (nd::core::NodeId, ImageSource) {
-    let node = cx.backend().find(|_, props| props.downcast_ref::<ImageViewProps>().is_some())[0];
+    let node = *views(cx).last().expect("a picture");
     let props = cx.backend().props(node).and_then(|p| p.downcast_ref::<ImageViewProps>()).cloned();
     (node, props.expect("a picture").source)
 }
@@ -829,4 +834,133 @@ fn the_arrows_ask_an_app_that_has_one_file_at_a_time() {
         cx.run_until_idle();
     }
     assert_eq!(*heard.borrow(), [Arrow::Right, Arrow::Left].map(Event::Arrow));
+}
+
+#[test]
+fn a_file_that_nothing_is_known_of_is_not_what_was_in_memory() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("note.txt");
+    let next = seen(&path, 50);
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, vec![Item { id: next.id.clone(), ..bytes("note.txt", b"In memory") }]);
+    assert!(text(&mut cx, id).contains("In memory"));
+    std::fs::write(&path, "On disk").expect("a file");
+    read_again(&p, &mut cx, vec![Item { name: "note.txt".into(), ..next }]);
+    let now = text(&mut cx, id);
+    assert!(now.contains("On disk") && !now.contains("In memory"), "{now}");
+}
+
+#[test]
+fn a_file_that_was_not_there_is_looked_for_each_time() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("a.txt");
+    let item = seen(&path, 50);
+    let mut cx = TestApp::new();
+    let (p, id, _) = window(&mut cx, vec![item.clone()]);
+    std::fs::write(&path, "Here now").expect("a file");
+    read_again(&p, &mut cx, vec![item]);
+    assert!(text(&mut cx, id).contains("Here now"));
+}
+
+#[test]
+fn a_document_finds_its_pictures_beside_the_path_it_is_asked_for_by() {
+    use nd::components::media::ImageProps;
+
+    let dir = tempfile::tempdir().expect("a folder");
+    // Pictures are found by a path without links in it.
+    let root = dir.path().canonicalize().expect("a folder");
+    let folders = ["first", "second"].map(|name| root.join(name));
+    for folder in &folders {
+        std::fs::create_dir(folder).expect("a folder");
+        std::fs::write(folder.join("beside.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>").expect("a file");
+    }
+    std::fs::write(folders[0].join("a.md"), "![](beside.svg)").expect("a file");
+    std::fs::hard_link(folders[0].join("a.md"), folders[1].join("a.md")).expect("a link");
+    let item = |to: usize| Item { id: "one".into(), name: "a.md".into(), ..seen(&folders[to].join("a.md"), 1) };
+    let mut cx = TestApp::new();
+    let (p, _, _) = window(&mut cx, vec![item(0)]);
+    let shows = |cx: &TestApp, folder: &std::path::Path| {
+        let of = |node| cx.backend().props(node)?.downcast_ref::<ImageProps>()?.source.clone();
+        let all = cx.backend().find(|_, props| props.downcast_ref::<ImageProps>().is_some());
+        all.into_iter().filter_map(of).any(|s| s.file_path().is_some_and(|p| p.starts_with(folder)))
+    };
+    assert!(shows(&cx, &folders[0]));
+    read_again(&p, &mut cx, vec![item(1)]);
+    assert!(shows(&cx, &folders[1]) && !shows(&cx, &folders[0]));
+}
+
+/// A picture that was drawn, and one in its place that is on its way.
+#[test]
+fn a_picture_shows_until_the_next_one_only_while_it_is_allowed() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("a.png");
+    let loaded = ImageLoaded { width: 1, height: 1, animated: false };
+    for how in ["reload", "limit", "rename", "changed", "failed"] {
+        let mut cx = TestApp::new();
+        std::fs::write(&path, [PNG, &[1; 100]].concat()).expect("a file");
+        let (p, id, _) = window(&mut cx, vec![seen(&path, 200).facts(["The first"])]);
+        let first = views(&cx)[0];
+        cx.emit(first, loaded);
+        cx.run_until_idle();
+        std::fs::write(&path, [PNG, b"2"].concat()).expect("a file");
+        read_again(&p, &mut cx, vec![seen(&path, 200).facts(["The second"])]);
+        let both = views(&cx);
+        assert!(both.len() == 2 && both[0] == first, "{how}: {both:?}");
+        assert!(text(&mut cx, id).contains("The first"), "{how}");
+        let shows_first = match how {
+            "reload" => {
+                p.update(&mut cx, |p, cx| {
+                    p.reload(cx);
+                    p.read_now(cx);
+                });
+                cx.run_until_idle();
+                true
+            }
+            "limit" => {
+                p.update(&mut cx, |p, cx| p.set_items([seen(&path, 9).facts(["The second"])], cx));
+                cx.run_until_idle();
+                assert!(!text(&mut cx, id).contains("The first"), "it goes at once");
+                false
+            }
+            "rename" => {
+                let item = Item { name: "b.png".into(), ..seen(&path, 200).facts(["The second"]) };
+                p.update(&mut cx, |p, cx| p.set_items([item], cx));
+                cx.emit(both[1], loaded);
+                cx.run_until_idle();
+                assert_eq!(cx.window(id).expect("a window").title().to_string(), "b.png");
+                false
+            }
+            "changed" => {
+                std::fs::write(&path, [PNG, b"333"].concat()).expect("a file");
+                let error = {
+                    let source = cx.backend().props(both[1]).and_then(|p| p.downcast_ref::<ImageViewProps>()).cloned();
+                    let request = DecodeRequest::at(source.expect("a view").source, 64., 64., 1., ImageFit::Contain);
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    ImagePipeline::global().load(request, move |loaded| drop(tx.send(loaded.err())));
+                    rx.recv().expect("an answer").expect("no picture")
+                };
+                assert!(is_changed(&error));
+                cx.emit(both[1], ImageFailed { error });
+                cx.run_until_idle();
+                true
+            }
+            _ => {
+                cx.emit(both[1], ImageFailed { error: "damaged".into() });
+                cx.run_until_idle();
+                assert!(views(&cx).is_empty());
+                false
+            }
+        };
+        p.update(&mut cx, |p, cx| p.read_now(cx));
+        cx.run_until_idle();
+        let now = text(&mut cx, id);
+        assert_eq!(now.contains("The first"), shows_first, "{how}: {now}");
+        assert_eq!(now.contains("The second"), !shows_first, "{how}: {now}");
+        assert_eq!(views(&cx).contains(&first), shows_first, "{how}");
+        if let (true, Some(last)) = (shows_first, views(&cx).last()) {
+            cx.emit(*last, loaded);
+            cx.run_until_idle();
+            assert!(views(&cx) == [*last] && text(&mut cx, id).contains("The second"), "{how}");
+        }
+    }
 }

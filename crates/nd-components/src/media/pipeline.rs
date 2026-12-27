@@ -805,7 +805,7 @@ struct Watcher {
     done: Box<dyn FnOnce() + Send>,
 }
 
-/// Every request starts in the first lane. What may take long goes on in one of the others, so
+/// Every request starts in the first lane, and a file is opened in one for that. What may take long goes on in one of the others, so
 /// that the avatars and thumbnails behind it do not wait for it. So does a file that looked quick
 /// and was not.
 /// The web has no threads and only this lane.
@@ -820,6 +820,12 @@ const SLOW_WORKERS: usize = 3;
 /// Where a URL is downloaded. The picture in it is decoded in one of the others.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const FETCH: usize = 3;
+/// Where a file is opened, and its first bytes read. A dead disk or server holds up the threads here
+/// and no others.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const OPEN: usize = 4;
+#[cfg(not(target_arch = "wasm32"))]
+const OPENERS: usize = 8;
 /// The downloads from one host at a time. There are this many more than workers in all, so a host that
 /// does not answer never has them all.
 #[cfg(not(target_arch = "wasm32"))]
@@ -855,7 +861,7 @@ struct State {
     inserted: u64,
     waiting: HashMap<DecodeRequest, Vec<Waiter>>,
     watching: Vec<Watcher>,
-    lanes: [Lane; 4],
+    lanes: [Lane; 5],
     /// The host of each download under way, and since when.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     hosts: Vec<(String, Instant)>,
@@ -959,8 +965,14 @@ struct Shared {
     /// [`DEADLINE`], and less in a test.
     deadline: Duration,
     state: Mutex<State>,
-    work: [Condvar; 4],
+    work: [Condvar; 5],
+    /// [`prepare`], and what waits for the test in one.
+    #[cfg(not(target_arch = "wasm32"))]
+    prepare: Prepare,
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+type Prepare = fn(&PipelineConfig, &DecodeRequest, &Wanted) -> Result<(Ready, bool), Failure>;
 
 /// The decode queue and caches. Cheap to clone; [`ImagePipeline::global`] is the one apps use.
 #[derive(Clone)]
@@ -972,7 +984,14 @@ impl ImagePipeline {
     }
 
     fn with_deadline(config: PipelineConfig, deadline: Duration) -> Self {
-        Self(Arc::new(Shared { config, deadline, state: Mutex::default(), work: Default::default() }))
+        Self(Arc::new(Shared {
+            config,
+            deadline,
+            state: Mutex::default(),
+            work: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            prepare,
+        }))
     }
 
     /// The process's pipeline, with [`PipelineConfig::default`].
@@ -1155,6 +1174,7 @@ impl ImagePipeline {
             SLOW => ("nd-image-slow", SLOW_WORKERS),
             // One that is free looks after the queue while the others wait for their servers.
             FETCH => ("nd-image-fetch", (state.hosts.len() + 1).min(DOWNLOADS)),
+            OPEN => ("nd-image-open", OPENERS),
             _ => ("nd-image-drawn", SLOW_WORKERS),
         };
         let threads = &mut state.lanes[lane].threads;
@@ -1361,6 +1381,10 @@ impl ImagePipeline {
                 self.enqueue(&mut self.state(), FETCH, Job { host, ..job });
                 return;
             }
+            None if !matches!(lane, FETCH | OPEN) && !is_at_hand(&request.source) => {
+                self.enqueue(&mut self.state(), OPEN, job);
+                return;
+            }
             None => {
                 let gone = Arc::new(AtomicBool::new(false));
                 let (pipeline, of, tell) = (self.clone(), request.clone(), gone.clone());
@@ -1369,7 +1393,7 @@ impl ImagePipeline {
                     tell.fetch_or(!is_wanted, Ordering::Relaxed);
                     is_wanted
                 });
-                match prepare(&self.0.config, &request, &wanted) {
+                match (self.0.prepare)(&self.0.config, &request, &wanted) {
                     Err(_) if gone.load(Ordering::Relaxed) => None,
                     ready => Some(ready),
                 }
@@ -1384,7 +1408,7 @@ impl ImagePipeline {
             }
         }
         let result = match ready {
-            Some(Ok(ready)) if lane == FETCH || lane == QUICK && lane_of(&ready.0) != QUICK => {
+            Some(Ok(ready)) if matches!(lane, FETCH | OPEN) || lane == QUICK && lane_of(&ready.0) != QUICK => {
                 let to = if job.is_slow { SLOW } else { lane_of(&ready.0) };
                 self.enqueue(&mut self.state(), to, Job { ready: Some(ready), ..job });
                 return;
@@ -1454,6 +1478,12 @@ fn is_away(config: &PipelineConfig, source: &ImageSource) -> bool {
         ImageSource::Url(url) => !config.disk_dir.as_ref().is_some_and(|dir| dir.join(disk_name(url)).exists()),
         _ => false,
     }
+}
+
+/// Whether nothing has to be read for `source`.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_at_hand(source: &ImageSource) -> bool {
+    matches!(source.upright().0, ImageSource::Bytes { .. } | ImageSource::Drawn(_))
 }
 
 /// The host of `source`, the same for each of its ports.
@@ -1971,6 +2001,46 @@ mod tests {
         pipeline.load(request, move |r| tx.send(r.err()).unwrap());
         assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(Some(nd_helper::TOO_LONG.to_owned())));
         assert_eq!(fetches.load(Ordering::SeqCst), 2);
+    }
+
+    /// More opens hang than there are workers, wanted or not.
+    #[test]
+    fn files_that_hang_hold_up_no_picture_that_is_here() {
+        static ARE_FREE: AtomicBool = AtomicBool::new(false);
+        static OPENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let prepare: Prepare = |config, request, wanted| {
+            if request.source.file_path().is_some_and(|path| path.starts_with("/dead")) {
+                OPENS.fetch_add(1, Ordering::SeqCst);
+                while !ARE_FREE.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            prepare(config, request, wanted)
+        };
+        let config = PipelineConfig { workers: 2, ..PipelineConfig::default() };
+        let shared = Shared { config, deadline: DEADLINE, state: Mutex::default(), work: Default::default(), prepare };
+        let pipeline = ImagePipeline(Arc::new(shared));
+        let request = |source| DecodeRequest::at(source, 8., 8., 1., ImageFit::Contain);
+        for n in 0..6 {
+            pipeline.load_while(request(ImageSource::path(format!("/dead/{n}.png"))), move || n % 2 == 0, |_| ());
+        }
+        let hangs = Instant::now();
+        while OPENS.load(Ordering::SeqCst) < 3 {
+            assert!(hangs.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'/>";
+        let path = dir.path().join("here.svg");
+        std::fs::write(&path, svg).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for source in [ImageSource::bytes("here", svg.as_bytes().to_vec()), ImageSource::path(&path)] {
+            let tx = tx.clone();
+            pipeline.load(request(source), move |r| drop(tx.send(r.map(|d| d.source_width))));
+        }
+        let came = [(); 2].map(|()| rx.recv_timeout(Duration::from_secs(20)));
+        ARE_FREE.store(true, Ordering::SeqCst);
+        assert_eq!(came, [Ok(Ok(8)), Ok(Ok(8))]);
     }
 
     #[test]

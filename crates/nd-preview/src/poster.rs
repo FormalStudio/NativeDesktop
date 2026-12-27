@@ -13,6 +13,7 @@ use nd_helper::{Bounds, Message, Pool};
 use serde::{Deserialize, Serialize};
 
 use crate::data::Data;
+use crate::document::{TRIES, has_changed};
 use crate::input::{Cancel, Held};
 use crate::reader::{self, DEADLINE};
 use crate::trouble::Trouble;
@@ -73,6 +74,9 @@ struct Answer {
 /// for a thread that is not the UI's, until it is done or `cancel` ends it. Nothing is kept: the
 /// caller caches what it gets.
 ///
+/// A video that is written meanwhile is read anew, up to three times, and then taken as it comes. No more
+/// of it is read than it had when it was opened, which its [`FileState`](crate::FileState) allows.
+///
 /// One that was cancelled is [`Trouble::Ended`], which says nothing of the file.
 ///
 /// The helper decodes it, in the sandbox and under the limits that hold for playback. An app
@@ -92,11 +96,23 @@ fn take(data: &Data, at: Duration, side: u32, cancel: &Cancel) -> Result<Poster,
     nd_helper::give(POSTER, variables());
     let _turn = Turn::wait(cancel)?;
     let not_opened = |e: std::io::Error| not_read(data.path().unwrap_or(std::path::Path::new("")), &e);
-    let held = Held::open(data).map_err(not_opened)?.ok_or(NO_PICTURE)?;
-    let (head, _) = held.head(nd_media::HEAD).map_err(not_opened)?;
-    if !nd_media::is_media(&head) {
-        return Err(NO_PICTURE.into());
+    let mut tries = 1;
+    loop {
+        let held = Held::open(data).map_err(not_opened)?.ok_or(NO_PICTURE)?;
+        let (head, _) = held.head(nd_media::HEAD).map_err(not_opened)?;
+        if !nd_media::is_media(&head) {
+            return Err(NO_PICTURE.into());
+        }
+        let poster = taken(&held, at, side, cancel);
+        let is_written = matches!(&held, Held::File(file) if has_changed(file));
+        if !is_written || tries == TRIES || cancel.is_cancelled() {
+            return poster;
+        }
+        tries += 1;
     }
+}
+
+fn taken(held: &Held, at: Duration, side: u32, cancel: &Cancel) -> Result<Poster, String> {
     let bounds = Bounds { deadline: DEADLINE, head: 1024, body: u64::from(side) * u64::from(side) * 4 };
     let mut failed = None;
     let question = |is_apart| {
@@ -186,7 +202,7 @@ pub(crate) fn serve() -> nd_helper::Serve {
         let Question { at, side, is_apart } = message.head()?;
         let stills = stills.as_ref().ok().filter(|_| is_apart).ok_or(NO_PICTURE)?;
         let still = match message.file {
-            Some(file) => stills.take(file, at, side),
+            Some(file) => stills.take(file, message.length, at, side),
             None => stills.take_bytes(message.body, at, side),
         };
         let still = still.map_err(|why| match why {
@@ -218,6 +234,30 @@ mod tests {
         for (size, pixels) in [((9, 1), 36), ((0, 1), 0), ((8, 8), 255), ((8, 8), 260), ((u32::MAX, u32::MAX), 4)] {
             assert!(check(size, pixels, None).is_none(), "{size:?}");
         }
+    }
+
+    /// The service as the helper runs it, which gets the whole file and is told how much of it counts.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_film_is_read_no_further_than_the_question_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.webm");
+        let line = "videotestsrc num-buffers=4 ! video/x-raw,width=64,height=64,framerate=4/1 ! vp8enc ! webmmux";
+        let made = std::process::Command::new("gst-launch-1.0")
+            .arg("-q")
+            .args(line.split_whitespace())
+            .args(["!", "filesink", &format!("location={}", path.display())])
+            .status();
+        if !made.is_ok_and(|made| made.success()) {
+            eprintln!("no film is made here");
+            return;
+        }
+        let mut serves = serve();
+        let mut ask = |length| {
+            let question = Question { at: Duration::ZERO, side: 64, is_apart: true };
+            serves(Message::with_file(&question, std::fs::File::open(&path).unwrap(), length)).is_ok()
+        };
+        assert!(ask(std::fs::metadata(&path).unwrap().len()) && !ask(64));
     }
 
     #[test]
