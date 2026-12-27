@@ -8,3 +8,4 @@ gpui-give-a-hidden-window-s-swapchain-back-until-it-.patch
 gpui_wgpu-start-a-window-s-instance-buffer-at-64-KB.patch
 gpui_wgpu-make-an-app-s-first-colour-texture-a-small.patch
 gpui_linux-give-the-swapchain-of-a-role-that-draws-n.patch
+gpui_linux-draw-a-role-first-at-the-scale-of-its-surf.patch
