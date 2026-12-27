@@ -16,7 +16,7 @@ use nd_ui::backend::{
     Backend, Constraint, DropRelease, DropTarget, NodeKind, PaintedTarget, Props, PropsPatch, SurfaceOp,
 };
 use nd_ui::events::EventQueue;
-use nd_ui::semantics::{ActionError, Capture, Paint, Probe, SemanticAction, SyntheticInput, WindowState};
+use nd_ui::semantics::{ActionError, Capture, Paint, Probe, SemanticAction, Shows, SyntheticInput, WindowState};
 use nd_ui::{App, Button, ButtonProps, CapturePrivacy, ClickEvent, InputCounts, SurfaceProps};
 
 use crate::os::SetPrivate;
@@ -29,6 +29,7 @@ pub(crate) struct Node {
     pub props: Props,
     pub parent: Option<NodeId>,
     pub children: Vec<NodeId>,
+    pub shows: Shows,
 }
 
 #[derive(Default)]
@@ -759,7 +760,9 @@ impl Backend for GpuiBackend {
             let window = state.open.expect("seam ops arrive inside begin/commit");
             state.windows.entry(window).or_default().root = Some(node);
         }
-        state.nodes.insert(node, Node { kind, props: props.clone(), parent: None, children: Vec::new() });
+        state
+            .nodes
+            .insert(node, Node { kind, props: props.clone(), parent: None, children: Vec::new(), shows: Shows::Shown });
     }
 
     fn insert(&mut self, parent: NodeId, node: NodeId, before: Option<NodeId>) {
@@ -825,6 +828,10 @@ impl Backend for GpuiBackend {
             }
         }
         state.nodes.get_mut(&node).expect("live node").props = patch.new.clone();
+    }
+
+    fn shows(&mut self, node: NodeId, shows: Shows) {
+        self.state.borrow_mut().nodes.get_mut(&node).expect("live node").shows = shows;
     }
 
     /// Drawn controls show their props every frame; the window repaints so a refused change

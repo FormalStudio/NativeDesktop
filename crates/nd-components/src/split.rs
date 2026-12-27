@@ -44,10 +44,6 @@ pub struct SplitKind;
 pub struct SplitPaneKind;
 
 impl WidgetSemantics for SplitProps {
-    fn style(&self) -> Option<&StyleRefinement> {
-        Some(&self.style)
-    }
-
     fn semantics(&self) -> Semantics {
         let name = self.label.clone().unwrap_or_default();
         Semantics::new(Role::SplitGroup, name.to_string()).value(format!("{:.3}", self.ratio))

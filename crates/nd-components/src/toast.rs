@@ -326,10 +326,6 @@ pub struct BannerKind;
 pub struct Banner(NativeElement<BannerProps>);
 
 impl WidgetSemantics for BannerProps {
-    fn style(&self) -> Option<&StyleRefinement> {
-        Some(&self.style)
-    }
-
     fn semantics(&self) -> Semantics {
         let mut s = Semantics::new(Role::Status, self.title.to_string());
         // The button is part of the one native banner; a click on it reaches `respond`.

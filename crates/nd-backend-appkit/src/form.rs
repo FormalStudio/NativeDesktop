@@ -10,7 +10,7 @@ use nd_components::{FormProps, FormRowProps, FormSectionProps};
 use nd_core::NodeId;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSFont, NSGridCellPlacement, NSGridView, NSTextAlignment, NSTextField, NSView,
+    NSAutoresizingMaskOptions, NSFont, NSGridCellPlacement, NSGridRow, NSGridView, NSTextAlignment, NSTextField, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSRange, NSString};
 
@@ -58,6 +58,8 @@ fn swift() -> Option<&'static Swift> {
 pub(crate) struct RowSpec {
     pub node: NodeId,
     pub props: FormRowProps,
+    /// It keeps its room and shows nothing.
+    pub invisible: bool,
     pub view: Option<Retained<NSView>>,
     /// Width and height the control's style sets, zero where it sets none.
     pub size: (f64, f64),
@@ -66,6 +68,8 @@ pub(crate) struct RowSpec {
 pub(crate) struct SectionSpec {
     pub node: NodeId,
     pub props: FormSectionProps,
+    /// It keeps its room and shows nothing.
+    pub invisible: bool,
     pub rows: Vec<RowSpec>,
 }
 
@@ -81,10 +85,12 @@ fn json(form: &FormProps, sections: &[SectionSpec]) -> String {
                 "id": s.node.0,
                 "title": opt(&s.props.title),
                 "footer": opt(&s.props.footer),
+                "invisible": s.invisible,
                 "rows": s.rows.iter().map(|r| serde_json::json!({
                     "id": r.node.0,
                     "label": r.props.label.to_string(),
                     "help": opt(&r.props.help),
+                    "invisible": r.invisible,
                 })).collect::<Vec<_>>(),
             })
         })
@@ -110,6 +116,13 @@ fn fill(view: &NSView, parent: &NSView) {
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
     parent.addSubview(view);
+}
+
+/// Hides a row's label, whose room the row keeps. A grid shows every view it is given.
+fn hide(row: &NSGridRow, hidden: bool) {
+    if let Some(label) = row.cellAtIndex(0).contentView() {
+        label.setHidden(hidden);
+    }
 }
 
 impl FormNative {
@@ -168,6 +181,7 @@ impl FormNative {
                             Retained::into_super(Retained::into_super(label)),
                             empty,
                         ]));
+                        hide(&row, section.invisible);
                         let index = fresh.indexOfRow(&row);
                         fresh.mergeCellsInHorizontalRange_verticalRange(
                             NSRange::new(0, 2),
@@ -184,10 +198,15 @@ impl FormNative {
                             }
                             None => NSView::new(mtm),
                         };
-                        fresh.addRowWithViews(&NSArray::from_retained_slice(&[
+                        let hidden = row.view.as_ref().is_some_and(|v| v.isHidden());
+                        let added = fresh.addRowWithViews(&NSArray::from_retained_slice(&[
                             Retained::into_super(Retained::into_super(label)),
                             control,
                         ]));
+                        hide(&added, row.invisible);
+                        if let Some(view) = &row.view {
+                            view.setHidden(hidden);
+                        }
                     }
                 }
                 fill(&fresh, &self.outer);

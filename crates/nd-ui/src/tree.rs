@@ -23,7 +23,7 @@ use crate::dispatch::DispatchTree;
 use crate::element::{AnyElement, DispatchProps, DivProps, Element, Handler, HeroPart, Key, NodeElement, RootProps};
 use crate::layout::{to_taffy, with_titlebar_insets};
 use crate::overlay::{Modality, OverlayProps, is_overlay};
-use crate::semantics::shows_nothing;
+use crate::semantics::Shows;
 use crate::transaction::{MeasureCache, Op, Transaction};
 use crate::window::{TitlebarInsets, Window};
 use nd_gpui::layout::MinMax;
@@ -267,7 +267,7 @@ fn look_border(look: &Values) -> (f32, f32) {
 
 impl RNode {
     fn shows_nothing(&self) -> bool {
-        matches!(self.ident.kind, SlotKind::Node(kind) if shows_nothing(kind, &self.props))
+        Shows::of(&self.layout).nothing()
     }
 }
 
@@ -594,6 +594,12 @@ impl Tree {
         let target = self.drop_target(node);
         if target != was {
             self.tx.push(Op::DropTarget { node, target: target.map(Rc::new) });
+        }
+    }
+
+    fn push_shows(&mut self, node: NodeId, was: Shows, shows: Shows) {
+        if shows != was {
+            self.tx.push(Op::Shows { node, shows });
         }
     }
 
@@ -1189,7 +1195,8 @@ impl Tree {
             Op::Update { node: id, patch }
         });
         if node.layout != layout {
-            node.layout = layout;
+            let was = Shows::of(&mem::replace(&mut node.layout, layout));
+            self.push_shows(id, was, Shows::of(&self.nodes[&id].layout));
             let node = &self.nodes[&id];
             let style = self.taffy_style(&node.layout, &node.props, node.boundary);
             self.taffy.set_style(node.taffy, style).expect("taffy node");
@@ -1480,6 +1487,7 @@ impl Tree {
         }
         self.remember_part(id, &el.props, &el.layout);
         self.tx.push(Op::Create { node: id, kind: el.kind, props: el.props.clone() });
+        self.push_shows(id, Shows::Shown, Shows::of(&el.layout));
         let style = self.taffy_style(&el.layout, &el.props, None);
         let taffy = if el.measured { self.taffy.new_leaf_with_context(style, id) } else { self.taffy.new_leaf(style) };
         self.nodes.insert(
@@ -1765,7 +1773,8 @@ impl Tree {
             }
         }
         if node.layout != el.layout || restyle {
-            node.layout = el.layout;
+            let was = Shows::of(&mem::replace(&mut node.layout, el.layout));
+            self.push_shows(n, was, Shows::of(&self.nodes[&n].layout));
             let node = &self.nodes[&n];
             let style = self.taffy_style(&node.layout, &node.props, node.boundary);
             self.taffy.set_style(self.nodes[&n].taffy, style).expect("taffy node");

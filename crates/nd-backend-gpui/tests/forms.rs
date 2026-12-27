@@ -342,6 +342,8 @@ impl Render for Noted {
             v_flex()
                 .child(div().hidden().child(text_field("absent").label("Absent")))
                 .child(div().invisible().child(text_field("blank").label("Blank")))
+                .child(nd_components::form_row("Row").hidden().child(text_field("gone").label("Gone")))
+                .child(nd_components::form_row("Row").invisible().child(text_field("clear").label("Clear")))
                 .child(text_field("name").label("Name"))
                 .into_any_element(),
             secure_field("password").label("Password").into_any_element(),
@@ -786,6 +788,9 @@ mod forms {
                 // The options of a group and the buttons of a stepper leave it to the control.
                 assert_eq!(said["Small"], (None, false), "{preset:?}");
                 assert_eq!(said["Left"], (None, false), "{preset:?}");
+                for hidden in ["Absent", "Blank", "Gone", "Clear"] {
+                    assert_eq!(said.get(hidden), None, "{hidden} in {preset:?}");
+                }
             }
         }
     }

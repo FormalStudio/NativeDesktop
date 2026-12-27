@@ -25,10 +25,6 @@ pub struct StatusPageProps {
 pub struct StatusPageKind;
 
 impl WidgetSemantics for StatusPageProps {
-    fn style(&self) -> Option<&StyleRefinement> {
-        Some(&self.style)
-    }
-
     fn semantics(&self) -> Semantics {
         let mut s = Semantics::new(Role::Status, self.title.to_string());
         if let Some(description) = &self.description {

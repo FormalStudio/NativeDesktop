@@ -23,7 +23,7 @@ use nd_theme::color::{over, with_alpha};
 use nd_theme::{Ground, Preset, Theme, ThemeRefinement, ThemeRegistry};
 use nd_ui::backend::{DropTarget, NodeKind, PaintedTarget};
 use nd_ui::overlay::Overlay;
-use nd_ui::semantics::{Paint, PaintKind};
+use nd_ui::semantics::{Paint, PaintKind, Shows};
 use nd_ui::surface::NativeSurface;
 use nd_ui::{
     Bezel, ButtonVariant, ClickEvent, DivProps, DropSlot, Scope, TextProps, TitlebarInsets, WindowControls,
@@ -422,7 +422,7 @@ impl gpui::Element for Tracked {
     }
 }
 
-/// A subtree whose root has `visibility: Hidden`: laid out, so it keeps its box, but never
+/// A subtree whose root is `invisible()`: laid out, so it keeps its box, but never
 /// prepainted or painted, so it shows nothing, registers no hitbox and takes no focus.
 struct HiddenSubtree(AnyElement);
 
@@ -988,7 +988,7 @@ impl<'a> Build<'a> {
 
     pub fn node(&self, id: NodeId, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
         let node = &self.nodes[&id];
-        if !crate::gestures::shows_nothing(node) {
+        if !node.shows.nothing() {
             return self.shown_node(id, node, window, cx);
         }
         let (in_panel, placed) = (self.in_panel.replace(true), self.placed_controls.get());
@@ -999,14 +999,24 @@ impl<'a> Build<'a> {
     }
 
     fn shown_node(&self, id: NodeId, node: &Node, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
+        let painted = self.paints.borrow().len();
         let element = self.scoped(node, || self.element(id, node, window, cx));
+        if node.shows.nothing() {
+            self.paints.borrow_mut().truncate(painted);
+            self.covers.borrow_mut().remove(&id);
+        }
+        let element = match node.shows {
+            Shows::Shown => element,
+            Shows::Invisible => HiddenSubtree(element).into_any_element(),
+            Shows::Gone => div().hidden().child(element).into_any_element(),
+        };
         // An overlay is tracked where its panel is, not at its empty place in the page: two frames for
         // one node would never settle.
         if self.picture || node.props.downcast_ref::<nd_ui::OverlayProps>().is_some() {
             return element;
         }
         let glides = !self.ghost && node.props.downcast_ref::<DivProps>().is_some_and(|d| d.glides);
-        let hidden = crate::gestures::shows_nothing(node);
+        let hidden = node.shows.nothing();
         let ring = (self.backend.laid.borrow().outlined == Some(id)).then(|| self.top().theme.accent);
         let tracked = Tracked {
             node: id,
@@ -1128,7 +1138,6 @@ impl<'a> Build<'a> {
                 // Any background of its own, a transparent one included, stands in for the surface
                 // a flipped scope paints, as on AppKit.
                 let surface = props.style.background.is_none().then(|| self.top().surface).flatten();
-                let painted = self.paints.borrow().len();
                 let element = self.painted(id, own.or(surface), props.style.text.color, "view", || {
                     match self.headed_by_toolbar(node, props, children(window, cx)) {
                         Ok((headed, children)) => self.view(id, &headed, surface, children, window),
@@ -1145,11 +1154,6 @@ impl<'a> Build<'a> {
                 } else {
                     crate::gestures::offset(element, gpui::point(px(x), px(y)))
                 };
-                if nd_ui::semantics::hides(&props.style) {
-                    self.paints.borrow_mut().truncate(painted);
-                    self.covers.borrow_mut().remove(&id);
-                    return HiddenSubtree(element).into_any_element();
-                }
                 let element = if props.inert { Inert(element).into_any_element() } else { element };
                 // A hero in flight crosses what is drawn after it (the player bar under an
                 // expanded player), so it paints over the window's content until it lands.

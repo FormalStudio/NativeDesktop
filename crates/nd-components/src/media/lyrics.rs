@@ -508,10 +508,6 @@ pub struct LyricsFollowChanged {
 pub struct LyricsKind;
 
 impl WidgetSemantics for LyricsProps {
-    fn style(&self) -> Option<&StyleRefinement> {
-        Some(&self.style)
-    }
-
     fn semantics(&self) -> Semantics {
         let rows = rows(&self.lyrics);
         let value = if self.lyrics.synced && !rows.is_empty() {

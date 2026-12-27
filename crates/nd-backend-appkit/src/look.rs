@@ -116,9 +116,6 @@ pub(crate) struct ViewLook {
     pub corner_radii: [f32; 4],
     pub border: Option<(f32, Color)>,
     pub opacity: f32,
-    /// `visibility: hidden` or `display: none`: the view shows nothing and takes no clicks or focus,
-    /// its subviews included.
-    pub hidden: bool,
     /// A move and scale about the centre that layout never sees.
     pub transform: nd_ui::Transform,
     /// `overflow_hidden()`: subviews are clipped to the view, rounded corners included.
@@ -167,7 +164,6 @@ impl Default for ViewLook {
             corner_radii: [0.; 4],
             border: None,
             opacity: 1.,
-            hidden: false,
             transform: nd_ui::Transform::default(),
             clips: false,
             hover: None,
@@ -192,7 +188,6 @@ impl ViewLook {
             corner_radii,
             border,
             opacity: style.opacity.unwrap_or(1.),
-            hidden: nd_ui::semantics::hides(style),
             transform: nd_ui::Transform::default(),
             clips: style.overflow.x == Some(Overflow::Hidden) && style.overflow.y == Some(Overflow::Hidden),
             hover: None,

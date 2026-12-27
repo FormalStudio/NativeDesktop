@@ -129,10 +129,6 @@ impl DatePickerProps {
 }
 
 impl WidgetSemantics for DatePickerProps {
-    fn style(&self) -> Option<&StyleRefinement> {
-        Some(&self.style)
-    }
-
     fn semantics(&self) -> Semantics {
         let name = self.label.clone().unwrap_or_default();
         Semantics::new(Role::DatePicker, name.to_string()).value(self.text()).enabled(self.enabled)
@@ -240,10 +236,6 @@ pub(crate) fn parse_hex(text: &str) -> Option<Hsla> {
 }
 
 impl WidgetSemantics for ColorWellProps {
-    fn style(&self) -> Option<&StyleRefinement> {
-        Some(&self.style)
-    }
-
     fn semantics(&self) -> Semantics {
         let name = self.label.clone().unwrap_or_default();
         Semantics::new(Role::ColorWell, name.to_string()).value(hex(self.color)).enabled(self.enabled)

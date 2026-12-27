@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use nd_components::form::{FormProps, FormRowProps, FormSectionProps};
 use nd_components::forms::*;
-use nd_components::{ButtonExt, Icon, form, form_row, form_section};
+use nd_components::{ButtonExt, Icon, form, form_row, form_section, titlebar};
 use nd_theme::Preset;
 use nd_ui::prelude::*;
 use nd_ui::semantics::{ActionError, SemanticAction};
@@ -408,6 +408,19 @@ fn a_form_error_is_about_the_control_that_shows() {
     check(|s, _| field(s, |id, shown| div().child(text_field(id)).when(!shown, |d| d.hidden()).into_any_element()));
     check(|s, _| field(s, |id, shown| text_field(id).when(!shown, |f| f.invisible()).into_any_element()));
     check(|s, _| field(s, |id, shown| text_field(id).when(!shown, |f| f.hidden()).into_any_element()));
+    // Containers of their own.
+    check(|s, _| {
+        field(s, |id, shown| form_row("Row").when(!shown, |r| r.hidden()).child(text_field(id)).into_any_element())
+    });
+    check(|s, _| {
+        field(s, |id, shown| titlebar().when(!shown, |t| t.hidden()).leading(text_field(id)).into_any_element())
+    });
+    check(|s, _| {
+        field(s, |id, shown| {
+            let section = form_section().child(form_row("Row").child(text_field(id)));
+            form().child(section.when(!shown, |s| s.invisible())).into_any_element()
+        })
+    });
 }
 
 #[test]

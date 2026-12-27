@@ -303,10 +303,6 @@ fn respond_text(text: &str, enabled: bool, editable: bool, action: &SemanticActi
 }
 
 impl WidgetSemantics for TextFieldProps {
-    fn style(&self) -> Option<&StyleRefinement> {
-        Some(&self.style)
-    }
-
     fn semantics(&self) -> Semantics {
         let role = if self.field == FieldStyle::Search { Role::SearchBox } else { Role::TextField };
         let name = self.label.clone().or_else(|| self.tooltip.clone()).unwrap_or_default();
@@ -325,10 +321,6 @@ impl WidgetSemantics for TextFieldProps {
 }
 
 impl WidgetSemantics for TextAreaProps {
-    fn style(&self) -> Option<&StyleRefinement> {
-        Some(&self.style)
-    }
-
     fn semantics(&self) -> Semantics {
         let name = self.label.clone().or_else(|| self.tooltip.clone()).unwrap_or_default();
         Semantics::new(Role::TextArea, name.to_string())
@@ -343,10 +335,6 @@ impl WidgetSemantics for TextAreaProps {
 }
 
 impl WidgetSemantics for ComboBoxProps {
-    fn style(&self) -> Option<&StyleRefinement> {
-        Some(&self.style)
-    }
-
     fn semantics(&self) -> Semantics {
         let name = self.label.clone().or_else(|| self.tooltip.clone()).unwrap_or_default();
         Semantics::new(Role::ComboBox, name.to_string())

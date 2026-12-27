@@ -104,10 +104,6 @@ pub struct TabAddRequested;
 pub struct TabStripKind;
 
 impl WidgetSemantics for TabStripProps {
-    fn style(&self) -> Option<&StyleRefinement> {
-        Some(&self.style)
-    }
-
     fn semantics(&self) -> Semantics {
         let name = self.label.clone().unwrap_or_default();
         let mut s = Semantics::new(Role::TabList, name.to_string()).enabled(self.enabled);

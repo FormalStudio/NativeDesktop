@@ -112,10 +112,6 @@ pub struct ImageFailed {
 pub struct ImageKind;
 
 impl WidgetSemantics for ImageProps {
-    fn style(&self) -> Option<&StyleRefinement> {
-        Some(&self.style)
-    }
-
     fn semantics(&self) -> Semantics {
         let name = self.alt.clone().unwrap_or_default();
         Semantics::new(Role::Image, name.to_string()).enabled(self.enabled)

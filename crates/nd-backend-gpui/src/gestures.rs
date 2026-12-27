@@ -122,14 +122,7 @@ pub(crate) fn scrolls_itself(node: &Node) -> bool {
 /// A hidden view shows nothing, and an inert one (on its way out) still shows; nothing in either
 /// is hit.
 pub(crate) fn hidden(node: &Node) -> bool {
-    shows_nothing(node) || node.props.downcast_ref::<DivProps>().is_some_and(|d| d.inert)
-}
-
-/// Whether nothing in `node`'s subtree is drawn, though it is built.
-pub(crate) fn shows_nothing(node: &Node) -> bool {
-    let titlebar = node.props.downcast_ref::<nd_components::TitlebarProps>();
-    nd_ui::semantics::shows_nothing(node.kind, &node.props)
-        || titlebar.is_some_and(|t| nd_ui::semantics::hides(&t.style))
+    node.shows.nothing() || node.props.downcast_ref::<DivProps>().is_some_and(|d| d.inert)
 }
 
 pub(crate) fn in_hidden(nodes: &HashMap<NodeId, Node>, mut at: NodeId) -> bool {
@@ -1201,7 +1194,7 @@ mod tests {
             files_out: Vec::new(),
             files_move_out: false,
         };
-        Node { kind: NodeKind::View, props: Rc::new(props), parent, children }
+        Node { kind: NodeKind::View, props: Rc::new(props), parent, children, shows: Default::default() }
     }
 
     #[test]

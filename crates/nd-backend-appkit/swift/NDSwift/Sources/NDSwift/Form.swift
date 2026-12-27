@@ -9,12 +9,14 @@ final class NDFormModel {
         let id: Int64
         let label: String
         let help: String?
+        let invisible: Bool
     }
 
     struct Section: Decodable, Identifiable {
         let id: Int64
         let title: String?
         let footer: String?
+        let invisible: Bool
         let rows: [Row]
     }
 
@@ -76,21 +78,22 @@ struct NDFormBody: View {
                                 Text(help)
                             }
                         }
+                        .shown(!row.invisible)
                     }
                 } header: {
                     if let title, section.id == model.sections.first?.id {
                         VStack(alignment: .leading, spacing: 12) {
                             pageTitle(title)
                             if let header = section.title {
-                                Text(header)
+                                Text(header).shown(!section.invisible)
                             }
                         }
                     } else if let header = section.title {
-                        Text(header)
+                        Text(header).shown(!section.invisible)
                     }
                 } footer: {
                     if let footer = section.footer {
-                        Text(footer)
+                        Text(footer).shown(!section.invisible)
                     }
                 }
             }
@@ -101,6 +104,13 @@ struct NDFormBody: View {
     private func pageTitle(_ title: String) -> some View {
         Text(title).font(.largeTitle.weight(.semibold)).foregroundStyle(.primary).textCase(nil)
             .padding(.bottom, 8)
+    }
+}
+
+extension View {
+    /// What does not show keeps its room. Its row's nd control is hidden on its own.
+    fileprivate func shown(_ shown: Bool) -> some View {
+        opacity(shown ? 1 : 0).accessibilityHidden(!shown)
     }
 }
 
@@ -151,7 +161,7 @@ public func ndSwiftFormCreate() -> UnsafeMutableRawPointer {
 }
 
 /// Replaces the page from JSON: `{"title", "pinned", "sections": [{"id", "title", "footer",
-/// "rows": [{"id", "label", "help"}]}]}`. Malformed JSON keeps the last page.
+/// "invisible", "rows": [{"id", "label", "help", "invisible"}]}]}`. Malformed JSON keeps the last page.
 @MainActor @_cdecl("nd_swift_form_set")
 public func ndSwiftFormSet(_ view: UnsafeMutableRawPointer, _ json: UnsafePointer<CChar>) {
     let data = Data(String(cString: json).utf8)

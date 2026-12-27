@@ -599,8 +599,7 @@ fn on_scrim(
     ) -> bool {
         let Some(node) = nodes.get(&id) else { return false };
         let div = node.props.downcast_ref::<DivProps>();
-        if div.is_some_and(|d| nd_ui::semantics::hides(&d.style)) || node.props.downcast_ref::<OverlayProps>().is_some()
-        {
+        if node.shows.nothing() || node.props.downcast_ref::<OverlayProps>().is_some() {
             return false;
         }
         let drawn = bounds(id).is_some_and(|b| match (node.kind, div) {

@@ -79,10 +79,6 @@ pub struct EqualizerProps {
 pub struct EqualizerKind;
 
 impl WidgetSemantics for EqualizerProps {
-    fn style(&self) -> Option<&StyleRefinement> {
-        Some(&self.style)
-    }
-
     fn semantics(&self) -> Semantics {
         Semantics::new(Role::Image, if self.playing { "Now playing" } else { "Paused" }).enabled(self.enabled)
     }

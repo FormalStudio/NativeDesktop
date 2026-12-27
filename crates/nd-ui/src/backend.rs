@@ -19,9 +19,10 @@ use std::fmt;
 use std::rc::Rc;
 
 use nd_core::{NodeId, Rect, Size, WindowId};
-use nd_gpui::gpui::{SharedString, StyleRefinement};
+use nd_gpui::gpui::SharedString;
 
 use crate::events::EventQueue;
+use crate::semantics::Shows;
 
 /// What a retained node is, decided at create time and never changed. A node whose kind changes
 /// is released and recreated by the reconciler.
@@ -42,7 +43,6 @@ pub enum NodeKind {
 }
 
 type SemanticsFn = fn(&dyn AnyProps) -> Option<crate::semantics::Semantics>;
-type StyleFn = for<'a> fn(&'a dyn AnyProps) -> Option<&'a StyleRefinement>;
 type NoteFn = fn(&dyn AnyProps) -> Option<crate::semantics::ControlNote>;
 type RespondFn = fn(&dyn AnyProps, &crate::semantics::SemanticAction) -> Option<crate::semantics::Response>;
 type RespondPartFn = fn(&dyn AnyProps, &str, &crate::semantics::SemanticAction) -> Option<crate::semantics::Response>;
@@ -53,7 +53,6 @@ pub struct WidgetKind {
     pub name: &'static str,
     pub type_id: TypeId,
     semantics: Option<SemanticsFn>,
-    style: Option<StyleFn>,
     note: Option<NoteFn>,
     respond: Option<RespondFn>,
     respond_part: Option<RespondPartFn>,
@@ -79,7 +78,6 @@ impl WidgetKind {
             name: std::any::type_name::<W>(),
             type_id: TypeId::of::<W>(),
             semantics: None,
-            style: None,
             note: None,
             respond: None,
             respond_part: None,
@@ -93,9 +91,6 @@ impl WidgetKind {
             props: &dyn AnyProps,
         ) -> Option<crate::semantics::Semantics> {
             props.downcast_ref::<P>().map(P::semantics)
-        }
-        fn style<P: crate::semantics::WidgetSemantics>(props: &dyn AnyProps) -> Option<&StyleRefinement> {
-            props.downcast_ref::<P>().and_then(P::style)
         }
         fn note<P: crate::semantics::WidgetSemantics>(props: &dyn AnyProps) -> Option<crate::semantics::ControlNote> {
             props.downcast_ref::<P>().and_then(P::note)
@@ -115,7 +110,6 @@ impl WidgetKind {
         }
         Self {
             semantics: Some(semantics::<P>),
-            style: Some(style::<P>),
             note: Some(note::<P>),
             respond: Some(respond::<P>),
             respond_part: Some(respond_part::<P>),
@@ -126,11 +120,6 @@ impl WidgetKind {
     /// What the props say about the node, for kinds built with [`WidgetKind::described`].
     pub fn semantics(&self, props: &dyn AnyProps) -> Option<crate::semantics::Semantics> {
         self.semantics.and_then(|f| f(props))
-    }
-
-    /// The style the widget draws with, for kinds built with [`WidgetKind::described`].
-    pub(crate) fn style<'a>(&self, props: &'a dyn AnyProps) -> Option<&'a StyleRefinement> {
-        self.style.and_then(|f| f(props))
     }
 
     /// What the widget says about the control in it, for kinds built with [`WidgetKind::described`].
@@ -298,6 +287,8 @@ pub trait Backend: Any {
     /// Structural: detaches a node (and with it its subtree). The native object stays alive.
     fn remove(&mut self, node: NodeId);
     fn update(&mut self, node: NodeId, patch: &PropsPatch);
+    /// Whether the node shows, by its own style. Said of a new node that does not, and at a change.
+    fn shows(&mut self, node: NodeId, shows: Shows);
     /// The node emitted an event since the last frame and its props may be unchanged (the app
     /// refused the change). A controlled native object re-applies its current props, so it
     /// shows the app's value again; a no-op where the backend draws from props each frame.

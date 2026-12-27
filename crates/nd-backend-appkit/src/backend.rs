@@ -28,7 +28,7 @@ use nd_theme::{NativeTheme, Scheme, Theme, ThemeRefinement, ThemeRegistry};
 use nd_ui::backend::{AvailableSpace, Backend, Constraint, NodeKind, Props, PropsPatch, SurfaceOp};
 use nd_ui::events::EventQueue;
 use nd_ui::overlay::Overlay;
-use nd_ui::semantics::{ControlNote, NoteTree, WidgetSemantics, note_on, noted_control, role_of, shows_nothing};
+use nd_ui::semantics::{ControlNote, NoteTree, Shows, WidgetSemantics, note_on, noted_control, role_of};
 use nd_ui::surface::NativeSurface;
 use nd_ui::{
     Button, ButtonProps, DivProps, OverlayProps, Role, RootProps, SurfaceProps, WindowControls, WindowControlsProps,
@@ -155,16 +155,17 @@ impl Native {
         }
     }
 
-    /// Hides a control whose own style does; the views nd draws take that with their look.
-    fn hide_control(&self, props: &Props) {
-        let kind = match self {
-            Native::Control(c) => NodeKind::Widget(c.kind),
-            Native::Button(_) => NodeKind::View,
-            _ => return,
-        };
-        let hidden = shows_nothing(kind, props);
-        if let Some(view) = self.view().filter(|view| view.isHidden() != hidden) {
-            view.setHidden(hidden);
+    /// AppKit skips a hidden view and its subviews in hit testing and the key view loop, and
+    /// moves first responder out of it.
+    fn set_hidden(&self, hidden: bool) {
+        match self {
+            Native::Banner(b) => b.set_hidden(hidden),
+            Native::Layer(v) | Native::Titlebar(v) => v.set_hidden(hidden),
+            _ => {
+                if let Some(view) = self.view().filter(|view| view.isHidden() != hidden) {
+                    view.setHidden(hidden);
+                }
+            }
         }
     }
 
@@ -220,6 +221,8 @@ struct State {
     expose: bool,
     parents: HashMap<NodeId, NodeId>,
     children: HashMap<NodeId, Vec<NodeId>>,
+    /// The nodes whose own style hides them.
+    hidden: HashMap<NodeId, Shows>,
     /// What form rows and fields say of the control in them.
     notes: HashMap<NodeId, ControlNote>,
     /// The controls that have such a note as their accessibility help.
@@ -305,7 +308,7 @@ impl NoteTree for State {
     }
 
     fn hidden(&self, node: NodeId) -> bool {
-        self.nodes.get(&node).and_then(Native::view).is_some_and(|view| view.isHidden())
+        self.hidden.contains_key(&node)
     }
 }
 
@@ -337,6 +340,7 @@ impl AppKitBackend {
                 expose: std::env::var_os("ND_DEBUG_EXPOSE").is_some_and(|v| v == "1"),
                 parents: HashMap::new(),
                 children: HashMap::new(),
+                hidden: HashMap::new(),
                 notes: HashMap::new(),
                 noted: HashMap::new(),
                 notes_dirty: false,
@@ -943,6 +947,7 @@ impl State {
                 if let Some(view) = self.nodes.get(&node).and_then(Native::view) {
                     view.removeFromSuperview();
                 }
+                self.hide_view(node);
             }
             _ => {
                 if let Some(view) = self.nodes.get(&node).and_then(Native::view) {
@@ -990,26 +995,52 @@ impl State {
         self.noted = now;
     }
 
+    /// Hides the view of `node` where its own style does, or that of the form row or section it is
+    /// the control of, which has no view.
+    fn hide_view(&self, node: NodeId) {
+        let hidden = std::iter::successors(Some(node), |n| {
+            let parent = self.parents.get(n)?;
+            matches!(self.nodes.get(parent), Some(Native::FormRow(..) | Native::FormSection(..))).then_some(*parent)
+        })
+        .any(|n| self.hidden(n));
+        self.native(node).set_hidden(hidden);
+    }
+
     /// Hands every changed form its sections, rows and controls.
     fn rebuild_forms(&mut self) {
         let mtm = self.mtm;
         let dirty: Vec<NodeId> = self.forms_dirty.drain().collect();
         for form in dirty {
             let Some(Native::Form(f)) = self.nodes.get(&form) else { continue };
+            for section in &f.sections {
+                let Some(Native::FormSection(_, rows)) = self.nodes.get(section) else { continue };
+                for row in rows {
+                    if let Some(Native::FormRow(_, Some(control))) = self.nodes.get(row) {
+                        self.hide_view(*control);
+                    }
+                }
+            }
+            let gone = |n: &&NodeId| self.hidden.get(n) == Some(&Shows::Gone);
             let sections: Vec<SectionSpec> = f
                 .sections
                 .iter()
+                .filter(|s| !gone(s))
                 .filter_map(|s| match self.nodes.get(s)? {
                     Native::FormSection(props, rows) => Some(SectionSpec {
                         node: *s,
                         props: props.clone(),
+                        invisible: self.hidden(*s),
                         rows: rows
                             .iter()
+                            .filter(|r| !gone(r))
                             .filter_map(|r| match self.nodes.get(r)? {
                                 Native::FormRow(props, child) => Some(RowSpec {
                                     node: *r,
                                     props: props.clone(),
-                                    view: child.and_then(|c| self.nodes.get(&c)?.view().map(|v| v.retain())),
+                                    invisible: self.hidden(*s) || self.hidden(*r),
+                                    view: child
+                                        .filter(|c| !gone(&c))
+                                        .and_then(|c| self.nodes.get(&c)?.view().map(|v| v.retain())),
                                     size: child.and_then(|c| self.form_sizes.get(&c).copied()).unwrap_or_default(),
                                 }),
                                 _ => None,
@@ -1062,6 +1093,7 @@ impl State {
             let entries = toolbar
                 .children
                 .iter()
+                .filter(|child| !self.hidden(**child))
                 .filter_map(|child| match self.nodes.get(child)? {
                     Native::ToolbarItem(item) if !item.skip.get() => {
                         Some(Entry::Item(item.item.clone(), item.props.leading, item.props.centered))
@@ -1470,7 +1502,6 @@ impl Backend for AppKitBackend {
                 state.cell_tags.insert(node, cell.0);
             }
         }
-        native.hide_control(p);
         state.nodes.insert(node, native);
         state.node_window.insert(node, window);
         state.set_note(node, note_of(p));
@@ -1504,7 +1535,6 @@ impl Backend for AppKitBackend {
         let wake = state.wake.clone();
         let expose = state.expose;
         state.set_note(node, note_of(&patch.new));
-        let was_hidden = state.hidden(node);
         if let Some(scope) = scope_of(&patch.new) {
             state.set_scope(node, Some(scope));
         } else if state.scopes.contains_key(&node) {
@@ -1685,7 +1715,7 @@ impl Backend for AppKitBackend {
             // A form row's slot holds the old view; the form takes the new one when it rebuilds.
             state.mark_form(node);
         }
-        if let Some(p) = recreate_surface {
+        let recreate_surface = if let Some(p) = recreate_surface {
             let fresh = SurfaceNative::new(state.mtm, &p);
             let old = state.nodes.insert(node, Native::Surface(fresh));
             if let (Some(old), Some(parent)) = (old, state.parents.get(&node).copied())
@@ -1696,11 +1726,35 @@ impl Backend for AppKitBackend {
                 container.addSubview_positioned_relativeTo(new_view, NSWindowOrderingMode::Above, Some(old_view));
                 old_view.removeFromSuperview();
             }
+            true
+        } else {
+            false
+        };
+        if recreate_control || recreate_surface {
+            state.hide_view(node);
         }
-        state.native(node).hide_control(&patch.new);
-        state.notes_dirty |= !state.notes.is_empty() && state.hidden(node) != was_hidden;
         if let Some(window) = window {
             state.theme_dirty.insert(window);
+        }
+    }
+
+    fn shows(&mut self, node: NodeId, shows: Shows) {
+        let mut state = self.0.borrow_mut();
+        if shows == Shows::Shown {
+            state.hidden.remove(&node);
+        } else {
+            state.hidden.insert(node, shows);
+        }
+        state.notes_dirty |= !state.notes.is_empty();
+        match state.nodes.get(&node) {
+            // The form draws these, from what it is given.
+            Some(Native::FormSection(..) | Native::FormRow(..)) => state.mark_form(node),
+            _ => state.hide_view(node),
+        }
+        match state.parents.get(&node).and_then(|p| state.nodes.get(p)) {
+            Some(Native::Toolbar(toolbar)) => toolbar.dirty.set(true),
+            Some(Native::FormRow(..)) => state.mark_form(node),
+            _ => {}
         }
     }
 
@@ -1827,6 +1881,7 @@ impl Backend for AppKitBackend {
         state.children.remove(&node);
         state.set_note(node, None);
         state.noted.remove(&node);
+        state.hidden.remove(&node);
         state.node_window.remove(&node);
         state.scopes.remove(&node);
         state.system_items.remove(&node);

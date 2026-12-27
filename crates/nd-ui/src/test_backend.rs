@@ -8,7 +8,7 @@ use nd_core::{NodeId, Rect, Size, WindowId};
 
 use crate::backend::{Backend, Constraint, NodeKind, Phase, Props, PropsPatch, SurfaceOp};
 use crate::events::EventQueue;
-use crate::semantics::{ActionError, Probe, SemanticAction};
+use crate::semantics::{ActionError, Probe, SemanticAction, Shows};
 use crate::transaction::Op;
 use crate::{Button, ClickEvent};
 
@@ -32,6 +32,7 @@ struct Node {
     parent: Option<NodeId>,
     children: Vec<NodeId>,
     frame: Option<Rect>,
+    shows: Shows,
 }
 
 pub struct TestBackend {
@@ -382,7 +383,10 @@ impl Backend for TestBackend {
     fn create(&mut self, node: NodeId, kind: NodeKind, props: &Props) {
         self.enter(Phase::Create, "create");
         assert!(!self.nodes.contains_key(&node), "TestBackend: create of live {node:?}");
-        self.nodes.insert(node, Node { kind, props: props.clone(), parent: None, children: Vec::new(), frame: None });
+        self.nodes.insert(
+            node,
+            Node { kind, props: props.clone(), parent: None, children: Vec::new(), frame: None, shows: Shows::Shown },
+        );
         self.log.push(Recorded::Op(Op::Create { node, kind, props: props.clone() }));
         self.applied(node);
     }
@@ -425,6 +429,14 @@ impl Backend for TestBackend {
         n.props = patch.new.clone();
         self.log.push(Recorded::Op(Op::Update { node, patch: patch.clone() }));
         self.applied(node);
+    }
+
+    fn shows(&mut self, node: NodeId, shows: Shows) {
+        self.enter(Phase::Update, "shows");
+        let n = self.node(node, "shows");
+        assert_ne!(n.shows, shows, "TestBackend: shows of {node:?} unchanged");
+        n.shows = shows;
+        self.log.push(Recorded::Op(Op::Shows { node, shows }));
     }
 
     fn reaffirm(&mut self, node: NodeId) {

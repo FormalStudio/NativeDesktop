@@ -640,12 +640,14 @@ impl NdLayerView {
         true
     }
 
-    pub(crate) fn set_props(&self, props: &ViewLook) {
-        // AppKit skips a hidden view and its subviews in hit testing and the key view loop, and
-        // moves first responder out of it.
-        if self.isHidden() != props.hidden {
-            self.setHidden(props.hidden);
+    pub(crate) fn set_hidden(&self, hidden: bool) {
+        if self.isHidden() != hidden {
+            self.setHidden(hidden);
+            self.place_caster();
         }
+    }
+
+    pub(crate) fn set_props(&self, props: &ViewLook) {
         let had_hover = self.tracks_hover();
         let moved = self.ivars().props.borrow().transform != props.transform;
         if self.ivars().props.borrow().inert != props.inert {

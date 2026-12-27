@@ -545,6 +545,8 @@ impl NdBannerView {
 pub(crate) struct BannerNative {
     view: Retained<NdBannerView>,
     props: BannerProps,
+    /// By its own style, revealed or not.
+    hidden: Cell<bool>,
 }
 
 impl BannerNative {
@@ -557,13 +559,18 @@ impl BannerNative {
         view.addSubview(&view.ivars().label);
         view.setAccessibilityElement(true);
         view.setAccessibilityRole(Some(unsafe { NSAccessibilityGroupRole }));
-        let mut this = Self { view, props: props.clone() };
+        let mut this = Self { view, props: props.clone(), hidden: Cell::new(false) };
         this.apply(props, true);
         this
     }
 
     pub fn view(&self) -> &NSView {
         &self.view
+    }
+
+    pub fn set_hidden(&self, hidden: bool) {
+        self.hidden.set(hidden);
+        self.view.setHidden(hidden || !self.props.revealed);
     }
 
     pub fn update(&mut self, props: &BannerProps) {
@@ -594,7 +601,7 @@ impl BannerNative {
                 *iv.button.borrow_mut() = Some(b);
             }
         }
-        self.view.setHidden(!props.revealed);
+        self.view.setHidden(self.hidden.get() || !props.revealed);
         self.props = props.clone();
         self.view.setNeedsLayout(true);
     }

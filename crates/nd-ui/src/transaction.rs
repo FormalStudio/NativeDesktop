@@ -6,6 +6,7 @@ use std::rc::Rc;
 use nd_core::{NodeId, Rect, Size, WindowId};
 
 use crate::backend::{Backend, Constraint, DropTarget, NodeKind, Phase, Props, PropsPatch, SurfaceOp};
+use crate::semantics::Shows;
 
 #[derive(Clone, Debug)]
 pub enum Op {
@@ -30,6 +31,10 @@ pub enum Op {
     Update {
         node: NodeId,
         patch: PropsPatch,
+    },
+    Shows {
+        node: NodeId,
+        shows: Shows,
     },
     /// The node emitted an event since the last frame: its native object takes its current
     /// props again, so a change the app refused (props unchanged) does not stay on screen.
@@ -61,7 +66,9 @@ impl Op {
         match self {
             Op::Create { .. } => Phase::Create,
             Op::Insert { .. } | Op::Move { .. } | Op::Remove { .. } => Phase::Structure,
-            Op::Update { .. } | Op::Reaffirm { .. } | Op::DropTarget { .. } | Op::Surface { .. } => Phase::Update,
+            Op::Update { .. } | Op::Shows { .. } | Op::Reaffirm { .. } | Op::DropTarget { .. } | Op::Surface { .. } => {
+                Phase::Update
+            }
             Op::SetFrame { .. } => Phase::Frame,
             Op::Focus { .. } => Phase::Focus,
             Op::Release { .. } => Phase::Release,
@@ -75,6 +82,7 @@ impl Op {
             Op::Move { node, parent, before } => backend.move_node(*node, *parent, *before),
             Op::Remove { node } => backend.remove(*node),
             Op::Update { node, patch } => backend.update(*node, patch),
+            Op::Shows { node, shows } => backend.shows(*node, *shows),
             Op::Reaffirm { node } => backend.reaffirm(*node),
             Op::DropTarget { node, target } => backend.drop_target(*node, target.clone()),
             Op::SetFrame { node, frame } => backend.set_frame(*node, *frame),

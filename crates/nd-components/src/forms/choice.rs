@@ -47,10 +47,6 @@ pub fn option_index(options: &[SharedString], value: &str) -> Option<usize> {
 }
 
 impl WidgetSemantics for SelectProps {
-    fn style(&self) -> Option<&StyleRefinement> {
-        Some(&self.style)
-    }
-
     fn semantics(&self) -> Semantics {
         let role = match self.mapping {
             Mapping::Automatic | Mapping::PopUp => Role::PopUpButton,
