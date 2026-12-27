@@ -275,6 +275,8 @@ pub struct App {
     pub(crate) rendering: Vec<EntityId>,
     /// The window whose views are rendering or whose handlers are running.
     pub(crate) current_window: Option<WindowId>,
+    /// The nodes of the windows whose dispatch trees are leased, innermost last.
+    lent: Vec<crate::tree::Lent>,
     /// Views that moved to another window in this frame; a second move is a render bug.
     moved: HashSet<EntityId>,
     /// Frames run so far.
@@ -337,6 +339,7 @@ impl App {
             gone: Vec::new(),
             rendering: Vec::new(),
             current_window: None,
+            lent: Vec::new(),
             moved: HashSet::new(),
             frames: 0,
             retitled: HashMap::new(),
@@ -715,7 +718,9 @@ impl App {
         let Some(mut tree) = self.windows.get_mut(&window).and_then(|w| w.tree.take()) else { return absent };
         let outer = self.current_window.replace(window);
         let ring_before = tree.dispatch.focus_visible();
+        self.lent.push(tree.lend());
         let result = f(&mut tree.dispatch, self);
+        tree.take_back(self.lent.pop().expect("the nodes lent above"));
         self.current_window = outer;
         tree.push_focus_change();
         if tree.dispatch.focus_visible() != ring_before {
@@ -763,7 +768,10 @@ impl App {
     ///
     /// [`SemanticNode::bounds`]: nd_core::semantic::SemanticNode::bounds
     pub fn node_with_id(&self, window: WindowId, id: &str) -> Option<(NodeId, Option<nd_core::Rect>)> {
-        let (node, frame) = self.windows.get(&window)?.tree.as_ref()?.keyed(id)?;
+        let (node, frame) = match &self.windows.get(&window)?.tree {
+            Some(tree) => tree.keyed(id),
+            None => self.lent.iter().find(|lent| lent.window == window)?.keyed(id),
+        }?;
         Some((node, frame.or_else(|| self.backend.layout_frame(node))))
     }
 

@@ -75,6 +75,41 @@ struct Step {
     open: bool,
 }
 
+/// Moves `steps` along with a change that the app made to the text they are of, the last one's first. A step that
+/// it changed the text of keeps that text if `joins`. Otherwise it goes, with the ones before it.
+fn carry(steps: &mut Vec<Step>, change: &Change, redo: bool, joins: bool) {
+    let mut change = change.clone();
+    for at in (0..steps.len()).rev() {
+        let step = &mut steps[at];
+        let (here, there) = match redo {
+            true => (&mut step.removed, step.inserted.len()),
+            false => (&mut step.inserted, step.removed.len()),
+        };
+        let (now, then) = match redo {
+            true => (&mut step.before, &mut step.after),
+            false => (&mut step.after, &mut step.before),
+        };
+        let (start, end) = (step.at, step.at + here.len());
+        now.range = change.moved(now.range.start)..change.moved(now.range.end);
+        if change.range.end <= start {
+            step.at = start - change.range.len() + change.text.len();
+        } else if change.range.start >= end {
+            let (from, to) = (change.range.start - end, change.range.end - end);
+            change.range = start + there + from..start + there + to;
+        } else if joins && change.range.start >= start && change.range.end <= end {
+            here.replace_range(change.range.start - start..change.range.end - start, &change.text);
+            if step.removed == step.inserted {
+                steps.remove(at);
+            }
+            return;
+        } else {
+            steps.drain(..=at);
+            return;
+        }
+        then.range = change.moved(then.range.start)..change.moved(then.range.end);
+    }
+}
+
 /// Something the user did to the field. Its places are bytes in the text, and move with the edits
 /// made before its turn.
 enum Later {
@@ -128,6 +163,13 @@ enum Later {
     },
     /// The app's own value, for a parsed field.
     Write(SharedString),
+    /// A text of the app's, and the last edit that was reported before it.
+    Given {
+        text: FieldText,
+        last: EditNumber,
+    },
+    /// The app lets the user edit from here on, or not.
+    Allow(bool),
     /// [`Editor::request`], or one that waited for a composition to end.
     Submit,
 }
@@ -233,7 +275,9 @@ pub(crate) struct Editor {
     mask: char,
     peek: bool,
     enabled: bool,
+    /// The user may edit, for the input that has its turn now, and as the last build has it.
     editable: bool,
+    allowed: bool,
     /// Combo box suggestions and whether typed text completes from them.
     options: Vec<SharedString>,
     completes: bool,
@@ -313,6 +357,7 @@ impl Editor {
             peek: false,
             enabled: true,
             editable: true,
+            allowed: true,
             options: Vec::new(),
             completes: false,
             suggested: false,
@@ -346,9 +391,15 @@ impl Editor {
         if matches!(self.commit, Commit::Parse(_)) {
             return self.sync_value(prop.text());
         }
+        self.pasted.retain(|pasted| !prop.has(pasted));
+        let queued = self.held.iter().rev().find_map(|later| match later {
+            Later::Given { text, .. } => Some(text),
+            _ => None,
+        });
+        let (waits, given) = (queued.is_some(), queued.map_or_else(|| self.edits.look(prop), |last| last.next(prop)));
         // A submit that is held behind another one is for what the app makes of that, and one behind an edit for
         // the text as the app has it.
-        let changed = match self.edits.give(prop) {
+        let changed = match given {
             Given::Wrote => true,
             Given::Answered => prop.is_plain() && answered.is_none(),
             Given::Known | Given::Agreed => false,
@@ -357,12 +408,59 @@ impl Editor {
         if changed && !matches!(answered, Some((_, true))) {
             self.drop_submits(Unsent::Changed, cx);
         }
-        let taken = self.edits.taken();
-        self.pasted.retain(|pasted| pasted.number() > taken);
+        if waits && given == Given::Known {
+            return;
+        }
+        // What the app makes of the input that has its turn goes in front of what is held. All else it gives comes
+        // behind that, so a submit has the text that was there when it was asked for.
+        let answers = self.replaying
+            && (prop.is_plain() || !waits && (given == Given::Wrote || prop.has_edit(self.edits.last())));
+        if self.held.waits() && !answers && (waits || !prop.is_plain() || changed) {
+            self.hold_text(prop);
+        } else {
+            self.edits.give(prop);
+            self.settled(cx);
+        }
+    }
+
+    fn hold_text(&mut self, prop: &FieldText) {
+        let (text, last) = (prop.clone(), self.edits.last());
+        // A kept text has all that the ones in front of it had.
+        let replaying = self.replaying && !prop.is_plain();
+        match self.held.iter_mut().last() {
+            Some(Later::Given { text: held, last: since }) => (*held, *since) = (text, last),
+            _ if replaying => {
+                let queued = self.held.iter_mut().filter_map(|later| match later {
+                    Later::Given { text, .. } => Some(text),
+                    _ => None,
+                });
+                if let Some(held) = queued.last() {
+                    *held = text;
+                } else {
+                    self.held.hold(Later::Given { text, last });
+                }
+            }
+            _ => self.held.hold(Later::Given { text, last }),
+        }
+    }
+
+    /// Has the app's text in the field, unless an input method composes there, and the app told of what came of it.
+    fn settled(&mut self, cx: &mut App) {
         if self.marked.is_none()
             && let Some(number) = self.settle()
         {
             self.report(number, None, cx);
+        }
+    }
+
+    /// The user may edit from now on, or not. What the user did before that keeps its effect.
+    fn allow(&mut self, editable: bool) {
+        if std::mem::replace(&mut self.allowed, editable) == editable {
+            return;
+        }
+        match self.held.waits() {
+            true => self.held.hold(Later::Allow(editable)),
+            false => self.editable = editable,
         }
     }
 
@@ -371,14 +469,20 @@ impl Editor {
     fn settle(&mut self) -> Option<EditNumber> {
         let edit = self.edits.edit(std::mem::take(&mut self.changes));
         let Some(rebased) = self.edits.take() else { return edit };
-        if rebased.report.is_some() {
-            let (range, reversed) = (self.selected.clone(), self.reversed);
+        if rebased.report.is_none() {
             self.adopt(&rebased.text);
-            self.select(rebased.moved(range.start)..rebased.moved(range.end), reversed);
-        } else {
-            self.adopt(&rebased.text);
+            return edit;
         }
-        rebased.report.or(edit)
+        let (range, reversed) = (self.selected.clone(), self.reversed);
+        for change in &rebased.changes {
+            carry(&mut self.undo, change, false, !rebased.own);
+            carry(&mut self.redo, change, true, !rebased.own);
+            self.swap(change.range.clone(), &change.text);
+        }
+        if !rebased.changes.is_empty() {
+            self.select(rebased.moved(range.start)..rebased.moved(range.end), reversed);
+        }
+        rebased.report
     }
 
     fn sync_value(&mut self, prop: &SharedString) {
@@ -460,17 +564,26 @@ impl Editor {
             self.held.iter_mut().for_each(|later| later.shift(&old, new_len));
             self.text = prop.to_string();
             self.suggested = false;
-            self.doc.edit(&self.text, old, new_len);
+            self.doc.edit(&self.text, old.clone(), new_len);
             self.undo.clear();
             self.redo.clear();
-            let clamp = |o: usize| self.floor(o.min(self.text.len()));
-            self.selected = clamp(self.selected.start)..clamp(self.selected.end);
+            // A caret at the end of what was replaced stays there. One where the app only added something stays before
+            // that.
+            let moved = |at: usize| match at > old.end || at == old.end && !old.is_empty() {
+                true => at - old.len() + new_len,
+                false => self.floor(at.min(old.start + new_len)),
+            };
+            self.selected = moved(self.selected.start)..moved(self.selected.end);
         }
     }
 
     /// Replaces `range` with `new` in the text and the paragraphs, nothing more.
     fn splice(&mut self, range: Range<usize>, new: &str) {
         self.changed(range.clone(), new);
+        self.swap(range, new);
+    }
+
+    fn swap(&mut self, range: Range<usize>, new: &str) {
         self.held.iter_mut().for_each(|later| later.shift(&range, new.len()));
         self.text.replace_range(range.clone(), new);
         self.suggested = false;
@@ -1047,7 +1160,10 @@ impl Editor {
                     if !copy(self.text[self.selected.clone()].to_owned(), cx) {
                         // What was typed behind it counts on a clipboard and a field that are not there.
                         self.drop_submits(Unsent::NotCopied, cx);
-                        self.held.retain(|later| matches!(later, Later::Focus(_) | Later::Write(_) | Later::Unmark));
+                        self.held.retain(|later| {
+                            let of_app = matches!(later, Later::Write(_) | Later::Given { .. } | Later::Allow(_));
+                            of_app || matches!(later, Later::Focus(_) | Later::Unmark)
+                        });
                     } else if ks.key == "x" {
                         self.replace(self.selected.clone(), "", cx);
                     }
@@ -1233,6 +1349,15 @@ impl Editor {
             // Half of a character is no part of a message, and its other half would start the next.
             Later::Submit if self.marked.is_some() => self.submitting += 1,
             Later::Submit => self.submit(cx),
+            Later::Given { text, last } => {
+                let again = self.edits.give_in_turn(&text, last);
+                self.settled(cx);
+                if again && self.marked.is_none() {
+                    let number = self.edits.again();
+                    self.report(number, None, cx);
+                }
+            }
+            Later::Allow(editable) => self.editable = editable,
             Later::Write(text) => {
                 let known = self.synced.as_ref() == Some(&text);
                 self.adopt(&text);
@@ -1450,7 +1575,8 @@ impl gpui::InputHandler for Input {
     }
 
     fn accepts_text_input(&mut self, _: &mut Window, _: &mut App) -> bool {
-        self.0.borrow().editable
+        let e = self.0.borrow();
+        e.editable && e.allowed
     }
 }
 
@@ -1781,10 +1907,7 @@ pub(crate) fn prepare(ctl: &Ctl, editor: &Rc<std::cell::RefCell<Editor>>, f: &Fi
     e.sink = Some(ctl.sink.clone());
     e.secure = f.secure;
     e.enabled = f.enabled;
-    if std::mem::replace(&mut e.editable, f.editable && f.enabled) && f.enabled && !f.editable {
-        // What was typed or pasted before the submit does not get in any more.
-        e.drop_submits(Unsent::Changed, cx);
-    }
+    e.allow(f.editable && f.enabled);
     e.options = f.options.clone();
     e.completes = f.completes;
     if !f.enabled {
@@ -2012,17 +2135,20 @@ fn read_selection(primary: bool, files: bool, cx: &mut App) -> Read {
         return Box::pin(async move { Ok(read.await) });
     }
     let _ = primary;
-    if files
-        && let Some(ClipboardFiles(native)) = cx.try_global()
+    if !files {
+        let read = nd_gpui::read_plain_clipboard(cx);
+        return Box::pin(async move { Ok(read.await) });
+    }
+    if let Some(ClipboardFiles(native)) = cx.try_global()
         && let Some(files) = native()
     {
         let files = files.map(|paths| gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(paths.into())));
         return Box::pin(async move { files.map(|files| Some(ClipboardItem { entries: vec![files] })) });
     }
-    let read = if files { cx.read_files_from_clipboard_async() } else { cx.read_from_clipboard_async() };
+    let read = cx.read_files_from_clipboard_async();
     Box::pin(async move {
         match read.await {
-            Err(gpui::ClipboardReadError::Incomplete) if files => Err(FilesUnread),
+            Err(gpui::ClipboardReadError::Incomplete) => Err(FilesUnread),
             read => Ok(read.ok().flatten()),
         }
     })
@@ -3624,6 +3750,71 @@ mod tests {
         assert_eq!(left, (vec![], "hi\u{304b}".to_owned()));
     }
 
+    /// The app gets to an edit behind the click on Send, and formats it.
+    #[test]
+    fn a_request_has_the_text_it_was_made_with() {
+        use nd_components::media::ComposerEvent;
+        let mut c = Composing::open();
+        c.late();
+        c.insert("hi");
+        c.key(PASTE, false);
+        assert!(c.submit());
+        c.insert("x");
+        c.change(|chat| {
+            let event = chat.owed.pop_front().expect("the edit");
+            chat.hear(&event);
+            let ComposerEvent::Edited(edit) = event else { panic!("{event:?}") };
+            chat.draft.text.answer(&edit, "HELLO");
+        });
+        c.answer(0, some_files(1));
+        c.hears(99);
+        c.hears(99);
+        let left = c.chat(|chat| (chat.sent.clone(), chat.draft.text.to_string()));
+        assert_eq!(left, (vec![("hi".to_owned(), 1)], "x".to_owned()));
+        assert_eq!(c.shown(), "x");
+    }
+
+    #[test]
+    fn a_text_of_the_apps_keeps_its_place_among_held_input() {
+        for own in ["new", "a longer one"] {
+            for kept in [true, false] {
+                let mut c = Composing::open();
+                c.insert("hi");
+                c.key(PASTE, false);
+                c.insert("x");
+                c.key("enter", false);
+                c.change(|chat| if kept { chat.draft.text.set(own) } else { chat.draft.text = own.into() });
+                c.insert("y");
+                c.answer(0, some_files(1));
+                c.hears(99);
+                assert_eq!(c.chat(|chat| chat.ends.clone()), [Err(Unsent::Changed)]);
+                let text = c.chat(|chat| chat.draft.text.to_string());
+                // The app has not heard of what is held in front of its text, so that stays.
+                assert_eq!((c.shown(), text), (format!("{own}xy"), format!("{own}xy")), "kept: {kept}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_was_typed_before_a_field_is_disabled_stays() {
+        let mut c = Composing::open();
+        c.insert("hi");
+        c.key(PASTE, false);
+        c.insert("x");
+        c.key("enter", false);
+        c.insert("y");
+        c.change(|chat| chat.disabled = true);
+        c.insert("n");
+        c.answer(0, some_files(1));
+        c.insert("n");
+        assert_eq!(c.shown(), "hixy");
+        c.change(|chat| chat.disabled = false);
+        c.insert("z");
+        assert_eq!(c.chat(|chat| chat.ends.clone()), [Err(Unsent::Disabled)]);
+        let left = c.chat(|chat| (chat.draft.text.to_string(), chat.draft.attachments.len()));
+        assert_eq!(left, ("hixyz".to_owned(), 1));
+    }
+
     /// Its answer to what was typed in front of the paste is no other draft.
     #[test]
     fn a_submit_outlives_an_app_that_rewrites_the_text() {
@@ -3719,12 +3910,14 @@ mod tests {
         c.change(|chat| (chat.capitals, chat.late) = (capitals, late));
         let mut letters = ('\u{430}'..='\u{44f}').chain('\u{3b1}'..='\u{3c1}').chain('a'..='z');
         // The step in which each letter and file came to be, and those that are gone: the app wrote over them or
-        // took them out, or they did not reach a field that was disabled.
+        // took them out.
         let mut born: Vec<(String, usize)> = Vec::new();
         let mut gone: HashSet<String> = HashSet::new();
         let (mut pastes, mut composing, mut disabled) = (Vec::new(), None, false);
         // The step of each request, and those of the app's own changes.
         let (mut requests, mut changes): (Vec<usize>, Vec<usize>) = Default::default();
+        // The steps in which the app gave a mere string while something was held.
+        let mut strings: Vec<usize> = Vec::new();
         // In which step the app got to the end of each request.
         let mut ended: Vec<usize> = Vec::new();
         let mut log = Vec::new();
@@ -3781,16 +3974,13 @@ mod tests {
                             let count = 1 + below(2);
                             let names: Vec<_> = (0..count).map(|n| format!("/tmp/{made}-{n}")).collect();
                             let paths = names.iter().map(std::path::PathBuf::from).collect();
-                            if disabled {
-                                gone.extend(names.iter().cloned());
-                            }
                             born.extend(names.into_iter().map(|name| (name, made)));
                             let files = gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(paths));
                             Ok(Some(ClipboardItem { entries: vec![files] }))
                         }
                         3 => {
                             let letter = letters.next().expect("a letter").to_string();
-                            if disabled {
+                            if strings.iter().any(|at| *at > made) {
                                 gone.insert(letter.clone());
                             }
                             born.push((letter.clone(), made));
@@ -3809,6 +3999,11 @@ mod tests {
                     let digit = ["", "1", "2"][below(3) as usize];
                     let plain = c.chat(|chat| chat.owed.is_empty()) && below(2) == 0;
                     let known = c.chat(|chat| chat.draft.text.to_lowercase());
+                    if plain && c.editor.borrow().held.waits() {
+                        // A string is the whole text, with what is held in front of it.
+                        gone.extend(born.iter().filter(|(l, _)| !l.starts_with('/')).map(|(l, _)| l.clone()));
+                        strings.push(step);
+                    }
                     gone.extend(born.iter().filter(|(letter, _)| known.contains(&**letter)).map(|(l, _)| l.clone()));
                     c.change(|chat| if plain { chat.draft.text = digit.into() } else { chat.draft.text.set(digit) });
                     changes.push(step);
@@ -3829,13 +4024,6 @@ mod tests {
                 }
                 14 if composing.is_none() => {
                     disabled = !disabled;
-                    if disabled {
-                        // What is held behind a paste comes to a disabled field.
-                        let shown = c.shown().to_lowercase();
-                        let attached = c.chat(|chat| parts("", &chat.draft.attachments));
-                        let held = born.iter().filter(|(l, _)| !shown.contains(&**l) && !attached.contains(l));
-                        gone.extend(held.map(|(l, _)| l.clone()).collect::<Vec<_>>());
-                    }
                     c.change(|chat| chat.disabled = disabled);
                 }
                 15 | 16 => c.hears(1 + below(5) as usize),

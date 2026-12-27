@@ -88,7 +88,8 @@ fn contents(item: Option<nd_gpui::gpui::ClipboardItem>) -> Result<Contents, Unre
     Ok(contents)
 }
 
-/// GPUI's fields on macOS: its own clipboard leaves out a file that it cannot read.
+/// GPUI's fields on macOS: its own clipboard leaves out a file that it cannot read, and asks for files when only a
+/// text is wanted.
 #[cfg(all(target_os = "macos", feature = "gpui"))]
 pub(crate) struct MacHooks;
 
@@ -98,7 +99,20 @@ impl crate::gpui_backend::OsHooks for MacHooks {
         use nd_backend_appkit::objc2_app_kit::NSPasteboard;
         let read = || nd_backend_appkit::pasteboard_files(&NSPasteboard::generalPasteboard());
         cx.set_global(crate::gpui_backend::ClipboardFiles(read));
+        cx.set_global(nd_gpui::PlainClipboard(|| plain(&NSPasteboard::generalPasteboard())));
     }
+}
+
+#[cfg(all(target_os = "macos", feature = "gpui"))]
+fn plain(board: &nd_backend_appkit::objc2_app_kit::NSPasteboard) -> Option<nd_gpui::gpui::ClipboardItem> {
+    use nd_gpui::gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
+
+    if let Some(text) = mac::text(board) {
+        return Some(ClipboardItem::new_string(text));
+    }
+    let image = nd_backend_appkit::pasteboard_image(board)?;
+    let image = Image::from_bytes(ImageFormat::from_mime_type(&image.mime)?, image.bytes.to_vec());
+    Some(ClipboardItem { entries: vec![ClipboardEntry::Image(image)] })
 }
 
 #[cfg(target_os = "macos")]
@@ -149,9 +163,13 @@ mod mac {
     }
 
     pub fn read() -> Option<String> {
+        text(&NSPasteboard::generalPasteboard())
+    }
+
+    pub(super) fn text(board: &NSPasteboard) -> Option<String> {
         // SAFETY: as above.
         let kind = unsafe { NSPasteboardTypeString };
-        NSPasteboard::generalPasteboard().stringForType(kind).map(|s| s.to_string())
+        board.stringForType(kind).map(|s| s.to_string())
     }
 }
 
@@ -203,6 +221,47 @@ mod mac_tests {
             }
         }
     );
+
+    #[cfg(feature = "gpui")]
+    thread_local! {
+        static ASKED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    #[cfg(feature = "gpui")]
+    define_class!(
+        /// Another application, which hands over what it has copied when it is asked for that.
+        #[unsafe(super(NSObject))]
+        struct Offers;
+
+        impl Offers {
+            #[unsafe(method(pasteboard:provideDataForType:))]
+            fn provide(&self, board: &NSPasteboard, kind: &NSPasteboardType) {
+                ASKED.with_borrow_mut(|asked| asked.push(kind.to_string()));
+                board.setString_forType(&NSString::from_str("offered"), kind);
+            }
+        }
+    );
+
+    #[cfg(feature = "gpui")]
+    #[test]
+    fn a_paste_without_files_asks_for_none() {
+        // SAFETY: framework constants, and an owner that answers what the board asks of it.
+        unsafe {
+            let owner: Retained<Offers> = msg_send![Offers::alloc(), init];
+            let owner: &AnyObject = &owner;
+            let filenames = NSString::from_str("NSFilenamesPboardType");
+            let offer = |types: &[&NSPasteboardType]| {
+                let board = NSPasteboard::pasteboardWithUniqueName();
+                board.declareTypes_owner(&NSArray::from_slice(types), Some(owner));
+                let text = plain(&board).and_then(|item| item.text());
+                (text, ASKED.take())
+            };
+            let text = NSPasteboardTypeString;
+            let copied = offer(&[&filenames, NSPasteboardTypeFileURL, text]);
+            assert_eq!(copied, (Some("offered".into()), vec![text.to_string()]));
+            assert_eq!(offer(&[&filenames, NSPasteboardTypeFileURL]), (None, vec![]));
+        }
+    }
 
     #[test]
     fn a_copy_made_during_a_read_is_not_mixed_in() {

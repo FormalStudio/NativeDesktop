@@ -5,7 +5,7 @@
 //! that edit, and reports what came of it as an edit of its own.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::{Deref, Range};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -99,9 +99,10 @@ impl FieldText {
         self.answer(edit, edit.text.clone());
     }
 
-    /// Takes the user's edit as `text`, such as a formatted one.
+    /// Takes the user's edit as `text`, such as a formatted one. An edit from before the last one that was taken
+    /// changes nothing: that one has it.
     pub fn answer(&mut self, edit: &TextChanged, text: impl Into<SharedString>) {
-        if self.is_before(edit) {
+        if self.is_before(edit) && edit.number >= self.seen {
             self.text = text.into();
             self.saw(edit.number);
         }
@@ -120,13 +121,15 @@ impl FieldText {
         self.plain || self.write <= edit.write
     }
 
-    /// Takes the text the user submitted, for the app to send, and leaves the field empty. An app that has given
-    /// a text of its own since then sends nothing.
+    /// Takes the text the user submitted, for the app to send, and leaves the field with what was typed since.
+    /// The edits before the submit need no answer any more. An app that has given a text of its own since then,
+    /// or has taken a later edit, sends nothing.
     pub fn submit(&mut self, submitted: &TextSubmitted) -> Result<SharedString, Unsent> {
-        if !self.plain && self.write > submitted.write {
+        if !self.plain && (self.write > submitted.write || self.seen > submitted.edit) {
             return Err(Unsent::Changed);
         }
         self.set("");
+        self.saw(submitted.edit);
         Ok(submitted.text.clone())
     }
 
@@ -167,6 +170,25 @@ impl FieldText {
     /// The text of an app that has kept count of its own, up to this edit and this paste.
     pub(crate) fn seen_to(&self, edit: EditNumber, paste: EditNumber) -> Self {
         Self { seen: self.seen.max(edit), taken: self.taken.max(paste), plain: false, ..self.clone() }
+    }
+
+    /// Whether the app has taken this paste. It hears of pastes and edits in their order.
+    pub fn has(&self, pasted: &Pasted) -> bool {
+        pasted.number() <= self.taken.max(self.seen)
+    }
+
+    /// Whether it answers this edit.
+    pub fn has_edit(&self, number: EditNumber) -> bool {
+        self.seen >= number
+    }
+
+    /// What a text that is given after this one is.
+    pub fn next(&self, text: &FieldText) -> Given {
+        match self == text {
+            true => Given::Known,
+            false if text.plain || text.write != self.write => Given::Wrote,
+            false => Given::Answered,
+        }
     }
 
     /// The text as it is rendered now.
@@ -242,6 +264,15 @@ pub struct Change {
 }
 
 impl Change {
+    /// Where a place in the text before is after this: one behind the change stays behind it.
+    pub fn moved(&self, at: usize) -> usize {
+        match at {
+            _ if at >= self.range.end => at - self.range.len() + self.text.len(),
+            _ if at > self.range.start => self.range.start + self.text.len(),
+            _ => at,
+        }
+    }
+
     /// What made `before` into `after`, for an edit that left the caret behind what it put in. Without the caret a
     /// letter typed beside its like could be either.
     pub fn found(before: &str, after: &str, caret: usize) -> Self {
@@ -255,25 +286,70 @@ impl Change {
     }
 }
 
-/// A stretch of text that came and went as one. One that is gone is kept for as long as the app can still
+/// Who took a text away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    User,
+    /// The app wrote another text in its place.
+    Replaced,
+    /// The app has nothing in its place.
+    Refused,
+}
+
+/// The edits between which a text was there.
+#[derive(Clone, Copy, Debug)]
+struct Life {
+    born: u64,
+    /// The user typed it, and no answer brought it.
+    typed: bool,
+    gone: Option<(u64, By)>,
+}
+
+/// A stretch of text that comes and goes as one. One that is gone is kept for as long as the app can still
 /// answer an edit in which it was there.
 #[derive(Clone, Debug)]
 struct Run {
     text: String,
-    born: u64,
-    gone: Option<u64>,
-    /// The app wrote it, and the app took it away.
-    by_app: (bool, bool),
+    /// The parts of one that was split have the same.
+    id: u64,
+    /// The one that the app has put in its place, 0 for none.
+    form: u64,
+    /// Never empty. The app can take a text away and then take an edit that has it after all.
+    lives: Vec<Life>,
 }
 
 impl Run {
-    fn at(&self, number: u64) -> bool {
-        self.born <= number && self.gone.is_none_or(|gone| gone > number)
+    fn new(text: String, born: u64, typed: bool) -> Self {
+        Self { text, id: next_number(), form: 0, lives: vec![Life { born, typed, gone: None }] }
     }
 
-    /// The user took it away.
-    fn deleted(&self) -> bool {
-        self.gone.is_some() && !self.by_app.1
+    fn at(&self, number: u64) -> bool {
+        self.lives.iter().any(|life| life.born <= number && life.gone.is_none_or(|(gone, _)| gone > number))
+    }
+
+    fn last(&self) -> Life {
+        *self.lives.last().expect("a life")
+    }
+
+    fn live(&self) -> bool {
+        self.last().gone.is_none()
+    }
+
+    fn gone_by(&self, by: By) -> bool {
+        self.last().gone.is_some_and(|(_, who)| who == by)
+    }
+
+    fn end(&mut self, number: u64, by: By) {
+        if let Some(life @ Life { gone: None, .. }) = self.lives.last_mut() {
+            life.gone = Some((number, by));
+        }
+    }
+
+    /// The app has it. What the user took away since stays away.
+    fn revive(&mut self, number: u64) {
+        if !self.live() && !self.gone_by(By::User) {
+            self.lives.push(Life { born: number, typed: false, gone: None });
+        }
     }
 
     fn split(&mut self, at: usize) -> Run {
@@ -301,6 +377,8 @@ pub struct Rebased {
     pub text: SharedString,
     /// What to do with the text before for that, one behind the other.
     pub changes: Vec<Change>,
+    /// The app wrote a text of its own, and did not answer the user's.
+    pub own: bool,
     /// The app does not know this text, and has to be given it as an edit.
     pub report: Option<EditNumber>,
 }
@@ -308,11 +386,7 @@ pub struct Rebased {
 impl Rebased {
     /// Where a caret goes: behind what the app put in at its place.
     pub fn moved(&self, at: usize) -> usize {
-        self.changes.iter().fold(at, |at, Change { range, text }| match at {
-            _ if at >= range.end => at - range.len() + text.len(),
-            _ if at > range.start => range.start + text.len(),
-            _ => at,
-        })
+        self.changes.iter().fold(at, |at, change| change.moved(at))
     }
 }
 
@@ -322,13 +396,24 @@ pub struct Edits {
     runs: Vec<Run>,
     /// The app has seen the edits up to here.
     seen: u64,
-    /// The last edit, and the last one that put a text of the app's under newer ones. What the app answers to
-    /// one before that is replaced when it gets there.
+    /// The last edit.
     last: u64,
-    rebased: u64,
     write: u64,
     given: Option<FieldText>,
     waits: bool,
+    /// The last text of the app's that counted.
+    known: Option<SharedString>,
+}
+
+/// What a text of the app's says.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Says {
+    /// Nothing: a newer answer has overtaken it.
+    Nothing,
+    /// The app took the edit as it was. That is no word on what the app has made of an earlier one since.
+    Same,
+    Answer,
+    Own,
 }
 
 impl Edits {
@@ -359,7 +444,8 @@ impl Edits {
 
     /// What the field shows, submitted with `draft` and `pasted`.
     pub fn submitted(&self, draft: DraftId, pasted: Vec<Pasted>) -> TextSubmitted {
-        TextSubmitted { text: self.text().into(), draft, pasted, write: self.write }
+        let edit = EditNumber(self.last.max(self.seen));
+        TextSubmitted { text: self.text().into(), draft, pasted, edit, write: self.write }
     }
 
     /// The edit with this number as the app is to hear it, right after it was made.
@@ -371,7 +457,7 @@ impl Edits {
         let (mut at, mut index) = (0, 0);
         while index < self.runs.len() && at < range.end.max(range.start + 1) {
             let run = &mut self.runs[index];
-            if run.gone.is_some() {
+            if !run.live() {
                 index += 1;
                 continue;
             }
@@ -392,14 +478,32 @@ impl Edits {
                 }
                 let run = &mut self.runs[index];
                 at += run.text.len();
-                run.gone = Some(number);
+                run.end(number, By::User);
             }
             index += 1;
         }
         if !text.is_empty() {
-            self.runs.insert(index, Run { text, born: number, gone: None, by_app: (false, false) });
+            self.runs.insert(index, Run::new(text, number, true));
         }
-        self.runs.retain(|run| run.gone != Some(run.born));
+        self.end_forms(number);
+        self.runs.retain(|run| !matches!(run.lives[..], [Life { born, gone: Some((gone, _)), .. }] if gone == born));
+    }
+
+    /// The user has taken away what the app had put in the place of another text, and so that one too.
+    fn end_forms(&mut self, number: u64) {
+        let taken = self.runs.iter().filter(|run| run.last().gone == Some((number, By::User)));
+        let mut taken: Vec<u64> = taken.map(|run| run.id).collect();
+        while let Some(id) = taken.pop() {
+            if self.runs.iter().any(|run| run.id == id && run.live()) {
+                continue;
+            }
+            for run in self.runs.iter_mut().filter(|run| run.form == id) {
+                if let Some(Life { gone: Some((_, by @ By::Replaced)), .. }) = run.lives.last_mut() {
+                    *by = By::User;
+                    taken.push(run.id);
+                }
+            }
+        }
     }
 
     /// The app gives `text`, which counts once [`Self::take`] is called: a field in which an input method
@@ -412,16 +516,49 @@ impl Edits {
             }
             return Given::Known;
         }
+        let given = self.look(text);
         self.given = Some(text.clone());
         self.waits = true;
-        let number = text.seen.0.max(self.seen);
-        if self.stale() || self.text_at(number) == **text && !self.restores() {
-            return Given::Agreed;
+        given
+    }
+
+    /// Gives a text that had to wait for its turn behind what the user did. A string is then the text after all
+    /// of that. Says whether the app has to be told of it, for it heard other edits since the one with the number
+    /// `last`.
+    pub fn give_in_turn(&mut self, text: &FieldText, last: EditNumber) -> bool {
+        let seen = if text.plain { EditNumber(self.last) } else { text.seen };
+        self.give(&FieldText { seen, ..text.clone() });
+        text.plain && self.last > last.0
+    }
+
+    /// What `text` would be if it were given now.
+    pub fn look(&self, text: &FieldText) -> Given {
+        if self.given.as_ref() == Some(text) {
+            return Given::Known;
         }
-        match text.plain && number == self.seen || !text.plain && text.write > self.write {
-            true => Given::Wrote,
-            false => Given::Answered,
+        match self.says(text) {
+            Says::Nothing | Says::Same => Given::Agreed,
+            Says::Own if !text.plain || text.seen.0 <= self.seen => Given::Wrote,
+            Says::Own | Says::Answer => Given::Answered,
         }
+    }
+
+    fn says(&self, text: &FieldText) -> Says {
+        let (seen, known) = (text.seen.0, || self.text_at(text.seen.0.max(self.seen)) == **text);
+        match () {
+            _ if text.plain && known() => Says::Same,
+            _ if text.plain || text.write != self.write => Says::Own,
+            _ if seen < self.seen => Says::Nothing,
+            _ if seen == self.seen && self.known.as_ref() == Some(&text.text) => Says::Nothing,
+            // Another text for the edit it answered already is a new answer, whichever text that is.
+            _ if seen > self.seen && known() => Says::Same,
+            _ => Says::Answer,
+        }
+    }
+
+    /// The last edit the field has reported.
+    pub fn last(&self) -> EditNumber {
+        EditNumber(self.last)
     }
 
     /// The last paste the app has taken. It hears of pastes and edits in their order.
@@ -429,21 +566,15 @@ impl Edits {
         self.given.as_ref().map_or(EditNumber(0), |given| given.taken).max(EditNumber(self.seen))
     }
 
-    /// Whether the app's text is an answer that a newer one has overtaken.
-    fn stale(&self) -> bool {
-        let given = self.given.as_ref().expect("a text");
-        !given.plain && given.write <= self.write && given.seen.0 < self.seen.max(self.rebased)
-    }
-
-    /// Whether the app writes anew over a text of its own that the field has put under newer edits.
-    fn restores(&self) -> bool {
-        let given = self.given.as_ref().expect("a text");
-        !given.plain && given.write > self.write && self.rebased > self.seen.max(given.seen.0)
-    }
-
     /// Whether a text of the app's was given and not taken yet.
     pub fn waits(&self) -> bool {
         self.waits
+    }
+
+    /// A number for the text as it is, for the app to hear it again.
+    pub fn again(&mut self) -> EditNumber {
+        self.last = next_number();
+        EditNumber(self.last)
     }
 
     /// Puts the app's text under what was typed after the edit it answers. `None` leaves the field as it is.
@@ -451,44 +582,56 @@ impl Edits {
         if !std::mem::take(&mut self.waits) {
             return None;
         }
-        let (stale, restores) = (self.stale(), self.restores());
-        let given = self.given.as_ref()?;
-        let (text, own) = (given.text.clone(), given.plain || given.write > self.write);
-        let unheard = !given.plain && own;
-        self.write = self.write.max(given.write);
-        self.saw(given.seen.0);
-        let known = self.text_at(self.seen);
-        // The app takes no edit from before its own text, so it hears of them again, also when that text changes
-        // nothing here.
-        let again = |edits: &mut Self| {
-            (unheard && edits.last > edits.seen).then(|| {
-                let number = next_number();
-                (edits.last, edits.rebased) = (number, number);
-                Rebased { text: edits.text().into(), changes: Vec::new(), report: Some(EditNumber(number)) }
-            })
-        };
-        if stale || known == *text && !restores {
-            return again(self);
+        let given = self.given.clone()?;
+        let says = self.says(&given);
+        if says == Says::Nothing {
+            return None;
         }
+        let (text, own) = (given.text, says == Says::Own);
+        self.write = given.write;
+        self.known = Some(text.clone());
+        self.saw(given.seen.0);
+        let (known, before) = (self.text_at(self.seen), self.text());
         if self.last <= self.seen {
+            if says == Says::Same || known == *text {
+                return None;
+            }
             let (range, len) = changed_range(&known, &text);
             let changes = vec![Change { text: text[range.start..range.start + len].to_owned(), range }];
-            self.runs = vec![Run { text: text.to_string(), born: self.seen, gone: None, by_app: (true, false) }];
-            return Some(Rebased { text, changes, report: None });
+            self.runs = vec![Run::new(text.to_string(), self.seen, false)];
+            return Some(Rebased { text, changes, own, report: None });
         }
-        let number = next_number();
-        let changes = self.rebase(&known, &text, own, number);
-        if changes.is_empty() {
-            return again(self);
+        let (number, runs) = (next_number(), self.runs.clone());
+        // The app took an edit as it was that has what it refused in one before.
+        let takes_back = || self.runs.iter().any(|run| run.at(self.seen) && run.gone_by(By::Refused));
+        if says != Says::Same || takes_back() {
+            self.rebase(&known, &text, own, number);
         }
-        (self.last, self.rebased) = (number, number);
-        Some(Rebased { text: self.text().into(), changes, report: Some(EditNumber(number)) })
+        if self.text() == before {
+            self.runs = runs;
+            // The app takes no edit from before its own text, so it hears of them again.
+            return (own && !given.plain).then(|| {
+                let report = Some(self.again());
+                Rebased { text: before.into(), changes: Vec::new(), own, report }
+            });
+        }
+        self.last = number;
+        Some(Rebased {
+            text: self.text().into(),
+            changes: self.changes_at(number),
+            own,
+            report: Some(EditNumber(number)),
+        })
     }
 
     fn saw(&mut self, number: u64) {
         self.seen = self.seen.max(number);
-        self.runs.retain(|run| run.gone.is_none_or(|gone| gone > self.seen));
-        let old = |run: &Run| run.born <= self.seen && run.gone.is_none();
+        let seen = self.seen;
+        self.runs.retain_mut(|run| {
+            run.lives.retain(|life| life.gone.is_none_or(|(gone, _)| gone > seen));
+            !run.lives.is_empty()
+        });
+        let old = |run: &Run| matches!(run.lives[..], [Life { born, gone: None, .. }] if born <= seen);
         self.runs.dedup_by(|run, before| {
             let joins = old(run) && old(before);
             if joins {
@@ -498,18 +641,18 @@ impl Edits {
         });
     }
 
-    fn rebase(&mut self, known: &str, text: &str, own: bool, number: u64) -> Vec<Change> {
+    fn rebase(&mut self, known: &str, text: &str, own: bool, number: u64) {
         let seen = self.seen;
         let mut old: VecDeque<Run> = std::mem::take(&mut self.runs).into();
         let mut runs: Vec<Run> = Vec::new();
-        let write = |text: &str| Run { text: text.to_owned(), born: number, gone: None, by_app: (true, false) };
-        // What the app wrote before is not in its text any more, unless it is part of the new one.
+        // What an answer before this one put there is not in the app's text any more, unless it is part of the new one.
         let newer = |mut run: Run| {
-            if run.by_app.0 && run.gone.is_none() {
-                (run.gone, run.by_app.1) = (Some(number), true);
+            if !run.last().typed {
+                run.end(number, By::Replaced);
             }
             run
         };
+        let mut forms: HashMap<u64, u64> = HashMap::new();
         for Block { kept, len, new } in blocks(known, text, own) {
             if kept {
                 let mut left = len;
@@ -523,9 +666,11 @@ impl Edits {
                         old.push_front(run.split(left));
                     }
                     left -= run.text.len();
-                    let back = (run.gone.is_some() && run.by_app.1).then(|| write(&run.text));
+                    if !run.live() {
+                        forms.insert(run.form, run.id);
+                    }
+                    run.revive(number);
                     runs.push(run);
-                    runs.extend(back);
                 }
                 continue;
             }
@@ -537,6 +682,7 @@ impl Edits {
             let place = runs.len();
             let (mut left, mut after) = (len, None);
             let mut deleted = true;
+            let by = if own || !new.is_empty() { By::Replaced } else { By::Refused };
             while left > 0 {
                 let mut run = old.pop_front().expect("the known text");
                 if !run.at(seen) {
@@ -547,33 +693,51 @@ impl Edits {
                     old.push_front(run.split(left));
                 }
                 left -= run.text.len();
-                deleted &= run.deleted();
-                if run.gone.is_none() {
-                    (run.gone, run.by_app.1) = (Some(number), true);
-                }
+                deleted &= run.gone_by(By::User);
+                run.end(number, by);
                 runs.push(run);
                 after = after.or(Some(runs.len()));
             }
             if len == 0 {
                 let before = runs.iter().rev().find(|run| run.at(seen));
-                deleted =
-                    before.is_some_and(Run::deleted) && old.iter().find(|run| run.at(seen)).is_some_and(Run::deleted);
+                deleted = before.is_some_and(|run| run.gone_by(By::User))
+                    && old.iter().find(|run| run.at(seen)).is_some_and(|run| run.gone_by(By::User));
             }
             // The user took away what this is another form of.
             if !new.is_empty() && (own || !deleted) {
-                runs.insert(after.unwrap_or(place), write(&text[new]));
+                let form = Run::new(text[new].to_owned(), number, false);
+                for run in runs[place..].iter_mut().filter(|run| run.at(seen)) {
+                    forms.insert(std::mem::replace(&mut run.form, form.id), form.id);
+                }
+                runs.insert(after.unwrap_or(place), form);
             }
         }
         runs.extend(old.into_iter().map(newer));
+        // The forms from before this answer.
+        for run in runs.iter_mut().filter(|run| !run.live() && !run.at(seen)) {
+            run.form = forms.get(&run.id).copied().unwrap_or(run.form);
+        }
         self.runs = runs;
+    }
+
+    /// What the app's text changed under this number.
+    fn changes_at(&self, number: u64) -> Vec<Change> {
         let mut at = 0;
-        let mut changes = Vec::new();
+        let mut changes: Vec<Change> = Vec::new();
         for run in &self.runs {
-            if run.gone == Some(number) {
-                changes.push(Change { range: at..at + run.text.len(), text: String::new() });
-            } else if run.gone.is_none() {
-                if run.born == number {
-                    changes.push(Change { range: at..at, text: run.text.clone() });
+            let Life { born, gone, .. } = run.last();
+            let last = changes.last_mut().filter(|last| last.range.start + last.text.len() == at);
+            if gone.is_some_and(|(gone, _)| gone == number) {
+                match last {
+                    Some(last) => last.range.end += run.text.len(),
+                    None => changes.push(Change { range: at..at + run.text.len(), text: String::new() }),
+                }
+            } else if gone.is_none() {
+                if born == number {
+                    match last {
+                        Some(last) => last.text.push_str(&run.text),
+                        None => changes.push(Change { range: at..at, text: run.text.clone() }),
+                    }
                 }
                 at += run.text.len();
             }
@@ -804,6 +968,10 @@ mod tests {
         let refused = rig.owed.pop_front().expect("an edit");
         rig.app.refuse(&refused);
         rig.render();
+        assert_eq!(rig.shown, "12");
+        let next = rig.owed.pop_front().expect("an edit");
+        rig.app.answer(&next, "12");
+        rig.render();
         assert_eq!(rig.settled(), "12");
 
         // Refused from the first edit on.
@@ -822,6 +990,75 @@ mod tests {
         rig.app.answer(&second, "AB");
         rig.render();
         assert_eq!(rig.settled(), "A");
+    }
+
+    #[test]
+    fn an_edit_that_is_taken_behind_a_newer_one_changes_nothing() {
+        let mut rig = Rig::new();
+        rig.typed("ab");
+        let first = rig.owed.pop_front().expect("an edit");
+        rig.hears(1);
+        for late in
+            [FieldText::apply, FieldText::refuse, |app: &mut FieldText, edit: &TextChanged| app.answer(edit, "A")]
+        {
+            late(&mut rig.app, &first);
+            assert_eq!(rig.app, "ab");
+        }
+        rig.render();
+        rig.typed("c");
+        assert_eq!(rig.settled(), "abc");
+    }
+
+    /// The field has put the answer to the first edit under what came after it by the time the second one is
+    /// answered.
+    #[test]
+    fn each_answer_counts_for_the_edit_it_is_to() {
+        let second = |typed: &str, answer: fn(&mut FieldText, &TextChanged)| {
+            let mut rig = Rig::new();
+            rig.typed(typed);
+            for answer in [|app: &mut FieldText, edit: &TextChanged| app.answer(edit, "A"), answer] {
+                let edit = rig.owed.pop_front().expect("an edit");
+                answer(&mut rig.app, &edit);
+                rig.render();
+            }
+            rig.typed("d");
+            rig.shown
+        };
+        assert_eq!(second("axc", FieldText::refuse), "Acd");
+        assert_eq!(second("abc", |app, edit| app.answer(edit, "AB")), "ABcd");
+        assert_eq!(second("abc", FieldText::apply), "Abcd", "what it took as it was is no word on the first");
+
+        // Digits only, and the whole text goes when it has another character.
+        let mut rig = Rig::new();
+        rig.typed("x1");
+        for shown in ["1", ""] {
+            let refused = rig.owed.pop_front().expect("an edit");
+            rig.app.refuse(&refused);
+            rig.render();
+            assert_eq!(rig.shown, shown);
+        }
+        assert_eq!(rig.settled(), "1");
+    }
+
+    #[test]
+    fn a_submit_answers_the_edits_in_front_of_it() {
+        let mut rig = Rig::new();
+        rig.typed("ab");
+        let sent = rig.edits.submitted(DraftId::default(), Vec::new());
+        rig.typed("x");
+        assert_eq!(rig.app.submit(&sent).as_deref(), Ok("ab"));
+        rig.render();
+        assert_eq!(rig.shown, "x");
+        assert_eq!(rig.settled(), "x");
+
+        // The app has an edit from behind it, and would lose that one.
+        let mut rig = Rig::new();
+        rig.typed("ab");
+        let sent = rig.edits.submitted(DraftId::default(), Vec::new());
+        rig.typed("x");
+        rig.hears(3);
+        assert_eq!(rig.app.submit(&sent), Err(Unsent::Changed));
+        assert_eq!(rig.app, "abx");
     }
 
     #[test]
@@ -879,7 +1116,7 @@ mod tests {
             heard(next);
             assert_eq!(give(&mut edits, "A"), None);
             assert!(
-                edits.runs.iter().filter(|run| run.gone.is_none()).count() <= 1,
+                edits.runs.iter().filter(|run| run.live()).count() <= 1,
                 "nothing is kept for an app that never answers"
             );
         }
@@ -911,7 +1148,8 @@ mod tests {
 
     /// Every letter typed is another one, and the app's own texts are digits. A letter is in the text at the end,
     /// once, unless the user deleted it or the app wrote over a text that had it. The app takes edits late, makes
-    /// capitals and groups of them, takes no hash, and gives an old text again.
+    /// capitals and groups of them, takes no hash or no text with one, gets to them in another order, and gives an old
+    /// text again.
     #[test]
     fn random_edits_and_answers() {
         for seed in 1..=20_000u64 {
@@ -919,13 +1157,19 @@ mod tests {
             let mut rig = Rig::new();
             let (mut letters, mut digits) = ('\u{430}'..='\u{44f}', '0'..='9');
             let formats = dice.roll(3) == 0;
+            let refuses = !formats && dice.roll(2) == 0;
+            let shuffles = !refuses && dice.roll(2) == 0;
             // The letters that count, and the digit.
             let mut alive: Vec<char> = Vec::new();
             let mut digit: Option<char> = None;
             let mut old: Vec<FieldText> = Vec::new();
             let mut log = Vec::new();
-            let hear = |rig: &mut Rig| {
-                let Some(edit) = rig.owed.pop_front() else { return };
+            let hear = |rig: &mut Rig, dice: &mut Dice| {
+                let next = if shuffles { dice.roll(rig.owed.len().clamp(1, 3)) } else { 0 };
+                let Some(edit) = rig.owed.remove(next) else { return };
+                if refuses && edit.text.contains('#') {
+                    return rig.app.refuse(&edit);
+                }
                 let text = edit.text.replace(['#', '-'], "");
                 let text = if formats { text.to_uppercase() } else { text };
                 let groups: Vec<String> =
@@ -958,7 +1202,7 @@ mod tests {
                     }
                     7 | 8 => {
                         old.push(rig.app.clone());
-                        (0..=dice.roll(4)).for_each(|_| hear(&mut rig));
+                        (0..=dice.roll(4)).for_each(|_| hear(&mut rig, &mut dice));
                     }
                     9 => rig.render(),
                     10 => {
@@ -988,13 +1232,18 @@ mod tests {
                 if rig.owed.is_empty() {
                     break;
                 }
-                hear(&mut rig);
+                hear(&mut rig, &mut dice);
                 rig.render();
             }
             assert_eq!(rig.shown, *rig.app, "seed {seed}: the two have to end the same");
             let mut left: Vec<char> = rig.shown.to_lowercase().chars().filter(|c| *c != '-').collect();
             let mut expected: Vec<char> = alive.iter().copied().chain(digit).collect();
             left.sort();
+            if refuses {
+                // What was typed or deleted beside a hash can be refused with it. Nothing is there twice.
+                expected = left.clone();
+                expected.dedup();
+            }
             expected.sort();
             assert_eq!(left, expected, "seed {seed}: {:?} {log:#?}", rig.shown);
         }

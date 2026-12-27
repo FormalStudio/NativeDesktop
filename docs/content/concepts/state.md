@@ -45,7 +45,8 @@ For a text field, a plain string is the app's answer to every edit it was given 
 Keep the text as a `FieldText` instead when your app answers late (it takes the edit in a task or on a
 later turn), or when it refuses edits. In the handler call `apply(edit)`, `answer(edit, formatted)` or
 `refuse(edit)`, and `set(text)` for a text of the app's own: the field then puts your text under what
-the user typed after that edit, and loses none of it. `TextFieldState` and the composer's `Draft` do
+the user typed after that edit, and loses none of it. Each answer counts for its own edit, and one to an
+edit older than the last you took changes nothing. `TextFieldState` and the composer's `Draft` do
 this for you.
 
 ## Background work

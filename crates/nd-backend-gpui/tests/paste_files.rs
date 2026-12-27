@@ -386,11 +386,23 @@ fn a_message_whose_draft_is_gone_is_not_sent() {
         bench.change(|chat| chat.text = "new".into());
         assert_eq!((bench.heard(2).await, bench.text()), (vec!["Changed".to_owned(), HEARD.to_owned()], "new".into()));
 
+        for own in ["new", "a longer one"] {
+            bench.clear().await;
+            bench.type_in("hi").await;
+            bench.keys(&["ctrl-v", "x", "enter"]);
+            bench.settle().await;
+            bench.change(|chat| chat.text = own.into());
+            bench.settle().await;
+            bench.keys(&["y"]);
+            assert_eq!(bench.heard(2).await, ["Changed", HEARD]);
+            assert_eq!(bench.text(), format!("{own}y"), "typed behind it");
+        }
+
         bench.clear().await;
         bench.send_behind_a_file().await;
         bench.change(|chat| chat.disabled = true);
         sleep(&bench.cx, SLOW * 2).await;
-        assert_eq!(bench.log.take(), ["Disabled"]);
+        assert_eq!(bench.log.take(), ["Disabled", HEARD], "the files were pasted before that");
         bench.change(|chat| chat.disabled = false);
         bench.settle().await;
         assert_eq!((bench.log.take(), bench.text()), (vec![], "hi".into()), "nor once it is enabled again");

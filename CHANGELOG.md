@@ -9,16 +9,18 @@ and the one it moves to.
   in the text. A Return behind the paste submits once the files are there. A copy whose files cannot
   all be read comes as `Err(FilesUnread)`, never as a shorter list, and the text then stays unsent. On
   Linux copied files were a text of their names until now, or nothing. A field without `on_paste_files`
-  asks for no files: on Windows it pasted their paths, and on macOS one that `accepts_media` gave them as
+  asks for no files, and neither do a terminal and the command palette: on Windows it pasted their paths, and on macOS one that `accepts_media` gave them as
   `FilesDropped`, which now comes only from a drop.
 - `Window::submit_id` and `App::submit_id` submit the text field that has the id now, as Return in it
   does, behind the pastes it waits for and the text that is still composed. They return `false` when
   there is no such field. Every other request, and every Return, ends in one `TextSubmitted` or one
   `NotSubmitted` (`on_not_submitted`), which says why: the app changed the text or the `draft` it belongs
-  to, the field is disabled or gone, or the files could not be read. A custom backend has to implement
+  to, the field is disabled or gone, or the files could not be read. What was typed or pasted before the
+  field was disabled is in it all the same. A custom backend has to implement
   `Backend::submit`, which returns whether the node takes a submit.
 - `TextSubmitted` has the text as it was when the user sent it, the field's `draft`, and the pastes that
-  the app's text does not say it has yet. `TextChanged`, `TextSubmitted`, `FilesPasted` and
+  the app's text does not say it has yet. Its `edit` is the last edit in it, and `FieldText::submit` answers
+  the edits up to there, or refuses when the app has a later one. `TextChanged`, `TextSubmitted`, `FilesPasted` and
   `ImagesPasted` have new fields; make them with `::new`.
 - `composer` stages pasted files as well and has the new events `Pasted`, `FilesUnread` and `NotSent`.
   `ComposerEvent::Send` comes from Return and the button alike, with the `Message` as the user sent it.
@@ -32,7 +34,8 @@ and the one it moves to.
 - Text fields, text areas and combo boxes lose no letter when keys come faster than the app answers. An
   answer to an older edit used to replace what was typed after it. An app that answers late or refuses
   edits keeps its text as the new `FieldText`, which says which edit it answers: what was typed after
-  that goes on top of the app's text, be it a clear after sending, a completion or a formatted value. A
+  that goes on top of the app's text, be it a clear after sending, a completion or a formatted value, and
+  can still be undone. A
   plain string still works, and answers every edit the app was given before it rendered.
 - What the app writes while an input method composes goes under the composed text once it is committed.
 - On Wayland, nd's own text fields, text areas and combo boxes delete what an input method takes back

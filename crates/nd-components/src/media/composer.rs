@@ -119,6 +119,7 @@ pub struct Message {
     pub text: SharedString,
     pub attachments: Vec<Attachment>,
     draft: DraftId,
+    edit: EditNumber,
 }
 
 /// What goes with a message, read as a slice.
@@ -250,7 +251,9 @@ impl Draft {
                 self.text.apply(edit);
                 self.seen = self.text.seen();
             }
-            ComposerEvent::Send(message) if message.draft != self.draft() => return Some(Err(Unsent::Changed)),
+            ComposerEvent::Send(message) if message.draft != self.draft() || message.edit < self.seen => {
+                return Some(Err(Unsent::Changed));
+            }
             ComposerEvent::Send(message) => {
                 let text = message.text.trim();
                 if text.is_empty() && message.attachments.is_empty() {
@@ -261,6 +264,7 @@ impl Draft {
                     attachments: message.attachments.clone(),
                 };
                 self.text.set("");
+                self.seen = self.seen.max(message.edit);
                 self.attachments = Attachments::default();
                 return Some(Ok(out));
             }
@@ -385,9 +389,10 @@ impl IntoElement for Composer {
                     .flex_none()
                     .rounded_md()
                     .into_any_element(),
-                None => label("\u{1f4ce}").text_style(TextStyle::Title3).into_any_element(),
+                None => label("\u{1f4ce}").text_style(TextStyle::Title3).flex_none().into_any_element(),
             };
             let remove = icon_button(child(&format!("remove.{}", a.id)), Icon::X)
+                .flex_none()
                 .tooltip(format!("Remove {}", a.name))
                 .on_click({
                     let f = send(ComposerEvent::Remove(a.id.clone()));
@@ -412,7 +417,7 @@ impl IntoElement for Composer {
                 }
                 let more = e.pasted.iter().filter(|pasted| pasted.number() > attached.taken);
                 let attachments = attached.attachments.iter().cloned().chain(more.flat_map(staged)).collect();
-                ComposerEvent::Send(Message { text: e.text.clone(), attachments, draft: e.draft })
+                ComposerEvent::Send(Message { text: e.text.clone(), attachments, draft: e.draft, edit: e.edit })
             };
             text_area(child("field"))
                 .text(draft.text.seen_to(draft.seen, draft.taken))

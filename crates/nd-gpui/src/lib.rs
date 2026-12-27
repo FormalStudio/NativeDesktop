@@ -24,6 +24,24 @@ pub use taffy;
 /// Whether `gpui` is gpui-fast.
 pub const FAST: bool = cfg!(feature = "fast");
 
+/// Reads the text of the clipboard, or its picture. The platform's own reader, where that asks for files too.
+pub struct PlainClipboard(pub fn() -> Option<gpui::ClipboardItem>);
+
+impl gpui::Global for PlainClipboard {}
+
+/// Reads the clipboard for a paste that takes no files. Its owner is not asked for them: one that never answers
+/// that would keep its text from the paste.
+pub fn read_plain_clipboard(cx: &gpui::App) -> impl Future<Output = Option<gpui::ClipboardItem>> + 'static + use<> {
+    let native = cx.try_global::<PlainClipboard>().map(|PlainClipboard(read)| read());
+    let read = native.is_none().then(|| cx.read_from_clipboard_async());
+    async move {
+        match read {
+            Some(read) => read.await.ok().flatten(),
+            None => native.flatten(),
+        }
+    }
+}
+
 /// The text of a copy. For files without one, [`gpui::ClipboardItem::text`] makes it of their paths,
 /// which on Linux would be a text that no application copied.
 pub fn clipboard_text(item: &gpui::ClipboardItem) -> Option<String> {

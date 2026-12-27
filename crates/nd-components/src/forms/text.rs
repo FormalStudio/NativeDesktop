@@ -44,13 +44,15 @@ pub struct TextSubmitted {
     /// Files and pictures that were pasted before, and that the area's text does not say the app has
     /// ([`FieldText::took`]).
     pub pasted: Vec<Pasted>,
+    /// The last edit that is in the text, for [`FieldText::submit`].
+    pub edit: EditNumber,
     /// The app's own text that the field had by then, for [`FieldText::submit`].
     pub write: u64,
 }
 
 impl TextSubmitted {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), write: u64::MAX, ..Self::default() }
+        Self { text: text.into(), edit: EditNumber::next(), write: u64::MAX, ..Self::default() }
     }
 }
 
@@ -432,9 +434,13 @@ fn respond_text(text: &str, enabled: bool, editable: bool, action: &SemanticActi
 
 fn submit_text(text: &FieldText, enabled: bool, draft: DraftId) -> Option<Box<dyn Any>> {
     Some(match enabled {
-        true => {
-            Box::new(TextSubmitted { text: text.to_string().into(), draft, write: text.writes(), pasted: Vec::new() })
-        }
+        true => Box::new(TextSubmitted {
+            text: text.to_string().into(),
+            draft,
+            edit: text.seen(),
+            write: text.writes(),
+            pasted: Vec::new(),
+        }),
         false => Box::new(NotSubmitted { why: Unsent::Disabled }),
     })
 }

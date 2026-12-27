@@ -384,8 +384,8 @@ impl GpuiBackend {
         let Some(app) = self.state.borrow().app.clone() else { return };
         let backend = self.clone();
         app.spawn(async move |cx| {
-            let read = cx.update(|cx| cx.read_from_clipboard_async());
-            let text = read.await.ok().flatten().as_ref().and_then(nd_gpui::clipboard_text);
+            let read = cx.update(|cx| nd_gpui::read_plain_clipboard(cx));
+            let text = read.await.as_ref().and_then(nd_gpui::clipboard_text);
             backend.defer(move |app| done(text, app));
         })
         .detach();

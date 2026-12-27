@@ -936,10 +936,10 @@ fn paste(
 ) {
     let session = state.session();
     let place = session.expect_paste();
-    let read = cx.read_from_clipboard_async();
+    let read = nd_gpui::read_plain_clipboard(cx);
     let (emit, wake, window) = (emit.clone(), wake.clone(), window.window_handle());
     cx.spawn(async move |cx| {
-        let text = read.await.ok().flatten().as_ref().and_then(nd_gpui::clipboard_text);
+        let text = read.await.as_ref().and_then(nd_gpui::clipboard_text);
         session.finish_paste(place, text);
         let _ = window.update(cx, |_, window, cx| after_input(&session, &emit, &wake, window, cx));
     })

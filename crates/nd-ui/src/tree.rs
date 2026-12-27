@@ -296,6 +296,31 @@ pub(crate) struct Lifted {
     overlays: Vec<NodeId>,
 }
 
+/// The nodes of a tree whose dispatch tree runs listeners.
+pub(crate) struct Lent {
+    pub window: WindowId,
+    root: NodeId,
+    nodes: HashMap<NodeId, RNode>,
+}
+
+impl Lent {
+    pub fn keyed(&self, id: &str) -> Option<(NodeId, Option<nd_core::Rect>)> {
+        keyed(self.root, &self.nodes, id)
+    }
+}
+
+fn keyed(root: NodeId, nodes: &HashMap<NodeId, RNode>, id: &str) -> Option<(NodeId, Option<nd_core::Rect>)> {
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        let node = &nodes[&n];
+        if matches!(&node.ident.key, Key::Id(k) if k.as_ref() == id) {
+            return Some((n, node.frame));
+        }
+        stack.extend(node.native.iter().rev().copied());
+    }
+    None
+}
+
 pub(crate) struct Tree {
     window: WindowId,
     root: NodeId,
@@ -654,15 +679,17 @@ impl Tree {
     /// focusable or has a focusable descendant, which is then the one focused.
     /// The node keyed `id` and its laid-out frame, when it has one.
     pub(crate) fn keyed(&self, id: &str) -> Option<(NodeId, Option<nd_core::Rect>)> {
-        let mut stack = vec![self.root];
-        while let Some(n) = stack.pop() {
-            let node = &self.nodes[&n];
-            if matches!(&node.ident.key, Key::Id(k) if k.as_ref() == id) {
-                return Some((n, node.frame));
-            }
-            stack.extend(node.native.iter().rev().copied());
-        }
-        None
+        keyed(self.root, &self.nodes, id)
+    }
+
+    /// Takes the nodes out, to look them up while the rest of the tree is leased.
+    pub(crate) fn lend(&mut self) -> Lent {
+        Lent { window: self.window, root: self.root, nodes: std::mem::take(&mut self.nodes) }
+    }
+
+    pub(crate) fn take_back(&mut self, lent: Lent) {
+        debug_assert!(self.nodes.is_empty() && self.root == lent.root);
+        self.nodes = lent.nodes;
     }
 
     pub(crate) fn focus_target(&self, id: &str) -> Option<NodeId> {

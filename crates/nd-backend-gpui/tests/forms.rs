@@ -940,6 +940,86 @@ mod forms {
         }
     }
 
+    pub fn an_action_can_submit_a_field() {
+        use nd_gpui::gpui;
+        gpui::actions!(forms_test, [Send]);
+        struct Form(Log);
+        impl Render for Form {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let field =
+                    text_field("name").text("Ada").on_submit(cx.listener(|this, event: &TextSubmitted, _, _| {
+                        this.0.borrow_mut().push(event.text.to_string());
+                    }));
+                v_flex()
+                    .on_action(cx.listener(|this, _: &Send, window, cx| {
+                        let there = window.submit_id(cx, "name");
+                        this.0.borrow_mut().push(format!("requested {there}, {}", window.submit_id(cx, "other")));
+                    }))
+                    .child(field)
+            }
+        }
+        let mut cx = headless();
+        let log = Log::default();
+        let (heard, mut opened) = (log.clone(), None);
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                opened = Some(app.open_window(WindowOptions::main("form"), |_, cx| cx.new(|_| Form(heard))).id());
+            })
+        });
+        let window = opened.expect("window");
+        settle(&mut cx, &host);
+        cx.update(|cx| host.update(cx, |app| assert!(app.focus_id(window, "name"))));
+        settle(&mut cx, &host);
+        cx.update(|cx| host.update(cx, |app| assert!(app.dispatch_action(window, &Send))));
+        settle(&mut cx, &host);
+        assert_eq!(log.take(), ["requested true, false", "Ada"]);
+    }
+
+    /// The app gets to the edits in another order, or answers one that the field has put another answer under.
+    pub fn an_answer_counts_for_the_edit_it_is_to() {
+        type Answer = fn(&mut FieldText, &TextChanged);
+        for (at, id) in FIELDS.into_iter().enumerate() {
+            let ends = |typed: &[&'static str], answers: [(usize, Answer); 2]| {
+                let mut rig = FieldsRig::open(None);
+                rig.rig.click(id);
+                rig.rig.keys(typed);
+                assert_eq!(rig.text(at), "", "{id}");
+                for (edit, answer) in answers {
+                    rig.app(|fields| {
+                        let (at, edit) = fields.owed.remove(edit).expect("an edit");
+                        answer(&mut fields.texts[at], &edit);
+                    });
+                }
+                rig.rig.keys(&["d"]);
+                rig.rig.take().pop().expect("the edit")
+            };
+            let capital: Answer = |text, edit| text.answer(edit, "A");
+            assert_eq!(ends(&["a", "b"], [(1, FieldText::apply), (0, FieldText::apply)]), "abd", "{id}");
+            assert_eq!(ends(&["a", "x", "c"], [(0, capital), (0, FieldText::refuse)]), "Acd", "{id}");
+            assert_eq!(ends(&["a", "b", "c"], [(0, capital), (0, |t, e| t.answer(e, "AB"))]), "ABcd", "{id}");
+            assert_eq!(ends(&["a", "b", "c"], [(0, capital), (0, FieldText::apply)]), "Abcd", "{id}");
+        }
+    }
+
+    pub fn undo_goes_on_across_an_answer_that_changes_the_text() {
+        let undo = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
+        let redo = if cfg!(target_os = "macos") { "cmd-shift-z" } else { "ctrl-shift-z" };
+        for (at, id) in FIELDS.into_iter().enumerate() {
+            let mut rig = FieldsRig::open(None);
+            rig.rig.click(id);
+            rig.rig.keys(&["a", "b", "home", "x", "end", "y"]);
+            rig.app(|fields| {
+                let (at, second) = fields.owed.remove(1).expect("an edit");
+                fields.owed.pop_front();
+                fields.texts[at].answer(&second, "AB");
+            });
+            rig.rig.take();
+            rig.rig.keys(&[undo, undo, redo, redo, undo, "end", "!"]);
+            assert_eq!(rig.rig.take(), ["xAB", "AB", "xAB", "xABy", "xAB", "xAB!"], "{id}");
+            assert_eq!(rig.ends(at), "xAB!", "{id}");
+        }
+    }
+
     pub fn random_bursts_end_as_single_keys_do() {
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         let mut roll = |sides: u64| {
@@ -1187,7 +1267,7 @@ mod forms {
         quiet(&mut rig);
     }
 
-    /// What the app writes while a paste waits is there at once, and the paste goes in at the caret.
+    /// What the app writes while a paste waits is written behind it and the keys before it.
     pub fn an_app_write_behind_a_paste_keeps_its_place() {
         let mut rig = open();
         copied(&mut rig, "PP");
@@ -1209,10 +1289,10 @@ mod forms {
             rig.host.draw(cx);
         });
         rig.settle();
-        assert_eq!(rig.take(), ["text:zzPPzz", "text:zzPP4zz"]);
-        assert_eq!(rig.read(|g| g.text.clone()), "zzPP4zz");
+        assert_eq!(rig.take(), ["text:abPP", "text:abPP4", "text:zzzz"]);
+        assert_eq!(rig.read(|g| g.text.clone()), "zzzz");
         rig.keys(&["y"]);
-        assert_eq!(rig.take(), ["text:zzPP4yzz"]);
+        assert_eq!(rig.take(), ["text:zzzzy"]);
     }
 
     /// A click behind a paste puts the caret where it was made in the text as it was, and a key in
@@ -1700,7 +1780,13 @@ fn main() {
             "forms::a_late_app_and_the_field_end_with_the_same_text",
             forms::a_late_app_and_the_field_end_with_the_same_text,
         ),
+        ("forms::an_answer_counts_for_the_edit_it_is_to", forms::an_answer_counts_for_the_edit_it_is_to),
+        (
+            "forms::undo_goes_on_across_an_answer_that_changes_the_text",
+            forms::undo_goes_on_across_an_answer_that_changes_the_text,
+        ),
         ("forms::random_bursts_end_as_single_keys_do", forms::random_bursts_end_as_single_keys_do),
+        ("forms::an_action_can_submit_a_field", forms::an_action_can_submit_a_field),
         ("forms::an_app_write_replaces_the_text", forms::an_app_write_replaces_the_text),
         ("forms::secure_and_search_fields", forms::secure_and_search_fields),
         (
