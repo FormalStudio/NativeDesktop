@@ -83,3 +83,4 @@
 0089-gpui-say-in-the-accessibility-dump-that-a-node-is-in.patch
 0090-gpui-darken-linux-outlines.patch
 0091-gpui-blend-clearstem-masks.patch
+0096-gpui_linux-draw-a-role-first-at-the-scale-of-its-surf.patch

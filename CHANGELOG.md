@@ -166,7 +166,8 @@ and the one it moves to.
   its compositor goes on showing the last picture.
 
 - `nd_gpui::gpui_linux::surface_role` opens a GPUI window whose Wayland surface role is the app's
-  own protocol object, for a shell with a protocol of its own.
+  own protocol object, for a shell with a protocol of its own. Its first picture has the scale of its
+  output, also when the role's first configure is read before the scale.
 
 - On Linux, Windows and the web the Menu key and Shift+F10 open the context menu of the focused
   element or list row, under it and with its first item highlighted.

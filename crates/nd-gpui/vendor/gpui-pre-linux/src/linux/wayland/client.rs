@@ -2455,6 +2455,26 @@ impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
     }
 }
 
+/// The sync a role's first configure waits for, on the surface with this id.
+pub(super) struct FirstRoleConfigure(pub ObjectId);
+
+impl Dispatch<WlCallback, FirstRoleConfigure> for WaylandClientStatePtr {
+    fn event(
+        state: &mut WaylandClientStatePtr,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        FirstRoleConfigure(surface_id): &FirstRoleConfigure,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event
+            && let Some(window) = state.window(surface_id)
+        {
+            window.first_role_configure();
+        }
+    }
+}
+
 fn frame_callback_signal_at(callback_data: u32) -> Instant {
     let mut monotonic = libc::timespec {
         tv_sec: 0,
