@@ -25,6 +25,8 @@ and the one it moves to.
   `Draft::apply` returns `Option<Result<Outgoing, Unsent>>`: `Err` for a message that does not go, such
   as one whose draft or attachments changed since. `Draft::text` is a `FieldText`, and
   `Draft::attachments` an `Attachments`, which reads as a slice.
+- `composer` shows two and a half rows of attachments and scrolls the rest, so its field and send button
+  stay in the window however many there are. `ATTACHMENTS_HEIGHT` is that height.
 - `nd::clipboard::read` gives the text, the picture and the files of one copy, or an error when it
   could not read all of them.
 - Text fields, text areas and combo boxes lose no letter when keys come faster than the app answers. An

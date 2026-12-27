@@ -32,6 +32,9 @@ use crate::icon::Icon;
 pub const COMPOSER_LINES: u16 = 8;
 /// A staged attachment's thumbnail.
 pub const ATTACHMENT_THUMB: f32 = 32.;
+/// The most height the staged attachments take before they scroll: two rows and half of the third, which
+/// shows that there is more.
+pub const ATTACHMENTS_HEIGHT: f32 = 2.5 * ATTACHMENT_THUMB + 2. * 8.;
 /// The field's height on one line, and the side of every button beside it: a button is as tall
 /// as the line it sits on, so icons centre on the text, and stays on the bottom line as the
 /// field grows (Messages' layout).
@@ -394,6 +397,7 @@ impl IntoElement for Composer {
                 .id(child(&format!("chip.{}", a.id)))
                 .gap_1()
                 .max_w(px(220.))
+                .min_h(px(ATTACHMENT_THUMB))
                 .child(thumb)
                 .child(label(a.name.clone()).text_style(TextStyle::Caption1).tone(LabelTone::Secondary).min_w_0())
                 .child(remove)
@@ -487,7 +491,7 @@ impl IntoElement for Composer {
             })
         });
         // Messages' bar: 9 pt between the plus button, the field and the emoji button.
-        let row = h_flex().w_full().items_end().gap(px(9.)).children(attach_button);
+        let row = h_flex().w_full().flex_none().items_end().gap(px(9.)).children(attach_button);
         let row = if inside {
             // The send button sits inside the field's outline at its trailing end, on the last
             // line, as Messages draws it; the text wraps before it.
@@ -503,12 +507,17 @@ impl IntoElement for Composer {
         } else {
             row.child(div().flex_1().min_w_0().child(field.w_full())).child(emoji).children(send_button)
         };
-        let mut root = v_flex()
-            .id(id.clone())
-            .w_full()
-            .gap_2()
-            .when(!draft.attachments.is_empty(), |col| col.child(h_flex().flex_wrap().gap_2().children(chips)))
-            .child(row);
+        // In a window too short for all of it the attachments give way, down to one row.
+        let attachments = (!draft.attachments.is_empty()).then(|| {
+            v_flex()
+                .id(child("attachments"))
+                .w_full()
+                .min_h(px(ATTACHMENT_THUMB))
+                .max_h(px(ATTACHMENTS_HEIGHT))
+                .overflow_y_scroll()
+                .child(h_flex().w_full().flex_none().flex_wrap().gap_2().children(chips))
+        });
+        let mut root = v_flex().id(id.clone()).w_full().max_h_full().gap_2().children(attachments).child(row);
         nd_gpui::gpui::Refineable::refine(root.style(), &style);
         root.into_any_element()
     }

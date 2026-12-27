@@ -34,8 +34,8 @@ pub use chat::{
 };
 pub use clock::{PlaybackClock, format_clock, parse_clock};
 pub use composer::{
-    ATTACHMENT_THUMB, Attachment, Attachments, COMPOSER_LINES, COMPOSER_ROW, Composer, ComposerEvent, Draft, Message,
-    Outgoing, composer,
+    ATTACHMENT_THUMB, ATTACHMENTS_HEIGHT, Attachment, Attachments, COMPOSER_LINES, COMPOSER_ROW, Composer,
+    ComposerEvent, Draft, Message, Outgoing, composer,
 };
 pub use decode::{NO_PICTURE, NOT_OPENED, TOO_LARGE};
 pub use equalizer::{

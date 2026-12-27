@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use nd_backend_gpui::GpuiHost;
 use nd_components::forms::{PastedImage, TextChanged, TextSubmitted, text_area};
+use nd_components::media::{ATTACHMENT_THUMB, ATTACHMENTS_HEIGHT};
 use nd_components::{
     Attachment, BubbleSide, ChatMessage, ComposerEvent, Draft, Icon, ImageFailed, ImageFit, ImageLoaded, ImageSource,
     ImageZoomed, LyricClicked, LyricLine, Lyrics, LyricsFollowChanged, NowPlaying, Person, PlaybackClock, Reaction,
@@ -461,6 +462,51 @@ fn open_in(preset: Preset, appearance: WindowAppearance) -> Rig {
     Rig { cx, host, window: window.expect("window"), log, view }
 }
 
+/// A chat with nothing but its thread and a composer.
+struct Crowded {
+    log: Log,
+    draft: Draft,
+}
+
+impl Render for Crowded {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let composer = composer("composer", &self.draft).on_event(cx.listener(|this, e: &ComposerEvent, _, cx| {
+            if let ComposerEvent::Remove(id) = e {
+                this.log.borrow_mut().push(format!("remove:{id}"));
+            }
+            if let Some(Ok(sent)) = this.draft.apply(e) {
+                this.log.borrow_mut().push(format!("sent:{}", sent.attachments.len()));
+            }
+            cx.notify();
+        }));
+        v_flex().size_full().child(div().id("thread").flex_1().min_h_0()).child(composer)
+    }
+}
+
+/// The app, and the ids of the attachments, first to last.
+fn open_crowded(count: usize, lines: usize, (width, height): (f32, f32)) -> (Rig, Vec<String>) {
+    let mut cx = headless();
+    let log: Log = Rc::default();
+    let mut draft = Draft::default();
+    draft.text = vec!["line"; lines].join("\n").into();
+    for i in 0..count {
+        draft.attach(format!("/tmp/file-{i}.txt"));
+    }
+    let chips = draft.attachments.iter().map(|a| a.id.to_string()).collect();
+    let (heard, mut window) = (log.clone(), None);
+    let host = cx.update(|cx| {
+        GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+            let options = WindowOptions::main("chat").size(size(px(width), px(height)));
+            window = Some(app.open_window(options, |_, cx| cx.new(|_| Crowded { log: heard, draft })).id());
+        })
+    });
+    host.backend().set_theme(ThemeRegistry::new(Preset::current()));
+    for _ in 0..3 {
+        settle(&mut cx, &host);
+    }
+    (Rig { cx, host, window: window.expect("window"), log, view: Rc::default() }, chips)
+}
+
 /// Player bars below the width that keeps their extra controls, in each layout that takes them.
 struct NarrowBars;
 
@@ -732,6 +778,54 @@ fn opened() -> Rig {
 
 mod media {
     use super::*;
+
+    /// The composer draws itself in the look of the process, so each look is a run of its own.
+    pub fn many_attachments_leave_the_field_and_send_in_reach() {
+        if std::env::var_os("ND_PRESET").is_none() {
+            for look in ["macos", "fluent", "adwaita", "plain"] {
+                let test = "media::many_attachments_leave_the_field_and_send_in_reach";
+                let run = std::process::Command::new(std::env::current_exe().expect("this program"))
+                    .args([test, "--exact"])
+                    .env("ND_PRESET", look)
+                    .output()
+                    .expect("a run of this program");
+                let said = [run.stdout, run.stderr].map(|out| String::from_utf8_lossy(&out).into_owned()).concat();
+                assert!(run.status.success() && said.contains(&format!("test {test} ... ok")), "{look}: {said}");
+            }
+            return;
+        }
+        let bounds = |rig: &Rig, id: &str| {
+            let b = rig.node(id).bounds.unwrap_or_else(|| panic!("{id} laid out"));
+            (b.origin.y, b.origin.y + b.size.height)
+        };
+        for (lines, height) in [(1, 200.), (6, 200.), (1, 600.)] {
+            let (mut rig, chips) = open_crowded(100, lines, (320., height));
+            let list = bounds(&rig, "composer.attachments");
+            for id in ["composer.field", "composer.send", "composer.emoji", "composer.attach"] {
+                let (top, bottom) = bounds(&rig, id);
+                assert!(top >= list.1 && bottom <= height, "{id} at {top} to {bottom}, {lines} lines in {height}");
+            }
+            let tall = list.1 - list.0;
+            assert!(list.0 >= 0. && (ATTACHMENT_THUMB..=ATTACHMENTS_HEIGHT).contains(&tall), "{list:?} in {height}");
+            assert!(lines > 1 || tall == ATTACHMENTS_HEIGHT, "{list:?} in {height}");
+
+            let last = chips.last().expect("a chip");
+            let remove = format!("composer.remove.{last}");
+            assert!(bounds(&rig, &remove).0 > height, "the last one is out of sight");
+            rig.wheel(rig.at("composer.attachments", 0.5, 0.5), 0., -100_000.);
+            rig.frames(3);
+            let (top, bottom) = bounds(&rig, &remove);
+            assert!(top >= list.0 && bottom <= list.1, "the last one at {top} to {bottom} in {list:?}");
+            rig.click_point(rig.at(&remove, 0.5, 0.5));
+            assert_eq!(*rig.log.borrow(), [format!("remove:{last}")]);
+            rig.click_point(rig.at("composer.send", 0.5, 0.5));
+            assert_eq!(rig.log.borrow().last().map(String::as_str), Some("sent:99"));
+        }
+        // What fits takes no more than it needs.
+        let (rig, _) = open_crowded(1, 1, (320., 200.));
+        let list = bounds(&rig, "composer.attachments");
+        assert!(list.1 - list.0 < 2. * ATTACHMENT_THUMB, "{list:?}");
+    }
 
     pub fn seek_bar_drag_scrubs_then_commits_once() {
         let mut rig = opened();
@@ -1381,6 +1475,10 @@ mod media {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: Vec<(&str, fn())> = vec![
+        (
+            "media::many_attachments_leave_the_field_and_send_in_reach",
+            media::many_attachments_leave_the_field_and_send_in_reach,
+        ),
         ("media::seek_bar_drag_scrubs_then_commits_once", media::seek_bar_drag_scrubs_then_commits_once),
         ("media::image_fit_letterboxes_and_crops", media::image_fit_letterboxes_and_crops),
         (

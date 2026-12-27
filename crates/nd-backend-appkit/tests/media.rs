@@ -52,6 +52,7 @@ mod media {
         shelf_in_page(&rig, &mut c);
         chat(&rig, &mut c);
         composer_field(&rig, &mut c);
+        crowded_composer(&rig, &mut c);
         if c.0 == 0 {
             println!("ND_MEDIA_MAPPING_OK");
             std::process::exit(0);
@@ -571,6 +572,45 @@ mod media {
                 tv, &text, caret, anywhere,
             )
         };
+    }
+
+    /// A chat 200 pt tall whose message has 100 files.
+    struct Crowded(Draft);
+
+    impl Render for Crowded {
+        fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let chat = v_flex().id("chat").w(px(320.)).h(px(200.));
+            v_flex().child(chat.child(div().flex_1().min_h_0()).child(composer("composer", &self.0)))
+        }
+    }
+
+    fn crowded_composer(rig: &Rig, c: &mut Checks) {
+        let opened = rig.open("crowded", |_| {
+            let mut draft = Draft::default();
+            draft.text = "hi".into();
+            (0..100).for_each(|i| draft.attach(format!("/tmp/file-{i}.txt")));
+            Crowded(draft)
+        });
+        rig.pump();
+        rig.pump();
+        let win = opened.id();
+        let area = |id: &str| {
+            let b = rig.node(win, id).and_then(|n| n.bounds).unwrap_or_else(|| panic!("{id} laid out"));
+            (b.origin.y, b.origin.y + b.size.height)
+        };
+        let (chat, list) = (area("chat"), area("composer.attachments"));
+        for id in ["composer.field", "composer.send"] {
+            let (top, bottom) = area(id);
+            c.check(top >= list.1 && bottom <= chat.1, &format!("crowded: {id} at {top} to {bottom} in {chat:?}"));
+        }
+        let scroll = rig.view(win, "composer.attachments").downcast::<NSScrollView>();
+        let scroll = scroll.ok().or_else(|| find::<NSScrollView>(&rig.view(win, "composer")));
+        let sizes = scroll.map(|s| (s.frame().size.height, s.documentView().map_or(0., |d| d.frame().size.height)));
+        c.check(
+            sizes.is_some_and(|(shown, whole)| shown <= f64::from(ATTACHMENTS_HEIGHT) && whole > 5. * shown),
+            &format!("crowded: the attachments scroll, {sizes:?}"),
+        );
+        rig.close(opened);
     }
 
     fn composer_field(rig: &Rig, c: &mut Checks) {
