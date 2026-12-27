@@ -37,9 +37,14 @@ and the one it moves to.
   counts only while the field is still at the edit it answers, and the app's answer to the last edit
   settles the text. An app that answers late or refuses edits keeps its text as the new `FieldText`. Its
   `set` writes a text of the app's own, which always replaces what the field has, and its `submit` (also
-  on `TextFieldState`) takes a submitted text away and leaves what was typed after the submit. Undo does
-  not reach back over a clear. A plain string still works, and answers every edit the app was given
-  before it rendered.
+  on `TextFieldState`) takes a submitted text away and leaves what was typed after the submit. An edit or
+  a submit counts only for the `FieldText` the field showed when the user made it, so one that is late
+  never changes a draft the app has switched to. Undo does not bring back a message that was taken. A
+  plain string still works, and answers every edit the app was given before it rendered. A field's
+  `.text()` takes a `ControlledText`, which strings and `FieldText` are.
+- When the app replaces the text of a field, a caret at the end of the old text goes to the end of the new
+  one, also with a plain string. nd's own fields used to keep the caret's byte offset.
+- On macOS, Undo after the app replaced the text of a field no longer throws.
 - What is composed with an input method while the app writes its own text goes behind that text.
 - On Wayland, nd's own text fields, text areas and combo boxes delete what an input method takes back
   (`delete_surrounding_text`): Backspace in Dwerg's emoji picker, or a word that an input method

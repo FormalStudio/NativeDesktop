@@ -74,6 +74,8 @@ struct Step {
     when: nd_core::time::Instant,
     /// More typing may join it.
     open: bool,
+    /// It is of a text the user has submitted.
+    sent: bool,
 }
 
 /// Something the user did to the field. Its places are bytes in the text, and move with the edits
@@ -448,7 +450,9 @@ impl Editor {
     }
 
     fn show(&mut self, shown: &Shown) {
-        if self.text == *shown.text {
+        // Undo would bring back a message that is gone, also when the user has emptied the field since.
+        let sent = shown.own.is_some() && self.undo.iter().chain(&self.redo).any(|step| step.sent);
+        if self.text == *shown.text && !sent {
             return;
         }
         let Some(typed) = shown.own else {
@@ -458,6 +462,8 @@ impl Editor {
             return self.join(before);
         };
         self.adopt(&shown.text);
+        self.undo.clear();
+        self.redo.clear();
         if typed < shown.text.len() {
             let before = Selection { range: typed..typed, ..Default::default() };
             self.record(typed, String::new(), &shown.text[typed..], before);
@@ -587,7 +593,7 @@ impl Editor {
 
     /// Replaces `range` with `new` in the text and the paragraphs, nothing more.
     fn splice(&mut self, range: Range<usize>, new: &str) {
-        self.changed(range.clone(), new);
+        self.changed(range.clone(), new, false);
         self.swap(range, new);
     }
 
@@ -600,9 +606,10 @@ impl Editor {
         }
     }
 
-    fn changed(&mut self, range: Range<usize>, new: &str) {
+    /// With `back`, undo or redo does it.
+    fn changed(&mut self, range: Range<usize>, new: &str, back: bool) {
         if matches!(self.commit, Commit::Text) {
-            self.changes.push(Change { range, text: new.to_owned() });
+            self.changes.push(Change { range, text: new.to_owned(), back });
         }
     }
 
@@ -626,7 +633,16 @@ impl Editor {
             return;
         }
         let open = removed.is_empty() && !inserted.contains('\n');
-        self.undo.push(Step { at, removed, inserted: inserted.to_owned(), before, after, when: now, open });
+        self.undo.push(Step {
+            at,
+            removed,
+            inserted: inserted.to_owned(),
+            before,
+            after,
+            when: now,
+            open,
+            sent: false,
+        });
     }
 
     /// Undoes (`back`) or redoes the last step, and reports the text. False with nothing to
@@ -637,7 +653,9 @@ impl Editor {
         }
         let Some(step) = (if back { self.undo.pop() } else { self.redo.pop() }) else { return false };
         let (gone, put) = if back { (&step.inserted, &step.removed) } else { (&step.removed, &step.inserted) };
-        self.splice(step.at..step.at + gone.len(), put);
+        let range = step.at..step.at + gone.len();
+        self.changed(range.clone(), put, true);
+        self.swap(range, put);
         let Selection { range, reversed, suggested } = if back { &step.before } else { &step.after }.clone();
         self.select(range, reversed);
         self.suggested = suggested;
@@ -672,7 +690,16 @@ impl Editor {
             // Its own undo step, even straight after typing.
             let when = nd_core::time::Instant::now();
             let after = self.selection();
-            self.undo.push(Step { at: range.start, removed, inserted: text, before, after, when, open: false });
+            self.undo.push(Step {
+                at: range.start,
+                removed,
+                inserted: text,
+                before,
+                after,
+                when,
+                open: false,
+                sent: false,
+            });
             self.redo.clear();
             self.edited(cx);
         } else {
@@ -890,7 +917,7 @@ impl Editor {
         let start = option.char_indices().nth(typed_chars).map_or(option.len(), |(i, _)| i);
         let option = option.to_string();
         let (range, len) = nd_ui::styled_text::changed_range(&self.text, &option);
-        self.changed(range.clone(), &option[range.start..range.start + len]);
+        self.changed(range.clone(), &option[range.start..range.start + len], false);
         self.text = option;
         self.select(start..self.text.len(), false);
         self.suggested = true;
@@ -924,6 +951,7 @@ impl Editor {
                     sink.send(submitted, cx);
                 }
                 self.ends_step();
+                self.undo.iter_mut().chain(&mut self.redo).for_each(|step| step.sent = true);
                 self.ask(true);
                 self.end_editing(cx);
             }
@@ -3865,6 +3893,25 @@ mod tests {
         assert_eq!(c.shown(), "");
     }
 
+    /// It goes as it would if the clipboard had answered at once.
+    #[test]
+    fn a_paste_in_front_of_a_submit_is_sent_as_the_app_formats_it() {
+        for button in [true, false] {
+            let mut c = Composing::open();
+            c.change(|chat| chat.capitals = true);
+            c.insert("hi");
+            c.key(PASTE, false);
+            match button {
+                true => assert!(c.submit()),
+                false => c.key("enter", false),
+            }
+            c.insert("y");
+            c.answer(0, Ok(Some(ClipboardItem::new_string("p".into()))));
+            assert_eq!(c.chat(|chat| chat.sent.clone()), [("HIP".to_owned(), 0)], "button: {button}");
+            assert_eq!(c.shown(), "Y", "button: {button}");
+        }
+    }
+
     #[test]
     fn what_is_typed_behind_a_late_send_is_undone_alone() {
         let undo = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
@@ -3878,6 +3925,44 @@ mod tests {
         c.key(undo, false);
         c.hears(99);
         assert_eq!((c.shown(), c.chat(|chat| chat.sent.clone())), (String::new(), vec![("hi".to_owned(), 0)]));
+    }
+
+    #[test]
+    fn a_message_that_was_deleted_before_the_clear_is_not_undone() {
+        let (undo, redo, all) = match cfg!(target_os = "macos") {
+            true => ("cmd-z", "cmd-shift-z", "cmd-a"),
+            false => ("ctrl-z", "ctrl-shift-z", "ctrl-a"),
+        };
+        let cases: [(&[&str], &str); 6] = [
+            (&[all, "backspace"], ""),
+            (&[undo], ""),
+            (&[undo, redo], ""),
+            (&[all, "backspace", undo], ""),
+            (&["y"], "y"),
+            (&[all, "x"], "x"),
+        ];
+        for (keys, left) in cases {
+            let mut c = Composing::open();
+            c.late();
+            c.insert("old");
+            c.key(all, false);
+            c.insert("hi");
+            c.key("enter", false);
+            for key in keys {
+                match *key {
+                    "x" | "y" => c.insert(key),
+                    key => c.key(key, false),
+                }
+            }
+            c.hears(3);
+            assert_eq!((c.shown().as_str(), c.chat(|chat| chat.sent.len())), (left, 1), "{keys:?}");
+            for key in [undo, undo, redo, redo, undo, undo] {
+                c.key(key, false);
+                assert!([left, ""].contains(&c.shown().as_str()), "{keys:?} {:?}", c.shown());
+            }
+            c.hears(99);
+            assert_eq!(c.shown(), "", "{keys:?}");
+        }
     }
 
     #[test]

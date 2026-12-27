@@ -43,13 +43,19 @@ step), the app receives the normalized value once.
 
 For a text field, a plain string is the app's answer to every edit it was given before that render. Keep
 the text as a `FieldText` instead when your app answers late (it takes the edit in a task or on a later
-turn), or when it refuses edits. In the handler call `apply(edit)`, `answer(edit, formatted)` or
+turn), or when it refuses edits. `FieldText::new`, `from` and `default` all make the same kind. In the handler call `apply(edit)`, `answer(edit, formatted)` or
 `refuse(edit)`. An answer that changes the text counts only while the field is still at that edit. If
 the user has typed on, the field drops it: your app hears of the later edits too, and its answer to the
 last one settles the text. An answer in the same turn always counts. `set(text)` writes a text of the
 app's own, which replaces whatever the field has. To clear a field that was submitted, call
 `submit(submitted)` instead: it returns the text as it was at the submit, and the field keeps what was
 typed after it. `TextFieldState` and the composer's `Draft` do this for you.
+
+Every `FieldText` you make, and every `set`, is a text of its own, and what the user does belongs to the
+one the field showed at that moment. If your app keeps one per conversation and switches between them, a
+late edit of one changes no other, and a late submit returns `Unsent::Changed`. When the app replaces a
+text, whether with a string or a `FieldText`, a caret at the end of the old text goes to the end of the new
+one. Undo never brings back a message that `submit` took.
 
 ## Background work
 

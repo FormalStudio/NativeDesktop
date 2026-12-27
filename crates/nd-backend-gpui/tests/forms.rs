@@ -524,8 +524,9 @@ struct Fields {
     texts: [FieldText; 5],
     /// What the app makes of an edit; without it the edit is owed.
     at_once: Option<fn(&str) -> String>,
-    /// The app keeps mere strings.
+    /// The app gives mere strings.
     plain: bool,
+    placeholder: &'static str,
     owed: std::collections::VecDeque<(usize, TextChanged)>,
     /// The last submit of each.
     submitted: [Option<TextSubmitted>; 5],
@@ -541,6 +542,11 @@ impl Fields {
             Some(answer) => self.answers(at, edit, answer),
             None => self.owed.push_back((at, edit.clone())),
         }
+    }
+
+    fn shows(&self, at: usize) -> FieldText {
+        let text = &self.texts[at];
+        if self.plain { text.text().controlled() } else { text.clone() }
     }
 
     /// The app takes what was submitted, or empties the field.
@@ -566,7 +572,8 @@ impl Fields {
 macro_rules! wired {
     ($this:ident, $cx:ident, $at:literal, $field:expr) => {
         $field
-            .text($this.texts[$at].clone())
+            .text($this.shows($at))
+            .placeholder($this.placeholder)
             .w(px(200.))
             .on_change($cx.listener(|this: &mut Fields, e: &TextChanged, _, cx| {
                 this.heard($at, e);
@@ -624,6 +631,7 @@ impl FieldsRig {
                         texts: Default::default(),
                         at_once,
                         plain,
+                        placeholder: "",
                         owed,
                         submitted: Default::default(),
                         log: heard,
@@ -649,6 +657,13 @@ impl FieldsRig {
                 })
             })
         });
+        self.rig.settle();
+    }
+
+    /// Without a click, which a combo box's open list would take.
+    fn focus(&mut self, id: &str) {
+        let window = self.rig.window;
+        self.rig.cx.update(|cx| self.rig.host.update(cx, |app| assert!(app.focus_id(window, id))));
         self.rig.settle();
     }
 
@@ -1015,6 +1030,8 @@ mod forms {
             assert_eq!(ends(&["a", "b", "c"], &[(0, capitals), (0, capitals)]), "abcd", "{id}");
             assert_eq!(ends(&["a", "b", "c"], &[(0, capitals), (0, capitals), (0, capitals)]), "ABCd", "{id}");
             assert_eq!(ends(&["a", "b", "c"], &[(2, capitals), (0, apply), (0, apply)]), "ABCd", "{id}");
+            let refuses: Answer = FieldText::refuse;
+            assert_eq!(ends(&["a", "b", "c"], &[(1, capitals), (1, capitals), (0, refuses)]), "ABCd", "{id}");
         }
     }
 
@@ -1070,6 +1087,103 @@ mod forms {
         }
     }
 
+    /// However the app made the text it keeps, and whatever else it hears of and renders before it answers.
+    pub fn a_late_answer_counts_for_every_way_to_make_the_text() {
+        let made: [fn(&str) -> FieldText; 5] = [
+            |text| FieldText::new(text.to_owned()),
+            |text| text.to_owned().into(),
+            |text| (&SharedString::from(text.to_owned())).into(),
+            |text| std::sync::Arc::<str>::from(text).into(),
+            |text| {
+                let mut kept = FieldText::default();
+                kept.set(text.to_owned());
+                kept
+            },
+        ];
+        for (at, id) in FIELDS.into_iter().enumerate() {
+            let other = if at == 0 { 1 } else { 0 };
+            for (make, refuses) in made.into_iter().flat_map(|make| [(make, true), (make, false)]) {
+                let mut rig = FieldsRig::open(None);
+                rig.app(|fields| fields.texts[at] = make(""));
+                rig.rig.click(id);
+                rig.rig.keys(&["a"]);
+                rig.focus(FIELDS[other]);
+                rig.rig.keys(&["b"]);
+                rig.app(|fields| {
+                    let (_, edit) = fields.owed.pop_back().expect("the other's edit");
+                    fields.texts[other].apply(&edit);
+                    fields.placeholder = "b";
+                });
+                rig.app(|fields| {
+                    let (_, edit) = fields.owed.pop_front().expect("an edit");
+                    match refuses {
+                        true => fields.texts[at].refuse(&edit),
+                        false => fields.texts[at].answer(&edit, "A"),
+                    }
+                });
+                rig.focus(id);
+                rig.rig.take();
+                rig.rig.keys(&["enter"]);
+                assert_eq!(rig.rig.take(), [["sent A", "sent "][usize::from(refuses)]], "{id}");
+
+                // The app puts another text there that reads the same, and the field is that one's from then on.
+                let mut rig = FieldsRig::open(None);
+                rig.app(|fields| fields.texts[at] = make("same"));
+                rig.app(|fields| fields.texts[at] = make("same"));
+                rig.rig.click(id);
+                rig.rig.keys(&["end", "x"]);
+                assert_eq!(rig.ends(at), "samex", "{id}");
+            }
+        }
+    }
+
+    /// The app keeps a text for each conversation, and gets to what the user did in one when it shows another.
+    pub fn an_edit_or_a_submit_is_of_the_text_it_was_made_on() {
+        for (at, id) in FIELDS.into_iter().enumerate() {
+            for submits in [true, false] {
+                let mut rig = FieldsRig::open(None);
+                let (saved, current) = (FieldText::from("saved"), FieldText::new("current"));
+                rig.app(|fields| fields.texts[at] = current);
+                rig.rig.click(id);
+                rig.rig.keys(if submits { &["end", "x", "enter"] } else { &["end", "x"] });
+                rig.app(|fields| fields.texts[at] = saved);
+                rig.app(|fields| match submits {
+                    true => {
+                        let submitted = fields.submitted[at].take().expect("the submit");
+                        assert_eq!(submitted.text, "currentx");
+                        assert_eq!(fields.texts[at].submit(&submitted), Err(nd_components::forms::Unsent::Changed));
+                    }
+                    false => {
+                        let (_, edit) = fields.owed.pop_front().expect("an edit");
+                        fields.texts[at].apply(&edit);
+                    }
+                });
+                assert_eq!(rig.text(at), "saved", "{id}");
+                rig.rig.take();
+                rig.rig.keys(&["enter"]);
+                assert_eq!(rig.rig.take(), ["sent saved"], "{id}");
+                assert_eq!(rig.ends(at), "saved", "{id}");
+            }
+        }
+    }
+
+    pub fn a_caret_at_the_end_of_a_replaced_text_goes_to_the_end_of_the_new_one() {
+        for (at, id) in FIELDS.into_iter().enumerate() {
+            for plain in [true, false] {
+                let mut rig = FieldsRig::with(None, plain);
+                rig.rig.click(id);
+                rig.rig.keys(&["h", "i"]);
+                rig.app(|fields| match plain {
+                    true => fields.texts[at] = "other".into(),
+                    false => fields.texts[at].set("other"),
+                });
+                rig.rig.take();
+                rig.rig.keys(&["y"]);
+                assert_eq!(rig.rig.take(), ["othery"], "{id}, a string: {plain}");
+            }
+        }
+    }
+
     const UNDO: &str = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
     const REDO: &str = if cfg!(target_os = "macos") { "cmd-shift-z" } else { "ctrl-shift-z" };
 
@@ -1109,6 +1223,17 @@ mod forms {
             assert_eq!(rig.rig.take().last().map(String::as_str), Some("x"), "{id}");
             rig.rig.keys(&[UNDO, "end", "!"]);
             assert_eq!(rig.rig.take(), ["", "!"], "{id}");
+
+            // The user has emptied the field by the time the app clears it.
+            let mut rig = FieldsRig::open(None);
+            rig.rig.click(id);
+            rig.rig.keys(&["a", "b", "enter", ALL, "backspace"]);
+            rig.answer(2);
+            rig.app(|fields| fields.clear(at));
+            rig.answer(usize::MAX);
+            rig.rig.take();
+            rig.rig.keys(&[UNDO, "enter"]);
+            assert_eq!(rig.rig.take(), ["sent "], "{id}");
 
             // The app leaves the text there, as a search does.
             let mut rig = FieldsRig::open(None);
@@ -1891,6 +2016,18 @@ fn main() {
             forms::a_text_of_the_apps_own_replaces_what_it_has_not_heard_of,
         ),
         ("forms::undo_stops_at_a_submit", forms::undo_stops_at_a_submit),
+        (
+            "forms::a_late_answer_counts_for_every_way_to_make_the_text",
+            forms::a_late_answer_counts_for_every_way_to_make_the_text,
+        ),
+        (
+            "forms::an_edit_or_a_submit_is_of_the_text_it_was_made_on",
+            forms::an_edit_or_a_submit_is_of_the_text_it_was_made_on,
+        ),
+        (
+            "forms::a_caret_at_the_end_of_a_replaced_text_goes_to_the_end_of_the_new_one",
+            forms::a_caret_at_the_end_of_a_replaced_text_goes_to_the_end_of_the_new_one,
+        ),
         (
             "forms::undo_goes_on_across_an_answer_that_changes_the_text",
             forms::undo_goes_on_across_an_answer_that_changes_the_text,

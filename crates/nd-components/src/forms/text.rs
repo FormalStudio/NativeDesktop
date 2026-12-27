@@ -4,7 +4,7 @@
 //! Text is the app's, either as a controlled value (`.text(value)` plus `.on_change`) or bound
 //! to a [`TextFieldState`] entity (`.bind(&state)`). While the user edits, the field owns the
 //! text: a value the app feeds back equals what the field held at the edit it answers, so nothing is
-//! set. Another one goes under what was typed after that edit, and one that comes while an input method
+//! set. Another one goes in only while the field is still at that edit, and one that comes while an input method
 //! composes waits until that ends (ARCHITECTURE.md 3.13).
 
 use std::any::Any;
@@ -14,7 +14,7 @@ use nd_ui::prelude::*;
 use nd_ui::semantics::{Response, SemanticAction, Semantics, WidgetSemantics};
 use nd_ui::{DispatchProps, EntityId, Key, Role, StyleRefinement, Styler, TextStyler, deferred};
 
-use super::edits::{EditNumber, FieldText, heard};
+use super::edits::{ANY_WRITE, ControlledText, EditNumber, FieldText, heard};
 use super::guard;
 use crate::icon::Icon;
 
@@ -24,13 +24,13 @@ pub struct TextChanged {
     pub text: SharedString,
     /// For the [`FieldText`] that takes the edit.
     pub number: EditNumber,
-    /// The app's own text that the field had by then, for the same.
+    /// Which text of the app's the field had then, for the same.
     pub write: u64,
 }
 
 impl TextChanged {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), number: EditNumber::next(), write: u64::MAX }
+        Self { text: text.into(), number: EditNumber::next(), write: ANY_WRITE }
     }
 }
 
@@ -46,13 +46,13 @@ pub struct TextSubmitted {
     pub pasted: Vec<Pasted>,
     /// The last edit that is in the text, for [`FieldText::submit`].
     pub edit: EditNumber,
-    /// The app's own text that the field had by then, for [`FieldText::submit`].
+    /// Which text of the app's the field had then, for [`FieldText::submit`].
     pub write: u64,
 }
 
 impl TextSubmitted {
     pub fn new(text: impl Into<SharedString>) -> Self {
-        Self { text: text.into(), edit: EditNumber::next(), write: u64::MAX, ..Self::default() }
+        Self { text: text.into(), edit: EditNumber::next(), write: ANY_WRITE, ..Self::default() }
     }
 }
 
@@ -529,7 +529,7 @@ pub type ComboBox = TextInput<ComboBoxProps>;
 
 fn field(id: impl Into<SharedString>, style: FieldStyle) -> TextField {
     let props = TextFieldProps {
-        text: SharedString::default().into(),
+        text: FieldText::plain(""),
         placeholder: None,
         field: style,
         leading: None,
@@ -563,7 +563,7 @@ pub fn search_field(id: impl Into<SharedString>, state: &Entity<TextFieldState>)
 /// Multi-line text, scrolling inside its frame.
 pub fn text_area(id: impl Into<SharedString>) -> TextArea {
     let props = TextAreaProps {
-        text: SharedString::default().into(),
+        text: FieldText::plain(""),
         placeholder: None,
         editable: true,
         min_lines: 3,
@@ -588,7 +588,7 @@ pub fn text_area(id: impl Into<SharedString>) -> TextArea {
 /// A text field with suggestions.
 pub fn combo_box(id: impl Into<SharedString>, options: impl IntoIterator<Item = impl Into<SharedString>>) -> ComboBox {
     let props = ComboBoxProps {
-        text: SharedString::default().into(),
+        text: FieldText::plain(""),
         options: options.into_iter().map(Into::into).collect(),
         placeholder: None,
         editable: true,
@@ -607,8 +607,8 @@ impl<P: TextProps> TextInput<P> {
     }
 
     /// The controlled text: a string, or a [`FieldText`] in an app that answers an edit later or refuses it.
-    pub fn text(mut self, text: impl Into<FieldText>) -> Self {
-        *self.element.props_mut().text_mut() = text.into().rendered();
+    pub fn text(mut self, text: impl ControlledText) -> Self {
+        *self.element.props_mut().text_mut() = text.controlled();
         self
     }
 

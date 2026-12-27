@@ -8,8 +8,8 @@
 //! field puts them on its own search and cancel buttons instead.
 //!
 //! Text is native-owned while the user edits: a value the app feeds back equals what the field
-//! had at the edit it answers and sets nothing. Another one goes under what was typed since, and one
-//! written during IME composition waits until the composition or the editing session ends
+//! had at the edit it answers and sets nothing. Another one goes in only while the field is still at
+//! that edit, and one written during IME composition waits until the composition or the editing session ends
 //! (ARCHITECTURE.md 3.13).
 
 use std::cell::{Cell, RefCell};
@@ -200,6 +200,8 @@ struct Core {
     /// Return submits and Shift- or Option-Return breaks the line (a composer's text area).
     submit_on_return: Cell<bool>,
     edits: RefCell<Edits>,
+    /// The user has submitted since the app last wrote a text of its own.
+    sent: Cell<bool>,
     /// What the text belongs to, and what was pasted that the app's text does not say it has.
     draft: Cell<DraftId>,
     pasted: RefCell<Vec<Pasted>>,
@@ -221,6 +223,7 @@ impl Core {
             search,
             submit_on_return: Cell::new(false),
             edits: RefCell::default(),
+            sent: Cell::default(),
             draft: Cell::default(),
             pasted: RefCell::default(),
             options: RefCell::default(),
@@ -369,7 +372,18 @@ impl Core {
             },
             Source::Area(t) => t.setString(&ns),
         });
+        self.forget_undo();
         self.paint_styles();
+    }
+
+    /// The undo steps up to here are of another text, and AppKit throws where one does not fit in this one.
+    fn forget_undo(&self) {
+        let Some(view) = self.editor().and_then(|e| e.downcast::<NSTextView>().ok()) else { return };
+        view.breakUndoCoalescing();
+        // SAFETY: the storage is only compared with the targets of the steps.
+        if let (Some(manager), Some(storage)) = (view.undoManager(), unsafe { view.textStorage() }) {
+            unsafe { manager.removeAllActionsWithTarget(&storage) };
+        }
     }
 
     /// The app's text, applied unless the user is composing.
@@ -391,6 +405,10 @@ impl Core {
     /// Has the app's text in the control if one waits, right after `edit`. Returns the edit the app has to hear of.
     fn take(&self, edit: Option<EditNumber>) -> Option<EditNumber> {
         let Some(shown) = self.edits.borrow_mut().take() else { return edit };
+        // Undo would bring back a message that is gone, also when the user has emptied the field since.
+        if shown.own.is_some() && self.sent.take() {
+            self.forget_undo();
+        }
         self.show(&shown);
         shown.report
     }
@@ -415,7 +433,8 @@ impl Core {
             return None;
         }
         let caret = self.editor().map(|e| e.selectedRange()).map_or(now.len(), |r| bytes(&now, r.location + r.length));
-        let change = Change::found(edits.text(), &now, caret);
+        let mut change = Change::found(edits.text(), &now, caret);
+        change.back = self.editor().and_then(|e| e.undoManager()).is_some_and(|m| m.isUndoing() || m.isRedoing());
         edits.edit([change])
     }
 
@@ -455,6 +474,7 @@ impl Core {
         self.report(self.typed());
         let submitted = self.edits.borrow_mut().submitted(self.draft.get(), self.pasted.borrow().clone());
         self.cx.send(submitted);
+        self.sent.set(true);
         // What the app gave before that goes in behind it.
         if !self.composing() {
             self.report(self.take(None));
@@ -496,7 +516,7 @@ impl Core {
         self.cx.emit.emit(SelectChanged { index: index as usize });
         let mut edits = self.edits.borrow_mut();
         // The combo box shows the option once this returns.
-        let whole = Change { range: 0..edits.text().len(), text: text.to_string() };
+        let whole = Change { range: 0..edits.text().len(), text: text.to_string(), back: false };
         if let Some(number) = edits.edit([whole]) {
             self.cx.send(edits.report(number));
         }

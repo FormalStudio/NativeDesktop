@@ -403,6 +403,61 @@ pub fn run(rig: &Rig, c: &mut Checks) {
     formats();
     c.check(rig.read(&w, |v| v.late == "AB") && shown() == "AB", &format!("formatted late ({})", shown()));
     app(&|v| v.late.set(""));
+    hears(usize::MAX);
+
+    // Undo does not bring back what was sent, whatever the user did before the app took it.
+    let undo = |redo: bool| {
+        let manager = editor.undoManager().expect("an undo manager");
+        match redo {
+            true if manager.canRedo() => manager.redo(),
+            false if manager.canUndo() => manager.undo(),
+            _ => {}
+        }
+        rig.pump();
+    };
+    type Between<'a> = &'a dyn Fn();
+    let cases: [(&str, Between, &str); 5] = [
+        ("nothing", &|| {}, ""),
+        ("typed", &|| insert(&editor, "x"), "x"),
+        (
+            "deleted",
+            &|| {
+                // SAFETY: selecting has no requirement.
+                unsafe { editor.selectAll(None) };
+                insert(&editor, "");
+            },
+            "",
+        ),
+        ("undone", &|| undo(false), ""),
+        (
+            "undone and redone",
+            &|| {
+                undo(false);
+                undo(true);
+            },
+            "",
+        ),
+    ];
+    for (what, between, left) in cases {
+        insert(&editor, "ab");
+        rig.pump();
+        sends();
+        between();
+        rig.pump();
+        hears(1);
+        takes("ab");
+        c.check(shown() == left, &format!("{what} behind a message ({})", shown()));
+        for redo in [false, false, true, true, false] {
+            undo(redo);
+            c.check(
+                [left, ""].contains(&shown().as_str()),
+                &format!("{what}, then undo or redo ({redo}: {})", shown()),
+            );
+        }
+        hears(usize::MAX);
+        app(&|v| v.late.set(""));
+        hears(usize::MAX);
+    }
 
     // It is as many edits behind as one likes.
     for _ in 0..257 {
