@@ -1,0 +1,53 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast-web/src/window.rs b/crates/nd-gpui/vendor/gpui-fast-web/src/window.rs
+index ddd9095..17b090f 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-web/src/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-web/src/window.rs
+@@ -10,7 +10,7 @@ use std::{cell::Cell, cell::RefCell, rc::Rc};
+ 
+ use gpui::{
+     AnyWindowHandle, Bounds, Capslock, Decorations, DevicePixels, DispatchEventResult,
+-    FrameRequestSource, GpuSpecs, Modifiers, MouseButton, Pixels, PlatformAtlas, PlatformDisplay,
++    FrameRequestSource, GpuSpecs, InputClock, Modifiers, MouseButton, Pixels, PlatformAtlas, PlatformDisplay,
+     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
+     RequestFrameOptions, ResizeEdge, Scene, Size, TextInputConfiguration, TextInputStateChange,
+     WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls,
+@@ -18,6 +18,7 @@ use gpui::{
+ };
+ use gpui_wgpu::{WgpuContext, WgpuRenderer, WgpuSurfaceConfig, wgpu};
+ use wasm_bindgen::prelude::*;
++use web_time::Instant;
+ 
+ #[derive(Default)]
+ pub(crate) struct WebWindowCallbacks {
+@@ -67,6 +68,7 @@ pub(crate) struct WebWindowInner {
+     pub(crate) last_physical_size: Cell<(u32, u32)>,
+     pub(crate) notify_scale: Cell<bool>,
+     pub(crate) is_composing: Cell<bool>,
++    pub(crate) input_clock: RefCell<InputClock>,
+     /// Set while `show_virtual_keyboard` blur/focus-cycles the hidden input.
+     /// The cycle is a keyboard-visibility hint, not a real activity change;
+     /// letting the focus/blur listeners report it would re-enter GPUI
+@@ -221,6 +223,7 @@ impl WebWindow {
+             last_physical_size: Cell::new((0, 0)),
+             notify_scale: Cell::new(false),
+             is_composing: Cell::new(false),
++            input_clock: RefCell::new(InputClock::default()),
+             suppress_focus_status_events: Cell::new(false),
+             gesture_start_visual_viewport_height: Cell::new(0.0),
+             touch_tap_candidate: Cell::new(None),
+@@ -762,6 +765,15 @@ impl PlatformWindow for WebWindow {
+         self.inner.state.borrow().mouse_position
+     }
+ 
++    fn input_made_at(&self) -> Option<Instant> {
++        let mut clock = self.inner.input_clock.borrow_mut();
++        let event = self.inner.browser_window.event();
++        Some(match event.dyn_ref::<web_sys::Event>() {
++            Some(event) => clock.made_at(event.time_stamp() as u64 as u32, Instant::now()),
++            None => clock.made_unstamped(Instant::now()),
++        })
++    }
++
+     fn modifiers(&self) -> Modifiers {
+         self.inner.state.borrow().modifiers
+     }

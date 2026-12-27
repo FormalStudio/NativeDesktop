@@ -263,6 +263,11 @@ impl KeyRouter for AppRouter {
     fn key_down(&self, keystroke: &Keystroke) -> KeyDispatch {
         let Some(host) = self.host.upgrade() else { return KeyDispatch::Unhandled };
         let Ok(mut app) = host.app.try_borrow_mut() else { return KeyDispatch::Unhandled };
+        if matches!(keystroke.key.as_str(), "enter" | "space" | "backspace" | "delete")
+            && host.backend.key_predates(&app.key_nodes(self.window).acting)
+        {
+            return KeyDispatch::Handled;
+        }
         let result = app.dispatch_keystroke(self.window, keystroke);
         // What the key queued (Return's click on the default button, Escape's dismissal) runs
         // now, and a listener's focus move reaches AppKit now, so the next key in the same event

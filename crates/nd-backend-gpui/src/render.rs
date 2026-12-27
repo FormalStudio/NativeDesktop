@@ -62,6 +62,8 @@ pub(crate) struct Tracked {
     ring: Option<Hsla>,
     /// Laid out and not shown (`visibility: Hidden`).
     hidden: bool,
+    /// Its own listeners aside, nd acts on a press on it.
+    acts: bool,
 }
 
 /// Where GPUI laid each node out, before the offsets, scales and scrolling that move what is
@@ -97,6 +99,8 @@ pub(crate) struct Layouts {
     /// The frames of the views the drag last scrolled, until it is known to scroll none. The next
     /// step can be late, and a step can be too short to move what is painted.
     pub drag_scrolls: Vec<(WindowId, Rect)>,
+    /// What the keyboard can act on in each window, as of its last frame.
+    pub key_nodes: HashMap<WindowId, nd_ui::dispatch::KeyNodes>,
     /// A drag runs in the app.
     pub dragging: bool,
     /// A list painted other rows than the drag last looked at.
@@ -289,6 +293,11 @@ impl Layouts {
     }
 }
 
+/// The name `node` has for GPUI's rule on input that waited (`gpui::Window::insert_control`).
+pub(crate) fn control_id(node: NodeId) -> ElementId {
+    ElementId::NamedInteger("nd-node".into(), node.0)
+}
+
 impl Tracked {
     /// Content drawn apart from its parent, which never glides.
     pub(crate) fn new(node: NodeId, inner: AnyElement, backend: &GpuiBackend) -> Self {
@@ -301,6 +310,7 @@ impl Tracked {
             glides: false,
             ring: None,
             hidden: false,
+            acts: false,
         }
     }
 }
@@ -386,7 +396,11 @@ impl gpui::Element for Tracked {
             laid.moved = true;
             window.request_animation_frame();
         }
+        let acts = self.acts || laid.targets.contains_key(&self.node);
         drop(laid);
+        if acts {
+            window.insert_control(control_id(self.node), bounds);
+        }
         match back {
             Some(back) => window.with_element_offset(back, |window| self.inner.prepaint(window, cx)),
             None => self.inner.prepaint(window, cx),
@@ -982,6 +996,13 @@ impl<'a> Build<'a> {
         true
     }
 
+    /// Whether nd acts on a press on `node`, which GPUI does not know of: a gesture, focus.
+    fn acts(&self, id: NodeId, node: &Node) -> bool {
+        !self.ghost
+            && (crate::gestures::presses(node)
+                || self.backend.laid.borrow().key_nodes.values().any(|nodes| nodes.focusable.contains(&id)))
+    }
+
     pub fn node(&self, id: NodeId, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
         let node = &self.nodes[&id];
         let element = self.scoped(node, || self.element(id, node, window, cx));
@@ -1000,6 +1021,7 @@ impl<'a> Build<'a> {
             glides,
             ring,
             hidden,
+            acts: self.acts(id, node),
         }
         .into_any_element();
         let title_row = crate::window_tabs::is_title_row(node) && !self.in_panel.get();

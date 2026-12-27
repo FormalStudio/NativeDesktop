@@ -1154,6 +1154,9 @@ impl Element for InteractiveText {
                 self.text
                     .prepaint(None, inspector_id, bounds, state, window, cx);
                 let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                if self.click_listener.is_some() {
+                    window.insert_element_control(global_id);
+                }
                 (hitbox, interactive_state)
             },
         )

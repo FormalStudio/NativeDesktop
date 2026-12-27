@@ -573,6 +573,8 @@ impl gpui::Element for VirtualList {
         }
 
         let selected: HashSet<RowId> = self.props.selected.iter().copied().collect();
+        let focused = self.focus.focus.is_focused(window);
+        let cursor = self.presenters.borrow().get(&self.node).and_then(|p| p.cursor).filter(|_| focused);
         let files = (self.props.drag_kind.is_some() && !self.props.drag_files.is_empty())
             .then(|| Rc::new(self.props.drag_files.clone()));
         let mut handles = Vec::new();
@@ -606,6 +608,16 @@ impl gpui::Element for VirtualList {
                     None => width - indent,
                 };
                 let row_bounds = Bounds::new(origin, size(px(w), px(h)));
+                let name = ElementId::NamedInteger(format!("nd-row-{}", self.node.0).into(), p.row.0);
+                if cursor == Some(p.row) {
+                    window.insert_key_control(name.clone());
+                }
+                let across = if grid.is_some() {
+                    row_bounds
+                } else {
+                    Bounds { size: size(view.size.width, px(h)), ..row_bounds }
+                };
+                window.insert_control(name, across);
                 self.rows[i].element.prepaint_at(origin, window, cx);
                 let full = Bounds::new(point(view.origin.x, origin.y), size(view.size.width, px(h)));
                 if selected.contains(&p.row) {
@@ -1056,7 +1068,7 @@ impl gpui::Element for VirtualList {
                 window.refresh();
                 return;
             }
-            if let Some((row, _)) = pending {
+            if let Some((row, _)) = pending.filter(|_| !window.input_predates_target()) {
                 pick.click(row, Extend::default(), cx);
             }
             if marquee.is_some() {

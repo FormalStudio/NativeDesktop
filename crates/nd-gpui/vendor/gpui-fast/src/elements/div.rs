@@ -2487,7 +2487,11 @@ impl Interactivity {
                         style.overflow_mask(bounds, window.rem_size()),
                         |window| {
                             let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                                Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                                let hitbox = window.insert_hitbox(bounds, self.hitbox_behavior);
+                                if self.acts_on_presses() {
+                                    window.insert_element_control(global_id);
+                                }
+                                Some(hitbox)
                             } else {
                                 None
                             };
@@ -2503,6 +2507,15 @@ impl Interactivity {
                 })
             },
         )
+    }
+
+    fn acts_on_presses(&self) -> bool {
+        !self.click_listeners.is_empty()
+            || !self.aux_click_listeners.is_empty()
+            || !self.mouse_down_listeners.is_empty()
+            || !self.mouse_up_listeners.is_empty()
+            || !self.drop_listeners.is_empty()
+            || self.drag_listener.is_some()
     }
 
     fn should_insert_hitbox(&self, style: &Style, window: &Window, cx: &App) -> bool {
@@ -3144,7 +3157,8 @@ impl Interactivity {
                     // down event happened on this element. The next key up
                     // event will be mapped to a click event if both of the
                     // following are true:
-                    // - no other key events happen in between
+                    // - no other key events happen in between, but repeats of the same key,
+                    //   which arm nothing: the key may have gone down elsewhere
                     // - the focus generation is the same (implying focus did not move)
                     //
                     // This design avoids an ABA problem that happens if you
@@ -3157,6 +3171,9 @@ impl Interactivity {
                                 let is_activation_key = (stroke.key.eq("enter")
                                     || stroke.key.eq("space"))
                                     && !stroke.modifiers.modified();
+                                if event.is_held && is_activation_key {
+                                    return;
+                                }
                                 *pending_keyboard_down.borrow_mut() =
                                     is_activation_key.then_some(window.focus_generation);
                             }

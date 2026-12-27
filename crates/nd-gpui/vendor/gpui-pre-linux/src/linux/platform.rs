@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     env,
     path::{Path, PathBuf},
     rc::Rc,
@@ -43,7 +43,7 @@ use gpui::{
     WindowButtonLayout, WindowParams, WindowingModes, WindowingRequest,
 };
 #[cfg(any(feature = "wayland", feature = "x11"))]
-use gpui::{Pixels, Point, px};
+use gpui::{InputClock, Pixels, Point, px};
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(crate) const SCROLL_LINES: f32 = 3.0;
@@ -1290,6 +1290,130 @@ pub(super) fn reveal_path_internal(
             }
         })
         .detach();
+}
+
+/// Tells when input was made from the stamps of a display server.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub(crate) struct LinuxInputClock {
+    clock: InputClock,
+    /// Input read now was made after this.
+    unread_since: Rc<Cell<Option<Instant>>>,
+}
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+impl LinuxInputClock {
+    pub(crate) fn new(handle: &LoopHandle<'static, ()>) -> Self {
+        let unread_since = Rc::new(Cell::new(None));
+        let turns = LoopTurns {
+            unread_since: unread_since.clone(),
+            asleep: None,
+            woke: None,
+        };
+        handle
+            .insert_source(turns, |_, _, _| {})
+            .map_err(|error| error.error)
+            .log_err();
+        // Display servers do not say what clock they stamp input with. They use CLOCK_MONOTONIC.
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a valid timespec to write into.
+        let clock = if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } == 0 {
+            let stamp = now.tv_sec as u64 * 1_000 + now.tv_nsec as u64 / 1_000_000;
+            InputClock::guessed(stamp as u32, Instant::now())
+        } else {
+            InputClock::default()
+        };
+        Self {
+            clock,
+            unread_since,
+        }
+    }
+
+    /// Input stamped `stamp` was just read.
+    pub(crate) fn read(&mut self, stamp: u32) {
+        self.clock.made_at(stamp, Instant::now());
+    }
+
+    /// When the input being delivered was made. Tools that make input stamp it with clocks of
+    /// their own, and one that starts again looks like a long wait. No input waits longer than the
+    /// app was away from reading it.
+    pub(crate) fn made(&self) -> Instant {
+        let made = self.clock.made_unstamped(Instant::now());
+        self.unread_since
+            .get()
+            .map_or(made, |unread_since| made.max(unread_since))
+    }
+}
+
+/// Follows the turns of the event loop: it polls for input once in each, before anything runs.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+struct LoopTurns {
+    unread_since: Rc<Cell<Option<Instant>>>,
+    asleep: Option<Instant>,
+    woke: Option<Instant>,
+}
+
+/// A poll that took this long found no input waiting.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+const POLL_SLEPT: Duration = Duration::from_millis(50);
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+impl calloop::EventSource for LoopTurns {
+    type Event = ();
+    type Metadata = ();
+    type Ret = ();
+    type Error = calloop::Error;
+
+    const NEEDS_EXTRA_LIFECYCLE_EVENTS: bool = true;
+
+    fn before_sleep(&mut self) -> calloop::Result<Option<(calloop::Readiness, calloop::Token)>> {
+        self.asleep = Some(Instant::now());
+        Ok(None)
+    }
+
+    fn before_handle_events(&mut self, _: calloop::EventIterator<'_>) {
+        let now = Instant::now();
+        let slept = self
+            .asleep
+            .is_some_and(|asleep| now.duration_since(asleep) >= POLL_SLEPT);
+        let before = self.woke.replace(now);
+        self.unread_since
+            .set(Some(before.filter(|_| !slept).unwrap_or(now)));
+    }
+
+    fn process_events<F>(
+        &mut self,
+        _: calloop::Readiness,
+        _: calloop::Token,
+        _: F,
+    ) -> Result<calloop::PostAction, Self::Error>
+    where
+        F: FnMut(Self::Event, &mut Self::Metadata) -> Self::Ret,
+    {
+        Ok(calloop::PostAction::Continue)
+    }
+
+    fn register(
+        &mut self,
+        _: &mut calloop::Poll,
+        _: &mut calloop::TokenFactory,
+    ) -> calloop::Result<()> {
+        Ok(())
+    }
+
+    fn reregister(
+        &mut self,
+        _: &mut calloop::Poll,
+        _: &mut calloop::TokenFactory,
+    ) -> calloop::Result<()> {
+        Ok(())
+    }
+
+    fn unregister(&mut self, _: &mut calloop::Poll) -> calloop::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]

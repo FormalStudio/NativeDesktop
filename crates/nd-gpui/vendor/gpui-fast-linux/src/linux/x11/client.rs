@@ -57,7 +57,7 @@ use crate::linux::{
     reveal_path_internal,
     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
 };
-use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
+use crate::linux::{LinuxCommon, LinuxInputClock, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
 
 use gpui::{
     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropAction, FileDropEvent,
@@ -228,6 +228,8 @@ pub struct X11ClientState {
     graphical_environment: GraphicalEnvironment,
 
     pub(crate) last_click: Instant,
+    /// When the last input the server put a time on was made.
+    pub(crate) input_clock: LinuxInputClock,
     pub(crate) last_mouse_button: Option<MouseButton>,
     pub(crate) last_location: Point<Pixels>,
     pub(crate) current_count: usize,
@@ -568,6 +570,7 @@ impl X11Connection {
                 loop_handle: handle.clone(),
                 common,
                 last_click: Instant::now(),
+                input_clock: LinuxInputClock::new(&handle),
                 last_mouse_button: None,
                 last_location: Point::new(px(0.0), px(0.0)),
                 current_count: 0,
@@ -949,6 +952,19 @@ impl X11Client {
     }
 
     fn handle_event(&self, event: Event) -> Option<()> {
+        let time = match &event {
+            Event::KeyPress(event) | Event::KeyRelease(event) => event.time,
+            Event::XinputButtonPress(event) | Event::XinputButtonRelease(event) => event.time,
+            Event::XinputMotion(event) => event.time,
+            Event::ClientMessage(event) if event.type_ == self.0.borrow().atoms.XdndDrop => {
+                event.data.as_data32()[2]
+            }
+            _ => x11rb::CURRENT_TIME,
+        };
+        if time != x11rb::CURRENT_TIME {
+            let mut state = self.0.borrow_mut();
+            state.input_clock.read(time);
+        }
         match event {
             Event::UnmapNotify(event) => {
                 let mut state = self.0.borrow_mut();

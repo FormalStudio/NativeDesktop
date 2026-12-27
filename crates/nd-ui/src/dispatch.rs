@@ -9,7 +9,7 @@
 //! `C` is whatever listeners need to mutate (the app context once `nd-ui` core lands).
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use nd_core::NodeId;
@@ -154,6 +154,14 @@ impl<C> Node<C> {
             roles: KeyRoles::default(),
         }
     }
+}
+
+/// What the keyboard can act on in a window.
+#[derive(Clone, Debug, Default)]
+pub struct KeyNodes {
+    pub focusable: HashSet<NodeId>,
+    /// What Return, Space or Delete would act on now: the focused node and the default button.
+    pub acting: Vec<NodeId>,
 }
 
 pub struct DispatchTree<C> {
@@ -507,6 +515,14 @@ impl<C: 'static> DispatchTree<C> {
             self.focused = node;
             self.focus_change = Some(node);
             self.pending.clear();
+        }
+    }
+
+    /// See [`KeyNodes`].
+    pub(crate) fn key_nodes(&self) -> KeyNodes {
+        KeyNodes {
+            focusable: self.nodes.iter().filter(|(_, n)| n.focusable.is_some()).map(|(id, _)| *id).collect(),
+            acting: self.focused.into_iter().chain(self.default_button()).collect(),
         }
     }
 

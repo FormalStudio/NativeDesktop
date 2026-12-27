@@ -624,26 +624,28 @@ impl Inner {
         self.tab_requests(cx);
         let mut pending = self.backend.take_pending().into_iter();
         let (mut carried, mut draws) = (false, false);
-        while let Some((id, event)) = pending.next() {
+        while let Some((id, event, made)) = pending.next() {
             // A drag lands on what the screen shows, which has to be drawn once the pointer is there.
             let lets_go = matches!(&event, gpui::PlatformInput::MouseUp(up) if up.button == gpui::MouseButton::Left);
             if lets_go && carried {
-                self.backend.put_back(std::iter::once((id, event)).chain(pending).collect());
+                self.backend.put_back(std::iter::once((id, event, made)).chain(pending).collect());
                 draws = true;
                 break;
             }
             carried |= matches!(event, gpui::PlatformInput::MouseMove(_));
             if let Some(handle) = self.backend.window_handle(id) {
                 self.budget.borrow_mut().input(Instant::now());
-                let _ = handle.update(cx, |_, window, cx| match event {
-                    // As the platform does: the key goes through dispatch, and text no binding or
-                    // key listener took goes to the focused input handler.
-                    gpui::PlatformInput::KeyDown(down) => {
-                        window.dispatch_keystroke(down.keystroke, cx);
-                    }
-                    event => {
-                        window.dispatch_event(event, cx);
-                    }
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.with_input_made_at(made, |window| match event {
+                        // As the platform does: the key goes through dispatch, and text no binding
+                        // or key listener took goes to the focused input handler.
+                        gpui::PlatformInput::KeyDown(down) => {
+                            window.dispatch_keystroke(down.keystroke, cx);
+                        }
+                        event => {
+                            window.dispatch_event(event, cx);
+                        }
+                    })
                 });
             }
         }
@@ -1551,6 +1553,7 @@ impl Inner {
                         stops: app.focus_order(id).into_iter().collect(),
                     }
                 });
+                self.backend.laid.borrow_mut().key_nodes.insert(id, app.key_nodes(id));
                 (self.backend.take_dirty(), app.needs_frame())
             }
             // An automation job holds the app; draw the tree as it stands and come back.
@@ -1891,9 +1894,13 @@ impl Inner {
                                 g.button(id, button, nd_gesture::PointerPhase::Up, at, modifiers, tree)
                             });
                         } else if event.button == gpui::MouseButton::Left {
-                            inner.gesture_input(id, window, cx, |g, tree| {
-                                g.pointer(id, nd_gesture::PointerPhase::Up, at, modifiers, tree)
-                            });
+                            let lost = window.input_predates_target();
+                            if lost {
+                                inner.backend.defer(|app| app.cancel_drag());
+                            }
+                            let phase =
+                                if lost { nd_gesture::PointerPhase::Cancel } else { nd_gesture::PointerPhase::Up };
+                            inner.gesture_input(id, window, cx, |g, tree| g.pointer(id, phase, at, modifiers, tree));
                             inner.backend.defer(move |app| app.drag_pointer(id, at, true));
                         }
                     });
@@ -1943,6 +1950,7 @@ impl Inner {
             .children(key_tips)
             .children(menu)
             .children(picker)
+            .child(self.backend.name_controls(id))
             .into_any_element()
     }
 
@@ -2170,11 +2178,15 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
         |_, _, _| (),
         move |bounds, (), window, _| {
             let held = backend.clone();
-            window.on_mouse_event(move |event: &gpui::FileDropEvent, phase, _, _| {
+            window.on_mouse_event(move |event: &gpui::FileDropEvent, phase, window, _| {
                 if phase != gpui::DispatchPhase::Capture {
                     return;
                 }
                 match event {
+                    gpui::FileDropEvent::Held { .. } if window.input_predates_target() => {
+                        held.held_at.take();
+                        held.defer(|app| app.forget_awaited_drag());
+                    }
                     gpui::FileDropEvent::LeftOut(count) => held.files_left_out.set(*count),
                     gpui::FileDropEvent::Awaited(None) => held.defer(|app| app.forget_awaited_drag()),
                     gpui::FileDropEvent::Awaited(Some((position, modifiers))) if bounds.contains(position) => {
@@ -2215,10 +2227,11 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                     _ => {}
                 }
             });
-            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, _, cx| {
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
                 if phase != gpui::DispatchPhase::Capture {
                     return;
                 }
+                let lost = window.input_predates_target();
                 if event.button == gpui::MouseButton::Left {
                     backend.drop_released(id, point_of(event.position));
                 }
@@ -2236,6 +2249,11 @@ fn external_drop_listener(id: WindowId, backend: GpuiBackend) -> AnyElement {
                     app.set_drag_modifiers(modifiers);
                     if let Some((w, p, _)) = external.moved {
                         app.drag_moved(w, p);
+                    }
+                    if lost {
+                        app.cancel_drag();
+                        settled.borrow_mut().push((window, false));
+                        return;
                     }
                     if app.drag_released(window, at) || app.drag_refused() {
                         return;

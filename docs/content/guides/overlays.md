@@ -161,6 +161,9 @@ the item once and doesn't confirm the alert that the item opens.
 It works the other way too. The Return, Space, or Escape that closes a menu, alert, picker, or
 palette doesn't reach the field under it until the user lets go and presses it again.
 
+A Return or a click that the user made before an overlay was on screen does nothing in it. See
+[Input that waited](../concepts/actions-and-keys.md#input-that-waited).
+
 In an alert, Return presses the first plain button, or Cancel when the only other choice is
 destructive. When every button is destructive, it presses nothing. To give Return to a destructive
 button, name it with `.default_button(index)`.

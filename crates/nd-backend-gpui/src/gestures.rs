@@ -110,6 +110,17 @@ fn gestures_of(node: &Node) -> Option<&GestureSet> {
     node.props.downcast_ref::<DivProps>().map(|d| &d.gestures).filter(|g| !g.is_empty())
 }
 
+/// Whether a press on `node` does something of its own.
+pub(crate) fn presses(node: &Node) -> bool {
+    let div = node.props.downcast_ref::<DivProps>();
+    gestures_of(node).is_some_and(|g| g.has_pointer() || g.middle_click || g.force_click)
+        || div.is_some_and(|d| {
+            let menu =
+                d.scope.as_ref().and_then(|s| s.get::<nd_components::SubtreeScope>()).is_some_and(|s| s.context_menu);
+            menu || d.active.is_some() || !d.files_out.is_empty()
+        })
+}
+
 /// Whether nd moves what `node` scrolls: a scroll view or a list, not a widget with an offset of
 /// its own.
 pub(crate) fn scrolls_itself(node: &Node) -> bool {

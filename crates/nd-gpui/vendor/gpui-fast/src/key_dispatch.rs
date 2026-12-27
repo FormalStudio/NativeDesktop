@@ -562,6 +562,10 @@ impl DispatchTree {
         self.focusable_node_ids.get(&target).copied()
     }
 
+    pub fn focus_ids(&self) -> impl Iterator<Item = FocusId> {
+        self.focusable_node_ids.keys().copied()
+    }
+
     pub fn root_node_id(&self) -> DispatchNodeId {
         debug_assert!(!self.nodes.is_empty());
         DispatchNodeId(0)

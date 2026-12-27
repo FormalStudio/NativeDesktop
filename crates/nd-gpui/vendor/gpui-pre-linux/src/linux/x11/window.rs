@@ -31,6 +31,7 @@ use x11rb::{
 
 use std::{
     cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc, sync::Arc,
+    time::Instant,
 };
 
 use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES};
@@ -1555,6 +1556,12 @@ impl PlatformWindow for X11Window {
                 px(reply.win_y as f32 / scale_factor),
             )
         })
+    }
+
+    fn input_made_at(&self) -> Option<Instant> {
+        let client = self.0.state.borrow().client.0.upgrade()?;
+        let made = client.borrow().input_clock.made();
+        Some(made)
     }
 
     fn modifiers(&self) -> Modifiers {

@@ -57,6 +57,25 @@ impl Render for Touched {
     }
 }
 
+/// Another screen, whose button is another one. The user taps while it is drawn for the first time.
+struct Next(Touched, Option<Compositor>);
+
+impl Render for Next {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if let Some(compositor) = self.1.take() {
+            tap(&compositor, 510);
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        let touched = self.0.clone();
+        div().id("next").size_full().on_click(move |_, _, _| touched.0.borrow_mut().clicks += 1)
+    }
+}
+
+fn tap(compositor: &Compositor, serial: u32) {
+    compositor.finger(Finger::Down(serial, 20., 20.));
+    compositor.finger(Finger::Up(serial + 1));
+}
+
 impl Touched {
     fn clicks(&self) -> usize {
         self.0.borrow().clicks
@@ -126,6 +145,29 @@ fn a_finger_taps_scrolls_and_gives_its_serial_to_a_grab() {
         open(cx, WindowKind::AnchoredPopup(popup), size(px(50.), px(50.)), Touched::default());
         until(cx, "a popup grabs with it", || compositor.grabs() == [520, 530]).await;
         assert_eq!(touched.0.borrow().presses[1..], [point(px(20.), px(20.)), point(px(250.), px(20.))]);
+    });
+}
+
+/// The app is busy while the finger taps, and what it draws then is not what was tapped.
+#[test]
+fn a_tap_made_while_the_app_was_busy_is_not_for_what_it_drew_since() {
+    app("a_tap_made_while_the_app_was_busy_is_not_for_what_it_drew_since", async |compositor, cx| {
+        let (touched, window) = window(&compositor, cx).await;
+        tap(&compositor, 500);
+        until(cx, "a tap clicks", || touched.clicks() == 1).await;
+
+        let next = Next(Touched::default(), Some(compositor.clone()));
+        let shown = next.0.clone();
+        window.update(cx, |_, window, cx| window.replace_root(cx, |_, _| next)).expect("the window is open");
+        sleep(cx, Duration::from_millis(900)).await;
+        assert_eq!((touched.clicks(), shown.clicks()), (1, 0), "the tap was made before this was on screen");
+        tap(&compositor, 520);
+        until(cx, "a tap made since clicks", || shown.clicks() == 1).await;
+
+        // Its stamps say it waited since before the screen was drawn, but the app was not busy.
+        compositor.set_back_clock(Duration::from_secs(5));
+        tap(&compositor, 530);
+        until(cx, "a tap stamped by another clock clicks", || shown.clicks() == 2).await;
     });
 }
 

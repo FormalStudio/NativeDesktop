@@ -1354,6 +1354,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn appearance(&self) -> WindowAppearance;
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
     fn mouse_position(&self) -> Point<Pixels>;
+    /// When the input being delivered to [`Self::on_input`]'s callback was made, on the platform's
+    /// own word. `None` where it does not say: GPUI then takes it as made when it was read.
+    fn input_made_at(&self) -> Option<Instant> {
+        None
+    }
     fn modifiers(&self) -> Modifiers;
     fn capslock(&self) -> Capslock;
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler);

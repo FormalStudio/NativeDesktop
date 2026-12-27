@@ -1,0 +1,357 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Sun, 27 Dec 2026 02:02:35 +0000
+Subject: [PATCH 098/101] gpui_linux: say when input was made
+
+---
+ crates/gpui_linux/src/linux/platform.rs       | 128 +++++++++++++++++-
+ crates/gpui_linux/src/linux/wayland/client.rs |  24 +++-
+ crates/gpui_linux/src/linux/wayland/window.rs |   6 +
+ crates/gpui_linux/src/linux/x11/client.rs     |  18 ++-
+ crates/gpui_linux/src/linux/x11/window.rs     |   7 +
+ 5 files changed, 173 insertions(+), 10 deletions(-)
+
+diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
+index 3b8ef10bd7..9f18d5e8a1 100644
+--- a/crates/gpui_linux/src/linux/platform.rs
++++ b/crates/gpui_linux/src/linux/platform.rs
+@@ -1,5 +1,5 @@
+ use std::{
+-    cell::RefCell,
++    cell::{Cell, RefCell},
+     env,
+     path::{Path, PathBuf},
+     rc::Rc,
+@@ -43,7 +43,7 @@ use gpui::{
+     WindowButtonLayout, WindowParams, WindowingModes, WindowingRequest,
+ };
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+-use gpui::{Pixels, Point, px};
++use gpui::{InputClock, Pixels, Point, px};
+ 
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(crate) const SCROLL_LINES: f32 = 3.0;
+@@ -1292,6 +1292,130 @@ pub(super) fn reveal_path_internal(
+         .detach();
+ }
+ 
++/// Tells when input was made from the stamps of a display server.
++#[cfg(any(feature = "wayland", feature = "x11"))]
++pub(crate) struct LinuxInputClock {
++    clock: InputClock,
++    /// Input read now was made after this.
++    unread_since: Rc<Cell<Option<Instant>>>,
++}
++
++#[cfg(any(feature = "wayland", feature = "x11"))]
++impl LinuxInputClock {
++    pub(crate) fn new(handle: &LoopHandle<'static, ()>) -> Self {
++        let unread_since = Rc::new(Cell::new(None));
++        let turns = LoopTurns {
++            unread_since: unread_since.clone(),
++            asleep: None,
++            woke: None,
++        };
++        handle
++            .insert_source(turns, |_, _, _| {})
++            .map_err(|error| error.error)
++            .log_err();
++        // Display servers do not say what clock they stamp input with. They use CLOCK_MONOTONIC.
++        let mut now = libc::timespec {
++            tv_sec: 0,
++            tv_nsec: 0,
++        };
++        // SAFETY: `now` is a valid timespec to write into.
++        let clock = if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } == 0 {
++            let stamp = now.tv_sec as u64 * 1_000 + now.tv_nsec as u64 / 1_000_000;
++            InputClock::guessed(stamp as u32, Instant::now())
++        } else {
++            InputClock::default()
++        };
++        Self {
++            clock,
++            unread_since,
++        }
++    }
++
++    /// Input stamped `stamp` was just read.
++    pub(crate) fn read(&mut self, stamp: u32) {
++        self.clock.made_at(stamp, Instant::now());
++    }
++
++    /// When the input being delivered was made. Tools that make input stamp it with clocks of
++    /// their own, and one that starts again looks like a long wait. No input waits longer than the
++    /// app was away from reading it.
++    pub(crate) fn made(&self) -> Instant {
++        let made = self.clock.made_unstamped(Instant::now());
++        self.unread_since
++            .get()
++            .map_or(made, |unread_since| made.max(unread_since))
++    }
++}
++
++/// Follows the turns of the event loop: it polls for input once in each, before anything runs.
++#[cfg(any(feature = "wayland", feature = "x11"))]
++struct LoopTurns {
++    unread_since: Rc<Cell<Option<Instant>>>,
++    asleep: Option<Instant>,
++    woke: Option<Instant>,
++}
++
++/// A poll that took this long found no input waiting.
++#[cfg(any(feature = "wayland", feature = "x11"))]
++const POLL_SLEPT: Duration = Duration::from_millis(50);
++
++#[cfg(any(feature = "wayland", feature = "x11"))]
++impl calloop::EventSource for LoopTurns {
++    type Event = ();
++    type Metadata = ();
++    type Ret = ();
++    type Error = calloop::Error;
++
++    const NEEDS_EXTRA_LIFECYCLE_EVENTS: bool = true;
++
++    fn before_sleep(&mut self) -> calloop::Result<Option<(calloop::Readiness, calloop::Token)>> {
++        self.asleep = Some(Instant::now());
++        Ok(None)
++    }
++
++    fn before_handle_events(&mut self, _: calloop::EventIterator<'_>) {
++        let now = Instant::now();
++        let slept = self
++            .asleep
++            .is_some_and(|asleep| now.duration_since(asleep) >= POLL_SLEPT);
++        let before = self.woke.replace(now);
++        self.unread_since
++            .set(Some(before.filter(|_| !slept).unwrap_or(now)));
++    }
++
++    fn process_events<F>(
++        &mut self,
++        _: calloop::Readiness,
++        _: calloop::Token,
++        _: F,
++    ) -> Result<calloop::PostAction, Self::Error>
++    where
++        F: FnMut(Self::Event, &mut Self::Metadata) -> Self::Ret,
++    {
++        Ok(calloop::PostAction::Continue)
++    }
++
++    fn register(
++        &mut self,
++        _: &mut calloop::Poll,
++        _: &mut calloop::TokenFactory,
++    ) -> calloop::Result<()> {
++        Ok(())
++    }
++
++    fn reregister(
++        &mut self,
++        _: &mut calloop::Poll,
++        _: &mut calloop::TokenFactory,
++    ) -> calloop::Result<()> {
++        Ok(())
++    }
++
++    fn unregister(&mut self, _: &mut calloop::Poll) -> calloop::Result<()> {
++        Ok(())
++    }
++}
++
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(super) fn is_within_click_distance(a: Point<Pixels>, b: Point<Pixels>) -> bool {
+     let diff = a - b;
+diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
+index 28275b8745..651e051102 100644
+--- a/crates/gpui_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_linux/src/linux/wayland/client.rs
+@@ -98,7 +98,7 @@ use super::{
+ };
+ 
+ use crate::linux::{
+-    DOUBLE_CLICK_INTERVAL, Deadline, LinuxCommon, LinuxKeyboardLayout, SCROLL_LINES,
++    DOUBLE_CLICK_INTERVAL, Deadline, LinuxCommon, LinuxInputClock, LinuxKeyboardLayout, SCROLL_LINES,
+     capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state, is_within_click_distance,
+     keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
+     open_uri_internal, read_fd_until, reveal_path_internal,
+@@ -427,6 +427,8 @@ pub(crate) struct WaylandClientState {
+     /// Newest last. An app can still be reading an earlier one's files when the next starts.
+     external_drags: Vec<ExternalDrag>,
+     click: ClickState,
++    /// When the last input the compositor put a time on was made.
++    pub(super) input_clock: LinuxInputClock,
+     repeat: KeyRepeat,
+     pub modifiers: Modifiers,
+     pub capslock: Capslock,
+@@ -1775,6 +1777,7 @@ impl WaylandConnection {
+                 last_location: Point::default(),
+                 current_count: 0,
+             },
++            input_clock: LinuxInputClock::new(&handle),
+             repeat: KeyRepeat {
+                 characters_per_second: 16,
+                 delay: Duration::from_millis(500),
+@@ -3115,8 +3118,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
+                 serial,
+                 key,
+                 state: WEnum::Value(key_state),
+-                ..
++                time,
+             } => {
++                state.input_clock.read(time);
+                 if key_state == wl_keyboard::KeyState::Pressed {
+                     let focused_surface = state
+                         .keyboard_focused_window
+@@ -3620,8 +3624,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+             wl_pointer::Event::Motion {
+                 surface_x,
+                 surface_y,
+-                ..
++                time,
+             } => {
++                state.input_clock.read(time);
+                 if state.frame_under_pointer.is_some() {
+                     let position = point(px(surface_x as f32), px(surface_y as f32));
+                     state.mouse_location = Some(position);
+@@ -3684,6 +3689,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+                 state: WEnum::Value(button_state),
+                 time,
+             } => {
++                state.input_clock.read(time);
+                 // Record presses only. Requests referencing this serial (popup grabs,
+                 // interactive moves) are declined when given a release serial.
+                 if button_state == wl_pointer::ButtonState::Pressed {
+@@ -3887,8 +3893,9 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
+                 id,
+                 x,
+                 y,
+-                ..
++                time,
+             } => {
++                state.input_clock.read(time);
+                 let position = point(px(x as f32), px(y as f32));
+                 let window = get_window(&mut state, &surface.id());
+                 state.serial_tracker.update_with_focused_surface(
+@@ -3918,7 +3925,8 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
+                 this.end_composition();
+                 window.handle_input(input);
+             }
+-            wl_touch::Event::Motion { id, x, y, .. } => {
++            wl_touch::Event::Motion { id, x, y, time } => {
++                state.input_clock.read(time);
+                 let Some(touch) = state.touches.get_mut(&id) else {
+                     return;
+                 };
+@@ -3927,7 +3935,8 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
+                 drop(state);
+                 window.handle_input(input);
+             }
+-            wl_touch::Event::Up { id, .. } => {
++            wl_touch::Event::Up { id, time, .. } => {
++                state.input_clock.read(time);
+                 let Some(touch) = state.touches.remove(&id) else {
+                     return;
+                 };
+@@ -4405,7 +4414,8 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
+                     }
+                 }
+             }
+-            wl_data_device::Event::Motion { x, y, .. } => {
++            wl_data_device::Event::Motion { x, y, time } => {
++                state.input_clock.read(time);
+                 let input = state.drag.handle_motion(Point::new(x.into(), y.into()));
+                 drop(state);
+                 if let Some((drag_window, input)) = input {
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+index 7d452865ab..66930b9e30 100644
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -2575,6 +2575,12 @@ impl PlatformWindow for WaylandWindow {
+             .unwrap_or_default()
+     }
+ 
++    fn input_made_at(&self) -> Option<Instant> {
++        let client = self.borrow().client.get_client();
++        let made = client.borrow().input_clock.made();
++        Some(made)
++    }
++
+     fn modifiers(&self) -> Modifiers {
+         self.borrow().client.get_client().borrow().modifiers
+     }
+diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
+index ebfb2929a7..f793055072 100644
+--- a/crates/gpui_linux/src/linux/x11/client.rs
++++ b/crates/gpui_linux/src/linux/x11/client.rs
+@@ -56,7 +56,7 @@ use crate::linux::{
+     reveal_path_internal,
+     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
+ };
+-use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
++use crate::linux::{LinuxCommon, LinuxInputClock, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
+ 
+ use gpui::{
+     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropAction, FileDropEvent,
+@@ -227,6 +227,8 @@ pub struct X11ClientState {
+     graphical_environment: GraphicalEnvironment,
+ 
+     pub(crate) last_click: Instant,
++    /// When the last input the server put a time on was made.
++    pub(crate) input_clock: LinuxInputClock,
+     pub(crate) last_mouse_button: Option<MouseButton>,
+     pub(crate) last_location: Point<Pixels>,
+     pub(crate) current_count: usize,
+@@ -567,6 +569,7 @@ impl X11Connection {
+                 loop_handle: handle.clone(),
+                 common,
+                 last_click: Instant::now(),
++                input_clock: LinuxInputClock::new(&handle),
+                 last_mouse_button: None,
+                 last_location: Point::new(px(0.0), px(0.0)),
+                 current_count: 0,
+@@ -944,6 +947,19 @@ impl X11Client {
+     }
+ 
+     fn handle_event(&self, event: Event) -> Option<()> {
++        let time = match &event {
++            Event::KeyPress(event) | Event::KeyRelease(event) => event.time,
++            Event::XinputButtonPress(event) | Event::XinputButtonRelease(event) => event.time,
++            Event::XinputMotion(event) => event.time,
++            Event::ClientMessage(event) if event.type_ == self.0.borrow().atoms.XdndDrop => {
++                event.data.as_data32()[2]
++            }
++            _ => x11rb::CURRENT_TIME,
++        };
++        if time != x11rb::CURRENT_TIME {
++            let mut state = self.0.borrow_mut();
++            state.input_clock.read(time);
++        }
+         match event {
+             Event::UnmapNotify(event) => {
+                 let mut state = self.0.borrow_mut();
+diff --git a/crates/gpui_linux/src/linux/x11/window.rs b/crates/gpui_linux/src/linux/x11/window.rs
+index 2697a383bc..d85c5d7c07 100644
+--- a/crates/gpui_linux/src/linux/x11/window.rs
++++ b/crates/gpui_linux/src/linux/x11/window.rs
+@@ -31,6 +31,7 @@ use x11rb::{
+ 
+ use std::{
+     cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc, sync::Arc,
++    time::Instant,
+ };
+ 
+ use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES};
+@@ -1557,6 +1558,12 @@ impl PlatformWindow for X11Window {
+         })
+     }
+ 
++    fn input_made_at(&self) -> Option<Instant> {
++        let client = self.0.state.borrow().client.0.upgrade()?;
++        let made = client.borrow().input_clock.made();
++        Some(made)
++    }
++
+     fn modifiers(&self) -> Modifiers {
+         self.0
+             .state

@@ -5,6 +5,12 @@ and the one it moves to.
 
 ## Unreleased
 
+- A click, tap, Return, Space or Delete acts only on what was on screen when it was made. Input that
+  waited while the app was busy no longer clicks a button, submits a field, answers an alert or runs
+  a menu item that was drawn since, and a drag let go before its target was drawn is cancelled. Text
+  typed ahead into a focused field still arrives
+  (`docs/content/concepts/actions-and-keys.md`, "Input that waited").
+- A key held down while the focus moves no longer clicks what got the focus.
 - On Wayland, nd's own text fields, text areas and combo boxes delete what an input method takes back
   (`delete_surrounding_text`): Backspace in Dwerg's emoji picker, or a word that an input method
   replaces, as one step to undo. Web pages and terminals ignore it. What a dead key shows stays when

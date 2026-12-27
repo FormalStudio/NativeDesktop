@@ -827,6 +827,14 @@ impl App {
         self.windows.get(&window)?.tree.as_ref()?.dispatch.focused()
     }
 
+    /// What the keyboard can act on in the window.
+    pub fn key_nodes(&self, window: WindowId) -> crate::dispatch::KeyNodes {
+        self.windows
+            .get(&window)
+            .and_then(|w| w.tree.as_ref())
+            .map_or_else(Default::default, |t| t.dispatch.key_nodes())
+    }
+
     /// The window's Tab stops in traversal order.
     pub fn focus_order(&self, window: WindowId) -> Vec<NodeId> {
         self.windows.get(&window).and_then(|w| w.tree.as_ref()).map_or_else(Vec::new, |t| t.dispatch.focus_order())

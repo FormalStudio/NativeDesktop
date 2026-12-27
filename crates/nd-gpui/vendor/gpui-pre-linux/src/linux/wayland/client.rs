@@ -98,7 +98,7 @@ use super::{
 };
 
 use crate::linux::{
-    DOUBLE_CLICK_INTERVAL, Deadline, LinuxCommon, LinuxKeyboardLayout, SCROLL_LINES,
+    DOUBLE_CLICK_INTERVAL, Deadline, LinuxCommon, LinuxInputClock, LinuxKeyboardLayout, SCROLL_LINES,
     capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state, is_within_click_distance,
     keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
     open_uri_internal, read_fd_until, reveal_path_internal,
@@ -427,6 +427,8 @@ pub(crate) struct WaylandClientState {
     /// Newest last. An app can still be reading an earlier one's files when the next starts.
     external_drags: Vec<ExternalDrag>,
     click: ClickState,
+    /// When the last input the compositor put a time on was made.
+    pub(super) input_clock: LinuxInputClock,
     repeat: KeyRepeat,
     pub modifiers: Modifiers,
     pub capslock: Capslock,
@@ -1775,6 +1777,7 @@ impl WaylandConnection {
                 last_location: Point::default(),
                 current_count: 0,
             },
+            input_clock: LinuxInputClock::new(&handle),
             repeat: KeyRepeat {
                 characters_per_second: 16,
                 delay: Duration::from_millis(500),
@@ -3115,8 +3118,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 serial,
                 key,
                 state: WEnum::Value(key_state),
-                ..
+                time,
             } => {
+                state.input_clock.read(time);
                 if key_state == wl_keyboard::KeyState::Pressed {
                     let focused_surface = state
                         .keyboard_focused_window
@@ -3620,8 +3624,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
             wl_pointer::Event::Motion {
                 surface_x,
                 surface_y,
-                ..
+                time,
             } => {
+                state.input_clock.read(time);
                 if state.frame_under_pointer.is_some() {
                     let position = point(px(surface_x as f32), px(surface_y as f32));
                     state.mouse_location = Some(position);
@@ -3684,6 +3689,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 state: WEnum::Value(button_state),
                 time,
             } => {
+                state.input_clock.read(time);
                 // Record presses only. Requests referencing this serial (popup grabs,
                 // interactive moves) are declined when given a release serial.
                 if button_state == wl_pointer::ButtonState::Pressed {
@@ -3887,8 +3893,9 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                 id,
                 x,
                 y,
-                ..
+                time,
             } => {
+                state.input_clock.read(time);
                 let position = point(px(x as f32), px(y as f32));
                 let window = get_window(&mut state, &surface.id());
                 state.serial_tracker.update_with_focused_surface(
@@ -3918,7 +3925,8 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                 this.end_composition();
                 window.handle_input(input);
             }
-            wl_touch::Event::Motion { id, x, y, .. } => {
+            wl_touch::Event::Motion { id, x, y, time } => {
+                state.input_clock.read(time);
                 let Some(touch) = state.touches.get_mut(&id) else {
                     return;
                 };
@@ -3927,7 +3935,8 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                 drop(state);
                 window.handle_input(input);
             }
-            wl_touch::Event::Up { id, .. } => {
+            wl_touch::Event::Up { id, time, .. } => {
+                state.input_clock.read(time);
                 let Some(touch) = state.touches.remove(&id) else {
                     return;
                 };
@@ -4405,7 +4414,8 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     }
                 }
             }
-            wl_data_device::Event::Motion { x, y, .. } => {
+            wl_data_device::Event::Motion { x, y, time } => {
+                state.input_clock.read(time);
                 let input = state.drag.handle_motion(Point::new(x.into(), y.into()));
                 drop(state);
                 if let Some((drag_window, input)) = input {

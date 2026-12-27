@@ -2334,6 +2334,12 @@ impl PlatformWindow for WaylandWindow {
             .unwrap_or_default()
     }
 
+    fn input_made_at(&self) -> Option<Instant> {
+        let client = self.borrow().client.get_client();
+        let made = client.borrow().input_clock.made();
+        Some(made)
+    }
+
     fn modifiers(&self) -> Modifiers {
         self.borrow().client.get_client().borrow().modifiers
     }

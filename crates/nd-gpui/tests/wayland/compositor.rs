@@ -171,6 +171,15 @@ struct State {
     drag: Option<Drag>,
     /// Control is held.
     control: bool,
+    /// When the clock that stamps fingers started, and what it is behind.
+    clock: Option<(Instant, Duration)>,
+}
+
+impl State {
+    fn stamp(&mut self) -> u32 {
+        let (started, behind) = *self.clock.get_or_insert_with(|| (Instant::now(), Duration::ZERO));
+        started.elapsed().saturating_sub(behind).as_millis() as u32
+    }
 }
 
 /// Files another app drags over the newest toplevel.
@@ -485,9 +494,18 @@ impl Compositor {
         rx
     }
 
+    /// The stamps of fingers go on from `behind` before the last one, as those of another tool do.
+    pub fn set_back_clock(&self, behind: Duration) {
+        self.command(move |state| {
+            state.stamp();
+            state.clock.as_mut().expect("a clock").1 += behind;
+        });
+    }
+
     /// Does something with a finger on the newest toplevel. Its id is that of the finger before.
     pub fn finger(&self, does: Finger) {
         self.command(move |state| {
+            let time = state.stamp();
             let toplevel = state.toplevels.last().expect("a toplevel").0.data::<WlSurface>().expect("its surface");
             state.down = match does {
                 Finger::Down(serial, ..) | Finger::DownOnChild(serial, ..) => Some(serial),
@@ -496,13 +514,13 @@ impl Compositor {
             };
             for touch in &state.touches {
                 match does {
-                    Finger::Down(serial, x, y) => touch.down(serial, 0, toplevel, 0, x, y),
+                    Finger::Down(serial, x, y) => touch.down(serial, time, toplevel, 0, x, y),
                     Finger::DownOnChild(serial, at, x, y) => {
                         let child = state.children.iter().find(|child| child.2 == at).expect("a subsurface there");
-                        touch.down(serial, 0, &child.0, 0, x, y);
+                        touch.down(serial, time, &child.0, 0, x, y);
                     }
-                    Finger::Motion(x, y) => touch.motion(0, 0, x, y),
-                    Finger::Up(serial) => touch.up(serial, 0, 0),
+                    Finger::Motion(x, y) => touch.motion(time, 0, x, y),
+                    Finger::Up(serial) => touch.up(serial, time, 0),
                     Finger::Cancel => touch.cancel(),
                 }
                 touch.frame();

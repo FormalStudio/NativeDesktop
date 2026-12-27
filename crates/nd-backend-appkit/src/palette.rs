@@ -761,7 +761,10 @@ impl Palette {
         // Becoming first responder selects the field's whole text: a seeded present wants that.
         panel.makeFirstResponder(Some(&field));
         for event in self.release_typing() {
-            panel.sendEvent(&event);
+            // Text goes on into the field. Return would run a row nobody has seen.
+            if !crate::input_age::is_return(&event) {
+                panel.sendEvent(&event);
+            }
         }
     }
 

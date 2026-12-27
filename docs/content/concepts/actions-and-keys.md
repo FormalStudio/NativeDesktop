@@ -78,6 +78,24 @@ responder, and it tells AppKit which view to make first responder.
 A key binding gets the first turn, before the focused text control sees the keystroke, so a
 shortcut works while a text field has focus.
 
+## Input that waited
+
+A click, tap, Return, Space or Delete acts only on what was on screen when the user made it. While an
+app is busy, the system keeps the input that arrives. When the app gets to it after it has drawn a
+new screen, a click does nothing on a button that wasn't there yet, and a Return doesn't submit a
+field that got the focus since. A drag that was let go before its target was on screen is cancelled.
+
+This needs nothing from the app. nd reads the time that the system gives each event and compares it
+with the time a control first reached the screen. A control is the same one for as long as it has the
+same id, so give the buttons of two screens different ids. Text goes on as before: what the user types
+into a field that has the focus arrives in it, however late, and so does the Return after it.
+
+A key that is held down belongs to what had the focus when it went down. Its repeats and its release
+don't press anything that gets the focus later.
+
+nd also dates the input that a test or `nd` posts. Wait until the new screen is drawn before you click
+on it.
+
 ## Test it
 
 Dispatch runs the same code on the test backend, so a tier 1 test can call

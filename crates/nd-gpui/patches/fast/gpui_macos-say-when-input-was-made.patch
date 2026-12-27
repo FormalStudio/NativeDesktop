@@ -1,0 +1,99 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast-macos/src/window.rs b/crates/nd-gpui/vendor/gpui-fast-macos/src/window.rs
+index 1230c5e..6c8dac5 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-macos/src/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-macos/src/window.rs
+@@ -71,7 +71,7 @@ use std::{
+         Arc, Once,
+         atomic::{AtomicBool, Ordering},
+     },
+-    time::Duration,
++    time::{Duration, Instant},
+ };
+ 
+ pub(crate) const WINDOW_STATE_IVAR: &CStr = c"windowState";
+@@ -650,6 +650,9 @@ enum FrameSource {
+     DisplayLink(Option<WindowFrameSource>),
+ }
+ 
++/// In seconds. An event that says it waited longer is on a clock of its own.
++const LONGEST_INPUT_WAIT: f64 = 60.0;
++
+ pub(crate) struct MacWindowState {
+     handle: AnyWindowHandle,
+     foreground_executor: ForegroundExecutor,
+@@ -665,6 +668,8 @@ pub(crate) struct MacWindowState {
+     pub(crate) renderer: renderer::Renderer,
+     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+     pub(crate) event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
++    /// When the event being delivered was made.
++    input_made_at: Option<Instant>,
+     activate_callback: Option<Box<dyn FnMut(bool)>>,
+     visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
+     // `None` until a callback is registered, so notifications during
+@@ -1134,6 +1139,7 @@ impl MacWindow {
+                 renderer,
+                 request_frame_callback: None,
+                 event_callback: None,
++                input_made_at: None,
+                 activate_callback: None,
+                 visibility_callback: None,
+                 last_visibility: None,
+@@ -1700,6 +1706,10 @@ impl PlatformWindow for MacWindow {
+         convert_mouse_position(position, self.content_size().height)
+     }
+ 
++    fn input_made_at(&self) -> Option<Instant> {
++        self.0.lock().input_made_at
++    }
++
+     fn modifiers(&self) -> Modifiers {
+         unsafe {
+             let modifiers: NSEventModifierFlags = msg_send![class!(NSEvent), modifierFlags];
+@@ -2723,11 +2733,33 @@ unsafe fn is_ime_input_source_active() -> bool {
+     }
+ }
+ 
+-extern "C" fn handle_key_event(
++/// Runs `deliver` with `native_event` as the input being delivered.
++fn with_input_made_at<R>(
+     this: &AnyObject,
+     native_event: *mut AnyObject,
+-    key_equivalent: bool,
+-) -> Bool {
++    deliver: impl FnOnce() -> R,
++) -> R {
++    // Both count the seconds since the system started. A made event can say any time, 0 above all.
++    let stamp: f64 = unsafe { msg_send![native_event, timestamp] };
++    let waited = NSProcessInfo::processInfo().systemUptime() - stamp;
++    let made = (0.0..LONGEST_INPUT_WAIT)
++        .contains(&waited)
++        .then(|| Instant::now().checked_sub(Duration::from_secs_f64(waited)))
++        .flatten();
++    let state = unsafe { get_window_state(this) };
++    let outer = mem::replace(&mut state.lock().input_made_at, made);
++    let result = deliver();
++    state.lock().input_made_at = outer;
++    result
++}
++
++fn handle_key_event(this: &AnyObject, native_event: *mut AnyObject, key_equivalent: bool) -> Bool {
++    with_input_made_at(this, native_event, || {
++        deliver_key_event(this, native_event, key_equivalent)
++    })
++}
++
++fn deliver_key_event(this: &AnyObject, native_event: *mut AnyObject, key_equivalent: bool) -> Bool {
+     let window_state = unsafe { get_window_state(this) };
+     let mut lock = window_state.as_ref().lock();
+ 
+@@ -2877,6 +2909,10 @@ extern "C" fn handle_key_event(
+ }
+ 
+ pub(crate) extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut AnyObject) {
++    with_input_made_at(this, native_event, || deliver_view_event(this, native_event));
++}
++
++fn deliver_view_event(this: &AnyObject, native_event: *mut AnyObject) {
+     let window_state = unsafe { get_window_state(this) };
+     let weak_window_state = Rc::downgrade(&window_state);
+     let mut lock = window_state.as_ref().lock();

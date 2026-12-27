@@ -80,6 +80,10 @@ name = "overlays"
 harness = false
 
 [[test]]
+name = "input_age"
+harness = false
+
+[[test]]
 name = "popover_menu"
 harness = false
 

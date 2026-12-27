@@ -30,6 +30,7 @@ use crate::{
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
+use crate::{KeyUpEvent, LongPressEvent, MouseDownEvent, Shown};
 use anyhow::{Context as _, Result, anyhow};
 use collections::{FxHashMap, FxHashSet};
 use derive_more::{Deref, DerefMut};
@@ -919,6 +920,16 @@ pub struct Hitbox {
     pub content_mask: ContentMask<Pixels>,
     /// Flags that specify hitbox behavior.
     pub behavior: HitboxBehavior,
+    /// What a press on the hitbox acts on.
+    pub(crate) control: Option<Control>,
+}
+
+/// Something input can act on, under a name that stays the same from frame to frame.
+#[derive(Clone, Debug)]
+pub(crate) struct Control {
+    id: GlobalElementId,
+    /// It takes the keys that activate, without having the focus or a place of its own.
+    takes_keys: bool,
 }
 
 impl Hitbox {
@@ -1342,6 +1353,18 @@ pub struct Window {
     /// The pointer is outside the window, and `mouse_position` is where it left.
     pointer_left: bool,
     mouse_hit_test: HitTest,
+    /// When the input being dispatched was made, where that is known.
+    input_made_at: Option<Instant>,
+    /// The input being dispatched was made before what it lands on was on screen.
+    input_predates_target: bool,
+    shown_controls: Shown<GlobalElementId>,
+    shown_focus: Shown<FocusId>,
+    /// The button whose press was dropped, until its release.
+    dropped_press: Option<MouseButton>,
+    /// The activating key held down.
+    activation_key: Option<ActivationKey>,
+    /// When the touch being recognized began.
+    touch_made_at: Option<Instant>,
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
@@ -1712,6 +1735,14 @@ fn default_bounds(display_id: Option<DisplayId>, cx: &mut App) -> WindowBounds {
         (false, false) => display_bounds.origin,
     };
     window_bounds_ctor(Bounds::new(final_origin, base_size))
+}
+
+/// A press of a key that activates what has the focus.
+struct ActivationKey {
+    key: String,
+    /// The focus generation it went down in, or `None` when the press was dropped.
+    focus: Option<u64>,
+    made: Instant,
 }
 
 /// Whether `event` is a key going down that was already down.
@@ -2349,7 +2380,12 @@ impl Window {
             let mut cx = cx.to_async();
             Box::new(move |event| {
                 handle
-                    .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
+                    .update(&mut cx, |_, window, cx| {
+                        let made = window.platform_window.input_made_at();
+                        window.with_input_made_at(made.unwrap_or_else(Instant::now), |window| {
+                            window.dispatch_event(event, cx)
+                        })
+                    })
                     .with_context(|| {
                         format!("dispatching input for window {:?}", handle.window_id())
                     })
@@ -2496,6 +2532,13 @@ impl Window {
             mouse_position,
             pointer_left: false,
             mouse_hit_test: HitTest::default(),
+            input_made_at: None,
+            input_predates_target: false,
+            shown_controls: Shown::default(),
+            shown_focus: Shown::default(),
+            dropped_press: None,
+            activation_key: None,
+            touch_made_at: None,
             modifiers,
             capslock,
             scale_factor,
@@ -4047,6 +4090,11 @@ impl Window {
             self.refresh();
         }
         self.needs_present.set(true);
+        // A test window has no screen: what it drew is what its user sees.
+        #[cfg(any(test, feature = "test-support"))]
+        if self.platform_window.as_test().is_some() {
+            self.frame_reached_screen();
+        }
 
         #[cfg(feature = "profiler")]
         {
@@ -4099,8 +4147,24 @@ impl Window {
             self.active.get(),
             !self.next_frame_callbacks.borrow().is_empty(),
         );
-        self.needs_present.set(false);
+        if self.needs_present.replace(false) {
+            self.frame_reached_screen();
+        }
         profiling::finish_frame!();
+    }
+
+    fn frame_reached_screen(&mut self) {
+        let at = Instant::now();
+        let frame = &self.rendered_frame;
+        self.shown_controls.frame(
+            frame.hitboxes.iter().filter_map(|hitbox| {
+                let control = hitbox.control.as_ref()?;
+                let visible = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+                (control.takes_keys || !visible.is_empty()).then(|| control.id.clone())
+            }),
+            at,
+        );
+        self.shown_focus.frame(frame.dispatch_tree.focus_ids(), at);
     }
 
     /// Presents the most recently drawn frame if it hasn't been presented yet.
@@ -6020,6 +6084,7 @@ impl Window {
             bounds,
             content_mask,
             behavior,
+            control: None,
         };
         let transform = self.element_transform;
         let hitbox = Hitbox {
@@ -6031,6 +6096,42 @@ impl Window {
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
+    }
+
+    /// Names something a press at `bounds` can act on, for what handles presses by itself instead
+    /// of through an element with listeners. `id` is its name in the whole window, wherever it is
+    /// drawn. A press made before the frame that first showed it is dropped.
+    ///
+    /// This method should only be called as part of the prepaint phase of element drawing.
+    pub fn insert_control(&mut self, id: impl Into<ElementId>, bounds: Bounds<Pixels>) {
+        let id = GlobalElementId::new(&[id.into()]);
+        self.insert_hitbox(bounds, HitboxBehavior::Normal);
+        self.name_last_hitbox(id, false);
+    }
+
+    /// Names something that takes Return, Space or Delete without having the focus, such as an open
+    /// menu or a default button. `id` is its name in the whole window, as in
+    /// [`Self::insert_control`]. Such a key made before the frame that first showed it is dropped.
+    ///
+    /// This method should only be called as part of the prepaint phase of element drawing.
+    pub fn insert_key_control(&mut self, id: impl Into<ElementId>) {
+        let id = GlobalElementId::new(&[id.into()]);
+        self.insert_hitbox(Bounds::default(), HitboxBehavior::Normal);
+        self.name_last_hitbox(id, true);
+    }
+
+    /// [`Self::insert_control`] for the element being prepainted, on the hitbox it just inserted.
+    pub(crate) fn insert_element_control(&mut self, id: Option<&GlobalElementId>) {
+        let id = id
+            .cloned()
+            .unwrap_or_else(|| self.element_id_stack.global_id());
+        self.name_last_hitbox(id, false);
+    }
+
+    fn name_last_hitbox(&mut self, id: GlobalElementId, takes_keys: bool) {
+        if let Some(hitbox) = self.next_frame.hitboxes.last_mut() {
+            hitbox.control = Some(Control { id, takes_keys });
+        }
     }
 
     /// Set a hitbox which will act as a control area of the platform window.
@@ -6333,6 +6434,83 @@ impl Window {
                     .join(" ")
             })
             .unwrap_or_else(|| action.name().to_string())
+    }
+
+    /// Dispatches input made at `made` in `f`. A press, or a Return, Space or Delete, that was made
+    /// before what it lands on was on screen then acts on nothing. Input dispatched outside this
+    /// has no age, and none of it is dropped for one.
+    pub fn with_input_made_at<R>(&mut self, made: Instant, f: impl FnOnce(&mut Self) -> R) -> R {
+        let outer = self.input_made_at.replace(made);
+        let result = f(self);
+        self.input_made_at = outer;
+        result
+    }
+
+    /// Whether the release being dispatched was made before what is under it was on screen. Nothing
+    /// is hovered then, so no element takes it, and a drag it ends lands nowhere.
+    pub fn input_predates_target(&self) -> bool {
+        self.input_predates_target
+    }
+
+    /// Whether the pointer is over a control that was not on screen at `made`.
+    fn pointer_predates_target(&self, made: Instant) -> bool {
+        let frame = &self.rendered_frame;
+        let under = self.pointer_hit_test(frame);
+        let under = &under.ids[..under.hover_hitbox_count];
+        !under.is_empty()
+            && frame.hitboxes.iter().any(|hitbox| {
+                hitbox.control.as_ref().is_some_and(|control| {
+                    under.contains(&hitbox.id) && self.shown_controls.predates(&control.id, made)
+                })
+            })
+    }
+
+    /// Whether `key` acts on what has the focus, where it is not text for it.
+    fn key_activates(&self, key: &str) -> bool {
+        match key {
+            "enter" | "kp_enter" => true,
+            "space" | "backspace" | "delete" => self.focused_text_input.is_none(),
+            _ => false,
+        }
+    }
+
+    /// Whether `event` may act. An activating key acts only on what was on screen when it was made.
+    /// Its repeats act only where it went down: with the same focus, on what was on screen then.
+    fn admits_key(&mut self, event: &KeyDownEvent) -> bool {
+        let key = &event.keystroke.key;
+        if !self.key_activates(key) {
+            return true;
+        }
+        let mut made = self.input_made_at;
+        if event.is_held
+            && let Some(down) = self.activation_key.as_ref().filter(|down| down.key == *key)
+        {
+            if down.focus != Some(self.focus_generation) {
+                return false;
+            }
+            made = Some(down.made);
+        }
+        let frame = &self.rendered_frame;
+        let stale = made.is_some_and(|made| {
+            self.focus.is_some_and(|focus| {
+                frame.dispatch_tree.focusable_node_id(focus).is_some()
+                    && self.shown_focus.predates(&focus, made)
+            }) || frame
+                .hitboxes
+                .iter()
+                .filter_map(|hitbox| hitbox.control.as_ref())
+                .any(|control| {
+                    control.takes_keys && self.shown_controls.predates(&control.id, made)
+                })
+        });
+        if !event.is_held {
+            self.activation_key = Some(ActivationKey {
+                key: key.clone(),
+                focus: (!stale).then_some(self.focus_generation),
+                made: made.unwrap_or_else(Instant::now),
+            });
+        }
+        !stale
     }
 
     /// Dispatch a mouse, keyboard, or touch event on the window.
@@ -6644,6 +6822,9 @@ impl Window {
         if !self.touch_prediction_enabled {
             event.predicted_position = None;
         }
+        if event.phase == crate::TouchPhase::Started {
+            self.touch_made_at = self.input_made_at;
+        }
         let recognized_gestures = self.touch_gestures.handle_event(&event);
         if event.phase == crate::TouchPhase::Started
             && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
@@ -6689,7 +6870,10 @@ impl Window {
             RecognizedTouchGesture::Tap { down, up } => {
                 self.mouse_position = up.position;
                 cx.propagate_event = true;
+                // A tap is known only once the finger is up.
+                let up_made_at = mem::replace(&mut self.input_made_at, self.touch_made_at);
                 self.dispatch_mouse_event(&down, cx);
+                self.input_made_at = up_made_at;
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&up, cx);
             }
@@ -6717,7 +6901,9 @@ impl Window {
                     long_press.phase,
                     crate::TouchPhase::Ended | crate::TouchPhase::Cancelled
                 );
+                let made_at = mem::replace(&mut self.input_made_at, self.touch_made_at);
                 self.dispatch_mouse_event(&long_press, cx);
+                self.input_made_at = made_at;
                 if started {
                     let claimed = self.default_prevented;
                     self.touch_gestures.resolve_long_press(claimed);
@@ -6783,6 +6969,42 @@ impl Window {
     }
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
+        let press = event.downcast_ref::<MouseDownEvent>().map(|e| e.button);
+        let release = event.downcast_ref::<MouseUpEvent>().map(|e| e.button);
+        let held = matches!(
+            event.downcast_ref::<FileDropEvent>(),
+            Some(FileDropEvent::Held { .. })
+        );
+        let long_press = event
+            .downcast_ref::<LongPressEvent>()
+            .is_some_and(|e| e.phase == crate::TouchPhase::Started);
+        let mut predates = false;
+        if press.is_some() || release.is_some() || held || long_press {
+            predates = self
+                .input_made_at
+                .is_some_and(|made| self.pointer_predates_target(made));
+        }
+        if press.is_some() {
+            self.dropped_press = press.filter(|_| predates);
+        }
+        if (predates && (press.is_some() || long_press))
+            || (release.is_some() && self.dropped_press.take_if(|b| Some(*b) == release).is_some())
+        {
+            cx.propagate_event = false;
+            return;
+        }
+        if !predates {
+            return self.dispatch_admitted_mouse_event(event, cx);
+        }
+        // Whatever the button was held for ends, over nothing.
+        let left = mem::replace(&mut self.pointer_left, true);
+        self.input_predates_target = true;
+        self.dispatch_admitted_mouse_event(event, cx);
+        self.input_predates_target = false;
+        self.pointer_left = left;
+    }
+
+    fn dispatch_admitted_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
         let hit_test = self.pointer_hit_test(&self.rendered_frame);
         if hit_test != self.mouse_hit_test {
             self.mouse_hit_test = hit_test;
@@ -6864,6 +7086,18 @@ impl Window {
     fn dispatch_key_event(&mut self, event: &dyn Any, cx: &mut App) {
         if self.invalidator.is_dirty() {
             self.draw(cx).clear(cx);
+        }
+
+        if let Some(key_down) = event.downcast_ref::<KeyDownEvent>()
+            && !self.admits_key(key_down)
+        {
+            cx.propagate_event = false;
+            self.default_prevented = true;
+            return;
+        }
+        if let Some(key_up) = event.downcast_ref::<KeyUpEvent>() {
+            self.activation_key
+                .take_if(|down| down.key == key_up.keystroke.key);
         }
 
         let node_id = self.focus_node_id_in_rendered_frame(self.focus);

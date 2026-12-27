@@ -60,6 +60,9 @@ pub type FileDropListener = Rc<dyn Fn(WindowId, Vec<std::path::PathBuf>, (f32, f
 /// Told when the app gains (`true`) or loses its last active window.
 pub type ActivationListener = Rc<dyn Fn(bool)>;
 
+/// Synthetic input for a window, and when it was posted.
+pub(crate) type Posted = (WindowId, gpui::PlatformInput, nd_core::time::Instant);
+
 pub(crate) struct State {
     pub nodes: HashMap<NodeId, Node>,
     pub windows: HashMap<WindowId, WindowRecord>,
@@ -72,7 +75,7 @@ pub(crate) struct State {
     pub initial_smoothing: Option<gpui::FontSmoothing>,
     pub wake: Option<Wake>,
     /// Synthetic input waiting for the host's next pump, which dispatches it with the app free.
-    pending: Vec<(WindowId, gpui::PlatformInput)>,
+    pending: Vec<Posted>,
     /// Each window's open drawn context menu.
     pub menus: HashMap<WindowId, crate::overlay::MenuOverlay>,
     /// Windows whose keyboard asked for the menu about to open: it opens on its first item.
@@ -574,6 +577,7 @@ impl GpuiBackend {
         let handle = state.windows.remove(&window).and_then(|w| w.handle);
         state.dirty.remove(&window);
         state.paints.remove(&window);
+        self.laid.borrow_mut().key_nodes.remove(&window);
         let Some(handle) = handle else { return };
         if state.windows.values().any(|w| w.handle == Some(handle)) {
             drop(state);
@@ -590,13 +594,13 @@ impl GpuiBackend {
     }
 
     /// Puts back input for the next pump, ahead of what came since.
-    pub(crate) fn put_back(&self, mut events: Vec<(WindowId, gpui::PlatformInput)>) {
+    pub(crate) fn put_back(&self, mut events: Vec<Posted>) {
         let mut state = self.state.borrow_mut();
         events.append(&mut state.pending);
         state.pending = events;
     }
 
-    pub(crate) fn take_pending(&self) -> Vec<(WindowId, gpui::PlatformInput)> {
+    pub(crate) fn take_pending(&self) -> Vec<Posted> {
         std::mem::take(&mut self.state.borrow_mut().pending)
     }
 
@@ -1218,7 +1222,7 @@ impl Backend for GpuiBackend {
                     return Err(ActionError::WindowGone);
                 }
                 let notched = cfg!(target_os = "linux") && state.theme.window_theme(window).preset == Preset::Adwaita;
-                state.pending.push((window, crate::input::wheel(at, *dx, *dy, notched)));
+                state.pending.push((window, crate::input::wheel(at, *dx, *dy, notched), nd_core::time::Instant::now()));
             }
             _ => return Err(ActionError::Unsupported(format!("{action:?} on {kind:?}"))),
         }
@@ -1233,7 +1237,8 @@ impl Backend for GpuiBackend {
         if state.windows.get(&window).and_then(|r| r.handle).is_none() {
             return Err(ActionError::WindowGone);
         }
-        state.pending.extend(crate::input::platform_inputs(input).into_iter().map(|e| (window, e)));
+        let made = nd_core::time::Instant::now();
+        state.pending.extend(crate::input::platform_inputs(input).into_iter().map(|e| (window, e, made)));
         Ok(())
     }
 

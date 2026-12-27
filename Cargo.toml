@@ -87,8 +87,12 @@ gpui-fast = { path = "crates/nd-gpui/vendor/gpui-fast" }
 gpui-pre-apple = { path = "crates/nd-gpui/vendor/gpui-pre-apple" }
 gpui-pre-linux = { path = "crates/nd-gpui/vendor/gpui-pre-linux" }
 gpui-fast-linux = { path = "crates/nd-gpui/vendor/gpui-fast-linux" }
+gpui-pre-macos = { path = "crates/nd-gpui/vendor/gpui-pre-macos" }
+gpui-pre-web = { path = "crates/nd-gpui/vendor/gpui-pre-web" }
 gpui-pre-wgpu = { path = "crates/nd-gpui/vendor/gpui-pre-wgpu" }
 gpui-fast-wgpu = { path = "crates/nd-gpui/vendor/gpui-fast-wgpu" }
 gpui-pre-windows = { path = "crates/nd-gpui/vendor/gpui-pre-windows" }
+gpui-fast-macos = { path = "crates/nd-gpui/vendor/gpui-fast-macos" }
+gpui-fast-web = { path = "crates/nd-gpui/vendor/gpui-fast-web" }
 gpui-fast-windows = { path = "crates/nd-gpui/vendor/gpui-fast-windows" }
 # gpui-fork: end

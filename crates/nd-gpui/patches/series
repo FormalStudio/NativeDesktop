@@ -82,3 +82,8 @@
 0090-gpui-darken-linux-outlines.patch
 0091-gpui-blend-clearstem-masks.patch
 0096-gpui_linux-draw-a-role-first-at-the-scale-of-its-surf.patch
+0097-gpui-act-only-on-what-was-on-screen-when-the-input-w.patch
+0098-gpui_linux-say-when-input-was-made.patch
+0099-gpui_windows-say-when-input-was-made.patch
+0100-gpui_macos-say-when-input-was-made.patch
+0101-gpui_web-say-when-input-was-made.patch

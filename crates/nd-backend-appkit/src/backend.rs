@@ -227,6 +227,7 @@ struct State {
     rich_text: HashMap<NodeId, Props>,
     /// The app's resolved themes, for custom widgets that draw their own content.
     registry: Option<ThemeRegistry>,
+    input_age: Rc<crate::input_age::InputAge>,
     weak: Weak<RefCell<State>>,
 }
 
@@ -295,10 +296,66 @@ impl AppKitBackend {
                 scrolls: HashMap::new(),
                 rich_text: HashMap::new(),
                 registry: None,
+                input_age: Rc::default(),
                 weak: weak.clone(),
             })
         });
+        let age = state.borrow().input_age.clone();
+        age.watch(Self::upgrade(&state));
         Self(state)
+    }
+
+    fn upgrade(state: &Rc<RefCell<State>>) -> impl Fn() -> Option<Self> + 'static {
+        let weak = Rc::downgrade(state);
+        move || weak.upgrade().map(Self)
+    }
+
+    /// The innermost node whose view is `view` or holds it, but a window's root.
+    pub(crate) fn node_around(&self, view: &NSView) -> Option<NodeId> {
+        let state = self.0.try_borrow().ok()?;
+        let mut at = Some(view.retain());
+        while let Some(view) = at {
+            let held = |n: &Native| n.view().is_some_and(|v| std::ptr::eq(v, &*view));
+            if let Some((id, native)) = state.nodes.iter().find(|(_, n)| held(n)) {
+                return (!matches!(native, Native::Root(_))).then_some(*id);
+            }
+            at = unsafe { view.superview() };
+        }
+        None
+    }
+
+    /// The nodes under the pointer that a press acts on.
+    pub(crate) fn pressed_nodes(&self, event: &objc2_app_kit::NSEvent) -> Vec<NodeId> {
+        let Ok(state) = self.0.try_borrow() else { return Vec::new() };
+        // Of the frame view, whose superview is the window's coordinates.
+        let frame = event.window(state.mtm).and_then(|w| w.contentView()).and_then(|v| unsafe { v.superview() });
+        let mut at = frame.and_then(|frame| frame.hitTest(event.locationInWindow()));
+        let mut around = Vec::new();
+        while let Some(view) = at {
+            at = unsafe { view.superview() };
+            around.push(view);
+        }
+        let under = |v: &NSView| around.iter().any(|a| std::ptr::eq(&**a, v));
+        let acts = |id: &NodeId, native: &Native| match native {
+            Native::Layer(view) => view.acts_on_presses() || state.row_tags.contains_key(id),
+            Native::Button(_)
+            | Native::ToolbarItem(_)
+            | Native::ToolbarTab(_)
+            | Native::Control(_)
+            | Native::SourceTree(_)
+            | Native::Palette(_)
+            | Native::Banner(_) => true,
+            _ => false,
+        };
+        let pressed = state.nodes.iter().filter(|(id, n)| acts(id, n) && n.view().is_some_and(under));
+        pressed.map(|(id, _)| *id).collect()
+    }
+
+    /// Whether the activating key being dispatched went down before one of `nodes` was on screen.
+    pub(crate) fn key_predates(&self, nodes: &[NodeId]) -> bool {
+        self.0.try_borrow().is_ok_and(|state| {
+            nodes.iter().any(|node| state.nodes.contains_key(node) && state.input_age.key_predates(node))
+        })
     }
 
     /// Runs `callback` on the main run loop turn after a native callback queued an event.
@@ -1735,6 +1792,7 @@ impl Backend for AppKitBackend {
     fn commit(&mut self, window: WindowId) {
         let mut state = self.0.borrow_mut();
         assert_eq!(state.open, Some(window), "commit closes the open transaction");
+        state.input_age.committed(state.nodes.keys().copied().collect());
         state.rebuild_toolbars();
         state.rebuild_forms();
         state.commit_lists(window);

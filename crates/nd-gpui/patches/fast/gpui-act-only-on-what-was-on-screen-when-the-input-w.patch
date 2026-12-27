@@ -1,0 +1,900 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs b/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs
+index fd732ef..dacd762 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/elements/div.rs
+@@ -2487,7 +2487,11 @@ impl Interactivity {
+                         style.overflow_mask(bounds, window.rem_size()),
+                         |window| {
+                             let hitbox = if self.should_insert_hitbox(&style, window, cx) {
+-                                Some(window.insert_hitbox(bounds, self.hitbox_behavior))
++                                let hitbox = window.insert_hitbox(bounds, self.hitbox_behavior);
++                                if self.acts_on_presses() {
++                                    window.insert_element_control(global_id);
++                                }
++                                Some(hitbox)
+                             } else {
+                                 None
+                             };
+@@ -2505,6 +2509,15 @@ impl Interactivity {
+         )
+     }
+ 
++    fn acts_on_presses(&self) -> bool {
++        !self.click_listeners.is_empty()
++            || !self.aux_click_listeners.is_empty()
++            || !self.mouse_down_listeners.is_empty()
++            || !self.mouse_up_listeners.is_empty()
++            || !self.drop_listeners.is_empty()
++            || self.drag_listener.is_some()
++    }
++
+     fn should_insert_hitbox(&self, style: &Style, window: &Window, cx: &App) -> bool {
+         self.hitbox_behavior != HitboxBehavior::Normal
+             || self.window_control.is_some()
+@@ -3144,7 +3157,8 @@ impl Interactivity {
+                     // down event happened on this element. The next key up
+                     // event will be mapped to a click event if both of the
+                     // following are true:
+-                    // - no other key events happen in between
++                    // - no other key events happen in between, but repeats of the same key,
++                    //   which arm nothing: the key may have gone down elsewhere
+                     // - the focus generation is the same (implying focus did not move)
+                     //
+                     // This design avoids an ABA problem that happens if you
+@@ -3157,6 +3171,9 @@ impl Interactivity {
+                                 let is_activation_key = (stroke.key.eq("enter")
+                                     || stroke.key.eq("space"))
+                                     && !stroke.modifiers.modified();
++                                if event.is_held && is_activation_key {
++                                    return;
++                                }
+                                 *pending_keyboard_down.borrow_mut() =
+                                     is_activation_key.then_some(window.focus_generation);
+                             }
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/elements/text.rs b/crates/nd-gpui/vendor/gpui-fast/src/elements/text.rs
+index 920ef05..28b1de9 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/elements/text.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/elements/text.rs
+@@ -1000,6 +1000,9 @@ impl Element for InteractiveText {
+                 self.text
+                     .prepaint(None, inspector_id, bounds, state, window, cx);
+                 let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
++                if self.click_listener.is_some() {
++                    window.insert_element_control(global_id);
++                }
+                 crate::fast::interactive_text::insert_clickable_hitboxes(
+                     &mut self.fast_clickable_hitboxes,
+                     self.text.layout(),
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/fast/layers/input.rs b/crates/nd-gpui/vendor/gpui-fast/src/fast/layers/input.rs
+index d6abc0d..b6cc8b6 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/fast/layers/input.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/fast/layers/input.rs
+@@ -109,6 +109,7 @@ impl LayerInput {
+                 .intersect(&viewport),
+             },
+             behavior: hitbox.behavior,
++            control: hitbox.control.clone(),
+         })
+     }
+ }
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/gpui.rs b/crates/nd-gpui/vendor/gpui-fast/src/gpui.rs
+index 8f70bca..d4962ab 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/gpui.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/gpui.rs
+@@ -42,6 +42,7 @@ mod geometry;
+ mod gestures;
+ mod global;
+ mod input;
++mod input_age;
+ mod inspector;
+ mod interactive;
+ mod key_dispatch;
+@@ -144,6 +145,7 @@ pub use gpui_macros::{
+ pub use gpui_shared_string::*;
+ pub use gpui_util::arc_cow::ArcCow;
+ pub use input::*;
++pub use input_age::*;
+ pub use inspector::*;
+ pub use interactive::*;
+ pub use keymap::*;
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/input_age.rs b/crates/nd-gpui/vendor/gpui-fast/src/input_age.rs
+new file mode 100644
+index 0000000..76f82b1
+--- /dev/null
++++ b/crates/nd-gpui/vendor/gpui-fast/src/input_age.rs
+@@ -0,0 +1,405 @@
++//! When input was made, against what was on screen then. An input that waited while the app was
++//! busy is delivered after the frame that replaced what the user saw, and must not act on it.
++
++use collections::FxHashMap;
++use scheduler::Instant;
++use std::{hash::Hash, time::Duration};
++
++/// Past this, a stamp is on another clock than the ones before it (a tool that makes input can put
++/// any number in), not old.
++const LONGEST_WAIT_MS: u32 = 60_000;
++
++/// How long the least offset seen holds before it is looked for again, for a display server whose
++/// clock runs at another rate than this machine's.
++const CALIBRATION: Duration = Duration::from_secs(600);
++
++/// How long after the first stamp the guess at the clock's base stands in for measurement: enough
++/// for input that waited for the first screen, which has nothing else to be measured against.
++const GUESS_HOLDS: Duration = Duration::from_secs(1);
++
++/// Reads the millisecond stamps a display server puts on input, whose base it does not say.
++///
++/// Input is never received before it is made. So the least distance seen between a stamp and its
++/// receipt is the distance of input that did not wait, and what an event has over it is how long
++/// that event waited.
++#[derive(Default)]
++pub struct InputClock {
++    epoch: Option<Instant>,
++    guess: Option<u32>,
++    first: Option<Instant>,
++    /// The least offset since `since`, and that of the span before.
++    least: Option<u32>,
++    before: Option<u32>,
++    since: Option<Instant>,
++    /// The last stamped event: when it was received, and how long it had waited.
++    last: Option<(Instant, Duration)>,
++}
++
++impl InputClock {
++    /// A clock that at `at` most likely says `stamp`.
++    pub fn guessed(stamp: u32, at: Instant) -> Self {
++        Self {
++            epoch: Some(at),
++            guess: Some(0u32.wrapping_sub(stamp)),
++            ..Self::default()
++        }
++    }
++
++    /// When the event stamped `stamp` and received at `received` was made.
++    pub fn made_at(&mut self, stamp: u32, received: Instant) -> Instant {
++        let epoch = *self.epoch.get_or_insert(received);
++        let offset =
++            (received.saturating_duration_since(epoch).as_millis() as u32).wrapping_sub(stamp);
++        let first = *self.first.get_or_insert(received);
++        if received.saturating_duration_since(first) > GUESS_HOLDS {
++            self.guess = None;
++        }
++        if self
++            .since
++            .is_none_or(|since| received.saturating_duration_since(since) > CALIBRATION)
++        {
++            self.since = Some(received);
++            self.before = self.least.take().or(self.before);
++        }
++        // Offsets wrap as the stamps do, so only their distance orders them.
++        let over = |least: u32| offset.wrapping_sub(least) as i32;
++        let is_other_clock = |known: u32| over(known).unsigned_abs() > LONGEST_WAIT_MS;
++        self.guess = self.guess.filter(|guess| !is_other_clock(*guess));
++        if [self.least, self.before]
++            .into_iter()
++            .flatten()
++            .any(is_other_clock)
++        {
++            self.least = None;
++            self.before = None;
++        }
++        if self.least.is_none_or(|least| over(least) < 0) {
++            self.least = Some(offset);
++        }
++        let waited = [self.least, self.before, self.guess]
++            .into_iter()
++            .flatten()
++            .map(over)
++            .max()
++            .unwrap_or_default();
++        let waited = Duration::from_millis(waited.max(0) as u64);
++        self.last = Some((received, waited));
++        received.checked_sub(waited).unwrap_or(received)
++    }
++
++    /// When an event without a stamp, received at `received`, was made: it is taken to have waited
++    /// as long as the last stamped one, less the time since that was received.
++    pub fn made_unstamped(&self, received: Instant) -> Instant {
++        let waited = self.last.map_or(Duration::ZERO, |(at, waited)| {
++            waited.saturating_sub(received.saturating_duration_since(at))
++        });
++        received.checked_sub(waited).unwrap_or(received)
++    }
++}
++
++/// Since when each control has been on screen without a break. The one rule for input that waited:
++/// it acts only on a control that was on screen when it was made.
++pub struct Shown<K> {
++    since: FxHashMap<K, (Instant, u64)>,
++    frame: u64,
++}
++
++impl<K> Default for Shown<K> {
++    fn default() -> Self {
++        Self {
++            since: FxHashMap::default(),
++            frame: 0,
++        }
++    }
++}
++
++impl<K: Eq + Hash> Shown<K> {
++    /// A frame with `controls` on it reached the screen at `at`.
++    pub fn frame(&mut self, controls: impl IntoIterator<Item = K>, at: Instant) {
++        self.frame += 1;
++        for control in controls {
++            self.since.entry(control).or_insert((at, 0)).1 = self.frame;
++        }
++        self.since.retain(|_, (_, frame)| *frame == self.frame);
++    }
++
++    /// Whether input made at `made` came before `control` was on screen.
++    pub fn predates(&self, control: &K, made: Instant) -> bool {
++        self.since.get(control).is_none_or(|(since, _)| made < *since)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::{
++        Context, Entity, FocusHandle, InputEvent as _, InteractiveElement as _, IntoElement,
++        KeyDownEvent, KeyUpEvent, Keystroke, MouseDownEvent, MouseUpEvent, ParentElement as _,
++        PlatformInput, Render, StatefulInteractiveElement as _, Styled as _, TestAppContext,
++        TouchEvent, TouchId, TouchPhase, VisualTestContext, Window, div, point, px,
++    };
++    use std::{cell::RefCell, rc::Rc};
++
++    #[test]
++    fn input_waited_for_what_its_stamp_has_over_the_least_offset() {
++        let start = Instant::now();
++        let at = |ms| start + Duration::from_millis(ms);
++        // The stamps wrap on the way.
++        let base = u32::MAX - 1_000;
++        let stamp = |ms: u32| base.wrapping_add(ms);
++        let mut clock = InputClock::default();
++        // The first has nothing to be measured against, and waited 40 ms itself.
++        assert_eq!(clock.made_at(stamp(0), at(40)), at(40));
++        assert_eq!(clock.made_at(stamp(100), at(102)), at(102));
++        assert_eq!(clock.made_at(stamp(1_200), at(2_052)), at(1_202));
++        assert_eq!(clock.made_unstamped(at(2_052)), at(1_202));
++        assert_eq!(clock.made_unstamped(at(2_152)), at(1_402));
++        assert_eq!(clock.made_unstamped(at(4_000)), at(4_000));
++        assert_eq!(clock.made_at(stamp(5_000), at(5_002)), at(5_002));
++    }
++
++    #[test]
++    fn the_first_input_is_measured_against_the_guess() {
++        let start = Instant::now();
++        let at = |ms| start + Duration::from_millis(ms);
++        let mut clock = InputClock::guessed(5_000, start);
++        assert_eq!(clock.made_at(5_100, at(950)), at(100));
++        assert_eq!(clock.made_at(5_700, at(951)), at(700));
++        assert_eq!(clock.made_at(7_000, at(2_001)), at(2_001));
++        // A clock that is behind the guess is measured once the guess has had its time.
++        let mut clock = InputClock::guessed(5_000, start);
++        assert_eq!(clock.made_at(1_000, at(0)), at(0) - Duration::from_secs(4));
++        assert_eq!(clock.made_at(2_500, at(1_500)), at(1_500));
++        // One on another base is not measured against it at all.
++        let mut clock = InputClock::guessed(5_000, start);
++        assert_eq!(clock.made_at(900_000, at(10)), at(10));
++    }
++
++    #[test]
++    fn input_stamped_by_another_clock_did_not_wait() {
++        let start = Instant::now();
++        let at = |ms| start + Duration::from_millis(ms);
++        let mut clock = InputClock::default();
++        for round in 0..3 {
++            let now = 10_000 * round;
++            assert_eq!(clock.made_at(7_000_000 + now as u32, at(now)), at(now));
++            assert_eq!(clock.made_at(0, at(now + 10)), at(now + 10));
++        }
++        let now = 40_000;
++        assert_eq!(clock.made_at(7_000_000 + now as u32, at(now)), at(now));
++        assert_eq!(
++            clock.made_at(7_000_100 + now as u32, at(now + 700)),
++            at(now + 100)
++        );
++    }
++
++    #[test]
++    fn a_clock_that_drifts_is_measured_again() {
++        let start = Instant::now();
++        let mut clock = InputClock::default();
++        // Half a millisecond a second slow, over two hours.
++        for second in (0..7_200u64).step_by(30) {
++            let received = start + Duration::from_secs(second);
++            let stamp = (second * 1_000 - second / 2) as u32;
++            let made = clock.made_at(stamp, received);
++            assert!(received - made <= Duration::from_millis(700));
++        }
++    }
++
++    #[test]
++    fn a_control_is_on_screen_from_its_first_frame_until_one_goes_without() {
++        let start = Instant::now();
++        let at = |ms| start + Duration::from_millis(ms);
++        let mut shown = Shown::default();
++        shown.frame(["a"], at(10));
++        shown.frame(["a", "b"], at(20));
++        assert!(!shown.predates(&"a", at(10)));
++        assert!(shown.predates(&"a", at(9)));
++        assert!(shown.predates(&"b", at(19)));
++        assert!(shown.predates(&"c", at(30)));
++        shown.frame(["b"], at(30));
++        shown.frame(["a", "b"], at(40));
++        assert!(shown.predates(&"a", at(35)));
++        assert!(!shown.predates(&"b", at(35)));
++    }
++
++    /// A screen of one button. Screen 1 comes where screen 0 was, and its button takes the focus.
++    struct Screens {
++        screen: usize,
++        focus: [FocusHandle; 2],
++        clicks: Rc<RefCell<Vec<usize>>>,
++    }
++
++    impl Render for Screens {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            let (screen, clicks) = (self.screen, self.clicks.clone());
++            div().size_full().child(
++                div()
++                    .id(("button", screen))
++                    .size(px(50.))
++                    .track_focus(&self.focus[screen])
++                    .on_click(move |_, _, _| clicks.borrow_mut().push(screen)),
++            )
++        }
++    }
++
++    fn screens(
++        cx: &mut TestAppContext,
++    ) -> (
++        Entity<Screens>,
++        Rc<RefCell<Vec<usize>>>,
++        &mut VisualTestContext,
++    ) {
++        let clicks = Rc::new(RefCell::new(Vec::new()));
++        let (view, cx) = cx.add_window_view(|window, cx| {
++            let focus = [cx.focus_handle(), cx.focus_handle()];
++            window.focus(&focus[0], cx);
++            Screens {
++                screen: 0,
++                focus,
++                clicks: clicks.clone(),
++            }
++        });
++        cx.run_until_parked();
++        (view, clicks, cx)
++    }
++
++    fn show(view: &Entity<Screens>, screen: usize, cx: &mut VisualTestContext) {
++        view.update_in(cx, |view, window, cx| {
++            view.screen = screen;
++            window.focus(&view.focus[screen], cx);
++            cx.notify();
++        });
++        cx.run_until_parked();
++    }
++
++    fn send(events: Vec<PlatformInput>, made: Instant, cx: &mut VisualTestContext) {
++        for event in events {
++            cx.update(|window, cx| {
++                window.with_input_made_at(made, |window| window.dispatch_event(event, cx))
++            });
++        }
++        cx.run_until_parked();
++    }
++
++    fn click() -> Vec<PlatformInput> {
++        let position = point(px(10.), px(10.));
++        vec![
++            MouseDownEvent {
++                position,
++                click_count: 1,
++                ..Default::default()
++            }
++            .to_platform_input(),
++            MouseUpEvent {
++                position,
++                click_count: 1,
++                ..Default::default()
++            }
++            .to_platform_input(),
++        ]
++    }
++
++    fn key_down(key: &'static str, is_held: bool) -> PlatformInput {
++        KeyDownEvent {
++            keystroke: Keystroke::parse(key).unwrap(),
++            is_held,
++            prefer_character_input: false,
++        }
++        .to_platform_input()
++    }
++
++    fn key_up(key: &'static str) -> PlatformInput {
++        KeyUpEvent {
++            keystroke: Keystroke::parse(key).unwrap(),
++        }
++        .to_platform_input()
++    }
++
++    #[gpui::test]
++    fn a_click_acts_only_on_a_button_shown_when_it_was_made(cx: &mut TestAppContext) {
++        let (view, clicks, cx) = screens(cx);
++        let before = Instant::now();
++        send(click(), before, cx);
++        send(click(), before, cx);
++        assert_eq!(clicks.take(), [0, 0]);
++        show(&view, 1, cx);
++        send(click(), before, cx);
++        assert_eq!(clicks.take(), [0; 0]);
++        send(click(), Instant::now(), cx);
++        assert_eq!(clicks.take(), [1]);
++        // The press went to the screen before, so the release has nothing to finish.
++        let mut click = click();
++        let release = click.split_off(1);
++        send(click, Instant::now(), cx);
++        show(&view, 0, cx);
++        send(release, Instant::now(), cx);
++        assert_eq!(clicks.take(), [0; 0]);
++    }
++
++    #[gpui::test]
++    fn a_tap_acts_only_on_a_button_shown_when_the_finger_came_down(cx: &mut TestAppContext) {
++        let (view, clicks, cx) = screens(cx);
++        let touch = |phase| {
++            TouchEvent {
++                id: TouchId(1),
++                phase,
++                position: point(px(10.), px(10.)),
++                predicted_position: None,
++                force: None,
++            }
++            .to_platform_input()
++        };
++        let before = Instant::now();
++        show(&view, 1, cx);
++        send(vec![touch(TouchPhase::Started)], before, cx);
++        send(vec![touch(TouchPhase::Ended)], Instant::now(), cx);
++        assert_eq!(clicks.take(), [0; 0]);
++        send(vec![touch(TouchPhase::Started)], Instant::now(), cx);
++        send(vec![touch(TouchPhase::Ended)], Instant::now(), cx);
++        assert_eq!(clicks.take(), [1]);
++    }
++
++    #[gpui::test]
++    fn a_key_activates_only_a_button_shown_when_it_went_down(cx: &mut TestAppContext) {
++        let (view, clicks, cx) = screens(cx);
++        for key in ["enter", "space"] {
++            show(&view, 0, cx);
++            let before = Instant::now();
++            send(vec![key_down(key, false), key_up(key)], before, cx);
++            assert_eq!(clicks.take(), [0]);
++            show(&view, 1, cx);
++            send(vec![key_down(key, false)], before, cx);
++            send(vec![key_down(key, true), key_up(key)], Instant::now(), cx);
++            assert_eq!(clicks.take(), [0; 0], "{key}");
++            send(vec![key_down(key, false), key_up(key)], Instant::now(), cx);
++            assert_eq!(clicks.take(), [1]);
++        }
++    }
++
++    #[gpui::test]
++    fn a_held_key_does_not_activate_what_takes_the_focus(cx: &mut TestAppContext) {
++        let (view, clicks, cx) = screens(cx);
++        for key in ["enter", "space"] {
++            show(&view, 0, cx);
++            cx.simulate_event(KeyDownEvent {
++                keystroke: Keystroke::parse(key).unwrap(),
++                is_held: false,
++                prefer_character_input: false,
++            });
++            show(&view, 1, cx);
++            // Dispatched with no age too, where only the focus says whose press it was.
++            for _ in 0..2 {
++                cx.update(|window, cx| window.dispatch_event(key_down(key, true), cx));
++            }
++            cx.update(|window, cx| window.dispatch_event(key_up(key), cx));
++            assert_eq!(clicks.take(), [0; 0], "{key}");
++            // Held on one button, it is still one click.
++            for held in [false, true, true] {
++                cx.update(|window, cx| window.dispatch_event(key_down(key, held), cx));
++            }
++            cx.update(|window, cx| window.dispatch_event(key_up(key), cx));
++            assert_eq!(clicks.take(), [1], "{key}");
++        }
++    }
++}
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/key_dispatch.rs b/crates/nd-gpui/vendor/gpui-fast/src/key_dispatch.rs
+index abaf1ea..2b6218d 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/key_dispatch.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/key_dispatch.rs
+@@ -562,6 +562,10 @@ impl DispatchTree {
+         self.focusable_node_ids.get(&target).copied()
+     }
+ 
++    pub fn focus_ids(&self) -> impl Iterator<Item = FocusId> {
++        self.focusable_node_ids.keys().copied()
++    }
++
+     pub fn root_node_id(&self) -> DispatchNodeId {
+         debug_assert!(!self.nodes.is_empty());
+         DispatchNodeId(0)
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
+index d0f13d2..d3d7884 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/platform.rs
+@@ -1351,6 +1351,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn appearance(&self) -> WindowAppearance;
+     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
+     fn mouse_position(&self) -> Point<Pixels>;
++    /// When the input being delivered to [`Self::on_input`]'s callback was made, on the platform's
++    /// own word. `None` where it does not say: GPUI then takes it as made when it was read.
++    fn input_made_at(&self) -> Option<Instant> {
++        None
++    }
+     fn modifiers(&self) -> Modifiers;
+     fn capslock(&self) -> Capslock;
+     fn set_input_handler(&mut self, input_handler: PlatformInputHandler);
+diff --git a/crates/nd-gpui/vendor/gpui-fast/src/window.rs b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+index 0b95d76..1e16f3b 100644
+--- a/crates/nd-gpui/vendor/gpui-fast/src/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast/src/window.rs
+@@ -30,6 +30,7 @@ use crate::{
+ 
+ use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
+ use crate::interactive::TouchEvent;
++use crate::{KeyUpEvent, LongPressEvent, MouseDownEvent, Shown};
+ use anyhow::{Context as _, Result, anyhow};
+ use collections::{FxHashMap, FxHashSet};
+ use derive_more::{Deref, DerefMut};
+@@ -920,6 +921,16 @@ pub struct Hitbox {
+     pub content_mask: ContentMask<Pixels>,
+     /// Flags that specify hitbox behavior.
+     pub behavior: HitboxBehavior,
++    /// What a press on the hitbox acts on.
++    pub(crate) control: Option<Control>,
++}
++
++/// Something input can act on, under a name that stays the same from frame to frame.
++#[derive(Clone, Debug)]
++pub(crate) struct Control {
++    id: GlobalElementId,
++    /// It takes the keys that activate, without having the focus or a place of its own.
++    takes_keys: bool,
+ }
+ 
+ impl Hitbox {
+@@ -1367,6 +1378,18 @@ pub struct Window {
+     /// The pointer is outside the window, and `mouse_position` is where it left.
+     pub(crate) pointer_left: bool,
+     pub(crate) mouse_hit_test: HitTest,
++    /// When the input being dispatched was made, where that is known.
++    input_made_at: Option<Instant>,
++    /// The input being dispatched was made before what it lands on was on screen.
++    input_predates_target: bool,
++    shown_controls: Shown<GlobalElementId>,
++    shown_focus: Shown<FocusId>,
++    /// The button whose press was dropped, until its release.
++    dropped_press: Option<MouseButton>,
++    /// The activating key held down.
++    activation_key: Option<ActivationKey>,
++    /// When the touch being recognized began.
++    touch_made_at: Option<Instant>,
+     modifiers: Modifiers,
+     capslock: Capslock,
+     scale_factor: f32,
+@@ -1739,6 +1762,14 @@ fn default_bounds(display_id: Option<DisplayId>, cx: &mut App) -> WindowBounds {
+     window_bounds_ctor(Bounds::new(final_origin, base_size))
+ }
+ 
++/// A press of a key that activates what has the focus.
++struct ActivationKey {
++    key: String,
++    /// The focus generation it went down in, or `None` when the press was dropped.
++    focus: Option<u64>,
++    made: Instant,
++}
++
+ /// Whether `event` is a key going down that was already down.
+ fn is_held(event: &dyn Any) -> bool {
+     event
+@@ -2374,7 +2405,12 @@ impl Window {
+             let mut cx = cx.to_async();
+             Box::new(move |event| {
+                 handle
+-                    .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
++                    .update(&mut cx, |_, window, cx| {
++                        let made = window.platform_window.input_made_at();
++                        window.with_input_made_at(made.unwrap_or_else(Instant::now), |window| {
++                            window.dispatch_event(event, cx)
++                        })
++                    })
+                     .with_context(|| {
+                         format!("dispatching input for window {:?}", handle.window_id())
+                     })
+@@ -2527,6 +2563,13 @@ impl Window {
+             mouse_position,
+             pointer_left: false,
+             mouse_hit_test: HitTest::default(),
++            input_made_at: None,
++            input_predates_target: false,
++            shown_controls: Shown::default(),
++            shown_focus: Shown::default(),
++            dropped_press: None,
++            activation_key: None,
++            touch_made_at: None,
+             modifiers,
+             capslock,
+             scale_factor,
+@@ -4071,6 +4114,11 @@ impl Window {
+             self.refresh();
+         }
+         self.needs_present.set(true);
++        // A test window has no screen: what it drew is what its user sees.
++        #[cfg(any(test, feature = "test-support"))]
++        if self.platform_window.as_test().is_some() {
++            self.frame_reached_screen();
++        }
+ 
+         #[cfg(feature = "profiler")]
+         {
+@@ -4122,10 +4170,26 @@ impl Window {
+             self.active.get(),
+             !self.next_frame_callbacks.borrow().is_empty(),
+         );
+-        self.needs_present.set(false);
++        if self.needs_present.replace(false) {
++            self.frame_reached_screen();
++        }
+         profiling::finish_frame!();
+     }
+ 
++    fn frame_reached_screen(&mut self) {
++        let at = Instant::now();
++        let frame = &self.rendered_frame;
++        self.shown_controls.frame(
++            frame.hitboxes.iter().filter_map(|hitbox| {
++                let control = hitbox.control.as_ref()?;
++                let visible = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
++                (control.takes_keys || !visible.is_empty()).then(|| control.id.clone())
++            }),
++            at,
++        );
++        self.shown_focus.frame(frame.dispatch_tree.focus_ids(), at);
++    }
++
+     /// Presents the most recently drawn frame if it hasn't been presented yet.
+     #[cfg(all(test, feature = "profiler"))]
+     pub fn present_if_needed(&mut self) {
+@@ -5979,6 +6043,7 @@ impl Window {
+             bounds,
+             content_mask,
+             behavior,
++            control: None,
+         };
+         let transform = self.element_transform;
+         let hitbox = Hitbox {
+@@ -5993,6 +6058,42 @@ impl Window {
+         hitbox
+     }
+ 
++    /// Names something a press at `bounds` can act on, for what handles presses by itself instead
++    /// of through an element with listeners. `id` is its name in the whole window, wherever it is
++    /// drawn. A press made before the frame that first showed it is dropped.
++    ///
++    /// This method should only be called as part of the prepaint phase of element drawing.
++    pub fn insert_control(&mut self, id: impl Into<ElementId>, bounds: Bounds<Pixels>) {
++        let id = GlobalElementId::new(&[id.into()]);
++        self.insert_hitbox(bounds, HitboxBehavior::Normal);
++        self.name_last_hitbox(id, false);
++    }
++
++    /// Names something that takes Return, Space or Delete without having the focus, such as an open
++    /// menu or a default button. `id` is its name in the whole window, as in
++    /// [`Self::insert_control`]. Such a key made before the frame that first showed it is dropped.
++    ///
++    /// This method should only be called as part of the prepaint phase of element drawing.
++    pub fn insert_key_control(&mut self, id: impl Into<ElementId>) {
++        let id = GlobalElementId::new(&[id.into()]);
++        self.insert_hitbox(Bounds::default(), HitboxBehavior::Normal);
++        self.name_last_hitbox(id, true);
++    }
++
++    /// [`Self::insert_control`] for the element being prepainted, on the hitbox it just inserted.
++    pub(crate) fn insert_element_control(&mut self, id: Option<&GlobalElementId>) {
++        let id = id
++            .cloned()
++            .unwrap_or_else(|| self.element_id_stack.global_id());
++        self.name_last_hitbox(id, false);
++    }
++
++    fn name_last_hitbox(&mut self, id: GlobalElementId, takes_keys: bool) {
++        if let Some(hitbox) = self.next_frame.hitboxes.last_mut() {
++            hitbox.control = Some(Control { id, takes_keys });
++        }
++    }
++
+     /// Set a hitbox which will act as a control area of the platform window.
+     ///
+     /// This method should only be called as part of the paint phase of element drawing.
+@@ -6295,6 +6396,83 @@ impl Window {
+             .unwrap_or_else(|| action.name().to_string())
+     }
+ 
++    /// Dispatches input made at `made` in `f`. A press, or a Return, Space or Delete, that was made
++    /// before what it lands on was on screen then acts on nothing. Input dispatched outside this
++    /// has no age, and none of it is dropped for one.
++    pub fn with_input_made_at<R>(&mut self, made: Instant, f: impl FnOnce(&mut Self) -> R) -> R {
++        let outer = self.input_made_at.replace(made);
++        let result = f(self);
++        self.input_made_at = outer;
++        result
++    }
++
++    /// Whether the release being dispatched was made before what is under it was on screen. Nothing
++    /// is hovered then, so no element takes it, and a drag it ends lands nowhere.
++    pub fn input_predates_target(&self) -> bool {
++        self.input_predates_target
++    }
++
++    /// Whether the pointer is over a control that was not on screen at `made`.
++    fn pointer_predates_target(&self, made: Instant) -> bool {
++        let frame = &self.rendered_frame;
++        let under = self.pointer_hit_test(frame);
++        let under = &under.ids[..under.hover_hitbox_count];
++        !under.is_empty()
++            && frame.hitboxes.iter().any(|hitbox| {
++                hitbox.control.as_ref().is_some_and(|control| {
++                    under.contains(&hitbox.id) && self.shown_controls.predates(&control.id, made)
++                })
++            })
++    }
++
++    /// Whether `key` acts on what has the focus, where it is not text for it.
++    fn key_activates(&self, key: &str) -> bool {
++        match key {
++            "enter" | "kp_enter" => true,
++            "space" | "backspace" | "delete" => self.focused_text_input.is_none(),
++            _ => false,
++        }
++    }
++
++    /// Whether `event` may act. An activating key acts only on what was on screen when it was made.
++    /// Its repeats act only where it went down: with the same focus, on what was on screen then.
++    fn admits_key(&mut self, event: &KeyDownEvent) -> bool {
++        let key = &event.keystroke.key;
++        if !self.key_activates(key) {
++            return true;
++        }
++        let mut made = self.input_made_at;
++        if event.is_held
++            && let Some(down) = self.activation_key.as_ref().filter(|down| down.key == *key)
++        {
++            if down.focus != Some(self.focus_generation) {
++                return false;
++            }
++            made = Some(down.made);
++        }
++        let frame = &self.rendered_frame;
++        let stale = made.is_some_and(|made| {
++            self.focus.is_some_and(|focus| {
++                frame.dispatch_tree.focusable_node_id(focus).is_some()
++                    && self.shown_focus.predates(&focus, made)
++            }) || frame
++                .hitboxes
++                .iter()
++                .filter_map(|hitbox| hitbox.control.as_ref())
++                .any(|control| {
++                    control.takes_keys && self.shown_controls.predates(&control.id, made)
++                })
++        });
++        if !event.is_held {
++            self.activation_key = Some(ActivationKey {
++                key: key.clone(),
++                focus: (!stale).then_some(self.focus_generation),
++                made: made.unwrap_or_else(Instant::now),
++            });
++        }
++        !stale
++    }
++
+     /// Dispatch a mouse, keyboard, or touch event on the window.
+     #[profiling::function]
+     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+@@ -6615,6 +6793,9 @@ impl Window {
+         if !self.touch_prediction_enabled {
+             event.predicted_position = None;
+         }
++        if event.phase == crate::TouchPhase::Started {
++            self.touch_made_at = self.input_made_at;
++        }
+         let recognized_gestures = self.touch_gestures.handle_event(&event);
+         if event.phase == crate::TouchPhase::Started
+             && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
+@@ -6660,7 +6841,10 @@ impl Window {
+             RecognizedTouchGesture::Tap { down, up } => {
+                 self.mouse_position = up.position;
+                 cx.propagate_event = true;
++                // A tap is known only once the finger is up.
++                let up_made_at = mem::replace(&mut self.input_made_at, self.touch_made_at);
+                 self.dispatch_mouse_event(&down, cx);
++                self.input_made_at = up_made_at;
+                 cx.propagate_event = true;
+                 self.dispatch_mouse_event(&up, cx);
+             }
+@@ -6688,7 +6872,9 @@ impl Window {
+                     long_press.phase,
+                     crate::TouchPhase::Ended | crate::TouchPhase::Cancelled
+                 );
++                let made_at = mem::replace(&mut self.input_made_at, self.touch_made_at);
+                 self.dispatch_mouse_event(&long_press, cx);
++                self.input_made_at = made_at;
+                 if started {
+                     let claimed = self.default_prevented;
+                     self.touch_gestures.resolve_long_press(claimed);
+@@ -6754,6 +6940,42 @@ impl Window {
+     }
+ 
+     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
++        let press = event.downcast_ref::<MouseDownEvent>().map(|e| e.button);
++        let release = event.downcast_ref::<MouseUpEvent>().map(|e| e.button);
++        let held = matches!(
++            event.downcast_ref::<FileDropEvent>(),
++            Some(FileDropEvent::Held { .. })
++        );
++        let long_press = event
++            .downcast_ref::<LongPressEvent>()
++            .is_some_and(|e| e.phase == crate::TouchPhase::Started);
++        let mut predates = false;
++        if press.is_some() || release.is_some() || held || long_press {
++            predates = self
++                .input_made_at
++                .is_some_and(|made| self.pointer_predates_target(made));
++        }
++        if press.is_some() {
++            self.dropped_press = press.filter(|_| predates);
++        }
++        if (predates && (press.is_some() || long_press))
++            || (release.is_some() && self.dropped_press.take_if(|b| Some(*b) == release).is_some())
++        {
++            cx.propagate_event = false;
++            return;
++        }
++        if !predates {
++            return self.dispatch_admitted_mouse_event(event, cx);
++        }
++        // Whatever the button was held for ends, over nothing.
++        let left = mem::replace(&mut self.pointer_left, true);
++        self.input_predates_target = true;
++        self.dispatch_admitted_mouse_event(event, cx);
++        self.input_predates_target = false;
++        self.pointer_left = left;
++    }
++
++    fn dispatch_admitted_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
+         let hit_test = self.pointer_hit_test(&self.rendered_frame);
+         if hit_test != self.mouse_hit_test {
+             self.mouse_hit_test = hit_test;
+@@ -6837,6 +7059,18 @@ impl Window {
+             self.draw(cx).clear(cx);
+         }
+ 
++        if let Some(key_down) = event.downcast_ref::<KeyDownEvent>()
++            && !self.admits_key(key_down)
++        {
++            cx.propagate_event = false;
++            self.default_prevented = true;
++            return;
++        }
++        if let Some(key_up) = event.downcast_ref::<KeyUpEvent>() {
++            self.activation_key
++                .take_if(|down| down.key == key_up.keystroke.key);
++        }
++
+         let node_id = self.focus_node_id_in_rendered_frame(self.focus);
+         let dispatch_path = self.rendered_frame.dispatch_tree.dispatch_path(node_id);
+ 

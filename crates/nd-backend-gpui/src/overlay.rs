@@ -206,6 +206,8 @@ type Placed = Rc<RefCell<std::collections::BTreeMap<usize, Bounds<Pixels>>>>;
 
 /// An open drawn context menu: where, and its items.
 pub(crate) struct MenuOverlay {
+    /// Tells it from the menu it takes the place of.
+    pub serial: u64,
     opened: std::cell::Cell<Option<f64>>,
     closing: Option<f64>,
     /// The node that asked for it, which its paints are recorded under.
@@ -294,7 +296,9 @@ const TYPE_SELECT_PAUSE: Duration = Duration::from_secs(1);
 
 impl MenuOverlay {
     pub(crate) fn new(node: NodeId, at: Point, above: bool, content: MenuContent) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Self {
+            serial: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             opened: Default::default(),
             closing: None,
             node,

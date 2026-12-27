@@ -22,7 +22,8 @@ use windows::{
         Graphics::Dwm::*,
         Graphics::Gdi::*,
         System::{
-            Com::*, Diagnostics::Debug::MessageBeep, LibraryLoader::*, Ole::*, SystemServices::*,
+            Com::*, Diagnostics::Debug::MessageBeep, LibraryLoader::*, Ole::*,
+            SystemInformation::GetTickCount, SystemServices::*,
         },
         UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
@@ -32,6 +33,8 @@ use windows::{
 use crate::direct_manipulation::DirectManipulationHandler;
 use crate::*;
 use gpui::*;
+
+const LONGEST_INPUT_WAIT: Duration = Duration::from_secs(60);
 
 pub(crate) struct WindowsWindow(pub Rc<WindowsWindowInner>);
 
@@ -752,6 +755,18 @@ impl PlatformWindow for WindowsWindow {
 
     fn modifiers(&self) -> Modifiers {
         current_modifiers()
+    }
+
+    fn input_made_at(&self) -> Option<Instant> {
+        // A message sent instead of posted leaves the time of the last posted one standing.
+        if unsafe { InSendMessage() }.as_bool() {
+            return None;
+        }
+        // Both count milliseconds since the system started, and wrap.
+        let waited = unsafe { GetTickCount() }.wrapping_sub(unsafe { GetMessageTime() } as u32);
+        // Longer ago is a message sent with a time of its own.
+        let waited = Duration::from_millis(u64::from(waited)).min(LONGEST_INPUT_WAIT);
+        (waited < LONGEST_INPUT_WAIT).then(|| Instant::now().checked_sub(waited))?
     }
 
     fn capslock(&self) -> Capslock {
