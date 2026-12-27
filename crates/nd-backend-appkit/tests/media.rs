@@ -1,5 +1,5 @@
 //! Tier 2: the media family on the real AppKit backend. Images land as layer contents and
-//! report once; the seek bar scrubs and commits once per drag and takes keys; lyrics follow,
+//! report once, and once more when a larger size finds that their file changed; the seek bar scrubs and commits once per drag and takes keys; lyrics follow,
 //! hand over to a user scroll and resync; a shelf pages through its handle and hands a vertical
 //! trackpad gesture to the page around it; bubbles and avatars
 //! draw; the composer's text area submits on Return and turns pasted images into events. Each
@@ -42,6 +42,7 @@ mod media {
         let rig = Rig::new();
         let mut c = Checks(0);
         images(&rig, &mut c);
+        changed_files(&rig, &mut c);
         seek(&rig, &mut c);
         lyrics(&rig, &mut c);
         shelves(&rig, &mut c);
@@ -163,6 +164,72 @@ mod media {
         let node = rig.node(win, "img").expect("img node");
         c.check(node.role == nd_ui::Role::Image && node.name == "Blue", "image: role and alt");
         rig.close(opened);
+    }
+
+    /// The same version of a file in both kinds of view, and what they told of it.
+    struct Versions {
+        source: ImageSource,
+        side: f32,
+        told: [Vec<&'static str>; 2],
+    }
+
+    fn told_of(error: &str) -> &'static str {
+        if is_changed(error) { "changed" } else { "failed" }
+    }
+
+    impl Render for Versions {
+        fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let side = px(self.side);
+            let still = image(self.source.clone())
+                .id("still")
+                .size(side)
+                .on_load(cx.listener(|this, _: &ImageLoaded, _, _| this.told[0].push("loaded")))
+                .on_error(cx.listener(|this, e: &ImageFailed, _, _| this.told[0].push(told_of(&e.error))));
+            let zooms = image_view(self.source.clone())
+                .id("zooms")
+                .on_load(cx.listener(|this, _: &ImageLoaded, _, _| this.told[1].push("loaded")))
+                .on_error(cx.listener(|this, e: &ImageFailed, _, _| this.told[1].push(told_of(&e.error))));
+            h_flex().child(still).child(div().size(side).child(zooms.size_full()))
+        }
+    }
+
+    fn changed_files(rig: &Rig, c: &mut Checks) {
+        let path = std::env::temp_dir().join(format!("nd-appkit-media-{}.png", std::process::id()));
+        std::fs::write(&path, png(900, 900)).expect("write");
+        let read = FileState::ANY.open(&path).expect("open");
+        let source = ImageSource::Opened(read.version());
+        let shown = rig.open("versions", |_| Versions { source, side: 40., told: Default::default() });
+        let told = || rig.read(&shown, |v| v.told.clone());
+        let both = |all: &[&'static str]| [all.to_vec(), all.to_vec()];
+        let soon = Duration::from_secs(5);
+        let loaded = until(rig, soon, || told() == both(&["loaded"]));
+        c.check(loaded, &format!("changed file: both views load the version that was read ({:?})", told()));
+
+        // The larger picture has to come from the file, which is another one now.
+        drop(read);
+        std::fs::write(&path, png(700, 700)).expect("write");
+        rig.update(&shown, |v, cx| {
+            v.side = 150.;
+            cx.notify();
+        });
+        let changed = until(rig, soon, || told() == both(&["loaded", "changed"]));
+        c.check(changed, &format!("changed file: a larger size says that the file changed ({:?})", told()));
+        rig.update(&shown, |v, cx| {
+            v.side = 220.;
+            cx.notify();
+        });
+        until(rig, Duration::from_millis(500), || false);
+        c.check(told() == both(&["loaded", "changed"]), &format!("changed file: it is said once ({:?})", told()));
+
+        let read = FileState::ANY.open(&path).expect("open");
+        rig.update(&shown, |v, cx| {
+            v.source = ImageSource::Opened(read.version());
+            cx.notify();
+        });
+        let again = until(rig, soon, || told() == both(&["loaded", "changed", "loaded"]));
+        c.check(again, &format!("changed file: the version that is there now loads ({:?})", told()));
+        rig.close(shown);
+        let _ = std::fs::remove_file(&path);
     }
 
     struct Scrub {
