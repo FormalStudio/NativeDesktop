@@ -14,6 +14,7 @@ use nd_webview::{
 };
 use serde_json::json;
 
+use crate::accept::Accept;
 use crate::commands::{self, Route};
 use crate::devtools::{self, Devtools};
 use crate::keys;
@@ -782,14 +783,14 @@ impl CefPage {
         &self,
         mode: FileDialogMode,
         default: String,
-        extensions: Vec<String>,
+        accept: Accept,
         callback: FileDialogCallback,
     ) -> bool {
         if !dialogs::available(&self.view) {
             callback.cancel();
             return true;
         }
-        dialogs::files(&self.view, mode, default, extensions, move |paths| match paths {
+        dialogs::files(&self.view, mode, default, accept, move |paths| match paths {
             Some(paths) => {
                 let mut list = CefStringList::new();
                 for path in paths {

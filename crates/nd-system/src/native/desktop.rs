@@ -134,6 +134,10 @@ pub mod dialogs {
     use std::path::PathBuf;
 
     #[cfg(windows)]
+    use raw_window_handle::{
+        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, Win32WindowHandle, WindowHandle,
+    };
+    #[cfg(windows)]
     use rfd::AsyncFileDialog;
     use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult};
 
@@ -146,17 +150,47 @@ pub mod dialogs {
         std::thread::spawn(move || reply.send(futures_executor::block_on(f)));
     }
 
+    /// The window `hwnd:<number>` stands for.
+    #[cfg(windows)]
+    struct Owner(std::num::NonZeroIsize);
+
+    #[cfg(windows)]
+    impl HasWindowHandle for Owner {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            // SAFETY: Windows checks the number where it is used, and refuses a window that is gone.
+            Ok(unsafe { WindowHandle::borrow_raw(Win32WindowHandle::new(self.0).into()) })
+        }
+    }
+
+    #[cfg(windows)]
+    impl HasDisplayHandle for Owner {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            Ok(DisplayHandle::windows())
+        }
+    }
+
+    /// A dialog over `parent`, which takes no input until it closes.
+    #[cfg(windows)]
+    fn over(parent: Option<&str>) -> AsyncFileDialog {
+        let owner = parent.and_then(|p| p.strip_prefix("hwnd:")?.parse().ok()).map(Owner);
+        let dialog = AsyncFileDialog::new();
+        match &owner {
+            Some(owner) => dialog.set_parent(owner),
+            None => dialog,
+        }
+    }
+
     #[cfg(windows)]
     pub fn open(options: OpenOptions, reply: Reply<Option<Vec<PathBuf>>>) {
         on_thread(reply, async move {
-            let mut d = AsyncFileDialog::new();
+            let mut d = over(options.parent.as_deref());
             if let Some(t) = options.title {
                 d = d.set_title(t);
             }
             if let Some(dir) = options.directory {
                 d = d.set_directory(dir);
             }
-            for f in &options.filters {
+            for f in options.filters.iter().filter(|f| !f.extensions.is_empty()) {
                 d = d.add_filter(&f.name, &f.extensions);
             }
             let picked = match (options.pick, options.multiple) {
@@ -174,7 +208,7 @@ pub mod dialogs {
     #[cfg(windows)]
     pub fn save(options: SaveOptions, reply: Reply<Option<PathBuf>>) {
         on_thread(reply, async move {
-            let mut d = AsyncFileDialog::new();
+            let mut d = over(options.parent.as_deref());
             if let Some(t) = options.title {
                 d = d.set_title(t);
             }
@@ -184,7 +218,7 @@ pub mod dialogs {
             if let Some(name) = options.file_name {
                 d = d.set_file_name(name);
             }
-            for f in &options.filters {
+            for f in options.filters.iter().filter(|f| !f.extensions.is_empty()) {
                 d = d.add_filter(&f.name, &f.extensions);
             }
             Ok(d.save_file().await.map(|f| f.path().to_owned()))

@@ -212,6 +212,11 @@ pub struct OpenDialog {
     pub multiple: bool,
     /// File extensions without the dot; empty allows any.
     pub extensions: Vec<SharedString>,
+    /// MIME types, such as `application/pdf` or `image/*`, whose files are allowed too. Linux's portal
+    /// and the web know them. The other dialogs show what the extensions allow.
+    pub types: Vec<SharedString>,
+    /// The user can ask for every file as well. The web's dialog always lets them.
+    pub offers_all_files: bool,
 }
 
 impl OpenDialog {
@@ -248,6 +253,18 @@ impl OpenDialog {
 
     pub fn extensions(mut self, exts: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
         self.extensions = exts.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// MIME types to allow beside the [`extensions`](Self::extensions).
+    pub fn types(mut self, types: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        self.types = types.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Lets the user ask for every file too.
+    pub fn or_all_files(mut self) -> Self {
+        self.offers_all_files = true;
         self
     }
 }

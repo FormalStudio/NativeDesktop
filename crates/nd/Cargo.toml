@@ -92,6 +92,7 @@ ndshell = { workspace = true, optional = true }
 nd-os-linux = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6.2"
 nd-os-windows = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

@@ -23,6 +23,7 @@ cef = { version = "=154.5.0", default-features = false }
 # finding the runtime.
 cef-dll-sys = { version = "=154.5.0", default-features = false }
 base64 = "0.22.1"
+mime_guess = "2.0"
 sha2 = "0.10.9"
 zip = { version = "8.6.0", default-features = false, features = ["deflate"] }
 # Fetches a Web Store package for its manifest (`extensions::install_from_store`).

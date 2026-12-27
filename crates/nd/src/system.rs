@@ -377,11 +377,16 @@ impl nd_components::services::ChromeServices for PlatformFileDialogs {
         options.title = dialog.title.map(|t| t.to_string());
         options.directory = dialog.directory;
         options.multiple = dialog.multiple;
-        if !dialog.extensions.is_empty() {
+        if !dialog.extensions.is_empty() || !dialog.types.is_empty() {
             let extensions: Vec<&str> = dialog.extensions.iter().map(|e| e.as_ref()).collect();
-            options = options.filter("Files", &extensions);
+            let name = if dialog.offers_all_files { "Supported Files" } else { "Files" };
+            let types = dialog.types.iter().map(|t| t.to_string());
+            options.filters.push(nd_system::FileFilter::new(name, &extensions).types(types));
+            if dialog.offers_all_files {
+                options = options.filter("All Files", &["*"]);
+            }
         }
-        let parent = portal_parent(cx, window);
+        let parent = parent_of(cx, window);
         let picked = async move {
             options.parent = parent.await;
             system().dialogs().open(options).await
@@ -404,7 +409,7 @@ impl nd_components::services::ChromeServices for PlatformFileDialogs {
             let extensions: Vec<&str> = dialog.extensions.iter().map(|e| e.as_ref()).collect();
             options = options.filter("Files", &extensions);
         }
-        let parent = portal_parent(cx, window);
+        let parent = parent_of(cx, window);
         let picked = async move {
             options.parent = parent.await;
             system().dialogs().save(options).await
@@ -413,17 +418,40 @@ impl nd_components::services::ChromeServices for PlatformFileDialogs {
     }
 }
 
-/// The window as the portal's dialogs take their parent, on Linux.
+/// The window as the system's dialogs take their parent, on Linux and Windows.
 #[cfg(all(not(target_arch = "wasm32"), any(not(target_os = "macos"), feature = "gpui")))]
-fn portal_parent(cx: &App, window: nd_core::WindowId) -> impl Future<Output = Option<String>> + Send + use<> {
+fn parent_of(cx: &App, window: nd_core::WindowId) -> impl Future<Output = Option<String>> + Send + use<> {
     #[cfg(target_os = "linux")]
     let handover = cx.backend_as::<crate::gpui_backend::GpuiBackend>().map(|b| b.hand_over(window));
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    let owner = {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let (tx, rx) = futures_channel::oneshot::channel();
+        let shown = cx
+            .backend_as::<crate::gpui_backend::GpuiBackend>()
+            .and_then(|backend| Some((backend.async_app()?, backend.window_handle(window)?)));
+        if let Some((app, handle)) = shown {
+            app.spawn(async move |cx| {
+                let _ = handle.update(cx, |_, window, _| {
+                    if let Ok(RawWindowHandle::Win32(of)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
+                        let _ = tx.send(of.hwnd.get());
+                    }
+                });
+            })
+            .detach();
+        }
+        rx
+    };
+    #[cfg(not(any(target_os = "linux", windows)))]
     let _ = (cx, window);
     async move {
         #[cfg(target_os = "linux")]
         if let Some(handover) = handover {
             return handover.await.parent.map(|p| p.to_portal());
+        }
+        #[cfg(windows)]
+        if let Ok(owner) = owner.await {
+            return Some(format!("hwnd:{owner}"));
         }
         None
     }

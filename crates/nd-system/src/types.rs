@@ -14,6 +14,21 @@ pub struct FileFilter {
     pub name: String,
     /// Extensions without the dot.
     pub extensions: Vec<String>,
+    /// MIME types, such as `application/pdf` or `image/*`, whose files are allowed too. Only Linux's
+    /// desktop portal knows them.
+    #[serde(default)]
+    pub types: Vec<String>,
+}
+
+impl FileFilter {
+    pub fn new(name: impl Into<String>, extensions: &[&str]) -> Self {
+        Self { name: name.into(), extensions: extensions.iter().map(|e| (*e).into()).collect(), types: Vec::new() }
+    }
+
+    pub fn types(mut self, types: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.types = types.into_iter().map(Into::into).collect();
+        self
+    }
 }
 
 /// What an open dialog picks.
@@ -31,8 +46,9 @@ pub struct OpenOptions {
     pub filters: Vec<FileFilter>,
     pub multiple: bool,
     pub pick: PickKind,
-    /// The window it opens over, as Linux's desktop portal names one: `wayland:` or `x11:` and a
-    /// handle. Other systems, and the dialog where there is no portal, leave it out.
+    /// The window it opens over: `wayland:` or `x11:` and a handle, as Linux's desktop portal names one,
+    /// or `hwnd:` and the window's number on Windows. macOS, and the dialog where there is no portal,
+    /// leave it out.
     #[serde(default)]
     pub parent: Option<String>,
 }
@@ -62,8 +78,7 @@ impl OpenOptions {
     }
 
     pub fn filter(mut self, name: impl Into<String>, extensions: &[&str]) -> Self {
-        self.filters
-            .push(FileFilter { name: name.into(), extensions: extensions.iter().map(|e| (*e).into()).collect() });
+        self.filters.push(FileFilter::new(name, extensions));
         self
     }
 }
@@ -101,8 +116,7 @@ impl SaveOptions {
     }
 
     pub fn filter(mut self, name: impl Into<String>, extensions: &[&str]) -> Self {
-        self.filters
-            .push(FileFilter { name: name.into(), extensions: extensions.iter().map(|e| (*e).into()).collect() });
+        self.filters.push(FileFilter::new(name, extensions));
         self
     }
 }

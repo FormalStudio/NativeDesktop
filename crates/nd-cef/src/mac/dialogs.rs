@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use block2::RcBlock;
 use cef::FileDialogMode;
+use nd_backend_appkit::file_types;
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_app_kit::{
@@ -13,6 +14,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use super::view::OsrView;
+use crate::accept::Accept;
 
 /// Whether the view is in a window a sheet can attach to.
 pub(crate) fn available(view: &OsrView) -> bool {
@@ -63,7 +65,7 @@ pub(crate) fn files(
     view: &OsrView,
     mode: FileDialogMode,
     default: String,
-    _extensions: Vec<String>,
+    accept: Accept,
     done: impl FnOnce(Option<Vec<PathBuf>>) + 'static,
 ) {
     let Some(window) = view.window() else { return done(None) };
@@ -79,6 +81,9 @@ pub(crate) fn files(
         panel.setCanChooseFiles(mode != FileDialogMode::OPEN_FOLDER);
         panel.setCanChooseDirectories(mode == FileDialogMode::OPEN_FOLDER);
         panel.setAllowsMultipleSelection(mode == FileDialogMode::OPEN_MULTIPLE);
+        if mode != FileDialogMode::OPEN_FOLDER {
+            file_types::offer(&panel, &accept.extensions.iter().map(String::as_str).collect::<Vec<_>>());
+        }
         Retained::into_super(panel)
     };
     let chosen = panel.clone();

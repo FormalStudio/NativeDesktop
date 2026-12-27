@@ -36,6 +36,10 @@ and the one it moves to.
   What takes them copies them, unless the element has `.gives_file_moves()`.
   `WindowOptions::activated_by` opens a window with an activation token from another program, and
   `App::on_window_closed` runs once a window is gone, while its `Subscription` is kept.
+- The file chooser of a web page in Chromium shows the files that the page asks for (`accept`), with
+  "All Files" beside them. `OpenDialog::types` and `or_all_files` do the same for an app's own dialog,
+  and `nd_system::FileFilter` has `types` and a `new`. On Linux an extension also finds files that have
+  it in the other case. On Windows file dialogs open over the window they belong to.
 - On Linux, notifications, live activities, print and file dialogs, a web page's file choosers, and
   dropped files take a D-Bus answer only from the program the app asked. Another program on the
   session bus could answer in its place: click a notification, confirm a print dialog, or say which

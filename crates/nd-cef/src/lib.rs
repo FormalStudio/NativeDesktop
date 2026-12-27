@@ -39,6 +39,8 @@
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod a11y;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+mod accept;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod client;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod commands;

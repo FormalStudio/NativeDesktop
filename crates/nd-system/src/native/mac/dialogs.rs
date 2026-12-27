@@ -29,7 +29,8 @@ fn configure(panel: &NSSavePanel, title: Option<&str>, directory: Option<&std::p
     }
     let extensions: Vec<Retained<NSString>> =
         filters.iter().flat_map(|f| &f.extensions).map(|e| NSString::from_str(e)).collect();
-    if !extensions.is_empty() {
+    let is_every_file = filters.iter().flat_map(|f| &f.extensions).any(|e| matches!(e.as_str(), "" | "*"));
+    if !extensions.is_empty() && !is_every_file {
         let array = NSArray::from_retained_slice(&extensions);
         // `allowedContentTypes` takes UTTypes, which an extension list does not name.
         let _: () = unsafe { msg_send![panel, setAllowedFileTypes: &*array] };

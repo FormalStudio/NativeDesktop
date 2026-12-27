@@ -668,6 +668,9 @@ impl ChromeServices for AppKitChrome {
             dialog.directory.as_deref(),
             &dialog.extensions,
         );
+        if dialog.offers_all_files {
+            crate::file_types::offer(&panel, &dialog.extensions.iter().map(|e| e.as_ref()).collect::<Vec<_>>());
+        }
         let parent = ns_window(&self.backend, window);
         let read = panel.clone();
         let finish = once(move |code: isize| {

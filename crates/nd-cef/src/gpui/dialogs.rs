@@ -1,21 +1,15 @@
 //! The page's JavaScript dialogs as nd's drawn alerts on its window, and its file choosers
-//! through the app's file dialogs on Linux and GPUI's path prompts (the common item dialog) on
-//! Windows.
+//! through the app's file dialogs.
 
 use std::path::{Path, PathBuf};
 
 use cef::FileDialogMode;
-use nd_components::{Alert, AlertResponse, services};
-#[cfg(target_os = "linux")]
-use nd_components::{OpenDialog, SaveDialog};
-#[cfg(target_os = "linux")]
+use nd_components::{Alert, AlertResponse, OpenDialog, SaveDialog, services};
 use nd_core::WindowId;
-#[cfg(not(target_os = "linux"))]
-use nd_gpui::gpui::{AsyncApp, PathPromptOptions};
-#[cfg(target_os = "linux")]
 use nd_ui::App;
 
 use super::view::OsrView;
+use crate::accept::Accept;
 
 /// Whether the page is in a window an alert can attach to.
 pub(crate) fn available(view: &OsrView) -> bool {
@@ -50,19 +44,12 @@ pub(crate) fn files(
     view: &OsrView,
     mode: FileDialogMode,
     default: String,
-    _extensions: Vec<String>,
+    accept: Accept,
     done: impl FnOnce(Option<Vec<PathBuf>>) + 'static,
 ) {
     let Some((window, backend)) = view.window() else { return done(None) };
     let default = PathBuf::from(default);
-    #[cfg(target_os = "linux")]
-    backend.defer(move |app| choose(app, window, mode, &default, done));
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = window;
-        let Some(app) = backend.async_app() else { return done(None) };
-        app.spawn(async move |cx| done(prompt(mode, &default, cx).await)).detach();
-    }
+    backend.defer(move |app| choose(app, window, mode, &default, accept, done));
 }
 
 /// Where a page's save dialog starts, and the name in it.
@@ -73,13 +60,13 @@ fn start_of(default: &Path) -> (PathBuf, Option<String>) {
 }
 
 /// The app's own file dialogs: GPUI's prompts take the word of whoever answers first for who the
-/// portal is.
-#[cfg(target_os = "linux")]
+/// portal is, and have no filters.
 fn choose(
     app: &mut App,
     window: WindowId,
     mode: FileDialogMode,
     default: &Path,
+    accept: Accept,
     done: impl FnOnce(Option<Vec<PathBuf>>) + 'static,
 ) {
     if mode == FileDialogMode::SAVE {
@@ -88,26 +75,13 @@ fn choose(
         dialog.file_name = name.map(Into::into);
         return services::save_dialog(app, window, dialog, move |path, _| done(path.map(|path| vec![path])));
     }
-    let mut dialog = if mode == FileDialogMode::OPEN_FOLDER { OpenDialog::directory() } else { OpenDialog::file() };
+    let mut dialog = if mode == FileDialogMode::OPEN_FOLDER {
+        OpenDialog::directory()
+    } else {
+        OpenDialog::file().extensions(accept.extensions).types(accept.types).or_all_files()
+    };
     dialog.multiple = mode == FileDialogMode::OPEN_MULTIPLE;
     services::open_dialog(app, window, dialog, move |paths, _| done(paths));
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn prompt(mode: FileDialogMode, default: &Path, cx: &mut AsyncApp) -> Option<Vec<PathBuf>> {
-    if mode == FileDialogMode::SAVE {
-        let (directory, name) = start_of(default);
-        let answer = cx.update(|cx| cx.prompt_for_new_path(&directory, name.as_deref()));
-        return answer.await.ok()?.ok()?.map(|path| vec![path]);
-    }
-    let options = PathPromptOptions {
-        files: mode != FileDialogMode::OPEN_FOLDER,
-        directories: mode == FileDialogMode::OPEN_FOLDER,
-        multiple: mode == FileDialogMode::OPEN_MULTIPLE,
-        prompt: None,
-    };
-    let answer = cx.update(|cx| cx.prompt_for_paths(options));
-    answer.await.ok()?.ok()?
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -162,7 +136,8 @@ mod tests {
             (FileDialogMode::SAVE, "/tmp/x/n.txt"),
         ] {
             let picked = picked.clone();
-            files(&page, mode, default.into(), Vec::new(), move |paths| {
+            let accept = Accept::new([".txt".to_owned(), "application/pdf".to_owned()]);
+            files(&page, mode, default.into(), accept, move |paths| {
                 assert_eq!(paths, Some(vec!["/tmp/a".into()]));
                 *picked.borrow_mut() += 1;
             });
@@ -171,7 +146,8 @@ mod tests {
             }
         }
         assert_eq!(*picked.borrow(), 4);
-        let opened = [OpenDialog::file(), OpenDialog::file().multiple(), OpenDialog::directory()];
+        let file = || OpenDialog::file().extensions(["txt", "pdf"]).types(["application/pdf"]).or_all_files();
+        let opened = [file(), file().multiple(), OpenDialog::directory()];
         assert_eq!(*dialogs.opened.borrow(), opened.map(|dialog| (window, dialog)));
         let saved = SaveDialog::new().starting_in("/tmp/x").file_name("n.txt");
         assert_eq!(*dialogs.saved.borrow(), [(window, saved)]);

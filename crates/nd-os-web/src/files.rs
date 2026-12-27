@@ -82,8 +82,9 @@ pub fn open(backend: &GpuiBackend, dialog: &OpenDialog, done: OpenCallback) {
     };
     input.set_type("file");
     input.set_multiple(dialog.multiple);
-    if !dialog.extensions.is_empty() {
-        let accept: Vec<String> = dialog.extensions.iter().map(|e| format!(".{}", e.trim_start_matches('.'))).collect();
+    let extensions = dialog.extensions.iter().map(|e| format!(".{}", e.trim_start_matches('.')));
+    let accept: Vec<String> = extensions.chain(dialog.types.iter().map(|t| t.to_string())).collect();
+    if !accept.is_empty() {
         input.set_accept(&accept.join(","));
     }
     // Exactly one of `change` and `cancel` fires; whichever does takes the callback.

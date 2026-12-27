@@ -89,12 +89,15 @@ impl Dialog {
         if let Some(dir) = &self.directory {
             options.insert("current_folder", [dir.as_os_str().as_bytes(), b"\0"].concat().into());
         }
-        // Each pattern has its kind before it: 0 is a glob.
+        // Each pattern has its kind before it: 0 is a glob, 1 a MIME type.
         let filters: Vec<(&str, Vec<(u32, String)>)> = self
             .filters
             .iter()
-            .filter(|f| !f.extensions.is_empty())
-            .map(|f| (f.name.as_str(), globs(f).map(|glob| (0, glob)).collect()))
+            .filter(|f| !f.extensions.is_empty() || !f.types.is_empty())
+            .map(|f| {
+                let types = f.types.iter().map(|kind| (1, kind.clone()));
+                (f.name.as_str(), globs(f).map(|glob| (0, glob)).chain(types).collect())
+            })
             .collect();
         if !filters.is_empty() {
             options.insert("filters", filters.into());
@@ -151,8 +154,16 @@ fn zenity_paths(mut printed: &[u8]) -> Vec<PathBuf> {
     paths
 }
 
+/// GTK compares the case too, and a camera writes `.JPG`.
 fn globs(filter: &FileFilter) -> impl Iterator<Item = String> {
-    filter.extensions.iter().map(|e| if matches!(e.as_str(), "" | "*") { "*".into() } else { format!("*.{e}") })
+    filter.extensions.iter().flat_map(|extension| {
+        if matches!(extension.as_str(), "" | "*") {
+            return vec!["*".into()];
+        }
+        let mut all = vec![extension.to_ascii_lowercase(), extension.clone(), extension.to_ascii_uppercase()];
+        all.dedup();
+        all.iter().map(|e| format!("*.{e}")).collect()
+    })
 }
 
 /// The path of a `file:` URI on this machine.

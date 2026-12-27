@@ -732,16 +732,16 @@ wrap_dialog_handler! {
             mode: FileDialogMode,
             _title: Option<&CefString>,
             default_file_path: Option<&CefString>,
-            _accept_filters: Option<&mut CefStringList>,
-            accept_extensions: Option<&mut CefStringList>,
+            accept_filters: Option<&mut CefStringList>,
+            _accept_extensions: Option<&mut CefStringList>,
             _accept_descriptions: Option<&mut CefStringList>,
             callback: Option<&mut FileDialogCallback>,
         ) -> c_int {
             let Some(callback) = callback else { return 0 };
             let default = default_file_path.map(|p| p.to_string()).unwrap_or_default();
-            let extensions: Vec<String> = accept_extensions.map(|l| l.clone().into_iter().collect()).unwrap_or_default();
+            let accept = crate::accept::Accept::new(accept_filters.map(|l| l.clone()).into_iter().flatten());
             let callback = callback.clone();
-            with(self.id, |p| p.file_dialog(mode, default, extensions, callback)) as c_int
+            with(self.id, |p| p.file_dialog(mode, default, accept, callback)) as c_int
         }
     }
 }

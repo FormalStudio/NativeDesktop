@@ -37,10 +37,10 @@ mod chrome {
     use nd::appkit::objc2::rc::Retained;
     use nd::appkit::objc2::{Message, msg_send};
     use nd::appkit::objc2_app_kit::{
-        NSApplication, NSOutlineView, NSSplitView, NSSplitViewController, NSSplitViewItemBehavior, NSTableViewStyle,
-        NSView, NSWindow, NSWindowButton, NSWindowToolbarStyle,
+        NSApplication, NSOpenPanel, NSOutlineView, NSPopUpButton, NSSplitView, NSSplitViewController,
+        NSSplitViewItemBehavior, NSTableViewStyle, NSView, NSWindow, NSWindowButton, NSWindowToolbarStyle,
     };
-    use nd::appkit::objc2_foundation::{MainThreadMarker, NSIndexSet};
+    use nd::appkit::objc2_foundation::{MainThreadMarker, NSArray, NSIndexSet, NSString};
     use nd::prelude::*;
 
     actions!(chrome_test, [NewThing]);
@@ -321,6 +321,37 @@ mod chrome {
         }
         pump(&host, Duration::from_millis(300));
         c.check(picked.borrow().is_none(), "a cancelled picker answers None");
+
+        // Its menu goes from the files that were asked for to every file, and back.
+        let asks = OpenDialog::file().extensions(["txt", "tar.gz"]).or_all_files();
+        host.update(|cx| nd::chrome::open_dialog(cx, main.id(), asks, |_, _| {}));
+        pump(&host, Duration::from_millis(600));
+        let sheet = window.attachedSheet();
+        let panel = sheet.as_ref().and_then(|sheet| sheet.downcast_ref::<NSOpenPanel>());
+        let menu = panel.and_then(|panel| panel.accessoryView()).and_then(|view| view.subviews().firstObject());
+        let menu = menu.and_then(|menu| menu.downcast::<NSPopUpButton>().ok());
+        c.check(menu.is_some(), "a picker with or_all_files() has a menu of file types");
+        if let (Some(panel), Some(menu)) = (panel, menu) {
+            let allowed = || -> Option<Vec<String>> {
+                let types: Option<Retained<NSArray<NSString>>> = unsafe { msg_send![panel, allowedFileTypes] };
+                types.map(|types| types.iter().map(|t| t.to_string()).collect())
+            };
+            let pick = |index| {
+                menu.selectItemAtIndex(index);
+                // SAFETY: the menu's own action and target.
+                unsafe { menu.sendAction_to(menu.action(), menu.target().as_deref()) };
+                allowed()
+            };
+            let first = Some(vec!["txt".to_owned(), "gz".to_owned()]);
+            c.check(allowed() == first, "a picker shows the files that were asked for first");
+            c.check(pick(1).is_none_or(|types| types.is_empty()), "All Files allows every file");
+            c.check(pick(0) == first, "Supported Files allows only those again");
+            shot(panel, "chrome-file-types");
+        }
+        if let Some(sheet) = sheet {
+            window.endSheet_returnCode(&sheet, 0);
+        }
+        pump(&host, Duration::from_millis(300));
 
         // A sheet holding an nd view.
         let sheet = host.update(|cx| {

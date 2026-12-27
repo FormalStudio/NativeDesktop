@@ -13,7 +13,7 @@ use std::sync::mpsc;
 
 use forging_bus::{APP, ForgingBus, STRANGER, bus_answers, member, refuses, returns, signal};
 use futures_executor::block_on;
-use nd_system::{OpenOptions, SaveOptions, System};
+use nd_system::{FileFilter, OpenOptions, SaveOptions, System};
 use zbus::message::Message;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
@@ -87,7 +87,9 @@ fn only_the_user_says_which_files_an_app_gets() {
 
     // The portal gets all that the app asks for, and its answer alone counts.
     let mut options = OpenOptions::file().multiple().title("Pick").starting_in("/tmp/x y");
-    options = options.filter("Pictures", &["png", "jpg"]).filter("All", &["*"]);
+    options.filters.push(FileFilter::new("Pictures", &["png", "JPG"]).types(["image/*"]));
+    options.filters.push(FileFilter::new("PDF", &[]).types(["application/pdf"]));
+    options = options.filter("All", &["*"]);
     options.parent = Some("wayland:abc".into());
     assert_eq!(open(options.clone()).unwrap(), paths(&["/tmp/a \u{fc}.png", "/tmp/b"]));
     let (method, parent, title, sent) = asked.recv().unwrap();
@@ -96,7 +98,10 @@ fn only_the_user_says_which_files_an_app_gets() {
     assert_eq!(bytes(&sent, "current_folder"), b"/tmp/x y\0");
     let filters: Filters = sent["filters"].try_clone().unwrap().try_into().unwrap();
     let globs = |all: &[&str]| all.iter().map(|glob| (0, glob.to_string())).collect::<Vec<_>>();
-    assert_eq!(filters, [("Pictures".into(), globs(&["*.png", "*.jpg"])), ("All".into(), globs(&["*"]))]);
+    let mut pictures = globs(&["*.png", "*.PNG", "*.jpg", "*.JPG"]);
+    pictures.push((1, "image/*".into()));
+    let pdf = vec![(1, "application/pdf".into())];
+    assert_eq!(filters, [("Pictures".into(), pictures), ("PDF".into(), pdf), ("All".into(), globs(&["*"]))]);
 
     assert!(open(OpenOptions::folder()).unwrap().is_some());
     let (_, parent, _, sent) = asked.recv().unwrap();
@@ -135,7 +140,7 @@ fn only_the_user_says_which_files_an_app_gets() {
         "--multiple",
         "--title=Pick",
         "--filename=/tmp/x y/",
-        "--file-filter=Pictures | *.png *.jpg",
+        "--file-filter=Pictures | *.png *.PNG *.jpg *.JPG",
         "--file-filter=All | *",
     ];
     assert_eq!(ran_with(), expected);
