@@ -64,7 +64,7 @@ pub use services::{AppKitChrome, context_menu, menu_bar};
 pub use swift::{SwiftGauge, lookup as swift_symbol};
 pub use system_colors::{AppearanceObserver, os_theme, scheme_of};
 pub use toolbar::{ToolbarHost, titlebar_room};
-pub use window::{KeyRouter, NdWindow};
+pub use window::{KeyRouter, NdWindow, play_drag_held};
 
 pub use objc2;
 pub use objc2_app_kit;

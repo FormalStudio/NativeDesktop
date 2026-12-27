@@ -1,0 +1,56 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast-apple/src/metal_renderer.rs b/crates/nd-gpui/vendor/gpui-fast-apple/src/metal_renderer.rs
+index 3e569b9..fb35bb3 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-apple/src/metal_renderer.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-apple/src/metal_renderer.rs
+@@ -599,21 +599,22 @@ impl MetalRenderer {
+         // nothing to do
+     }
+ 
+-    pub fn draw(&mut self, scene: &Scene) {
++    /// Whether the scene went to the screen.
++    pub fn draw(&mut self, scene: &Scene) -> bool {
+         let layer = match &self.layer {
+             Some(l) => l.clone(),
+             None => {
+                 log::error!(
+                     "draw() called on headless renderer - use render_scene_to_image() instead"
+                 );
+-                return;
++                return false;
+             }
+         };
+         let drawable = match &mut self.display_link_mode {
+             DisplayLinkMode::Attached { drawable } => {
+                 let Some(drawable) = drawable.take() else {
+                     log::error!("skipped a frame drawn outside its display link's update");
+-                    return;
++                    return false;
+                 };
+                 drawable
+             }
+@@ -623,7 +624,7 @@ impl MetalRenderer {
+                         "failed to retrieve next drawable, drawable size: {:?}",
+                         layer.drawableSize()
+                     );
+-                    return;
++                    return false;
+                 };
+                 drawable
+             }
+@@ -640,7 +641,7 @@ impl MetalRenderer {
+             Ok(command_buffer) => command_buffer,
+             Err(error) => {
+                 log::error!("failed to render: {error:#}");
+-                return;
++                return false;
+             }
+         };
+ 
+@@ -652,6 +653,7 @@ impl MetalRenderer {
+             command_buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
+             command_buffer.commit();
+         }
++        true
+     }
+ 
+     pub(crate) fn render_frame(

@@ -292,6 +292,8 @@ pub struct X11WindowState {
     visibility: WindowVisibility,
     hovered: bool,
     force_render_after_recovery: bool,
+    /// The last draw put its frame on screen.
+    presented: bool,
     fullscreen: bool,
     client_side_decorations_supported: bool,
     decorations: WindowDecorations,
@@ -898,6 +900,7 @@ impl X11WindowState {
                 visibility: WindowVisibility::Hidden,
                 hovered: false,
                 force_render_after_recovery: false,
+                presented: false,
                 fullscreen: false,
                 maximized_vertical: false,
                 maximized_horizontal: false,
@@ -1856,6 +1859,7 @@ impl PlatformWindow for X11Window {
     fn draw(&self, scene: &Scene) {
         let mut inner = self.0.state.borrow_mut();
         let inner = &mut *inner;
+        inner.presented = false;
         let Some(renderer) = &mut inner.renderer else {
             return;
         };
@@ -1880,11 +1884,15 @@ impl PlatformWindow for X11Window {
             return;
         }
 
-        renderer.draw(scene);
+        inner.presented = renderer.draw(scene);
 
         if renderer.needs_redraw() {
             inner.force_render_after_recovery = true;
         }
+    }
+
+    fn presented(&self) -> bool {
+        self.0.state.borrow().presented
     }
 
     fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {

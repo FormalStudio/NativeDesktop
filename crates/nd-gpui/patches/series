@@ -87,3 +87,9 @@
 0099-gpui_windows-say-when-input-was-made.patch
 0100-gpui_macos-say-when-input-was-made.patch
 0101-gpui_web-say-when-input-was-made.patch
+0102-gpui-a-press-acts-on-what-it-hit-a-key-on-what-had-t.patch
+0103-gpui_linux-date-input-by-what-woke-the-app-and-say-w.patch
+0104-gpui_windows-trust-the-time-of-a-message-and-say-whe.patch
+0105-gpui_apple-say-whether-a-scene-went-to-the-screen.patch
+0106-gpui_macos-a-drop-is-for-what-the-drag-was-last-held.patch
+0107-gpui_web-date-input-by-the-clock-of-the-browser.patch

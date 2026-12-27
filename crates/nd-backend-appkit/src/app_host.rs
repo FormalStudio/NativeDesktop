@@ -5,7 +5,7 @@
 //! AppKit's first responder sees them.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -90,7 +90,11 @@ impl Host {
             });
             let this = Rc::downgrade(self);
             host.clock().on_frame(move |_| tick(&this));
-            ns_window.set_router(Some(Rc::new(AppRouter { host: Rc::downgrade(self), window: id })));
+            ns_window.set_router(Some(Rc::new(AppRouter {
+                host: Rc::downgrade(self),
+                window: id,
+                offered: RefCell::default(),
+            })));
             let parent = match options.kind {
                 WindowKind::Sheet { parent } | WindowKind::Floating { parent } => {
                     windows.get(&parent).map(|p| p.window().retain())
@@ -169,6 +173,7 @@ impl Host {
 
     /// Starts the display clocks while the app has a frame to draw.
     fn kick(&self) {
+        self.backend.input_age().drew();
         if self.app.try_borrow().is_ok_and(|app| app.needs_frame()) {
             for host in self.windows.borrow().values() {
                 host.clock().set_animating(true);
@@ -235,9 +240,34 @@ fn tick(host: &Weak<Host>) {
 struct AppRouter {
     host: Weak<Host>,
     window: WindowId,
+    /// What a drag was over when its button was last known to be down, and when that was.
+    offered: RefCell<Option<(Option<Offer>, Instant)>>,
 }
 
+/// A drop target with its generation and the place in it.
+type Offer = (nd_core::NodeId, Option<u64>, Option<nd_ui::DropSlot>);
+
 impl AppRouter {
+    fn offer_of(&self, app: &App) -> Option<Offer> {
+        let (node, slot) = app.drag_target()?;
+        Some((node, app.key_nodes(self.window).generations.get(&node).copied(), slot))
+    }
+
+    fn offer(&self) {
+        let Some(host) = self.host.upgrade().filter(|_| crate::window::drag_held()) else { return };
+        if let Ok(app) = host.app.try_borrow() {
+            *self.offered.borrow_mut() = Some((self.offer_of(&app), Instant::now()));
+        }
+    }
+
+    /// Whether what a drop would land on now is what the drag was held over: AppKit does not say
+    /// when the button went up.
+    fn was_offered(&self, app: &App) -> bool {
+        let offered = self.offered.take();
+        let unchanged = |at| self.host.upgrade().is_some_and(|host| host.backend.input_age().unchanged_since(at));
+        offered.is_some_and(|(offer, at)| offer == self.offer_of(app) || unchanged(at))
+    }
+
     /// Runs a step of a drag AppKit's dragging session drives, with what the session queued
     /// before it (its start) delivered first, and draws the frame it changed: the session's
     /// tracking loop keeps the display clock from ticking the app.
@@ -263,10 +293,8 @@ impl KeyRouter for AppRouter {
     fn key_down(&self, keystroke: &Keystroke) -> KeyDispatch {
         let Some(host) = self.host.upgrade() else { return KeyDispatch::Unhandled };
         let Ok(mut app) = host.app.try_borrow_mut() else { return KeyDispatch::Unhandled };
-        if matches!(keystroke.key.as_str(), "enter" | "space" | "backspace" | "delete")
-            && host.backend.key_predates(&app.key_nodes(self.window).acting)
-        {
-            return KeyDispatch::Handled;
+        if host.backend.input_age().only_types() {
+            return KeyDispatch::Unhandled;
         }
         let result = app.dispatch_keystroke(self.window, keystroke);
         // What the key queued (Return's click on the default button, Escape's dismissal) runs
@@ -286,6 +314,21 @@ impl KeyRouter for AppRouter {
         result
     }
 
+    fn key_targets(&self) -> Vec<nd_core::NodeId> {
+        let host = self.host.upgrade();
+        host.and_then(|host| Some(host.app.try_borrow().ok()?.key_targets(self.window))).unwrap_or_default()
+    }
+
+    fn generations(&self) -> Option<HashMap<nd_core::NodeId, u64>> {
+        let host = self.host.upgrade()?;
+        let app = host.app.try_borrow().ok()?;
+        Some(app.key_nodes(self.window).generations)
+    }
+
+    fn key_only_types(&self) -> bool {
+        self.host.upgrade().is_some_and(|host| host.backend.input_age().only_types())
+    }
+
     fn pointer_down(&self) {
         let Some(host) = self.host.upgrade() else { return };
         if let Ok(mut app) = host.app.try_borrow_mut() {
@@ -302,6 +345,8 @@ impl KeyRouter for AppRouter {
             app.drag_moved(window, nd_core::Point { x: at.0, y: at.1 });
             false
         });
+        *self.offered.borrow_mut() = None;
+        self.offer();
     }
 
     fn drop_action(&self) -> Option<nd_ui::DropAction> {
@@ -322,6 +367,10 @@ impl KeyRouter for AppRouter {
         let taken = self.drag(|app, window| {
             let at = nd_core::Point { x: at.0, y: at.1 };
             app.drag_moved(window, at);
+            if !self.was_offered(app) {
+                app.cancel_drag();
+                return true;
+            }
             let refused = app.drag_refused();
             app.drag_released(window, at) || refused
         });
@@ -334,17 +383,30 @@ impl KeyRouter for AppRouter {
     }
 
     fn drag_over(&self, at: Option<(f32, f32)>) -> bool {
-        self.drag(|app, window| {
+        let takes = self.drag(|app, window| {
             match at {
                 Some((x, y)) => app.drag_moved(window, nd_core::Point { x, y }),
                 None => app.drag_exited(),
             }
             app.drag_has_target()
-        })
+        });
+        match at {
+            Some(_) => self.offer(),
+            None => *self.offered.borrow_mut() = None,
+        }
+        takes
     }
 
     fn drag_drop(&self, at: (f32, f32)) -> bool {
-        self.drag(|app, window| app.drag_released(window, nd_core::Point { x: at.0, y: at.1 }))
+        self.drag(|app, window| {
+            let at = nd_core::Point { x: at.0, y: at.1 };
+            app.drag_moved(window, at);
+            if !self.was_offered(app) {
+                app.cancel_drag();
+                return false;
+            }
+            app.drag_released(window, at)
+        })
     }
 
     fn drag_pointer(&self, at: (f32, f32), released: bool) {

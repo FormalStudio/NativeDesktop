@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Sun, 27 Dec 2026 05:38:03 +0000
+Subject: [PATCH 107/107] gpui_web: date input by the clock of the browser
+
+---
+ crates/gpui_web/src/window.rs | 26 ++++++++++++++++----------
+ 1 file changed, 16 insertions(+), 10 deletions(-)
+
+diff --git a/crates/gpui_web/src/window.rs b/crates/gpui_web/src/window.rs
+index 17b090f38e..c705a2fb6e 100644
+--- a/crates/gpui_web/src/window.rs
++++ b/crates/gpui_web/src/window.rs
+@@ -6,11 +6,11 @@ use crate::ime_mirror::ImeMirror;
+ use crate::platform::WebWindowLifecycle;
+ use crate::viewport::WebViewport;
+ use std::sync::Arc;
+-use std::{cell::Cell, cell::RefCell, rc::Rc};
++use std::{cell::Cell, cell::RefCell, rc::Rc, time::Duration};
+ 
+ use gpui::{
+     AnyWindowHandle, Bounds, Capslock, Decorations, DevicePixels, DispatchEventResult,
+-    FrameRequestSource, GpuSpecs, InputClock, Modifiers, MouseButton, Pixels, PlatformAtlas, PlatformDisplay,
++    FrameRequestSource, GpuSpecs, Modifiers, MouseButton, Pixels, PlatformAtlas, PlatformDisplay,
+     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
+     RequestFrameOptions, ResizeEdge, Scene, Size, TextInputConfiguration, TextInputStateChange,
+     WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls,
+@@ -67,8 +67,9 @@ pub(crate) struct WebWindowInner {
+     pub(crate) pressed_button: Cell<Option<MouseButton>>,
+     pub(crate) last_physical_size: Cell<(u32, u32)>,
+     pub(crate) notify_scale: Cell<bool>,
++    /// The last draw put its frame on screen.
++    pub(crate) presented: Cell<bool>,
+     pub(crate) is_composing: Cell<bool>,
+-    pub(crate) input_clock: RefCell<InputClock>,
+     /// Set while `show_virtual_keyboard` blur/focus-cycles the hidden input.
+     /// The cycle is a keyboard-visibility hint, not a real activity change;
+     /// letting the focus/blur listeners report it would re-enter GPUI
+@@ -222,8 +223,8 @@ impl WebWindow {
+             pressed_button: Cell::new(None),
+             last_physical_size: Cell::new((0, 0)),
+             notify_scale: Cell::new(false),
++            presented: Cell::new(false),
+             is_composing: Cell::new(false),
+-            input_clock: RefCell::new(InputClock::default()),
+             suppress_focus_status_events: Cell::new(false),
+             gesture_start_visual_viewport_height: Cell::new(0.0),
+             touch_tap_candidate: Cell::new(None),
+@@ -766,12 +767,12 @@ impl PlatformWindow for WebWindow {
+     }
+ 
+     fn input_made_at(&self) -> Option<Instant> {
+-        let mut clock = self.inner.input_clock.borrow_mut();
+         let event = self.inner.browser_window.event();
+-        Some(match event.dyn_ref::<web_sys::Event>() {
+-            Some(event) => clock.made_at(event.time_stamp() as u64 as u32, Instant::now()),
+-            None => clock.made_unstamped(Instant::now()),
+-        })
++        let made = event.dyn_ref::<web_sys::Event>()?.time_stamp();
++        // An event made here says what the time is on the clock that stamps them all.
++        let now = web_sys::Event::new("now").ok()?.time_stamp();
++        let waited = Duration::try_from_secs_f64((now - made) / 1_000.).ok()?;
++        Instant::now().checked_sub(waited)
+     }
+ 
+     fn modifiers(&self) -> Modifiers {
+@@ -1018,7 +1019,12 @@ impl PlatformWindow for WebWindow {
+             drop(state);
+         }
+ 
+-        self.inner.state.borrow_mut().renderer.draw(scene);
++        let presented = self.inner.state.borrow_mut().renderer.draw(scene);
++        self.inner.presented.set(presented);
++    }
++
++    fn presented(&self) -> bool {
++        self.inner.presented.get()
+     }
+ 
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

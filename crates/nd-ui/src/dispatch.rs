@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use nd_core::NodeId;
-use nd_gpui::gpui::{Action, KeyBinding, KeyContext, Keymap, Keystroke};
+use nd_gpui::gpui::{Action, ElementId, KeyBinding, KeyContext, Keymap, Keystroke};
 
 use crate::actions::{Cancel, Confirm, FocusNext, FocusPrevious, ToggleSidebar};
 
@@ -141,10 +141,15 @@ struct Node<C> {
     listeners: Vec<(TypeId, Listener<C>)>,
     focusable: Option<Focusable>,
     roles: KeyRoles,
+    /// What the controls in it act on, as the app says.
+    acts_on: Option<ElementId>,
+    /// The turn at which it came to stand for what it does: added, moved under another parent, or
+    /// made to act on something else.
+    epoch: u64,
 }
 
 impl<C> Node<C> {
-    fn new(parent: Option<NodeId>) -> Self {
+    fn new(parent: Option<NodeId>, epoch: u64) -> Self {
         Self {
             parent,
             children: Vec::new(),
@@ -152,16 +157,22 @@ impl<C> Node<C> {
             listeners: Vec::new(),
             focusable: None,
             roles: KeyRoles::default(),
+            acts_on: None,
+            epoch,
         }
     }
 }
 
-/// What the keyboard can act on in a window.
+/// What input can act on in a window.
 #[derive(Clone, Debug, Default)]
 pub struct KeyNodes {
     pub focusable: HashSet<NodeId>,
-    /// What Return, Space or Delete would act on now: the focused node and the default button.
+    /// What Return, Space or Delete would act on now: where key dispatch starts, and the default
+    /// button.
     pub acting: Vec<NodeId>,
+    /// Another number for a node means that it, or something around it, has come to act on
+    /// something else since.
+    pub generations: HashMap<NodeId, u64>,
 }
 
 pub struct DispatchTree<C> {
@@ -184,6 +195,8 @@ pub struct DispatchTree<C> {
     dismiss: Option<NodeId>,
     /// An unhandled `ToggleSidebar`, for the app to pass to the backend.
     toggle_sidebar: bool,
+    /// The last [`Node::epoch`] given out.
+    epoch: u64,
 }
 
 impl<C: 'static> DispatchTree<C> {
@@ -204,6 +217,7 @@ impl<C: 'static> DispatchTree<C> {
             activate: None,
             dismiss: None,
             toggle_sidebar: false,
+            epoch: 0,
         }
     }
 
@@ -213,7 +227,8 @@ impl<C: 'static> DispatchTree<C> {
 
     pub fn set_root(&mut self, root: NodeId) {
         assert!(self.root.is_none(), "dispatch tree already has a root");
-        self.nodes.insert(root, Node::new(None));
+        let epoch = self.next_epoch();
+        self.nodes.insert(root, Node::new(None, epoch));
         self.root = Some(root);
     }
 
@@ -225,7 +240,13 @@ impl<C: 'static> DispatchTree<C> {
         };
         let at = before.and_then(|b| p.children.iter().position(|c| *c == b)).unwrap_or(p.children.len());
         p.children.insert(at, node);
-        self.nodes.insert(node, Node::new(Some(parent)));
+        let epoch = self.next_epoch();
+        self.nodes.insert(node, Node::new(Some(parent), epoch));
+    }
+
+    fn next_epoch(&mut self) -> u64 {
+        self.epoch += 1;
+        self.epoch
     }
 
     /// Puts `node` under `parent`, before `before` or last. A node already in the tree moves
@@ -234,6 +255,10 @@ impl<C: 'static> DispatchTree<C> {
         if !self.nodes.contains_key(&node) {
             self.insert(parent, node, before);
             return;
+        }
+        if self.nodes[&node].parent != Some(parent) {
+            let epoch = self.next_epoch();
+            self.node_mut(node).epoch = epoch;
         }
         self.detach(node);
         let Some(p) = self.nodes.get_mut(&parent) else {
@@ -347,6 +372,16 @@ impl<C: 'static> DispatchTree<C> {
 
     pub fn set_key_roles(&mut self, node: NodeId, roles: KeyRoles) {
         self.node_mut(node).roles = roles;
+    }
+
+    /// What the controls in `node` act on. A new answer makes them other controls for input.
+    pub(crate) fn set_acts_on(&mut self, node: NodeId, acts_on: Option<&ElementId>) {
+        if self.nodes.get(&node).is_none_or(|n| n.acts_on.as_ref() == acts_on) {
+            return;
+        }
+        let epoch = self.next_epoch();
+        let node = self.node_mut(node);
+        (node.acts_on, node.epoch) = (acts_on.cloned(), epoch);
     }
 
     /// Records the input that last moved things. Keys show focus rings, pointers hide them.
@@ -518,11 +553,25 @@ impl<C: 'static> DispatchTree<C> {
         }
     }
 
+    /// See [`KeyNodes::acting`].
+    pub(crate) fn key_targets(&self) -> Vec<NodeId> {
+        self.dispatch_target().into_iter().chain(self.default_button()).collect()
+    }
+
     /// See [`KeyNodes`].
     pub(crate) fn key_nodes(&self) -> KeyNodes {
+        let mut generations = HashMap::with_capacity(self.nodes.len());
+        let mut stack: Vec<(NodeId, u64)> = self.root.map(|root| (root, 0)).into_iter().collect();
+        while let Some((id, around)) = stack.pop() {
+            let Some(node) = self.nodes.get(&id) else { continue };
+            let generation = node.epoch.max(around);
+            generations.insert(id, generation);
+            stack.extend(node.children.iter().map(|child| (*child, generation)));
+        }
         KeyNodes {
             focusable: self.nodes.iter().filter(|(_, n)| n.focusable.is_some()).map(|(id, _)| *id).collect(),
-            acting: self.focused.into_iter().chain(self.default_button()).collect(),
+            acting: self.key_targets(),
+            generations,
         }
     }
 
@@ -555,11 +604,16 @@ impl<C: 'static> DispatchTree<C> {
         None
     }
 
-    /// Focused node up to the root; from the default target, or just the root, when nothing
+    /// Where dispatch starts: the focused node, or the default target or just the root when nothing
     /// has focus.
+    fn dispatch_target(&self) -> Option<NodeId> {
+        self.focused.or(self.default_target).or(self.root)
+    }
+
+    /// The dispatch target up to the root.
     fn dispatch_path(&self) -> Vec<NodeId> {
         let mut path = Vec::new();
-        let mut cursor = self.focused.or(self.default_target).or(self.root);
+        let mut cursor = self.dispatch_target();
         while let Some(n) = cursor {
             path.push(n);
             cursor = self.nodes.get(&n).and_then(|n| n.parent);

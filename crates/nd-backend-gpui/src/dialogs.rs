@@ -849,10 +849,17 @@ enum Content {
 }
 
 struct Shown {
+    /// Tells it from the dialog it takes the place of.
+    serial: u64,
     opened: Option<f64>,
     closing: Option<f64>,
     owner: WindowId,
     content: Content,
+}
+
+fn next_serial() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[derive(Default)]
@@ -923,6 +930,7 @@ impl GpuiBackend {
         }
         let modal = alert.presentation == AlertPresentation::Modal;
         let shown = Shown {
+            serial: next_serial(),
             opened: None,
             closing: None,
             owner: window,
@@ -957,7 +965,13 @@ impl GpuiBackend {
             if sheets.last().is_some_and(|s| matches!(s.content, Content::About(_))) {
                 return;
             }
-            sheets.push(Shown { opened: None, closing: None, owner: window, content: Content::About(about) });
+            sheets.push(Shown {
+                serial: next_serial(),
+                opened: None,
+                closing: None,
+                owner: window,
+                content: Content::About(about),
+            });
         }
         self.mark_dirty([window]);
     }
@@ -990,6 +1004,11 @@ impl GpuiBackend {
     /// Whether a dialog covers `window`: nd's gesture recognizers under it see nothing.
     pub(crate) fn dialog_covers(&self, window: WindowId) -> bool {
         self.dialogs.borrow().covers(window)
+    }
+
+    /// The dialog on top of `window`, told from every other.
+    pub(crate) fn dialog_serial(&self, window: WindowId) -> Option<u64> {
+        self.dialogs.borrow().top(window).map(|shown| shown.serial)
     }
 
     /// A covered window takes every key without the secondary modifier, so menu accelerators
@@ -1057,12 +1076,12 @@ impl GpuiBackend {
             if !focus.is_focused(window) {
                 d.previous.entry(window_id).or_insert_with(|| window.focused(cx));
                 drop(d);
-                focus.focus(window, cx);
+                self.follow_focus(window_id, &focus, window, cx);
             }
         } else if let Some(previous) = d.previous.remove(&window_id) {
             drop(d);
             if let Some(previous) = previous {
-                previous.focus(window, cx);
+                self.follow_focus(window_id, &previous, window, cx);
             }
         }
     }
@@ -1125,6 +1144,7 @@ impl GpuiBackend {
             }
         };
         self.mark_dirty(covered);
+        self.keys_turned(window_id, window.turns_keys_at());
         window.refresh();
         if let Some(wake) = self.wake_fn() {
             wake(cx);
@@ -1207,6 +1227,7 @@ impl Build<'_> {
                 None => modal_scrim_view(&theme, viewport, focus, Some(on_input), &marks),
             }
         };
+        let element = crate::held_keys::standing_for(d.top(window_id).map(|shown| shown.serial), element);
         drop(d);
         if !covered {
             return Some(element);

@@ -117,7 +117,7 @@ impl Sink {
         }
         self.pointer.set(true);
         window.focus(&self.focus, cx);
-        self.platform_focus.borrow_mut().push((self.window, Some(self.node)));
+        self.platform_focus.borrow_mut().push((self.window, Some(self.node), window.turns_keys_at()));
         (self.wake)(cx);
     }
 
@@ -216,7 +216,7 @@ impl Build<'_> {
         if requested && enabled {
             self.backend.focus_requests.borrow_mut().remove(&self.window_id);
             pointer.set(false);
-            window.focus(&focus, cx);
+            self.backend.follow_focus(self.window_id, &focus, window, cx);
         }
         if !enabled && focus.is_focused(window) {
             window.blur(cx);

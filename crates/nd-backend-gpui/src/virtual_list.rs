@@ -63,6 +63,8 @@ pub struct Presenter {
     /// Where a Shift range grows from, and the row keys move from.
     anchor: Option<RowId>,
     cursor: Option<RowId>,
+    /// When the user made the input that moved the cursor to its row.
+    cursor_turned: Option<Instant>,
     /// The selection the presenter last reported, and the one the props last carried: props
     /// moving to anything but the report are the app's own change, which resets the anchor.
     reported: Vec<RowId>,
@@ -574,7 +576,8 @@ impl gpui::Element for VirtualList {
 
         let selected: HashSet<RowId> = self.props.selected.iter().copied().collect();
         let focused = self.focus.focus.is_focused(window);
-        let cursor = self.presenters.borrow().get(&self.node).and_then(|p| p.cursor).filter(|_| focused);
+        let cursor = (self.presenters.borrow().get(&self.node).filter(|_| focused))
+            .and_then(|p| Some((p.cursor?, p.cursor_turned)));
         let files = (self.props.drag_kind.is_some() && !self.props.drag_files.is_empty())
             .then(|| Rc::new(self.props.drag_files.clone()));
         let mut handles = Vec::new();
@@ -609,8 +612,8 @@ impl gpui::Element for VirtualList {
                 };
                 let row_bounds = Bounds::new(origin, size(px(w), px(h)));
                 let name = ElementId::NamedInteger(format!("nd-row-{}", self.node.0).into(), p.row.0);
-                if cursor == Some(p.row) {
-                    window.insert_key_control(name.clone());
+                if let Some((_, turned)) = cursor.filter(|(row, _)| *row == p.row) {
+                    window.insert_key_control(name.clone(), turned, false);
                 }
                 let across = if grid.is_some() {
                     row_bounds
@@ -717,6 +720,7 @@ impl gpui::Element for VirtualList {
                 state.reported = self.props.selected.clone();
                 state.anchor = self.props.selected.last().copied();
                 state.cursor = state.anchor;
+                state.cursor_turned = None;
             }
         }
         if edge != 0.
@@ -854,7 +858,14 @@ impl gpui::Element for VirtualList {
                 if phase != DispatchPhase::Bubble || !focus.focus.is_focused(window) {
                     return;
                 }
-                if pick.key(event, tree, page.saturating_sub(1).max(1), cx) {
+                let before = pick.with(|p| p.cursor);
+                let used = pick.key(event, tree, page.saturating_sub(1).max(1), cx);
+                pick.with(|p| {
+                    if Some(p.cursor) != before {
+                        p.cursor_turned = window.turns_keys_at();
+                    }
+                });
+                if used {
                     focus.keyboard();
                     cx.stop_propagation();
                     window.refresh();
@@ -982,7 +993,7 @@ impl gpui::Element for VirtualList {
                         pick.with(|p| p.pending = Some((row, at)));
                         return;
                     }
-                    pick.click(row, extend, cx);
+                    pick.click(row, extend, window, cx);
                 }
                 // The context menu acts on what is selected: a right click outside the selection
                 // selects that row alone first, as Finder and Nautilus do.
@@ -991,7 +1002,7 @@ impl gpui::Element for VirtualList {
                         && !selected.contains(&row)
                         && !pick.unselectable.contains(&row) =>
                 {
-                    pick.click(row, Extend::default(), cx);
+                    pick.click(row, Extend::default(), window, cx);
                 }
                 (MouseButton::Left, None) if in_view && selection != Selection::None => {
                     let keep = selection == Selection::Multiple && extend != Extend::default();
@@ -1069,7 +1080,7 @@ impl gpui::Element for VirtualList {
                 return;
             }
             if let Some((row, _)) = pending.filter(|_| !window.input_predates_target()) {
-                pick.click(row, Extend::default(), cx);
+                pick.click(row, Extend::default(), window, cx);
             }
             if marquee.is_some() {
                 window.refresh();
@@ -1265,7 +1276,7 @@ impl Pick {
         (self.wake)(cx);
     }
 
-    fn click(&self, row: RowId, extend: Extend, cx: &mut App) {
+    fn click(&self, row: RowId, extend: Extend, window: &gpui::Window, cx: &mut App) {
         let anchor = self.with(|p| p.anchor).flatten();
         let picked = {
             let core = self.handle.0.borrow();
@@ -1274,6 +1285,7 @@ impl Pick {
         self.with(|p| {
             p.anchor = picked.anchor;
             p.cursor = picked.cursor;
+            p.cursor_turned = window.turns_keys_at();
         });
         // A click that leaves the selection as it was reports nothing, as AppKit's table does:
         // apps take a click on the selected row with a tap handler of their own.

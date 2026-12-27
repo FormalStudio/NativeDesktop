@@ -439,72 +439,12 @@ impl Inner {
         let keys = cx.intercept_keystrokes(move |event, window, cx| {
             let Some(inner) = weak.upgrade() else { return };
             let Some(id) = inner.backend.window_for(window.window_handle()) else { return };
-            inner.backend.forget_due_menu(id);
-            if let Some(diag) = nd_diag::global() {
-                diag.record_input(InputRecord {
-                    t: inner.origin.elapsed().as_secs_f64(),
-                    window: id.0 as i64,
-                    kind: "key_down".into(),
-                    text: event.keystroke.key_char.clone(),
-                    ..InputRecord::default()
-                });
+            let keys_at = || inner.app.try_borrow().ok().map(|app| inner.backend.keys_at(id, &app));
+            let before = keys_at();
+            inner.keystroke(id, event, window, cx);
+            if keys_at() != before {
+                inner.backend.keys_turned(id, window.turns_keys_at());
             }
-            // GPUI reports a modifier tapped on its own as a key too.
-            let modifier =
-                matches!(event.keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "function");
-            if !event.is_held && !modifier {
-                // Before the menu takes the key: a menu it closes is remembered for its action.
-                inner.backend.invoker.borrow_mut().remove(&id);
-                inner.backend.forget_menu(id);
-            }
-            if inner.backend.holds_key(id, &event.keystroke.key, event.is_held) {
-                cx.stop_propagation();
-                return;
-            }
-            let m = event.keystroke.modifiers;
-            let plain = !gpui::Modifiers { shift: false, ..m }.modified();
-            if plain && inner.backend.menu_key(id, &event.keystroke.key, m.shift) {
-                cx.stop_propagation();
-                (inner.wake())(cx);
-                return;
-            }
-            if inner.backend.picker_key(id, &event.keystroke) {
-                cx.stop_propagation();
-                window.refresh();
-                (inner.wake())(cx);
-                return;
-            }
-            if inner.backend.access_key_input(id, &event.keystroke) {
-                cx.stop_propagation();
-                window.refresh();
-                (inner.wake())(cx);
-                return;
-            }
-            if inner.tab_key_first(id, &event.keystroke) {
-                cx.stop_propagation();
-                window.refresh();
-                return;
-            }
-            if inner.backend.drawn_claims_key(&event.keystroke, window) {
-                return;
-            }
-            let Ok(mut app) = inner.app.try_borrow_mut() else { return };
-            let escape = event.keystroke.key == "escape"
-                && !event.keystroke.modifiers.modified()
-                && !app.is_dragging()
-                && app.open_overlays(id).is_empty();
-            let result = app.dispatch_keystroke(id, &event.keystroke);
-            drop(app);
-            if escape && result == KeyDispatch::Handled {
-                inner.backend.dismiss_search(id, true, window, cx);
-            }
-            if result != KeyDispatch::Unhandled {
-                cx.stop_propagation();
-            } else if inner.tab_key_last(id, &event.keystroke) {
-                cx.stop_propagation();
-                window.refresh();
-            }
-            (inner.wake())(cx);
         });
         let weak = Rc::downgrade(self);
         // GPUI observes a key once the focused view and what holds it have let it through.
@@ -551,6 +491,84 @@ impl Inner {
             inner.pump(cx);
         });
         self.subscriptions.borrow_mut().extend([keys, unhandled, closed]);
+    }
+
+    /// A key before anything in the window has it: what is on top takes it, then the app's bindings.
+    fn keystroke(&self, id: WindowId, event: &gpui::KeystrokeEvent, window: &mut gpui::Window, cx: &mut gpui::App) {
+        self.backend.forget_due_menu(id);
+        if let Some(diag) = nd_diag::global() {
+            diag.record_input(InputRecord {
+                t: self.origin.elapsed().as_secs_f64(),
+                window: id.0 as i64,
+                kind: "key_down".into(),
+                text: event.keystroke.key_char.clone(),
+                ..InputRecord::default()
+            });
+        }
+        if window.key_only_types() {
+            // The editor under a menu that opened since still has it. The picker edits text here.
+            if !self.backend.menu_open(id) && self.backend.picker_key(id, &event.keystroke) {
+                cx.stop_propagation();
+                window.refresh();
+                (self.wake())(cx);
+            }
+            return;
+        }
+        // GPUI reports a modifier tapped on its own as a key too.
+        let modifier = matches!(event.keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "function");
+        if !event.is_held && !modifier {
+            // Before the menu takes the key: a menu it closes is remembered for its action.
+            self.backend.invoker.borrow_mut().remove(&id);
+            self.backend.forget_menu(id);
+        }
+        if self.backend.holds_key(id, &event.keystroke.key, event.is_held) {
+            cx.stop_propagation();
+            return;
+        }
+        let m = event.keystroke.modifiers;
+        let plain = !gpui::Modifiers { shift: false, ..m }.modified();
+        if plain && self.backend.menu_key(id, &event.keystroke.key, m.shift) {
+            cx.stop_propagation();
+            (self.wake())(cx);
+            return;
+        }
+        if self.backend.picker_key(id, &event.keystroke) {
+            cx.stop_propagation();
+            window.refresh();
+            (self.wake())(cx);
+            return;
+        }
+        if self.backend.access_key_input(id, &event.keystroke) {
+            cx.stop_propagation();
+            window.refresh();
+            (self.wake())(cx);
+            return;
+        }
+        if self.tab_key_first(id, &event.keystroke) {
+            cx.stop_propagation();
+            window.refresh();
+            return;
+        }
+        if self.backend.drawn_claims_key(&event.keystroke, window) {
+            return;
+        }
+        let Ok(mut app) = self.app.try_borrow_mut() else { return };
+        let escape = event.keystroke.key == "escape"
+            && !event.keystroke.modifiers.modified()
+            && !app.is_dragging()
+            && app.open_overlays(id).is_empty();
+        let result = app.dispatch_keystroke(id, &event.keystroke);
+        drop(app);
+        if escape && result == KeyDispatch::Handled {
+            self.backend.dismiss_search(id, true, window, cx);
+        }
+        if result != KeyDispatch::Unhandled {
+            cx.stop_propagation();
+        } else if self.tab_key_last(id, &event.keystroke) {
+            cx.stop_propagation();
+            window.refresh();
+        }
+        (self.wake())(cx);
     }
 
     fn os_settings(self: &Rc<Self>, cx: &mut gpui::App) {
@@ -653,9 +671,13 @@ impl Inner {
             let Ok(mut app) = self.app.try_borrow_mut() else { return };
             // A drawn control the app did not make focusable still takes nd focus off the
             // node that had it, so bindings stop matching in that node's contexts.
-            for (window, node) in std::mem::take(&mut *self.backend.platform_focus.borrow_mut()) {
+            for (window, node, made) in std::mem::take(&mut *self.backend.platform_focus.borrow_mut()) {
+                let before = app.focused(window);
                 if !app.platform_focused(window, node) {
                     app.platform_focused(window, None);
+                }
+                if app.focused(window) != before {
+                    self.backend.keys_turned(window, made);
                 }
             }
             app.flush_effects();
@@ -1709,8 +1731,8 @@ impl Inner {
         drop(state);
         self.backend.state.borrow_mut().paints.insert(id, paints);
         // Building gave a drawn target GPUI focus; a request left over means nd focus is
-        // somewhere no drawn control is.
-        if self.backend.focus_requests.borrow_mut().remove(&id).is_some() {
+        // somewhere no drawn control is. A palette that opened in this frame keeps the keys.
+        if self.backend.focus_requests.borrow_mut().remove(&id).is_some() && self.backend.palette_target(id).is_none() {
             window.blur(cx);
         }
         // What was built before focus moved shows it where it was, and moving it redraws nothing
@@ -1780,7 +1802,7 @@ impl Inner {
                     return;
                 }
                 window.blur(cx);
-                unclaimed.platform_focus.borrow_mut().push((id, None));
+                unclaimed.platform_focus.borrow_mut().push((id, None, window.turns_keys_at()));
                 wake(cx);
             })
             .capture_any_mouse_up(move |_, _, cx| {

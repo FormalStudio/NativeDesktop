@@ -10,6 +10,7 @@
 //! draws AppKit's emphasized selection all the same.
 
 use std::cell::{Cell, RefCell};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::{Rc, Weak};
 
 use nd_components::{
@@ -38,6 +39,7 @@ use objc2_foundation::{
 };
 
 use crate::events::{Wake, defer};
+use crate::input_age::{InputAge, Target};
 
 /// A label's untruncated size: a truncating label reports no useful intrinsic width.
 pub(crate) fn natural_size(field: &NSTextField) -> NSSize {
@@ -425,6 +427,33 @@ impl NdPaletteSource {
     }
 }
 
+pub(crate) fn row_hash(id: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    id.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The palette row Return picks while `field` is edited.
+pub(crate) fn chosen_row(field: &NSTextField) -> Option<u64> {
+    let delegate = field.delegate()?;
+    let delegate: &AnyObject = (*delegate).as_ref();
+    let palette = delegate.downcast_ref::<NdPaletteSource>()?.ivars().palette.borrow().upgrade()?;
+    let model = palette.model.borrow();
+    model.highlight().and_then(|i| model.rows().get(i)).map(|item| row_hash(&item.id))
+}
+
+/// What `row` of `table` stands for, if the table goes by ids.
+pub(crate) fn row_id(table: &NSTableView, row: NSInteger) -> Option<u64> {
+    if let Some(outline) = table.downcast_ref::<crate::source_list::NdOutlineView>() {
+        return outline.id_at(row).map(|id| row_hash(&id));
+    }
+    let delegate = unsafe { table.delegate() }?;
+    let delegate: &AnyObject = (*delegate).as_ref();
+    let palette = delegate.downcast_ref::<NdPaletteSource>()?.ivars().palette.borrow().upgrade()?;
+    let model = palette.model.borrow();
+    model.rows().get(usize::try_from(row).ok()?).map(|item| row_hash(&item.id))
+}
+
 const CELL_ID: &str = "nd.palette.cell";
 const ROW_ID: &str = "nd.palette.row";
 
@@ -445,6 +474,7 @@ pub(crate) struct Palette {
     mtm: MainThreadMarker,
     emit: Emit,
     wake: Wake,
+    input_age: Rc<InputAge>,
     /// The node's own view: hidden, zero-size, in the tree only so the palette has a window.
     handle: Retained<NSView>,
     source: Retained<NdPaletteSource>,
@@ -472,7 +502,13 @@ pub(crate) struct Palette {
 pub(crate) struct PaletteNative(Rc<Palette>);
 
 impl PaletteNative {
-    pub fn new(mtm: MainThreadMarker, emit: Emit, wake: Wake, props: &CommandPaletteProps) -> Self {
+    pub fn new(
+        mtm: MainThreadMarker,
+        emit: Emit,
+        wake: Wake,
+        input_age: Rc<InputAge>,
+        props: &CommandPaletteProps,
+    ) -> Self {
         let handle = NSView::new(mtm);
         handle.setHidden(true);
         let palette = Rc::new_cyclic(|weak: &Weak<Palette>| {
@@ -482,6 +518,7 @@ impl PaletteNative {
                 mtm,
                 emit,
                 wake,
+                input_age,
                 handle,
                 source,
                 model: RefCell::new(PaletteModel::default()),
@@ -534,6 +571,13 @@ impl PaletteNative {
                 p.dismiss(true, true);
             }
         }
+    }
+
+    /// The rows on screen, as input can act on them.
+    pub(crate) fn shown_rows(&self) -> Vec<Target> {
+        let layer = self.0.layer.borrow();
+        let Some(number) = layer.as_ref().map(|layer| layer.window().windowNumber()) else { return Vec::new() };
+        self.0.model.borrow().rows().iter().map(|item| Target::Row(number, row_hash(&item.id))).collect()
     }
 
     pub fn model(&self) -> std::cell::Ref<'_, PaletteModel> {
@@ -734,6 +778,7 @@ impl Palette {
             return;
         };
         self.pending.set(false);
+        self.input_age.changing();
         // A background-launched host has no key window and the field would never take focus.
         // Automation runs opt into activation so the palette types as it would for a user.
         if !app.isActive() && std::env::var_os("NATIVE_AUTOMATION").is_some_and(|v| v == "1") {
@@ -760,11 +805,10 @@ impl Palette {
         self.sync_field(false);
         // Becoming first responder selects the field's whole text: a seeded present wants that.
         panel.makeFirstResponder(Some(&field));
-        for event in self.release_typing() {
-            // Text goes on into the field. Return would run a row nobody has seen.
-            if !crate::input_age::is_return(&event) {
-                panel.sendEvent(&event);
-            }
+        let ahead = self.release_typing();
+        // Text goes on into the field. Return would run a row nobody has seen.
+        for event in ahead.iter().filter(|event| !crate::input_age::is_return(event)) {
+            panel.sendEvent(event);
         }
     }
 
@@ -784,6 +828,7 @@ impl Palette {
     /// Closes the panel: fading out when `animated`, at once on unmount.
     fn teardown(&self, animated: bool) {
         let Some(ui) = self.ui.borrow_mut().take() else { return };
+        self.input_age.changing();
         let layer = self.layer.borrow_mut().take();
         let window = layer.as_ref().map(|l| l.owner().retain());
         // The keyboard and pointer leave at once; the panel fades out and goes after.
@@ -878,6 +923,7 @@ impl Palette {
 
     fn reload(&self) {
         let Some(table) = self.ui.borrow().as_ref().map(|u| u.table.clone()) else { return };
+        self.input_age.changing();
         table.reloadData();
         self.sync_highlight();
         if let Some(ui) = self.ui.borrow().as_ref() {

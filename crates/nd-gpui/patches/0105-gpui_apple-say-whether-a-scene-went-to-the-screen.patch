@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Sun, 27 Dec 2026 05:38:03 +0000
+Subject: [PATCH 105/107] gpui_apple: say whether a scene went to the screen
+
+---
+ crates/gpui_apple/src/metal_renderer.rs | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/crates/gpui_apple/src/metal_renderer.rs b/crates/gpui_apple/src/metal_renderer.rs
+index ff38fe469e..ce3341c458 100644
+--- a/crates/gpui_apple/src/metal_renderer.rs
++++ b/crates/gpui_apple/src/metal_renderer.rs
+@@ -595,21 +595,22 @@ impl MetalRenderer {
+         // nothing to do
+     }
+ 
+-    pub fn draw(&mut self, scene: &Scene) {
++    /// Whether the scene went to the screen.
++    pub fn draw(&mut self, scene: &Scene) -> bool {
+         let layer = match &self.layer {
+             Some(l) => l.clone(),
+             None => {
+                 log::error!(
+                     "draw() called on headless renderer - use render_scene_to_image() instead"
+                 );
+-                return;
++                return false;
+             }
+         };
+         let drawable = match &mut self.display_link_mode {
+             DisplayLinkMode::Attached { drawable } => {
+                 let Some(drawable) = drawable.take() else {
+                     log::error!("skipped a frame drawn outside its display link's update");
+-                    return;
++                    return false;
+                 };
+                 drawable
+             }
+@@ -619,7 +620,7 @@ impl MetalRenderer {
+                         "failed to retrieve next drawable, drawable size: {:?}",
+                         layer.drawableSize()
+                     );
+-                    return;
++                    return false;
+                 };
+                 drawable
+             }
+@@ -636,7 +637,7 @@ impl MetalRenderer {
+             Ok(command_buffer) => command_buffer,
+             Err(error) => {
+                 log::error!("failed to render: {error:#}");
+-                return;
++                return false;
+             }
+         };
+ 
+@@ -648,6 +649,7 @@ impl MetalRenderer {
+             command_buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
+             command_buffer.commit();
+         }
++        true
+     }
+ 
+     fn render_frame(

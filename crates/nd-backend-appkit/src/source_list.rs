@@ -146,7 +146,7 @@ define_class!(
     #[unsafe(super(NSOutlineView, objc2_app_kit::NSTableView, objc2_app_kit::NSControl, NSView, NSResponder))]
     #[thread_kind = MainThreadOnly]
     #[ivars = SourceIvars]
-    struct NdOutlineView;
+    pub(crate) struct NdOutlineView;
 
     impl NdOutlineView {
         // AppKit asks on a right click and on a control-click. The app builds the menu on its
@@ -182,6 +182,13 @@ impl NdOutlineView {
     fn new(mtm: MainThreadMarker, shared: Rc<Shared>) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(SourceIvars { shared });
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// The id of the item in `row`.
+    pub(crate) fn id_at(&self, row: NSInteger) -> Option<SharedString> {
+        let item = self.itemAtRow(row)?;
+        let data = self.ivars().shared.data.borrow();
+        data.node_index(Some(&item)).map(|i| data.nodes[i].id.clone())
     }
 
     /// The id of the row under `event`; `None` over a section header or no row.
@@ -1002,7 +1009,7 @@ define_class!(
     // SAFETY: as above.
     #[unsafe(super(NSView, NSResponder))]
     #[thread_kind = MainThreadOnly]
-    struct NdSourceEmpty;
+    pub(crate) struct NdSourceEmpty;
 
     impl NdSourceEmpty {
         #[unsafe(method(isFlipped))]

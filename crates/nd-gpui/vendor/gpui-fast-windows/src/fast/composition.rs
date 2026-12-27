@@ -96,12 +96,13 @@ struct PortalState {
 /// Forwarded to by `WindowsWindow::draw_composed`.
 pub(crate) fn draw_composed(window: &WindowsWindow, scene: ComposedScene<'_>) {
     let background_appearance = window.state.background_appearance.get();
-    draw(
+    let drawn = draw(
         &mut window.state.renderer.borrow_mut(),
         scene,
         background_appearance,
     )
     .log_err();
+    window.state.presented.set(drawn == Some(true));
 }
 
 /// Forwarded to by `WindowsWindow::enable_window_composition`.
@@ -233,17 +234,17 @@ fn ensure_enabled(renderer: &DirectXRenderer) -> Result<()> {
 
 /// Draws each GPUI surface's part of `scene` into its swap chain and
 /// presents them all. Until GPUI orders the surfaces, the whole scene is
-/// drawn as `DirectXRenderer::draw` draws it.
+/// drawn as `DirectXRenderer::draw` draws it. Returns whether the scene was presented.
 fn draw(
     renderer: &mut DirectXRenderer,
     scene: ComposedScene<'_>,
     background_appearance: WindowBackgroundAppearance,
-) -> Result<()> {
+) -> Result<bool> {
     let Some(base_surface) = renderer.fast_composition.base else {
         return renderer.draw(scene.scene(), background_appearance);
     };
     if renderer.skip_draws || !crate::fast::device_recovery::can_draw(renderer) {
-        return Ok(());
+        return Ok(false);
     }
 
     for layer in scene.layers() {
@@ -267,7 +268,7 @@ fn draw(
             .ok()
             .context("presenting GPUI composition swap chain")?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Exchanges the window's render target view with `surface`'s.

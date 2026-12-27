@@ -641,7 +641,7 @@ impl OsrView {
                 window.focus(&focus_down, cx);
                 let reporter = view.st.borrow().placement.as_ref().map(|p| p.reporter.clone());
                 if let Some(reporter) = reporter {
-                    reporter.focused(cx);
+                    reporter.focused(window, cx);
                 }
             }
             let Some((button, bit)) = button(e.button) else { return };

@@ -808,6 +808,7 @@ impl Window {
                 priority: deferred_draw.priority,
                 element: None,
                 absolute_offset: deferred_draw.absolute_offset,
+                control_generation: deferred_draw.control_generation,
                 prepaint_range: deferred_draw.prepaint_range.clone(),
                 paint_range: deferred_draw.paint_range.clone(),
                 accessed_entities: deferred_draw.accessed_entities.clone(),

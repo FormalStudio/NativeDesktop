@@ -1,0 +1,1264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Sun, 27 Dec 2026 05:38:02 +0000
+Subject: [PATCH 102/107] gpui: a press acts on what it hit, a key on what had
+ the keys
+
+---
+ crates/gpui/src/elements/div.rs         |   6 +-
+ crates/gpui/src/input_age.rs            | 411 ++++++++++++++++------
+ crates/gpui/src/platform.rs             |   5 +
+ crates/gpui/src/platform/test/window.rs |   6 +
+ crates/gpui/src/window.rs               | 446 ++++++++++++++++++------
+ 5 files changed, 660 insertions(+), 214 deletions(-)
+
+diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
+index fd500818ab..8bec6461e4 100644
+--- a/crates/gpui/src/elements/div.rs
++++ b/crates/gpui/src/elements/div.rs
+@@ -3135,7 +3135,7 @@ impl Interactivity {
+                                 let is_activation_key = (stroke.key.eq("enter")
+                                     || stroke.key.eq("space"))
+                                     && !stroke.modifiers.modified();
+-                                if event.is_held && is_activation_key {
++                                if (event.is_held || window.key_only_types()) && is_activation_key {
+                                     return;
+                                 }
+                                 *pending_keyboard_down.borrow_mut() =
+@@ -3164,7 +3164,9 @@ impl Interactivity {
+                                 {
+                                     let pending =
+                                         std::mem::take(&mut *pending_keyboard_down.borrow_mut());
+-                                    if pending != Some(window.focus_generation) {
++                                    if pending != Some(window.focus_generation)
++                                        || window.input_predates_target()
++                                    {
+                                         return;
+                                     }
+ 
+diff --git a/crates/gpui/src/input_age.rs b/crates/gpui/src/input_age.rs
+index 76f82b1c72..6b0be1b639 100644
+--- a/crates/gpui/src/input_age.rs
++++ b/crates/gpui/src/input_age.rs
+@@ -1,36 +1,21 @@
+ //! When input was made, against what was on screen then. An input that waited while the app was
+ //! busy is delivered after the frame that replaced what the user saw, and must not act on it.
+ 
++use crate::{Bounds, Pixels, Point};
+ use collections::FxHashMap;
+ use scheduler::Instant;
+-use std::{hash::Hash, time::Duration};
+-
+-/// Past this, a stamp is on another clock than the ones before it (a tool that makes input can put
+-/// any number in), not old.
+-const LONGEST_WAIT_MS: u32 = 60_000;
+-
+-/// How long the least offset seen holds before it is looked for again, for a display server whose
+-/// clock runs at another rate than this machine's.
+-const CALIBRATION: Duration = Duration::from_secs(600);
+-
+-/// How long after the first stamp the guess at the clock's base stands in for measurement: enough
+-/// for input that waited for the first screen, which has nothing else to be measured against.
+-const GUESS_HOLDS: Duration = Duration::from_secs(1);
++use std::{collections::VecDeque, hash::Hash, time::Duration};
+ 
+ /// Reads the millisecond stamps a display server puts on input, whose base it does not say.
+ ///
+-/// Input is never received before it is made. So the least distance seen between a stamp and its
+-/// receipt is the distance of input that did not wait, and what an event has over it is how long
+-/// that event waited.
++/// Input is never received before it is made, and what an event has over the distance between a stamp
++/// and the receipt of input that did not wait is how long it waited. That distance comes from the
++/// clock the server is taken to use, and from then on from input known to be read as it was made.
+ #[derive(Default)]
+ pub struct InputClock {
+     epoch: Option<Instant>,
+-    guess: Option<u32>,
+-    first: Option<Instant>,
+-    /// The least offset since `since`, and that of the span before.
+-    least: Option<u32>,
+-    before: Option<u32>,
+-    since: Option<Instant>,
++    /// Received less stamped, for input that did not wait.
++    base: Option<u32>,
+     /// The last stamped event: when it was received, and how long it had waited.
+     last: Option<(Instant, Duration)>,
+ }
+@@ -40,53 +25,36 @@ impl InputClock {
+     pub fn guessed(stamp: u32, at: Instant) -> Self {
+         Self {
+             epoch: Some(at),
+-            guess: Some(0u32.wrapping_sub(stamp)),
+-            ..Self::default()
++            base: Some(0u32.wrapping_sub(stamp)),
++            last: None,
+         }
+     }
+ 
++    fn offset(&mut self, stamp: u32, received: Instant) -> u32 {
++        let epoch = *self.epoch.get_or_insert(received);
++        (received.saturating_duration_since(epoch).as_millis() as u32).wrapping_sub(stamp)
++    }
++
+     /// When the event stamped `stamp` and received at `received` was made.
+     pub fn made_at(&mut self, stamp: u32, received: Instant) -> Instant {
+-        let epoch = *self.epoch.get_or_insert(received);
+-        let offset =
+-            (received.saturating_duration_since(epoch).as_millis() as u32).wrapping_sub(stamp);
+-        let first = *self.first.get_or_insert(received);
+-        if received.saturating_duration_since(first) > GUESS_HOLDS {
+-            self.guess = None;
+-        }
+-        if self
+-            .since
+-            .is_none_or(|since| received.saturating_duration_since(since) > CALIBRATION)
+-        {
+-            self.since = Some(received);
+-            self.before = self.least.take().or(self.before);
+-        }
++        let offset = self.offset(stamp, received);
+         // Offsets wrap as the stamps do, so only their distance orders them.
+-        let over = |least: u32| offset.wrapping_sub(least) as i32;
+-        let is_other_clock = |known: u32| over(known).unsigned_abs() > LONGEST_WAIT_MS;
+-        self.guess = self.guess.filter(|guess| !is_other_clock(*guess));
+-        if [self.least, self.before]
+-            .into_iter()
+-            .flatten()
+-            .any(is_other_clock)
+-        {
+-            self.least = None;
+-            self.before = None;
+-        }
+-        if self.least.is_none_or(|least| over(least) < 0) {
+-            self.least = Some(offset);
++        let over = offset.wrapping_sub(*self.base.get_or_insert(offset)) as i32;
++        if over < 0 {
++            self.base = Some(offset);
+         }
+-        let waited = [self.least, self.before, self.guess]
+-            .into_iter()
+-            .flatten()
+-            .map(over)
+-            .max()
+-            .unwrap_or_default();
+-        let waited = Duration::from_millis(waited.max(0) as u64);
++        let waited = Duration::from_millis(over.max(0) as u64);
+         self.last = Some((received, waited));
+         received.checked_sub(waited).unwrap_or(received)
+     }
+ 
++    /// The event stamped `stamp` was received at `received` as it was made: the clock is measured
++    /// against it from here on, whatever it said before.
++    pub fn made_now(&mut self, stamp: u32, received: Instant) {
++        self.base = Some(self.offset(stamp, received));
++        self.last = Some((received, Duration::ZERO));
++    }
++
+     /// When an event without a stamp, received at `received`, was made: it is taken to have waited
+     /// as long as the last stamped one, less the time since that was received.
+     pub fn made_unstamped(&self, received: Instant) -> Instant {
+@@ -97,9 +65,10 @@ impl InputClock {
+     }
+ }
+ 
+-/// Since when each control has been on screen without a break. The one rule for input that waited:
+-/// it acts only on a control that was on screen when it was made.
++/// Since when each control has been on screen without a break. Input acts only on a control that was
++/// there when it was made. One that comes to stand for something else needs another key.
+ pub struct Shown<K> {
++    /// Since when, and the last frame with it.
+     since: FxHashMap<K, (Instant, u64)>,
+     frame: u64,
+ }
+@@ -114,18 +83,84 @@ impl<K> Default for Shown<K> {
+ }
+ 
+ impl<K: Eq + Hash> Shown<K> {
+-    /// A frame with `controls` on it reached the screen at `at`.
+-    pub fn frame(&mut self, controls: impl IntoIterator<Item = K>, at: Instant) {
++    /// A frame reached the screen with `controls` on it, each with since when it counts if it was not
++    /// there before.
++    pub fn frame(&mut self, controls: impl IntoIterator<Item = (K, Instant)>) {
+         self.frame += 1;
+-        for control in controls {
+-            self.since.entry(control).or_insert((at, 0)).1 = self.frame;
++        let frame = self.frame;
++        for (control, since) in controls {
++            self.since.entry(control).or_insert((since, frame)).1 = frame;
+         }
+-        self.since.retain(|_, (_, frame)| *frame == self.frame);
++        self.since.retain(|_, (_, last)| *last == frame);
++    }
++
++    /// Since when `control` has been on screen.
++    pub fn since(&self, control: &K) -> Option<Instant> {
++        self.since.get(control).map(|(since, _)| *since)
+     }
+ 
+     /// Whether input made at `made` came before `control` was on screen.
+     pub fn predates(&self, control: &K, made: Instant) -> bool {
+-        self.since.get(control).is_none_or(|(since, _)| made < *since)
++        self.since(control).is_none_or(|since| made < since)
++    }
++}
++
++/// Where a press lands in a frame.
++#[derive(Clone, Debug, PartialEq)]
++pub struct Region<K> {
++    /// What it acts on there, or `None` for something that is only in the way.
++    pub control: Option<K>,
++    /// The visible part, in the window.
++    pub bounds: Bounds<Pixels>,
++    /// It keeps presses from what is under it.
++    pub blocks: bool,
++}
++
++/// How many frames that differ are kept. An app that is busy draws none, so what the user saw is
++/// among the last few, except while something moves.
++const KEPT_FRAMES: usize = 64;
++
++/// Where presses landed in the last frames. A press acts only on what it would have hit when it was
++/// made, not on something that has come under the pointer since.
++pub struct Reach<K> {
++    /// Each frame's regions from the back to the front, and since when they were on screen.
++    frames: VecDeque<(Instant, Vec<Region<K>>)>,
++}
++
++impl<K> Default for Reach<K> {
++    fn default() -> Self {
++        Self {
++            frames: VecDeque::new(),
++        }
++    }
++}
++
++impl<K: PartialEq> Reach<K> {
++    /// A frame with `regions` on it, from the back to the front, reached the screen at `at`.
++    pub fn frame(&mut self, regions: Vec<Region<K>>, at: Instant) {
++        if self.frames.back().is_some_and(|(_, last)| *last == regions) {
++            return;
++        }
++        if self.frames.len() == KEPT_FRAMES {
++            self.frames.pop_front();
++        }
++        self.frames.push_back((at, regions));
++    }
++
++    /// What a press at `position` made at `made` landed on, from the front to the back.
++    pub fn at(&self, position: Point<Pixels>, made: Instant) -> impl Iterator<Item = &K> {
++        let shown = self.frames.iter().rev().find(|(at, _)| *at <= made);
++        let mut blocked = false;
++        shown
++            .into_iter()
++            .flat_map(|(_, regions)| regions.iter().rev())
++            .filter(move |region| region.bounds.contains(&position))
++            .take_while(move |region| {
++                let reached = !blocked;
++                blocked |= region.blocks;
++                reached
++            })
++            .filter_map(|region| region.control.as_ref())
+     }
+ }
+ 
+@@ -141,7 +176,7 @@ mod tests {
+     use std::{cell::RefCell, rc::Rc};
+ 
+     #[test]
+-    fn input_waited_for_what_its_stamp_has_over_the_least_offset() {
++    fn input_waited_for_what_its_stamp_has_over_input_that_did_not() {
+         let start = Instant::now();
+         let at = |ms| start + Duration::from_millis(ms);
+         // The stamps wrap on the way.
+@@ -159,51 +194,21 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn the_first_input_is_measured_against_the_guess() {
++    fn input_is_measured_against_the_guess_until_some_is_known_not_to_have_waited() {
+         let start = Instant::now();
+         let at = |ms| start + Duration::from_millis(ms);
+-        let mut clock = InputClock::guessed(5_000, start);
+-        assert_eq!(clock.made_at(5_100, at(950)), at(100));
+-        assert_eq!(clock.made_at(5_700, at(951)), at(700));
+-        assert_eq!(clock.made_at(7_000, at(2_001)), at(2_001));
+-        // A clock that is behind the guess is measured once the guess has had its time.
+-        let mut clock = InputClock::guessed(5_000, start);
+-        assert_eq!(clock.made_at(1_000, at(0)), at(0) - Duration::from_secs(4));
+-        assert_eq!(clock.made_at(2_500, at(1_500)), at(1_500));
+-        // One on another base is not measured against it at all.
+-        let mut clock = InputClock::guessed(5_000, start);
+-        assert_eq!(clock.made_at(900_000, at(10)), at(10));
+-    }
+-
+-    #[test]
+-    fn input_stamped_by_another_clock_did_not_wait() {
+-        let start = Instant::now();
+-        let at = |ms| start + Duration::from_millis(ms);
+-        let mut clock = InputClock::default();
+-        for round in 0..3 {
+-            let now = 10_000 * round;
+-            assert_eq!(clock.made_at(7_000_000 + now as u32, at(now)), at(now));
+-            assert_eq!(clock.made_at(0, at(now + 10)), at(now + 10));
+-        }
+-        let now = 40_000;
+-        assert_eq!(clock.made_at(7_000_000 + now as u32, at(now)), at(now));
+-        assert_eq!(
+-            clock.made_at(7_000_100 + now as u32, at(now + 700)),
+-            at(now + 100)
+-        );
+-    }
+-
+-    #[test]
+-    fn a_clock_that_drifts_is_measured_again() {
+-        let start = Instant::now();
+-        let mut clock = InputClock::default();
+-        // Half a millisecond a second slow, over two hours.
+-        for second in (0..7_200u64).step_by(30) {
+-            let received = start + Duration::from_secs(second);
+-            let stamp = (second * 1_000 - second / 2) as u32;
+-            let made = clock.made_at(stamp, received);
+-            assert!(received - made <= Duration::from_millis(700));
+-        }
++        let mut clock = InputClock::guessed(1_000, start);
++        // Not one of them is read in time, for as long as that goes on.
++        assert_eq!(clock.made_at(1_100, at(950)), at(100));
++        assert_eq!(clock.made_at(2_300, at(2_150)), at(1_300));
++        assert_eq!(clock.made_at(2_600, at(61_601)), at(1_600));
++        assert_eq!(clock.made_at(2_601, at(61_601)), at(1_601));
++        assert_eq!(clock.made_at(62_602, at(61_602)), at(61_602));
++        // The server's clock is another one after all, or a tool's that starts again.
++        clock.made_now(700, at(62_000));
++        assert_eq!(clock.made_unstamped(at(62_000)), at(62_000));
++        assert_eq!(clock.made_at(800, at(62_900)), at(62_100));
++        assert_eq!(clock.made_at(1_700, at(63_000)), at(63_000));
+     }
+ 
+     #[test]
+@@ -211,18 +216,68 @@ mod tests {
+         let start = Instant::now();
+         let at = |ms| start + Duration::from_millis(ms);
+         let mut shown = Shown::default();
+-        shown.frame(["a"], at(10));
+-        shown.frame(["a", "b"], at(20));
++        let frame = |shown: &mut Shown<&'static str>, ms, controls: &[&'static str]| {
++            shown.frame(controls.iter().map(|control| (*control, at(ms))));
++        };
++        frame(&mut shown, 10, &["a"]);
++        // Two that share a name are there for as long as one is.
++        frame(&mut shown, 20, &["a", "b", "a"]);
+         assert!(!shown.predates(&"a", at(10)));
+         assert!(shown.predates(&"a", at(9)));
+         assert!(shown.predates(&"b", at(19)));
+         assert!(shown.predates(&"c", at(30)));
+-        shown.frame(["b"], at(30));
+-        shown.frame(["a", "b"], at(40));
++        frame(&mut shown, 30, &["b"]);
++        frame(&mut shown, 40, &["a", "b"]);
+         assert!(shown.predates(&"a", at(35)));
+         assert!(!shown.predates(&"b", at(35)));
+     }
+ 
++    #[test]
++    fn a_press_reaches_what_was_there_when_it_was_made() {
++        let start = Instant::now();
++        let at = |ms| start + Duration::from_millis(ms);
++        let region = |control, y: f32, blocks| Region {
++            control,
++            bounds: Bounds::new(point(px(0.), px(y)), crate::size(px(10.), px(10.))),
++            blocks,
++        };
++        let (row, a, b) = (Some("row"), Some("a"), Some("b"));
++        let mut reach = Reach::default();
++        let hit = |reach: &Reach<&'static str>, y: f32, ms| {
++            let hit = reach.at(point(px(5.), px(y)), at(ms));
++            hit.copied().collect::<Vec<_>>()
++        };
++        reach.frame(
++            vec![
++                region(row, 0., false),
++                region(a, 0., false),
++                region(b, 10., false),
++            ],
++            at(10),
++        );
++        // Drawn again as it was, it has been there since the first time.
++        reach.frame(
++            vec![
++                region(row, 0., false),
++                region(a, 0., false),
++                region(b, 10., false),
++            ],
++            at(20),
++        );
++        reach.frame(vec![region(b, 0., false), region(None, 0., true)], at(30));
++        assert_eq!(hit(&reach, 5., 9), [""; 0]);
++        assert_eq!(hit(&reach, 5., 10), ["a", "row"]);
++        assert_eq!(hit(&reach, 15., 29), ["b"]);
++        assert_eq!(hit(&reach, 5., 30), [""; 0]);
++        reach.frame(vec![region(b, 0., false), region(a, 0., true)], at(40));
++        assert_eq!(hit(&reach, 5., 40), ["a"]);
++        // Nobody knows any more what was there then.
++        for ms in 50..50 + KEPT_FRAMES as u64 {
++            reach.frame(vec![region(b, ms as f32, false)], at(ms));
++        }
++        assert_eq!(hit(&reach, 5., 45), [""; 0]);
++    }
++
+     /// A screen of one button. Screen 1 comes where screen 0 was, and its button takes the focus.
+     struct Screens {
+         screen: usize,
+@@ -402,4 +457,132 @@ mod tests {
+             assert_eq!(clicks.take(), [1], "{key}");
+         }
+     }
++
++    #[gpui::test]
++    fn a_frame_that_was_not_presented_is_not_on_screen(cx: &mut TestAppContext) {
++        let (view, clicks, cx) = screens(cx);
++        cx.update(|window, _| window.set_presents(false));
++        show(&view, 1, cx);
++        let between = Instant::now();
++        send(click(), between, cx);
++        send(vec![key_down("enter", false), key_up("enter")], between, cx);
++        assert_eq!(clicks.take(), [0; 0]);
++        cx.update(|window, _| window.set_presents(true));
++        show(&view, 1, cx);
++        view.update(cx, |_, cx| cx.notify());
++        cx.run_until_parked();
++        send(click(), between, cx);
++        send(vec![key_down("enter", false), key_up("enter")], between, cx);
++        assert_eq!(clicks.take(), [0; 0]);
++        send(click(), Instant::now(), cx);
++        assert_eq!(clicks.take(), [1]);
++    }
++
++    /// Two buttons that stay where they are, and count what they are pressed with.
++    struct Pair {
++        focus: [FocusHandle; 2],
++        clicks: Rc<RefCell<Vec<usize>>>,
++    }
++
++    impl Render for Pair {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            div().size_full().children((0..2).map(|i| {
++                let (clicks, next) = (self.clicks.clone(), self.focus[1].clone());
++                div()
++                    .id(("button", i))
++                    .size(px(50.))
++                    .track_focus(&self.focus[i])
++                    .on_key_down(move |event, window, cx| {
++                        if event.keystroke.key == "down" {
++                            window.focus(&next, cx);
++                        }
++                    })
++                    .on_click(move |_, _, _| clicks.borrow_mut().push(i))
++            }))
++        }
++    }
++
++    #[gpui::test]
++    fn a_key_is_for_what_had_the_focus_unless_the_user_moved_it(cx: &mut TestAppContext) {
++        let clicks = Rc::new(RefCell::new(Vec::new()));
++        let (view, cx) = cx.add_window_view(|window, cx| {
++            let focus = [cx.focus_handle(), cx.focus_handle()];
++            window.focus(&focus[0], cx);
++            Pair {
++                focus,
++                clicks: clicks.clone(),
++            }
++        });
++        cx.run_until_parked();
++        let focus = |i: usize, cx: &mut VisualTestContext| {
++            view.update_in(cx, |view, window, cx| window.focus(&view.focus[i], cx));
++            cx.run_until_parked();
++        };
++        let enter = || vec![key_down("enter", false), key_up("enter")];
++        let before = Instant::now();
++        focus(1, cx);
++        send(enter(), before, cx);
++        assert_eq!(clicks.take(), [0; 0]);
++        send(enter(), Instant::now(), cx);
++        assert_eq!(clicks.take(), [1]);
++        focus(0, cx);
++        // Typed one after the other, before either was read.
++        let (moved, pressed) = (Instant::now(), Instant::now());
++        send(vec![key_down("down", false), key_up("down")], moved, cx);
++        send(enter(), pressed, cx);
++        assert_eq!(clicks.take(), [1]);
++        // A repeat of a key that went down elsewhere.
++        focus(0, cx);
++        send(
++            vec![key_down("enter", true), key_up("enter")],
++            Instant::now(),
++            cx,
++        );
++        assert_eq!(clicks.take(), [0; 0]);
++    }
++
++    #[gpui::test]
++    fn an_undated_drop_is_for_what_the_drag_was_over(cx: &mut TestAppContext) {
++        struct Bin(usize, Rc<RefCell<Vec<usize>>>);
++        impl Render for Bin {
++            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++                let (bin, dropped) = (self.0, self.1.clone());
++                div().size_full().child(
++                    div().id(("bin", bin)).size(px(50.)).on_drop(
++                        move |_: &crate::ExternalPaths, _, _| dropped.borrow_mut().push(bin),
++                    ),
++                )
++            }
++        }
++        let dropped = Rc::new(RefCell::new(Vec::new()));
++        let (view, cx) = cx.add_window_view(|_, _| Bin(0, dropped.clone()));
++        let position = point(px(10.), px(10.));
++        let handle = cx.update(|window, _| window.window_handle());
++        let deliver = |event: crate::FileDropEvent, cx: &mut VisualTestContext| {
++            cx.test_window(handle)
++                .simulate_input(PlatformInput::FileDrop(event));
++            cx.run_until_parked();
++        };
++        use crate::FileDropEvent::{Entered, Pending, Submit};
++        let paths = || crate::ExternalPaths(smallvec::smallvec![std::path::PathBuf::from("/a")]);
++        for offered_again in [false, true] {
++            deliver(
++                Entered {
++                    position,
++                    paths: paths(),
++                },
++                cx,
++            );
++            view.update(cx, |bin, cx| {
++                bin.0 += 1;
++                cx.notify();
++            });
++            cx.run_until_parked();
++            if offered_again {
++                deliver(Pending { position }, cx);
++            }
++            deliver(Submit { position }, cx);
++        }
++        assert_eq!(dropped.take(), [2]);
++    }
+ }
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 9be2147693..afd0154ebe 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1426,6 +1426,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
+     fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
+     fn draw(&self, scene: &Scene);
++    /// Whether the last [`Self::draw`] put its scene on screen. After one that did not, the user goes
++    /// on looking at the scene before it.
++    fn presented(&self) -> bool {
++        true
++    }
+     fn schedule_frame(&self) {}
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+     fn is_subpixel_rendering_supported(&self) -> bool;
+diff --git a/crates/gpui/src/platform/test/window.rs b/crates/gpui/src/platform/test/window.rs
+index 429a855173..a40fbc4f4b 100644
+--- a/crates/gpui/src/platform/test/window.rs
++++ b/crates/gpui/src/platform/test/window.rs
+@@ -24,6 +24,7 @@ pub(crate) struct TestWindowState {
+     display: Rc<dyn PlatformDisplay>,
+     pub(crate) title: Option<String>,
+     pub(crate) edited: bool,
++    pub(crate) fails_to_present: bool,
+     pub(crate) document_path: Option<std::path::PathBuf>,
+     platform: Weak<TestPlatform>,
+     // TODO: Replace with `Rc`
+@@ -104,6 +105,7 @@ impl TestWindow {
+             renderer,
+             title: Default::default(),
+             edited: false,
++            fails_to_present: false,
+             document_path: None,
+             should_close_handler: None,
+             close_callback: None,
+@@ -585,6 +587,10 @@ impl PlatformWindow for TestWindow {
+         }
+     }
+ 
++    fn presented(&self) -> bool {
++        !self.0.lock().fails_to_present
++    }
++
+     fn sprite_atlas(&self) -> sync::Arc<dyn crate::PlatformAtlas> {
+         self.0.lock().sprite_atlas.clone()
+     }
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index c363dd5387..67aa89fd08 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -30,7 +30,7 @@ use crate::{
+ 
+ use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
+ use crate::interactive::TouchEvent;
+-use crate::{KeyUpEvent, LongPressEvent, MouseDownEvent, Shown};
++use crate::{KeyUpEvent, LongPressEvent, MouseDownEvent, Reach, Region, Shown};
+ use anyhow::{Context as _, Result, anyhow};
+ use collections::{FxHashMap, FxHashSet};
+ use derive_more::{Deref, DerefMut};
+@@ -927,9 +927,24 @@ pub struct Hitbox {
+ /// Something input can act on, under a name that stays the same from frame to frame.
+ #[derive(Clone, Debug)]
+ pub(crate) struct Control {
+-    id: GlobalElementId,
+-    /// It takes the keys that activate, without having the focus or a place of its own.
+-    takes_keys: bool,
++    key: ControlKey,
++    keys: Option<TakesKeys>,
++}
++
++/// Elements without an id of their own have the name of what they are in, and share it.
++#[derive(Clone, Debug, PartialEq, Eq, Hash)]
++struct ControlKey {
++    name: GlobalElementId,
++    /// Another one is another thing to act on, under the same name.
++    generation: u64,
++}
++
++/// A control takes the keys that activate, without having GPUI's focus or a place of its own.
++#[derive(Clone, Debug)]
++struct TakesKeys {
++    /// When the input was made with which the user turned the keys to it.
++    turned_at: Option<Instant>,
++    edits_text: bool,
+ }
+ 
+ impl Hitbox {
+@@ -1120,6 +1135,7 @@ pub(crate) struct DeferredDraw {
+     rem_size: Pixels,
+     element: Option<AnyElement>,
+     absolute_offset: Point<Pixels>,
++    control_generation: u64,
+     prepaint_range: Range<PrepaintStateIndex>,
+     paint_range: Range<PaintIndex>,
+ }
+@@ -1357,12 +1373,30 @@ pub struct Window {
+     input_made_at: Option<Instant>,
+     /// The input being dispatched was made before what it lands on was on screen.
+     input_predates_target: bool,
+-    shown_controls: Shown<GlobalElementId>,
++    /// The input being dispatched activates something. What it does to the focus is the app's doing,
++    /// not the user pointing the keys somewhere.
++    input_activates: bool,
++    /// The key being dispatched only types.
++    key_only_types: bool,
++    /// See [`Self::with_control_generation`].
++    control_generation: u64,
++    shown_controls: Shown<ControlKey>,
+     shown_focus: Shown<FocusId>,
++    /// What takes the keys that activate, and since when it does.
++    shown_key_targets: Shown<ControlKey>,
++    /// Since when the focus is where it is, or `None` until the user can see it there.
++    focus_since: Option<Instant>,
++    reach: Reach<ControlKey>,
++    /// The frame drawn last is not on screen yet.
++    frame_waits: bool,
++    /// What the last press went down on, and since when each of it was on screen.
++    pressed: Vec<(ControlKey, Option<Instant>)>,
+     /// The button whose press was dropped, until its release.
+     dropped_press: Option<MouseButton>,
+-    /// The activating key held down.
+-    activation_key: Option<ActivationKey>,
++    /// The activating keys held down, by name.
++    keys_down: FxHashMap<String, KeyPress>,
++    /// When a drag from outside was last known to be over the window.
++    drop_offered_at: Option<Instant>,
+     /// When the touch being recognized began.
+     touch_made_at: Option<Instant>,
+     modifiers: Modifiers,
+@@ -1738,13 +1772,26 @@ fn default_bounds(display_id: Option<DisplayId>, cx: &mut App) -> WindowBounds {
+ }
+ 
+ /// A press of a key that activates what has the focus.
+-struct ActivationKey {
+-    key: String,
+-    /// The focus generation it went down in, or `None` when the press was dropped.
+-    focus: Option<u64>,
++struct KeyPress {
++    /// The focus generation it went down in.
++    focus: u64,
+     made: Instant,
+ }
+ 
++/// What a key going down may do.
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum KeyUse {
++    Acts,
++    /// It is text for the focused editor, and nothing else.
++    Types,
++    Nothing,
++}
++
++/// Whether `key` makes what has the focus do something, where it is not text for it.
++fn is_activating_key(key: &str) -> bool {
++    matches!(key, "enter" | "kp_enter" | "space" | "backspace" | "delete")
++}
++
+ /// Whether `event` is a key going down that was already down.
+ fn is_held(event: &dyn Any) -> bool {
+     event
+@@ -2310,6 +2357,8 @@ impl Window {
+                         window.active.set(active);
+                         window.modifiers = window.platform_window.modifiers();
+                         window.capslock = window.platform_window.capslock();
++                        // The release of a key held meanwhile goes to another window.
++                        window.keys_down.clear();
+                         window
+                             .activation_observers
+                             .clone()
+@@ -2381,10 +2430,8 @@ impl Window {
+             Box::new(move |event| {
+                 handle
+                     .update(&mut cx, |_, window, cx| {
+-                        let made = window.platform_window.input_made_at();
+-                        window.with_input_made_at(made.unwrap_or_else(Instant::now), |window| {
+-                            window.dispatch_event(event, cx)
+-                        })
++                        let made = window.platform_input_made_at(&event);
++                        window.with_input_made_at(made, |window| window.dispatch_event(event, cx))
+                     })
+                     .with_context(|| {
+                         format!("dispatching input for window {:?}", handle.window_id())
+@@ -2534,10 +2581,19 @@ impl Window {
+             mouse_hit_test: HitTest::default(),
+             input_made_at: None,
+             input_predates_target: false,
++            input_activates: false,
++            key_only_types: false,
++            control_generation: 0,
+             shown_controls: Shown::default(),
+             shown_focus: Shown::default(),
++            shown_key_targets: Shown::default(),
++            focus_since: None,
++            reach: Reach::default(),
++            frame_waits: false,
++            pressed: Vec::new(),
+             dropped_press: None,
+-            activation_key: None,
++            keys_down: FxHashMap::default(),
++            drop_offered_at: None,
+             touch_made_at: None,
+             modifiers,
+             capslock,
+@@ -2778,6 +2834,7 @@ impl Window {
+         }
+ 
+         self.focus = Some(handle.id);
++        self.focus_since = self.turns_keys_at();
+         self.focus_generation = self.focus_generation.wrapping_add(1);
+         self.clear_pending_keystrokes(cx);
+ 
+@@ -4090,6 +4147,7 @@ impl Window {
+             self.refresh();
+         }
+         self.needs_present.set(true);
++        self.frame_waits = true;
+         // A test window has no screen: what it drew is what its user sees.
+         #[cfg(any(test, feature = "test-support"))]
+         if self.platform_window.as_test().is_some() {
+@@ -4147,24 +4205,51 @@ impl Window {
+             self.active.get(),
+             !self.next_frame_callbacks.borrow().is_empty(),
+         );
+-        if self.needs_present.replace(false) {
+-            self.frame_reached_screen();
+-        }
++        self.needs_present.set(false);
++        self.frame_reached_screen();
+         profiling::finish_frame!();
+     }
+ 
++    /// Remembers what the user sees now, if the last frame got there: after a failed presentation
++    /// that is still the frame before it.
+     fn frame_reached_screen(&mut self) {
++        if !self.frame_waits || !self.platform_window.presented() {
++            return;
++        }
++        self.frame_waits = false;
+         let at = Instant::now();
+         let frame = &self.rendered_frame;
+-        self.shown_controls.frame(
+-            frame.hitboxes.iter().filter_map(|hitbox| {
+-                let control = hitbox.control.as_ref()?;
+-                let visible = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+-                (control.takes_keys || !visible.is_empty()).then(|| control.id.clone())
+-            }),
+-            at,
+-        );
+-        self.shown_focus.frame(frame.dispatch_tree.focus_ids(), at);
++        let controls = || frame.hitboxes.iter().filter_map(|h| h.control.as_ref());
++        self.shown_controls
++            .frame(controls().map(|c| (c.key.clone(), at)));
++        self.shown_key_targets.frame(controls().filter_map(|c| {
++            let turned_at = c.keys.as_ref()?.turned_at;
++            let since = turned_at.map_or(at, |turned_at| turned_at.min(at));
++            Some((c.key.clone(), since))
++        }));
++        self.shown_focus
++            .frame(frame.dispatch_tree.focus_ids().map(|id| (id, at)));
++        self.focus_since.get_or_insert(at);
++        let regions = frame.hitboxes.iter().filter_map(|hitbox| {
++            let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
++            let control = hitbox.control.as_ref().filter(|c| c.keys.is_none());
++            let blocks = hitbox.behavior != HitboxBehavior::Normal;
++            let counts = !bounds.is_empty() && (blocks || control.is_some());
++            counts.then(|| Region {
++                control: control.map(|c| c.key.clone()),
++                bounds,
++                blocks,
++            })
++        });
++        self.reach.frame(regions.collect(), at);
++    }
++
++    /// Whether the frames of a test window reach the screen from here on.
++    #[cfg(any(test, feature = "test-support"))]
++    pub fn set_presents(&mut self, presents: bool) {
++        if let Some(window) = self.platform_window.as_test() {
++            window.0.lock().fails_to_present = !presents;
++        }
+     }
+ 
+     /// Presents the most recently drawn frame if it hasn't been presented yet.
+@@ -4455,7 +4540,15 @@ impl Window {
+             traversal_order.sort_by_key(|ix| self.next_frame.deferred_draws[*ix].priority);
+ 
+             for deferred_draw_ix in traversal_order {
+-                let (element, parent_node, current_view, rem_size, absolute_offset, prepaint_range) = {
++                let (
++                    element,
++                    parent_node,
++                    current_view,
++                    rem_size,
++                    absolute_offset,
++                    generation,
++                    prepaint_range,
++                ) = {
+                     let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                     self.element_id_stack
+                         .clone_from(&deferred_draw.element_id_stack);
+@@ -4467,6 +4560,7 @@ impl Window {
+                         deferred_draw.current_view,
+                         deferred_draw.rem_size,
+                         deferred_draw.absolute_offset,
++                        deferred_draw.control_generation,
+                         deferred_draw.prepaint_range.clone(),
+                     )
+                 };
+@@ -4477,7 +4571,9 @@ impl Window {
+                     self.with_rendered_view(current_view, |window| {
+                         window.with_rem_size(Some(rem_size), |window| {
+                             window.with_absolute_element_offset(absolute_offset, |window| {
+-                                element.prepaint(window, cx);
++                                window.with_control_generation(generation, |window| {
++                                    element.prepaint(window, cx);
++                                });
+                             });
+                         });
+                     });
+@@ -4598,6 +4694,7 @@ impl Window {
+                     priority: deferred_draw.priority,
+                     element: None,
+                     absolute_offset: deferred_draw.absolute_offset,
++                    control_generation: deferred_draw.control_generation,
+                     prepaint_range: deferred_draw.prepaint_range.clone(),
+                     paint_range: deferred_draw.paint_range.clone(),
+                 }),
+@@ -5124,6 +5221,7 @@ impl Window {
+             priority,
+             element: Some(element),
+             absolute_offset,
++            control_generation: self.control_generation,
+             prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
+             paint_range: PaintIndex::default()..PaintIndex::default(),
+         });
+@@ -6098,26 +6196,58 @@ impl Window {
+         hitbox
+     }
+ 
++    /// Prepaints with `f` controls that stand for something else than those of the same names did
++    /// in another `generation`: input made before that does not act on them.
++    pub fn with_control_generation<R>(
++        &mut self,
++        generation: u64,
++        f: impl FnOnce(&mut Self) -> R,
++    ) -> R {
++        let outer = mem::replace(&mut self.control_generation, generation);
++        let result = f(self);
++        self.control_generation = outer;
++        result
++    }
++
++    /// The generation of the controls being prepainted.
++    pub fn control_generation(&self) -> u64 {
++        self.control_generation
++    }
++
+     /// Names something a press at `bounds` can act on, for what handles presses by itself instead
+     /// of through an element with listeners. `id` is its name in the whole window, wherever it is
+-    /// drawn. A press made before the frame that first showed it is dropped.
++    /// drawn. A press made before the frame that first showed it there is dropped.
+     ///
+     /// This method should only be called as part of the prepaint phase of element drawing.
+     pub fn insert_control(&mut self, id: impl Into<ElementId>, bounds: Bounds<Pixels>) {
+         let id = GlobalElementId::new(&[id.into()]);
+         self.insert_hitbox(bounds, HitboxBehavior::Normal);
+-        self.name_last_hitbox(id, false);
++        self.name_last_hitbox(id, None);
+     }
+ 
+     /// Names something that takes Return, Space or Delete without having the focus, such as an open
+     /// menu or a default button. `id` is its name in the whole window, as in
+-    /// [`Self::insert_control`]. Such a key made before the frame that first showed it is dropped.
++    /// [`Self::insert_control`]. Such a key is dropped when it was made before the frame that first
++    /// showed it, or before the keys went to it: at `turned_at`, when the user made the input that
++    /// turned them there, and otherwise with the first frame that names it. Where the target
++    /// `edits_text`, Space, Backspace and Delete are text for it whenever they were made.
+     ///
+     /// This method should only be called as part of the prepaint phase of element drawing.
+-    pub fn insert_key_control(&mut self, id: impl Into<ElementId>) {
++    pub fn insert_key_control(
++        &mut self,
++        id: impl Into<ElementId>,
++        turned_at: Option<Instant>,
++        edits_text: bool,
++    ) {
+         let id = GlobalElementId::new(&[id.into()]);
+         self.insert_hitbox(Bounds::default(), HitboxBehavior::Normal);
+-        self.name_last_hitbox(id, true);
++        self.name_last_hitbox(
++            id,
++            Some(TakesKeys {
++                turned_at,
++                edits_text,
++            }),
++        );
+     }
+ 
+     /// [`Self::insert_control`] for the element being prepainted, on the hitbox it just inserted.
+@@ -6125,12 +6255,16 @@ impl Window {
+         let id = id
+             .cloned()
+             .unwrap_or_else(|| self.element_id_stack.global_id());
+-        self.name_last_hitbox(id, false);
++        self.name_last_hitbox(id, None);
+     }
+ 
+-    fn name_last_hitbox(&mut self, id: GlobalElementId, takes_keys: bool) {
++    fn name_last_hitbox(&mut self, name: GlobalElementId, keys: Option<TakesKeys>) {
++        let generation = self.control_generation;
+         if let Some(hitbox) = self.next_frame.hitboxes.last_mut() {
+-            hitbox.control = Some(Control { id, takes_keys });
++            hitbox.control = Some(Control {
++                key: ControlKey { name, generation },
++                keys,
++            });
+         }
+     }
+ 
+@@ -6446,71 +6580,156 @@ impl Window {
+         result
+     }
+ 
+-    /// Whether the release being dispatched was made before what is under it was on screen. Nothing
+-    /// is hovered then, so no element takes it, and a drag it ends lands nowhere.
++    /// Whether the release being dispatched came too late for what it lands on: it was made before
++    /// that was on screen, or it went down on something else there. For a button, nothing is hovered
++    /// then, so no element takes it, and a drag it ends lands nowhere. A key clicks nothing.
+     pub fn input_predates_target(&self) -> bool {
+         self.input_predates_target
+     }
+ 
+-    /// Whether the pointer is over a control that was not on screen at `made`.
++    /// When the input being dispatched was made, where that is known.
++    pub fn input_made_at(&self) -> Option<Instant> {
++        self.input_made_at
++    }
++
++    /// When the input being dispatched was made, if it is one with which the user turns the keys to
++    /// something, such as Tab or a press, and not one that acts.
++    pub fn turns_keys_at(&self) -> Option<Instant> {
++        self.input_made_at.filter(|_| !self.input_activates)
++    }
++
++    /// Whether the key being dispatched is for the focused text editor alone. It was made before
++    /// something else that it could act on was on screen, so no binding runs, and a listener that
++    /// does more with it than edit text has to leave it.
++    pub fn key_only_types(&self) -> bool {
++        self.key_only_types
++    }
++
++    /// When `event`, which the platform delivers now, was made.
++    fn platform_input_made_at(&mut self, event: &PlatformInput) -> Instant {
++        let made = self.platform_window.input_made_at();
++        match event {
++            PlatformInput::FileDrop(
++                FileDropEvent::Entered { .. } | FileDropEvent::Pending { .. },
++            ) => {
++                let made = made.unwrap_or_else(Instant::now);
++                self.drop_offered_at = Some(made);
++                made
++            }
++            // Where the platform does not date the release, it is for what the drag was over last.
++            PlatformInput::FileDrop(FileDropEvent::Submit { .. }) => made
++                .or(self.drop_offered_at.take())
++                .unwrap_or_else(Instant::now),
++            _ => made.unwrap_or_else(Instant::now),
++        }
++    }
++
++    /// The controls under the pointer that a press acts on.
++    fn controls_under_pointer(&self) -> impl Iterator<Item = &Control> {
++        let mut under = self.pointer_hit_test(&self.rendered_frame);
++        under.ids.truncate(under.hover_hitbox_count);
++        let hitboxes = if under.ids.is_empty() {
++            &[]
++        } else {
++            self.rendered_frame.hitboxes.as_slice()
++        };
++        hitboxes
++            .iter()
++            .filter(move |hitbox| hitbox.control.is_some() && under.ids.contains(&hitbox.id))
++            .filter_map(|hitbox| hitbox.control.as_ref())
++    }
++
++    /// Whether the pointer is over a control that a press made there at `made` would not have hit, or
++    /// not with the same controls in front of it.
+     fn pointer_predates_target(&self, made: Instant) -> bool {
+-        let frame = &self.rendered_frame;
+-        let under = self.pointer_hit_test(frame);
+-        let under = &under.ids[..under.hover_hitbox_count];
+-        !under.is_empty()
+-            && frame.hitboxes.iter().any(|hitbox| {
+-                hitbox.control.as_ref().is_some_and(|control| {
+-                    under.contains(&hitbox.id) && self.shown_controls.predates(&control.id, made)
++        let under: Vec<_> = self
++            .controls_under_pointer()
++            .map(|control| &control.key)
++            .collect();
++        let reached = self.reach.at(self.mouse_position, made).take(under.len());
++        under
++            .iter()
++            .any(|control| self.shown_controls.predates(control, made))
++            || !under.iter().rev().copied().eq(reached)
++    }
++
++    /// Whether something the button went down on, still under the pointer, stands for something else
++    /// since. What went down before its first frame showed, which only undated input can, is as it was.
++    fn pressed_target_changed(&self) -> bool {
++        self.controls_under_pointer().any(|control| {
++            let since = self.shown_controls.since(&control.key);
++            let mut then = self
++                .pressed
++                .iter()
++                .filter(|(key, _)| key.name == control.key.name)
++                .peekable();
++            then.peek().is_some()
++                && !then.any(|(key, then)| {
++                    *key == control.key && (then.is_none() || *then == since)
+                 })
+-            })
++        })
+     }
+ 
+-    /// Whether `key` acts on what has the focus, where it is not text for it.
+-    fn key_activates(&self, key: &str) -> bool {
+-        match key {
+-            "enter" | "kp_enter" => true,
+-            "space" | "backspace" | "delete" => self.focused_text_input.is_none(),
+-            _ => false,
+-        }
++    /// Whether what `key` acts on now was not on screen at `made`, or did not have the keys.
++    fn key_predates_target(&self, made: Instant) -> bool {
++        let frame = &self.rendered_frame;
++        self.focus.is_some_and(|focus| {
++            frame.dispatch_tree.focusable_node_id(focus).is_some()
++                && (self.shown_focus.predates(&focus, made)
++                    || self.focus_since.is_none_or(|since| made < since))
++        }) || frame
++            .hitboxes
++            .iter()
++            .filter_map(|hitbox| hitbox.control.as_ref())
++            .any(|control| {
++                control.keys.is_some()
++                    && (self.shown_controls.predates(&control.key, made)
++                        || self.shown_key_targets.predates(&control.key, made))
++            })
+     }
+ 
+-    /// Whether `event` may act. An activating key acts only on what was on screen when it was made.
+-    /// Its repeats act only where it went down: with the same focus, on what was on screen then.
+-    fn admits_key(&mut self, event: &KeyDownEvent) -> bool {
+-        let key = &event.keystroke.key;
+-        if !self.key_activates(key) {
+-            return true;
++    /// What `event` may do. A key that activates acts only on what was on screen, and had the keys,
++    /// when it was made. Its repeats act only where it went down, on what was there then. One that
++    /// edits text goes on doing that in the editor that has the focus.
++    fn use_of_key(&mut self, event: &KeyDownEvent) -> KeyUse {
++        let key = event.keystroke.key.as_str();
++        if !is_activating_key(key) {
++            return KeyUse::Acts;
+         }
++        let frame = &self.rendered_frame;
++        let editor = self.focused_text_input.is_some()
++            || (frame.hitboxes.iter())
++                .filter_map(|hitbox| hitbox.control.as_ref()?.keys.as_ref())
++                .any(|keys| keys.edits_text);
++        let edits = editor && matches!(key, "space" | "backspace" | "delete");
++        let otherwise = if edits {
++            KeyUse::Types
++        } else {
++            KeyUse::Nothing
++        };
+         let mut made = self.input_made_at;
+-        if event.is_held
+-            && let Some(down) = self.activation_key.as_ref().filter(|down| down.key == *key)
+-        {
+-            if down.focus != Some(self.focus_generation) {
+-                return false;
++        if event.is_held {
++            match self.keys_down.get(key) {
++                Some(down) if down.focus == self.focus_generation => {
++                    made = Some(down.made);
++                }
++                Some(_) => return KeyUse::Nothing,
++                None => return otherwise,
+             }
+-            made = Some(down.made);
+         }
+-        let frame = &self.rendered_frame;
+-        let stale = made.is_some_and(|made| {
+-            self.focus.is_some_and(|focus| {
+-                frame.dispatch_tree.focusable_node_id(focus).is_some()
+-                    && self.shown_focus.predates(&focus, made)
+-            }) || frame
+-                .hitboxes
+-                .iter()
+-                .filter_map(|hitbox| hitbox.control.as_ref())
+-                .any(|control| {
+-                    control.takes_keys && self.shown_controls.predates(&control.id, made)
+-                })
+-        });
++        let allowed = if made.is_some_and(|made| self.key_predates_target(made)) {
++            otherwise
++        } else {
++            KeyUse::Acts
++        };
+         if !event.is_held {
+-            self.activation_key = Some(ActivationKey {
+-                key: key.clone(),
+-                focus: (!stale).then_some(self.focus_generation),
++            let down = KeyPress {
++                focus: self.focus_generation,
+                 made: made.unwrap_or_else(Instant::now),
+-            });
++            };
++            self.keys_down.insert(key.to_owned(), down);
+         }
+-        !stale
++        allowed
+     }
+ 
+     /// Dispatch a mouse, keyboard, or touch event on the window.
+@@ -6982,10 +7201,15 @@ impl Window {
+         if press.is_some() || release.is_some() || held || long_press {
+             predates = self
+                 .input_made_at
+-                .is_some_and(|made| self.pointer_predates_target(made));
++                .is_some_and(|made| self.pointer_predates_target(made))
++                || (release.is_some() && self.pressed_target_changed());
+         }
+         if press.is_some() {
+             self.dropped_press = press.filter(|_| predates);
++            self.pressed = self
++                .controls_under_pointer()
++                .map(|control| (control.key.clone(), self.shown_controls.since(&control.key)))
++                .collect();
+         }
+         if (predates && (press.is_some() || long_press))
+             || (release.is_some() && self.dropped_press.take_if(|b| Some(*b) == release).is_some())
+@@ -6993,15 +7217,15 @@ impl Window {
+             cx.propagate_event = false;
+             return;
+         }
+-        if !predates {
+-            return self.dispatch_admitted_mouse_event(event, cx);
+-        }
++        self.input_activates = release.is_some();
+         // Whatever the button was held for ends, over nothing.
+-        let left = mem::replace(&mut self.pointer_left, true);
+-        self.input_predates_target = true;
++        let left = self.pointer_left;
++        self.pointer_left |= predates;
++        self.input_predates_target = predates;
+         self.dispatch_admitted_mouse_event(event, cx);
+         self.input_predates_target = false;
+         self.pointer_left = left;
++        self.input_activates = false;
+     }
+ 
+     fn dispatch_admitted_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
+@@ -7088,18 +7312,32 @@ impl Window {
+             self.draw(cx).clear(cx);
+         }
+ 
+-        if let Some(key_down) = event.downcast_ref::<KeyDownEvent>()
+-            && !self.admits_key(key_down)
+-        {
++        let mut allowed = KeyUse::Acts;
++        if let Some(key_down) = event.downcast_ref::<KeyDownEvent>() {
++            allowed = self.use_of_key(key_down);
++            self.input_activates = is_activating_key(&key_down.keystroke.key);
++        }
++        if allowed == KeyUse::Nothing {
+             cx.propagate_event = false;
+             self.default_prevented = true;
+             return;
+         }
+         if let Some(key_up) = event.downcast_ref::<KeyUpEvent>() {
+-            self.activation_key
+-                .take_if(|down| down.key == key_up.keystroke.key);
+-        }
++            self.input_activates = true;
++            // What went down on one thing does not click what has taken its place.
++            self.input_predates_target = self
++                .keys_down
++                .remove(&key_up.keystroke.key)
++                .is_some_and(|down| self.key_predates_target(down.made));
++        }
++        self.key_only_types = allowed == KeyUse::Types;
++        self.dispatch_admitted_key_event(event, cx);
++        self.key_only_types = false;
++        self.input_predates_target = false;
++        self.input_activates = false;
++    }
+ 
++    fn dispatch_admitted_key_event(&mut self, event: &dyn Any, cx: &mut App) {
+         let node_id = self.focus_node_id_in_rendered_frame(self.focus);
+         let dispatch_path = self.rendered_frame.dispatch_tree.dispatch_path(node_id);
+ 
+@@ -7183,6 +7421,18 @@ impl Window {
+             return;
+         }
+ 
++        if self.key_only_types {
++            self.finish_dispatch_key_event(
++                event,
++                Some(&keystroke),
++                InputPreference::CharacterInput,
++                dispatch_path,
++                self.context_stack(),
++                cx,
++            );
++            return;
++        }
++
+         let mut currently_pending = self.pending_input.take().unwrap_or_default();
+         if currently_pending.focus.is_some() && currently_pending.focus != self.focus {
+             currently_pending = PendingInput::default();

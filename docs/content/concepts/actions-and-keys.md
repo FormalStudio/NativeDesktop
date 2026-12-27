@@ -85,16 +85,48 @@ app is busy, the system keeps the input that arrives. When the app gets to it af
 new screen, a click does nothing on a button that wasn't there yet, and a Return doesn't submit a
 field that got the focus since. A drag that was let go before its target was on screen is cancelled.
 
-This needs nothing from the app. nd reads the time that the system gives each event and compares it
-with the time a control first reached the screen. A control is the same one for as long as it has the
-same id, so give the buttons of two screens different ids. Text goes on as before: what the user types
-into a field that has the focus arrives in it, however late, and so does the Return after it.
+This needs nothing from the app in most cases. nd reads the time that the system gives each event and
+compares it with what the window showed then:
 
-A key that is held down belongs to what had the focus when it went down. Its repeats and its release
-don't press anything that gets the focus later.
+- A press or tap acts on a control only if that control was at that point when it was made. If a row
+  is removed and the next one moves up under the pointer, the second click of a double click does
+  nothing to it. The same holds for what was under a menu, a dialog or another element that has gone.
+- A key acts only if what has the focus had it when the key was made. If the user moved the focus
+  there, a key typed right after counts: Tab and then Return presses the button that Tab goes to, if
+  that button was on screen. In a command palette, Down and then Return runs the next row, but a
+  Return typed before the results are shown runs nothing.
+- A key that is held down belongs to what had the focus when it went down. Its repeats and its release
+  don't press anything that gets the focus later. Where it edits text, it goes on editing that text.
+
+Text goes on as before: what the user types into a field that has the focus arrives in it, however
+late, and so does the Return after it. A late Space or Delete in a field only edits its text, and runs
+no key binding.
 
 nd also dates the input that a test or `nd` posts. Wait until the new screen is drawn before you click
 on it.
+
+### When the same control comes to act on something else
+
+A control is a new one for this rule when its id changes, when it moves into another element, or when
+an element around it gets another id. A view that the app keeps and shows in the next conversation is a
+new one too.
+
+What nd can't see is a control that stays the same element while its handler does something else. The
+Send button of a composer that stays in place sends to Alice, and after a click in the sidebar it sends
+to Bob. Say what it is about with `.acts_on`, once, on the element around everything that changes with
+it:
+
+```rust
+div()
+    .acts_on(self.conversation.id.clone())
+    .child(self.messages(cx))
+    .child(self.composer(cx))
+```
+
+When the value changes, every control in that element starts anew: a click or a Return made for Alice
+does nothing to Bob, also after the app has gone back to Alice. The elements themselves stay, with
+their focus, text and scroll position. Rows of nd's lists, menus, tabs and palettes do this themselves
+with the ids of their items.
 
 ## Test it
 

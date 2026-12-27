@@ -217,6 +217,11 @@ impl GpuiBackend {
         self.pickers.borrow().open.get(&window).map(|o| o.picker.answers(key))
     }
 
+    /// Which emoji the open picker offers. Its arrows move among them.
+    pub(crate) fn picker_shows(&self, window: WindowId) -> Option<u64> {
+        self.pickers.borrow().open.get(&window).map(|o| o.picker.shows())
+    }
+
     pub(crate) fn forget_picker(&self, window: WindowId) {
         self.close_picker(window);
         let mut p = self.pickers.borrow_mut();
@@ -255,13 +260,13 @@ impl GpuiBackend {
             if !focus.is_focused(window) {
                 p.previous.entry(id).or_insert_with(|| window.focused(cx));
                 drop(p);
-                focus.focus(window, cx);
+                self.follow_focus(id, &focus, window, cx);
             }
         } else if let Some(previous) = p.previous.remove(&id) {
             let ours = p.focus.get(&id).is_some_and(|f| f.is_focused(window));
             drop(p);
             match previous {
-                Some(previous) if ours => previous.focus(window, cx),
+                Some(previous) if ours => self.follow_focus(id, &previous, window, cx),
                 None if ours => window.blur(cx),
                 _ => {}
             }

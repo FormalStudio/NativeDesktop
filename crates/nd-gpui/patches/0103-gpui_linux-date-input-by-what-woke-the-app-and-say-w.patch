@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Sun, 27 Dec 2026 05:38:02 +0000
+Subject: [PATCH 103/107] gpui_linux: date input by what woke the app, and say
+ when a frame was not presented
+
+---
+ crates/gpui_linux/src/linux/platform.rs       | 21 ++++++++++++++++++-
+ crates/gpui_linux/src/linux/wayland/window.rs |  9 ++++++++
+ crates/gpui_linux/src/linux/x11/window.rs     | 10 ++++++++-
+ 3 files changed, 38 insertions(+), 2 deletions(-)
+
+diff --git a/crates/gpui_linux/src/linux/platform.rs b/crates/gpui_linux/src/linux/platform.rs
+index 9f18d5e8a1..528bf233d9 100644
+--- a/crates/gpui_linux/src/linux/platform.rs
++++ b/crates/gpui_linux/src/linux/platform.rs
+@@ -1298,14 +1298,18 @@ pub(crate) struct LinuxInputClock {
+     clock: InputClock,
+     /// Input read now was made after this.
+     unread_since: Rc<Cell<Option<Instant>>>,
++    /// When something woke the app up, until input is read.
++    woken: Rc<Cell<Option<Instant>>>,
+ }
+ 
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ impl LinuxInputClock {
+     pub(crate) fn new(handle: &LoopHandle<'static, ()>) -> Self {
+         let unread_since = Rc::new(Cell::new(None));
++        let woken = Rc::new(Cell::new(None));
+         let turns = LoopTurns {
+             unread_since: unread_since.clone(),
++            woken: woken.clone(),
+             asleep: None,
+             woke: None,
+         };
+@@ -1328,12 +1332,20 @@ impl LinuxInputClock {
+         Self {
+             clock,
+             unread_since,
++            woken,
+         }
+     }
+ 
+     /// Input stamped `stamp` was just read.
+     pub(crate) fn read(&mut self, stamp: u32) {
+-        self.clock.made_at(stamp, Instant::now());
++        let now = Instant::now();
++        // Only the first: input read after it may have waited until that was dealt with.
++        let woken = self.woken.take();
++        if woken.is_some_and(|woken| now.duration_since(woken) < READ_AT_ONCE) {
++            self.clock.made_now(stamp, now);
++        } else {
++            self.clock.made_at(stamp, now);
++        }
+     }
+ 
+     /// When the input being delivered was made. Tools that make input stamp it with clocks of
+@@ -1351,6 +1363,7 @@ impl LinuxInputClock {
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ struct LoopTurns {
+     unread_since: Rc<Cell<Option<Instant>>>,
++    woken: Rc<Cell<Option<Instant>>>,
+     asleep: Option<Instant>,
+     woke: Option<Instant>,
+ }
+@@ -1359,6 +1372,11 @@ struct LoopTurns {
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ const POLL_SLEPT: Duration = Duration::from_millis(50);
+ 
++/// Input read this soon after the app woke up is what woke it. What is read later may have come
++/// while something else that was due ran first.
++#[cfg(any(feature = "wayland", feature = "x11"))]
++const READ_AT_ONCE: Duration = Duration::from_millis(10);
++
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ impl calloop::EventSource for LoopTurns {
+     type Event = ();
+@@ -1378,6 +1396,7 @@ impl calloop::EventSource for LoopTurns {
+         let slept = self
+             .asleep
+             .is_some_and(|asleep| now.duration_since(asleep) >= POLL_SLEPT);
++        self.woken.set(slept.then_some(now));
+         let before = self.woke.replace(now);
+         self.unread_since
+             .set(Some(before.filter(|_| !slept).unwrap_or(now)));
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+index 66930b9e30..da088b4ded 100644
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -411,6 +411,8 @@ pub struct WaylandWindowState {
+     hovered: bool,
+     redraw_requested: bool,
+     presentation: PresentationState,
++    /// The last draw put its frame on screen.
++    presented: bool,
+     pending_frame_callback: Option<wl_callback::WlCallback>,
+     in_progress_configure: Option<InProgressConfigure>,
+     /// A role's configures from before the window's first frame, until GPUI's queue is read that far.
+@@ -1030,6 +1032,7 @@ impl WaylandWindowState {
+             hovered: false,
+             redraw_requested: false,
+             presentation: PresentationState::Unpresented,
++            presented: false,
+             pending_frame_callback: None,
+             in_progress_window_controls: None,
+             window_controls: WindowControls::default(),
+@@ -2822,6 +2825,7 @@ impl PlatformWindow for WaylandWindow {
+     fn draw(&self, scene: &Scene) {
+         let mut state = self.borrow_mut();
+         let state = &mut *state;
++        state.presented = false;
+         if state.is_dormant() {
+             state.redraw_requested = false;
+             state.presentation = state.presentation.settled();
+@@ -2876,6 +2880,7 @@ impl PlatformWindow for WaylandWindow {
+             state.viewport_source = source;
+         }
+         if renderer.draw(scene) {
++            state.presented = true;
+             state.presentation = PresentationState::Presented;
+             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+             if matches!(state.surface_state, WaylandSurfaceState::Role(_))
+@@ -2906,6 +2911,10 @@ impl PlatformWindow for WaylandWindow {
+         }
+     }
+ 
++    fn presented(&self) -> bool {
++        self.borrow().presented
++    }
++
+     fn schedule_frame(&self) {
+         self.0.schedule_frame();
+     }
+diff --git a/crates/gpui_linux/src/linux/x11/window.rs b/crates/gpui_linux/src/linux/x11/window.rs
+index d85c5d7c07..2ecc5b64c3 100644
+--- a/crates/gpui_linux/src/linux/x11/window.rs
++++ b/crates/gpui_linux/src/linux/x11/window.rs
+@@ -290,6 +290,8 @@ pub struct X11WindowState {
+     visibility: WindowVisibility,
+     hovered: bool,
+     force_render_after_recovery: bool,
++    /// The last draw put its frame on screen.
++    presented: bool,
+     fullscreen: bool,
+     client_side_decorations_supported: bool,
+     decorations: WindowDecorations,
+@@ -894,6 +896,7 @@ impl X11WindowState {
+                 visibility: WindowVisibility::Hidden,
+                 hovered: false,
+                 force_render_after_recovery: false,
++                presented: false,
+                 fullscreen: false,
+                 maximized_vertical: false,
+                 maximized_horizontal: false,
+@@ -1851,6 +1854,7 @@ impl PlatformWindow for X11Window {
+     fn draw(&self, scene: &Scene) {
+         let mut inner = self.0.state.borrow_mut();
+         let inner = &mut *inner;
++        inner.presented = false;
+         let Some(renderer) = &mut inner.renderer else {
+             return;
+         };
+@@ -1875,13 +1879,17 @@ impl PlatformWindow for X11Window {
+             return;
+         }
+ 
+-        renderer.draw(scene);
++        inner.presented = renderer.draw(scene);
+ 
+         if renderer.needs_redraw() {
+             inner.force_render_after_recovery = true;
+         }
+     }
+ 
++    fn presented(&self) -> bool {
++        self.0.state.borrow().presented
++    }
++
+     #[cfg(feature = "test-support")]
+     fn render_to_image(&self, scene: &Scene) -> anyhow::Result<gpui::RgbaImage> {
+         let (size, pixels) = self.read_pixels(scene)?;

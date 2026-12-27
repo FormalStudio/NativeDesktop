@@ -248,6 +248,11 @@ fn palette_field_rect(width: f32, height: f32) -> nd_core::Rect {
     nd_core::Rect::new(((width - card_w) / 2.).round(), top, card_w, 1. + m.field_top + m.field_font_size * 1.25)
 }
 
+/// A result is another control when another item comes to its place.
+fn palette_row(index: usize, item: &str) -> ElementId {
+    ElementId::Name(format!("nd-palette-row-{index}-{item}").into())
+}
+
 /// The presented palette over a window of `viewport`: the scrim, the card, the field and the
 /// rows. Nothing when the model is not presented.
 pub fn palette_overlay(
@@ -416,7 +421,7 @@ fn palette_at(
         }
         let mut row =
             div()
-                .id(ElementId::NamedInteger("nd-palette-row".into(), i as u64))
+                .id(palette_row(i, &item.id))
                 .role(gpui::Role::ListBoxOption)
                 .aria_label(item.accessible_label())
                 .aria_selected(highlighted)
@@ -2120,6 +2125,32 @@ impl GpuiBackend {
         })
     }
 
+    /// The names of what Return would run in the palette open in `window`, and of all it offers. A
+    /// Return behind a paste waits for the rows of its text, and runs none that show now.
+    fn palette_names(&self, window: WindowId) -> Option<(Option<ElementId>, Vec<ElementId>)> {
+        self.drawn.borrow().iter().find_map(|(node, d)| {
+            let d = d.try_borrow().ok()?;
+            let Drawn::Palette(p) = &*d else { return None };
+            if !p.model.is_presented() || self.window_of(*node) != Some(window) {
+                return None;
+            }
+            let name = |item: &str| ElementId::Name(format!("nd-palette-{}-{item}", node.0).into());
+            let rows = p.model.rows();
+            let target = p.model.highlight().and_then(|at| rows.get(at)).map_or_else(|| name(""), |row| name(&row.id));
+            let target = (!p.held.waits()).then_some(target);
+            Some((target, rows.iter().map(|row| name(&row.id)).collect()))
+        })
+    }
+
+    /// What Return would run in the palette open in `window`, if there is one.
+    pub(crate) fn palette_target(&self, window: WindowId) -> Option<Option<ElementId>> {
+        self.palette_names(window).map(|(target, _)| target)
+    }
+
+    pub(crate) fn palette_rows(&self, window: WindowId) -> Vec<ElementId> {
+        self.palette_names(window).map(|(_, rows)| rows).unwrap_or_default()
+    }
+
     pub(crate) fn drawn_of(&self, id: NodeId) -> Option<Rc<RefCell<Drawn>>> {
         self.drawn.borrow().get(&id).cloned()
     }
@@ -2146,14 +2177,20 @@ impl GpuiBackend {
             }
             if palette {
                 let Some(props) = props.downcast_ref::<CommandPaletteProps>() else { continue };
-                self.prepare_palette(id, props, window, cx);
+                self.prepare_palette((window_id, id), props, window, cx);
             } else if let Some(props) = props.downcast_ref::<ToastOverlayProps>() {
                 self.prepare_toasts(id, window_id, props, cx);
             }
         }
     }
 
-    fn prepare_palette(&self, id: NodeId, props: &CommandPaletteProps, window: &mut gpui::Window, cx: &mut gpui::App) {
+    fn prepare_palette(
+        &self,
+        (window_id, id): (WindowId, NodeId),
+        props: &CommandPaletteProps,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) {
         let drawn = self
             .drawn
             .borrow_mut()
@@ -2185,11 +2222,11 @@ impl GpuiBackend {
         }
         if props.open && !was_open && p.model.present() {
             p.previous = window.focused(cx);
-            p.focus.focus(window, cx);
+            self.follow_focus(window_id, &p.focus, window, cx);
         } else if !props.open && was_open {
             p.model.dismiss(true);
             if let Some(previous) = p.previous.take() {
-                previous.focus(window, cx);
+                self.follow_focus(window_id, &previous, window, cx);
             }
         }
     }
@@ -2313,7 +2350,10 @@ impl Build<'_> {
                 let Drawn::Palette(p) = &mut *d else { return };
                 match input {
                     PaletteInput::Paste { repeat: true } if p.held.waits() => return,
-                    PaletteInput::Paste { .. } => p.held.expect(None),
+                    PaletteInput::Paste { .. } => {
+                        window.refresh();
+                        p.held.expect(None)
+                    }
                     // These close the palette as the user sees it now, whatever is on its way.
                     PaletteInput::Key(PaletteKey::Escape) | PaletteInput::Click(_) | PaletteInput::Cancel => {
                         p.held.clear();
@@ -2384,7 +2424,9 @@ impl Build<'_> {
             let Drawn::Palette(p) = &mut *d else { return None };
             p.field_bounds = marks.field.clone();
             let handler = drawn.clone();
+            let (backend, window_id) = (self.backend.clone(), self.window_id);
             let apply: OnInput<PaletteInput> = Rc::new(move |input, window, cx| {
+                let target = backend.palette_target(window_id);
                 let (events, restore) = {
                     let mut d = handler.borrow_mut();
                     let Drawn::Palette(p) = &mut *d else { return };
@@ -2404,6 +2446,9 @@ impl Build<'_> {
                 };
                 if let Some(previous) = restore {
                     previous.focus(window, cx);
+                }
+                if backend.palette_target(window_id) != target {
+                    backend.keys_turned(window_id, window.turns_keys_at());
                 }
                 let reported = !events.is_empty();
                 for event in events {

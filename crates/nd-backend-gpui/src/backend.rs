@@ -44,7 +44,7 @@ pub(crate) struct WindowRecord {
 }
 
 /// Drawn controls the user focused, by window, waiting for the host's next pump.
-pub(crate) type PlatformFocus = Rc<RefCell<Vec<(WindowId, Option<NodeId>)>>>;
+pub(crate) type PlatformFocus = Rc<RefCell<Vec<(WindowId, Option<NodeId>, Option<nd_core::time::Instant>)>>>;
 
 /// Called from a native callback with GPUI's app, to schedule the host's pump on the next turn.
 pub(crate) type Wake = Rc<dyn Fn(&mut gpui::App)>;
@@ -145,6 +145,7 @@ pub struct GpuiBackend {
     pub(crate) focus_requests: Rc<RefCell<HashMap<WindowId, Option<NodeId>>>>,
     /// Focus the user gave a drawn control (a click), for the host to record in nd.
     pub(crate) platform_focus: PlatformFocus,
+    pub(crate) key_turns: crate::held_keys::SharedKeyTurns,
     /// The button whose click the app is answering, by window, so a picker it asks for opens at
     /// that button. The window's next press or key clears it.
     pub(crate) invoker: Rc<RefCell<HashMap<WindowId, NodeId>>>,
@@ -274,6 +275,7 @@ impl GpuiBackend {
             presses: Rc::default(),
             focus_requests: Rc::default(),
             platform_focus: Rc::default(),
+            key_turns: Rc::default(),
             invoker: Rc::default(),
             taken_key: Rc::default(),
             key_tips: Rc::default(),
@@ -578,6 +580,7 @@ impl GpuiBackend {
         state.dirty.remove(&window);
         state.paints.remove(&window);
         self.laid.borrow_mut().key_nodes.remove(&window);
+        self.forget_key_turns(window);
         let Some(handle) = handle else { return };
         if state.windows.values().any(|w| w.handle == Some(handle)) {
             drop(state);

@@ -495,8 +495,9 @@ extern "C" fn dealloc_overlay_view(this: &AnyObject, _: Sel) {
 pub(crate) fn draw_composed(window_state: &Rc<Mutex<MacWindowState>>, scene: ComposedScene<'_>) {
     let mut lock = window_state.lock();
     let state = &mut *lock;
+    state.presented = false;
     let Some(base_surface) = state.fast_composition.base_surface else {
-        state.renderer.draw(scene.scene());
+        state.presented = state.renderer.draw(scene.scene());
         return;
     };
     for layer in scene.layers() {
@@ -508,7 +509,7 @@ pub(crate) fn draw_composed(window_state: &Rc<Mutex<MacWindowState>>, scene: Com
             }
         };
         if layer.surface == base_surface {
-            state.renderer.draw(&surface_scene);
+            state.presented = state.renderer.draw(&surface_scene);
         } else if let Some(surface) = state.fast_composition.gpui_surfaces.get_mut(&layer.surface) {
             {
                 let mut regions = surface.input_regions.borrow_mut();

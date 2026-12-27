@@ -27,6 +27,22 @@ fn nd_drag(info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
         && info.draggingSource().is_some()
 }
 
+thread_local! {
+    static HELD: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Whether the button of a drag over a window is still down. AppKit tells of a drag that waited
+/// for the app when the app is back, and says no time for it.
+pub(crate) fn drag_held() -> bool {
+    HELD.get().unwrap_or_else(|| NSEvent::pressedMouseButtons() & 1 != 0)
+}
+
+/// Says for a drag that a test plays whether its button is down.
+#[doc(hidden)]
+pub fn play_drag_held(held: Option<bool>) {
+    HELD.set(held);
+}
+
 /// The file paths on a drag's pasteboard.
 fn dropped_files(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<std::path::PathBuf> {
     let classes: Retained<NSArray<AnyClass>> = NSArray::from_slice(&[NSURL::class()]);
@@ -47,6 +63,18 @@ fn dropped_files(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<std::path::Pa
 pub trait KeyRouter {
     /// A key-down, before AppKit's key equivalents and first responder see it.
     fn key_down(&self, keystroke: &Keystroke) -> KeyDispatch;
+    /// What Return, Space or Delete would act on now.
+    fn key_targets(&self) -> Vec<nd_core::NodeId> {
+        Vec::new()
+    }
+    /// [`KeyNodes::generations`](nd_ui::dispatch::KeyNodes::generations), unless the app is busy.
+    fn generations(&self) -> Option<std::collections::HashMap<nd_core::NodeId, u64>> {
+        None
+    }
+    /// The key being delivered is only text for the editor that has the focus.
+    fn key_only_types(&self) -> bool {
+        false
+    }
     /// The window's first responder changed, by nd's request or AppKit's own.
     fn responder_changed(&self, window: &NdWindow);
     /// AppKit's per-event `update` pass: the window may have re-linked views behind nd's back.
@@ -143,7 +171,9 @@ define_class!(
         fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
             let key = event.r#type() == NSEventType::KeyDown;
             let menu = || objc2_app_kit::NSApplication::sharedApplication(self.mtm()).mainMenu();
-            if key && (self.route_key(event) || menu().is_some_and(|m| m.performKeyEquivalent(event))) {
+            if key && self.router().is_some_and(|router| router.key_only_types()) {
+                false
+            } else if key && (self.route_key(event) || menu().is_some_and(|m| m.performKeyEquivalent(event))) {
                 true
             } else {
                 unsafe { msg_send![super(self), performKeyEquivalent: event] }
@@ -248,6 +278,7 @@ impl NdWindow {
     pub(crate) fn route_key_from_overlay(&self, event: &NSEvent) -> bool {
         let menu = || objc2_app_kit::NSApplication::sharedApplication(self.mtm()).mainMenu();
         event.r#type() == NSEventType::KeyDown
+            && !self.router().is_some_and(|router| router.key_only_types())
             && (self.route_key(event) || menu().is_some_and(|m| m.performKeyEquivalent(event)))
     }
 
@@ -333,7 +364,7 @@ impl NdWindow {
         if self.router().is_some_and(|r| r.drag_over(Some(at))) { NSDragOperation::Move } else { NSDragOperation::None }
     }
 
-    fn router(&self) -> Option<Rc<dyn KeyRouter>> {
+    pub(crate) fn router(&self) -> Option<Rc<dyn KeyRouter>> {
         self.ivars().router.borrow().clone()
     }
 

@@ -1901,7 +1901,7 @@ impl Build<'_> {
             if open {
                 backend.search_bars.borrow_mut().insert(field, true);
                 backend.focus_requests.borrow_mut().insert(window_id, Some(field));
-                backend.platform_focus.borrow_mut().push((window_id, Some(field)));
+                backend.platform_focus.borrow_mut().push((window_id, Some(field), window.turns_keys_at()));
             } else {
                 backend.close_search(window_id, field, window, cx);
             }

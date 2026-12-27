@@ -169,6 +169,8 @@ impl TabLook {
 /// One tab as the drawn bar shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BarTab {
+    /// Tells it from the other tabs of the bar, wherever it is among them.
+    pub id: SharedString,
     pub title: SharedString,
     pub closable: bool,
 }
@@ -693,7 +695,7 @@ pub(crate) fn tab_bar_at(
         let close = tab.closable.then(|| {
             marks.text("\u{00d7}", text, &tab_under, text_size, regular);
             let button = div()
-                .id(ElementId::Name(format!("{key}-close-{i}").into()))
+                .id(ElementId::Name(format!("{key}-close-{}", tab.id).into()))
                 .role(gpui::Role::Button)
                 .aria_label(SharedString::from(format!("Close {}", tab.title)))
                 .flex_none()
@@ -733,7 +735,7 @@ pub(crate) fn tab_bar_at(
             Measured { inner: button.into_any_element(), sink, whole: true }.into_any_element()
         });
         let mut element = div()
-            .id(ElementId::Name(group.clone()))
+            .id(ElementId::Name(format!("{key}-tab-{}", tab.id).into()))
             .group(group.clone())
             .role(gpui::Role::Tab)
             .aria_label(tab.title.clone())
@@ -1019,7 +1021,7 @@ pub(crate) fn switcher_at(
         marks.text(&tab.title, text, &under, look.text_size, FontWeight::NORMAL);
         let hover = theme.hover(views.track);
         let mut toggle = div()
-            .id(ElementId::Name(format!("{key}-view-{i}").into()))
+            .id(ElementId::Name(format!("{key}-view-{}", tab.id).into()))
             .role(gpui::Role::Tab)
             .aria_label(tab.title.clone())
             .aria_selected(selected)
@@ -1096,7 +1098,7 @@ fn selector_switcher(
     for (i, tab) in bar.tabs.iter().enumerate() {
         let selected = bar.selected == Some(i);
         marks.text(&tab.title, text, &[], look.text_size, FontWeight::NORMAL);
-        let id = ElementId::Name(format!("{key}-view-{i}").into());
+        let id = ElementId::Name(format!("{key}-view-{}", tab.id).into());
         let mut item = crate::forms::selector_item(id, tab.title.clone(), bar.enabled, &look)
             .role(gpui::Role::Tab)
             .aria_label(tab.title.clone())
@@ -1161,7 +1163,7 @@ pub fn overview_view(
             }])
             .when(picked, |d| d.border_2().border_color(look.focus));
         let mut card = div()
-            .id(ElementId::Name(format!("{key}-card-{i}").into()))
+            .id(ElementId::Name(format!("{key}-card-{}", tab.id).into()))
             .role(gpui::Role::GridCell)
             .aria_label(tab.title.clone())
             .aria_selected(picked)
@@ -1274,7 +1276,11 @@ impl Build<'_> {
             wake(cx);
         });
         let bar = Bar {
-            tabs: props.tabs.iter().map(|t| BarTab { title: t.title.clone(), closable: strip && t.closable }).collect(),
+            tabs: props
+                .tabs
+                .iter()
+                .map(|t| BarTab { id: t.id.clone(), title: t.title.clone(), closable: strip && t.closable })
+                .collect(),
             selected,
             add: strip && props.add_button,
             overview: false,

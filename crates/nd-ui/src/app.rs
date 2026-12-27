@@ -835,6 +835,11 @@ impl App {
             .map_or_else(Default::default, |t| t.dispatch.key_nodes())
     }
 
+    /// [`KeyNodes::acting`](crate::dispatch::KeyNodes::acting) alone.
+    pub fn key_targets(&self, window: WindowId) -> Vec<NodeId> {
+        self.windows.get(&window).and_then(|w| w.tree.as_ref()).map_or_else(Vec::new, |t| t.dispatch.key_targets())
+    }
+
     /// The window's Tab stops in traversal order.
     pub fn focus_order(&self, window: WindowId) -> Vec<NodeId> {
         self.windows.get(&window).and_then(|w| w.tree.as_ref()).map_or_else(Vec::new, |t| t.dispatch.focus_order())

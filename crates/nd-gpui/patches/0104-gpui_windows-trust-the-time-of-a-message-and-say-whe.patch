@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Sun, 27 Dec 2026 05:38:02 +0000
+Subject: [PATCH 104/107] gpui_windows: trust the time of a message, and say
+ when a frame was not presented
+
+---
+ crates/gpui_windows/src/directx_renderer.rs |  8 +++++---
+ crates/gpui_windows/src/window.rs           | 18 ++++++++++++------
+ 2 files changed, 17 insertions(+), 9 deletions(-)
+
+diff --git a/crates/gpui_windows/src/directx_renderer.rs b/crates/gpui_windows/src/directx_renderer.rs
+index c24bce7985..b25ba09e45 100644
+--- a/crates/gpui_windows/src/directx_renderer.rs
++++ b/crates/gpui_windows/src/directx_renderer.rs
+@@ -334,18 +334,20 @@ impl DirectXRenderer {
+         Ok(())
+     }
+ 
++    /// Whether the scene was presented.
+     pub(crate) fn draw(
+         &mut self,
+         scene: &Scene,
+         background_appearance: WindowBackgroundAppearance,
+-    ) -> Result<()> {
++    ) -> Result<bool> {
+         if self.skip_draws {
+             // skip drawing this frame, we just recovered from a device lost event
+             // and so likely do not have the textures anymore that are required for drawing
+-            return Ok(());
++            return Ok(false);
+         }
+         self.render(scene, background_appearance)?;
+-        self.present()
++        self.present()?;
++        Ok(true)
+     }
+ 
+     /// Clear the render target for `background_appearance` and encode every
+diff --git a/crates/gpui_windows/src/window.rs b/crates/gpui_windows/src/window.rs
+index c6882c4371..bb20abc23e 100644
+--- a/crates/gpui_windows/src/window.rs
++++ b/crates/gpui_windows/src/window.rs
+@@ -33,8 +33,6 @@ use crate::direct_manipulation::DirectManipulationHandler;
+ use crate::*;
+ use gpui::*;
+ 
+-const LONGEST_INPUT_WAIT: Duration = Duration::from_secs(60);
+-
+ pub(crate) struct WindowsWindow(pub Rc<WindowsWindowInner>);
+ 
+ impl std::ops::Deref for WindowsWindow {
+@@ -76,6 +74,8 @@ pub struct WindowsWindowState {
+     /// and when a forced render was requested while another draw was in
+     /// progress and had to be deferred.
+     pub force_render_pending: Cell<bool>,
++    /// The last draw put its frame on screen.
++    pub presented: Cell<bool>,
+ 
+     pub click_state: ClickState,
+     pub current_cursor: Cell<Option<HCURSOR>>,
+@@ -223,6 +223,7 @@ impl WindowsWindowState {
+             last_visibility: Cell::new(None),
+             renderer: RefCell::new(renderer),
+             force_render_pending: Cell::new(false),
++            presented: Cell::new(false),
+             click_state,
+             current_cursor: Cell::new(current_cursor),
+             cursor_visible,
+@@ -763,9 +764,8 @@ impl PlatformWindow for WindowsWindow {
+         }
+         // Both count milliseconds since the system started, and wrap.
+         let waited = unsafe { GetTickCount() }.wrapping_sub(unsafe { GetMessageTime() } as u32);
+-        // Longer ago is a message sent with a time of its own.
+-        let waited = Duration::from_millis(u64::from(waited)).min(LONGEST_INPUT_WAIT);
+-        (waited < LONGEST_INPUT_WAIT).then(|| Instant::now().checked_sub(waited))?
++        let waited = u64::try_from(waited as i32).unwrap_or_default();
++        Instant::now().checked_sub(Duration::from_millis(waited))
+     }
+ 
+     fn capslock(&self) -> Capslock {
+@@ -1104,11 +1104,17 @@ impl PlatformWindow for WindowsWindow {
+     }
+ 
+     fn draw(&self, scene: &Scene) {
+-        self.state
++        let drawn = self
++            .state
+             .renderer
+             .borrow_mut()
+             .draw(scene, self.state.background_appearance.get())
+             .log_err();
++        self.state.presented.set(drawn == Some(true));
++    }
++
++    fn presented(&self) -> bool {
++        self.state.presented.get()
+     }
+ 
+     #[cfg(feature = "test-support")]

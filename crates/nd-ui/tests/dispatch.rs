@@ -423,4 +423,66 @@ mod elements {
         assert_eq!(cx.focused(window.id()), Some(two));
         assert!(!cx.backend().ops().any(|op| matches!(op, nd_ui::transaction::Op::Focus { .. })));
     }
+
+    struct Send;
+
+    impl Render for Send {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().id("kept")
+        }
+    }
+
+    /// A composer that stays, and a view that moves into whatever is open.
+    struct Thread {
+        about: &'static str,
+        inside: &'static str,
+        label: &'static str,
+        aside: bool,
+        kept: Entity<Send>,
+    }
+
+    impl Render for Thread {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let kept = || self.kept.clone();
+            div()
+                .child(div().id("aside").when(self.aside, |aside| aside.child(kept())))
+                .child(div().id("composer").acts_on(self.about).child(div().id("send").child(text(self.label))))
+                .child(div().id(self.inside).when(!self.aside, |inside| inside.child(kept())))
+        }
+    }
+
+    #[test]
+    fn a_control_has_another_generation_once_it_acts_on_something_else() {
+        let mut cx = TestApp::new();
+        let window = cx.open_window(WINDOW, |_, cx| {
+            let kept = cx.new(|_| Send);
+            cx.new(|_| Thread { about: "alice", inside: "alice", label: "Send", aside: false, kept })
+        });
+        let mut after = |change: fn(&mut Thread)| {
+            window.root().update(&mut cx, |thread, cx| {
+                change(thread);
+                cx.notify();
+            });
+            cx.run_until_idle();
+            let generations = cx.key_nodes(window.id()).generations;
+            ["send", "kept"].map(|id| {
+                let (node, _) = cx.node_with_id(window.id(), id).expect("in the tree");
+                (node, generations[&node])
+            })
+        };
+        let [send, kept] = after(|_| {});
+        assert_eq!(after(|thread| thread.label = "Send now"), [send, kept], "what it looks like does not matter");
+        let [other_send, same_kept] = after(|thread| thread.about = "bob");
+        assert_eq!(other_send.0, send.0, "the same element");
+        assert_ne!(other_send.1, send.1, "about something else");
+        assert_eq!(same_kept, kept);
+        let [back, moved] = after(|thread| (thread.about, thread.inside) = ("alice", "bob"));
+        assert!(![send.1, other_send.1].contains(&back.1), "back is new as well");
+        assert_ne!(moved.1, kept.1, "a view that moved into another element");
+        let [_, aside] = after(|thread| thread.aside = true);
+        assert_ne!(aside.1, moved.1, "one that was there before it");
+        after(|thread| thread.aside = false);
+        let [_, again] = after(|thread| thread.aside = true);
+        assert!(![kept.1, moved.1, aside.1].contains(&again.1), "back in it is new as well");
+    }
 }

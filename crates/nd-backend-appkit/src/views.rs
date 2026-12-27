@@ -615,6 +615,10 @@ impl NdLayerView {
         *self.ivars().gestures.borrow_mut() = host;
     }
 
+    pub(crate) fn inert(&self) -> bool {
+        self.ivars().props.borrow().inert
+    }
+
     pub(crate) fn acts_on_presses(&self) -> bool {
         let gestures = self.ivars().gestures.borrow();
         gestures.as_ref().is_some_and(|g| g.set.has_pointer() || g.set.middle_click || g.set.force_click)

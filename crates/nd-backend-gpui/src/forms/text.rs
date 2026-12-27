@@ -2135,7 +2135,9 @@ pub(crate) fn text_area(
     let Some(picker) = emoji_popover(b, id, &ctl, &editor, window) else {
         return area.into_any_element();
     };
-    div().flex().flex_col().child(area).child(picker).into_any_element()
+    let shows = editor.borrow().picker.as_ref().map(|picker| picker.shows()).unwrap_or_default();
+    let keys = crate::held_keys::takes_return(id, shows);
+    div().flex().flex_col().child(area).child(picker).child(keys).into_any_element()
 }
 
 /// Takes files let go over the area before the platform knew them, once it does.
@@ -2200,6 +2202,10 @@ fn picker_keys(
             drop(e);
             return keys(event, window, cx);
         };
+        if window.key_only_types() && picker.answers(&event.keystroke.key) {
+            drop(e);
+            return keys(event, window, cx);
+        }
         if picker.answers(&event.keystroke.key) {
             backend.take_key(&event.keystroke.key);
             if event.is_held {

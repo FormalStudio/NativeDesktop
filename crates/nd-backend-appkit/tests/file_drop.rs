@@ -26,7 +26,7 @@ mod app {
     use nd_backend_appkit::objc2_foundation::{
         MainThreadMarker, NSArray, NSObject, NSObjectProtocol, NSPoint, NSString, NSURL,
     };
-    use nd_backend_appkit::{AppHost, on_file_drop};
+    use nd_backend_appkit::{AppHost, on_file_drop, play_drag_held};
     use nd_ui::WindowId;
     use nd_ui::prelude::*;
 
@@ -38,17 +38,21 @@ mod app {
         }
     }
 
-    /// Logs what was agreed for the files it takes.
-    struct Trash(Rc<RefCell<Vec<Option<nd_ui::DropAction>>>>);
+    /// Logs what was agreed for the files it takes, once it is there.
+    struct Trash(Rc<RefCell<Vec<Option<nd_ui::DropAction>>>>, bool);
 
     impl Render for Trash {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let log = self.0.clone();
-            div()
-                .size_full()
-                .accepts_drops([nd_ui::DragItem::FILES])
-                .drop_action(|_| Some(nd_ui::DropAction::Move))
-                .on_drop(move |e: &nd_ui::Dropped, _, _| log.borrow_mut().push(e.action))
+            div().size_full().when(self.1, |around| {
+                around.child(
+                    div()
+                        .size_full()
+                        .accepts_drops([nd_ui::DragItem::FILES])
+                        .drop_action(|_| Some(nd_ui::DropAction::Move))
+                        .on_drop(move |e: &nd_ui::Dropped, _, _| log.borrow_mut().push(e.action)),
+                )
+            })
         }
     }
 
@@ -106,13 +110,16 @@ mod app {
         let mtm = MainThreadMarker::new().unwrap();
         let mut ids = Vec::new();
         let agreed: Rc<RefCell<Vec<_>>> = Rc::default();
-        let trash = Trash(agreed.clone());
+        let trash = Trash(agreed.clone(), true);
+        let mut scene = None;
         let host = AppHost::new(|cx| {
             for title in ["First", "Second"] {
                 let handle = cx.open_window(WindowOptions::main(title).title(title), |_, cx| cx.new(|_| Empty));
                 ids.push(handle.id());
             }
-            ids.push(cx.open_window(WindowOptions::main("Trash"), |_, cx| cx.new(|_| trash)).id());
+            let handle = cx.open_window(WindowOptions::main("Trash"), |_, cx| cx.new(|_| trash));
+            scene = Some(handle.root().clone());
+            ids.push(handle.id());
         });
         type Dropped = (WindowId, Vec<PathBuf>, (f32, f32));
         let drops: Rc<RefCell<Vec<Dropped>>> = Rc::default();
@@ -130,6 +137,7 @@ mod app {
             failures += usize::from(!ok);
         };
 
+        play_drag_held(Some(true));
         let second = host.ns_window(ids[1]).expect("second window");
         let height = second.contentView().unwrap().frame().size.height;
         // What Finder lets its files be used for with no key held.
@@ -182,6 +190,37 @@ mod app {
             let says = if told == NSDragOperation::Copy { nd_ui::DropAction::Copy } else { nd_ui::DropAction::Move };
             let got = agreed.take();
             check(got == [Some(says)], &format!("and with {keys} it hears what was agreed ({got:?})"));
+        }
+
+        let scene = scene.expect("the trash's view");
+        let show = |there: bool| {
+            host.update(|app| {
+                scene.update(app, |trash, cx| {
+                    trash.1 = there;
+                    cx.notify();
+                })
+            });
+            for _ in 0..4 {
+                host.platform().pump(Duration::from_millis(5), Duration::from_millis(30));
+                host.update(|app| app.frame());
+            }
+        };
+        let files = drag(mtm, std::slice::from_ref(&file), NSPoint::new(60., 60.), any);
+        let info: &AnyObject = &files;
+        for (held, what) in [(false, "is not offered there while its button is down"), (true, "is")] {
+            show(false);
+            play_drag_held(Some(true));
+            let _: NSDragOperation = unsafe { msg_send![&*trash, draggingEntered: info] };
+            show(true);
+            play_drag_held(Some(held));
+            let _: NSDragOperation = unsafe { msg_send![&*trash, draggingUpdated: info] };
+            let _: bool = unsafe { msg_send![&*trash, performDragOperation: info] };
+            host.update(|app| app.drain_events());
+            let got = agreed.take();
+            check(
+                got.len() == usize::from(held),
+                &format!("a target that comes up under a drag that {what} ({got:?})"),
+            );
         }
 
         let _ = std::fs::remove_file(&file);

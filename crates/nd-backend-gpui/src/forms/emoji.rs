@@ -415,6 +415,11 @@ impl Picker {
         matches!(key, "enter" | "escape") || (key == "space" && self.tone_hot.is_some())
     }
 
+    /// Which emoji it offers.
+    pub fn shows(&self) -> u64 {
+        crate::held_keys::hash((&self.query, TABS.iter().position(|tab| *tab == self.tab)))
+    }
+
     /// Records `emoji` as used, unless the app keeps its own list.
     pub fn used(&self, emoji: &str) {
         if self.recents.is_none() {

@@ -411,6 +411,8 @@ pub struct WaylandWindowState {
     hovered: bool,
     redraw_requested: bool,
     presentation: PresentationState,
+    /// The last draw put its frame on screen.
+    presented: bool,
     pending_frame_callback: Option<wl_callback::WlCallback>,
     in_progress_configure: Option<InProgressConfigure>,
     /// A role's configures from before the window's first frame, until GPUI's queue is read that far.
@@ -1030,6 +1032,7 @@ impl WaylandWindowState {
             hovered: false,
             redraw_requested: false,
             presentation: PresentationState::Unpresented,
+            presented: false,
             pending_frame_callback: None,
             in_progress_window_controls: None,
             window_controls: WindowControls::default(),
@@ -2822,6 +2825,7 @@ impl PlatformWindow for WaylandWindow {
     fn draw(&self, scene: &Scene) {
         let mut state = self.borrow_mut();
         let state = &mut *state;
+        state.presented = false;
         if state.is_dormant() {
             state.redraw_requested = false;
             state.presentation = state.presentation.settled();
@@ -2876,6 +2880,7 @@ impl PlatformWindow for WaylandWindow {
             state.viewport_source = source;
         }
         if renderer.draw(scene) {
+            state.presented = true;
             state.presentation = PresentationState::Presented;
             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
             if matches!(state.surface_state, WaylandSurfaceState::Role(_))
@@ -2904,6 +2909,10 @@ impl PlatformWindow for WaylandWindow {
         if renderer.needs_redraw() {
             state.redraw_requested = true;
         }
+    }
+
+    fn presented(&self) -> bool {
+        self.borrow().presented
     }
 
     fn schedule_frame(&self) {

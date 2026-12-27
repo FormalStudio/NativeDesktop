@@ -602,7 +602,12 @@ impl App {
 
     /// Whether the running drag is over a target that takes it.
     pub fn drag_has_target(&self) -> bool {
-        self.drag.as_ref().is_some_and(|s| s.over.is_some())
+        self.drag_target().is_some()
+    }
+
+    /// That target, and the place in it.
+    pub fn drag_target(&self) -> Option<(NodeId, Option<DropSlot>)> {
+        self.drag.as_ref().and_then(|s| s.over.map(|(_, node)| (node, s.slot.clone())))
     }
 
     /// Whether a release now drops nothing, on the window neither: a target that takes the drag's kind

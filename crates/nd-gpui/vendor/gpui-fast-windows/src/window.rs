@@ -34,8 +34,6 @@ use crate::direct_manipulation::DirectManipulationHandler;
 use crate::*;
 use gpui::*;
 
-const LONGEST_INPUT_WAIT: Duration = Duration::from_secs(60);
-
 pub(crate) struct WindowsWindow(pub Rc<WindowsWindowInner>);
 
 impl std::ops::Deref for WindowsWindow {
@@ -78,6 +76,8 @@ pub struct WindowsWindowState {
     /// and when a forced render was requested while another draw was in
     /// progress and had to be deferred.
     pub force_render_pending: Cell<bool>,
+    /// The last draw put its frame on screen.
+    pub presented: Cell<bool>,
 
     pub click_state: ClickState,
     pub current_cursor: Cell<Option<HCURSOR>>,
@@ -228,6 +228,7 @@ impl WindowsWindowState {
             last_visibility: Cell::new(None),
             renderer: RefCell::new(renderer),
             force_render_pending: Cell::new(false),
+            presented: Cell::new(false),
             click_state,
             current_cursor: Cell::new(current_cursor),
             cursor_visible,
@@ -764,9 +765,8 @@ impl PlatformWindow for WindowsWindow {
         }
         // Both count milliseconds since the system started, and wrap.
         let waited = unsafe { GetTickCount() }.wrapping_sub(unsafe { GetMessageTime() } as u32);
-        // Longer ago is a message sent with a time of its own.
-        let waited = Duration::from_millis(u64::from(waited)).min(LONGEST_INPUT_WAIT);
-        (waited < LONGEST_INPUT_WAIT).then(|| Instant::now().checked_sub(waited))?
+        let waited = u64::try_from(waited as i32).unwrap_or_default();
+        Instant::now().checked_sub(Duration::from_millis(waited))
     }
 
     fn capslock(&self) -> Capslock {
@@ -1113,12 +1113,18 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn draw(&self, scene: &Scene) {
-        self.state
+        let drawn = self
+            .state
             .renderer
             .borrow_mut()
             .draw(scene, self.state.background_appearance.get())
             .log_err();
+        self.state.presented.set(drawn == Some(true));
         crate::fast::frame_schedule::schedule_frame(self);
+    }
+
+    fn presented(&self) -> bool {
+        self.state.presented.get()
     }
 
     fn draw_composed(&self, scene: ComposedScene<'_>) {

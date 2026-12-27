@@ -3135,7 +3135,7 @@ impl Interactivity {
                                 let is_activation_key = (stroke.key.eq("enter")
                                     || stroke.key.eq("space"))
                                     && !stroke.modifiers.modified();
-                                if event.is_held && is_activation_key {
+                                if (event.is_held || window.key_only_types()) && is_activation_key {
                                     return;
                                 }
                                 *pending_keyboard_down.borrow_mut() =
@@ -3164,7 +3164,9 @@ impl Interactivity {
                                 {
                                     let pending =
                                         std::mem::take(&mut *pending_keyboard_down.borrow_mut());
-                                    if pending != Some(window.focus_generation) {
+                                    if pending != Some(window.focus_generation)
+                                        || window.input_predates_target()
+                                    {
                                         return;
                                     }
 

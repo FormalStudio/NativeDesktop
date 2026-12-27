@@ -2287,7 +2287,7 @@ struct Golden {
 }
 
 fn golden_tabs() -> Vec<BarTab> {
-    ["Inbox", "Q3 planning notes", "Trips"].map(|t| BarTab { title: t.into(), closable: true }).to_vec()
+    ["Inbox", "Q3 planning notes", "Trips"].map(|t| BarTab { id: t.into(), title: t.into(), closable: true }).to_vec()
 }
 
 impl gpui::Render for Golden {
@@ -2321,8 +2321,9 @@ impl gpui::Render for Golden {
                 tab_bar_view("golden", &bar, &theme, None, None, &marks)
             }
             GoldenView::Switcher => {
-                bar.tabs =
-                    ["General", "Appearance", "Accounts"].map(|t| BarTab { title: t.into(), closable: false }).to_vec();
+                bar.tabs = ["General", "Appearance", "Accounts"]
+                    .map(|t| BarTab { id: t.into(), title: t.into(), closable: false })
+                    .to_vec();
                 gpui::div()
                     .flex()
                     .justify_center()

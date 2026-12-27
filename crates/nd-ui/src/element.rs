@@ -17,7 +17,7 @@ use nd_gesture::{
     SwipePageEvent, TapEvent,
 };
 use nd_gpui::gpui::prelude::FluentBuilder;
-use nd_gpui::gpui::{Action, KeyContext, Overflow, SharedString, StyleRefinement, Styled};
+use nd_gpui::gpui::{Action, ElementId, KeyContext, Overflow, SharedString, StyleRefinement, Styled};
 
 use crate::animation::{Animation, AnimationEnded, MotionSpec, Pose, Transform};
 use crate::app::{AnyView, App, EntityId};
@@ -60,6 +60,7 @@ pub struct DispatchProps {
     pub(crate) focusable: Option<Focusable>,
     pub(crate) focus_scope: Option<FocusScope>,
     pub(crate) roles: KeyRoles,
+    pub(crate) acts_on: Option<ElementId>,
 }
 
 /// Elements that take part in key dispatch: GPUI's `key_context` and `on_action`.
@@ -101,6 +102,16 @@ pub trait InteractiveElement: Sized {
     /// and keeps Tab inside), unmounting restores it. Overlays and sheets are scopes.
     fn focus_scope(mut self, scope: FocusScope) -> Self {
         self.dispatch_props().focus_scope = Some(scope);
+        self
+    }
+
+    /// Says what the controls in this element act on: the conversation a composer sends to, the
+    /// file a dialog removes. They stay the same elements when that changes, with their focus and
+    /// their text, but a press, a tap or a key made for the old one does nothing to the new one.
+    /// Needed only where the same element comes to act on something else: one with another id or in
+    /// another place counts as another control by itself.
+    fn acts_on(mut self, what: impl Into<ElementId>) -> Self {
+        self.dispatch_props().acts_on = Some(what.into());
         self
     }
 

@@ -1298,14 +1298,18 @@ pub(crate) struct LinuxInputClock {
     clock: InputClock,
     /// Input read now was made after this.
     unread_since: Rc<Cell<Option<Instant>>>,
+    /// When something woke the app up, until input is read.
+    woken: Rc<Cell<Option<Instant>>>,
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 impl LinuxInputClock {
     pub(crate) fn new(handle: &LoopHandle<'static, ()>) -> Self {
         let unread_since = Rc::new(Cell::new(None));
+        let woken = Rc::new(Cell::new(None));
         let turns = LoopTurns {
             unread_since: unread_since.clone(),
+            woken: woken.clone(),
             asleep: None,
             woke: None,
         };
@@ -1328,12 +1332,20 @@ impl LinuxInputClock {
         Self {
             clock,
             unread_since,
+            woken,
         }
     }
 
     /// Input stamped `stamp` was just read.
     pub(crate) fn read(&mut self, stamp: u32) {
-        self.clock.made_at(stamp, Instant::now());
+        let now = Instant::now();
+        // Only the first: input read after it may have waited until that was dealt with.
+        let woken = self.woken.take();
+        if woken.is_some_and(|woken| now.duration_since(woken) < READ_AT_ONCE) {
+            self.clock.made_now(stamp, now);
+        } else {
+            self.clock.made_at(stamp, now);
+        }
     }
 
     /// When the input being delivered was made. Tools that make input stamp it with clocks of
@@ -1351,6 +1363,7 @@ impl LinuxInputClock {
 #[cfg(any(feature = "wayland", feature = "x11"))]
 struct LoopTurns {
     unread_since: Rc<Cell<Option<Instant>>>,
+    woken: Rc<Cell<Option<Instant>>>,
     asleep: Option<Instant>,
     woke: Option<Instant>,
 }
@@ -1358,6 +1371,11 @@ struct LoopTurns {
 /// A poll that took this long found no input waiting.
 #[cfg(any(feature = "wayland", feature = "x11"))]
 const POLL_SLEPT: Duration = Duration::from_millis(50);
+
+/// Input read this soon after the app woke up is what woke it. What is read later may have come
+/// while something else that was due ran first.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+const READ_AT_ONCE: Duration = Duration::from_millis(10);
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
 impl calloop::EventSource for LoopTurns {
@@ -1378,6 +1396,7 @@ impl calloop::EventSource for LoopTurns {
         let slept = self
             .asleep
             .is_some_and(|asleep| now.duration_since(asleep) >= POLL_SLEPT);
+        self.woken.set(slept.then_some(now));
         let before = self.woke.replace(now);
         self.unread_since
             .set(Some(before.filter(|_| !slept).unwrap_or(now)));

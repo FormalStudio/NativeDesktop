@@ -1804,6 +1804,7 @@ impl Tree {
         self.dispatch.set_key_context(n, props.key_context.clone());
         self.dispatch.set_focusable(n, props.focusable);
         self.dispatch.set_key_roles(n, props.roles);
+        self.dispatch.set_acts_on(n, props.acts_on.as_ref());
         self.dispatch.set_focus_scope(n, props.focus_scope);
         self.dispatch.clear_listeners(n);
         for register in props.actions.clone() {

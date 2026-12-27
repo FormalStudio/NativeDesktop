@@ -24,6 +24,7 @@ pub(crate) struct TestWindowState {
     display: Rc<dyn PlatformDisplay>,
     pub(crate) title: Option<String>,
     pub(crate) edited: bool,
+    pub(crate) fails_to_present: bool,
     pub(crate) document_path: Option<std::path::PathBuf>,
     platform: Weak<TestPlatform>,
     // TODO: Replace with `Rc`
@@ -104,6 +105,7 @@ impl TestWindow {
             renderer,
             title: Default::default(),
             edited: false,
+            fails_to_present: false,
             document_path: None,
             should_close_handler: None,
             close_callback: None,
@@ -583,6 +585,10 @@ impl PlatformWindow for TestWindow {
         if let Some(renderer) = &mut state.renderer {
             renderer.render_scene(scene, device_size).warn_on_err();
         }
+    }
+
+    fn presented(&self) -> bool {
+        !self.0.lock().fails_to_present
     }
 
     fn sprite_atlas(&self) -> sync::Arc<dyn crate::PlatformAtlas> {

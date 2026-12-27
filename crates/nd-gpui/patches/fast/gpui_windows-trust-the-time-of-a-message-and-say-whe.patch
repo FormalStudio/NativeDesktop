@@ -1,0 +1,141 @@
+diff --git a/crates/nd-gpui/vendor/gpui-fast-windows/src/directx_renderer.rs b/crates/nd-gpui/vendor/gpui-fast-windows/src/directx_renderer.rs
+index 075690e..8fa853c 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-windows/src/directx_renderer.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-windows/src/directx_renderer.rs
+@@ -340,18 +340,20 @@ impl DirectXRenderer {
+         Ok(())
+     }
+ 
++    /// Whether the scene was presented.
+     pub(crate) fn draw(
+         &mut self,
+         scene: &Scene,
+         background_appearance: WindowBackgroundAppearance,
+-    ) -> Result<()> {
++    ) -> Result<bool> {
+         if self.skip_draws || !crate::fast::device_recovery::can_draw(self) {
+             // skip drawing this frame, we just recovered from a device lost event
+             // and so likely do not have the textures anymore that are required for drawing
+-            return Ok(());
++            return Ok(false);
+         }
+         self.render(scene, background_appearance)?;
+-        self.present()
++        self.present()?;
++        Ok(true)
+     }
+ 
+     /// Clear the render target for `background_appearance` and encode every
+diff --git a/crates/nd-gpui/vendor/gpui-fast-windows/src/fast/composition.rs b/crates/nd-gpui/vendor/gpui-fast-windows/src/fast/composition.rs
+index 8d978ba..dc757e2 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-windows/src/fast/composition.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-windows/src/fast/composition.rs
+@@ -96,12 +96,13 @@ struct PortalState {
+ /// Forwarded to by `WindowsWindow::draw_composed`.
+ pub(crate) fn draw_composed(window: &WindowsWindow, scene: ComposedScene<'_>) {
+     let background_appearance = window.state.background_appearance.get();
+-    draw(
++    let drawn = draw(
+         &mut window.state.renderer.borrow_mut(),
+         scene,
+         background_appearance,
+     )
+     .log_err();
++    window.state.presented.set(drawn == Some(true));
+ }
+ 
+ /// Forwarded to by `WindowsWindow::enable_window_composition`.
+@@ -233,17 +234,17 @@ fn ensure_enabled(renderer: &DirectXRenderer) -> Result<()> {
+ 
+ /// Draws each GPUI surface's part of `scene` into its swap chain and
+ /// presents them all. Until GPUI orders the surfaces, the whole scene is
+-/// drawn as `DirectXRenderer::draw` draws it.
++/// drawn as `DirectXRenderer::draw` draws it. Returns whether the scene was presented.
+ fn draw(
+     renderer: &mut DirectXRenderer,
+     scene: ComposedScene<'_>,
+     background_appearance: WindowBackgroundAppearance,
+-) -> Result<()> {
++) -> Result<bool> {
+     let Some(base_surface) = renderer.fast_composition.base else {
+         return renderer.draw(scene.scene(), background_appearance);
+     };
+     if renderer.skip_draws || !crate::fast::device_recovery::can_draw(renderer) {
+-        return Ok(());
++        return Ok(false);
+     }
+ 
+     for layer in scene.layers() {
+@@ -267,7 +268,7 @@ fn draw(
+             .ok()
+             .context("presenting GPUI composition swap chain")?;
+     }
+-    Ok(())
++    Ok(true)
+ }
+ 
+ /// Exchanges the window's render target view with `surface`'s.
+diff --git a/crates/nd-gpui/vendor/gpui-fast-windows/src/window.rs b/crates/nd-gpui/vendor/gpui-fast-windows/src/window.rs
+index 71f2cf1..0b4bf76 100644
+--- a/crates/nd-gpui/vendor/gpui-fast-windows/src/window.rs
++++ b/crates/nd-gpui/vendor/gpui-fast-windows/src/window.rs
+@@ -34,8 +34,6 @@ use crate::direct_manipulation::DirectManipulationHandler;
+ use crate::*;
+ use gpui::*;
+ 
+-const LONGEST_INPUT_WAIT: Duration = Duration::from_secs(60);
+-
+ pub(crate) struct WindowsWindow(pub Rc<WindowsWindowInner>);
+ 
+ impl std::ops::Deref for WindowsWindow {
+@@ -78,6 +76,8 @@ pub struct WindowsWindowState {
+     /// and when a forced render was requested while another draw was in
+     /// progress and had to be deferred.
+     pub force_render_pending: Cell<bool>,
++    /// The last draw put its frame on screen.
++    pub presented: Cell<bool>,
+ 
+     pub click_state: ClickState,
+     pub current_cursor: Cell<Option<HCURSOR>>,
+@@ -228,6 +228,7 @@ impl WindowsWindowState {
+             last_visibility: Cell::new(None),
+             renderer: RefCell::new(renderer),
+             force_render_pending: Cell::new(false),
++            presented: Cell::new(false),
+             click_state,
+             current_cursor: Cell::new(current_cursor),
+             cursor_visible,
+@@ -764,9 +765,8 @@ impl PlatformWindow for WindowsWindow {
+         }
+         // Both count milliseconds since the system started, and wrap.
+         let waited = unsafe { GetTickCount() }.wrapping_sub(unsafe { GetMessageTime() } as u32);
+-        // Longer ago is a message sent with a time of its own.
+-        let waited = Duration::from_millis(u64::from(waited)).min(LONGEST_INPUT_WAIT);
+-        (waited < LONGEST_INPUT_WAIT).then(|| Instant::now().checked_sub(waited))?
++        let waited = u64::try_from(waited as i32).unwrap_or_default();
++        Instant::now().checked_sub(Duration::from_millis(waited))
+     }
+ 
+     fn capslock(&self) -> Capslock {
+@@ -1113,14 +1113,20 @@ impl PlatformWindow for WindowsWindow {
+     }
+ 
+     fn draw(&self, scene: &Scene) {
+-        self.state
++        let drawn = self
++            .state
+             .renderer
+             .borrow_mut()
+             .draw(scene, self.state.background_appearance.get())
+             .log_err();
++        self.state.presented.set(drawn == Some(true));
+         crate::fast::frame_schedule::schedule_frame(self);
+     }
+ 
++    fn presented(&self) -> bool {
++        self.state.presented.get()
++    }
++
+     fn draw_composed(&self, scene: ComposedScene<'_>) {
+         crate::fast::composition::draw_composed(self, scene);
+         crate::fast::frame_schedule::schedule_frame(self);

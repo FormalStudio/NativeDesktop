@@ -35,9 +35,10 @@ use nd_ui::{
 use objc2::Message;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAppearanceCustomization, NSApplication, NSBox, NSSplitViewController, NSView, NSWindowOrderingMode,
+    NSAppearanceCustomization, NSApplication, NSBox, NSSplitViewController, NSTableRowView, NSTableView, NSView,
+    NSWindow, NSWindowOrderingMode,
 };
-use objc2_foundation::{MainThreadMarker, NSAlignmentOptions};
+use objc2_foundation::{MainThreadMarker, NSAlignmentOptions, NSIntersectionRect, NSPoint};
 use objc2_quartz_core::CATransaction;
 
 use crate::NdWindow;
@@ -46,6 +47,7 @@ use crate::events::Wake;
 use crate::form::{FormNative, RowSpec, SectionSpec};
 use crate::forms::FormControl;
 use crate::glass::{GlassGroupNative, GlassNative};
+use crate::input_age::{Screen, Spot, Target};
 use crate::look::{Color, TextLook, ViewLook};
 use crate::overlay::OverlayNative;
 use crate::palette::PaletteNative;
@@ -336,26 +338,53 @@ impl AppKitBackend {
             around.push(view);
         }
         let under = |v: &NSView| around.iter().any(|a| std::ptr::eq(&**a, v));
-        let acts = |id: &NodeId, native: &Native| match native {
-            Native::Layer(view) => view.acts_on_presses() || state.row_tags.contains_key(id),
-            Native::Button(_)
-            | Native::ToolbarItem(_)
-            | Native::ToolbarTab(_)
-            | Native::Control(_)
-            | Native::SourceTree(_)
-            | Native::Palette(_)
-            | Native::Banner(_) => true,
-            _ => false,
-        };
+        let acts = |id: &NodeId, native: &Native| state.acts_on_presses(id, native);
         let pressed = state.nodes.iter().filter(|(id, n)| acts(id, n) && n.view().is_some_and(under));
         pressed.map(|(id, _)| *id).collect()
     }
 
-    /// Whether the activating key being dispatched went down before one of `nodes` was on screen.
-    pub(crate) fn key_predates(&self, nodes: &[NodeId]) -> bool {
-        self.0.try_borrow().is_ok_and(|state| {
-            nodes.iter().any(|node| state.nodes.contains_key(node) && state.input_age.key_predates(node))
-        })
+    pub(crate) fn input_age(&self) -> Rc<crate::input_age::InputAge> {
+        self.0.borrow().input_age.clone()
+    }
+
+    /// What is in the tree, and the rows the open palettes show. All of it, in a window or not:
+    /// AppKit puts a toolbar's or popover's views in one later.
+    pub(crate) fn targets(&self) -> Vec<Target> {
+        let Ok(state) = self.0.try_borrow() else { return Vec::new() };
+        let mut targets: Vec<Target> = state.nodes.keys().copied().map(Target::Node).collect();
+        for native in state.nodes.values() {
+            if let Native::Palette(palette) = native {
+                targets.extend(palette.shown_rows());
+            }
+        }
+        targets
+    }
+
+    /// The nodes a key acts on in `window`: those of `acting` that have a view, and the one around
+    /// the first responder.
+    pub(crate) fn key_nodes(&self, window: &NSWindow, acting: &[NodeId]) -> Vec<NodeId> {
+        let responder = window.firstResponder();
+        let around = responder.as_deref().and_then(|on| on.downcast_ref::<NSView>()).and_then(|v| self.node_around(v));
+        let Ok(state) = self.0.try_borrow() else { return Vec::new() };
+        acting.iter().copied().filter(|node| state.nodes.contains_key(node)).chain(around).collect()
+    }
+
+    /// Where a press lands in `windows` now; `None` while the tree is being changed.
+    pub(crate) fn screen(&self, windows: &[Retained<NSWindow>]) -> Option<Screen> {
+        let state = self.0.try_borrow().ok()?;
+        let acting = state.nodes.iter().filter(|(id, native)| state.acts_on_presses(id, native));
+        let at: HashMap<*const NSView, NodeId> =
+            acting.filter_map(|(id, native)| Some((std::ptr::from_ref::<NSView>(native.view()?), *id))).collect();
+        let spots = |window: &NSWindow| {
+            let mut spots = Vec::new();
+            // Of the frame view, whose superview is the window's coordinates.
+            if let Some(frame) = window.contentView().and_then(|v| unsafe { v.superview() }) {
+                let nothing: Rc<[Target]> = Rc::new([]);
+                add_spots(&frame, &nothing, window.windowNumber(), &at, &mut spots);
+            }
+            spots
+        };
+        Some(windows.iter().map(|window| (window.windowNumber(), spots(window))).collect())
     }
 
     /// Runs `callback` on the main run loop turn after a native callback queued an event.
@@ -590,7 +619,64 @@ impl AppKitBackend {
     }
 }
 
+/// Adds what a press on `view` or something in it lands on, from the back to the front. A press on
+/// them also acts on the targets of `path`, which are around them.
+fn add_spots(
+    view: &NSView,
+    path: &Rc<[Target]>,
+    window: isize,
+    at: &HashMap<*const NSView, NodeId>,
+    spots: &mut Vec<Spot>,
+) {
+    let layer = view.downcast_ref::<NdLayerView>();
+    let passed =
+        view.downcast_ref::<crate::source_list::NdSourceEmpty>().is_some() || layer.is_some_and(NdLayerView::inert);
+    // Views that don't clip say more is visible than a press reaches.
+    let visible = NSIntersectionRect(view.visibleRect(), view.bounds());
+    if passed || view.isHidden() || visible.size.width <= 0. || visible.size.height <= 0. {
+        return;
+    }
+    let inner = view.subviews();
+    // Marks and AppKit's own effects let presses through to what they are on.
+    if inner.is_empty()
+        && let Some(around) = unsafe { view.superview() }
+    {
+        let center =
+            NSPoint::new(visible.origin.x + visible.size.width / 2., visible.origin.y + visible.size.height / 2.);
+        if view.hitTest(view.convertPoint_toView(center, Some(&around))).is_none() {
+            return;
+        }
+    }
+    let row = view.downcast_ref::<NSTableRowView>().and_then(|row| {
+        let table = unsafe { row.superview() }?.downcast::<NSTableView>().ok()?;
+        let id = crate::palette::row_id(&table, table.rowForView(row))?;
+        Some(Target::Row(window, id))
+    });
+    let own = at.get(&std::ptr::from_ref(view)).copied().map(Target::Node).or(row);
+    let path = own.map_or_else(|| path.clone(), |own| path.iter().copied().chain([own]).collect());
+    if view.downcast_ref::<crate::toast::NdToastLayer>().is_none() {
+        spots.push(Spot { bounds: view.convertRect_toView(visible, None), path: path.clone() });
+    }
+    for inner in inner {
+        add_spots(&inner, &path, window, at, spots);
+    }
+}
+
 impl State {
+    fn acts_on_presses(&self, id: &NodeId, native: &Native) -> bool {
+        match native {
+            Native::Layer(view) => view.acts_on_presses() || self.row_tags.contains_key(id),
+            Native::Button(_)
+            | Native::ToolbarItem(_)
+            | Native::ToolbarTab(_)
+            | Native::Control(_)
+            | Native::SourceTree(_)
+            | Native::Palette(_)
+            | Native::Banner(_) => true,
+            _ => false,
+        }
+    }
+
     fn window(&self) -> &WindowRecord {
         let id = self.open.expect("seam ops arrive inside begin/commit");
         self.windows.get(&id).unwrap_or_else(|| panic!("window {id:?} has no host"))
@@ -1222,6 +1308,8 @@ impl Backend for AppKitBackend {
     }
 
     fn begin(&mut self, window: WindowId) {
+        let age = self.0.borrow().input_age.clone();
+        age.changing();
         let mut state = self.0.borrow_mut();
         assert!(state.open.is_none(), "transactions do not nest");
         state.open = Some(window);
@@ -1334,6 +1422,7 @@ impl Backend for AppKitBackend {
                 mtm,
                 emit(),
                 state.wake.clone(),
+                state.input_age.clone(),
                 props::<CommandPaletteProps>(p, "CommandPalette"),
             )),
             NodeKind::Widget(w) if is::<ToastOverlayKind>(w) => Native::Toasts(ToastNative::new(
@@ -1792,7 +1881,6 @@ impl Backend for AppKitBackend {
     fn commit(&mut self, window: WindowId) {
         let mut state = self.0.borrow_mut();
         assert_eq!(state.open, Some(window), "commit closes the open transaction");
-        state.input_age.committed(state.nodes.keys().copied().collect());
         state.rebuild_toolbars();
         state.rebuild_forms();
         state.commit_lists(window);

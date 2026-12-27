@@ -208,6 +208,8 @@ fn popup(b: &Build, id: NodeId, p: &SelectProps, window: &mut Window, cx: &mut A
             (px(0.), None)
         };
         root = root.child(popover(b, id, window, look, close, items, lift, width));
+        // Return picks from it while the focus stays on the button.
+        root = root.child(crate::held_keys::takes_return(id, 0));
     }
     root.into_any_element()
 }

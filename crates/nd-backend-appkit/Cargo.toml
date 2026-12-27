@@ -54,6 +54,11 @@ harness = false
 name = "nav_components"
 harness = false
 
+# Tier 2: input that waited while the app was busy, on real windows and controls.
+[[test]]
+name = "input_age"
+harness = false
+
 # Tier 2: tabs, split, status page and the scaffold inspector mapped to AppKit's own classes.
 [[test]]
 name = "layout_widgets"

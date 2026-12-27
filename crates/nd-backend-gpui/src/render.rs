@@ -64,6 +64,8 @@ pub(crate) struct Tracked {
     hidden: bool,
     /// Its own listeners aside, nd acts on a press on it.
     acts: bool,
+    /// See [`GpuiBackend::generation`].
+    generation: Option<u64>,
 }
 
 /// Where GPUI laid each node out, before the offsets, scales and scrolling that move what is
@@ -311,6 +313,7 @@ impl Tracked {
             ring: None,
             hidden: false,
             acts: false,
+            generation: None,
         }
     }
 }
@@ -398,13 +401,16 @@ impl gpui::Element for Tracked {
         }
         let acts = self.acts || laid.targets.contains_key(&self.node);
         drop(laid);
-        if acts {
-            window.insert_control(control_id(self.node), bounds);
-        }
-        match back {
-            Some(back) => window.with_element_offset(back, |window| self.inner.prepaint(window, cx)),
-            None => self.inner.prepaint(window, cx),
-        };
+        let generation = self.generation.unwrap_or_else(|| window.control_generation());
+        window.with_control_generation(generation, |window| {
+            if acts {
+                window.insert_control(control_id(self.node), bounds);
+            }
+            match back {
+                Some(back) => window.with_element_offset(back, |window| self.inner.prepaint(window, cx)),
+                None => self.inner.prepaint(window, cx),
+            };
+        });
     }
 
     fn paint(
@@ -1000,7 +1006,8 @@ impl<'a> Build<'a> {
     fn acts(&self, id: NodeId, node: &Node) -> bool {
         !self.ghost
             && (crate::gestures::presses(node)
-                || self.backend.laid.borrow().key_nodes.values().any(|nodes| nodes.focusable.contains(&id)))
+                || (self.backend.laid.borrow().key_nodes.values())
+                    .any(|nodes| nodes.focusable.contains(&id) || nodes.acting.contains(&id)))
     }
 
     pub fn node(&self, id: NodeId, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
@@ -1022,6 +1029,7 @@ impl<'a> Build<'a> {
             ring,
             hidden,
             acts: self.acts(id, node),
+            generation: self.backend.generation(self.window_id, id),
         }
         .into_any_element();
         let title_row = crate::window_tabs::is_title_row(node) && !self.in_panel.get();

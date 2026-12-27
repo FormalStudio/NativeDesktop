@@ -1117,9 +1117,9 @@ impl Build<'_> {
             menu.spots.borrow_mut().clear();
             if menu.paged {
                 let popover = self.adwaita_menu(menu, window, cx);
-                return Some(self.menu_backdrop(popover, window));
+                return Some(crate::held_keys::standing_for(menu.serial, self.menu_backdrop(popover, window)));
             }
-            return Some(self.menu_view(menu, window, cx, None));
+            return Some(crate::held_keys::standing_for(menu.serial, self.menu_view(menu, window, cx, None)));
         }
         let menu = closing.get_mut(&id)?;
         let age = self.time - *menu.closing.get_or_insert(self.time);
@@ -1438,7 +1438,7 @@ impl Build<'_> {
                                 .into_any_element(),
                         });
                     }
-                    child = Some(present(level, depth));
+                    child = Some(crate::held_keys::standing_for(&menu.open[..depth], present(level, depth)));
                 }
                 child.expect("a menu has a top level")
             }

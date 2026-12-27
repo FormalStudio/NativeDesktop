@@ -391,7 +391,11 @@ impl Inner {
         let under_title = shown && self.tree_has(selected, is_title_row) == Some(true);
         let marks = Rc::new(Marks::default());
         let index = tabs.iter().position(|t| *t == selected);
-        let bar_tabs: Vec<BarTab> = titles.iter().map(|t| BarTab { title: t.clone(), closable: true }).collect();
+        let bar_tabs: Vec<BarTab> = tabs
+            .iter()
+            .zip(&titles)
+            .map(|(tab, title)| BarTab { id: format!("{}", tab.0).into(), title: title.clone(), closable: true })
+            .collect();
         let bar = shown.then(|| -> PlaceBar {
             let mut bar = Bar {
                 tabs: bar_tabs.clone(),

@@ -92,6 +92,7 @@ gpui-pre-web = { path = "crates/nd-gpui/vendor/gpui-pre-web" }
 gpui-pre-wgpu = { path = "crates/nd-gpui/vendor/gpui-pre-wgpu" }
 gpui-fast-wgpu = { path = "crates/nd-gpui/vendor/gpui-fast-wgpu" }
 gpui-pre-windows = { path = "crates/nd-gpui/vendor/gpui-pre-windows" }
+gpui-fast-apple = { path = "crates/nd-gpui/vendor/gpui-fast-apple" }
 gpui-fast-macos = { path = "crates/nd-gpui/vendor/gpui-fast-macos" }
 gpui-fast-web = { path = "crates/nd-gpui/vendor/gpui-fast-web" }
 gpui-fast-windows = { path = "crates/nd-gpui/vendor/gpui-fast-windows" }

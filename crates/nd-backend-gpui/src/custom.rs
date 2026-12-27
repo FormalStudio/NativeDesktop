@@ -53,8 +53,8 @@ pub struct FocusReporter {
 
 impl FocusReporter {
     /// The node took GPUI focus: nd focus moves to it on the host's next pump.
-    pub fn focused(&self, cx: &mut gpui::App) {
-        self.platform_focus.borrow_mut().push((self.window, Some(self.node)));
+    pub fn focused(&self, window: &gpui::Window, cx: &mut gpui::App) {
+        self.platform_focus.borrow_mut().push((self.window, Some(self.node), window.turns_keys_at()));
         (self.wake)(cx);
     }
 }
