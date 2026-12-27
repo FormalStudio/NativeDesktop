@@ -296,17 +296,55 @@ impl Configures {
 mod floating_sizes_tests {
     use super::*;
 
-    #[test]
-    fn a_size_from_before_the_titlebar_came_or_went_keeps_the_content() {
-        let at = |height: f32| size(px(790.), px(height));
+    fn at(height: f32) -> Size<Pixels> {
+        size(px(790.), px(height))
+    }
+
+    /// A window that had no titlebar, then got one.
+    fn titled() -> FloatingSizes {
         let mut sizes = FloatingSizes::default();
         sizes.commit(px(0.), at(560.));
         sizes.commit(px(47.), at(607.));
-        assert_eq!(sizes.with_titlebar(at(560.), px(47.)), at(607.));
-        assert_eq!(sizes.with_titlebar(at(607.), px(47.)), at(607.));
-        assert_eq!(sizes.with_titlebar(at(700.), px(47.)), at(700.));
-        sizes.commit(px(0.), at(607.));
-        assert_eq!(sizes.with_titlebar(at(607.), px(0.)), at(607.));
+        sizes
+    }
+
+    #[test]
+    fn a_size_from_before_the_titlebar_came_or_went_keeps_the_content() {
+        let mut sizes = titled();
+        assert_eq!(sizes.configured(at(560.), px(47.), false), at(607.));
+        assert_eq!(sizes.configured(at(560.), px(47.), false), at(607.));
+        assert_eq!(sizes.configured(at(607.), px(47.), false), at(607.));
+        sizes.commit(px(0.), at(560.));
+        assert_eq!(sizes.configured(at(607.), px(0.), false), at(560.));
+    }
+
+    #[test]
+    fn a_size_the_compositor_has_moved_on_from_is_a_new_one() {
+        // It answered with the newer size.
+        let mut sizes = titled();
+        sizes.configured(at(607.), px(47.), false);
+        assert_eq!(sizes.configured(at(560.), px(47.), false), at(560.));
+        // It gave the window another size.
+        for resizing in [false, true] {
+            let mut sizes = titled();
+            sizes.configured(at(650.), px(47.), resizing);
+            sizes.commit(px(47.), at(650.));
+            assert_eq!(sizes.configured(at(560.), px(47.), false), at(560.));
+        }
+        // It gave the window another size and took the titlebar with it.
+        let mut sizes = titled();
+        sizes.configured(at(650.), px(47.), false);
+        sizes.commit(px(0.), at(603.));
+        assert_eq!(sizes.configured(at(607.), px(0.), false), at(607.));
+        // The window gave itself another size.
+        let mut sizes = titled();
+        sizes.commit(px(47.), at(700.));
+        assert_eq!(sizes.configured(at(560.), px(47.), false), at(560.));
+    }
+
+    #[test]
+    fn an_interactive_resize_sets_the_size_it_names() {
+        assert_eq!(titled().configured(at(560.), px(47.), true), at(560.));
     }
 }
 
@@ -403,23 +441,32 @@ struct InProgressConfigure {
     decorations: Option<WindowDecorations>,
 }
 
-/// The floating size the window last committed with each height of its client titlebar, the newest
-/// last.
+/// The floating sizes a configure can still send back, with the height of the client titlebar each
+/// was committed with, the oldest first. Only a titlebar that comes or goes adds one: any other
+/// change of the size replaces them all.
 #[derive(Default)]
 struct FloatingSizes(Vec<(Pixels, Size<Pixels>)>);
 
 impl FloatingSizes {
     fn commit(&mut self, titlebar: Pixels, geometry: Size<Pixels>) {
+        if self.0.last().is_some_and(|(height, size)| *height == titlebar && *size != geometry) {
+            self.0.clear();
+        }
         self.0.retain(|(height, size)| *height != titlebar && *size != geometry);
         self.0.push((titlebar, geometry));
     }
 
-    /// The geometry a compositor means by `size` for a window whose titlebar is `titlebar` high. One
-    /// that leaves the size alone sends back a size the window had, which can be from before the
-    /// titlebar came or went.
-    fn with_titlebar(&self, mut size: Size<Pixels>, titlebar: Pixels) -> Size<Pixels> {
-        if let Some((had, _)) = self.0.iter().find(|(_, committed)| *committed == size) {
-            size.height = (size.height + titlebar - *had).max(px(1.));
+    /// The geometry a floating configure of `size` means for a window whose titlebar is `titlebar`
+    /// high. One that leaves the size alone sends back a size the window had, which can be from
+    /// before the titlebar came or went; the compositor has seen that commit, so it sends no older
+    /// one again. Any other size is the window's new one.
+    fn configured(&mut self, mut size: Size<Pixels>, titlebar: Pixels, resizing: bool) -> Size<Pixels> {
+        match self.0.iter().position(|(_, committed)| *committed == size) {
+            Some(at) if !resizing => {
+                self.0.drain(..at);
+                size.height = (size.height + titlebar - self.0[0].0).max(px(1.));
+            }
+            _ => self.0 = vec![(titlebar, size)],
         }
         size
     }
@@ -1765,10 +1812,11 @@ impl WaylandWindowStatePtr {
                 } else {
                     // An interactive resize sets the window's size, whatever size it had before.
                     let size = configure.size.map(|size| {
-                        if configure.resizing || state.tiling.is_tiled() {
+                        if state.tiling.is_tiled() {
                             return size;
                         }
-                        state.floating_sizes.with_titlebar(size, state.client_titlebar_height)
+                        let titlebar = state.client_titlebar_height;
+                        state.floating_sizes.configured(size, titlebar, configure.resizing)
                     });
                     compute_outer_size(state.inset(), size, state.tiling)
                 };

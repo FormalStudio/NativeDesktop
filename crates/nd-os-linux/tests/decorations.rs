@@ -556,6 +556,30 @@ fn a_configure_from_before_the_request_costs_no_size() {
     });
 }
 
+#[test]
+fn a_resize_ends_what_a_size_meant_before_the_frame_changed() {
+    let name = "a_resize_ends_what_a_size_meant_before_the_frame_changed";
+    on(name, Some(Decorates::AsAsked), false, |compositor, app, window| {
+        settle(compositor, window, app);
+        let configure = |mode: Option<Mode>, size: (i32, i32), states: &[State]| {
+            let acked = compositor.surface(window).acked;
+            compositor.configure_burst(window, &[(mode, size.0, size.1, states)]);
+            until("the window takes the configure", || compositor.surface(window).acked != acked);
+            settle(compositor, window, app);
+            (app.content(0), dimensions(compositor, window))
+        };
+        for resizes in [&[State::Activated, State::Resizing][..], &[State::Activated]] {
+            let titled = configure(Some(Mode::ClientSide), (790, 560), &[State::Activated]);
+            assert_eq!(titled, ((790, 560), (790, 607)));
+            let bare = configure(Some(Mode::ServerSide), (790, 607), &[State::Activated]);
+            assert_eq!(bare, ((790, 560), (790, 560)));
+            assert_eq!(configure(None, (900, 650), resizes), ((900, 650), (900, 650)));
+            assert_eq!(configure(None, (900, 650), &[State::Activated]), ((900, 650), (900, 650)));
+            assert_eq!(configure(None, (790, 607), &[State::Activated]), ((790, 607), (790, 607)));
+        }
+    });
+}
+
 /// Keeps what the window hears of each configure, and the decorations it last drew with.
 #[derive(Clone, Default)]
 struct Watch {

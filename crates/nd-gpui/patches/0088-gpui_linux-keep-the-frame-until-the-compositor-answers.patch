@@ -8,8 +8,9 @@ window itself then showed its title bar over the window's own frame until its an
 the compositor has said who decorates the window, only its next configure changes that, whether or
 not it names a mode. Window::decorations_pending says whether one is still to come.
 
-A floating size in a configure is one the window committed before. When its titlebar came or went
-since, the size is taken with the titlebar it has now, so the content keeps its size. The size of
+A floating configure can send back a size from before the titlebar came or went. It is then taken
+with the titlebar the window has now, so the content keeps its size, until the compositor sends a
+newer one or the window gets another size. The size of
 a tiled window is the compositor's, whoever decorates it.
 
 A popup or a window without a titlebar asks for no decorations.
@@ -59,7 +60,7 @@ index 8890fd379e..8b74813d1d 100644
          }
          self.client_titlebar_height = height;
 diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
-index 1be7bece38..11174a07c5 100644
+index 1be7bece38..1953339f5a 100644
 --- a/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/crates/gpui_linux/src/linux/wayland/window.rs
 @@ -257,16 +257,19 @@ impl Configures {
@@ -93,7 +94,7 @@ index 1be7bece38..11174a07c5 100644
          self.throttled = configure.resizing;
          (record, Some((serial, configure)))
      }
-@@ -291,6 +292,24 @@ impl Configures {
+@@ -291,6 +292,62 @@ impl Configures {
      }
  }
  
@@ -101,24 +102,62 @@ index 1be7bece38..11174a07c5 100644
 +mod floating_sizes_tests {
 +    use super::*;
 +
-+    #[test]
-+    fn a_size_from_before_the_titlebar_came_or_went_keeps_the_content() {
-+        let at = |height: f32| size(px(790.), px(height));
++    fn at(height: f32) -> Size<Pixels> {
++        size(px(790.), px(height))
++    }
++
++    /// A window that had no titlebar, then got one.
++    fn titled() -> FloatingSizes {
 +        let mut sizes = FloatingSizes::default();
 +        sizes.commit(px(0.), at(560.));
 +        sizes.commit(px(47.), at(607.));
-+        assert_eq!(sizes.with_titlebar(at(560.), px(47.)), at(607.));
-+        assert_eq!(sizes.with_titlebar(at(607.), px(47.)), at(607.));
-+        assert_eq!(sizes.with_titlebar(at(700.), px(47.)), at(700.));
-+        sizes.commit(px(0.), at(607.));
-+        assert_eq!(sizes.with_titlebar(at(607.), px(0.)), at(607.));
++        sizes
++    }
++
++    #[test]
++    fn a_size_from_before_the_titlebar_came_or_went_keeps_the_content() {
++        let mut sizes = titled();
++        assert_eq!(sizes.configured(at(560.), px(47.), false), at(607.));
++        assert_eq!(sizes.configured(at(560.), px(47.), false), at(607.));
++        assert_eq!(sizes.configured(at(607.), px(47.), false), at(607.));
++        sizes.commit(px(0.), at(560.));
++        assert_eq!(sizes.configured(at(607.), px(0.), false), at(560.));
++    }
++
++    #[test]
++    fn a_size_the_compositor_has_moved_on_from_is_a_new_one() {
++        // It answered with the newer size.
++        let mut sizes = titled();
++        sizes.configured(at(607.), px(47.), false);
++        assert_eq!(sizes.configured(at(560.), px(47.), false), at(560.));
++        // It gave the window another size.
++        for resizing in [false, true] {
++            let mut sizes = titled();
++            sizes.configured(at(650.), px(47.), resizing);
++            sizes.commit(px(47.), at(650.));
++            assert_eq!(sizes.configured(at(560.), px(47.), false), at(560.));
++        }
++        // It gave the window another size and took the titlebar with it.
++        let mut sizes = titled();
++        sizes.configured(at(650.), px(47.), false);
++        sizes.commit(px(0.), at(603.));
++        assert_eq!(sizes.configured(at(607.), px(0.), false), at(607.));
++        // The window gave itself another size.
++        let mut sizes = titled();
++        sizes.commit(px(47.), at(700.));
++        assert_eq!(sizes.configured(at(560.), px(47.), false), at(560.));
++    }
++
++    #[test]
++    fn an_interactive_resize_sets_the_size_it_names() {
++        assert_eq!(titled().configured(at(560.), px(47.), true), at(560.));
 +    }
 +}
 +
  #[cfg(test)]
  mod configures_tests {
      use super::*;
-@@ -303,6 +322,7 @@ mod configures_tests {
+@@ -303,6 +360,7 @@ mod configures_tests {
              resizing: true,
              visibility: WindowVisibility::Visible,
              tiling: Tiling::default(),
@@ -126,7 +165,7 @@ index 1be7bece38..11174a07c5 100644
          }
      }
  
-@@ -342,6 +362,22 @@ mod configures_tests {
+@@ -342,6 +400,22 @@ mod configures_tests {
          assert_eq!(applied, [1, 3]);
      }
  
@@ -149,7 +188,7 @@ index 1be7bece38..11174a07c5 100644
      #[test]
      fn a_held_configure_keeps_what_was_committed_when_it_arrived() {
          let mut configures = Configures::default();
-@@ -363,6 +399,30 @@ struct InProgressConfigure {
+@@ -363,6 +437,39 @@ struct InProgressConfigure {
      resizing: bool,
      visibility: WindowVisibility,
      tiling: Tiling,
@@ -157,30 +196,39 @@ index 1be7bece38..11174a07c5 100644
 +    decorations: Option<WindowDecorations>,
 +}
 +
-+/// The floating size the window last committed with each height of its client titlebar, the newest
-+/// last.
++/// The floating sizes a configure can still send back, with the height of the client titlebar each
++/// was committed with, the oldest first. Only a titlebar that comes or goes adds one: any other
++/// change of the size replaces them all.
 +#[derive(Default)]
 +struct FloatingSizes(Vec<(Pixels, Size<Pixels>)>);
 +
 +impl FloatingSizes {
 +    fn commit(&mut self, titlebar: Pixels, geometry: Size<Pixels>) {
++        if self.0.last().is_some_and(|(height, size)| *height == titlebar && *size != geometry) {
++            self.0.clear();
++        }
 +        self.0.retain(|(height, size)| *height != titlebar && *size != geometry);
 +        self.0.push((titlebar, geometry));
 +    }
 +
-+    /// The geometry a compositor means by `size` for a window whose titlebar is `titlebar` high. One
-+    /// that leaves the size alone sends back a size the window had, which can be from before the
-+    /// titlebar came or went.
-+    fn with_titlebar(&self, mut size: Size<Pixels>, titlebar: Pixels) -> Size<Pixels> {
-+        if let Some((had, _)) = self.0.iter().find(|(_, committed)| *committed == size) {
-+            size.height = (size.height + titlebar - *had).max(px(1.));
++    /// The geometry a floating configure of `size` means for a window whose titlebar is `titlebar`
++    /// high. One that leaves the size alone sends back a size the window had, which can be from
++    /// before the titlebar came or went; the compositor has seen that commit, so it sends no older
++    /// one again. Any other size is the window's new one.
++    fn configured(&mut self, mut size: Size<Pixels>, titlebar: Pixels, resizing: bool) -> Size<Pixels> {
++        match self.0.iter().position(|(_, committed)| *committed == size) {
++            Some(at) if !resizing => {
++                self.0.drain(..at);
++                size.height = (size.height + titlebar - self.0[0].0).max(px(1.));
++            }
++            _ => self.0 = vec![(titlebar, size)],
 +        }
 +        size
 +    }
  }
  
  pub struct WaylandWindowState {
-@@ -392,6 +452,12 @@ pub struct WaylandWindowState {
+@@ -392,6 +499,12 @@ pub struct WaylandWindowState {
      scale: f32,
      input_handler: Option<PlatformInputHandler>,
      decorations: WindowDecorations,
@@ -193,7 +241,7 @@ index 1be7bece38..11174a07c5 100644
      background_appearance: WindowBackgroundAppearance,
      fullscreen: bool,
      maximized: bool,
-@@ -432,6 +498,8 @@ pub struct WaylandWindowState {
+@@ -432,6 +545,8 @@ pub struct WaylandWindowState {
      takes_file_moves: bool,
      /// The window geometry and the surface size last committed, for `Configure`.
      committed: (Size<Pixels>, Size<Pixels>),
@@ -202,7 +250,7 @@ index 1be7bece38..11174a07c5 100644
      client_corner_radii: Corners<Pixels>,
      client_content_min: Option<Size<Pixels>>,
      fixed_size: bool,
-@@ -633,10 +701,13 @@ impl WaylandSurfaceState {
+@@ -633,10 +748,13 @@ impl WaylandSurfaceState {
              toplevel.set_min_size(f32::from(size.width) as i32, f32::from(size.height) as i32);
          }
  
@@ -217,7 +265,7 @@ index 1be7bece38..11174a07c5 100644
              .map(|decoration_manager| {
                  decoration_manager.get_toplevel_decoration(&toplevel, &globals.qh, surface.id())
              });
-@@ -1004,6 +1075,9 @@ impl WaylandWindowState {
+@@ -1004,6 +1122,9 @@ impl WaylandWindowState {
              scale: 1.0,
              input_handler: None,
              decorations: WindowDecorations::Client,
@@ -227,7 +275,7 @@ index 1be7bece38..11174a07c5 100644
              background_appearance: WindowBackgroundAppearance::Opaque,
              fullscreen: false,
              maximized: false,
-@@ -1033,6 +1107,8 @@ impl WaylandWindowState {
+@@ -1033,6 +1154,8 @@ impl WaylandWindowState {
              client_inset: None,
              takes_file_moves: false,
              committed: (Size::default(), Size::default()),
@@ -236,7 +284,7 @@ index 1be7bece38..11174a07c5 100644
              client_corner_radii: Corners::default(),
              client_content_min: if options.is_resizable {
                  options.window_min_size
-@@ -1127,7 +1203,14 @@ impl WaylandWindowState {
+@@ -1127,7 +1250,14 @@ impl WaylandWindowState {
                  window_geometry.size.height,
              );
          }
@@ -252,7 +300,7 @@ index 1be7bece38..11174a07c5 100644
      }
  
      pub fn inset(&self) -> Pixels {
-@@ -1627,14 +1710,16 @@ impl WaylandWindowStatePtr {
+@@ -1627,14 +1757,16 @@ impl WaylandWindowStatePtr {
              }
              let (record, now) = {
                  let mut state = self.state.borrow_mut();
@@ -270,7 +318,7 @@ index 1be7bece38..11174a07c5 100644
                  let (committed, decorations) = (state.committed, state.decorations);
                  state.configures.arrive(serial, configure, committed, decorations)
              };
-@@ -1663,11 +1748,24 @@ impl WaylandWindowStatePtr {
+@@ -1663,11 +1795,25 @@ impl WaylandWindowStatePtr {
              state.fullscreen = configure.fullscreen;
              state.maximized = configure.maximized;
              state.tiling = configure.tiling;
@@ -287,16 +335,17 @@ index 1be7bece38..11174a07c5 100644
 -                    compute_outer_size(state.inset(), configure.size, state.tiling)
 +                    // An interactive resize sets the window's size, whatever size it had before.
 +                    let size = configure.size.map(|size| {
-+                        if configure.resizing || state.tiling.is_tiled() {
++                        if state.tiling.is_tiled() {
 +                            return size;
 +                        }
-+                        state.floating_sizes.with_titlebar(size, state.client_titlebar_height)
++                        let titlebar = state.client_titlebar_height;
++                        state.floating_sizes.configured(size, titlebar, configure.resizing)
 +                    });
 +                    compute_outer_size(state.inset(), size, state.tiling)
                  };
                  if let Some(size) = configure.size {
                      state.window_bounds = Bounds {
-@@ -1677,6 +1775,9 @@ impl WaylandWindowStatePtr {
+@@ -1677,6 +1823,9 @@ impl WaylandWindowStatePtr {
                  }
              }
              drop(state);
@@ -306,7 +355,7 @@ index 1be7bece38..11174a07c5 100644
              self.set_visibility(configure.visibility);
              self.state.borrow_mut().live_resize = configure.resizing;
              if let Some(size) = configure.size {
-@@ -1706,26 +1807,12 @@ impl WaylandWindowStatePtr {
+@@ -1706,26 +1855,12 @@ impl WaylandWindowStatePtr {
          }
      }
  
@@ -337,7 +386,7 @@ index 1be7bece38..11174a07c5 100644
                  WEnum::Value(_) => {
                      log::warn!("Unknown decoration mode");
                      return;
-@@ -1734,9 +1821,16 @@ impl WaylandWindowStatePtr {
+@@ -1734,9 +1869,16 @@ impl WaylandWindowStatePtr {
                      log::warn!("Unknown decoration mode: {}", v);
                      return;
                  }
@@ -357,7 +406,7 @@ index 1be7bece38..11174a07c5 100644
          }
      }
  
-@@ -1815,6 +1909,7 @@ impl WaylandWindowStatePtr {
+@@ -1815,6 +1957,7 @@ impl WaylandWindowStatePtr {
                      resizing,
                      visibility,
                      tiling,
@@ -365,7 +414,7 @@ index 1be7bece38..11174a07c5 100644
                  });
  
                  false
-@@ -1890,6 +1985,7 @@ impl WaylandWindowStatePtr {
+@@ -1890,6 +2033,7 @@ impl WaylandWindowStatePtr {
                      resizing: false,
                      visibility: WindowVisibility::Visible,
                      tiling: Tiling::default(),
@@ -373,7 +422,7 @@ index 1be7bece38..11174a07c5 100644
                  });
                  drop(state);
  
-@@ -1916,6 +2012,7 @@ impl WaylandWindowStatePtr {
+@@ -1916,6 +2060,7 @@ impl WaylandWindowStatePtr {
              resizing: false,
              visibility: state.visibility,
              tiling: Tiling::default(),
@@ -381,7 +430,7 @@ index 1be7bece38..11174a07c5 100644
          });
          drop(state);
          self.handle_xdg_surface_event(xdg_surface::Event::Configure { serial });
-@@ -2027,6 +2124,7 @@ impl WaylandWindowStatePtr {
+@@ -2027,6 +2172,7 @@ impl WaylandWindowStatePtr {
                      resizing: false,
                      visibility: WindowVisibility::Visible,
                      tiling: Tiling::default(),
@@ -389,7 +438,7 @@ index 1be7bece38..11174a07c5 100644
                  });
  
                  false
-@@ -2476,7 +2574,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -2476,7 +2622,7 @@ impl PlatformWindow for WaylandWindow {
          let committed = (window_geometry.size.map(|v| px(v as f32)), size);
          drop(state);
          let mut state = self.borrow_mut();
@@ -398,7 +447,7 @@ index 1be7bece38..11174a07c5 100644
          state.window_bounds.size = size;
          // A fixed-size window's limits are its size, so they move with it.
          if state.fixed_size
-@@ -3027,13 +3125,24 @@ impl PlatformWindow for WaylandWindow {
+@@ -3027,13 +3173,24 @@ impl PlatformWindow for WaylandWindow {
          self.borrow().tiling
      }
  
@@ -425,7 +474,7 @@ index 1be7bece38..11174a07c5 100644
              }
              None => {
                  if matches!(decorations, WindowDecorations::Server) {
-@@ -3042,7 +3151,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -3042,7 +3199,7 @@ impl PlatformWindow for WaylandWindow {
                      );
                  }
                  state.decorations = WindowDecorations::Client;
@@ -434,7 +483,7 @@ index 1be7bece38..11174a07c5 100644
              }
          }
          self.0.request_redraw();
-@@ -3072,6 +3181,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -3072,6 +3229,7 @@ impl PlatformWindow for WaylandWindow {
  
      fn set_client_titlebar_height(&mut self, height: Pixels, size: Size<Pixels>) {
          let mut state = self.borrow_mut();
