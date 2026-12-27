@@ -484,14 +484,12 @@ impl Render for Crowded {
 }
 
 /// The app, and the ids of the attachments, first to last.
-fn open_crowded(count: usize, lines: usize, (width, height): (f32, f32)) -> (Rig, Vec<String>) {
+fn open_crowded(files: &[String], lines: usize, (width, height): (f32, f32)) -> (Rig, Vec<String>) {
     let mut cx = headless();
     let log: Log = Rc::default();
     let mut draft = Draft::default();
     draft.text = vec!["line"; lines].join("\n").into();
-    for i in 0..count {
-        draft.attach(format!("/tmp/file-{i}.txt"));
-    }
+    files.iter().for_each(|file| draft.attach(format!("/tmp/{file}")));
     let chips = draft.attachments.iter().map(|a| a.id.to_string()).collect();
     let (heard, mut window) = (log.clone(), None);
     let host = cx.update(|cx| {
@@ -779,11 +777,11 @@ fn opened() -> Rig {
 mod media {
     use super::*;
 
-    /// The composer draws itself in the look of the process, so each look is a run of its own.
-    pub fn many_attachments_leave_the_field_and_send_in_reach() {
-        if std::env::var_os("ND_PRESET").is_none() {
+    /// The composer draws itself in the look of the process, so each look is a run of its own. True in such a run.
+    fn has_look(test: &str) -> bool {
+        let has = std::env::var_os("ND_PRESET").is_some();
+        if !has {
             for look in ["macos", "fluent", "adwaita", "plain"] {
-                let test = "media::many_attachments_leave_the_field_and_send_in_reach";
                 let run = std::process::Command::new(std::env::current_exe().expect("this program"))
                     .args([test, "--exact"])
                     .env("ND_PRESET", look)
@@ -792,14 +790,48 @@ mod media {
                 let said = [run.stdout, run.stderr].map(|out| String::from_utf8_lossy(&out).into_owned()).concat();
                 assert!(run.status.success() && said.contains(&format!("test {test} ... ok")), "{look}: {said}");
             }
+        }
+        has
+    }
+
+    pub fn a_long_file_name_leaves_the_paperclip_and_the_remove_button_whole() {
+        if !has_look("media::a_long_file_name_leaves_the_paperclip_and_the_remove_button_whole") {
             return;
         }
+        let files = ["a".to_owned(), "a very long name ".repeat(40), "x".repeat(600)];
+        let (rig, chips) = open_crowded(&files, 1, (320., 400.));
+        let parts = |chip: &String| {
+            let chip = rig.node(&format!("composer.chip.{chip}"));
+            let bounds = |node: &SemanticNode| node.bounds.expect("laid out");
+            let clip = bounds(find(&chip, &|n| n.name == "\u{1f4ce}").expect("the paperclip"));
+            let remove = find(&chip, &|n| n.test_id.as_deref().is_some_and(|id| id.starts_with("composer.remove.")));
+            (bounds(&chip), clip, bounds(remove.expect("the button")))
+        };
+        let (_, clip, remove) = parts(&chips[0]);
+        assert!(clip.size.width > 0. && remove.size.width > 0.);
+        for chip in &chips[1..] {
+            let (chip, long_clip, long_remove) = parts(chip);
+            assert_eq!((long_clip.size, long_remove.size), (clip.size, remove.size));
+            assert!(chip.size.width <= 220., "{chip:?}");
+            let end = |b: nd_core::Rect| b.origin.x + b.size.width;
+            assert!(
+                long_clip.origin.x >= chip.origin.x && end(long_remove) <= end(chip),
+                "{long_remove:?} in {chip:?}"
+            );
+        }
+    }
+
+    pub fn many_attachments_leave_the_field_and_send_in_reach() {
+        if !has_look("media::many_attachments_leave_the_field_and_send_in_reach") {
+            return;
+        }
+        let files: Vec<String> = (0..100).map(|i| format!("file-{i}.txt")).collect();
         let bounds = |rig: &Rig, id: &str| {
             let b = rig.node(id).bounds.unwrap_or_else(|| panic!("{id} laid out"));
             (b.origin.y, b.origin.y + b.size.height)
         };
         for (lines, height) in [(1, 200.), (6, 200.), (1, 600.)] {
-            let (mut rig, chips) = open_crowded(100, lines, (320., height));
+            let (mut rig, chips) = open_crowded(&files, lines, (320., height));
             let list = bounds(&rig, "composer.attachments");
             for id in ["composer.field", "composer.send", "composer.emoji", "composer.attach"] {
                 let (top, bottom) = bounds(&rig, id);
@@ -822,7 +854,7 @@ mod media {
             assert_eq!(rig.log.borrow().last().map(String::as_str), Some("sent:99"));
         }
         // What fits takes no more than it needs.
-        let (rig, _) = open_crowded(1, 1, (320., 200.));
+        let (rig, _) = open_crowded(&files[..1], 1, (320., 200.));
         let list = bounds(&rig, "composer.attachments");
         assert!(list.1 - list.0 < 2. * ATTACHMENT_THUMB, "{list:?}");
     }
@@ -1478,6 +1510,10 @@ fn main() {
         (
             "media::many_attachments_leave_the_field_and_send_in_reach",
             media::many_attachments_leave_the_field_and_send_in_reach,
+        ),
+        (
+            "media::a_long_file_name_leaves_the_paperclip_and_the_remove_button_whole",
+            media::a_long_file_name_leaves_the_paperclip_and_the_remove_button_whole,
         ),
         ("media::seek_bar_drag_scrubs_then_commits_once", media::seek_bar_drag_scrubs_then_commits_once),
         ("media::image_fit_letterboxes_and_crops", media::image_fit_letterboxes_and_crops),
