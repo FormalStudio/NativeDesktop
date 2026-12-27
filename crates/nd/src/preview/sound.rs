@@ -16,6 +16,8 @@ use crate::system::{PlayOptions, Player, PlayerId, SystemEvent};
 struct Players(Rc<RefCell<HashMap<PlayerId, WeakEntity<Preview>>>>);
 
 pub(super) struct Sound {
+    /// The read that found its file.
+    pub turn: u64,
     player: Player,
     players: Players,
     _file: OnDisk,
@@ -47,11 +49,11 @@ impl Sound {
         crate::system::spawn(started, move |result, cx| {
             let _ = me.update(cx, |p, cx| {
                 if p.sound.as_ref().is_some_and(|s| s.player.id() == id) {
-                    if result.is_ok() { p.opened(turn, cx) } else { p.unplayable(cx) }
+                    p.look(turn, result.is_ok(), cx);
                 }
             });
         });
-        let mut sound = Self { player, players, _file: file, playing: true, volume, seek: None };
+        let mut sound = Self { turn, player, players, _file: file, playing: true, volume, seek: None };
         sound.follow(transport, volume);
         sound
     }

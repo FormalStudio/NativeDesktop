@@ -403,10 +403,13 @@ impl Audio {
     pub fn play(&self, id: PlayerId, options: PlayOptions, reply: Reply<()>) {
         let events = self.events.lock().expect("audio emitter").clone();
         let players = self.players.clone();
+        // The caller may let go of an open file that its source is a path to before the thread has it.
+        let cut = if let AudioSource::Path(path) = &options.source { nd_media::Cut::at(path) } else { None };
         self.players.lock().expect("audio players").insert(id, Player::Opening(Vec::new()));
-        let started = std::thread::Builder::new()
-            .name(format!("nd-audio-{}", id.0))
-            .spawn(move || run(&players, id, &options, events, reply));
+        let started = std::thread::Builder::new().name(format!("nd-audio-{}", id.0)).spawn(move || {
+            let _cut = cut;
+            run(&players, id, &options, events, reply)
+        });
         if started.is_err() {
             self.players.lock().expect("audio players").remove(&id);
         }

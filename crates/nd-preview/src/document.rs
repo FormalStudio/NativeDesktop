@@ -126,7 +126,7 @@ fn content(
 ) -> Result<Content, String> {
     let not_opened = |e: std::io::Error| not_opened(data, &e);
     let (head, _) = held.head(8192).map_err(not_opened)?;
-    let on_disk = || OnDisk::of(&held, data, name).map_err(not_opened);
+    let on_disk = || OnDisk::of(&held, data, name, cancel);
     let kind = kind_of(name, mime, &head);
     let key = held.key(data);
     Ok(match kind {

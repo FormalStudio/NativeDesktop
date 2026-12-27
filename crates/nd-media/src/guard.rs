@@ -1,8 +1,7 @@
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_ulong, c_void};
 use std::fs::File;
-use std::io::Read;
-use std::os::unix::ffi::OsStrExt;
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -10,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::caf;
 use crate::gst::{Api, Handler, Object, Probe, api, read};
+use crate::recording::Recording;
 use crate::sizes::{Reader, TOO_LARGE as ANY_SIZE};
 use crate::source::Source;
 
@@ -217,51 +217,56 @@ impl State {
 
 /// Keeps one `playbin` with a local file to common film and sound, and off the network. It plays
 /// in the app's own process all the same.
-pub struct Guard(Arc<State>);
+pub struct Guard {
+    state: Arc<State>,
+    /// The file that is played, which its path leads to for as long as this is open.
+    _file: Option<File>,
+}
 
 impl Guard {
-    /// Gives `playbin` the recording at `path` and watches every element that enters it. One that
+    /// [`play`](Self::play) for the recording at `path`.
+    ///
+    /// # Safety
+    /// As [`Guard::play`].
+    pub unsafe fn open(playbin: *mut c_void, path: &Path) -> Result<Self, String> {
+        // SAFETY: the caller's.
+        unsafe { Self::play(playbin, Recording::open(path)?) }
+    }
+
+    /// Gives `playbin` the `recording` and watches every element that enters it. One that
     /// is neither among [`READERS`] nor [`FITTINGS`] stops the file, whichever bin picked it: HLS,
     /// DASH, Smooth Streaming or SDP would fetch what the file names. So do more tracks, demuxers
     /// or decoders than a film has, and a picture past [`LARGEST`]. Subtitles are not drawn. Other
     /// pipelines keep theirs.
     ///
-    /// Of a [`Cut`](crate::Cut) it plays no more than that is of.
+    /// It plays that open file, up to its limit if it has one, and opens no path.
     ///
     /// GStreamer has no reader for CAF. A file of that kind is read here and handed over as the
     /// MP4 it amounts to.
     ///
     /// # Safety
     /// `playbin` is a live `playbin` element that has not left its first state.
-    pub unsafe fn open(playbin: *mut c_void, path: &Path) -> Result<Self, String> {
+    pub unsafe fn play(playbin: *mut c_void, recording: Recording) -> Result<Self, String> {
+        let Recording { path, file, length, head } = recording;
         let about = |e: String| format!("{}: {e}", path.display());
-        let mut file = File::open(path).map_err(|e| about(e.to_string()))?;
-        let cut = crate::cut_at(path);
-        let mut head = Vec::new();
-        file.by_ref()
-            .take(cut.unwrap_or(u64::MAX).min(crate::HEAD as u64))
-            .read_to_end(&mut head)
-            .map_err(|e| about(e.to_string()))?;
-        if !crate::is_media(&head) {
-            return Err(about("no video or sound".into()));
-        }
         // SAFETY: the caller's.
         unsafe {
-            let guard = Self::watch(playbin, false)?;
+            let mut guard = Self::watch(playbin, false)?;
             if head.starts_with(caf::MARK) {
-                caf::read(file, cut.unwrap_or(u64::MAX)).map_err(about)?.feed(playbin)?;
-            } else if let Some(length) = cut {
+                caf::read(file, length.unwrap_or(u64::MAX)).map_err(about)?.feed(playbin)?;
+            } else if let Some(length) = length {
                 Source::new(Vec::new(), file, 0, length).feed(playbin)?;
             } else {
                 let api = api()?;
-                let full = std::path::absolute(path).map_err(|e| about(e.to_string()))?;
-                let full = CString::new(full.as_os_str().as_bytes()).map_err(|e| about(e.to_string()))?;
-                let uri = (api.uri)(full.as_ptr(), null_mut());
+                let open =
+                    CString::new(format!("/proc/self/fd/{}", file.as_raw_fd())).map_err(|e| about(e.to_string()))?;
+                let uri = (api.uri)(open.as_ptr(), null_mut());
                 if uri.is_null() {
                     return Err(about("not a path".into()));
                 }
                 (api.set)(playbin, c"uri".as_ptr(), uri, null::<c_char>());
                 (api.free)(uri.cast());
+                guard._file = Some(file);
             }
             Ok(guard)
         }
@@ -289,12 +294,12 @@ impl Guard {
             api.connect_with(playbin, c"deep-element-added", added, &state)
                 && api.connect_with(playbin, c"deep-element-removed", removed, &state)
         };
-        if connected { Ok(Self(state)) } else { Err("this gstreamer cannot be guarded".into()) }
+        if connected { Ok(Self { state, _file: None }) } else { Err("this gstreamer cannot be guarded".into()) }
     }
 
     /// Whether what stopped the file is the size of its picture.
     pub(crate) fn is_too_large(&self) -> bool {
-        self.0.refused.load(Ordering::SeqCst) == TOO_LARGE
+        self.state.refused.load(Ordering::SeqCst) == TOO_LARGE
     }
 
     /// Whether the demuxer has stopped and brought no track. `decodebin` throws away the error of one
@@ -303,15 +308,15 @@ impl Guard {
         /// `GST_TASK_PAUSED`.
         const PAUSED: c_int = 2;
         let Ok(api) = api() else { return false };
-        let input = self.0.input.lock().unwrap_or_else(PoisonError::into_inner);
+        let input = self.state.input.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: a pad that is held on to.
         let is_paused = input.as_ref().is_some_and(|pad| unsafe { (api.task)(pad.0 as Object) } == PAUSED);
-        is_paused && self.0.tally(|t| t.tracks.is_empty())
+        is_paused && self.state.tally(|t| t.tracks.is_empty())
     }
 
     /// Why the file has to stop, if it has to.
     pub fn refusal(&self) -> Option<&'static str> {
-        match self.0.refused.load(Ordering::SeqCst) {
+        match self.state.refused.load(Ordering::SeqCst) {
             FOREIGN => Some("the file refers to the network or is of no kind that is played"),
             TOO_LARGE => Some("the picture is too large to play"),
             TOO_MANY => Some("the file holds too many tracks to play"),

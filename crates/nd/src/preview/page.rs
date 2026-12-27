@@ -9,8 +9,8 @@ use super::item::Item;
 use crate::components::media::{ImageSource, ImageZoomed, ZoomTo};
 use crate::prelude::*;
 
-/// How often in a row a picture's file is found written when it is decoded, before it is taken as
-/// it comes.
+/// How often in a row a file is found written when its picture is decoded or its player opens it, before it
+/// is taken as it comes.
 const TRIES: u32 = 2;
 
 /// What an item asks to be read.
@@ -30,6 +30,15 @@ impl PartialEq for Asked {
 impl Asked {
     pub fn of(item: &Item) -> Option<Self> {
         Some(Self { data: item.data()?.clone(), name: item.name.clone(), mime: item.mime.clone() })
+    }
+
+    /// Whether it says which state it is of. For any other one the file has to be looked at each time.
+    pub fn is_known(&self) -> bool {
+        match &self.data {
+            Data::Bytes { .. } => true,
+            Data::File { state, .. } => state.stamp.is_some(),
+            Data::Path(_) => false,
+        }
     }
 
     /// Its name and type have a say in what kind of file it is.
@@ -84,13 +93,15 @@ impl Drop for Reading {
 pub(super) struct Read {
     pub turn: u64,
     pub cancel: Reading,
-    /// Since when something waits to be read.
+    /// Since when it waits to be read.
     pub since: Instant,
     pub begun: Option<Instant>,
     /// It was asked for by name, so what is on screen counts for nothing.
     pub is_forced: bool,
-    /// It was asked for by name after it had begun, so another one follows it.
-    pub is_due: bool,
+    /// It was asked for again after it had begun, by name or not, so another one follows it.
+    pub due: Option<bool>,
+    /// The item it was begun for, where a newer one may be of another state of the file.
+    pub item: Option<Item>,
     /// It took the place of one that took long and was due. This one is let finish, or a file that is asked
     /// for all the time would never show.
     pub is_second: bool,
@@ -102,6 +113,8 @@ pub(super) struct Job {
     pub asked: Asked,
     /// The file is known to be written all the time.
     pub is_changing: bool,
+    /// The state in which its content is on screen already.
+    pub known: Option<FileStamp>,
 }
 
 /// An item near the current one.
@@ -111,7 +124,7 @@ pub(super) struct Page {
     pub item: Item,
     pub reading: Option<Read>,
     pub screen: Option<Screen>,
-    /// How often in a row the picture's file was written when it was decoded.
+    /// How often in a row the file was another one when its picture was decoded or its player opened it.
     pub written: u32,
 }
 
@@ -129,7 +142,15 @@ impl Page {
     }
 
     pub fn job(&self) -> Job {
-        Job { asked: self.asked.clone(), is_changing: self.written >= TRIES }
+        let is_forced = self.reading.as_ref().is_some_and(|read| read.is_forced);
+        let screen = self.screen.as_ref().filter(|screen| !is_forced && screen.is_of(&self.asked, screen.found));
+        let known = screen.and_then(|screen| screen.found);
+        Job { asked: self.asked.clone(), is_changing: self.is_changing(), known }
+    }
+
+    /// Whether its file was found written so often that it is taken as it comes.
+    pub fn is_changing(&self) -> bool {
+        self.written >= TRIES
     }
 }
 
@@ -159,6 +180,17 @@ pub(super) struct Screen {
     pub is_drawn: bool,
     /// The picture that the user sees until this one is drawn, with all that was read of it.
     pub before: Option<Box<Screen>>,
+    /// The look at a file that its player was told no more of than its path.
+    pub look: Option<Look>,
+}
+
+/// A look at a file once its player has opened it or could not, for a thread to do in its turn.
+pub(super) struct Look {
+    /// It has no other one.
+    pub number: u64,
+    pub is_played: bool,
+    pub since: Instant,
+    pub is_begun: bool,
 }
 
 impl Screen {
@@ -175,7 +207,9 @@ impl Screen {
     pub fn answers(&self, asked: &Asked) -> bool {
         match &asked.data {
             Data::File { state, .. } => self.is_of(asked, state.stamp),
-            _ => self.is_steady() && *asked == self.asked,
+            // A path alone says nothing of what is there by now.
+            Data::Path(_) => false,
+            Data::Bytes { .. } => self.is_steady() && *asked == self.asked,
         }
     }
 
@@ -195,7 +229,17 @@ impl Screen {
 
     /// Whether it may stay on screen while `asked` is read.
     pub fn fits(&self, asked: &Asked) -> bool {
-        *asked == self.asked || self.content.is_ok() && asked.is_about(&self.asked) && asked.allows(self.found)
+        *asked == self.asked
+            || self.content.is_ok()
+                && asked.is_about(&self.asked)
+                && asked.allows(self.found)
+                && (asked.most().is_none_or(|most| most == u64::MAX) || !self.is_live())
+    }
+
+    /// Whether its player goes on with what is written to the file, so that the state it was found in says
+    /// nothing of how much is played.
+    fn is_live(&self) -> bool {
+        matches!(self.content(), Some(Shown::Video(file) | Shown::Audio(_, file)) if !file.is_bounded())
     }
 
     /// The picture it is, or none.

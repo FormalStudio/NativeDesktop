@@ -419,6 +419,280 @@ fn a_film_that_cannot_be_pinned_is_looked_at_once_its_player_has_it() {
     until(&mut cx, "it is taken off", |cx| trouble(&p, cx) == Some(Trouble::Changed));
 }
 
+/// It says that it cannot play what is not the file that was read any more.
+#[test]
+fn a_film_that_does_not_play_is_looked_at_before_that_is_said() {
+    let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("clip.mp4");
+    let trial = |cx: &mut TestApp, most: u64| {
+        std::fs::write(&path, FILM).expect("a film");
+        loose_films(cx);
+        let p = cx.new(|cx| Preview::new(Form::Pane, cx));
+        p.update(cx, |p, cx| {
+            p.set_items([seen(&path, "clip.mp4", "video/mp4", most)], cx);
+            p.read_now(cx);
+        });
+        p
+    };
+    let fails = |p: &Entity<Preview>, cx: &mut TestApp| {
+        p.update(cx, |p, cx| {
+            let turn = p.screen().expect("a film").turn;
+            p.look(turn, false, cx);
+        });
+    };
+    let mut cx = TestApp::new();
+    let p = trial(&mut cx, 24);
+    std::fs::write(&path, "a text, which is longer than that").expect("a file");
+    fails(&p, &mut cx);
+    until(&mut cx, "it is another one, and too long", |cx| trouble(&p, cx) == Some(Trouble::Changed));
+
+    let p = trial(&mut cx, u64::MAX);
+    let first = p.read(&cx).screen().expect("a film").turn;
+    std::fs::write(&path, [FILM, b"and more"].concat()).expect("a file");
+    fails(&p, &mut cx);
+    let turn = |p: &Entity<Preview>, cx: &TestApp| p.read(cx).screen().map(|screen| screen.turn);
+    until(&mut cx, "the one that is there is read", |cx| turn(&p, cx).is_some_and(|turn| turn > first));
+    assert!(p.read(&cx).plays());
+    fails(&p, &mut cx);
+    until(&mut cx, "that one does not play", |cx| trouble(&p, cx) == Some(Trouble::Unsupported));
+}
+
+/// No thread is free, and the user goes from film to film.
+#[test]
+fn a_look_at_a_film_takes_a_reader_and_waits_for_one() {
+    let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut cx = TestApp::new();
+    let dir = tempfile::tempdir().expect("a folder");
+    loose_films(&mut cx);
+    let readers = Readers::of(&mut cx);
+    readers.running.store(readers.most, SeqCst);
+    let p = cx.new(|cx| Preview::new(Form::Pane, cx));
+    let path = |n: u64| dir.path().join(format!("{n}.mp4"));
+    for n in 0..16 {
+        std::fs::write(path(n), FILM).expect("a film");
+        p.update(&mut cx, |p, cx| {
+            p.set_items([seen(&path(n), "clip.mp4", "video/mp4", 24)], cx);
+            p.read_now(cx);
+            let turn = p.screen().expect("a film").turn;
+            p.opened(turn, cx);
+        });
+        std::fs::write(path(n), "a text, which is longer than that").expect("a file");
+    }
+    let look = |cx: &TestApp| p.read(cx).screen().and_then(|s| s.look.as_ref()).map(|look| look.is_begun);
+    assert_eq!((look(&cx), readers.running.load(SeqCst)), (Some(false), readers.most));
+    readers.running.store(readers.most - 1, SeqCst);
+    until(&mut cx, "the last one is looked at", |cx| trouble(&p, cx) == Some(Trouble::Changed));
+    until(&mut cx, "its thread ends", |_| readers.running.load(SeqCst) == readers.most - 1);
+}
+
+/// The player has the file itself where no limit was asked for, and goes on with what is appended.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_plays_without_a_limit_stops_when_one_is_asked_for() {
+    let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut cx = TestApp::new();
+    let dir = tempfile::tempdir().expect("a folder");
+    for (name, mime, body) in [("a.mp4", "video/mp4", FILM), ("a.wav", "audio/wav", b"RIFF\x24\0\0\0WAVEfmt ")] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, body).expect("a file");
+        let p = cx.new(|cx| Preview::new(Form::Window, cx));
+        p.update(&mut cx, |p, cx| {
+            let most = body.len() as u64;
+            let ask = |most| seen(&path, name, mime, most);
+            let limited = ask(most);
+            p.set_items([ask(u64::MAX)], cx);
+            p.read_now(cx);
+            assert!(p.plays() && p.is_playing(), "{name}");
+            std::fs::File::options().append(true).open(&path).expect("it").set_len(5000).expect("longer");
+            p.set_items([limited], cx);
+            assert!(p.content().is_none() && p.sound.is_none(), "{name}");
+            p.read_now(cx);
+            assert!(!p.plays(), "{name}: it is longer than that");
+
+            // One that has its limit goes on when there is a wider one, until that is read.
+            p.set_items([ask(9000)], cx);
+            p.read_now(cx);
+            assert!(p.plays(), "{name}");
+            p.set_items([ask(u64::MAX)], cx);
+            assert!(p.plays(), "{name}");
+        });
+    }
+}
+
+/// An item that is only a path does not say that its file was written.
+#[test]
+fn a_file_that_is_only_a_path_is_looked_at_for_each_request() {
+    let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut cx = TestApp::new();
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("a.txt");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    answering(&mut cx, move |job| {
+        count.fetch_add(1, SeqCst);
+        let Asked { data, name, mime } = &job.asked;
+        nd_preview::read(data, name, mime, &Cancel::default())
+    });
+    let p = cx.new(|cx| Preview::new(Form::Pane, cx));
+    let ask = |cx: &mut TestApp, facts: &'static str| {
+        p.update(cx, |p, cx| p.set_items([Item::file(&path).facts([facts])], cx));
+    };
+    let shown = |cx: &TestApp| {
+        let screen = p.read(cx).screen().expect("a text");
+        (screen.item.facts[0].to_string(), screen.found, screen.turn)
+    };
+    let settled = |cx: &mut TestApp| {
+        until(cx, "it is read", |cx| p.read(cx).pages.values().all(|page| page.reading.is_none()));
+    };
+    std::fs::write(&path, "alpha").expect("a file");
+    ask(&mut cx, "first");
+    settled(&mut cx);
+    let (first, alpha) = (shown(&cx), FileStamp::at(&path));
+    assert_eq!((&*first.0, first.1), ("first", alpha));
+
+    // The same file has its new facts without being read.
+    ask(&mut cx, "second");
+    assert_eq!(shown(&cx), first, "the facts go with the content until it is looked at");
+    settled(&mut cx);
+    assert_eq!(shown(&cx), ("second".into(), alpha, first.2));
+    assert_eq!(reads.load(SeqCst), 1);
+
+    std::fs::write(&path, "beta, and more").expect("a file");
+    ask(&mut cx, "third");
+    assert_eq!(shown(&cx).0, "second");
+    settled(&mut cx);
+    assert_eq!((shown(&cx).0.as_str(), shown(&cx).1), ("third", FileStamp::at(&path)));
+
+    // What a read found that had begun before the request has the facts of the one before it.
+    std::fs::write(&path, "gamma").expect("a file");
+    ask(&mut cx, "fourth");
+    p.update(&mut cx, |p, cx| {
+        let id = p.current().expect("it").id.clone();
+        let taken = take(p, &id).expect("a read");
+        let found = run(&taken);
+        std::fs::write(&path, "delta, the last").expect("a file");
+        p.set_items([Item::file(&path).facts(["fifth"])], cx);
+        p.loaded(&taken.id, taken.turn, found, cx);
+    });
+    assert_eq!(shown(&cx).0, "fourth");
+    settled(&mut cx);
+    assert_eq!((shown(&cx).0.as_str(), shown(&cx).1), ("fifth", FileStamp::at(&path)));
+}
+
+/// Its threads come free after another request of the same item had waited for most of the time.
+#[test]
+fn another_request_waits_as_long_as_the_first() {
+    let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut cx = TestApp::new();
+    let (freed, hung) = hanging(&mut cx, 1, Duration::from_secs(30));
+    let patience = Duration::from_millis(1500);
+    let readers = Readers { patience, ..Readers::of(&mut cx) };
+    cx.set_global(readers.clone());
+    let named = |name: &'static str| Item { name: name.into(), ..words("one") };
+    let (p, other) = (cx.new(|cx| Preview::new(Form::Pane, cx)), cx.new(|cx| Preview::new(Form::Pane, cx)));
+    p.update(&mut cx, |p, cx| p.set_items([named("stuck")], cx));
+    until(&mut cx, "it hangs", |_| hung.load(SeqCst) == 1);
+    other.update(&mut cx, |p, cx| p.set_items([named("a.txt")], cx));
+    let waits = std::time::Instant::now();
+    until(&mut cx, "it waits", |_| waits.elapsed() > patience * 7 / 10);
+    assert!(trouble(&other, &cx).is_none());
+    other.update(&mut cx, |p, cx| p.set_items([named("b.txt")], cx));
+    until(&mut cx, "the first would be given up", |_| waits.elapsed() > patience + CHECK * 2);
+    assert!(other.read(&cx).screen().is_none());
+    freed.store(true, SeqCst);
+    until(&mut cx, "it is answered", |cx| other.read(cx).screen().is_some());
+    assert!(trouble(&other, &cx).is_none(), "a thread was free");
+}
+
+/// Three films hang, and the ones that wait behind them are not wanted any more.
+#[test]
+fn a_poster_that_nobody_wants_holds_nothing() {
+    let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    static ARE_FREE: AtomicBool = AtomicBool::new(false);
+    static HUNG: AtomicUsize = AtomicUsize::new(0);
+    for _ in 0..3 {
+        POSTERS.push(Cancel::default(), || {
+            HUNG.fetch_add(1, SeqCst);
+            while !ARE_FREE.load(SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+    }
+    while HUNG.load(SeqCst) < 3 {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let bytes: Arc<[u8]> = Arc::from(FILM);
+    let held = Arc::new(());
+    let tasks: Vec<_> = (0..256)
+        .map(|_| {
+            let (data, held) = (Data::Bytes { key: "a".into(), bytes: bytes.clone() }, held.clone());
+            poster(data, Duration::ZERO, 16, move |_, _| drop(held))
+        })
+        .collect();
+    assert_eq!((Arc::strong_count(&held), Arc::strong_count(&bytes)), (257, 257));
+    drop(tasks);
+    let left = (Arc::strong_count(&held), Arc::strong_count(&bytes));
+    ARE_FREE.store(true, SeqCst);
+    assert_eq!(left, (1, 1));
+}
+
+/// Each change of an item waits for the ones after it, and none takes a thread for that.
+#[cfg(target_os = "linux")]
+#[test]
+fn changes_in_a_row_share_one_timer() {
+    let _host = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+    let timers = || {
+        let tasks = std::fs::read_dir("/proc/self/task").expect("threads").flatten();
+        let names = tasks.filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok());
+        names.filter(|name| name.trim() == "nd-after").count()
+    };
+    let mut cx = TestApp::new();
+    let p = cx.new(|cx| Preview::new(Form::Pane, cx));
+    let before = crate::system::alarms();
+    for n in 0..64 {
+        let item = Item { name: format!("{n}.txt").into(), ..words("one") };
+        p.update(&mut cx, |p, cx| p.set_items([item], cx));
+    }
+    // One that begins the reads, one that looks after them, and the two of the window's controls.
+    let more = crate::system::alarms().saturating_sub(before);
+    assert!(more <= 4 && timers() <= 1, "{more} timers in {} threads", timers());
+    until(&mut cx, "the last is read", |cx| p.read(cx).screen().is_some());
+    assert_eq!(&*p.read(&cx).screen().expect("it").item.name, "63.txt");
+}
+
+/// The picture on its way is too long for a new request, and the one that the user sees is not.
+#[test]
+fn the_picture_that_is_seen_stays_when_only_the_next_one_is_refused() {
+    let mut cx = TestApp::new();
+    let dir = tempfile::tempdir().expect("a folder");
+    let path = dir.path().join("a.png");
+    let write = |length: usize| {
+        std::fs::write(&path, [b"\x89PNG\r\n\x1a\n".as_slice(), &vec![0; length]].concat()).expect("a picture");
+    };
+    let p = cx.new(|cx| Preview::new(Form::Pane, cx));
+    p.update(&mut cx, |p, cx| {
+        let ask = |most, facts| seen(&path, "a.png", "image/png", most).facts([facts]);
+        write(2);
+        p.set_items([ask(200, "seen")], cx);
+        p.read_now(cx);
+        let seen = p.screen().expect("a picture").drawing;
+        p.drawn(&"one".into(), seen, Ok(()), cx);
+        write(100);
+        p.set_items([ask(200, "next")], cx);
+        p.read_now(cx);
+        assert!(p.screen().expect("the next").before.is_some());
+        write(3);
+        p.set_items([ask(11, "last")], cx);
+        let screen = p.screen().expect("the one that is seen");
+        assert_eq!((screen.drawing, screen.before.is_none(), &*screen.item.facts[0]), (seen, true, "seen"));
+        p.read_now(cx);
+        let screen = p.screen().expect("the last");
+        assert_eq!(screen.before.as_ref().map(|before| before.drawing), Some(seen));
+        assert_eq!((&*screen.item.facts[0], &*screen.labelled().facts[0]), ("last", "seen"));
+    });
+}
+
 /// Each of these is another request, so what was read for the one before does not answer it.
 #[test]
 fn only_a_request_that_is_the_same_in_all_its_parts_is_answered_without_a_read() {

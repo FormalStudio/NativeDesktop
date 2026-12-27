@@ -38,7 +38,12 @@ and the one it moves to.
   that was asked for. `ImageSource::Opened` is new: a picture of one version of a file, for a `match`
   that names every source. `ImageFailed` can now follow an `ImageLoaded`, when a larger size of the
   picture finds that its file changed: `is_changed(&error)`.
-- A picture whose file hangs while it is opened no longer holds up the pictures that are in memory.
+- A picture whose file hangs while it is opened no longer holds up the pictures that are in memory or
+  whose file is open already. What `load_while` no longer wants is let go of while it waits.
+- A damaged file that took the place of a picture for a moment no longer counts as that picture's failure.
+- On Linux a video or a sound is played from the file that was checked, also when another one takes its
+  place before the player starts.
+- `nd::system::after` takes one thread for all delays.
 - `nd_helper::Message::with_file` and `FromStart::new` take the length that may be read of the file.
 - `quick_look` works on Linux: files open in the desktop's viewer (`org.dwerg.FilePreview1`), or in
   `nd::preview` in the app where there is none. `on_quick_look` hears which file the user went to and

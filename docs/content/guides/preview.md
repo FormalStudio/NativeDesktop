@@ -108,7 +108,8 @@ An item with another path, state, name or type is a new request. The preview rea
 what it was reading for the one before. The content on screen stays meanwhile only if it has the same
 path, name and type, and the new state allows it. A picture stays until the next one is decoded, under the
 same terms. The title and the facts change together with the content. The same request again reads a file
-only if it was not found in the state you asked for.
+only if it was not found in the state you asked for. `Item::file` and `Data::Path` say no state, so the
+preview looks at such a file for each request, and reads it if it is in another state than on screen.
 
 `Event::Changed` says, once for each request, that the app should look at the file again:
 
@@ -120,17 +121,21 @@ only if it was not found in the state you asked for.
 
 A video or a song is played from the file itself. On Linux the player opens the file that was read, even
 if another one has taken its place. With `most` set, it plays the file as far as it went when it was opened,
-and without it a recording under way plays as far as it has come. On macOS the player opens a clone of the
-file as it was, which takes no space. Windows and disks without clones, such as an exFAT drive, only have
-the path. There the preview reads the file each time the user comes to it, and looks at it once more when
-the player has opened it. If the state you asked for does not allow what is there by then, the player stops
-and the preview says that the file has changed.
+and without it a recording under way plays as far as it has come. If you set `most` while such a recording
+plays, it stops, and the preview reads the file again. On macOS the player opens a clone of the file as it
+was, which takes no space.
+
+Windows and disks without clones, such as an exFAT drive, only have the path. With `most` set, the player
+there gets a copy of the file as it was, up to 256 MiB, and a longer one is `Trouble::TooLarge`. Without it
+the player opens the path. The preview reads the file each time the user comes to it, and when it does not
+play, looks at whether it is still the same one before it says so.
 
 A file on a dead disk or server can hang whoever reads it. The preview gives a read up after 30 seconds,
 and a newer request does not wait for it. No more than eight threads read the files of previews, those that
-hang included, and the files that come after them say that they took too long to read. Posters have three
-threads of their own. Pictures are opened on eight others, so a file that hangs there holds up no picture
-that is in memory or was opened before.
+hang included. A file that comes after them waits two seconds for one of them, and then says that it took
+too long to read. Posters have three threads of their own. Pictures are opened on eight others, and those
+whose file is open already are read on four more, so a file that hangs holds up no picture that is in memory
+or was opened before. What nobody asks for any more waits for none of these threads.
 
 ## The desktop's own preview
 

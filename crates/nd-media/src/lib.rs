@@ -6,7 +6,6 @@
 //!
 //! A URL is the app's own choice and plays as it always does, streams included.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
@@ -19,6 +18,7 @@ mod cut;
 mod gst;
 #[cfg(target_os = "linux")]
 mod guard;
+mod recording;
 #[cfg(target_os = "linux")]
 mod sizes;
 #[cfg(target_os = "linux")]
@@ -32,6 +32,7 @@ pub use asset::options_for_file;
 pub use cut::{Cut, cut_at};
 #[cfg(target_os = "linux")]
 pub use guard::Guard;
+pub use recording::Recording;
 #[cfg(target_os = "linux")]
 pub use still::{NoStill, Still, Stills};
 
@@ -157,11 +158,9 @@ pub fn check(source: &str) -> Result<(), String> {
     local(source).map_or(Ok(()), |path| check_file(&path))
 }
 
+/// [`check`] for a path. A player that takes an open file is given the [`Recording`] in place of this.
 pub fn check_file(path: &Path) -> Result<(), String> {
-    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-    let mut head = Vec::new();
-    std::fs::File::open(path).map_err(failed)?.take(HEAD as u64).read_to_end(&mut head).map_err(failed)?;
-    if is_media(&head) { Ok(()) } else { Err(format!("{} is no video or sound", path.display())) }
+    Recording::open(path).map(drop)
 }
 
 #[cfg(test)]

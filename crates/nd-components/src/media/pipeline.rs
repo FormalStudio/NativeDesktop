@@ -723,8 +723,21 @@ async fn web_fetch(url: &str) -> Result<Vec<u8>, FetchError> {
 }
 
 enum Slot {
-    Ready { image: Arc<Decoded>, used: Instant, inserted: u64 },
-    Failed { error: String, tries: u32, again: Instant, fetch_again: Option<Instant>, is_decoding: bool },
+    Ready {
+        image: Arc<Decoded>,
+        used: Instant,
+        inserted: u64,
+    },
+    /// It `is_other` when it is of another file than the request names: whoever asks anew has the file looked
+    /// at again, and who shows it waits as for any failure.
+    Failed {
+        error: String,
+        tries: u32,
+        again: Instant,
+        fetch_again: Option<Instant>,
+        is_decoding: bool,
+        is_other: bool,
+    },
 }
 
 /// Why a load failed.
@@ -734,24 +747,27 @@ struct Failure {
     is_unanswered: bool,
     /// The file was there, and it is the picture in it that failed, at the size that was asked for.
     is_decoding: bool,
+    /// It is of another file than the request names.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    is_other: bool,
 }
 
 impl From<String> for Failure {
     fn from(error: String) -> Self {
-        Self { error, is_unanswered: false, is_decoding: false }
+        Self { error, is_unanswered: false, is_decoding: false, is_other: false }
     }
 }
 
 impl Failure {
     fn decoding(error: String) -> Self {
-        Self { error, is_unanswered: false, is_decoding: true }
+        Self { is_decoding: true, ..error.into() }
     }
 }
 
 impl From<FetchError> for Failure {
     fn from(error: FetchError) -> Self {
         match error {
-            FetchError::NoAnswer(error) => Self { error, is_unanswered: true, is_decoding: false },
+            FetchError::NoAnswer(error) => Self { is_unanswered: true, ..error.into() },
             FetchError::Refused(error) => error.into(),
         }
     }
@@ -784,11 +800,24 @@ struct Job {
     left: Duration,
     /// Who it is downloaded from, in the lane for that.
     host: String,
+    /// Its file, open already: kept until it is read, or that would be a matter of its path.
+    #[cfg(not(target_arch = "wasm32"))]
+    _held: Option<Arc<std::fs::File>>,
 }
 
 impl Job {
     fn new(request: DecodeRequest, left: Duration) -> Self {
-        Self { request, ready: None, is_slow: false, lost: 0, due: Instant::now(), left, host: String::new() }
+        Self {
+            request,
+            ready: None,
+            is_slow: false,
+            lost: 0,
+            due: Instant::now(),
+            left,
+            host: String::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            _held: None,
+        }
     }
 }
 
@@ -826,6 +855,17 @@ const FETCH: usize = 3;
 const OPEN: usize = 4;
 #[cfg(not(target_arch = "wasm32"))]
 const OPENERS: usize = 8;
+/// Where the first bytes of a file are read that is open already, which waits for none of those.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+const HELD: usize = 5;
+#[cfg(not(target_arch = "wasm32"))]
+const HOLDERS: usize = 4;
+const LANES: usize = 6;
+/// How long a thread that has nothing to do stays.
+#[cfg(not(target_arch = "wasm32"))]
+const IDLE: Duration = Duration::from_secs(30);
+/// How often what waits for a thread is looked through for what nobody wants any more.
+const SWEEP: Duration = Duration::from_millis(100);
 /// The downloads from one host at a time. There are this many more than workers in all, so a host that
 /// does not answer never has them all.
 #[cfg(not(target_arch = "wasm32"))]
@@ -861,7 +901,9 @@ struct State {
     inserted: u64,
     waiting: HashMap<DecodeRequest, Vec<Waiter>>,
     watching: Vec<Watcher>,
-    lanes: [Lane; 5],
+    lanes: [Lane; LANES],
+    /// When [`sweep`](Self::sweep) was last here.
+    swept: Option<Instant>,
     /// The host of each download under way, and since when.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     hosts: Vec<(String, Instant)>,
@@ -904,17 +946,54 @@ impl State {
         Some(job)
     }
 
+    /// Whether an idle thread of `lane` sweeps for the others, which are at work or held up. Each job was in
+    /// the first lane, so that has one.
+    fn is_looked_after_in(&self, lane: usize) -> bool {
+        lane == QUICK && self.lanes.iter().any(|lane| !lane.queue.is_empty())
+    }
+
     /// How long a thread of `lane` that has nothing to do now waits for something.
     fn nap(&self, lane: usize, now: Instant) -> Duration {
         let queue = &self.lanes[lane].queue;
         let due = queue.iter().map(|j| j.due).filter(|due| *due > now);
         let is_fetch = lane == FETCH && !queue.is_empty();
         let late = self.hosts.iter().filter(|_| is_fetch).map(|(_, since)| *since + LATE).filter(|late| *late > now);
-        due.chain(late).min().map_or(Duration::from_secs(30), |next| next - now)
+        let nap = due.chain(late).min().map_or(IDLE, |next| next - now);
+        if self.is_looked_after_in(lane) { nap.min(SWEEP) } else { nap }
     }
 }
 
 impl State {
+    /// Takes out what nobody wants any more, wherever it waits: who asked for it says so to none. The threads
+    /// may all be held up, so this is no part of their work. What was taken out is dropped by the caller
+    /// without the lock: it may be an app's, or a file on a server that hangs.
+    #[must_use = "it is dropped without the lock"]
+    fn sweep(&mut self, now: Instant) -> Option<(Vec<Waiter>, Vec<Job>)> {
+        if self.swept.is_some_and(|last| now.duration_since(last) < SWEEP) {
+            return None;
+        }
+        self.swept = Some(now);
+        let (mut gone, mut jobs) = (Vec::new(), Vec::new());
+        for waiters in self.waiting.values_mut() {
+            gone.extend(waiters.extract_if(.., |waiter| !(waiter.wanted)()));
+        }
+        let waiting = &mut self.waiting;
+        for lane in &mut self.lanes {
+            // One that a thread is at stays known, so the next who asks for it waits with it.
+            let is_wanted = |job: &Job| waiting.get(&job.request).is_some_and(|waiters| !waiters.is_empty());
+            if lane.queue.iter().all(is_wanted) {
+                continue;
+            }
+            let (left, unwanted): (VecDeque<_>, _) = std::mem::take(&mut lane.queue).into_iter().partition(is_wanted);
+            lane.queue = left;
+            for job in unwanted {
+                waiting.remove(&job.request);
+                jobs.push(job);
+            }
+        }
+        (!gone.is_empty() || !jobs.is_empty()).then_some((gone, jobs))
+    }
+
     /// Something is remembered of `source`. What is of an older version of its file goes, except pixels,
     /// which have their budget.
     fn remembers(&mut self, source: &ImageSource) {
@@ -965,7 +1044,7 @@ struct Shared {
     /// [`DEADLINE`], and less in a test.
     deadline: Duration,
     state: Mutex<State>,
-    work: [Condvar; 5],
+    work: [Condvar; LANES],
     /// [`prepare`], and what waits for the test in one.
     #[cfg(not(target_arch = "wasm32"))]
     prepare: Prepare,
@@ -1046,10 +1125,10 @@ impl ImagePipeline {
         Some(Arc::new(image))
     }
 
-    /// The error of a failed load still inside its retry wait.
+    /// The error of a failed load still inside its retry wait, when it is of the file that `request` names.
     pub fn failed(&self, request: &DecodeRequest) -> Option<String> {
         match self.state().cache.get(request) {
-            Some(Slot::Failed { error, again, .. }) if Instant::now() < *again => Some(error.clone()),
+            Some(Slot::Failed { error, again, is_other: false, .. }) if Instant::now() < *again => Some(error.clone()),
             _ => None,
         }
     }
@@ -1123,6 +1202,11 @@ impl ImagePipeline {
         done: impl FnOnce(LoadResult) + Send + 'static,
     ) {
         let mut state = self.state();
+        if let Some(gone) = state.sweep(Instant::now()) {
+            drop(state);
+            drop(gone);
+            state = self.state();
+        }
         match state.cache.get_mut(&request) {
             Some(Slot::Ready { image, used, .. }) => {
                 *used = Instant::now();
@@ -1131,7 +1215,7 @@ impl ImagePipeline {
                 done(Ok(image));
                 return;
             }
-            Some(Slot::Failed { error, again, .. }) if Instant::now() < *again => {
+            Some(Slot::Failed { error, again, is_other: false, .. }) if Instant::now() < *again => {
                 let error = error.clone();
                 drop(state);
                 done(Err(error));
@@ -1139,9 +1223,10 @@ impl ImagePipeline {
             }
             _ => {}
         }
-        let waiters = state.waiting.entry(request.clone()).or_default();
-        waiters.push(Waiter { wanted: Box::new(wanted), done: Box::new(done) });
-        if waiters.len() > 1 {
+        let is_known = state.waiting.contains_key(&request);
+        let waiter = Waiter { wanted: Box::new(wanted), done: Box::new(done) };
+        state.waiting.entry(request.clone()).or_default().push(waiter);
+        if is_known {
             // Already queued or decoding: it goes to the front again, it is wanted now.
             for lane in &mut state.lanes {
                 let at = lane.queue.iter().position(|j| j.request == request);
@@ -1175,6 +1260,7 @@ impl ImagePipeline {
             // One that is free looks after the queue while the others wait for their servers.
             FETCH => ("nd-image-fetch", (state.hosts.len() + 1).min(DOWNLOADS)),
             OPEN => ("nd-image-open", OPENERS),
+            HELD => ("nd-image-held", HOLDERS),
             _ => ("nd-image-drawn", SLOW_WORKERS),
         };
         let threads = &mut state.lanes[lane].threads;
@@ -1331,6 +1417,7 @@ fn worker(shared: std::sync::Weak<Shared>, lane: usize) {
         let pipeline = ImagePipeline(shared);
         let usual = pipeline.0.config.workers.max(1) + PER_HOST;
         let job = {
+            let since = Instant::now();
             let mut state = pipeline.state();
             loop {
                 let now = Instant::now();
@@ -1346,8 +1433,14 @@ fn worker(shared: std::sync::Weak<Shared>, lane: usize) {
                 let work = &pipeline.0.work[lane];
                 let (next, timeout) = work.wait_timeout(state, nap).unwrap_or_else(|e| e.into_inner());
                 state = next;
+                if let Some(gone) = state.sweep(Instant::now()) {
+                    drop(state);
+                    drop(gone);
+                    state = pipeline.state();
+                }
                 // An idle worker exits; the next load starts it again.
-                if timeout.timed_out() && state.lanes[lane].queue.is_empty() {
+                let is_idle = timeout.timed_out() && since.elapsed() >= IDLE;
+                if is_idle && state.lanes[lane].queue.is_empty() && !state.is_looked_after_in(lane) {
                     state.lanes[lane].threads -= 1;
                     return;
                 }
@@ -1381,8 +1474,11 @@ impl ImagePipeline {
                 self.enqueue(&mut self.state(), FETCH, Job { host, ..job });
                 return;
             }
-            None if !matches!(lane, FETCH | OPEN) && !is_at_hand(&request.source) => {
-                self.enqueue(&mut self.state(), OPEN, job);
+            None if !matches!(lane, FETCH | OPEN | HELD) && !is_at_hand(&request.source) => {
+                let of = request.source.upright().0;
+                let held = if let ImageSource::Opened(version) = of { version.held() } else { None };
+                let to = if held.is_some() { HELD } else { OPEN };
+                self.enqueue(&mut self.state(), to, Job { _held: held, ..job });
                 return;
             }
             None => {
@@ -1408,9 +1504,9 @@ impl ImagePipeline {
             }
         }
         let result = match ready {
-            Some(Ok(ready)) if matches!(lane, FETCH | OPEN) || lane == QUICK && lane_of(&ready.0) != QUICK => {
+            Some(Ok(ready)) if matches!(lane, FETCH | OPEN | HELD) || lane == QUICK && lane_of(&ready.0) != QUICK => {
                 let to = if job.is_slow { SLOW } else { lane_of(&ready.0) };
-                self.enqueue(&mut self.state(), to, Job { ready: Some(ready), ..job });
+                self.enqueue(&mut self.state(), to, Job { ready: Some(ready), _held: None, ..job });
                 return;
             }
             Some(Ok((ready, is_named))) => {
@@ -1428,7 +1524,10 @@ impl ImagePipeline {
                     (_, kept) => decoded.map(|decoded| (decoded, is_named && kept.is_ok())),
                 }
             }
-            Some(Err(why)) => return self.done(&request, Err(why), true),
+            Some(Err(why)) => {
+                let is_named = !why.is_other;
+                return self.done(&request, Err(why), is_named);
+            }
             None => None,
         };
         match result {
@@ -1500,8 +1599,11 @@ fn prepare(config: &PipelineConfig, request: &DecodeRequest, wanted: &Wanted) ->
     let source = request.source.upright().0;
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(opened) = open(source) {
-        let (opened, is_named) = opened?;
-        return Ok((Ready::file(&opened)?, is_named));
+        // The state that is asked for was there once, so one that cannot be opened now is another.
+        let is_seen = matches!(source, ImageSource::File { state, .. } if state.stamp.is_some());
+        let (opened, is_named) = opened.map_err(|error| Failure { is_other: is_seen, ..error.into() })?;
+        let ready = Ready::file(&opened).map_err(|error| Failure { is_other: !is_named, ..error.into() })?;
+        return Ok((ready, is_named));
     }
     match source {
         ImageSource::Drawn(drawn) => Ok((Ready::Drawn(drawn.clone()), true)),
@@ -1510,7 +1612,7 @@ fn prepare(config: &PipelineConfig, request: &DecodeRequest, wanted: &Wanted) ->
 }
 
 /// Records `result` in the cache and evicts over budget. A picture that is not the one the request
-/// names is for those who wait for it alone. A failure is kept either way, for its wait.
+/// names is for those who wait for it alone, and so is its failure: only the wait is kept.
 fn finish(
     config: &PipelineConfig,
     state: &mut State,
@@ -1539,7 +1641,7 @@ fn finish(
             evict(config.memory_budget, state, now);
             state.tell_watchers(&request.source);
         }
-        Err(Failure { error, is_unanswered, is_decoding }) => {
+        Err(Failure { error, is_unanswered, is_decoding, .. }) => {
             let before = match state.cache.get(request) {
                 Some(Slot::Failed { tries, .. }) => *tries,
                 _ => 0,
@@ -1549,7 +1651,14 @@ fn finish(
             let fetch_again = is_unanswered.then_some(now + FIRST_RETRY);
             state.cache.insert(
                 request.clone(),
-                Slot::Failed { error: error.clone(), tries, again, fetch_again, is_decoding: *is_decoding },
+                Slot::Failed {
+                    error: error.clone(),
+                    tries,
+                    again,
+                    fetch_again,
+                    is_decoding: *is_decoding,
+                    is_other: !is_named,
+                },
             );
             state.remembers(&request.source);
         }
@@ -2050,6 +2159,58 @@ mod tests {
         let came = [(); 2].map(|()| rx.recv_timeout(Duration::from_secs(20)));
         ARE_FREE.store(true, Ordering::SeqCst);
         assert_eq!(came, [Ok(Ok(8)), Ok(Ok(8))]);
+    }
+
+    /// Every thread that opens files hangs, and nobody comes to ask for anything more.
+    #[test]
+    fn what_nobody_wants_leaves_the_queue_while_every_open_hangs() {
+        static ARE_FREE: AtomicBool = AtomicBool::new(false);
+        static OPENS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let prepare: Prepare = |config, request, wanted| {
+            if request.source.file_path().is_some_and(|path| path.starts_with("/dead")) {
+                OPENS.fetch_add(1, Ordering::SeqCst);
+                while !ARE_FREE.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            prepare(config, request, wanted)
+        };
+        let config = PipelineConfig { workers: 2, ..PipelineConfig::default() };
+        let shared = Shared { config, deadline: DEADLINE, state: Mutex::default(), work: Default::default(), prepare };
+        let pipeline = ImagePipeline(Arc::new(shared));
+        let request = |source| DecodeRequest::at(source, 8., 8., 1., ImageFit::Contain);
+        let until = |what: &str, is_so: &dyn Fn() -> bool| {
+            let begun = Instant::now();
+            while !is_so() {
+                assert!(begun.elapsed() < Duration::from_secs(20), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let (is_wanted, held) = (Arc::new(AtomicBool::new(true)), Arc::new(()));
+        for n in 0..100 {
+            let (wanted, held) = (is_wanted.clone(), held.clone());
+            let source = ImageSource::path(format!("/dead/{n}.png"));
+            pipeline.load_while(request(source), move || wanted.load(Ordering::SeqCst), move |_| drop(held));
+        }
+        until("they hang", &|| OPENS.load(Ordering::SeqCst) == OPENERS && pipeline.queued() == 100 - OPENERS);
+
+        // One that is open already has its own way, and is read though its path leads nowhere by then.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("here.svg");
+        std::fs::write(&path, "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'/>").unwrap();
+        let opened = super::super::FileState::now(&path).open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let source = ImageSource::Opened(opened.version_of_changing());
+        pipeline.load(request(source), move |r| drop(tx.send(r.map(|d| d.source_width))));
+        let came = rx.recv_timeout(Duration::from_secs(20));
+
+        is_wanted.store(false, Ordering::SeqCst);
+        until("they are let go of", &|| pipeline.queued() == 0 && Arc::strong_count(&held) == 1);
+        let opens = OPENS.load(Ordering::SeqCst);
+        ARE_FREE.store(true, Ordering::SeqCst);
+        assert_eq!((came, opens), (Ok(Ok(8)), OPENERS));
+        until("nothing is left", &|| pipeline.state().waiting.is_empty());
     }
 
     #[test]

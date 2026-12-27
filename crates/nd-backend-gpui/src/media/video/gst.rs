@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, OnceLock};
 
 use libloading::Library;
-use nd_media::Guard;
+use nd_media::{Guard, Recording};
 
 use super::{Command, Event, Frame, Shared, fit_size};
 
@@ -188,14 +188,14 @@ impl Gst {
 }
 
 pub(super) fn open(source: &str, shared: Arc<Shared>) -> Result<Sender<Command>, String> {
-    nd_media::check(source)?;
+    let recording = nd_media::local(source).map(|path| Recording::open(&path)).transpose()?;
     let gst = gst()?;
     let source = source.to_owned();
     let (tx, rx) = channel();
     std::thread::Builder::new()
         .name("nd-video".into())
         .spawn(move || {
-            if let Err(error) = run(gst, &source, &rx, &shared) {
+            if let Err(error) = run(gst, &source, recording, &rx, &shared) {
                 shared.event(Event::Failed(error));
             }
         })
@@ -238,8 +238,14 @@ impl Drop for Pipeline {
     }
 }
 
-fn run(gst: &'static Gst, source: &str, commands: &Receiver<Command>, shared: &Shared) -> Result<(), String> {
-    let mut p = Pipeline::new(gst, source)?;
+fn run(
+    gst: &'static Gst,
+    source: &str,
+    recording: Option<Recording>,
+    commands: &Receiver<Command>,
+    shared: &Shared,
+) -> Result<(), String> {
+    let mut p = Pipeline::new(gst, source, recording)?;
     loop {
         loop {
             match commands.try_recv() {
@@ -254,7 +260,7 @@ fn run(gst: &'static Gst, source: &str, commands: &Receiver<Command>, shared: &S
 }
 
 impl Pipeline {
-    fn new(gst: &'static Gst, source: &str) -> Result<Pipeline, String> {
+    fn new(gst: &'static Gst, source: &str, recording: Option<Recording>) -> Result<Pipeline, String> {
         // SAFETY: element construction on a loaded GStreamer; every object reference taken here
         // is released by Drop, including on the early returns.
         unsafe {
@@ -278,8 +284,8 @@ impl Pipeline {
                 prerolled: false,
                 ended: false,
             };
-            match nd_media::local(source) {
-                Some(path) => p.guard = Some(Guard::open(playbin, &path)?),
+            match recording {
+                Some(recording) => p.guard = Some(Guard::play(playbin, recording)?),
                 None => {
                     let url = CString::new(source).map_err(|_| format!("not a path or URL: {source}"))?;
                     (gst.object_set)(playbin, c"uri".as_ptr(), url.as_ptr(), ptr::null::<c_char>());

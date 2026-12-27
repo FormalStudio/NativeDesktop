@@ -312,6 +312,12 @@ impl FileVersion {
         self.stamp
     }
 
+    /// The file, when somebody still has it open.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn held(&self) -> Option<Arc<File>> {
+        self.file.upgrade()
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn open(&self) -> std::io::Result<OpenedFile> {
         if let Some(file) = self.file.upgrade() {

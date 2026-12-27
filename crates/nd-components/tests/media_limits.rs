@@ -562,3 +562,34 @@ fn a_file_past_a_gigabyte_is_not_read() {
     assert!(loaded.unwrap_err().contains("too large"));
     assert!(most < 64, "{most} MB");
 }
+
+/// Another file is behind the path for a moment, and it is damaged.
+#[cfg(unix)]
+#[test]
+fn a_failure_of_another_file_is_not_that_of_the_one_that_was_asked_for() {
+    let _guard = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    std::fs::write(at("good"), png(23, 18)).unwrap();
+    std::fs::write(at("bad"), &png(55, 23)[..32]).unwrap();
+    std::fs::write(at("words"), "no picture").unwrap();
+    let point = |to: &str| {
+        std::os::unix::fs::symlink(at(to), at("next")).unwrap();
+        std::fs::rename(at("next"), at("live.png")).unwrap();
+    };
+    point("good");
+    let request = DecodeRequest::at(ImageSource::file(at("live.png")), 64., 64., 1., ImageFit::Contain);
+    for other in ["bad", "words", "gone"] {
+        let p = pipeline();
+        point(other);
+        load(&p, request.clone()).unwrap_err();
+        assert!(p.failed(&request).is_none(), "{other}");
+        assert!(p.retry_in(&request).is_some_and(|wait| !wait.is_zero()), "{other}: who shows it waits");
+        point("good");
+        assert_eq!(load(&p, request.clone()).map(|d| d.source_width), Ok(23), "{other}");
+    }
+    let p = pipeline();
+    let bad = DecodeRequest::at(ImageSource::file(at("bad")), 64., 64., 1., ImageFit::Contain);
+    load(&p, bad.clone()).unwrap_err();
+    assert!(p.failed(&bad).is_some(), "its own is kept");
+}

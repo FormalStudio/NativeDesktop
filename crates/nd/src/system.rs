@@ -16,7 +16,8 @@ use std::future::Future;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
+use std::time::Instant;
 
 pub use nd_system::*;
 use nd_ui::App;
@@ -93,23 +94,54 @@ pub fn spawn<T: Send + 'static>(
 }
 
 /// Calls `done` on the main thread once `delay` has passed: a notice that goes away, a hover
-/// that waits. A thread of its own sleeps out the delay, so [`spawn`]'s two task threads stay
-/// free. Nothing runs `done` while no host runs.
+/// that waits. One thread sleeps out the delays of all of these, so [`spawn`]'s two task threads
+/// stay free. Nothing runs `done` while no host runs.
 pub fn after(delay: std::time::Duration, done: impl FnOnce(&mut App) + 'static) {
+    // One past the end of the clock never comes.
+    let Some(at) = Instant::now().checked_add(delay) else { return };
     let (tx, rx) = futures_channel::oneshot::channel::<()>();
-    std::thread::Builder::new()
-        .name("nd-after".into())
-        .spawn(move || {
-            std::thread::sleep(delay);
-            let _ = tx.send(());
-        })
-        .expect("a timer thread");
     spawn(
         async move {
             let _ = rx.await;
         },
         move |(), app| done(app),
     );
+    let mut alarms = ALARMS.0.lock().unwrap_or_else(PoisonError::into_inner);
+    alarms.waiting.push((at, tx));
+    if std::mem::replace(&mut alarms.is_kept, true) {
+        ALARMS.1.notify_one();
+    } else if std::thread::Builder::new().name("nd-after".into()).spawn(ring).is_err() {
+        // The system gives no thread now, so one that is there already does it.
+        spawn_detached(async { ring() });
+    }
+}
+
+/// How many wait for their time.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn alarms() -> usize {
+    ALARMS.0.lock().unwrap_or_else(PoisonError::into_inner).waiting.len()
+}
+
+struct Alarms {
+    waiting: Vec<(Instant, futures_channel::oneshot::Sender<()>)>,
+    /// A thread is in [`ring`].
+    is_kept: bool,
+}
+
+static ALARMS: (Mutex<Alarms>, Condvar) = (Mutex::new(Alarms { waiting: Vec::new(), is_kept: false }), Condvar::new());
+
+/// Tells everyone who waits for a time once it is there, until nobody does.
+fn ring() {
+    let mut alarms = ALARMS.0.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        let now = Instant::now();
+        for (_, tx) in alarms.waiting.extract_if(.., |(at, _)| *at <= now) {
+            let _ = tx.send(());
+        }
+        let Some(next) = alarms.waiting.iter().map(|(at, _)| *at).min() else { break };
+        alarms = ALARMS.1.wait_timeout(alarms, next - now).unwrap_or_else(PoisonError::into_inner).0;
+    }
+    alarms.is_kept = false;
 }
 
 /// Calls `handler` on the main thread with every event `system` reports from now on (open
