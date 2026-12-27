@@ -205,6 +205,9 @@ pub fn global() -> Option<&'static Diag> {
 /// Call it before anything in `main` closes descriptors it did not open: the helper runs the same
 /// `main` and would close its line to the app. The log then says `crash helper unavailable`, and
 /// a native crash leaves no bundle.
+///
+/// On Windows every dump also runs `main` up to here in a process that is ended when the dump is
+/// over, so what comes before this call may be cut off at any point.
 pub fn init(config: Config) -> Option<&'static Diag> {
     #[cfg(target_arch = "wasm32")]
     {

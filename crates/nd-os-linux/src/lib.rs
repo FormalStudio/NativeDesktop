@@ -8,6 +8,7 @@ pub mod chrome;
 mod desktop;
 #[cfg(target_os = "linux")]
 mod gtk_css;
+#[cfg(target_os = "linux")]
 mod hooks;
 pub mod window;
 

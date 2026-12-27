@@ -1,7 +1,7 @@
 use std::ffi::CString;
-use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::Path;
 use std::time::Duration;
 
 use crash_handler::{CrashContext, CrashHandler};
@@ -20,6 +20,7 @@ use minidump_writer::minidump_writer::MinidumpWriter;
 
 pub use super::unix::Line;
 use super::unix::{is_orphan_of, look_for_exit};
+use super::write_whole;
 
 /// How long either side waits for the other's part of a context, which follows its request at
 /// once.
@@ -156,8 +157,8 @@ impl Receiver {
     }
 }
 
-pub fn write_minidump(cx: CrashContext, file: &mut File) -> Result<(), String> {
-    MinidumpWriter::with_crash_context(cx).dump(file).map(drop).map_err(|e| e.to_string())
+pub fn write_minidump(cx: CrashContext, dir: &Path) -> Result<(), String> {
+    write_whole(dir, |file| MinidumpWriter::with_crash_context(cx).dump(file).map(drop).map_err(|e| e.to_string()))
 }
 
 /// Returns once the process `app`, this one's parent, is gone.

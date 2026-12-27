@@ -280,7 +280,11 @@ fn a_helper_goes_before_its_app_where_memory_runs_out() {
     let score = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")).unwrap();
     let helper = start("echo");
     assert_eq!(score(helper.pid().unwrap()).trim(), "500");
-    assert_ne!(score(std::process::id()).trim(), "500");
+    // A GitHub runner starts its jobs at 500, and a child inherits the score: there the first line
+    // cannot tell a helper that set it from one that did not.
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        assert_ne!(score(std::process::id()).trim(), "500");
+    }
 }
 
 #[cfg(unix)]

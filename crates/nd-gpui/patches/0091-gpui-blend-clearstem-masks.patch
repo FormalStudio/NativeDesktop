@@ -1,0 +1,674 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Sat, 26 Dec 2026 14:53:22 +0000
+Subject: [PATCH] gpui: blend clearstem masks once for gray and subpixel text
+
+
+diff --git a/crates/gpui/src/app.rs b/crates/gpui/src/app.rs
+index d6808ff629..4e5380c543 100644
+--- a/crates/gpui/src/app.rs
++++ b/crates/gpui/src/app.rs
+@@ -1019,7 +1019,12 @@ impl App {
+         let synced_animation_epoch = background_executor.now();
+ 
+         #[cfg(target_os = "linux")]
+-        let font_smoothing = crate::FontSmoothing::from_env();
++        let font_smoothing = if background_executor.is_test() {
++            // Headless captures and audits must not inherit the desktop session.
++            crate::FontSmoothing::Standard
++        } else {
++            crate::FontSmoothing::from_env()
++        };
+         let text_system = Arc::new(TextSystem::new(platform.text_system()));
+         #[cfg(target_os = "linux")]
+         text_system.change_smoothing(font_smoothing);
+@@ -1448,7 +1453,7 @@ impl App {
+             cx.font_smoothing = mode;
+             let keys = cx.text_system.change_smoothing(mode);
+             for window in cx.windows.values_mut().flatten() {
+-                window.change_smoothing(mode, &keys);
++                window.change_smoothing(&keys);
+             }
+             cx.refresh_windows();
+         });
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index 5e4045e18a..be78870c0e 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1707,6 +1707,14 @@ pub trait PlatformTextSystem: Send + Sync {
+     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId>;
+     /// Get raster bounds for a glyph.
+     fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>>;
++    /// The coverage curve belongs to the rasterized mask. Even one font can
++    /// have both scalable outlines and embedded bitmaps at a particular size.
++    fn glyph_raster_info(
++        &self,
++        params: &RenderGlyphParams,
++    ) -> Result<(Bounds<DevicePixels>, crate::FontSmoothing)> {
++        Ok((self.glyph_raster_bounds(params)?, crate::FontSmoothing::Standard))
++    }
+     /// Rasterize a glyph.
+     fn rasterize_glyph(
+         &self,
+diff --git a/crates/gpui/src/text_system.rs b/crates/gpui/src/text_system.rs
+index 0b691477a3..dd980e6ee2 100644
+--- a/crates/gpui/src/text_system.rs
++++ b/crates/gpui/src/text_system.rs
+@@ -72,9 +72,9 @@ pub enum FontSmoothing {
+ #[cfg(target_os = "linux")]
+ impl FontSmoothing {
+     pub(crate) fn from_env() -> Self {
+-        match std::env::var("CLEARSTEM_MODE").as_deref() {
+-            Ok("coretext" | "natural") => Self::Natural,
+-            Ok("oled") => Self::Oled,
++        match std::env::var("CLEARSTEM_MODE").unwrap_or_default().trim() {
++            "coretext" | "natural" => Self::Natural,
++            "oled" | "balanced" | "1" => Self::Oled,
+             _ => Self::Standard,
+         }
+     }
+@@ -319,7 +319,7 @@ pub struct TextSystem {
+     platform_text_system: Arc<dyn PlatformTextSystem>,
+     font_ids_by_font: RwLock<FxHashMap<Font, CachedFont>>,
+     font_metrics: RwLock<FxHashMap<FontId, FontMetrics>>,
+-    raster_bounds: RwLock<FxHashMap<RenderGlyphParams, Bounds<DevicePixels>>>,
++    raster_bounds: RwLock<FxHashMap<RenderGlyphParams, (Bounds<DevicePixels>, FontSmoothing)>>,
+     wrapper_pool: Mutex<FxHashMap<FontIdWithSize, Vec<CharWidthCache>>>,
+     fallback_font_stack: SmallVec<[Font; 2]>,
+     font_rendering: RwLock<FontRendering>,
+@@ -675,13 +675,16 @@ impl TextSystem {
+     }
+ 
+     /// Get the rasterized size and location of a specific, rendered glyph.
+-    pub(crate) fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
++    pub(crate) fn raster_bounds(
++        &self,
++        params: &RenderGlyphParams,
++    ) -> Result<(Bounds<DevicePixels>, FontSmoothing)> {
+         let raster_bounds = self.raster_bounds.upgradable_read();
+         if let Some(bounds) = raster_bounds.get(params) {
+             Ok(*bounds)
+         } else {
+             let mut raster_bounds = RwLockUpgradableReadGuard::upgrade(raster_bounds);
+-            let bounds = self.platform_text_system.glyph_raster_bounds(params)?;
++            let bounds = self.platform_text_system.glyph_raster_info(params)?;
+             raster_bounds.insert(params.clone(), bounds);
+             Ok(bounds)
+         }
+@@ -691,7 +694,7 @@ impl TextSystem {
+         &self,
+         params: &RenderGlyphParams,
+     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+-        let raster_bounds = self.raster_bounds(params)?;
++        let (raster_bounds, _) = self.raster_bounds(params)?;
+         self.platform_text_system
+             .rasterize_glyph(params, raster_bounds)
+     }
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index f28f9aab53..8af3c356cd 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1304,8 +1304,6 @@ pub struct Window {
+     sprite_atlas: Arc<dyn PlatformAtlas>,
+     text_system: Rc<WindowTextSystem>,
+     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
+-    #[cfg(target_os = "linux")]
+-    font_smoothing: crate::FontSmoothing,
+     rem_size: Pixels,
+     /// The stack of override values for the window's rem size.
+     ///
+@@ -2469,8 +2467,6 @@ impl Window {
+             sprite_atlas,
+             text_system,
+             text_rendering_mode: cx.text_rendering_mode.clone(),
+-            #[cfg(target_os = "linux")]
+-            font_smoothing: cx.font_smoothing,
+             rem_size: px(16.),
+             rem_size_override_stack: SmallVec::new(),
+             viewport_size: content_size,
+@@ -5462,8 +5458,7 @@ impl Window {
+     }
+ 
+     #[cfg(target_os = "linux")]
+-    pub(crate) fn change_smoothing(&mut self, mode: crate::FontSmoothing, keys: &[crate::AtlasKey]) {
+-        self.font_smoothing = mode;
++    pub(crate) fn change_smoothing(&mut self, keys: &[crate::AtlasKey]) {
+         for key in keys {
+             self.sprite_atlas.remove(key);
+         }
+@@ -5515,7 +5510,7 @@ impl Window {
+             dilation,
+         };
+ 
+-        let raster_bounds = self.text_system().raster_bounds(&params)?;
++        let (raster_bounds, smoothing) = self.text_system().raster_bounds(&params)?;
+         if !raster_bounds.is_zero() {
+             let tile = self
+                 .sprite_atlas
+@@ -5533,7 +5528,7 @@ impl Window {
+             if subpixel_rendering {
+                 self.next_frame.scene.insert_primitive(SubpixelSprite {
+                     order: 0,
+-                    pad: 0,
++                    pad: smoothing as u32,
+                     bounds,
+                     content_mask,
+                     color: color.opacity(element_opacity),
+@@ -5543,7 +5538,7 @@ impl Window {
+             } else {
+                 self.next_frame.scene.insert_primitive(MonochromeSprite {
+                     order: 0,
+-                    pad: 0,
++                    pad: smoothing as u32,
+                     bounds,
+                     content_mask,
+                     color: color.opacity(element_opacity),
+@@ -5605,7 +5600,7 @@ impl Window {
+             dilation: 0,
+         };
+ 
+-        let raster_bounds = self.text_system().raster_bounds(&params)?;
++        let (raster_bounds, _) = self.text_system().raster_bounds(&params)?;
+         if !raster_bounds.is_zero() {
+             let tile = self
+                 .sprite_atlas
+diff --git a/crates/gpui_wgpu/src/clearstem.rs b/crates/gpui_wgpu/src/clearstem.rs
+index cd01dba7d6..d4ee402f80 100644
+--- a/crates/gpui_wgpu/src/clearstem.rs
++++ b/crates/gpui_wgpu/src/clearstem.rs
+@@ -102,9 +102,7 @@ mod tests {
+     #[test]
+     fn clearstem_keeps_the_whole_mask_at_ui_sizes() {
+         use swash::{FontRef, scale::ScaleContext};
+-        let font =
+-            FontRef::from_index(include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"), 0)
+-                .unwrap();
++        let font = FontRef::from_index(PLEX, 0).unwrap();
+         let mut context = ScaleContext::new();
+         for ppem in 8..=48 {
+             let mut scaler = context.builder(font).size(ppem as f32).hint(false).build();
+@@ -136,18 +134,18 @@ mod tests {
+         }
+     }
+ 
+-    #[test]
+-    fn clearstem_does_not_move_text_or_keep_an_old_mask() -> anyhow::Result<()> {
+-        use gpui::{FontSmoothing::*, PlatformTextSystem, px};
++    use gpui::{FontHinting, FontRendering, FontSmoothing, FontSmoothing::*, PlatformTextSystem, px};
++
++    const PLEX: &[u8] = include_bytes!("../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf");
++
++    fn sample(font: &[u8], antialias: bool) -> anyhow::Result<(crate::CosmicTextSystem, RenderGlyphParams)> {
+         let text = crate::CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
+-        text.add_fonts(vec![std::borrow::Cow::Borrowed(include_bytes!(
+-            "../../../assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf"
+-        ))])?;
++        text.add_fonts(vec![font.to_vec().into()])?;
++        text.set_font_rendering(FontRendering { antialias, hinting: FontHinting::None, ..Default::default() });
+         let font_id = text.font_id(&gpui::font("IBM Plex Sans"))?;
+-        let glyph_id = text.glyph_for_char(font_id, 'g').unwrap();
+         let params = RenderGlyphParams {
+             font_id,
+-            glyph_id,
++            glyph_id: text.glyph_for_char(font_id, 'g').unwrap(),
+             font_size: px(14.),
+             scale_factor: 1.5,
+             subpixel_rendering: false,
+@@ -155,6 +153,142 @@ mod tests {
+             is_emoji: false,
+             dilation: 0,
+         };
++        Ok((text, params))
++    }
++
++    fn rasterized(
++        text: &crate::CosmicTextSystem,
++        params: &RenderGlyphParams,
++        mode: FontSmoothing,
++    ) -> anyhow::Result<(gpui::Bounds<gpui::DevicePixels>, FontSmoothing, Vec<u8>)> {
++        text.set_font_smoothing(mode);
++        let (bounds, curve) = text.glyph_raster_info(params)?;
++        Ok((bounds, curve, text.rasterize_glyph(params, bounds)?.1))
++    }
++
++    #[test]
++    fn clearstem_respects_disabled_antialiasing() -> anyhow::Result<()> {
++        let (text, params) = sample(PLEX, false)?;
++        let standard = rasterized(&text, &params, Standard)?;
++        assert_eq!(standard.1, Standard);
++        assert!(standard.2.iter().all(|&a| a == 0 || a == 255));
++        for mode in [Natural, Oled] {
++            assert_eq!(rasterized(&text, &params, mode)?, standard);
++        }
++        Ok(())
++    }
++
++    #[test]
++    fn clearstem_preserves_exact_bitmap_and_its_coverage() -> anyhow::Result<()> {
++        // Add a 2 by 2 grey strike for just 'g' at 21 ppem. Reuse the first two
++        // directory slots (DSIG and GDEF) to keep table tags sorted.
++        let mut font = PLEX.to_vec();
++        let id = swash::FontRef::from_index(&font, 0).unwrap().charmap().map('g').to_be_bytes();
++        let mut eblc = [0u8; 80];
++        eblc[..20].copy_from_slice(&[0, 2, 0, 0, 0, 0, 0, 1, 0, 0, 0, 56, 0, 0, 0, 24, 0, 0, 0, 1]);
++        for offset in [48, 50, 56, 58] {
++            eblc[offset..offset + 2].copy_from_slice(&id);
++        }
++        eblc[52..56].copy_from_slice(&[21, 21, 8, 1]);
++        // Index format 1, image format 1, small metrics and four alpha bytes.
++        eblc[60..].copy_from_slice(&[0, 0, 0, 8, 0, 1, 0, 1, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 9]);
++        let ebdt = [0, 2, 0, 0, 2, 2, 0, 2, 2, 0, 85, 170, 255];
++        for (slot, tag, data) in [(12, b"EBDT", &ebdt[..]), (28, b"EBLC", &eblc[..])] {
++            let start = font.len() as u32;
++            font[slot..slot + 4].copy_from_slice(tag);
++            font[slot + 8..slot + 12].copy_from_slice(&start.to_be_bytes());
++            font[slot + 12..slot + 16].copy_from_slice(&(data.len() as u32).to_be_bytes());
++            font.extend_from_slice(data);
++            font.resize(font.len().next_multiple_of(4), 0);
++        }
++        let (text, mut params) = sample(&font, true)?;
++        for lcd in [false, true] {
++            params.subpixel_rendering = lcd;
++            let standard = rasterized(&text, &params, Standard)?;
++            assert_eq!(standard.1, Standard);
++            if !lcd {
++                assert_eq!(standard.2, [0, 85, 170, 255]);
++            }
++            for mode in [Natural, Oled] {
++                assert_eq!(rasterized(&text, &params, mode)?, standard);
++            }
++        }
++        params.scale_factor = 1.;
++        assert_eq!(rasterized(&text, &params, Oled)?.1, Oled);
++        params.scale_factor = 1.5;
++        params.glyph_id = text.glyph_for_char(params.font_id, 'h').unwrap();
++        assert_eq!(rasterized(&text, &params, Natural)?.1, Natural);
++        Ok(())
++    }
++
++    #[test]
++    fn clearstem_empty_at_invalid_device_sizes() -> anyhow::Result<()> {
++        let (text, mut params) = sample(PLEX, true)?;
++        for mode in [Natural, Oled] {
++            text.set_font_smoothing(mode);
++            for size in [0., -1., f32::NAN, f32::INFINITY] {
++                for (font_size, scale) in [(size, 1.5), (14., size)] {
++                    params.font_size = px(font_size);
++                    params.scale_factor = scale;
++                    let bounds = text.glyph_raster_bounds(&params)?;
++                    assert_eq!(bounds, gpui::Bounds::default(), "{mode:?} at {font_size} x {scale}");
++                }
++            }
++        }
++        Ok(())
++    }
++
++    fn ink_centre(
++        text: &crate::CosmicTextSystem,
++        params: &RenderGlyphParams,
++        mode: FontSmoothing,
++    ) -> anyhow::Result<Vector> {
++        let (bounds, curve, pixels) = rasterized(text, params, mode)?;
++        assert_eq!(curve, mode);
++        let mut ink = 0.;
++        let mut moment = Vector::new(0., 0.);
++        for (row, line) in pixels.chunks_exact(bounds.size.width.0 as usize).enumerate() {
++            for (col, &alpha) in line.iter().enumerate() {
++                let x = bounds.origin.x.0 + col as i32;
++                let y = bounds.origin.y.0 + row as i32;
++                ink += f32::from(alpha);
++                moment = moment + Vector::new(x as f32, y as f32) * f32::from(alpha);
++            }
++        }
++        Ok(moment / ink)
++    }
++
++    #[test]
++    fn clearstem_centres_darkening_on_the_unhinted_outline() -> anyhow::Result<()> {
++        let (text, mut params) = sample(PLEX, true)?;
++        params.scale_factor = 1.;
++        // The stems of H balance around its centre on both axes at 14 ppem.
++        params.glyph_id = text.glyph_for_char(params.font_id, 'H').unwrap();
++        let delta = ink_centre(&text, &params, Natural)? - ink_centre(&text, &params, Standard)?;
++        assert!(delta.x.abs() < 0.05 && delta.y.abs() < 0.05, "{delta:?}");
++        Ok(())
++    }
++
++    #[test]
++    fn clearstem_vertical_phases_follow_freetype() -> anyhow::Result<()> {
++        let (text, mut params) = sample(PLEX, true)?;
++        let standard = ink_centre(&text, &params, Standard)?.y;
++        let natural = ink_centre(&text, &params, Natural)?.y;
++        for phase in 1..=3 {
++            params.subpixel_variant.y = phase;
++            let ft = ink_centre(&text, &params, Standard)?.y - standard;
++            let shift = ink_centre(&text, &params, Natural)?.y - natural;
++            assert!((ft - f32::from(phase) / 4.).abs() < 0.05, "{phase}: {ft}");
++            assert!((shift - ft).abs() < 0.05, "{phase}: {ft} {shift}");
++        }
++        Ok(())
++    }
++
++    #[test]
++    fn clearstem_does_not_move_text_or_keep_an_old_mask() -> anyhow::Result<()> {
++        let (text, params) = sample(PLEX, true)?;
++        let font_id = params.font_id;
++        let glyph_id = params.glyph_id;
+         let metrics = || -> anyhow::Result<_> {
+             let m = text.font_metrics(font_id);
+             Ok((m.ascent, m.descent, m.line_gap, text.advance_at_size(font_id, glyph_id, params.font_size)?))
+@@ -177,4 +311,83 @@ mod tests {
+         assert_eq!(metrics()?, layout);
+         Ok(())
+     }
++
++    #[test]
++    fn clearstem_blends_half_coverage_once() -> anyhow::Result<()> {
++        use gpui::{
++            AtlasKey, Bounds, ContentMask, FontId, GlyphId, MonochromeSprite, PlatformHeadlessRenderer, Quad, Scene,
++            SubpixelSprite, TransformationMatrix, black, point, size, white,
++        };
++        let mut renderer = crate::WgpuHeadlessRenderer::new()?;
++        let atlas = renderer.sprite_atlas();
++        let pixels = size(8.into(), 8.into());
++        let bounds = Bounds { origin: point(0.0.into(), 0.0.into()), size: size(8.0.into(), 8.0.into()) };
++        let content_mask = ContentMask { bounds };
++        let transformation = TransformationMatrix::unit();
++        let mut scene = Scene::default();
++        for lcd in [false, true] {
++            if lcd && !crate::WgpuContext::new_headless()?.0.supports_dual_source_blending() {
++                continue;
++            }
++            let key = AtlasKey::Glyph(RenderGlyphParams {
++                font_id: FontId(0),
++                glyph_id: GlyphId(1),
++                font_size: px(12.),
++                scale_factor: 1.,
++                subpixel_rendering: lcd,
++                subpixel_variant: Default::default(),
++                is_emoji: false,
++                dilation: 0,
++            });
++            let bytes = vec![128u8; if lcd { 256 } else { 64 }];
++            let tile = atlas.get_or_insert_with(key, &mut || Ok(Some((pixels, bytes.clone().into()))))?.unwrap();
++            for (mode, dark, light) in [(FontSmoothing::Natural, 161, 174), (FontSmoothing::Oled, 97, 118)] {
++                let pad = mode as u32;
++                for (color, background, expected) in
++                    [(black(), white(), dark), (white(), black(), light), (white().opacity(0.5), black(), light / 2)]
++                {
++                    scene.clear();
++                    scene.insert_primitive(Quad {
++                        order: 0,
++                        border_style: gpui::BorderStyle::Solid,
++                        bounds,
++                        content_mask,
++                        background: background.into(),
++                        border_color: background,
++                        corner_radii: Default::default(),
++                        border_widths: Default::default(),
++                    });
++                    if lcd {
++                        scene.insert_primitive(SubpixelSprite {
++                            order: 0,
++                            pad,
++                            tile,
++                            bounds,
++                            content_mask,
++                            color,
++                            transformation,
++                        });
++                    } else {
++                        scene.insert_primitive(MonochromeSprite {
++                            order: 0,
++                            pad,
++                            tile,
++                            bounds,
++                            content_mask,
++                            color,
++                            transformation,
++                        });
++                    }
++                    scene.finish();
++                    let image = renderer.render_scene_to_image(&scene, pixels)?;
++                    let actual = image.get_pixel(4, 4).0;
++                    assert!(
++                        actual[..3].iter().all(|v| v.abs_diff(expected) <= 1),
++                        "{mode:?} lcd={lcd}: {actual:?}, expected {expected}"
++                    );
++                }
++            }
++        }
++        Ok(())
++    }
+ }
+diff --git a/crates/gpui_wgpu/src/cosmic_text_system.rs b/crates/gpui_wgpu/src/cosmic_text_system.rs
+index 7e2d4a10fd..f00c2f80bc 100644
+--- a/crates/gpui_wgpu/src/cosmic_text_system.rs
++++ b/crates/gpui_wgpu/src/cosmic_text_system.rs
+@@ -332,6 +332,13 @@ impl PlatformTextSystem for CosmicTextSystem {
+     }
+ 
+     fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
++        Ok(self.glyph_raster_info(params)?.0)
++    }
++
++    fn glyph_raster_info(
++        &self,
++        params: &RenderGlyphParams,
++    ) -> Result<(Bounds<DevicePixels>, gpui::FontSmoothing)> {
+         self.0.write().raster_bounds(params)
+     }
+ 
+@@ -613,8 +620,11 @@ impl CosmicTextSystemState {
+         }
+     }
+ 
+-    fn raster_bounds(&mut self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+-        let image = self.render_glyph_image(params)?;
++    fn raster_bounds(
++        &mut self,
++        params: &RenderGlyphParams,
++    ) -> Result<(Bounds<DevicePixels>, gpui::FontSmoothing)> {
++        let (image, smoothing) = self.render_glyph_image(params)?;
+         let bounds = Bounds {
+             origin: point(image.placement.left.into(), (-image.placement.top).into()),
+             size: size(image.placement.width.into(), image.placement.height.into()),
+@@ -622,7 +632,7 @@ impl CosmicTextSystemState {
+         if !bounds.is_zero() {
+             self.pending_glyph_images.insert(params.clone(), image);
+         }
+-        Ok(bounds)
++        Ok((bounds, smoothing))
+     }
+ 
+     #[profiling::function]
+@@ -637,7 +647,7 @@ impl CosmicTextSystemState {
+ 
+         let mut image = match self.pending_glyph_images.remove(params) {
+             Some(image) => image,
+-            None => self.render_glyph_image(params)?,
++            None => self.render_glyph_image(params)?.0,
+         };
+         let bitmap_size = glyph_bounds.size;
+         match image.content {
+@@ -663,7 +673,7 @@ impl CosmicTextSystemState {
+     fn render_glyph_image(
+         &mut self,
+         params: &RenderGlyphParams,
+-    ) -> Result<swash::scale::image::Image> {
++    ) -> Result<(swash::scale::image::Image, gpui::FontSmoothing)> {
+         let loaded_font = &self.loaded_fonts[params.font_id.0];
+         let font_ref = loaded_font.font.as_swash();
+         let pixel_size = f32::from(params.font_size);
+@@ -680,18 +690,31 @@ impl CosmicTextSystemState {
+         if self.font_smoothing != gpui::FontSmoothing::Standard
+             && !params.is_emoji
+             && !loaded_font.is_known_emoji_font
++            && loaded_font.rendering.antialias
+             && let Some(face) = self.font_system.db().face(loaded_font.font.id())
+         {
++            // Swash treats a nonpositive size as unscaled font units.
++            let ppem = pixel_size * params.scale_factor;
++            if !ppem.is_finite() || ppem <= 0. {
++                return Ok((swash::scale::image::Image::new(), gpui::FontSmoothing::Standard));
++            }
+             // Bypass system hinting and any system-wide darkener. Only the
+             // raster changes, even when the desktop rounds font metrics.
+             let mut scaler = self.swash_scale_context.builder(font_ref)
+-                .size(pixel_size * params.scale_factor)
++                .size(ppem)
+                 .hint(false)
+                 .normalized_coords(&coords)
+                 .build();
+-            if let Some(outline) = scaler.scale_outline(params.glyph_id.0.try_into()?) {
++            let glyph = params.glyph_id.0.try_into()?;
++            // Match Render's source order, including mixed outline/bitmap faces.
++            if scaler.has_bitmaps()
++                && let Some(bitmap) = scaler.scale_bitmap(glyph, StrikeWith::ExactSize)
++            {
++                return Ok((bitmap, gpui::FontSmoothing::Standard));
++            }
++            if let Some(outline) = scaler.scale_outline(glyph) {
+                 let weight = loaded_font.weight.unwrap_or(face.weight);
+-                return Ok(crate::clearstem::render(outline, params, weight.0));
++                return Ok((crate::clearstem::render(outline, params, weight.0), self.font_smoothing));
+             }
+         }
+         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+@@ -713,7 +736,7 @@ impl CosmicTextSystemState {
+                 ),
+                 loaded_font.rendering,
+             ) {
+-                std::result::Result::Ok(Some(image)) => return Ok(image),
++                std::result::Result::Ok(Some(image)) => return Ok((image, gpui::FontSmoothing::Standard)),
+                 std::result::Result::Ok(None) => {}
+                 Err(error) => {
+                     if self.freetype_failures.insert(face.id) {
+@@ -763,7 +786,7 @@ impl CosmicTextSystemState {
+                 *alpha = if *alpha < 128 { 0 } else { 255 };
+             }
+         }
+-        Ok(image)
++        Ok((image, gpui::FontSmoothing::Standard))
+     }
+ 
+     /// This is used when cosmic_text has chosen a fallback font instead of using the requested
+diff --git a/crates/gpui_wgpu/src/shaders.wgsl b/crates/gpui_wgpu/src/shaders.wgsl
+index d1c5d89dad..87f6c3b2ae 100644
+--- a/crates/gpui_wgpu/src/shaders.wgsl
++++ b/crates/gpui_wgpu/src/shaders.wgsl
+@@ -1216,9 +1216,40 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
+ 
+ // --- monochrome sprites --- //
+ 
++// Clearstem 0.1.0, wgsl.rs (MIT, see LICENSE-CLEARSTEM). Compute the
++// foreground's perceptual Rec. 709 luminance once per vertex. Opacity is
++// independent of mask coverage, including on premultiplied surfaces.
++fn glyph_curve(mode: u32, rgb: vec3<f32>) -> vec4<f32> {
++    if (mode == 0u) {
++        return vec4<f32>(0.0);
++    }
++    let y = dot(srgb_to_linear(saturate(rgb)), vec3<f32>(0.2126, 0.7152, 0.0722));
++    let src = saturate(linear_to_srgb(vec3<f32>(y)).x);
++    if (mode == 2u) {
++        return vec4<f32>(2.0, 1.0 / mix(1.45, 0.90, src), 0.0, 0.0);
++    }
++    return vec4<f32>(1.0, src, pow(src, 1.8), pow(1.0 - src, 1.8));
++}
++
++fn glyph_coverage(alpha: f32, curve: vec4<f32>) -> f32 {
++    if (alpha <= 0.0 || alpha >= 1.0) {
++        return alpha;
++    }
++    if (curve.x == 2.0) {
++        return pow(alpha, curve.y);
++    }
++    let dst = 1.0 - curve.y;
++    let adjusted = alpha + (1.0 - alpha) * 0.25 * curve.w * alpha;
++    if (abs(curve.y - dst) < 1.0 / 256.0) {
++        return adjusted;
++    }
++    let encoded = pow(mix(curve.w, curve.z, adjusted), 1.0 / 1.8);
++    return saturate((encoded - dst) / (curve.y - dst));
++}
++
+ struct MonochromeSprite {
+     order: u32,
+-    pad: u32,
++    smoothing: u32,
+     tile: AtlasTile,
+     bounds: Bounds,
+     content_mask: Bounds,
+@@ -1231,6 +1262,7 @@ struct MonoSpriteVarying {
+     @builtin(position) position: vec4<f32>,
+     @location(0) tile_position: vec2<f32>,
+     @location(1) @interpolate(flat) color: vec4<f32>,
++    @location(2) @interpolate(flat) curve: vec4<f32>,
+     @location(3) clip_distances: vec4<f32>,
+ }
+ 
+@@ -1244,6 +1276,7 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
+ 
+     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
+     out.color = hsla_to_rgba(sprite.color);
++    out.curve = glyph_curve(sprite.smoothing, out.color.rgb);
+     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
+     return out;
+ }
+@@ -1251,7 +1284,12 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
+ @fragment
+ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
+     let sample = textureSample(t_sprite, s_sprite, input.tile_position).r;
+-    let alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
++    var alpha_corrected: f32;
++    if (input.curve.x == 0.0) {
++        alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
++    } else {
++        alpha_corrected = glyph_coverage(sample, input.curve);
++    }
+ 
+     // Alpha clip after using the derivatives.
+     if (any(input.clip_distances < vec4<f32>(0.0))) {
+diff --git a/crates/gpui_wgpu/src/shaders_subpixel.wgsl b/crates/gpui_wgpu/src/shaders_subpixel.wgsl
+index 074d4306d2..b4c4897c24 100644
+--- a/crates/gpui_wgpu/src/shaders_subpixel.wgsl
++++ b/crates/gpui_wgpu/src/shaders_subpixel.wgsl
+@@ -2,7 +2,7 @@
+ 
+ struct SubpixelSprite {
+     order: u32,
+-    pad: u32,
++    smoothing: u32,
+     tile: AtlasTile,
+     bounds: Bounds,
+     content_mask: Bounds,
+@@ -15,6 +15,7 @@ struct SubpixelSpriteOutput {
+     @builtin(position) position: vec4<f32>,
+     @location(0) tile_position: vec2<f32>,
+     @location(1) @interpolate(flat) color: vec4<f32>,
++    @location(2) @interpolate(flat) curve: vec4<f32>,
+     @location(3) clip_distances: vec4<f32>,
+ }
+ 
+@@ -32,6 +33,7 @@ fn vs_subpixel_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_i
+     out.position = to_device_position_transformed(unit_vertex, sprite.bounds, sprite.transformation);
+     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
+     out.color = hsla_to_rgba(sprite.color);
++    out.curve = glyph_curve(sprite.smoothing, out.color.rgb);
+     out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
+     return out;
+ }
+@@ -42,7 +44,12 @@ fn fs_subpixel_sprite(input: SubpixelSpriteOutput) -> SubpixelSpriteFragmentOutp
+     if (gamma_params.is_bgr != 0u) {
+         sample = sample.bgr;
+     }
+-    let alpha_corrected = apply_contrast_and_gamma_correction3(sample, input.color.rgb, gamma_params.subpixel_enhanced_contrast, gamma_params.gamma_ratios);
++    var alpha_corrected: vec3<f32>;
++    if (input.curve.x == 0.0) {
++        alpha_corrected = apply_contrast_and_gamma_correction3(sample, input.color.rgb, gamma_params.subpixel_enhanced_contrast, gamma_params.gamma_ratios);
++    } else {
++        alpha_corrected = vec3<f32>(glyph_coverage(sample.r, input.curve), glyph_coverage(sample.g, input.curve), glyph_coverage(sample.b, input.curve));
++    }
+ 
+     // Alpha clip after using the derivatives.
+     if (any(input.clip_distances < vec4<f32>(0.0))) {

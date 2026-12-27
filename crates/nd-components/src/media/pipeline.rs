@@ -1783,8 +1783,17 @@ mod tests {
         // The start of a TLS record of 16 KiB.
         std::thread::spawn(move || drip(&mut server.accept().unwrap().0, &[0x16, 3, 3, 0x40, 0]));
         ended_by(http_get_within(&url, &patience, &always()), ureq::Timeout::Connect);
+        // Finding the host and connecting to it are both out of time, and the first look at the clock that
+        // sees it move names the one it is at.
         let at_once = Patience { connect: Duration::ZERO, ..patience };
-        ended_by(http_get_within(&url, &at_once, &always()), ureq::Timeout::Resolve);
+        let [resolve, connect] = [ureq::Timeout::Resolve, ureq::Timeout::Connect]
+            .map(|limit| Err(FetchError::NoAnswer(ureq::Error::Timeout(limit).to_string())));
+        let is_resolve = |_| {
+            let got = http_get_within(&url, &at_once, &always());
+            assert!(got == resolve || got == connect, "{got:?}");
+            got == resolve
+        };
+        assert!((0..1000).any(is_resolve));
     }
 
     #[test]

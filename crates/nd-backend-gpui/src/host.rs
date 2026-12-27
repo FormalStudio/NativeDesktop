@@ -201,6 +201,10 @@ impl HostBuilder {
         backend.gestures.set_smooth_wheel(self.hooks.smooth_wheel());
         let mut app = App::with_backend(Box::new(backend.clone()));
         init(&mut app);
+        #[cfg(target_os = "linux")]
+        if let Some(mode) = backend.state.borrow_mut().initial_smoothing.take() {
+            cx.set_font_smoothing(mode);
+        }
         let (tx, rx) = mpsc::unbounded();
         let inner = Rc::new(Inner {
             app: RefCell::new(app),

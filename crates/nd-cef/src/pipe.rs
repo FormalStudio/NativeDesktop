@@ -112,6 +112,12 @@ pub(crate) fn reserve() {
                     return Mutex::new(None);
                 }
                 tracing::debug!("nd-cef: fd {fd} was taken at launch; it is now fd {moved}");
+                // GPUI takes the compositor's connection by the number a launcher gave it here, in any
+                // spelling that parses.
+                if std::env::var("WAYLAND_SOCKET").is_ok_and(|socket| socket.parse() == Ok(fd)) {
+                    // SAFETY: runs first thing in the app, before it has other threads.
+                    unsafe { std::env::set_var("WAYLAND_SOCKET", moved.to_string()) };
+                }
             }
         }
         let claim = || -> std::io::Result<Ends> {
@@ -315,4 +321,73 @@ pub(crate) fn call(
 /// Hears every event on the browser's session and the sessions attached through it.
 pub(crate) fn listen(f: impl Fn(&str, &Value, Option<&str>) + 'static) {
     LISTENERS.with(|l| l.borrow_mut().push(Rc::new(f)));
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::os::unix::net::UnixStream;
+    use std::process::Command;
+    use std::time::Duration;
+
+    use super::*;
+
+    const SLOT: &str = "ND_CEF_PIPE_TEST_SLOT";
+
+    /// Starts this test again as an app whose launcher put a connection at `slot` and named it
+    /// `socket`, and hears what the app says on it once Chromium's pipe is in place.
+    fn launch(test: &str, slot: i32, socket: &str, activated: bool) {
+        let (mut compositor, app) = UnixStream::pair().unwrap();
+        compositor.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args([test, "--exact", "--nocapture"]).env(SLOT, slot.to_string()).env("WAYLAND_SOCKET", socket);
+        if activated {
+            command.env("LISTEN_FDS", "1");
+        } else {
+            command.env_remove("LISTEN_FDS");
+        }
+        let output = command.stdin(OwnedFd::from(app)).output().unwrap();
+        // This process's copy of the app's end.
+        drop(command);
+        let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+        assert!(output.status.success(), "WAYLAND_SOCKET={socket} at {slot}: {text}");
+        let mut heard = String::new();
+        compositor.read_to_string(&mut heard).unwrap();
+        assert_eq!(heard, "hello", "WAYLAND_SOCKET={socket} at {slot}");
+    }
+
+    /// The app that [`launch`] starts, in a process of its own. `false` in the test itself.
+    fn is_app(activated: bool) -> bool {
+        let Ok(slot) = std::env::var(SLOT) else { return false };
+        let slot = slot.parse().unwrap();
+        // SAFETY: the process runs this one test, and whatever sat at the slot is not used again.
+        assert_eq!(unsafe { libc::dup2(0, slot) }, slot);
+        reserve();
+        assert_eq!(reserved(), !activated);
+        let socket: i32 = std::env::var("WAYLAND_SOCKET").unwrap().parse().unwrap();
+        assert_eq!(socket != slot, !activated && [CHROME_READS, CHROME_WRITES].contains(&slot));
+        // SAFETY: the launcher's connection, which nothing else in this process owns.
+        let mut connection = unsafe { UnixStream::from_raw_fd(socket) };
+        connection.write_all(b"hello").unwrap();
+        true
+    }
+
+    #[test]
+    fn a_launchers_wayland_connection_survives_chromiums_pipe() {
+        if is_app(false) {
+            return;
+        }
+        for (slot, socket) in [(3, "3"), (4, "4"), (3, "03"), (4, "+4"), (3, "+3"), (4, "04"), (30, "30")] {
+            launch("pipe::tests::a_launchers_wayland_connection_survives_chromiums_pipe", slot, socket, false);
+        }
+    }
+
+    #[test]
+    fn socket_activation_keeps_its_descriptors() {
+        if is_app(true) {
+            return;
+        }
+        for (slot, socket) in [(3, "3"), (4, "4")] {
+            launch("pipe::tests::socket_activation_keeps_its_descriptors", slot, socket, true);
+        }
+    }
 }
