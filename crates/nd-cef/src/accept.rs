@@ -10,9 +10,11 @@ pub(crate) struct Accept {
 }
 
 impl Accept {
-    /// From Chromium's list of MIME types and extensions with a dot. It asks before it has looked up
-    /// the extensions of the types, so that is done here.
-    pub fn new(filters: impl IntoIterator<Item = String>) -> Self {
+    /// From Chromium's list of MIME types and extensions with a dot, and the list of `.a;.b` that goes with it,
+    /// each the extensions that it knows for the ones of the page. It names one of several types that it puts
+    /// together, so the extensions of the others are only in the second list. A type that it knows no extension
+    /// for is in neither, and its files are found under all files, as in Chrome.
+    pub fn new(filters: impl IntoIterator<Item = String>, extensions: impl IntoIterator<Item = String>) -> Self {
         let mut accept = Self::default();
         // Only Linux's dialog knows types. Elsewhere a type without extensions would hide its files.
         let knows_types = cfg!(target_os = "linux");
@@ -31,6 +33,9 @@ impl Accept {
                 accept.types.push(filter);
             }
         }
+        for extension in extensions.into_iter().flat_map(|all| all.split(';').map(str::to_owned).collect::<Vec<_>>()) {
+            accept.add(extension.trim().trim_start_matches('.').to_ascii_lowercase().as_str());
+        }
         accept
     }
 
@@ -46,7 +51,26 @@ mod tests {
     use super::*;
 
     fn accept(filters: &[&str]) -> Accept {
-        Accept::new(filters.iter().map(|f| f.to_string()))
+        Accept::new(filters.iter().map(|f| f.to_string()), [])
+    }
+
+    /// Of `text/csv,text/yaml` Chromium says the type of one and the extensions of the other.
+    #[test]
+    fn no_file_that_chromium_knows_the_extension_of_is_hidden() {
+        let both = |filters: &[&str], extensions: &[&str]| {
+            Accept::new(filters.iter().map(|f| f.to_string()), extensions.iter().map(|e| e.to_string()))
+        };
+        let found = both(&["text/yaml", ".txt"], &[".csv;.CSV2", ".txt"]);
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                (found.extensions, found.types),
+                (["txt", "csv", "csv2"].map(String::from).into(), vec!["text/yaml".into()])
+            );
+        } else {
+            assert_eq!(found, Accept::default());
+        }
+        assert_eq!(both(&["image/png", "*/*"], &[".png", ""]), Accept::default());
+        assert_eq!(both(&["application/pdf"], &[".pdf;.fdf"]).extensions, ["pdf", "fdf"]);
     }
 
     #[test]

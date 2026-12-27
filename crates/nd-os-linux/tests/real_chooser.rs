@@ -25,7 +25,7 @@ type Filters = Vec<(String, Vec<(u32, String)>)>;
 const PAGE: &str = r#"<!doctype html><meta charset=utf-8><title>Files</title>
 <input type=file style="position:fixed;inset:0;width:100%;height:100%">
 <script>
-const kinds = [".JpG", ".txt,application/pdf", "image/*", "image/png,*/*"];
+const kinds = [".JpG", ".txt,application/pdf", "image/*", "image/png,*/*", "text/csv,text/yaml", ".md,application/yaml"];
 let next = 0;
 document.querySelector("input").addEventListener("click", e => e.target.accept = kinds[next++ % kinds.length]);
 </script>"#;
@@ -103,6 +103,9 @@ fn real_page_says_which_files_its_chooser_shows_cef() {
         if one(&[picture])
             && one(&[(0, "*.[tT][xX][tT]"), (0, "*.[pP][dD][fF]"), (1, "application/pdf")])
             && asked.iter().any(|of| has(of, &[picture, (0, "*.[pP][nN][gG]"), (1, "image/*")]))
+            && one(&[(0, "*.[cC][sS][vV]"), (1, "text/yaml")])
+            // Chromium keeps to itself that it knows no extension for a type.
+            && one(&[(0, "*.[mM][dD]")])
             && asked.iter().any(every)
         {
             break;

@@ -136,7 +136,7 @@ mod tests {
             (FileDialogMode::SAVE, "/tmp/x/n.txt"),
         ] {
             let picked = picked.clone();
-            let accept = Accept::new([".txt".to_owned(), "application/pdf".to_owned()]);
+            let accept = Accept::new([".txt".to_owned(), "application/pdf".to_owned()], []);
             files(&page, mode, default.into(), accept, move |paths| {
                 assert_eq!(paths, Some(vec!["/tmp/a".into()]));
                 *picked.borrow_mut() += 1;
