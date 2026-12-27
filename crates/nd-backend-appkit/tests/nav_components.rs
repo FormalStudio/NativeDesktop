@@ -694,7 +694,7 @@ mod nav {
         let node = env.node("toasts");
         handle.root().update(&mut env.app, |this, cx| {
             this.toasts = vec![
-                toast("saved", "Saved").timeout(Duration::from_millis(300)),
+                toast("saved", "Saved").timeout(Duration::from_secs(2)),
                 toast("deleted", "Note deleted").action("Undo").persistent(),
             ];
             cx.notify();
@@ -716,8 +716,11 @@ mod nav {
                 &format!("bottom-centre on the system material ({frame:?} in {size:?}, {material})"),
             );
         }
-        // Its 300 ms run out.
-        for _ in 0..8 {
+        // `settle` takes up to 1.2 s, and the toast's time runs out after that.
+        for _ in 0..40 {
+            if !log.borrow().dismissed.is_empty() {
+                break;
+            }
             env.platform.pump(Duration::from_millis(100), Duration::from_millis(150));
         }
         env.settle();
