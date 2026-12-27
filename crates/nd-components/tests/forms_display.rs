@@ -455,16 +455,31 @@ fn button_group_keeps_its_buttons_in_order() {
 
 #[test]
 fn a_form_error_is_about_the_control_that_shows() {
+    fn check(view: fn(&Noted, &mut Context<Host<Noted>>) -> AnyElement) {
+        let mut rig = Rig::new(Noted::default(), view);
+        assert_eq!((rig.sem("first").invalid, rig.sem("second").invalid), (false, true));
+        rig.mutate(|s| s.error = true);
+        assert_eq!((rig.sem("first").invalid, rig.sem("second").invalid), (true, false));
+    }
+    fn field(s: &Noted, control: fn(&'static str, bool) -> AnyElement) -> AnyElement {
+        let controls = v_flex().child(control("first", s.error)).child(control("second", !s.error));
+        form_field("Name").error(Some("Missing")).control(controls).into_any_element()
+    }
+    check(|s, _| field(s, |id, shown| div().child(text_field(id)).when(!shown, |d| d.invisible()).into_any_element()));
+    check(|s, _| field(s, |id, shown| div().child(text_field(id)).when(!shown, |d| d.hidden()).into_any_element()));
+    check(|s, _| field(s, |id, shown| text_field(id).when(!shown, |f| f.invisible()).into_any_element()));
+    check(|s, _| field(s, |id, shown| text_field(id).when(!shown, |f| f.hidden()).into_any_element()));
+}
+
+#[test]
+fn a_secure_field_is_described_by_its_help_as_it_changes() {
     fn view(s: &Noted, _: &mut Context<Host<Noted>>) -> AnyElement {
-        let page = |shown: bool, field: &'static str| {
-            let page = div().child(text_field(field));
-            if shown { page } else { page.invisible() }
-        };
-        let pages = v_flex().child(page(s.error, "first")).child(page(!s.error, "second"));
-        form_field("Name").error(Some("Missing")).control(pages).into_any_element()
+        let control = secure_field("private").text("not for a screen reader");
+        form_field("Passphrase").help(if s.error { "Updated" } else { "Initial" }).control(control).into_any_element()
     }
     let mut rig = Rig::new(Noted::default(), view);
-    assert_eq!((rig.sem("first").invalid, rig.sem("second").invalid), (false, true));
+    assert_eq!(rig.sem("private").description.as_deref(), Some("Initial"));
     rig.mutate(|s| s.error = true);
-    assert_eq!((rig.sem("first").invalid, rig.sem("second").invalid), (true, false));
+    assert_eq!(rig.sem("private").description.as_deref(), Some("Updated"));
+    assert!(!rig.cx.semantic_tree().snapshot().contains("not for a screen reader"));
 }

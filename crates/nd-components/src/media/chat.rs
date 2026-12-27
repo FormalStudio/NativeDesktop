@@ -219,6 +219,10 @@ impl ChatBubbleProps {
 pub struct ChatBubbleKind;
 
 impl WidgetSemantics for ChatBubbleProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         let who = match self.side {
             BubbleSide::Sent => "Sent",
@@ -388,6 +392,10 @@ pub struct AvatarProps {
 pub struct AvatarKind;
 
 impl WidgetSemantics for AvatarProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         let names: Vec<&str> = self.people.iter().map(|p| p.name.as_ref()).collect();
         let name = match names.as_slice() {

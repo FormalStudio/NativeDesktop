@@ -94,7 +94,7 @@ use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
 
 use super::{
     display::{WaylandDisplay, refresh_interval_from_millihertz},
-    window::{UNUSED_SWAPCHAIN_LIFETIME, ImeInput, ResizeEdgeWaylandExt as _, WaylandWindowStatePtr, DecorationsSync},
+    window::{UNUSED_SWAPCHAIN_LIFETIME, ImeInput, ResizeEdgeWaylandExt as _, WaylandWindowStatePtr},
 };
 
 use crate::linux::{
@@ -2452,25 +2452,6 @@ impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
                 frame_callback_signal_at(callback_data)
             }));
         }
-    }
-}
-
-impl Dispatch<WlCallback, DecorationsSync> for WaylandClientStatePtr {
-    fn event(
-        state: &mut WaylandClientStatePtr,
-        _: &wl_callback::WlCallback,
-        _: wl_callback::Event,
-        DecorationsSync(surface_id): &DecorationsSync,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        let client = state.get_client();
-        let mut state = client.borrow_mut();
-        let Some(window) = get_window(&mut state, surface_id) else {
-            return;
-        };
-        drop(state);
-        window.decorations_round_trip_done();
     }
 }
 

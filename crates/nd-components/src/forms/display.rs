@@ -46,6 +46,10 @@ pub struct LabelProps {
 pub struct LabelKind;
 
 impl WidgetSemantics for LabelProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         Semantics::new(Role::Text, self.text.to_string()).enabled(self.enabled)
     }
@@ -152,6 +156,10 @@ pub struct LinkActivated {
 pub struct LinkKind;
 
 impl WidgetSemantics for LinkProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         let mut s = Semantics::new(Role::Link, self.title.to_string()).enabled(self.enabled);
         if let Some(url) = &self.url {
@@ -228,6 +236,10 @@ pub struct ProgressProps {
 pub struct ProgressKind;
 
 impl WidgetSemantics for ProgressProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         let name = self.label.clone().unwrap_or_default();
         let mut s = Semantics::new(Role::ProgressIndicator, name.to_string()).enabled(self.enabled);

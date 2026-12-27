@@ -1299,8 +1299,7 @@ impl Inner {
     /// The height of the title bar nd draws over the window's tree, 0 for none.
     fn title_bar_height(&self, id: WindowId, window: &gpui::Window) -> f32 {
         let Some(height) = self.hooks.title_bar(id, window) else { return 0. };
-        // The answer comes with the size the window had when it asked, which a header that came or
-        // went since is not in.
+        // The answer can take away again what the last mode asks for.
         if window.decorations_pending() {
             return self.header(id);
         }

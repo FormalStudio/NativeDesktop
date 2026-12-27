@@ -1006,7 +1006,7 @@ impl<'a> Build<'a> {
             return element;
         }
         let glides = !self.ghost && node.props.downcast_ref::<DivProps>().is_some_and(|d| d.glides);
-        let hidden = crate::gestures::invisible(node);
+        let hidden = crate::gestures::shows_nothing(node);
         let ring = (self.backend.laid.borrow().outlined == Some(id)).then(|| self.top().theme.accent);
         let tracked = Tracked {
             node: id,
@@ -1145,7 +1145,7 @@ impl<'a> Build<'a> {
                 } else {
                     crate::gestures::offset(element, gpui::point(px(x), px(y)))
                 };
-                if props.style.visibility == Some(gpui::Visibility::Hidden) {
+                if nd_ui::semantics::hides(&props.style) {
                     self.paints.borrow_mut().truncate(painted);
                     self.covers.borrow_mut().remove(&id);
                     return HiddenSubtree(element).into_any_element();

@@ -177,6 +177,10 @@ impl SeekBarProps {
 pub struct SeekBarKind;
 
 impl WidgetSemantics for SeekBarProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         let position = self.clock.now(self.duration);
         let value = match self.duration {

@@ -70,6 +70,10 @@ pub struct VideoFailed {
 pub struct VideoKind;
 
 impl WidgetSemantics for VideoProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         let name = self.alt.clone().unwrap_or_default();
         Semantics::new(Role::Image, name.to_string()).enabled(self.enabled)

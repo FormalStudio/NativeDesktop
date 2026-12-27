@@ -68,6 +68,10 @@ pub struct ImageZoomed {
 pub struct ImageViewKind;
 
 impl WidgetSemantics for ImageViewProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         Semantics::new(Role::Image, self.alt.clone().unwrap_or_default().to_string()).enabled(self.enabled)
     }

@@ -67,6 +67,10 @@ fn parse_number(value: &str) -> Option<f64> {
 }
 
 impl WidgetSemantics for SliderProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         let name = self.label.clone().unwrap_or_default();
         Semantics::new(Role::Slider, name.to_string()).value(number_text(self.value.into(), None)).enabled(self.enabled)
@@ -193,6 +197,10 @@ impl StepperProps {
 }
 
 impl WidgetSemantics for StepperProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     fn semantics(&self) -> Semantics {
         let name = self.label.clone().unwrap_or_default();
         Semantics::new(Role::Incrementor, name.to_string())

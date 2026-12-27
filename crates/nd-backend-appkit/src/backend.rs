@@ -29,7 +29,7 @@ use nd_theme::{NativeTheme, Scheme, Theme, ThemeRefinement, ThemeRegistry};
 use nd_ui::backend::{AvailableSpace, Backend, Constraint, NodeKind, Props, PropsPatch, SurfaceOp};
 use nd_ui::events::EventQueue;
 use nd_ui::overlay::Overlay;
-use nd_ui::semantics::{ControlNote, NoteTree, WidgetSemantics, invisible, note_on, noted_control, role_of};
+use nd_ui::semantics::{ControlNote, NoteTree, WidgetSemantics, note_on, noted_control, role_of, shows_nothing};
 use nd_ui::surface::NativeSurface;
 use nd_ui::{
     Button, ButtonProps, DivProps, OverlayProps, Role, RootProps, SurfaceProps, WindowControls, WindowControlsProps,
@@ -158,6 +158,19 @@ impl Native {
             Native::FormSection(..) | Native::FormRow(..) | Native::RowSlot(..) | Native::Expander(_) => None,
             Native::Overlay(_) => None,
             Native::Toolbar(_) | Native::SystemItem | Native::ToolbarTab(_) | Native::Inset(..) => None,
+        }
+    }
+
+    /// Hides a control whose own style does; the views nd draws take that with their look.
+    fn hide_control(&self, props: &Props) {
+        let kind = match self {
+            Native::Control(c) => NodeKind::Widget(c.kind),
+            Native::Button(_) => NodeKind::View,
+            _ => return,
+        };
+        let hidden = shows_nothing(kind, props);
+        if let Some(view) = self.view().filter(|view| view.isHidden() != hidden) {
+            view.setHidden(hidden);
         }
     }
 
@@ -299,7 +312,7 @@ impl NoteTree for State {
     }
 
     fn hidden(&self, node: NodeId) -> bool {
-        matches!(self.nodes.get(&node), Some(Native::Layer(view)) if view.isHidden())
+        self.nodes.get(&node).and_then(Native::view).is_some_and(|view| view.isHidden())
     }
 }
 
@@ -1500,6 +1513,7 @@ impl Backend for AppKitBackend {
                 state.cell_tags.insert(node, cell.0);
             }
         }
+        native.hide_control(p);
         state.nodes.insert(node, native);
         state.node_window.insert(node, window);
         state.set_note(node, note_of(p));
@@ -1533,7 +1547,7 @@ impl Backend for AppKitBackend {
         let wake = state.wake.clone();
         let expose = state.expose;
         state.set_note(node, note_of(&patch.new));
-        state.notes_dirty |= !state.notes.is_empty() && state.hidden(node) != invisible(&patch.new);
+        let was_hidden = state.hidden(node);
         if let Some(scope) = scope_of(&patch.new) {
             state.set_scope(node, Some(scope));
         } else if state.scopes.contains_key(&node) {
@@ -1727,6 +1741,8 @@ impl Backend for AppKitBackend {
                 old_view.removeFromSuperview();
             }
         }
+        state.native(node).hide_control(&patch.new);
+        state.notes_dirty |= !state.notes.is_empty() && state.hidden(node) != was_hidden;
         if let Some(window) = window {
             state.theme_dirty.insert(window);
         }

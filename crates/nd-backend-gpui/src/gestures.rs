@@ -119,21 +119,17 @@ pub(crate) fn scrolls_itself(node: &Node) -> bool {
     }
 }
 
-/// A `visibility: Hidden` view keeps its box but shows nothing, and an inert one (on its way
-/// out) still shows; nothing in either is hit.
+/// A hidden view shows nothing, and an inert one (on its way out) still shows; nothing in either
+/// is hit.
 pub(crate) fn hidden(node: &Node) -> bool {
-    invisible(node) || node.props.downcast_ref::<DivProps>().is_some_and(|d| d.inert)
-}
-
-pub(crate) fn invisible(node: &Node) -> bool {
-    nd_ui::semantics::invisible(&node.props)
+    shows_nothing(node) || node.props.downcast_ref::<DivProps>().is_some_and(|d| d.inert)
 }
 
 /// Whether nothing in `node`'s subtree is drawn, though it is built.
 pub(crate) fn shows_nothing(node: &Node) -> bool {
-    let style = node.props.downcast_ref::<DivProps>().map(|d| &d.style);
-    let style = style.or_else(|| Some(&node.props.downcast_ref::<nd_components::TitlebarProps>()?.style));
-    style.is_some_and(|s| s.visibility == Some(gpui::Visibility::Hidden) || s.display == Some(gpui::Display::None))
+    let titlebar = node.props.downcast_ref::<nd_components::TitlebarProps>();
+    nd_ui::semantics::shows_nothing(node.kind, &node.props)
+        || titlebar.is_some_and(|t| nd_ui::semantics::hides(&t.style))
 }
 
 pub(crate) fn in_hidden(nodes: &HashMap<NodeId, Node>, mut at: NodeId) -> bool {

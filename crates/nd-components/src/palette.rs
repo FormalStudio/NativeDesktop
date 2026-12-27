@@ -200,6 +200,10 @@ pub struct CommandPaletteKind;
 pub struct CommandPalette(NativeElement<CommandPaletteProps>);
 
 impl WidgetSemantics for CommandPaletteProps {
+    fn style(&self) -> Option<&StyleRefinement> {
+        Some(&self.style)
+    }
+
     /// A dialog named by its placeholder, holding the search box and then the rows as parts of
     /// its own. The box's value shows a completion the first row offers after a `|`
     /// (`tri|p to Lisbon`).
