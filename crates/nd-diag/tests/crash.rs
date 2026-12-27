@@ -488,7 +488,8 @@ mod gate_m1 {
                     continue;
                 };
                 let state = || fs::read_to_string(format!("/proc/{writer}/stat")).unwrap_or_default();
-                while has_begun && !is_begun(probe) && !state().is_empty() {}
+                let is_there = |probe: &Probe| if has_begun { is_begun(probe) } else { probe.stands_still() };
+                while !is_there(probe) && !state().is_empty() {}
                 // SAFETY: takes no pointer. The number was the writer's a moment ago.
                 unsafe { libc::kill(writer, libc::SIGSTOP) };
                 std::thread::sleep(Duration::from_millis(20));

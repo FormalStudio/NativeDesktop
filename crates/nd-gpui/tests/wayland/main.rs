@@ -18,7 +18,7 @@ use nd_gpui::gpui::{
     Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, WindowVisibility, div, px, rgb, size,
 };
 use nd_gpui::gpui_linux::{SurfaceRoleEvents, SurfaceRoleObject, surface_role};
-use wayland_client::Proxy as _;
+use wayland_client::{Connection, Proxy as _};
 
 const RED: [u8; 3] = [255, 0, 0];
 const GREEN: [u8; 3] = [0, 255, 0];
@@ -76,6 +76,9 @@ struct RoleLog {
     sizes: RefCell<Vec<Size<Pixels>>>,
     acked: RefCell<Vec<u32>>,
     destroyed: Cell<bool>,
+    connection: RefCell<Option<Connection>>,
+    /// Whether the test sends the first configure itself.
+    waits: Cell<bool>,
 }
 
 impl SurfaceRoleObject for Role {
@@ -93,14 +96,18 @@ impl SurfaceRoleObject for Role {
 }
 
 impl Role {
-    /// The window kind, which sends its first configure from inside the constructor.
+    /// The window kind, which sends its first configure from inside the constructor unless it waits.
     fn kind(&self, visibility: WindowVisibility) -> WindowKind {
         let role = self.clone();
         surface_role("test", move |context| {
             role.0.surface.set(context.surface.id().protocol_id());
             role.0.press_in_constructor.set(context.events.press_serial());
             context.events.visibility(visibility);
-            context.events.configure(7, Some(context.size));
+            let backend = context.surface.backend().upgrade().expect("the connection is there");
+            *role.0.connection.borrow_mut() = Some(Connection::from_backend(backend));
+            if !role.0.waits.get() {
+                context.events.configure(7, Some(context.size));
+            }
             *role.0.events.borrow_mut() = Some(context.events);
             Ok(Box::new(role.clone()))
         })
@@ -112,6 +119,14 @@ impl Role {
 
     fn surface(&self) -> u32 {
         self.0.surface.get()
+    }
+
+    /// Reads everything the compositor has sent, as an application does that looks at its own queue
+    /// first. GPUI's events are in GPUI's queue then, and nothing wakes it for them.
+    fn read_ahead(&self) {
+        struct Nothing;
+        let connection = self.0.connection.borrow().clone().expect("the constructor ran");
+        connection.new_event_queue::<Nothing>().roundtrip(&mut Nothing).expect("the compositor answers");
     }
 }
 
@@ -265,6 +280,74 @@ fn a_role_at_rest_follows_its_size_and_its_scale() {
         compositor.prefer_scale(scaled.surface(), 2);
         until(cx, "the new size", || shows(&compositor, sized.surface(), (340, 220), RED)).await;
         until(cx, "the new scale", || shows(&compositor, scaled.surface(), (620, 420), RED)).await;
+    });
+}
+
+#[test]
+fn a_roles_first_picture_has_the_scale_its_surface_was_told() {
+    app("a_roles_first_picture_has_the_scale_its_surface_was_told", async |compositor, cx| {
+        compositor.prefer_scale_of_new_surfaces(2);
+        sleep(cx, Duration::from_millis(50)).await;
+        let role = Role::default();
+        role.0.waits.set(true);
+        open(cx, role.kind(WindowVisibility::Visible), size(px(300.), px(200.)));
+        role.read_ahead();
+        role.events().configure(7, Some(size(px(300.), px(200.))));
+        until(cx, "the first picture", || compositor.surface(role.surface()).first.is_some()).await;
+        assert_eq!(compositor.surface(role.surface()).first, Some((600, 400)));
+        assert_eq!(*role.0.acked.borrow(), [7]);
+    });
+}
+
+#[test]
+fn a_role_hears_of_each_configure_before_its_first_picture() {
+    app("a_role_hears_of_each_configure_before_its_first_picture", async |compositor, cx| {
+        let role = Role::default();
+        let window = open(cx, role.kind(WindowVisibility::Visible), size(px(300.), px(200.)));
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let hears = heard.clone();
+        window
+            .update(cx, |_, window, _| window.on_configure(move |configure| hears.borrow_mut().push(configure.serial)))
+            .expect("the window is open");
+        role.events().configure(8, Some(size(px(340.), px(220.))));
+        until(cx, "the last size", || shows(&compositor, role.surface(), (340, 220), RED)).await;
+        assert_eq!((&*role.0.acked.borrow(), &*heard.borrow()), (&vec![7, 8], &vec![7, 8]));
+    });
+}
+
+#[test]
+fn a_resize_before_a_roles_first_picture_stays() {
+    app("a_resize_before_a_roles_first_picture_stays", async |compositor, cx| {
+        let role = Role::default();
+        let window = open(cx, role.kind(WindowVisibility::Visible), size(px(300.), px(200.)));
+        let asked = Rc::new(Cell::new(None));
+        let hears = asked.clone();
+        window
+            .update(cx, |_, window, _| {
+                window.on_configure(move |configure| hears.set(configure.size));
+                window.resize(size(px(320.), px(210.)));
+            })
+            .expect("the window is open");
+        until(cx, "the first picture", || compositor.surface(role.surface()).first.is_some()).await;
+        assert_eq!(compositor.surface(role.surface()).first, Some((320, 210)));
+        assert_eq!(asked.get(), Some(size(px(300.), px(200.))), "it is told what the compositor asked for");
+        sleep(cx, Duration::from_millis(200)).await;
+        assert!(shows(&compositor, role.surface(), (320, 210), RED), "the older configure has the last word");
+    });
+}
+
+#[test]
+fn a_role_that_is_hidden_right_after_its_first_configure_stays_hidden() {
+    app("a_role_that_is_hidden_right_after_its_first_configure_stays_hidden", async |compositor, cx| {
+        let role = Role::default();
+        let window = open(cx, role.kind(WindowVisibility::Visible), size(px(300.), px(200.)));
+        role.events().visibility(WindowVisibility::Hidden);
+        until(cx, "the configure is answered", || *role.0.acked.borrow() == [7]).await;
+        sleep(cx, Duration::from_millis(200)).await;
+        let pictures = compositor.surface(role.surface()).pictures;
+        fill(cx, window, 0x00ff00);
+        sleep(cx, Duration::from_millis(300)).await;
+        assert_eq!(compositor.surface(role.surface()).pictures, pictures, "it drew while hidden");
     });
 }
 

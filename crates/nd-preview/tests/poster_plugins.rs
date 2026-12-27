@@ -19,14 +19,23 @@ fn a_poster_takes_the_apps_plugins_and_leaves_the_users_registry_alone() {
         .args(line.split(' '))
         .arg(format!("location={}", at("a.avi").display()))
         .status();
-    let folders = ["/usr/lib/gstreamer-1.0", "/usr/lib/x86_64-linux-gnu/gstreamer-1.0", "/usr/lib64/gstreamer-1.0"];
-    let folder = folders.into_iter().find(|folder| Path::new(folder).is_dir());
-    let Some(folder) = folder.filter(|_| made.is_ok_and(|made| made.success())) else {
+    // The plugins that match the gst-launch on the path: a Nix shell names its own in the variable, and
+    // the system's would be of another GStreamer.
+    let named = std::env::var_os("GST_PLUGIN_SYSTEM_PATH_1_0");
+    let named: Vec<_> = named.iter().flat_map(std::env::split_paths).filter(|folder| folder.is_dir()).collect();
+    let system = ["/usr/lib/gstreamer-1.0", "/usr/lib/x86_64-linux-gnu/gstreamer-1.0", "/usr/lib64/gstreamer-1.0"];
+    let system = system.into_iter().map(Path::new).find(|folder| folder.is_dir());
+    let folders = if named.is_empty() { system.into_iter().map(Path::to_path_buf).collect() } else { named };
+    if folders.is_empty() || !made.is_ok_and(|made| made.success()) {
         eprintln!("no GStreamer here");
         return;
-    };
+    }
     // The same plugins in a place that only the variable tells of.
-    std::os::unix::fs::symlink(folder, at("plugins")).unwrap();
+    std::fs::create_dir(at("plugins")).unwrap();
+    for plugin in folders.iter().flat_map(|folder| std::fs::read_dir(folder).unwrap()) {
+        let plugin = plugin.unwrap();
+        let _ = std::os::unix::fs::symlink(plugin.path(), at("plugins").join(plugin.file_name()));
+    }
     std::fs::write(at("user.bin"), "the user's").unwrap();
     // SAFETY: no other thread runs yet.
     unsafe {

@@ -14,7 +14,7 @@
       ];
       forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      # Libraries GPUI loads with dlopen on Linux.
+      # Libraries GPUI and nd load with dlopen on Linux.
       runtimeLibs =
         pkgs:
         nixpkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (
@@ -35,6 +35,8 @@
             openssl
             libgbm
             libglvnd
+            # nd-preview lists archives with it.
+            libarchive
           ]
         );
 
@@ -116,6 +118,9 @@
                 # `nd publish` and its gate_m10 test run rsync, which the runner's copy fails the
                 # same way.
                 rsync
+                # The crash and helper tests list processes with ps, which the runner's copy fails
+                # the same way.
+                procps
                 pkg-config
                 clang
                 mold
@@ -209,6 +214,8 @@
                 ];
               }
             }"
+            # nd-icons takes GNOME's symbolic icons from the icon theme, which a CI runner lacks.
+            export XDG_DATA_DIRS="${pkgs.adwaita-icon-theme}/share:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
             # Scoped to the host triple: a plain RUSTFLAGS reaches the wasm32 link too, where rust-lld
             # rejects -fuse-ld=mold.
             export ${hostRustflags}="''${${hostRustflags}:+''$${hostRustflags} }-C link-arg=-fuse-ld=mold"
