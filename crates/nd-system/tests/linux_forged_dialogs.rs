@@ -75,8 +75,15 @@ fn only_the_user_says_which_files_an_app_gets() {
     };
     zenity_says("echo /tmp/zenity");
     let path = format!("{}:{}", dir.path().display(), std::env::var("PATH").unwrap());
+    // What the system knows of types, which zenity does not.
+    let names = dir.path().join("mime");
+    std::fs::create_dir(&names).unwrap();
+    std::fs::write(names.join("globs2"), "50:image/vnd.microsoft.icon:*.ico\n50:application/pdf:*.pdf\n").unwrap();
+    std::fs::write(names.join("aliases"), "image/x-icon image/vnd.microsoft.icon\n").unwrap();
     // SAFETY: the bus's thread reads no environment, and no other runs yet.
     unsafe {
+        std::env::set_var("XDG_DATA_HOME", dir.path());
+        std::env::set_var("XDG_DATA_DIRS", dir.path());
         std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address);
         std::env::set_var("PATH", path);
     }
@@ -98,7 +105,7 @@ fn only_the_user_says_which_files_an_app_gets() {
     assert_eq!(bytes(&sent, "current_folder"), b"/tmp/x y\0");
     let filters: Filters = sent["filters"].try_clone().unwrap().try_into().unwrap();
     let globs = |all: &[&str]| all.iter().map(|glob| (0, glob.to_string())).collect::<Vec<_>>();
-    let mut pictures = globs(&["*.png", "*.PNG", "*.jpg", "*.JPG"]);
+    let mut pictures = globs(&["*.[pP][nN][gG]", "*.[jJ][pP][gG]"]);
     pictures.push((1, "image/*".into()));
     let pdf = vec![(1, "application/pdf".into())];
     assert_eq!(filters, [("Pictures".into(), pictures), ("PDF".into(), pdf), ("All".into(), globs(&["*"]))]);
@@ -140,10 +147,19 @@ fn only_the_user_says_which_files_an_app_gets() {
         "--multiple",
         "--title=Pick",
         "--filename=/tmp/x y/",
-        "--file-filter=Pictures | *.png *.PNG *.jpg *.JPG",
+        "--file-filter=Pictures | *.[pP][nN][gG] *.[jJ][pP][gG] *.[iI][cC][oO]",
+        "--file-filter=PDF | *.[pP][dD][fF]",
         "--file-filter=All | *",
     ];
     assert_eq!(ran_with(), expected);
+    // It would hide the files of a type that nobody knows a name of.
+    let mut unknown = OpenOptions::file();
+    unknown.filters.push(FileFilter::new("Some", &["txt"]).types(["application/x-of-nobody", "image/x-icon"]));
+    open(unknown.clone().filter("All", &["*"])).unwrap();
+    assert!(!ran_with().iter().any(|arg| arg.starts_with("--file-filter")), "{:?}", ran_with());
+    unknown.filters[0].types.remove(0);
+    open(unknown).unwrap();
+    assert_eq!(ran_with().last().unwrap(), "--file-filter=Some | *.[tT][xX][tT] *.[iI][cC][oO]");
     zenity_says("echo /tmp/n.txt");
     assert_eq!(save(saves).unwrap(), Some("/tmp/n.txt".into()));
     let saved = ran_with();

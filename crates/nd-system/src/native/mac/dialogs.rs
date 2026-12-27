@@ -6,10 +6,8 @@ use std::cell::Cell;
 use std::path::PathBuf;
 
 use block2::RcBlock;
-use objc2::msg_send;
-use objc2::rc::Retained;
 use objc2_app_kit::{NSAlert, NSAlertStyle, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSSavePanel};
-use objc2_foundation::{MainThreadMarker, NSArray, NSString, NSURL};
+use objc2_foundation::{MainThreadMarker, NSString, NSURL};
 
 use super::file_url;
 use crate::backend::Reply;
@@ -27,14 +25,7 @@ fn configure(panel: &NSSavePanel, title: Option<&str>, directory: Option<&std::p
     if let Some(dir) = directory {
         panel.setDirectoryURL(Some(&file_url(dir)));
     }
-    let extensions: Vec<Retained<NSString>> =
-        filters.iter().flat_map(|f| &f.extensions).map(|e| NSString::from_str(e)).collect();
-    let is_every_file = filters.iter().flat_map(|f| &f.extensions).any(|e| matches!(e.as_str(), "" | "*"));
-    if !extensions.is_empty() && !is_every_file {
-        let array = NSArray::from_retained_slice(&extensions);
-        // `allowedContentTypes` takes UTTypes, which an extension list does not name.
-        let _: () = unsafe { msg_send![panel, setAllowedFileTypes: &*array] };
-    }
+    super::file_types::offer(panel, filters);
 }
 
 /// Wraps a one-shot reply in the `Fn` a completion block must be.
@@ -55,6 +46,7 @@ pub fn open(mtm: MainThreadMarker, options: OpenOptions, reply: Reply<Option<Vec
     panel.setCanCreateDirectories(folders);
     panel.setAllowsMultipleSelection(options.multiple);
     configure(&panel, options.title.as_deref(), options.directory.as_deref(), &options.filters);
+    panel.setAccessoryViewDisclosed(true);
     let read = panel.clone();
     let block = once(reply, move |code| {
         (code == NSModalResponseOK).then(|| read.URLs().iter().filter_map(|u| path_of(&u)).collect::<Vec<_>>())

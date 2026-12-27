@@ -14,17 +14,21 @@ pub struct FileFilter {
     pub name: String,
     /// Extensions without the dot.
     pub extensions: Vec<String>,
-    /// MIME types, such as `application/pdf` or `image/*`, whose files are allowed too. Only Linux's
-    /// desktop portal knows them.
+    /// MIME types, such as `application/pdf` or `image/*`, whose files are allowed too. Linux's desktop
+    /// portal knows them, and zenity gets the names that the system has for them, or no filters at all if
+    /// it has none for one. macOS and Windows leave them out.
     #[serde(default)]
     pub types: Vec<String>,
 }
 
 impl FileFilter {
+    /// The files with one of `extensions`, without the dot. `*` is every file, and none at all leaves it to
+    /// the [`types`](Self::types).
     pub fn new(name: impl Into<String>, extensions: &[&str]) -> Self {
         Self { name: name.into(), extensions: extensions.iter().map(|e| (*e).into()).collect(), types: Vec::new() }
     }
 
+    /// Puts these MIME types in place of the ones it had.
     pub fn types(mut self, types: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.types = types.into_iter().map(Into::into).collect();
         self
@@ -89,8 +93,7 @@ pub struct SaveOptions {
     pub directory: Option<PathBuf>,
     pub file_name: Option<String>,
     pub filters: Vec<FileFilter>,
-    /// The window it opens over, as Linux's desktop portal names one: `wayland:` or `x11:` and a
-    /// handle. Other systems, and the dialog where there is no portal, leave it out.
+    /// The window it opens over, named as in [`OpenOptions::parent`].
     #[serde(default)]
     pub parent: Option<String>,
 }

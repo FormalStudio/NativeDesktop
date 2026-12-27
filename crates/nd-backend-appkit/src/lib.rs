@@ -17,7 +17,6 @@ mod drag_preview;
 mod edge;
 mod emoji;
 mod events;
-pub mod file_types;
 mod form;
 mod forms;
 mod frame_clock;

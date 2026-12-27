@@ -1,6 +1,7 @@
 //! File dialogs: the desktop portal's, or zenity's where no portal has one.
 
-use std::collections::HashMap;
+use std::cell::LazyCell;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::PathBuf;
@@ -12,6 +13,7 @@ use nd_dbus::RequestToken;
 use percent_encoding::percent_decode_str;
 use zbus::zvariant::Value;
 
+use super::mime::Names;
 use crate::backend::Reply;
 use crate::{Error, FileFilter, OpenOptions, PickKind, Result, SaveOptions};
 
@@ -123,10 +125,7 @@ impl Dialog {
         if !start.is_empty() {
             command.arg([OsStr::new("--filename="), &start].into_iter().collect::<OsString>());
         }
-        for filter in self.filters.iter().filter(|f| !f.extensions.is_empty()) {
-            let globs: Vec<String> = globs(filter).collect();
-            command.arg(format!("--file-filter={} | {}", filter.name, globs.join(" ")));
-        }
+        command.args(zenity_filters(&self.filters));
         let done = command.stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
         let said = String::from_utf8_lossy(&done.stderr);
         match done.status.code() {
@@ -154,16 +153,43 @@ fn zenity_paths(mut printed: &[u8]) -> Vec<PathBuf> {
     paths
 }
 
-/// GTK compares the case too, and a camera writes `.JPG`.
 fn globs(filter: &FileFilter) -> impl Iterator<Item = String> {
-    filter.extensions.iter().flat_map(|extension| {
-        if matches!(extension.as_str(), "" | "*") {
-            return vec!["*".into()];
-        }
-        let mut all = vec![extension.to_ascii_lowercase(), extension.clone(), extension.to_ascii_uppercase()];
-        all.dedup();
-        all.iter().map(|e| format!("*.{e}")).collect()
+    filter.extensions.iter().map(|extension| match extension.as_str() {
+        "" | "*" => "*".into(),
+        extension => in_any_case(&format!("*.{extension}")),
     })
+}
+
+/// GTK compares the case too, and a camera writes `.JPG`.
+fn in_any_case(glob: &str) -> String {
+    let mut any = String::new();
+    let mut is_in_set = false;
+    for c in glob.chars() {
+        is_in_set = if is_in_set { c != ']' } else { c == '[' };
+        let (lower, upper) = (c.to_ascii_lowercase(), c.to_ascii_uppercase());
+        if is_in_set || lower == upper { any.push(c) } else { any.extend(['[', lower, upper, ']']) }
+    }
+    any
+}
+
+/// The filters for zenity, which knows no types. There are none if it could not show all files of one.
+fn zenity_filters(filters: &[FileFilter]) -> Vec<String> {
+    let names = LazyCell::new(Names::read);
+    let filters = filters.iter().filter(|f| !f.extensions.is_empty() || !f.types.is_empty());
+    let all: Option<Vec<String>> = filters
+        .map(|filter| {
+            let mut all: Vec<String> = globs(filter).collect();
+            for kind in &filter.types {
+                let mut of_kind = names.of(kind).map(in_any_case).peekable();
+                of_kind.peek()?;
+                all.extend(of_kind);
+            }
+            let mut seen = HashSet::new();
+            all.retain(|glob| seen.insert(glob.clone()));
+            Some(format!("--file-filter={} | {}", filter.name, all.join(" ")))
+        })
+        .collect();
+    all.unwrap_or_default()
 }
 
 /// The path of a `file:` URI on this machine.

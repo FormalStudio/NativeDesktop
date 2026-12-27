@@ -39,7 +39,9 @@ and the one it moves to.
 - The file chooser of a web page in Chromium shows the files that the page asks for (`accept`), with
   "All Files" beside them. `OpenDialog::types` and `or_all_files` do the same for an app's own dialog,
   and `nd_system::FileFilter` has `types` and a `new`. On Linux an extension also finds files that have
-  it in the other case. On Windows file dialogs open over the window they belong to.
+  it in upper or mixed case. On macOS the dialogs of `nd_system` and the GPUI backend have a menu to pick
+  one of several filters. On Windows file dialogs open over the window they belong to.
+- `on_favicon_changed` hears the icons that Chromium finds for a page. The list always came in empty.
 - On Linux, notifications, live activities, print and file dialogs, a web page's file choosers, and
   dropped files take a D-Bus answer only from the program the app asked. Another program on the
   session bus could answer in its place: click a notification, confirm a print dialog, or say which

@@ -17,6 +17,7 @@ use nd_components::{
     MenuButtonFace, MenuItem, MenuKind, MenuRole, OpenDialog, SaveDialog,
 };
 use nd_core::{NodeId, WindowId};
+use nd_system::FileFilter;
 use nd_ui::{Action, App, KeyBinding};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
@@ -669,7 +670,10 @@ impl ChromeServices for AppKitChrome {
             &dialog.extensions,
         );
         if dialog.offers_all_files {
-            crate::file_types::offer(&panel, &dialog.extensions.iter().map(|e| e.as_ref()).collect::<Vec<_>>());
+            let extensions: Vec<&str> = dialog.extensions.iter().map(|e| e.as_ref()).collect();
+            let filters = [FileFilter::new("Supported Files", &extensions), FileFilter::new("All Files", &["*"])];
+            nd_system::offer_file_types(&panel, &filters);
+            panel.setAccessoryViewDisclosed(true);
         }
         let parent = ns_window(&self.backend, window);
         let read = panel.clone();

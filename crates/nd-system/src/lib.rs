@@ -34,6 +34,8 @@ pub use native::decode_image;
 #[doc(hidden)]
 #[cfg(target_os = "linux")]
 pub use native::file_preview;
+#[cfg(target_os = "macos")]
+pub use native::offer_file_types;
 #[doc(hidden)]
 #[cfg(target_os = "macos")]
 pub use native::probe;

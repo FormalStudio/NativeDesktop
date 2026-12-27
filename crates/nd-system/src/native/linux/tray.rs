@@ -60,7 +60,7 @@ struct Found {
 
 /// The data directories icons are looked up in: the app's own `share` beside its `bin` (a nix
 /// store path or an install prefix), then the XDG ones.
-fn data_dirs() -> Vec<PathBuf> {
+pub(super) fn data_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(prefix) = std::env::current_exe().ok().and_then(|e| e.parent()?.parent().map(Path::to_path_buf)) {
         dirs.push(prefix.join("share"));

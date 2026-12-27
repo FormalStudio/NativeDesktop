@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use block2::RcBlock;
 use cef::FileDialogMode;
-use nd_backend_appkit::file_types;
+use nd_system::FileFilter;
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_app_kit::{
@@ -82,7 +82,10 @@ pub(crate) fn files(
         panel.setCanChooseDirectories(mode == FileDialogMode::OPEN_FOLDER);
         panel.setAllowsMultipleSelection(mode == FileDialogMode::OPEN_MULTIPLE);
         if mode != FileDialogMode::OPEN_FOLDER {
-            file_types::offer(&panel, &accept.extensions.iter().map(String::as_str).collect::<Vec<_>>());
+            let extensions: Vec<&str> = accept.extensions.iter().map(String::as_str).collect();
+            let filters = [FileFilter::new("Supported Files", &extensions), FileFilter::new("All Files", &["*"])];
+            nd_system::offer_file_types(&panel, &filters);
+            panel.setAccessoryViewDisclosed(true);
         }
         Retained::into_super(panel)
     };

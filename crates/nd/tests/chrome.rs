@@ -45,6 +45,33 @@ mod chrome {
 
     actions!(chrome_test, [NewThing]);
 
+    /// The menu of `panel` goes from the files that were asked for to every file, and back.
+    fn file_type_menu(c: &mut Checks, what: &str, panel: Option<&NSOpenPanel>) {
+        let view = panel.and_then(|panel| panel.accessoryView());
+        let menu = view.as_ref().and_then(|view| view.subviews().firstObject()?.downcast::<NSPopUpButton>().ok());
+        c.check(menu.is_some(), &format!("{what} has a menu of file types"));
+        let (Some(panel), Some(view), Some(menu)) = (panel, view, menu) else { return };
+        let (outer, inner) = (view.bounds().size, menu.frame());
+        c.check(
+            inner.origin.y > 0. && inner.size.height > 0. && inner.origin.y + inner.size.height < outer.height,
+            &format!("{what} has space around its menu ({inner:?} in {outer:?})"),
+        );
+        let allowed = || -> Option<Vec<String>> {
+            let types: Option<Retained<NSArray<NSString>>> = unsafe { msg_send![panel, allowedFileTypes] };
+            types.map(|types| types.iter().map(|t| t.to_string()).collect())
+        };
+        let pick = |index| {
+            menu.selectItemAtIndex(index);
+            // SAFETY: the menu's own action and target.
+            unsafe { menu.sendAction_to(menu.action(), menu.target().as_deref()) };
+            allowed()
+        };
+        let first = Some(vec!["txt".to_owned(), "gz".to_owned()]);
+        c.check(allowed() == first, &format!("{what} shows the files that were asked for first"));
+        c.check(pick(1).is_none_or(|types| types.is_empty()), &format!("All Files in {what} allows every file"));
+        c.check(pick(0) == first, &format!("Supported Files in {what} allows only those again"));
+    }
+
     struct Shell {
         folder: SharedString,
     }
@@ -322,36 +349,33 @@ mod chrome {
         pump(&host, Duration::from_millis(300));
         c.check(picked.borrow().is_none(), "a cancelled picker answers None");
 
-        // Its menu goes from the files that were asked for to every file, and back.
         let asks = OpenDialog::file().extensions(["txt", "tar.gz"]).or_all_files();
         host.update(|cx| nd::chrome::open_dialog(cx, main.id(), asks, |_, _| {}));
         pump(&host, Duration::from_millis(600));
         let sheet = window.attachedSheet();
         let panel = sheet.as_ref().and_then(|sheet| sheet.downcast_ref::<NSOpenPanel>());
-        let menu = panel.and_then(|panel| panel.accessoryView()).and_then(|view| view.subviews().firstObject());
-        let menu = menu.and_then(|menu| menu.downcast::<NSPopUpButton>().ok());
-        c.check(menu.is_some(), "a picker with or_all_files() has a menu of file types");
-        if let (Some(panel), Some(menu)) = (panel, menu) {
-            let allowed = || -> Option<Vec<String>> {
-                let types: Option<Retained<NSArray<NSString>>> = unsafe { msg_send![panel, allowedFileTypes] };
-                types.map(|types| types.iter().map(|t| t.to_string()).collect())
-            };
-            let pick = |index| {
-                menu.selectItemAtIndex(index);
-                // SAFETY: the menu's own action and target.
-                unsafe { menu.sendAction_to(menu.action(), menu.target().as_deref()) };
-                allowed()
-            };
-            let first = Some(vec!["txt".to_owned(), "gz".to_owned()]);
-            c.check(allowed() == first, "a picker shows the files that were asked for first");
-            c.check(pick(1).is_none_or(|types| types.is_empty()), "All Files allows every file");
-            c.check(pick(0) == first, "Supported Files allows only those again");
+        file_type_menu(&mut c, "a picker with or_all_files()", panel);
+        if let Some(panel) = panel {
             shot(panel, "chrome-file-types");
         }
         if let Some(sheet) = sheet {
             window.endSheet_returnCode(&sheet, 0);
         }
         pump(&host, Duration::from_millis(300));
+
+        // The dialogs of the GPUI backend have the same menu, on a panel of their own.
+        let asks = nd::system::OpenOptions::file().filter("Supported Files", &["txt", "tar.gz"]);
+        let picked = nd::system::system().dialogs().open(asks.filter("All Files", &["*"]));
+        pump(&host, Duration::from_millis(600));
+        let windows = NSApplication::sharedApplication(mtm).windows();
+        let panel = windows.iter().filter_map(|w| w.downcast::<NSOpenPanel>().ok()).find(|panel| panel.isVisible());
+        file_type_menu(&mut c, "the panel of nd-system", panel.as_deref());
+        if let Some(panel) = panel {
+            // SAFETY: an action of the panel, which takes any sender.
+            unsafe { panel.cancel(None) };
+        }
+        pump(&host, Duration::from_millis(300));
+        drop(picked);
 
         // A sheet holding an nd view.
         let sheet = host.update(|cx| {

@@ -9,6 +9,7 @@ mod audio;
 mod dialogs;
 pub mod file_preview;
 pub(super) mod images;
+mod mime;
 mod mpris;
 mod notifications;
 mod tray;

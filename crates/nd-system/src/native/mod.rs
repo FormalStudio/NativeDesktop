@@ -31,6 +31,9 @@ pub fn decode_image(_bytes: &[u8], _most: u64) -> Result<crate::DecodedImage, St
     Err("a page decodes no images of its own".to_owned())
 }
 
+#[cfg(target_os = "macos")]
+pub use mac::file_types::offer as offer_file_types;
+
 /// Native state read back for tier 2 tests.
 #[doc(hidden)]
 #[cfg(target_os = "macos")]

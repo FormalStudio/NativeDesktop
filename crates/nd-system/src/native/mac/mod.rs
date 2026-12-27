@@ -6,6 +6,7 @@
 mod audio;
 mod dialogs;
 mod events;
+pub(super) mod file_types;
 pub(super) mod images;
 mod media;
 mod notify;

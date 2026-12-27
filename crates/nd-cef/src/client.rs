@@ -554,7 +554,7 @@ wrap_display_handler! {
         }
 
         fn on_favicon_urlchange(&self, browser: Option<&mut Browser>, icon_urls: Option<&mut CefStringList>) {
-            let urls: Vec<String> = icon_urls.map(|l| l.clone().into_iter().collect()).unwrap_or_default();
+            let urls = strings(icon_urls);
             own(self.id, browser.as_deref(), |p| p.favicon(urls));
         }
 
@@ -739,7 +739,7 @@ wrap_dialog_handler! {
         ) -> c_int {
             let Some(callback) = callback else { return 0 };
             let default = default_file_path.map(|p| p.to_string()).unwrap_or_default();
-            let accept = crate::accept::Accept::new(accept_filters.map(|l| l.clone()).into_iter().flatten());
+            let accept = crate::accept::Accept::new(strings(accept_filters));
             let callback = callback.clone();
             with(self.id, |p| p.file_dialog(mode, default, accept, callback)) as c_int
         }
@@ -966,10 +966,25 @@ wrap_keyboard_handler! {
     }
 }
 
+/// What is in a list that Chromium lends for the length of a call. A clone of such a list reads as empty.
+fn strings(list: Option<&mut CefStringList>) -> Vec<String> {
+    list.map(std::mem::take).into_iter().flatten().collect()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn app_schemes_are_standard_cors_and_fetch() {
         assert_eq!(super::SCHEME_OPTIONS, 1 | 16 | 64);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_list_that_chromium_lends_is_read() {
+        let mut list = cef::CefStringList::new();
+        assert!(list.append(".txt") && list.append("application/pdf"));
+        let lent: *mut _ = (&mut list).into();
+        assert_eq!(super::strings(Some(&mut cef::CefStringList::from(lent))), [".txt", "application/pdf"]);
+        assert!(super::strings(None).is_empty());
     }
 }
