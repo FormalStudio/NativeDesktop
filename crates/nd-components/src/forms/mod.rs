@@ -29,7 +29,7 @@ pub use display::{
     ProgressProps, ProgressStyle, TextStyle, label, link, progress, spinner,
 };
 pub(crate) use edits::next_number;
-pub use edits::{Change, EditNumber, Edits, FieldText, Given, Rebased};
+pub use edits::{Change, EditNumber, Edits, FieldText, Given, Shown, caret_after};
 pub use rows::{
     ButtonGroup, Clamp, FormField, RowActivated, SheetLayout, SwitchRow, button_group, clamp, form_field,
     navigation_row, row, settings_group, sheet_layout, switch_row,

@@ -197,6 +197,14 @@ impl TextFieldState {
         self.changed(cx);
     }
 
+    /// Takes the text the user submitted ([`FieldText::submit`]), and leaves what was typed since.
+    pub fn submit(&mut self, submitted: &TextSubmitted, cx: &mut Context<Self>) -> Result<SharedString, Unsent> {
+        let text = self.text.submit(submitted)?;
+        self.last_event = Some(TextEvent::Replaced);
+        self.changed(cx);
+        Ok(text)
+    }
+
     fn changed(&self, cx: &mut Context<Self>) {
         cx.notify();
         for viewer in self.viewers.clone() {

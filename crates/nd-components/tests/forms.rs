@@ -374,6 +374,19 @@ fn set_text_records_replaced_and_reaches_the_field() {
     assert_eq!(rig.sem("find").value.as_deref(), Some(""));
 }
 
+#[test]
+fn a_bound_text_that_was_submitted_can_be_taken() {
+    let mut rig = bound_rig(TextFieldState::default());
+    rig.emit("find", TextChanged::new("draft"));
+    let submitted = TextSubmitted::new("draft");
+    let state = rig.state().clone();
+    let taken = state.update(&mut rig.cx, |state, cx| state.submit(&submitted, cx));
+    rig.cx.run_until_idle();
+    assert_eq!(taken.as_deref(), Ok("draft"));
+    assert_eq!(state.read(&rig.cx).last_event(), Some(TextEvent::Replaced));
+    assert_eq!(rig.sem("find").value.as_deref(), Some(""));
+}
+
 #[derive(Default)]
 struct Toggles {
     remember: bool,

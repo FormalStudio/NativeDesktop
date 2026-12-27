@@ -31,6 +31,8 @@ struct Texts {
     late: FieldText,
     /// The edits of `late` the app has not answered.
     owed: VecDeque<TextChanged>,
+    /// The last submit of `late`.
+    sent: Option<TextSubmitted>,
     digits: FieldText,
     pass: SharedString,
     icons: Vec<IconEdge>,
@@ -74,7 +76,8 @@ impl Render for Texts {
             .child(
                 text_field("late")
                     .text(self.late.clone())
-                    .on_change(cx.listener(|this, e: &TextChanged, _, _| this.owed.push_back(e.clone()))),
+                    .on_change(cx.listener(|this, e: &TextChanged, _, _| this.owed.push_back(e.clone())))
+                    .on_submit(cx.listener(|this, e: &TextSubmitted, _, _| this.sent = Some(e.clone()))),
             )
             .child(text_field("digits").text(self.digits.clone()).on_change(cx.listener(
                 |this, e: &TextChanged, _, cx| {
@@ -161,6 +164,7 @@ pub fn run(rig: &Rig, c: &mut Checks) {
             upper_changes: 0,
             late: "".into(),
             owed: Default::default(),
+            sent: None,
             digits: "".into(),
             pass: SharedString::default(),
             icons: Vec::new(),
@@ -349,38 +353,55 @@ pub fn run(rig: &Rig, c: &mut Checks) {
         c.check(shown() == text, &format!("typed {typed}, answered {answers}: {}", shown()));
     }
     hears(usize::MAX);
+    let sends = || {
+        rig.app.borrow_mut().submit_id(id, "late");
+        rig.pump();
+    };
+    let takes = |text: &str| {
+        app(&|v| {
+            let sent = v.sent.take().expect("the submit");
+            assert_eq!(v.late.submit(&sent).as_deref(), Ok(text));
+        });
+    };
+    sends();
     insert(&editor, "yo");
     rig.pump();
-    app(&|v| v.late.set(""));
-    c.check(shown() == "yo", &format!("emptied late, what was typed since stays ({})", shown()));
+    takes("abcd");
+    c.check(shown() == "yo", &format!("sent late, what was typed since stays ({})", shown()));
     c.check(rig.read(&w, |v| v.owed.back().is_some_and(|e| e.text == "yo")), "and the app hears it");
     hears(usize::MAX);
     c.check(rig.read(&w, |v| v.late == "yo") && shown() == "yo", "and both end with it");
 
-    // It clears what was sent once text was typed on both sides, and the caret stays where it was.
+    // It takes what was sent once text was typed on both sides, and the caret stays where it was.
+    sends();
     insert(&editor, "x");
     editor.setSelectedRange(NSRange::new(0, 0));
     insert(&editor, "y\u{1f600}");
     rig.pump();
-    app(&|v| v.late.set(""));
+    takes("yo");
     c.check(shown() == "y\u{1f600}x", &format!("typed on both sides of a text that went ({})", shown()));
     let caret = editor.selectedRange();
     c.check((caret.location, caret.length) == (3, 0), &format!("the caret stays between them ({caret:?})"));
-    hears(usize::MAX);
+    // A text of its own replaces what it has not heard of as well.
     app(&|v| v.late.set(""));
+    c.check(shown().is_empty(), &format!("emptied ({})", shown()));
+    hears(usize::MAX);
+    c.check(rig.read(&w, |v| v.late.is_empty()), "what was typed before that is gone");
 
-    // It formats the first of two edits, and gets to that late.
+    // It formats each edit, and gets to that once the next one is there.
+    let formats = || {
+        app(&|v| {
+            let edit = v.owed.pop_front().expect("an edit");
+            v.late.answer(&edit, edit.text.to_uppercase());
+        });
+    };
     insert(&editor, "a");
     insert(&editor, "b");
     rig.pump();
-    app(&|v| {
-        let edit = v.owed.pop_front().expect("an edit");
-        v.late.answer(&edit, edit.text.to_uppercase());
-    });
-    insert(&editor, "c");
-    rig.pump();
-    hears(usize::MAX);
-    c.check(rig.read(&w, |v| v.late == "Abc") && shown() == "Abc", &format!("formatted late ({})", shown()));
+    formats();
+    c.check(shown() == "ab", &format!("the user has typed on ({})", shown()));
+    formats();
+    c.check(rig.read(&w, |v| v.late == "AB") && shown() == "AB", &format!("formatted late ({})", shown()));
     app(&|v| v.late.set(""));
 
     // It is as many edits behind as one likes.

@@ -18,10 +18,11 @@ and the one it moves to.
   to, the field is disabled or gone, or the files could not be read. What was typed or pasted before the
   field was disabled is in it all the same. A custom backend has to implement
   `Backend::submit`, which returns whether the node takes a submit.
-- `TextSubmitted` has the text as it was when the user sent it, the field's `draft`, and the pastes that
-  the app's text does not say it has yet. Its `edit` is the last edit in it, and `FieldText::submit` answers
-  the edits up to there, or refuses when the app has a later one. `TextChanged`, `TextSubmitted`, `FilesPasted` and
-  `ImagesPasted` have new fields; make them with `::new`.
+- `TextSubmitted` has the text as it was when the user sent it, which no later answer of the app's
+  changes, the field's `draft`, and the pastes that the app's text does not say it has yet. Its `edit`
+  is the last edit in it, and `FieldText::submit` answers the edits up to there, or refuses when the app
+  has a later one. `TextChanged`, `TextSubmitted`, `FilesPasted` and `ImagesPasted` have new fields;
+  make them with `::new`.
 - `composer` stages pasted files as well and has the new events `Pasted`, `FilesUnread` and `NotSent`.
   `ComposerEvent::Send` comes from Return and the button alike, with the `Message` as the user sent it.
   `Draft::apply` returns `Option<Result<Outgoing, Unsent>>`: `Err` for a message that does not go, such
@@ -32,12 +33,14 @@ and the one it moves to.
 - `nd::clipboard::read` gives the text, the picture and the files of one copy, or an error when it
   could not read all of them.
 - Text fields, text areas and combo boxes lose no letter when keys come faster than the app answers. An
-  answer to an older edit used to replace what was typed after it. An app that answers late or refuses
-  edits keeps its text as the new `FieldText`, which says which edit it answers: what was typed after
-  that goes on top of the app's text, be it a clear after sending, a completion or a formatted value, and
-  can still be undone. A
-  plain string still works, and answers every edit the app was given before it rendered.
-- What the app writes while an input method composes goes under the composed text once it is committed.
+  answer to an older edit used to replace what was typed after it. Now an answer that changes the text
+  counts only while the field is still at the edit it answers, and the app's answer to the last edit
+  settles the text. An app that answers late or refuses edits keeps its text as the new `FieldText`. Its
+  `set` writes a text of the app's own, which always replaces what the field has, and its `submit` (also
+  on `TextFieldState`) takes a submitted text away and leaves what was typed after the submit. Undo does
+  not reach back over a clear. A plain string still works, and answers every edit the app was given
+  before it rendered.
+- What is composed with an input method while the app writes its own text goes behind that text.
 - On Wayland, nd's own text fields, text areas and combo boxes delete what an input method takes back
   (`delete_surrounding_text`): Backspace in Dwerg's emoji picker, or a word that an input method
   replaces, as one step to undo. Web pages and terminals ignore it. What a dead key shows stays when

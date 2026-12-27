@@ -263,8 +263,8 @@ impl Draft {
                     text: (!text.is_empty()).then(|| SharedString::from(text.to_owned())),
                     attachments: message.attachments.clone(),
                 };
-                self.text.set("");
-                self.seen = self.seen.max(message.edit);
+                self.text.clear_to(message.edit);
+                self.seen = message.edit;
                 self.attachments = Attachments::default();
                 return Some(Ok(out));
             }

@@ -105,15 +105,39 @@ impl crate::gpui_backend::OsHooks for MacHooks {
 
 #[cfg(all(target_os = "macos", feature = "gpui"))]
 fn plain(board: &nd_backend_appkit::objc2_app_kit::NSPasteboard) -> Option<nd_gpui::gpui::ClipboardItem> {
-    use nd_gpui::gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
+    use nd_backend_appkit::objc2_foundation::NSString;
+    use nd_gpui::gpui::{ClipboardEntry, ClipboardItem, Image};
 
     if let Some(text) = mac::text(board) {
         return Some(ClipboardItem::new_string(text));
     }
-    let image = nd_backend_appkit::pasteboard_image(board)?;
-    let image = Image::from_bytes(ImageFormat::from_mime_type(&image.mime)?, image.bytes.to_vec());
+    let types = board.types()?;
+    let image = IMAGES.iter().find_map(|(kind, format)| {
+        let kind = NSString::from_str(kind);
+        // A board with an icon says that it has a TIFF too, and gives an empty one.
+        let bytes =
+            types.containsObject(&kind).then(|| board.dataForType(&kind)).flatten().filter(|b| !b.is_empty())?;
+        Some(Image::from_bytes(*format, bytes.to_vec()))
+    })?;
     Some(ClipboardItem { entries: vec![ClipboardEntry::Image(image)] })
 }
+
+/// The pictures GPUI's own reader takes, in its order.
+#[cfg(all(target_os = "macos", feature = "gpui"))]
+const IMAGES: [(&str, nd_gpui::gpui::ImageFormat); 9] = {
+    use nd_gpui::gpui::ImageFormat::*;
+    [
+        ("public.png", Png),
+        ("public.jpeg", Jpeg),
+        ("org.webmproject.webp", Webp),
+        ("com.compuserve.gif", Gif),
+        ("public.svg-image", Svg),
+        ("com.microsoft.bmp", Bmp),
+        ("public.tiff", Tiff),
+        ("com.microsoft.ico", Ico),
+        ("public.pbm", Pnm),
+    ]
+};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -260,6 +284,37 @@ mod mac_tests {
             let copied = offer(&[&filenames, NSPasteboardTypeFileURL, text]);
             assert_eq!(copied, (Some("offered".into()), vec![text.to_string()]));
             assert_eq!(offer(&[&filenames, NSPasteboardTypeFileURL]), (None, vec![]));
+        }
+    }
+
+    /// A picture that is copied in one format only, as a browser or a camera gives it.
+    #[cfg(feature = "gpui")]
+    #[test]
+    fn a_paste_without_files_takes_every_kind_of_picture() {
+        use nd_gpui::gpui::ClipboardEntry;
+        // SAFETY: framework constants, and an owner that answers what the board asks of it.
+        unsafe {
+            let owner: Retained<Offers> = msg_send![Offers::alloc(), init];
+            let owner: &AnyObject = &owner;
+            for (kind, format) in IMAGES {
+                let kind = NSString::from_str(kind);
+                let board = NSPasteboard::pasteboardWithUniqueName();
+                board.declareTypes_owner(&NSArray::from_slice(&[NSPasteboardTypeFileURL, &*kind]), Some(owner));
+                let item = plain(&board).unwrap_or_else(|| panic!("no {format:?}"));
+                let [ClipboardEntry::Image(image)] = &item.entries[..] else { panic!("{item:?}") };
+                assert_eq!((image.format, &*image.bytes), (format, &b"offered"[..]));
+                assert_eq!(ASKED.take(), [kind.to_string()]);
+            }
+            // One whose bytes are on the board already.
+            let jpeg =
+                [0xff, 0xd8, 0xff, 0xe0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9];
+            let board = NSPasteboard::pasteboardWithUniqueName();
+            let kind = NSString::from_str("public.jpeg");
+            board.declareTypes_owner(&NSArray::from_slice(&[&*kind]), None);
+            board.setData_forType(Some(&NSData::with_bytes(&jpeg)), &kind);
+            let item = plain(&board).expect("the picture");
+            let [ClipboardEntry::Image(image)] = &item.entries[..] else { panic!("{item:?}") };
+            assert_eq!((image.format.mime_type(), &*image.bytes), ("image/jpeg", &jpeg[..]));
         }
     }
 

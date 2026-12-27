@@ -2,12 +2,13 @@
 //! single-line fields of the date picker, colour well and stepper, which commit a parsed value
 //! on Return or when focus leaves instead of reporting every edit.
 //!
-//! The [`Editor`] holds a copy of the text while the user edits. [`Edits`] puts a text of the app's
-//! under what was typed after the edit it answers. During IME composition it waits until that ends,
-//! and goes in under the composed text.
+//! The [`Editor`] holds a copy of the text while the user edits. [`Edits`] says whether a text of the
+//! app's goes in: an answer only while the field is at the edit it answers. During IME composition the
+//! text waits until that ends, and what was composed goes behind a text of the app's own.
 //!
 //! What the app makes of an edit is in the text before the next input is, as long as it answers in
-//! the frame it hears of the edit: input that comes sooner is held like input behind a paste.
+//! the frame it hears of the edit: input that comes sooner is held like input behind a paste. A
+//! submit that is held is no different. An answer that comes later than that goes in behind it.
 //!
 //! A paste is in the text once the clipboard's owner has answered. What the user does to the field
 //! before that (`Later`) is held and done behind the paste, in order and with the app's answer to
@@ -75,41 +76,6 @@ struct Step {
     open: bool,
 }
 
-/// Moves `steps` along with a change that the app made to the text they are of, the last one's first. A step that
-/// it changed the text of keeps that text if `joins`. Otherwise it goes, with the ones before it.
-fn carry(steps: &mut Vec<Step>, change: &Change, redo: bool, joins: bool) {
-    let mut change = change.clone();
-    for at in (0..steps.len()).rev() {
-        let step = &mut steps[at];
-        let (here, there) = match redo {
-            true => (&mut step.removed, step.inserted.len()),
-            false => (&mut step.inserted, step.removed.len()),
-        };
-        let (now, then) = match redo {
-            true => (&mut step.before, &mut step.after),
-            false => (&mut step.after, &mut step.before),
-        };
-        let (start, end) = (step.at, step.at + here.len());
-        now.range = change.moved(now.range.start)..change.moved(now.range.end);
-        if change.range.end <= start {
-            step.at = start - change.range.len() + change.text.len();
-        } else if change.range.start >= end {
-            let (from, to) = (change.range.start - end, change.range.end - end);
-            change.range = start + there + from..start + there + to;
-        } else if joins && change.range.start >= start && change.range.end <= end {
-            here.replace_range(change.range.start - start..change.range.end - start, &change.text);
-            if step.removed == step.inserted {
-                steps.remove(at);
-            }
-            return;
-        } else {
-            steps.drain(..=at);
-            return;
-        }
-        then.range = change.moved(then.range.start)..change.moved(then.range.end);
-    }
-}
-
 /// Something the user did to the field. Its places are bytes in the text, and move with the edits
 /// made before its turn.
 enum Later {
@@ -163,10 +129,10 @@ enum Later {
     },
     /// The app's own value, for a parsed field.
     Write(SharedString),
-    /// A text of the app's, and the last edit that was reported before it.
+    /// A text of the app's, and what it was when it came.
     Given {
         text: FieldText,
-        last: EditNumber,
+        given: Given,
     },
     /// The app lets the user edit from here on, or not.
     Allow(bool),
@@ -387,7 +353,7 @@ impl Editor {
     /// Takes the app's text and draft, as this build has them.
     pub fn sync(&mut self, prop: &FieldText, draft: DraftId, cx: &mut App) {
         let answers = self.sink.as_ref().map_or(u64::MAX, Sink::answers);
-        let answered = self.asked.take_if(|(asked, _)| *asked != answers).filter(|_| self.replaying);
+        let answered = self.asked.take_if(|(asked, _)| *asked != answers);
         if matches!(self.commit, Commit::Parse(_)) {
             return self.sync_value(prop.text());
         }
@@ -396,15 +362,12 @@ impl Editor {
             Later::Given { text, .. } => Some(text),
             _ => None,
         });
-        let (waits, given) = (queued.is_some(), queued.map_or_else(|| self.edits.look(prop), |last| last.next(prop)));
-        // A submit that is held behind another one is for what the app makes of that, and one behind an edit for
-        // the text as the app has it.
-        let changed = match given {
-            Given::Wrote => true,
-            Given::Answered => prop.is_plain() && answered.is_none(),
-            Given::Known | Given::Agreed => false,
+        let (waits, given) = match queued {
+            Some(last) if last == prop || !prop.is_plain() => (true, last.next(prop)),
+            queued => (queued.is_some(), self.edits.look(prop)),
         };
-        let changed = changed | (std::mem::replace(&mut self.draft, draft) != draft);
+        let changed = std::mem::replace(&mut self.draft, draft) != draft || given == Given::Wrote;
+        // A submit that is held behind another one is for what the app makes of that.
         if changed && !matches!(answered, Some((_, true))) {
             self.drop_submits(Unsent::Changed, cx);
         }
@@ -413,34 +376,41 @@ impl Editor {
         }
         // What the app makes of the input that has its turn goes in front of what is held. All else it gives comes
         // behind that, so a submit has the text that was there when it was asked for.
-        let answers = self.replaying
-            && (prop.is_plain() || !waits && (given == Given::Wrote || prop.has_edit(self.edits.last())));
-        if self.held.waits() && !answers && (waits || !prop.is_plain() || changed) {
-            self.hold_text(prop);
-        } else {
-            self.edits.give(prop);
-            self.settled(cx);
+        let in_turn = match given {
+            Given::Wrote => self.replaying || answered.is_some(),
+            _ => matches!(answered, Some((_, false))),
+        };
+        if in_turn && !prop.is_plain() {
+            // It has more than the late answers that are held.
+            self.held.retain(|later| !matches!(later, Later::Given { given: Given::Answered, .. }));
         }
+        let waits = self.held.iter().any(|later| matches!(later, Later::Given { .. }));
+        let answers = in_turn && (prop.is_plain() || !waits);
+        let submits = self.held.iter().any(|later| self.sends(later));
+        let holds = waits || submits || !prop.is_plain() || given == Given::Wrote;
+        if self.held.waits() && given != Given::Known && !answers && holds {
+            return self.hold_text(prop, given);
+        }
+        self.edits.give(prop);
+        self.settled(cx);
     }
 
-    fn hold_text(&mut self, prop: &FieldText) {
-        let (text, last) = (prop.clone(), self.edits.last());
+    fn hold_text(&mut self, prop: &FieldText, given: Given) {
+        let text = prop.clone();
         // A kept text has all that the ones in front of it had.
         let replaying = self.replaying && !prop.is_plain();
-        match self.held.iter_mut().last() {
-            Some(Later::Given { text: held, last: since }) => (*held, *since) = (text, last),
-            _ if replaying => {
-                let queued = self.held.iter_mut().filter_map(|later| match later {
-                    Later::Given { text, .. } => Some(text),
-                    _ => None,
-                });
-                if let Some(held) = queued.last() {
-                    *held = text;
-                } else {
-                    self.held.hold(Later::Given { text, last });
-                }
-            }
-            _ => self.held.hold(Later::Given { text, last }),
+        if let Some(Later::Given { text: held, given: was }) = self.held.iter_mut().last() {
+            *held = text;
+            *was = if *was == Given::Wrote { *was } else { given };
+            return;
+        }
+        let queued = self.held.iter_mut().filter_map(|later| match later {
+            Later::Given { text, .. } => Some(text),
+            _ => None,
+        });
+        match queued.last().filter(|_| replaying) {
+            Some(held) => *held = text,
+            None => self.held.hold(Later::Given { text, given }),
         }
     }
 
@@ -464,25 +434,64 @@ impl Editor {
         }
     }
 
-    /// Gives what the user did a number, and puts the app's text under it. `None` when that left the app nothing
-    /// to hear.
+    /// Gives what the user did a number, and has the app's text in the field if one waits. `None` when that left
+    /// the app nothing to hear.
     fn settle(&mut self) -> Option<EditNumber> {
         let edit = self.edits.edit(std::mem::take(&mut self.changes));
-        let Some(rebased) = self.edits.take() else { return edit };
-        if rebased.report.is_none() {
-            self.adopt(&rebased.text);
+        // A submit that waits for the composed text was asked for before the app gave this.
+        if self.submitting > 0 && self.edits.waits() == Some(Given::Answered) {
             return edit;
         }
-        let (range, reversed) = (self.selected.clone(), self.reversed);
-        for change in &rebased.changes {
-            carry(&mut self.undo, change, false, !rebased.own);
-            carry(&mut self.redo, change, true, !rebased.own);
-            self.swap(change.range.clone(), &change.text);
+        let Some(shown) = self.edits.take() else { return edit };
+        self.show(&shown);
+        shown.report
+    }
+
+    fn show(&mut self, shown: &Shown) {
+        if self.text == *shown.text {
+            return;
         }
-        if !rebased.changes.is_empty() {
-            self.select(rebased.moved(range.start)..rebased.moved(range.end), reversed);
+        let Some(typed) = shown.own else {
+            let (before, undo) = (self.text.clone(), std::mem::take(&mut self.undo));
+            self.adopt(&shown.text);
+            self.undo = undo;
+            return self.join(before);
+        };
+        self.adopt(&shown.text);
+        if typed < shown.text.len() {
+            let before = Selection { range: typed..typed, ..Default::default() };
+            self.record(typed, String::new(), &shown.text[typed..], before);
+            self.ends_step();
         }
-        rebased.report
+    }
+
+    /// Makes the last undo step one with what the app has made of the text `before`.
+    fn join(&mut self, before: String) {
+        let after = self.selection();
+        self.redo.clear();
+        let Some(step) = self.undo.last_mut() else { return };
+        let range = step.at..step.at + step.inserted.len();
+        if before.get(range.clone()) != Some(&step.inserted) {
+            return self.undo.clear();
+        }
+        let mut start = before;
+        start.replace_range(range, &step.removed);
+        if start == self.text {
+            self.undo.pop();
+            return;
+        }
+        let (range, len) = nd_ui::styled_text::changed_range(&start, &self.text);
+        step.at = range.start;
+        step.inserted = self.text[range.start..range.start + len].to_owned();
+        step.removed = start[range].to_owned();
+        step.after = after;
+    }
+
+    /// What is typed from now on is another undo step.
+    fn ends_step(&mut self) {
+        if let Some(last) = self.undo.last_mut() {
+            last.open = false;
+        }
     }
 
     fn sync_value(&mut self, prop: &SharedString) {
@@ -521,12 +530,16 @@ impl Editor {
         let mut dropped = std::mem::take(&mut self.submitting);
         let mut held = std::mem::take(&mut self.held);
         held.retain(|later| {
-            let submits = matches!(later, Later::Submit) || matches!(later, Later::Key(ks) if self.submits(ks));
+            let submits = self.sends(later);
             dropped += usize::from(submits);
             !submits
         });
         self.held = held;
         if matches!(self.commit, Commit::Text) { dropped } else { 0 }
+    }
+
+    fn sends(&self, later: &Later) -> bool {
+        matches!(later, Later::Submit) || matches!(later, Later::Key(ks) if self.submits(ks))
     }
 
     /// The app's own submit, for its send button. It has its turn behind what is held by now, and in front of what
@@ -562,18 +575,13 @@ impl Editor {
         if self.text != prop.as_ref() {
             let (old, new_len) = nd_ui::styled_text::changed_range(&self.text, prop);
             self.held.iter_mut().for_each(|later| later.shift(&old, new_len));
+            let selected = [self.selected.start, self.selected.end].map(|at| caret_after(&self.text, prop, at));
+            self.selected = selected[0]..selected[1];
             self.text = prop.to_string();
             self.suggested = false;
             self.doc.edit(&self.text, old.clone(), new_len);
             self.undo.clear();
             self.redo.clear();
-            // A caret at the end of what was replaced stays there. One where the app only added something stays before
-            // that.
-            let moved = |at: usize| match at > old.end || at == old.end && !old.is_empty() {
-                true => at - old.len() + new_len,
-                false => self.floor(at.min(old.start + new_len)),
-            };
-            self.selected = moved(self.selected.start)..moved(self.selected.end);
         }
     }
 
@@ -908,12 +916,14 @@ impl Editor {
     fn submit(&mut self, cx: &mut App) {
         match &self.commit {
             Commit::Text => {
-                if let Some(number) = self.settle() {
+                if let Some(number) = self.edits.edit(std::mem::take(&mut self.changes)) {
                     self.report(number, None, cx);
                 }
+                let submitted = self.edits.submitted(self.draft, self.pasted.clone());
                 if let Some(sink) = &self.sink {
-                    sink.send(self.edits.submitted(self.draft, self.pasted.clone()), cx);
+                    sink.send(submitted, cx);
                 }
+                self.ends_step();
                 self.ask(true);
                 self.end_editing(cx);
             }
@@ -1232,9 +1242,7 @@ impl Editor {
             return self.hold(later);
         }
         self.apply(later, cx);
-        for _ in 0..self.composed() {
-            self.act(Later::Submit, cx);
-        }
+        self.composed(cx);
     }
 
     /// Whether input has to be held: behind a paste, or until the app's answer to the input before it is
@@ -1282,17 +1290,27 @@ impl Editor {
             }
             Some(later) => {
                 self.apply(later, cx);
-                for _ in 0..self.composed() {
-                    self.held.hold_next(Later::Submit);
-                }
+                self.composed(cx);
                 Replayed::Input
             }
         }
     }
 
-    /// How many submits waited for a composition that has ended.
-    fn composed(&mut self) -> usize {
-        if self.marked.is_none() { std::mem::take(&mut self.submitting) } else { 0 }
+    /// Once no text is composed any more, the submits that waited for that go with what it came to. A text of the
+    /// app's own goes in before them, and its answer to an edit behind them.
+    fn composed(&mut self, cx: &mut App) {
+        if self.marked.is_some() {
+            return;
+        }
+        for submits in [0, self.submitting] {
+            for _ in 0..submits {
+                self.submit(cx);
+            }
+            self.submitting -= submits;
+            if self.edits.waits().is_some() && self.composing.is_none() {
+                self.settled(cx);
+            }
+        }
     }
 
     fn apply(&mut self, later: Later, cx: &mut App) {
@@ -1349,13 +1367,13 @@ impl Editor {
             // Half of a character is no part of a message, and its other half would start the next.
             Later::Submit if self.marked.is_some() => self.submitting += 1,
             Later::Submit => self.submit(cx),
-            Later::Given { text, last } => {
-                let again = self.edits.give_in_turn(&text, last);
-                self.settled(cx);
-                if again && self.marked.is_none() {
-                    let number = self.edits.again();
-                    self.report(number, None, cx);
+            Later::Given { text, given } => {
+                // Which edits a string answers shows only when it comes.
+                match text.is_plain() {
+                    true => self.edits.give_as(&text, given),
+                    false => drop(self.edits.give(&text)),
                 }
+                self.settled(cx);
             }
             Later::Allow(editable) => self.editable = editable,
             Later::Write(text) => {
@@ -1387,6 +1405,10 @@ impl Editor {
         self.redo.clear();
         self.marked = None;
         self.composing = None;
+        // The app's text that waits for a composition to end is part of what this replaces.
+        if self.edits.waits().is_some() {
+            self.settle();
+        }
         self.splice(0..self.text.len(), &text);
         self.move_to(text.len());
         let number = self.settle().unwrap_or_else(EditNumber::next);
@@ -3774,6 +3796,90 @@ mod tests {
         assert_eq!(c.shown(), "x");
     }
 
+    /// The app answers "hi" while an input method composes behind it, before or after the click on Send.
+    #[test]
+    fn a_request_that_waits_for_composed_text_has_no_later_answer() {
+        use nd_components::media::ComposerEvent;
+        for requested_first in [true, false] {
+            for commit in ["\u{304b}", ""] {
+                let mut c = Composing::open();
+                c.late();
+                c.insert("hi");
+                c.compose("ka");
+                if requested_first {
+                    assert!(c.submit());
+                }
+                c.change(|chat| {
+                    let event = chat.owed.pop_front().expect("the edit");
+                    chat.hear(&event);
+                    let ComposerEvent::Edited(edit) = event else { panic!("{event:?}") };
+                    chat.draft.text.answer(&edit, "HELLO");
+                });
+                if !requested_first {
+                    assert!(c.submit());
+                }
+                assert_eq!((c.shown().as_str(), c.chat(|chat| chat.ends.len())), ("hika", 0));
+                c.insert(commit);
+                c.hears(99);
+                c.hears(99);
+                let left = c.chat(|chat| (chat.sent.clone(), chat.draft.text.to_string()));
+                assert_eq!(left, (vec![(format!("hi{commit}"), 0)], String::new()), "{requested_first}");
+                assert_eq!(c.shown(), "");
+            }
+        }
+    }
+
+    /// The app writes while an input method composes, which gives up in the end.
+    #[test]
+    fn a_request_has_the_apps_own_text_from_before_it() {
+        let mut c = Composing::open();
+        c.insert("hi");
+        c.compose("ka");
+        c.change(|chat| chat.draft.text.set("own"));
+        assert!(c.submit());
+        assert_eq!(c.shown(), "hika");
+        c.insert("");
+        assert_eq!(c.chat(|chat| chat.sent.clone()), [("own".to_owned(), 0)]);
+        assert_eq!(c.shown(), "");
+    }
+
+    /// The app is late with the first edit, and in time with what the paste brings.
+    #[test]
+    fn an_answer_in_time_counts_behind_a_late_one() {
+        use nd_components::media::ComposerEvent;
+        let mut c = Composing::open();
+        c.late();
+        c.insert("hi");
+        c.key(PASTE, false);
+        assert!(c.submit());
+        c.change(|chat| {
+            let event = chat.owed.pop_front().expect("the edit");
+            chat.hear(&event);
+            let ComposerEvent::Edited(edit) = event else { panic!("{event:?}") };
+            chat.draft.text.answer(&edit, "HELLO");
+            (chat.late, chat.capitals) = (false, true);
+        });
+        assert_eq!(c.shown(), "hi");
+        c.answer(0, Ok(Some(ClipboardItem::new_string("p".into()))));
+        assert_eq!(c.chat(|chat| chat.sent.clone()), [("HIP".to_owned(), 0)]);
+        assert_eq!(c.shown(), "");
+    }
+
+    #[test]
+    fn what_is_typed_behind_a_late_send_is_undone_alone() {
+        let undo = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
+        let mut c = Composing::open();
+        c.late();
+        c.insert("hi");
+        c.key("enter", false);
+        c.insert("x");
+        c.hears(2);
+        assert_eq!(c.shown(), "x");
+        c.key(undo, false);
+        c.hears(99);
+        assert_eq!((c.shown(), c.chat(|chat| chat.sent.clone())), (String::new(), vec![("hi".to_owned(), 0)]));
+    }
+
     #[test]
     fn a_text_of_the_apps_keeps_its_place_among_held_input() {
         for own in ["new", "a longer one"] {
@@ -3789,8 +3895,8 @@ mod tests {
                 c.hears(99);
                 assert_eq!(c.chat(|chat| chat.ends.clone()), [Err(Unsent::Changed)]);
                 let text = c.chat(|chat| chat.draft.text.to_string());
-                // The app has not heard of what is held in front of its text, so that stays.
-                assert_eq!((c.shown(), text), (format!("{own}xy"), format!("{own}xy")), "kept: {kept}");
+                // It replaces what is held in front of it as well.
+                assert_eq!((c.shown(), text), (format!("{own}y"), format!("{own}y")), "kept: {kept}");
             }
         }
     }
@@ -3916,8 +4022,8 @@ mod tests {
         let (mut pastes, mut composing, mut disabled) = (Vec::new(), None, false);
         // The step of each request, and those of the app's own changes.
         let (mut requests, mut changes): (Vec<usize>, Vec<usize>) = Default::default();
-        // The steps in which the app gave a mere string while something was held.
-        let mut strings: Vec<usize> = Vec::new();
+        // The steps in which the app gave a text of its own.
+        let mut writes: Vec<usize> = Vec::new();
         // In which step the app got to the end of each request.
         let mut ended: Vec<usize> = Vec::new();
         let mut log = Vec::new();
@@ -3980,7 +4086,7 @@ mod tests {
                         }
                         3 => {
                             let letter = letters.next().expect("a letter").to_string();
-                            if strings.iter().any(|at| *at > made) {
+                            if writes.iter().any(|at| *at > made) {
                                 gone.insert(letter.clone());
                             }
                             born.push((letter.clone(), made));
@@ -3995,16 +4101,11 @@ mod tests {
                     c.answer(at, answer);
                 }
                 11 => {
-                    // What the app was told of is what it writes over.
+                    // It replaces all that was typed by now, also what is held.
                     let digit = ["", "1", "2"][below(3) as usize];
                     let plain = c.chat(|chat| chat.owed.is_empty()) && below(2) == 0;
-                    let known = c.chat(|chat| chat.draft.text.to_lowercase());
-                    if plain && c.editor.borrow().held.waits() {
-                        // A string is the whole text, with what is held in front of it.
-                        gone.extend(born.iter().filter(|(l, _)| !l.starts_with('/')).map(|(l, _)| l.clone()));
-                        strings.push(step);
-                    }
-                    gone.extend(born.iter().filter(|(letter, _)| known.contains(&**letter)).map(|(l, _)| l.clone()));
+                    gone.extend(born.iter().filter(|(l, _)| !l.starts_with('/')).map(|(l, _)| l.clone()));
+                    writes.push(step);
                     c.change(|chat| if plain { chat.draft.text = digit.into() } else { chat.draft.text.set(digit) });
                     changes.push(step);
                     log.push(format!("the app writes {digit:?}, plain: {plain}"));

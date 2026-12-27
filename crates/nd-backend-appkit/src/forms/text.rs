@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 use nd_components::forms::{
     Change, ComboBoxProps, DraftId, EditNumber, Edits, FieldIcon, FieldIconClicked, FieldStyle, FieldText,
-    FilesDropped, FilesPasted, FilesUnread, IconEdge, ImagesPasted, NotSubmitted, Pasted, PastedImage, Rebased,
-    SelectChanged, TextAreaProps, TextCancelled, TextEditingEnded, TextFieldProps, Unsent,
+    FilesDropped, FilesPasted, FilesUnread, IconEdge, ImagesPasted, NotSubmitted, Pasted, PastedImage, SelectChanged,
+    Shown, TextAreaProps, TextCancelled, TextEditingEnded, TextFieldProps, Unsent, caret_after,
 };
 use nd_core::Size;
 use nd_ui::backend::Props;
@@ -378,7 +378,7 @@ impl Core {
         let taken = self.edits.borrow().taken();
         self.pasted.borrow_mut().retain(|pasted| pasted.number() > taken);
         if !self.composing()
-            && let Some(number) = self.take()
+            && let Some(number) = self.take(None)
         {
             // Updates run inside `programmatic`, which drops a plain event, and this one has to keep its
             // place before the edits that follow.
@@ -388,39 +388,44 @@ impl Core {
         }
     }
 
-    /// Puts the app's text under what was typed since. Returns the edit the app has to hear of.
-    fn take(&self) -> Option<EditNumber> {
-        let rebased = self.edits.borrow_mut().take()?;
-        self.show(&rebased);
-        rebased.report
+    /// Has the app's text in the control if one waits, right after `edit`. Returns the edit the app has to hear of.
+    fn take(&self, edit: Option<EditNumber>) -> Option<EditNumber> {
+        let Some(shown) = self.edits.borrow_mut().take() else { return edit };
+        self.show(&shown);
+        shown.report
     }
 
-    fn show(&self, rebased: &Rebased) {
-        let Some(editor) = self.editor().filter(|_| rebased.report.is_some()) else {
-            return self.set_native(&rebased.text);
+    fn show(&self, shown: &Shown) {
+        let Some(editor) = self.editor().filter(|_| shown.own.is_none() || shown.report.is_some()) else {
+            return self.set_native(&shown.text);
         };
         let (before, selected) = (self.current(), editor.selectedRange());
-        self.set_native(&rebased.text);
-        let moved = |at: usize| units(&rebased.text, rebased.moved(bytes(&before, at)));
+        self.set_native(&shown.text);
+        let moved = |at: usize| units(&shown.text, caret_after(&before, &shown.text, bytes(&before, at)));
         let (start, end) = (moved(selected.location), moved(selected.location + selected.length));
         editor.setSelectedRange(NSRange::new(start, end.saturating_sub(start)));
     }
 
-    /// A user edit: report, emit, wake. With composition over, an app write that waited goes in under
-    /// what was composed.
-    fn edited(&self) {
+    /// Gives what the user did a number.
+    fn typed(&self) -> Option<EditNumber> {
         self.paint_styles();
         let now = self.current();
-        let before = self.edits.borrow().text();
-        let mut number = None;
-        if before != now {
-            let caret =
-                self.editor().map(|e| e.selectedRange()).map_or(now.len(), |r| bytes(&now, r.location + r.length));
-            number = self.edits.borrow_mut().edit([Change::found(&before, &now, caret)]);
+        let mut edits = self.edits.borrow_mut();
+        if edits.text() == now {
+            return None;
         }
-        if !self.composing() {
-            number = self.take().or(number);
-        }
+        let caret = self.editor().map(|e| e.selectedRange()).map_or(now.len(), |r| bytes(&now, r.location + r.length));
+        let change = Change::found(edits.text(), &now, caret);
+        edits.edit([change])
+    }
+
+    /// A user edit: report, emit, wake. With composition over, an app text that waited has its turn.
+    fn edited(&self) {
+        let edit = self.typed();
+        self.report(if self.composing() { edit } else { self.take(edit) });
+    }
+
+    fn report(&self, number: Option<EditNumber>) {
         if let Some(number) = number {
             self.cancelled.set(false);
             let edit = self.edits.borrow().report(number);
@@ -431,7 +436,7 @@ impl Core {
     /// Editing ended. A waiting app write lands once the field editor is gone, since the
     /// field copies the editor's text back as editing ends.
     fn ended(self: &Rc<Self>) {
-        if !self.edits.borrow().waits() {
+        if self.edits.borrow().waits().is_none() {
             return;
         }
         let core = self.clone();
@@ -447,9 +452,13 @@ impl Core {
     }
 
     fn send_text(&self) {
-        self.edited();
-        let submitted = self.edits.borrow().submitted(self.draft.get(), self.pasted.borrow().clone());
+        self.report(self.typed());
+        let submitted = self.edits.borrow_mut().submitted(self.draft.get(), self.pasted.borrow().clone());
         self.cx.send(submitted);
+        // What the app gave before that goes in behind it.
+        if !self.composing() {
+            self.report(self.take(None));
+        }
     }
 
     fn paste(&self, pasted: Pasted) {
@@ -497,7 +506,7 @@ impl Core {
     /// Automation's `SetValue`: the native text changes, then the user-edit path runs.
     fn replace(&self, text: &str) {
         // The app's text that waits for a composition to end is what this replaces.
-        self.take();
+        self.take(None);
         let ns = NSString::from_str(text);
         match &self.source {
             Source::Field(f) => match f.currentEditor() {

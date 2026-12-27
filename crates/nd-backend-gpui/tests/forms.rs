@@ -527,6 +527,8 @@ struct Fields {
     /// The app keeps mere strings.
     plain: bool,
     owed: std::collections::VecDeque<(usize, TextChanged)>,
+    /// The last submit of each.
+    submitted: [Option<TextSubmitted>; 5],
     log: Log,
 }
 
@@ -541,10 +543,12 @@ impl Fields {
         }
     }
 
+    /// The app takes what was submitted, or empties the field.
     fn clear(&mut self, at: usize) {
-        match self.plain {
-            true => self.texts[at] = "".into(),
-            false => self.texts[at].set(""),
+        match self.submitted[at].take() {
+            _ if self.plain => self.texts[at] = "".into(),
+            Some(submitted) => drop(self.texts[at].submit(&submitted).expect("the text")),
+            None => self.texts[at].set(""),
         }
     }
 
@@ -572,6 +576,7 @@ macro_rules! wired {
             }))
             .on_submit($cx.listener(|this: &mut Fields, e: &TextSubmitted, _, cx| {
                 this.log.borrow_mut().push(format!("sent {}", e.text));
+                this.submitted[$at] = Some(e.clone());
                 if this.at_once.is_some() {
                     this.clear($at);
                     cx.notify();
@@ -615,7 +620,14 @@ impl FieldsRig {
                 let options = WindowOptions::main("fields").size(size(px(400.), px(400.)));
                 let handle = app.open_window(options, |_, cx| {
                     let owed = Default::default();
-                    let fields = cx.new(|_| Fields { texts: Default::default(), at_once, plain, owed, log: heard });
+                    let fields = cx.new(|_| Fields {
+                        texts: Default::default(),
+                        at_once,
+                        plain,
+                        owed,
+                        submitted: Default::default(),
+                        log: heard,
+                    });
                     *sink.borrow_mut() = Some(fields.clone());
                     fields
                 });
@@ -894,16 +906,19 @@ mod forms {
             assert_eq!(rig.rig.take(), ["a", "ab", "sent ab", "abx", "abxy", "xy"], "{id}");
             assert_eq!(rig.ends(at), "xy", "{id}");
 
-            // It formats the first edit.
+            // It formats each edit once the next one is there, and the last one in the end.
             let mut rig = open(None);
-            rig.rig.keys(&["a", "b"]);
-            rig.app(|fields| {
+            let capitals = |fields: &mut Fields| {
                 let (at, edit) = fields.owed.pop_front().expect("an edit");
                 fields.answers(at, &edit, str::to_uppercase);
-            });
+            };
+            rig.rig.keys(&["a", "b"]);
+            rig.app(capitals);
             rig.rig.keys(&["c"]);
-            assert_eq!(rig.rig.take(), ["a", "ab", "Ab", "Abc"], "{id}");
-            assert_eq!(rig.ends(at), "Abc", "{id}");
+            rig.app(capitals);
+            assert_eq!(rig.rig.take(), ["a", "ab", "abc"], "{id}");
+            rig.app(capitals);
+            assert_eq!(rig.ends(at), "ABC", "{id}");
 
             // It answered at once so far.
             let mut rig = open(Some(str::to_owned));
@@ -975,48 +990,131 @@ mod forms {
         assert_eq!(log.take(), ["requested true, false", "Ada"]);
     }
 
-    /// The app gets to the edits in another order, or answers one that the field has put another answer under.
-    pub fn an_answer_counts_for_the_edit_it_is_to() {
+    /// The app gets to the edits late, in order or not.
+    pub fn an_answer_counts_only_for_the_edit_the_field_is_at() {
         type Answer = fn(&mut FieldText, &TextChanged);
         for (at, id) in FIELDS.into_iter().enumerate() {
-            let ends = |typed: &[&'static str], answers: [(usize, Answer); 2]| {
+            let ends = |typed: &[&'static str], answers: &[(usize, Answer)]| {
                 let mut rig = FieldsRig::open(None);
                 rig.rig.click(id);
                 rig.rig.keys(typed);
                 assert_eq!(rig.text(at), "", "{id}");
                 for (edit, answer) in answers {
                     rig.app(|fields| {
-                        let (at, edit) = fields.owed.remove(edit).expect("an edit");
+                        let (at, edit) = fields.owed.remove(*edit).expect("an edit");
                         answer(&mut fields.texts[at], &edit);
                     });
                 }
                 rig.rig.keys(&["d"]);
                 rig.rig.take().pop().expect("the edit")
             };
-            let capital: Answer = |text, edit| text.answer(edit, "A");
-            assert_eq!(ends(&["a", "b"], [(1, FieldText::apply), (0, FieldText::apply)]), "abd", "{id}");
-            assert_eq!(ends(&["a", "x", "c"], [(0, capital), (0, FieldText::refuse)]), "Acd", "{id}");
-            assert_eq!(ends(&["a", "b", "c"], [(0, capital), (0, |t, e| t.answer(e, "AB"))]), "ABcd", "{id}");
-            assert_eq!(ends(&["a", "b", "c"], [(0, capital), (0, FieldText::apply)]), "Abcd", "{id}");
+            let apply: Answer = FieldText::apply;
+            let capitals: Answer = |text, edit| text.answer(edit, edit.text.to_uppercase());
+            assert_eq!(ends(&["a", "b"], &[(1, apply), (0, apply)]), "abd", "{id}");
+            assert_eq!(ends(&["a", "x", "c"], &[(0, capitals), (0, FieldText::refuse)]), "axcd", "{id}");
+            assert_eq!(ends(&["a", "b", "c"], &[(0, capitals), (0, capitals)]), "abcd", "{id}");
+            assert_eq!(ends(&["a", "b", "c"], &[(0, capitals), (0, capitals), (0, capitals)]), "ABCd", "{id}");
+            assert_eq!(ends(&["a", "b", "c"], &[(2, capitals), (0, apply), (0, apply)]), "ABCd", "{id}");
         }
     }
 
-    pub fn undo_goes_on_across_an_answer_that_changes_the_text() {
-        let undo = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
-        let redo = if cfg!(target_os = "macos") { "cmd-shift-z" } else { "ctrl-shift-z" };
+    pub fn what_is_typed_between_two_late_answers_stays_where_it_is() {
+        for id in FIELDS {
+            let mut rig = FieldsRig::open(None);
+            let answer = |rig: &mut FieldsRig, text: &'static str| {
+                rig.app(|fields| {
+                    let (at, edit) = fields.owed.pop_front().expect("an edit");
+                    fields.texts[at].answer(&edit, text);
+                });
+            };
+            rig.rig.click(id);
+            rig.rig.keys(&["a", "b", "c"]);
+            answer(&mut rig, "A");
+            rig.rig.keys(&["home", "x"]);
+            answer(&mut rig, "AB");
+            assert_eq!(rig.rig.take(), ["a", "ab", "abc", "xabc"], "{id}");
+            // Now the app gets to abc, and then to xabc, of which it makes xABC.
+            answer(&mut rig, "ABC");
+            answer(&mut rig, "xABC");
+            rig.rig.keys(&["end", "!", "enter"]);
+            assert_eq!(rig.rig.take(), ["xABC!", "sent xABC!"], "{id}");
+
+            let mut rig = FieldsRig::open(None);
+            rig.rig.click(id);
+            rig.rig.keys(&["a", "x", "c"]);
+            answer(&mut rig, "A");
+            rig.rig.keys(&["home", "y"]);
+            rig.app(|fields| {
+                let (at, edit) = fields.owed.pop_front().expect("an edit");
+                fields.texts[at].refuse(&edit);
+            });
+            assert_eq!(rig.rig.take(), ["a", "ax", "axc", "yaxc"], "{id}");
+            // It gets to axc and yaxc, and still takes no x.
+            answer(&mut rig, "Ac");
+            answer(&mut rig, "yAc");
+            rig.rig.keys(&["enter"]);
+            assert_eq!(rig.rig.take(), ["sent yAc"], "{id}");
+        }
+    }
+
+    pub fn a_text_of_the_apps_own_replaces_what_it_has_not_heard_of() {
         for (at, id) in FIELDS.into_iter().enumerate() {
             let mut rig = FieldsRig::open(None);
             rig.rig.click(id);
-            rig.rig.keys(&["a", "b", "home", "x", "end", "y"]);
+            rig.rig.keys(&["a", "b"]);
+            rig.answer(1);
+            rig.app(|fields| fields.texts[at].set("own"));
+            rig.rig.keys(&["end", "c"]);
+            assert_eq!(rig.rig.take(), ["a", "ab", "ownc"], "{id}");
+            assert_eq!(rig.ends(at), "ownc", "{id}");
+        }
+    }
+
+    const UNDO: &str = if cfg!(target_os = "macos") { "cmd-z" } else { "ctrl-z" };
+    const REDO: &str = if cfg!(target_os = "macos") { "cmd-shift-z" } else { "ctrl-shift-z" };
+
+    pub fn undo_goes_on_across_an_answer_that_changes_the_text() {
+        for (at, id) in FIELDS.into_iter().enumerate() {
+            let mut rig = FieldsRig::open(None);
+            rig.rig.click(id);
+            rig.rig.keys(&["a", "b", "home", "x"]);
             rig.app(|fields| {
-                let (at, second) = fields.owed.remove(1).expect("an edit");
-                fields.owed.pop_front();
-                fields.texts[at].answer(&second, "AB");
+                let (at, last) = fields.owed.pop_back().expect("an edit");
+                fields.owed.clear();
+                fields.texts[at].answer(&last, "xAB");
             });
             rig.rig.take();
-            rig.rig.keys(&[undo, undo, redo, redo, undo, "end", "!"]);
-            assert_eq!(rig.rig.take(), ["xAB", "AB", "xAB", "xABy", "xAB", "xAB!"], "{id}");
+            rig.rig.keys(&["end", "y", UNDO, UNDO, REDO, REDO, UNDO, "end", "!"]);
+            assert_eq!(rig.rig.take(), ["xABy", "xAB", "ab", "xAB", "xABy", "xAB", "xAB!"], "{id}");
             assert_eq!(rig.ends(at), "xAB!", "{id}");
+
+            // A letter that is refused leaves no step.
+            let mut rig = FieldsRig::open(Some(|text| text.replace('x', "")));
+            rig.rig.click(id);
+            rig.rig.keys(&["a"]);
+            rig.rig.keys(&["x"]);
+            rig.rig.take();
+            rig.rig.keys(&[UNDO]);
+            assert_eq!(rig.rig.take(), [""], "{id}");
+        }
+    }
+
+    pub fn undo_stops_at_a_submit() {
+        for (at, id) in FIELDS.into_iter().enumerate() {
+            let mut rig = FieldsRig::open(None);
+            rig.rig.click(id);
+            rig.rig.keys(&["a", "b", "enter", "x"]);
+            rig.answer(2);
+            rig.app(|fields| fields.clear(at));
+            assert_eq!(rig.rig.take().last().map(String::as_str), Some("x"), "{id}");
+            rig.rig.keys(&[UNDO, "end", "!"]);
+            assert_eq!(rig.rig.take(), ["", "!"], "{id}");
+
+            // The app leaves the text there, as a search does.
+            let mut rig = FieldsRig::open(None);
+            rig.rig.click(id);
+            rig.rig.keys(&["a", "b", "enter", "x", UNDO]);
+            assert_eq!(rig.rig.take().last().map(String::as_str), Some("ab"), "{id}");
         }
     }
 
@@ -1780,7 +1878,19 @@ fn main() {
             "forms::a_late_app_and_the_field_end_with_the_same_text",
             forms::a_late_app_and_the_field_end_with_the_same_text,
         ),
-        ("forms::an_answer_counts_for_the_edit_it_is_to", forms::an_answer_counts_for_the_edit_it_is_to),
+        (
+            "forms::an_answer_counts_only_for_the_edit_the_field_is_at",
+            forms::an_answer_counts_only_for_the_edit_the_field_is_at,
+        ),
+        (
+            "forms::what_is_typed_between_two_late_answers_stays_where_it_is",
+            forms::what_is_typed_between_two_late_answers_stays_where_it_is,
+        ),
+        (
+            "forms::a_text_of_the_apps_own_replaces_what_it_has_not_heard_of",
+            forms::a_text_of_the_apps_own_replaces_what_it_has_not_heard_of,
+        ),
+        ("forms::undo_stops_at_a_submit", forms::undo_stops_at_a_submit),
         (
             "forms::undo_goes_on_across_an_answer_that_changes_the_text",
             forms::undo_goes_on_across_an_answer_that_changes_the_text,

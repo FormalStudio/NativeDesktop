@@ -535,9 +535,11 @@ applied and the last reported value, and `report(value)` records what the native
 step snapping, a split divider clamp). Setters run inside `cx.programmatic(..)`, and events fired
 during it are dropped by `Emit`. An app that feeds a reported value back therefore causes no
 second set. Text is native-owned while focused. Every edit has a number, and the app's text
-(`FieldText`) says which edit it answers: the field takes that text and replays its own later edits on
-it, as edits and not as one difference (`Edits`). App writes wait until IME composition ends, and only
-the last one counts. User edits emit `TextEvent::Edited`, `set_text` emits `TextEvent::Replaced`, and the native undo
+(`FieldText`) says which edit it answers. The field takes an answer only while it is still at that edit
+(`Edits`) and never merges two texts: the app hears of every later edit and answers the last one. A text
+of the app's own always replaces the field's. A submit has the text of the moment it was asked for, and what
+clears it leaves what was typed since. App writes wait until IME composition ends, and only the last one
+counts. User edits emit `TextEvent::Edited`, `set_text` emits `TextEvent::Replaced`, and the native undo
 manager is the only undo stack while editing. The widget conformance suite has an echo test: set a
 value the control normalises, assert exactly one event and no second set.
 
