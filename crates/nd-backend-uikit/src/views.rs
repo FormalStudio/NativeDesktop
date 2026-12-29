@@ -16,7 +16,7 @@ use objc2_quartz_core::{CALayer, CAShapeLayer, CATransaction};
 use objc2_ui_kit::{
     NSAttributedStringNSExtendedStringDrawing, NSFontAttributeName, NSForegroundColorAttributeName,
     NSStringDrawingOptions, UIAccessibilityTraitStaticText, UIAccessibilityTraits, UIColor, UIEdgeInsets, UIEvent,
-    UIFont, UIResponder, UIScrollView, UITouch, UITraitCollection, UITraitEnvironment, UIView,
+    UIFont, UIResponder, UIScrollView, UIScrollViewKeyboardDismissMode, UITouch, UITraitCollection, UITraitEnvironment, UIView,
 };
 
 use crate::look::{Color, TextLook, ViewLook};
@@ -85,6 +85,10 @@ impl NdRootView {
     }
 
     pub(crate) fn set_scroller(&self, scroller: Option<Retained<UIScrollView>>) {
+        // A screen's scroll view drags the keyboard away with it, as the system's apps do.
+        if let Some(scroller) = &scroller {
+            scroller.setKeyboardDismissMode(UIScrollViewKeyboardDismissMode::Interactive);
+        }
         *self.ivars().scroller.borrow_mut() = scroller;
         self.setNeedsLayout();
     }

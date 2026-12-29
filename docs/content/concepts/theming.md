@@ -47,6 +47,14 @@ override tokens, never the preset.
 | `Fluent` | Windows | 24 | 2, 4, 8, 12 | 14 | Mica |
 | `Adwaita` | Linux | 12 | 4, 6, 12, 16 | 14 | opaque |
 | `Plain` | web | 16 | 4, 6, 8, 12 | 14 | opaque |
+| `Ios` | iOS and iPadOS under GPUI | 16 | 10, 12, 26, 34 | 17 | opaque |
+| `Material` | Android | 16 | 4, 8, 16, 28 | 16 | opaque |
+
+The UIKit backend draws with UIKit's own views and system colors. `Ios` is the look composed
+content and the GPUI backend on iOS read, with Dynamic Type's sizes in place of its own. Under
+`Ios` and `Material` the GPUI backend also lays a window out as a phone does: tabs in a bottom
+bar, and a compact window's sidebar as a pushed stack (iOS) or a drawer (Material). See
+[mobile](../guides/mobile.md#the-drawn-phone-looks).
 
 When the OS publishes a value (text style sizes, control heights), the backend reads it, and that
 value replaces the preset's own. The backend reads the macOS look from AppKit at launch and on every

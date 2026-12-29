@@ -57,15 +57,16 @@ is matched to its previous self.
 
 ## The backend seam
 
-The framework talks to a platform through one `Backend` trait. The AppKit backend, the GPUI
-backend, and the test backend implement it, and your app never sees which one it has.
+The framework talks to a platform through one `Backend` trait. The AppKit backend, the UIKit
+backend, the GPUI backend, and the test backend implement it, and your app never sees which one it
+has.
 
 - Each window gets one transaction per frame: `begin`, the ops in a fixed order (creates, structure
-  with parents first, updates, frames, focus, releases), and then `commit`. On AppKit that is one
-  `CATransaction` with implicit animations off.
+  with parents first, updates, frames, focus, releases), and then `commit`. On AppKit and UIKit
+  that is one `CATransaction` with implicit animations off.
 - The backend holds one strong reference per node and drops it on `release`.
-- Every backend uses Taffy for layout. On AppKit, the framework runs Taffy and pushes frames to the
-  native views. On GPUI, Taffy runs inside GPUI's element tree.
+- Every backend uses Taffy for layout. On AppKit and UIKit, the framework runs Taffy and pushes
+  frames to the native views. On GPUI, Taffy runs inside GPUI's element tree.
 - Everything happens on the main thread.
 
 Native controls never call into your code while the framework is applying changes. AppKit fires

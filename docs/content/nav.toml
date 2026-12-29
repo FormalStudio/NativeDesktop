@@ -37,6 +37,7 @@ pages = [
   "guides/settings-and-config",
   "guides/packaging",
   "guides/web",
+  "guides/mobile",
 ]
 
 [[section]]

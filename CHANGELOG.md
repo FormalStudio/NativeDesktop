@@ -5,6 +5,16 @@ and the one it moves to.
 
 ## Unreleased
 
+- iOS and iPadOS run on a UIKit backend (`nd-backend-uikit`): `scaffold` is a
+  `UISplitViewController`, a window's `tab_view` a `UITabBarController`, `toolbar` the
+  `UINavigationBar` with large titles, lists, source lists and forms `UICollectionView` lists,
+  and controls UIKit's own. `nd run --ios` runs an app in the simulator; `--gpui` runs the GPUI
+  backend there instead. Android runs the GPUI backend with a Material 3 look
+  (`nd-gpui-android`, `nd::android_main!`, `nd run --android`, `nd doctor --android`); it builds
+  with the NDK and has not run on a device yet. `Preset::Ios` and `Preset::Material` draw the
+  phone looks, on a desktop too with `ND_PRESET=ios|material`, and `Target::Ios`,
+  `Target::Android` and `Target::is_mobile()` join `nd::platform`. See the mobile guide.
+
 - `source_tree` rows for a browser's tab list, on both backends:
   `ActionVisibility::HoverOrSelected` keeps a row's actions on the selected row; `.busy(true)`
   shows a spinner where hidden actions sit; `.dimmed(true)` draws icon and title at

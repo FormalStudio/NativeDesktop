@@ -27,8 +27,8 @@ use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_core_foundation::CGRect;
 use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSString};
 use objc2_ui_kit::{
-    UIAction, UIAdaptivePresentationControllerDelegate, UIBarButtonItem, UIColor, UIImage, UIModalPresentationStyle,
-    UINavigationController, UIPresentationController, UIResponder, UIScrollView, UISheetPresentationControllerDetent,
+    NSLayoutConstraint, UIAction, UIAdaptivePresentationControllerDelegate, UIBarButtonItem, UIBarButtonSystemItem, UIColor, UIImage, UIModalPresentationStyle,
+    UINavigationController, UIPresentationController, UIResponder, UIScrollView, UIScrollViewKeyboardDismissMode, UISheetPresentationControllerDetent,
     UISplitViewController, UISplitViewControllerBackgroundStyle, UISplitViewControllerColumn,
     UISplitViewControllerDelegate, UISplitViewControllerDisplayMode, UISplitViewControllerDisplayModeButtonVisibility,
     UISplitViewControllerStyle, UIView, UIViewAutoresizing, UIViewController,
@@ -43,8 +43,9 @@ pub(crate) type Hook = Rc<dyn Fn()>;
 #[derive(Default)]
 pub struct ColumnIvars {
     hook: RefCell<Option<Hook>>,
-    /// The size and safe area last reported, so a pass that changes neither reports nothing.
-    last: Cell<[f64; 6]>,
+    /// The size, safe area and keyboard last reported, so a pass that changes none of them
+    /// reports nothing.
+    last: Cell<[f64; 7]>,
     /// The scroll view the column's content is, which spans the column under its bars.
     scroller: RefCell<Option<Retained<UIScrollView>>>,
 }
@@ -77,15 +78,29 @@ define_class!(
 impl NdColumnView {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ColumnIvars::default());
-        unsafe { msg_send![super(this), initWithFrame: CGRect::ZERO] }
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: CGRect::ZERO] };
+        // A view held to the keyboard's guide: the guide moving then lays the column out, which
+        // is where it learns of the keyboard.
+        let probe = UIView::new(mtm);
+        probe.setHidden(true);
+        probe.setTranslatesAutoresizingMaskIntoConstraints(false);
+        this.addSubview(&probe);
+        let pinned = probe.bottomAnchor().constraintEqualToAnchor(&this.keyboardLayoutGuide().topAnchor());
+        let leading = probe.leadingAnchor().constraintEqualToAnchor(&this.leadingAnchor());
+        if std::env::var_os("ND_Y").is_none() { NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&[pinned, leading]), mtm); }
+        this
     }
 
     fn changed(&self) {
         let size = self.bounds().size;
         let i = self.safeAreaInsets();
-        let now = [size.width, size.height, i.top, i.left, i.bottom, i.right];
+        let keyboard = self.keyboard();
+        let now = [size.width, size.height, i.top, i.left, i.bottom, i.right, keyboard];
         if self.ivars().last.replace(now) == now {
             return;
+        }
+        if let Some(scroller) = self.scroller() {
+            avoid_keyboard(&scroller, (keyboard - i.bottom).max(0.));
         }
         let hook = self.ivars().hook.borrow().clone();
         if let Some(hook) = hook {
@@ -97,13 +112,53 @@ impl NdColumnView {
         *self.ivars().hook.borrow_mut() = hook;
     }
 
+    /// How far the keyboard reaches up into the column; nothing while it is hidden, when its
+    /// guide is the bottom safe area.
+    fn keyboard(&self) -> f64 {
+        let height = self.bounds().size.height;
+        let top = self.keyboardLayoutGuide().layoutFrame().origin.y;
+        if top >= height - self.safeAreaInsets().bottom { 0. } else { (height - top).max(0.) }
+    }
+
     pub(crate) fn scroller(&self) -> Option<Retained<UIScrollView>> {
         self.ivars().scroller.borrow().clone()
     }
 
     pub(crate) fn set_scroller(&self, scroller: Option<Retained<UIScrollView>>) {
+        // A screen's scroll view drags the keyboard away with it, as the system's apps do.
+        if let Some(scroller) = &scroller {
+            scroller.setKeyboardDismissMode(UIScrollViewKeyboardDismissMode::Interactive);
+        }
         *self.ivars().scroller.borrow_mut() = scroller;
     }
+}
+
+/// Insets `scroller` by the keyboard's reach past the bars it already clears, and scrolls the
+/// field being edited into view: UIKit does neither for a scroll view that is not a table
+/// controller's.
+fn avoid_keyboard(scroller: &UIScrollView, bottom: f64) {
+    let mut inset = scroller.contentInset();
+    if inset.bottom != bottom {
+        inset.bottom = bottom;
+        scroller.setContentInset(inset);
+        let mut indicators = scroller.verticalScrollIndicatorInsets();
+        indicators.bottom = bottom;
+        scroller.setVerticalScrollIndicatorInsets(indicators);
+    }
+    if bottom > 0.
+        && let Some(field) = editing(scroller)
+    {
+        let rect = field.convertRect_toView(field.bounds(), Some(scroller));
+        scroller.scrollRectToVisible_animated(rect, true);
+    }
+}
+
+/// The view under `view` being edited.
+fn editing(view: &UIView) -> Option<Retained<UIView>> {
+    if view.isFirstResponder() {
+        return Some(view.retain());
+    }
+    view.subviews().iter().find_map(|v| editing(&v))
 }
 
 /// One column: a view controller whose view holds a pane's (or a tab page's) nd content. The
@@ -129,9 +184,10 @@ impl Column {
         Size { width: s.width.max(0.) as f32, height: s.height.max(0.) as f32 }
     }
 
-    /// The column's safe area (its bars, the home indicator), which nd adds to the content's
-    /// padding so the background still reaches under them. Content that is one scroll view
-    /// fills the column instead: the scroll view insets its content by the bars itself.
+    /// The column's safe area (its bars, the home indicator, the keyboard over it), which nd
+    /// adds to the content's padding so the background still reaches under them. Content that
+    /// is one scroll view fills the column instead: the scroll view insets its content by the
+    /// bars itself, and by the keyboard here.
     pub fn insets(&self) -> nd_ui::backend::BoundaryInsets {
         if self.view.scroller().is_some() {
             return nd_ui::backend::BoundaryInsets::default();
@@ -140,7 +196,7 @@ impl Column {
         nd_ui::backend::BoundaryInsets {
             top: i.top as f32,
             right: i.right as f32,
-            bottom: i.bottom as f32,
+            bottom: i.bottom.max(self.view.keyboard()) as f32,
             left: i.left as f32,
         }
     }
@@ -239,6 +295,9 @@ pub struct DelegateIvars {
     /// open, else the content.
     sidebar_on_top: Cell<bool>,
     hook: RefCell<Option<Hook>>,
+    /// The inspector column's controller, which takes a close button while the split is one
+    /// stack and the column shows as a sheet.
+    inspector: RefCell<Option<Retained<UIViewController>>>,
 }
 
 define_class!(
@@ -275,12 +334,14 @@ define_class!(
         }
 
         #[unsafe(method(splitViewControllerDidCollapse:))]
-        fn did_collapse(&self, _split: &UISplitViewController) {
+        fn did_collapse(&self, split: &UISplitViewController) {
+            self.close_inspector_as_sheet(split);
             self.relayout();
         }
 
         #[unsafe(method(splitViewControllerDidExpand:))]
-        fn did_expand(&self, _split: &UISplitViewController) {
+        fn did_expand(&self, split: &UISplitViewController) {
+            self.close_inspector_as_sheet(split);
             self.relayout();
         }
     }
@@ -301,6 +362,7 @@ impl NdSplitDelegate {
             reports: RefCell::default(),
             sidebar_on_top: Cell::new(true),
             hook: RefCell::default(),
+            inspector: RefCell::default(),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -318,6 +380,43 @@ impl NdSplitDelegate {
             self.ivars().sidebar_on_top.set(!collapsed);
         }
         self.report(role, collapsed);
+    }
+
+    /// A collapsed split shows the inspector column as a sheet, closed with a button in its
+    /// bar as the system's sheets are; beside the content it needs none.
+    fn close_inspector_as_sheet(&self, split: &UISplitViewController) {
+        if std::env::var_os("ND_X").is_some() { return; }
+        let Some(inspector) = self.ivars().inspector.borrow().clone() else { return };
+        let item = inspector.navigationItem();
+        if !split.isCollapsed() {
+            item.setRightBarButtonItem(None);
+            return;
+        }
+        if item.rightBarButtonItem().is_some() {
+            return;
+        }
+        let mtm = self.mtm();
+        let weak = objc2::rc::Weak::from_retained(&split.retain());
+        let handler = RcBlock::new(move |_: NonNull<UIAction>| {
+            if let Some(split) = weak.load() {
+                split.hideColumn(UISplitViewControllerColumn::Inspector);
+            }
+        });
+        let action = unsafe {
+            UIAction::actionWithTitle_image_identifier_handler(
+                &NSString::new(),
+                None,
+                None,
+                RcBlock::as_ptr(&handler),
+                mtm,
+            )
+        };
+        let close = UIBarButtonItem::initWithBarButtonSystemItem_primaryAction(
+            UIBarButtonItem::alloc(mtm),
+            UIBarButtonSystemItem::Close,
+            Some(&action),
+        );
+        item.setRightBarButtonItem(Some(&close));
     }
 
     fn report(&self, role: PaneRole, collapsed: bool) {
@@ -406,7 +505,11 @@ impl ScaffoldNative {
                 *self.sheet.borrow_mut() = Some(column.controller.clone());
             }
             (role, Some(column)) => {
-                self.split.setViewController_forColumn(Some(&in_stack(&column.controller)), column_of(role))
+                self.split.setViewController_forColumn(Some(&in_stack(&column.controller)), column_of(role));
+                if role == PaneRole::Inspector {
+                    *self.delegate.ivars().inspector.borrow_mut() = Some(column.controller.clone());
+                    self.delegate.close_inspector_as_sheet(&self.split);
+                }
             }
             (_, None) => {}
         }
@@ -434,7 +537,12 @@ impl ScaffoldNative {
                     sheet.dismissViewControllerAnimated_completion(false, None);
                 }
             }
-            (role, Some(_)) => self.split.setViewController_forColumn(None, column_of(role)),
+            (role, Some(_)) => {
+                if role == PaneRole::Inspector {
+                    self.delegate.ivars().inspector.take();
+                }
+                self.split.setViewController_forColumn(None, column_of(role))
+            }
             (_, None) => {}
         }
         self.sync();
@@ -677,6 +785,21 @@ fn present_inspector(split: &UISplitViewController, sheet: &UIViewController, de
         top = next;
     }
     top.presentViewController_animated_completion(sheet, true, None);
+}
+
+/// `view` is in a split collapsed to one stack (an iPhone, a narrow iPad window), where a sidebar
+/// row pushes the content rather than showing beside it.
+pub(crate) fn in_one_stack(view: &UIView) -> bool {
+    let mut cursor = view.nextResponder();
+    while let Some(responder) = cursor {
+        if let Some(controller) = responder.downcast_ref::<UIViewController>()
+            && let Some(split) = controller.splitViewController()
+        {
+            return split.isCollapsed();
+        }
+        cursor = responder.nextResponder();
+    }
+    false
 }
 
 /// Shows the content over the sidebar where the split is one stack (an iPhone, a narrow iPad

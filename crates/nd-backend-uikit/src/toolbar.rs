@@ -21,7 +21,8 @@ use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_foundation::{MainThreadMarker, NSArray, NSString};
 use objc2_ui_kit::{
-    UIBarButtonItem, UINavigationController, UINavigationItem, UINavigationItemLargeTitleDisplayMode, UIView,
+    UIBarButtonItem, UINavigationController, UINavigationItem, UINavigationItemLargeTitleDisplayMode, UISearchController,
+    UIView,
     UIViewController,
 };
 
@@ -63,6 +64,8 @@ pub(crate) enum Entry {
     Item(Retained<UIBarButtonItem>, Placement),
     /// The title view: a centred item's content.
     Title(Retained<UIView>),
+    /// A search field: the bar's own search bar.
+    Search(Retained<UISearchController>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -170,17 +173,19 @@ fn clear(item: &UINavigationItem) {
     item.setLeftBarButtonItems(None);
     item.setRightBarButtonItems(None);
     item.setTitleView(None);
+    item.setSearchController(None);
 }
 
 /// Puts `entries` in `item`, and leading ones in `sidebar` when there is one.
 fn fill(item: &UINavigationItem, sidebar: Option<&UINavigationItem>, props: &ToolbarProps, entries: Vec<Entry>) {
-    let (mut left, mut right, mut over, mut title_view) = (Vec::new(), Vec::new(), Vec::new(), None);
+    let (mut left, mut right, mut over, mut title_view, mut search) = (Vec::new(), Vec::new(), Vec::new(), None, None);
     for entry in entries {
         match entry {
             Entry::Item(i, Placement::Sidebar) if sidebar.is_some() => over.push(i),
             Entry::Item(i, Placement::Sidebar | Placement::Leading) => left.push(i),
             Entry::Item(i, Placement::Trailing) => right.push(i),
             Entry::Title(v) => title_view = Some(v),
+            Entry::Search(s) => search = Some(s),
         }
     }
     // UIKit lays right items out from the trailing edge inwards; nd lists them in reading order.
@@ -198,6 +203,12 @@ fn fill(item: &UINavigationItem, sidebar: Option<&UINavigationItem>, props: &Too
         sidebar.setRightBarButtonItems(Some(&NSArray::from_retained_slice(&over)));
     }
     item.setTitleView(title_view.as_deref());
+    if !std::ptr::eq(
+        item.searchController().as_deref().map_or(std::ptr::null(), |s| s as *const _),
+        search.as_deref().map_or(std::ptr::null(), |s| s as *const _),
+    ) {
+        item.setSearchController(search.as_deref());
+    }
     let title = if props.hide_title { None } else { props.title.as_deref().map(NSString::from_str) };
     if let Some(title) = &title {
         item.setTitle(Some(title));

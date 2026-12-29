@@ -30,7 +30,8 @@ use nd_ui::prelude::{Hsla, SharedString};
 use nd_ui::semantics::Probe;
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{MainThreadMarker, NSString};
-use objc2_ui_kit::{NSObjectUIAccessibility, UIAction, UIControl, UIControlEvents, UIView};
+use objc2::rc::Retained;
+use objc2_ui_kit::{NSObjectUIAccessibility, UIAction, UIControl, UIControlEvents, UISearchController, UIView};
 
 use crate::events::Wake;
 
@@ -62,6 +63,10 @@ pub(crate) trait FormControl {
     /// The view a `form_row`'s cell holds as its accessory.
     fn row_view(&self) -> &UIView {
         self.view()
+    }
+    /// The search controller a navigation bar shows for a search field among its items.
+    fn search_controller(&self) -> Option<Retained<UISearchController>> {
+        None
     }
 }
 
@@ -128,6 +133,12 @@ fn label_reader(kind: WidgetKind) -> Option<LabelReader> {
         Some((|p| props::<StepperProps>(p).label.clone(), false))
     } else if is::<SelectKind>(kind) {
         Some((|p| props::<SelectProps>(p).label.clone(), false))
+    } else if is::<DatePickerKind>(kind) {
+        Some((|p| props::<DatePickerProps>(p).label.clone(), false))
+    } else if is::<ColorWellKind>(kind) {
+        Some((|p| props::<ColorWellProps>(p).label.clone(), false))
+    } else if is::<ProgressKind>(kind) {
+        Some((|p| props::<ProgressProps>(p).label.clone(), true))
     } else {
         None
     }

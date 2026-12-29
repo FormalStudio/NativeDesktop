@@ -6,10 +6,11 @@
 //! controllers, `scaffold()` to `UISplitViewController` (`crate::scaffold`), whose columns
 //! each carry their own navigation bar.
 //!
-//! Widgets with no UIKit mapping yet (source lists, virtual lists, forms, splits, the command
-//! palette, toasts and banners, status pages, native surfaces, tab strips, combo boxes) are
-//! [`Native::Unmapped`]: a plain container their composed children lay out in, with one dev
-//! warning per kind.
+//! Source lists and virtual lists are collection views (`backend::lists`), form controls and
+//! forms their UIKit controls and grouped lists (`crate::forms`), tab strips a
+//! `UITabBarController`, the command palette and toasts their own presenters, and app-registered
+//! kinds go through `crate::custom`. Any other widget kind is [`Native::Unmapped`]: a plain
+//! container its composed children lay out in, with one dev warning per kind.
 //!
 //! Theme: native controls draw with system colours. What an override changes (an accent, a
 //! radius scale, a forced appearance) reaches them through [`NativeTheme`], per window from the
@@ -203,6 +204,8 @@ struct State {
     theme_dirty: HashSet<WindowId>,
     /// Windows whose navigation bar must be rebuilt at commit.
     bars_dirty: HashSet<WindowId>,
+    /// Windows with a scaffold whose split view controller may need a (new) parent at commit.
+    scaffolds_dirty: HashSet<WindowId>,
     /// `overflow_*_scroll()` divs: the scroll view inside the div's layer view and the document
     /// their children go in.
     scrolls: HashMap<NodeId, crate::scroll_view::ScrollBox>,
@@ -274,6 +277,7 @@ impl UiKitBackend {
                 system_scheme: Scheme::Light,
                 theme_dirty: HashSet::new(),
                 bars_dirty: HashSet::new(),
+                scaffolds_dirty: HashSet::new(),
                 scrolls: HashMap::new(),
                 rich_text: HashMap::new(),
                 registry: None,
@@ -309,6 +313,14 @@ impl UiKitBackend {
 
     pub fn view(&self, node: NodeId) -> Option<Retained<UIView>> {
         self.0.borrow().nodes.get(&node)?.view().map(|v| v.retain())
+    }
+
+    /// The bar button item a toolbar button shows as: its own view is not on screen.
+    pub(crate) fn bar_item(&self, node: NodeId) -> Option<Retained<UIBarButtonItem>> {
+        self.0.borrow().nodes.values().find_map(|n| match n {
+            Native::ToolbarItem(item) if item.child == Some(node) => item.bar.borrow().clone(),
+            _ => None,
+        })
     }
 
     /// The window a node lives in now.
@@ -465,7 +477,12 @@ impl State {
             large: sidebar.is_none(),
             sidebar,
             content: column(PaneRole::Content),
-            title: record.controller.title(),
+            title: self
+                .nodes
+                .iter()
+                .find(|(_, n)| matches!(n, Native::Scaffold(s) if std::ptr::eq(&**s, scaffold)))
+                .map_or_else(|| record.controller.clone(), |(id, _)| self.scaffold_host(*id, record))
+                .title(),
         }
     }
 
@@ -756,13 +773,53 @@ impl State {
                 t.promote(&controller, stack, pages, hook);
             }
             self.bars_dirty.insert(window);
+            self.scaffolds_dirty.insert(window);
         }
     }
 
-    /// The controller of the tab column `node` lays out in, if it is in a tab bar's page.
+    /// The controller a scaffold's split view controller is the child of: the tab column it
+    /// lays out in, else the window's.
+    fn scaffold_host(&self, scaffold: NodeId, record: &WindowRecord) -> Retained<UIViewController> {
+        let parent = self.parents.get(&scaffold).copied();
+        parent.and_then(|p| self.hosting_column(p)).unwrap_or_else(|| record.controller.clone())
+    }
+
+    /// Puts each scaffold's split view controller under its host: a scaffold in a tab's page
+    /// fills that tab (whose own bar hides under the split's column bars), any other the window.
+    fn place_scaffolds(&mut self, window: WindowId) {
+        let Some(record) = self.windows.get(&window) else { return };
+        for (id, native) in &self.nodes {
+            let Native::Scaffold(s) = native else { continue };
+            if self.node_window.get(id) != Some(&window) {
+                continue;
+            }
+            let host = self.scaffold_host(*id, record);
+            if !std::ptr::eq(&*host, &*record.controller)
+                && let Some(nav) = host.navigationController()
+            {
+                nav.setNavigationBarHidden_animated(true, false);
+            }
+            let split = s.split.clone();
+            // Adding a child controller mid-transaction would run its appearance callbacks
+            // inside the window's layout pass.
+            crate::events::defer(move || {
+                if split.parentViewController().is_some_and(|p| !std::ptr::eq(&*p, &*host)) {
+                    crate::scaffold::uninstall(&split);
+                }
+                crate::scaffold::install(&split, &host);
+            });
+        }
+        self.bars_dirty.insert(window);
+    }
+
+    /// The controller of the tab column `node` lays out in, if it is in a tab bar's page and
+    /// not inside a scaffold there, whose columns have their own bars.
     fn hosting_column(&self, node: NodeId) -> Option<Retained<UIViewController>> {
         let mut at = Some(node);
         while let Some(n) = at {
+            if matches!(self.nodes.get(&n), Some(Native::Scaffold(_))) {
+                return None;
+            }
             for native in self.nodes.values() {
                 if let Native::Tabs(t) = native
                     && let Some(column) = t.column_of(n)
@@ -809,6 +866,7 @@ impl State {
                         Entry::Item(bar, placement)
                     }
                     Native::Nothing => return None,
+                    Native::Control(c) if let Some(search) = c.control.search_controller() => Entry::Search(search),
                     other => {
                         let view = other.view()?.retain();
                         if item.props.centered {
@@ -1080,11 +1138,7 @@ impl Backend for UiKitBackend {
                 let _: &ScaffoldProps = props(p, "Scaffold");
                 let scaffold = ScaffoldNative::new(mtm, wake.clone());
                 scaffold.set_hook(state.pane_hook(window));
-                let split = scaffold.split.clone();
-                let parent = state.window().controller.clone();
-                // Adding a child controller mid-transaction would run its appearance callbacks
-                // inside the window's layout pass.
-                crate::events::defer(move || crate::scaffold::install(&split, &parent));
+                state.scaffolds_dirty.insert(window);
                 Native::Scaffold(Box::new(scaffold))
             }
             NodeKind::Widget(w) if is::<Pane>(w) => {
@@ -1416,6 +1470,9 @@ impl Backend for UiKitBackend {
         let mut state = self.0.borrow_mut();
         assert_eq!(state.open, Some(window), "commit closes the open transaction");
         state.promote_tabs(window);
+        if state.scaffolds_dirty.remove(&window) {
+            state.place_scaffolds(window);
+        }
         if state.bars_dirty.remove(&window) {
             state.rebuild_bar(window);
         }

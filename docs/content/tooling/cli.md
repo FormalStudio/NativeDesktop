@@ -15,6 +15,8 @@ the same flags that this page lists.
 | [`test`](#test) | Runs the test tiers through nextest. |
 | [`build`](#build) | Builds the native release, or the web bundle. |
 | [`serve`](#serve) | Builds and serves the web bundle. |
+| [`run`](#run) | Runs the app in the iOS Simulator or on an Android device. |
+| [`doctor`](#doctor) | Checks what the app needs at run time, and the Android toolchain. |
 | [`diagnose`](#diagnose) | Summarizes incident bundles. |
 | [`package`](#package) | Builds installers. |
 | [`release`](#release) | Packs, signs, and publishes an update feed. |
@@ -111,6 +113,36 @@ Builds the web bundle and serves it on localhost. Pass `--no-build` to skip the 
 
 ```sh
 nd serve --target web --port 3000
+```
+
+## run
+
+Builds the app for a phone, installs it, launches it, and prints its output until it exits
+([mobile](../guides/mobile.md#run-it)). Pass the platform.
+
+- `--ios`: builds for `aarch64-apple-ios-sim`, wraps the binary in an ad-hoc signed `.app` under
+  `target/nd/ios/<package>/`, and runs it in the iOS Simulator through `simctl`, booting one if
+  needed. There's no install path for a physical iPhone.
+- `--gpui`: with `--ios`, the GPUI backend (`nd/gpui`, launched with `ND_BACKEND=gpui`) in place of
+  UIKit.
+- `--android`: builds the library for `aarch64-linux-android` with the NDK, assembles an APK in a
+  generated Gradle project, installs it with adb, and follows its log.
+- `--device <id>`: a simulator name or UDID on iOS (default: the booted one, else the first
+  iPhone), an adb serial on Android (default: the only one connected).
+- `-p, --package <name>`, `--release`: as in `build`.
+
+```sh
+nd run --ios --gpui -p mobile
+```
+
+## doctor
+
+Checks that what the app needs at run time is in place: today that's the CEF runtime for an app
+that embeds Chromium. `--android` also checks the Android SDK, NDK, Gradle, JDK, and Rust target
+that `nd run --android` uses. `--path <dir>` names the app's directory.
+
+```sh
+nd doctor --android
 ```
 
 ## diagnose

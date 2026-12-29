@@ -258,9 +258,13 @@ impl ChromeServices for UiKitChrome {
             mtm,
         );
         sheet.addAction(&cancel);
-        if let (Some(popover), Some(view)) = (sheet.popoverPresentationController(), view) {
-            popover.setSourceView(Some(&view));
-            popover.setSourceRect(CGRect::new(CGPoint::new(x.into(), y.into()), CGSize::ZERO));
+        if let Some(popover) = sheet.popoverPresentationController() {
+            if let Some(item) = self.backend.bar_item(node) {
+                popover.setSourceItem(Some(ProtocolObject::from_ref(&*item)));
+            } else if let Some(view) = view {
+                popover.setSourceView(Some(&view));
+                popover.setSourceRect(CGRect::new(CGPoint::new(x.into(), y.into()), CGSize::ZERO));
+            }
         }
         crate::events::defer(move || over.presentViewController_animated_completion(&sheet, true, None));
     }

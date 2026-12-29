@@ -1,10 +1,13 @@
 //! Overlays as presented view controllers over the window: a popover as a popover from its
-//! anchor (kept a popover on iPhone, not adapted to a sheet), a panel as a sheet with medium
-//! and large detents, a cover over the full screen. A swipe or a tap outside asks the app to
-//! dismiss (`Dismissed`), as Escape and an outside press do on the Mac; the overlay closes
-//! when the app removes it. A tooltip has no touch meaning and shows nothing.
+//! anchor, adapted in a compact width to a sheet that fits its content, a panel as a sheet with
+//! medium and large detents, a cover over the full screen. A swipe or a tap outside asks the app
+//! to dismiss (`Dismissed`), as Escape and an outside press do on the Mac; the overlay closes
+//! when the app removes it. A popover closes first and then reports it. A tooltip has no touch
+//! meaning and shows nothing.
 
 use std::cell::{Cell, RefCell};
+use std::ptr::NonNull;
+use std::rc::Rc;
 
 use nd_core::Rect;
 use nd_ui::OverlayProps;
@@ -12,13 +15,13 @@ use nd_ui::events::Emit;
 use nd_ui::overlay::{DismissCause, Dismissed, OverlayKind, Placement};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSArray, NSObject, NSObjectProtocol};
 use objc2_ui_kit::{
     UIAdaptivePresentationControllerDelegate, UIModalPresentationStyle, UIPopoverArrowDirection,
-    UIPopoverPresentationControllerDelegate, UIPresentationController, UISheetPresentationControllerDetent,
-    UITraitCollection, UIView, UIViewController,
+    UIPresentationController, UIResponder, UISheetPresentationControllerDetent,
+    UISheetPresentationControllerDetentResolutionContext, UITraitCollection, UIView, UIViewController,
 };
 
 use crate::events::Wake;
@@ -56,24 +59,59 @@ define_class!(
             false
         }
     }
+);
 
-    unsafe impl UIPopoverPresentationControllerDelegate for NdOverlayDelegate {}
+pub struct ControllerIvars {
+    emit: Emit,
+    wake: Wake,
+    presented: Rc<Cell<bool>>,
+    /// Report a dismissal UIKit made itself: a popover has no presentation delegate to ask.
+    watch: Cell<bool>,
+}
+
+define_class!(
+    // SAFETY: UIViewController has no subclassing requirements and this type does not implement
+    // Drop.
+    #[unsafe(super(UIViewController, UIResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = ControllerIvars]
+    struct NdOverlayController;
+
+    impl NdOverlayController {
+        #[unsafe(method(viewDidDisappear:))]
+        fn view_did_disappear(&self, animated: bool) {
+            let _: () = unsafe { msg_send![super(self), viewDidDisappear: animated] };
+            let ivars = self.ivars();
+            if ivars.watch.get() && ivars.presented.get() && self.presentingViewController().is_none() {
+                ivars.presented.set(false);
+                ivars.emit.emit(Dismissed { reason: DismissCause::OutsidePress });
+                ivars.wake.wake();
+            }
+        }
+    }
 );
 
 pub(crate) struct OverlayNative {
-    controller: Retained<UIViewController>,
+    controller: Retained<NdOverlayController>,
     pub content: Retained<NdLayerView>,
     delegate: Retained<NdOverlayDelegate>,
     props: RefCell<OverlayProps>,
     anchor: RefCell<Option<Retained<UIView>>>,
     over: RefCell<Option<Retained<UIViewController>>>,
-    presented: Cell<bool>,
+    presented: Rc<Cell<bool>>,
 }
 
 impl OverlayNative {
     pub fn new(mtm: MainThreadMarker, props: &OverlayProps, emit: Emit, wake: Wake) -> Self {
         let content = NdLayerView::new(mtm, &ViewLook::from_style(&props.style));
-        let controller = UIViewController::new(mtm);
+        let presented = Rc::new(Cell::new(false));
+        let controller = NdOverlayController::alloc(mtm).set_ivars(ControllerIvars {
+            emit: emit.clone(),
+            wake: wake.clone(),
+            presented: presented.clone(),
+            watch: Cell::new(false),
+        });
+        let controller: Retained<NdOverlayController> = unsafe { msg_send![super(controller), init] };
         controller.view().expect("a view").addSubview(&content);
         let delegate = NdOverlayDelegate::alloc(mtm).set_ivars(DelegateIvars { emit, wake });
         let delegate: Retained<NdOverlayDelegate> = unsafe { msg_send![super(delegate), init] };
@@ -84,7 +122,7 @@ impl OverlayNative {
             props: RefCell::new(props.clone()),
             anchor: RefCell::new(None),
             over: RefCell::new(None),
-            presented: Cell::new(false),
+            presented,
         }
     }
 
@@ -139,7 +177,21 @@ impl OverlayNative {
                         Placement::Leading => UIPopoverArrowDirection::Right,
                         Placement::Trailing => UIPopoverArrowDirection::Left,
                     });
-                    unsafe { popover.setDelegate(Some(ProtocolObject::from_ref(&*self.delegate))) };
+                    let sheet = popover.adaptiveSheetPresentationController();
+                    let weak = objc2::rc::Weak::from_retained(&c.retain());
+                    let fit = block2::RcBlock::new(
+                        move |context: NonNull<ProtocolObject<dyn UISheetPresentationControllerDetentResolutionContext>>| {
+                            let height = weak.load().map_or(0., |c| c.preferredContentSize().height);
+                            // SAFETY: UIKit passes a live context for the duration of the call.
+                            height.min(unsafe { context.as_ref() }.maximumDetentValue())
+                        },
+                    );
+                    let detents = NSArray::from_retained_slice(&[
+                        UISheetPresentationControllerDetent::customDetentWithIdentifier_resolver(None, &fit, mtm),
+                        UISheetPresentationControllerDetent::largeDetent(mtm),
+                    ]);
+                    sheet.setDetents(&detents);
+                    sheet.setPrefersGrabberVisible(true);
                 }
             }
             OverlayKind::Panel => {
@@ -155,7 +207,10 @@ impl OverlayNative {
             }
             _ => c.setModalPresentationStyle(UIModalPresentationStyle::OverFullScreen),
         }
-        if let Some(presentation) = c.presentationController() {
+        // Any presentation delegate on a popover leaves it transparent on iOS 26.5, adapted to a
+        // sheet or not; the controller reports its dismissal itself.
+        c.ivars().watch.set(kind == OverlayKind::Popover);
+        if let Some(presentation) = c.presentationController().filter(|_| kind != OverlayKind::Popover) {
             unsafe { presentation.setDelegate(Some(ProtocolObject::from_ref(&*self.delegate))) };
         }
         over.presentViewController_animated_completion(c, true, None);

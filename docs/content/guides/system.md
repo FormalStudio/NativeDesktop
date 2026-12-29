@@ -118,18 +118,20 @@ argument. `System::open_from_args` turns those arguments into `OpenUrls` and `Op
 
 ## What works where
 
-| Service | macOS | Linux | Windows | Web |
-| --- | --- | --- | --- | --- |
-| Dialogs, clipboard, shell, credentials | yes | yes | code written, not run | clipboard text, `open_url` |
-| Notifications | needs a bundled, signed app | yes | code written, not run | no |
-| Recent documents, tray | yes | yes | code written, not run | no |
-| Media session | yes | yes (MPRIS) | code written, not run | no |
-| Audio and spectrum | yes (AVPlayer) | yes (GStreamer, loaded at run time) | no | no |
+| Service | macOS | Linux | Windows | Web | iOS, Android |
+| --- | --- | --- | --- | --- | --- |
+| Dialogs, clipboard, shell, credentials | yes | yes | code written, not run | clipboard text, `open_url` | clipboard text |
+| Notifications | needs a bundled, signed app | yes | code written, not run | no | no |
+| Recent documents, tray | yes | yes | code written, not run | no | no |
+| Media session | yes | yes (MPRIS) | code written, not run | no | no |
+| Audio and spectrum | yes (AVPlayer) | yes (GStreamer, loaded at run time) | no | no | no |
 
 Linux was tested end to end on a real machine with a fake notification daemon, StatusNotifier
 and MPRIS over D-Bus, an isolated keyring, and a headless Hyprland session. The Windows backend
 type-checks for `x86_64-pc-windows-msvc` but hasn't run on Windows. Real media-key presses are
-untested. On the [web](web.md), only clipboard text and `open_url` work.
+untested. On the [web](web.md), only clipboard text and `open_url` work. On iOS and Android,
+`has(..)` is true for clipboard text and none of these services (see [mobile](mobile.md)). On
+UIKit, open and save dialogs attached to a window are the document picker.
 
 ## Extending outside the framework
 

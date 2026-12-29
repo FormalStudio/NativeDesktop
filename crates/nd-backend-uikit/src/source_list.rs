@@ -34,6 +34,7 @@ use objc2_foundation::{MainThreadMarker, NSArray, NSIndexPath, NSInteger, NSObje
 use objc2_ui_kit::{
     NSCollectionLayoutEnvironment, NSCollectionLayoutSection, NSDiffableDataSourceSnapshot, NSIndexPathUIKitAdditions,
     UIActivityIndicatorView, UIActivityIndicatorViewStyle, UICellAccessory, UICellAccessoryCustomView,
+    UICellAccessoryDisclosureIndicator, UITraitEnvironment, UIUserInterfaceSizeClass,
     UICellAccessoryLabel, UICellAccessoryOutlineDisclosure, UICellAccessoryOutlineDisclosureStyle,
     UICellAccessoryPlacement, UICellConfigurationState, UICollectionLayoutListAppearance,
     UICollectionLayoutListConfiguration, UICollectionLayoutListHeaderMode, UICollectionView, UICollectionViewCell,
@@ -159,14 +160,16 @@ impl Shared {
         cell.ivars().expanded.set(node.expanded);
         *cell.ivars().id.borrow_mut() = Some(node.id.clone());
 
-        // `.header()` and `.cell()` take the sidebar's look only from iOS 18; nd supports 15.
+        let compact = compact(cell);
+        // `.header()` and `.cell()` take the list's look only from iOS 18; nd supports 15.
         #[allow(deprecated)]
-        let config = if node.section {
-            UIListContentConfiguration::sidebarHeaderConfiguration(mtm)
-        } else if node.caption.is_some() {
-            UIListContentConfiguration::sidebarSubtitleCellConfiguration(mtm)
-        } else {
-            UIListContentConfiguration::sidebarCellConfiguration(mtm)
+        let config = match (node.section, node.caption.is_some(), compact) {
+            (true, _, false) => UIListContentConfiguration::sidebarHeaderConfiguration(mtm),
+            (true, _, true) => UIListContentConfiguration::prominentInsetGroupedHeaderConfiguration(mtm),
+            (false, true, false) => UIListContentConfiguration::sidebarSubtitleCellConfiguration(mtm),
+            (false, true, true) => UIListContentConfiguration::subtitleCellConfiguration(mtm),
+            (false, false, false) => UIListContentConfiguration::sidebarCellConfiguration(mtm),
+            (false, false, true) => UIListContentConfiguration::cellConfiguration(mtm),
         };
         config.setText(Some(&NSString::from_str(&node.title)));
         if let Some(caption) = &node.caption {
@@ -222,6 +225,8 @@ impl Shared {
             });
             disclosure.setActionHandler(Some(&handler));
             accessories.push(Retained::into_super(disclosure));
+        } else if compact && node.selectable && !node.separator {
+            accessories.push(Retained::into_super(UICellAccessoryDisclosureIndicator::new(mtm)));
         }
         cell.setAccessories(&NSArray::from_retained_slice(&accessories));
         cell.setNeedsUpdateConfiguration();
@@ -373,6 +378,10 @@ define_class!(
             if let Some(id) = id {
                 shared.send(SourceSelected { id });
                 crate::scaffold::show_content(cv);
+                // A row that pushes keeps no selection once the screen it opened is gone.
+                if crate::scaffold::in_one_stack(cv) {
+                    cv.deselectItemAtIndexPath_animated(path, true);
+                }
             }
         }
 
@@ -387,6 +396,12 @@ define_class!(
         }
     }
 );
+
+/// The list is the screen a one-stack split shows first, not a sidebar beside the content.
+fn compact(view: &UIView) -> bool {
+    let class = unsafe { view.traitCollection().horizontalSizeClass() };
+    class == UIUserInterfaceSizeClass::Compact
+}
 
 type DataSource = UICollectionViewDiffableDataSource<NSString, NSString>;
 type Items = NSDiffableDataSourceSnapshot<NSString, NSString>;
@@ -404,9 +419,18 @@ fn layout(mtm: MainThreadMarker, shared: &Rc<Shared>) -> Retained<UICollectionVi
     let weak = Rc::downgrade(shared);
     let provider =
         RcBlock::new(move |section: NSInteger, env: NonNull<ProtocolObject<dyn NSCollectionLayoutEnvironment>>| {
+            // SAFETY: UIKit passes a live environment for the duration of the call.
+            let traits = unsafe { env.as_ref() }.traitCollection();
+            // Where the split is one stack the sidebar is a screen of its own, an inset grouped
+            // list of rows that push, as Files and Mail show theirs on an iPhone.
+            let appearance = if unsafe { traits.horizontalSizeClass() } == UIUserInterfaceSizeClass::Compact {
+                UICollectionLayoutListAppearance::InsetGrouped
+            } else {
+                UICollectionLayoutListAppearance::Sidebar
+            };
             let config = UICollectionLayoutListConfiguration::initWithAppearance(
                 UICollectionLayoutListConfiguration::alloc(mtm),
-                UICollectionLayoutListAppearance::Sidebar,
+                appearance,
             );
             let header = weak.upgrade().is_some_and(|s| {
                 s.model.borrow().sections.get(section.max(0) as usize).is_some_and(|s| s.header.is_some())
@@ -598,7 +622,12 @@ impl SourceTreeNative {
     fn select(&self) {
         let wanted = {
             let model = self.shared.model.borrow();
-            model.props().selected.as_ref().and_then(|id| model.path_of(id))
+            model
+                .props()
+                .selected
+                .as_ref()
+                .and_then(|id| model.path_of(id))
+                .filter(|_| !crate::scaffold::in_one_stack(&self.collection))
         };
         let current = self.collection.indexPathsForSelectedItems().and_then(|p| p.firstObject());
         let same = match (&wanted, &current) {

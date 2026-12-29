@@ -52,6 +52,12 @@ env = { ND_ROWS = "100000" }
 motion = { seconds = 3.0, interval_ms = 80, steps = [{ method = "wheel", params = { dy = -160 } }] }
 
 [[example]]
+name = "mobile"
+title = "Mobile"
+summary = "A phone app under a tab bar: controls and overlays, a list of 2,000 rows, a mailbox with a sidebar and an inspector, and a settings form. UIKit on iOS, the same tree on a desktop."
+web_reason = "Shows UIKit and the phone looks; the web draws only the plain GPUI look."
+
+[[example]]
 name = "overlays"
 title = "Overlays"
 summary = "A popover, a modal panel and a context menu over a native button and a live web page, none of them leaking input."

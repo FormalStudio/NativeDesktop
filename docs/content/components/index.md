@@ -7,7 +7,8 @@ Every component is a function that returns an element, such as `button(..)`, `so
 or `switch(..)`. Each one maps to the OS's own control where one exists, and to a drawn
 implementation everywhere else, with the same props and events, so you write your app once. The
 [component reference](reference.md) lists every constructor and builder method, generated from
-`crates/nd-components`. This page is a map of what exists.
+`crates/nd-components`. This page is a map of what exists. The notes below name the macOS
+control; [mobile](../guides/mobile.md#how-the-components-map) has the UIKit one.
 
 The Gallery shows one page per component. Select a component in its source list, or press
 `secondary-K` to open the command palette:

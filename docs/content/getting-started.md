@@ -1,6 +1,6 @@
 +++
 title = "Getting started"
-description = "Install the nd CLI, create an app, run it on the desktop and in a browser, and run its tests."
+description = "Install the nd CLI, create an app, run it on the desktop, in a browser, and in the iOS Simulator, and run its tests."
 +++
 
 This page takes you from installing the `nd` CLI to a running, tested app.
@@ -127,6 +127,16 @@ This compiles the app to WebAssembly, runs `wasm-bindgen` and serves the bundle 
 matches your lockfile. `nd build --target web` writes the bundle without serving it. Some
 framework calls don't exist in a browser. `nd check --target web` flags them, and the
 [web guide](guides/web.md) covers the rest.
+
+## Run it on a phone
+
+```sh
+nd run --ios
+```
+
+This builds the app for the iOS Simulator, installs it, and launches it on UIKit. Android has
+`nd run --android`, which needs the Android SDK and NDK. The [mobile guide](guides/mobile.md)
+covers both, and what an app adds for Android.
 
 ## The hello app
 

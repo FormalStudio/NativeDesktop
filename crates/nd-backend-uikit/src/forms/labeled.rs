@@ -1,7 +1,8 @@
-//! A switch, slider, stepper or select with a `.label(..)`: the label in body text at the
-//! leading edge and the control after it, as a settings row lays them out (a slider takes the
-//! width left, the others sit at the trailing edge). In a `form_row` the row's cell shows the
-//! label and holds the control itself as its accessory.
+//! A switch, slider, stepper, select, date picker, colour well or progress bar with a
+//! `.label(..)`: the label in body text at the leading edge and the control after it, as a
+//! settings row lays them out (a slider or progress bar takes the width left, the others sit at
+//! the trailing edge). In a `form_row` the row's cell shows the label and holds the control
+//! itself as its accessory.
 
 use std::cell::Cell;
 
@@ -78,7 +79,14 @@ impl NdLabeledView {
     }
 
     fn control_size(&self) -> CGSize {
-        self.ivars().control.sizeThatFits(CGSize::new(f64::MAX, f64::MAX))
+        let control = &self.ivars().control;
+        let fits = control.sizeThatFits(CGSize::new(f64::MAX, f64::MAX));
+        if fits.width > 0. && fits.width < 1e5 {
+            return fits;
+        }
+        // A compact date picker answers `sizeThatFits:` with all the width offered; Auto Layout
+        // knows its size.
+        control.systemLayoutSizeFittingSize(unsafe { objc2_ui_kit::UILayoutFittingCompressedSize })
     }
 
     /// The label, the gap and the control side by side.

@@ -19,7 +19,9 @@ nd package mac        # or linux, windows
 ```
 
 The command prints the paths of the bundle, the installer, and the Velopack output directory
-under `target/nd/package/<os>/`. Flags:
+under `target/nd/package/<os>/`. There's no iOS or Android packaging yet: `nd run --ios` and
+`nd run --android` build a development app for the simulator or a device (see
+[mobile](mobile.md#run-it)). Flags:
 
 - `--channel`: one of `updates.channels`. The first one is the default.
 - `--notes <file.md>`: release notes for "what's new".

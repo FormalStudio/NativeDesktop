@@ -1,10 +1,11 @@
 +++
 title = "NativeDesktop"
-description = "One Rust view tree that renders as native AppKit controls on macOS and through GPUI on Linux, Windows, and the web."
+description = "One Rust view tree that renders as native AppKit and UIKit controls on macOS and iOS, and through GPUI on Linux, Windows, Android, and the web."
 +++
 
-NativeDesktop is a toolkit for desktop apps written in Rust. You describe a window as a tree of
-views and elements, and each platform's backend turns that tree into the controls its OS draws.
+NativeDesktop is a toolkit for desktop and mobile apps written in Rust. You describe a window as a
+tree of views and elements, and each platform's backend turns that tree into the controls its OS
+draws.
 
 The counter below is all of [hello](../../examples/hello/src/lib.rs): a struct with a `render`
 method and a button. The same code runs on every target:
@@ -16,6 +17,10 @@ method and a button. The same code runs on every target:
 - Windows: the same GPUI backend with a Fluent skin. It runs on Windows hardware, and parts of the
   Fluent skin are still missing.
 - Web: plain GPUI compiled to WebAssembly. `nd serve --target web` serves an app without changes.
+- iOS and iPadOS: UIKit. The window is a `UISplitViewController` or `UITabBarController`, the
+  toolbar a `UINavigationBar`, a list a `UICollectionView`. `nd run --ios` runs it in the simulator.
+- Android: GPUI with a Material 3 look. It builds with the NDK and hasn't run on a device yet
+  (see [mobile](guides/mobile.md)).
 
 Your app never names a backend. `scaffold()`, `toolbar()`, and `button()` say what the window
 contains, and the backend decides how that looks on its OS. When a platform has no native version

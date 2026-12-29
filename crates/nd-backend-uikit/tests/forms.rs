@@ -35,6 +35,7 @@ mod forms {
         SliderChanged, StepperChanged, Toggled, checkbox, progress, segmented, select, slider, spinner, stepper,
         switch, text_field,
     };
+    use nd_components::{CivilDateTime, date_picker};
     use nd_ui::prelude::*;
 
     use crate::harness::rig::{Checks, Rig};
@@ -86,6 +87,7 @@ mod forms {
                 .child(select("menu", ["Small", "Medium", "Large"]).selected(2).label("Size"))
                 .child(text_field("tf").placeholder("Name").text("Ada"))
                 .child(progress(Some(0.6)).label("Upload"))
+                .child(date_picker("due", CivilDateTime::date(2026, 12, 7)).label("Due"))
                 .child(spinner())
         }
     }
@@ -113,6 +115,12 @@ mod forms {
             &format!("the switch's label leads its row and the switch trails it ({switch_frame:?})"),
         );
 
+        let due = rig.view(id, "due");
+        let picker = rig.control(id, "due").frame();
+        c.check(
+            picker.size.width > 60. && picker.size.width < 200. && picker.origin.x + picker.size.width <= due.bounds().size.width,
+            &format!("a labelled date picker shows its date at the trailing edge ({picker:?})"),
+        );
         let cb = rig.view(id, "cb");
         let check = cb.downcast_ref::<UIButton>();
         c.check(check.is_some_and(|b| b.configuration().is_some()), "checkbox is a configured UIButton");
