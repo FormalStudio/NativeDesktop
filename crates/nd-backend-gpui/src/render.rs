@@ -1791,7 +1791,7 @@ impl<'a> Build<'a> {
         let wake = self.wake.clone();
         let look = self.look();
         let theme = self.theme();
-        // An icon-only button draws its glyph; one with no glyph here shows its tooltip. An
+        // An icon-only button draws its glyph; an unknown icon falls back to its name. An
         // accent button with a circled icon (the composer's send) is the filled circle itself,
         // with the bare mark in it, as Messages draws it.
         let explicit = props.style.background.as_ref().and_then(|f| f.color()).and_then(|b| b.as_solid());
@@ -1803,7 +1803,7 @@ impl<'a> Build<'a> {
         let glyph = button_icon.filter(|_| props.label.is_empty()).map(Glyph::of);
         let mark = glyph.filter(|_| accent).and_then(|g| g.bare_mark(icon, window.scale_factor()));
         let glyph = mark.or(glyph);
-        let label = if props.label.is_empty() {
+        let name = if props.label.is_empty() {
             props
                 .tooltip
                 .clone()
@@ -1813,6 +1813,9 @@ impl<'a> Build<'a> {
         } else {
             props.label.clone()
         };
+        // An empty button may sit over custom content. Its tooltip names the control for
+        // accessibility without putting a caption on the content.
+        let label = if props.icon.is_none() { props.label.clone() } else { name.clone() };
         let (fill, ink) = match explicit {
             Some(fill) => (fill, props.style.text.color.unwrap_or_else(|| readable_ink(fill))),
             None if accent => (theme.accent, theme.text.on_accent),
@@ -1868,16 +1871,16 @@ impl<'a> Build<'a> {
             if glyph.is_some() {
                 self.record_marks(
                     id,
-                    vec![crate::nav::Mark { label: label.to_string(), color: ink, under: vec![], text: None }],
+                    vec![crate::nav::Mark { label: name.to_string(), color: ink, under: vec![], text: None }],
                 );
-            } else {
+            } else if !label.is_empty() {
                 self.text_run(id, &label, Run::BODY, Some(ink), None);
             }
         });
         let mut button = div()
             .id(ElementId::Integer(id.0))
             .role(gpui::Role::Button)
-            .aria_label(label.clone())
+            .aria_label(name)
             .when_some(props.checked, |d, on| d.aria_toggled(crate::a11y::toggled(on)))
             .flex()
             .items_center()
@@ -1894,6 +1897,7 @@ impl<'a> Build<'a> {
         // A labelled button with an icon leads with it, as libadwaita's button content does.
         let leading = button_icon.filter(|_| !props.label.is_empty()).map(Glyph::of);
         button = match (glyph, leading) {
+            (None, None) if label.is_empty() => button,
             (glyph, leading) if adwaita.is_some() => {
                 let face = match (glyph, leading) {
                     (Some(g), _) => nd_adwaita::button::Face::Icon(g, icon),
