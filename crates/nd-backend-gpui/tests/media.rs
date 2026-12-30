@@ -1172,7 +1172,28 @@ mod media {
         let dot = rig.node("photos-page-1").bounds.unwrap();
         rig.click_point(Point { x: dot.origin.x + 12., y: dot.origin.y + 12. });
         rig.settle_until("second picture", |_| handle.offset() == 360.);
-        for (key, x) in [("end", 1040.), ("right", 0.), ("left", 1040.), ("home", 0.)] {
+        rig.keys(&["end"]);
+        rig.settle_until("last picture", |_| handle.offset() == 1040.);
+        let last_stop = |rig: &Rig, width: f32| {
+            let track = rig.node("photos").bounds.unwrap();
+            let slide = rig.node("slide-3").bounds.unwrap();
+            assert_eq!((track.origin.x, track.size.width), (0., width));
+            assert_eq!(slide.origin.x + slide.size.width, width - 24.);
+            assert_eq!(handle.current_page(), 3);
+        };
+        last_stop(&rig, 448.);
+        let win = rig.host.window_handle(window).unwrap();
+        for width in [348., 648., 448.] {
+            rig.cx
+                .update_window(win, |_, window, cx| {
+                    window.resize(nd_gpui::gpui::size(gpx(width), gpx(240.)));
+                    window.bounds_changed(cx);
+                })
+                .unwrap();
+            rig.settle();
+            last_stop(&rig, width);
+        }
+        for (key, x) in [("right", 0.), ("left", 1040.), ("home", 0.)] {
             rig.keys(&[key]);
             rig.settle_until(key, |_| handle.offset() == x);
         }
