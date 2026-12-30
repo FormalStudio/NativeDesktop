@@ -1966,7 +1966,8 @@ impl<'a> Build<'a> {
         if adwaita.is_some() {
             let (ctl, _) = self.ctl(id, true, window, cx, || ());
             if ctl.focused {
-                let radius = if circle { px(17.) } else { theme.radius.md };
+                let own = props.style.corner_radii.top_left.map(|r| r.to_pixels(window.rem_size()));
+                let radius = own.unwrap_or(if circle { px(17.) } else { theme.radius.md });
                 button = button.child(nd_adwaita::button::focus_ring(&ctl.look, kind, radius));
             }
             button = button.track_focus(ctl.focus()).capture_any_mouse_down(|_, window, _| window.prevent_default());
