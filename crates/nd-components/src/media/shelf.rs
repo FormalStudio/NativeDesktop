@@ -44,6 +44,8 @@ struct Core {
     max_offset: f32,
     viewport: f32,
     current: usize,
+    destination: Option<usize>,
+    mount: std::rc::Weak<()>,
     drag: Option<f32>,
     over_dots: bool,
     focused: bool,
@@ -91,6 +93,34 @@ impl ShelfHandle {
     /// The zero-based leading page of a carousel.
     pub fn current_page(&self) -> usize {
         self.0.borrow().current
+    }
+
+    pub(super) fn mount(&self) -> Rc<()> {
+        let mut core = self.0.borrow_mut();
+        if let Some(mount) = core.mount.upgrade() {
+            return mount;
+        }
+        let mount = Rc::new(());
+        core.mount = Rc::downgrade(&mount);
+        core.focused = false;
+        core.over_dots = false;
+        core.drag = None;
+        core.destination = None;
+        mount
+    }
+
+    #[doc(hidden)]
+    pub fn destination_page(&self) -> usize {
+        let core = self.0.borrow();
+        match core.request {
+            Some((_, ShelfScroll::Item(i))) => i,
+            _ => core.destination.unwrap_or(core.current),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn set_destination(&self, page: Option<usize>) {
+        self.0.borrow_mut().destination = page;
     }
 
     pub(super) fn paused(&self) -> bool {
@@ -214,6 +244,10 @@ pub fn shelf(id: impl Into<SharedString>, handle: &ShelfHandle) -> Shelf {
 }
 
 impl ShelfProps {
+    pub fn content_width(&self, viewport: f32) -> f32 {
+        (viewport - 2. * self.bleed).max(0.)
+    }
+
     pub fn report_page(&self, offset: f32, width: f32, max: f32) -> bool {
         let Some(pages) = self.pages else { return false };
         let index = pages.nearest(offset, width, max);

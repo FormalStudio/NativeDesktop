@@ -46,6 +46,7 @@ pub struct Carousel {
     height: f32,
     visible: usize,
     peek: f32,
+    bleed: f32,
     looping: bool,
     interval: Option<Duration>,
     slides: Vec<AnyElement>,
@@ -59,6 +60,7 @@ pub fn carousel(id: impl Into<SharedString>, handle: &ShelfHandle) -> Carousel {
         height: 240.,
         visible: 1,
         peek: 0.,
+        bleed: 0.,
         looping: false,
         interval: None,
         slides: Vec::new(),
@@ -87,6 +89,12 @@ impl Carousel {
         self
     }
 
+    /// Extend the track into the page margins while keeping the first and last stops inset.
+    pub fn bleed(mut self, points: f32) -> Self {
+        self.bleed = points.max(0.);
+        self
+    }
+
     pub fn looping(mut self, looping: bool) -> Self {
         self.looping = looping;
         self
@@ -98,6 +106,7 @@ impl Carousel {
     }
 
     fn build(self, app: &App) -> AnyElement {
+        let mount = self.handle.mount();
         let visible = self.visible.min(self.slides.len()).max(1);
         let count = self.slides.len().saturating_sub(visible - 1);
         // At half a viewport the last two stops coincide for a single visible slide.
@@ -123,6 +132,7 @@ impl Carousel {
             }
         };
         let track = shelf(self.id.clone(), &handle)
+            .when(self.bleed > 0., |track| track.bleed(self.bleed))
             .pages(pages)
             .label(if count > 0 { name(current) } else { self.label.to_string() })
             .tab_stop(count > 1)
@@ -137,7 +147,7 @@ impl Carousel {
                     .h(px(self.height))
                     .overflow_hidden()
                     .on_focus_within(move |focused, window, app| {
-                        let first = handle.current_page();
+                        let first = handle.destination_page().min(pages.last());
                         if focused && !(first..first + visible).contains(&index) {
                             handle.scroll_to_item(index.min(pages.last()));
                             refresh(window, app);
@@ -151,6 +161,8 @@ impl Carousel {
             .min_w_0()
             .flex_none()
             .on_focus_within(move |focused, window, app| {
+                // The handle can outlive the group without a final focus or hover event.
+                let _ = &mount;
                 focus.set_focused(focused);
                 refresh(window, app);
             })

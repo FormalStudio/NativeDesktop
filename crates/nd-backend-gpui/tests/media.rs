@@ -1116,6 +1116,12 @@ mod media {
         focus_door(&mut rig, "open-0");
         rig.keys(&["tab"]);
         rig.settle_until("the second slide shows", |_| handle.current_page() == 1);
+        for page in [2, 3] {
+            rig.keys(&["right"]);
+            rig.settle();
+            assert_eq!(rig.host.read(|app| app.focused(rig.window)), Some(rig.id("doors")));
+            rig.settle_until("the carousel keeps keyboard focus", |_| handle.current_page() == page);
+        }
     }
 
     pub fn carousel_waits_while_a_dot_has_the_focus() {
@@ -1140,15 +1146,236 @@ mod media {
         rig.settle_until("page 1 of three per view", |_| handle.offset() == 300.);
     }
 
+    enum Part {
+        Button,
+        Checkbox,
+        Slider,
+    }
+    struct Parts {
+        handle: ShelfHandle,
+        hits: Rc<std::cell::Cell<usize>>,
+        part: Part,
+        width: Rc<std::cell::Cell<f32>>,
+        hidden: Rc<std::cell::Cell<bool>>,
+        auto: bool,
+    }
+    impl Render for Parts {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut c = nd_components::carousel("parts", &self.handle).height(160.);
+            if self.auto {
+                c = c.auto_advance(Duration::from_secs(5));
+            }
+            let slides: Vec<AnyElement> = (0..4)
+                .map(|i| {
+                    let hits = self.hits.clone();
+                    let hit = move || hits.set(hits.get() + 1);
+                    let part = match self.part {
+                        Part::Button => button(format!("part-{i}"), "Open")
+                            .size_full()
+                            .on_click(move |_: &ClickEvent, _, _| hit())
+                            .into_any_element(),
+                        Part::Checkbox => nd_components::checkbox(format!("part-{i}"), "Keep")
+                            .on_toggle(move |_, _, _| hit())
+                            .into_any_element(),
+                        Part::Slider => nd_components::slider(format!("part-{i}"), 0.5)
+                            .w(px(300.))
+                            .on_change(move |_, _, _| hit())
+                            .into_any_element(),
+                    };
+                    div().size_full().child(part).into_any_element()
+                })
+                .collect();
+            let mut root = div().w(px(self.width.get()));
+            if self.hidden.get() {
+                root = root.hidden();
+            }
+            root.child(c.children(slides))
+        }
+    }
+    struct Opened {
+        rig: Rig,
+        handle: ShelfHandle,
+        hits: Rc<std::cell::Cell<usize>>,
+        width: Rc<std::cell::Cell<f32>>,
+        hidden: Rc<std::cell::Cell<bool>>,
+    }
+    fn parts(part: Part, auto: bool) -> Opened {
+        let mut cx = headless();
+        let handle = ShelfHandle::new();
+        let hits = Rc::new(std::cell::Cell::new(0));
+        let width = Rc::new(std::cell::Cell::new(900.));
+        let hidden = Rc::new(std::cell::Cell::new(false));
+        let view = Parts {
+            handle: handle.clone(),
+            hits: hits.clone(),
+            part,
+            width: width.clone(),
+            hidden: hidden.clone(),
+            auto,
+        };
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("parts").size(size(px(900.), px(240.)));
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| view)).id());
+            })
+        });
+        let mut rig = Rig { cx, host, window: window.unwrap(), log: Rc::default(), view: Rc::default() };
+        let win = rig.host.window_handle(rig.window).unwrap();
+        rig.cx.update_window(win, |_, window, _| window.activate_window()).unwrap();
+        rig.settle();
+        Opened { rig, handle, hits, width, hidden }
+    }
+    fn redraw(rig: &mut Rig) {
+        rig.cx.update(|cx| rig.host.update(cx, |app| app.refresh_window(rig.window)));
+    }
+    fn wobble(rig: &mut Rig, from: Point) {
+        rig.input(vec![SyntheticInput::Drag { from, to: Point { x: from.x + 1., y: from.y }, steps: 1 }]);
+        rig.settle();
+    }
+
+    pub fn a_finger_tap_presses_a_slide_button() {
+        use nd_gpui::gpui::{TouchEvent, TouchId};
+        let mut o = parts(Part::Button, false);
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            o.rig.dispatch(PlatformInput::Touch(TouchEvent {
+                id: TouchId(1),
+                phase,
+                position: gpoint(gpx(200.), gpx(80.)),
+                ..Default::default()
+            }));
+        }
+        assert_eq!(o.hits.get(), 1);
+    }
+
+    pub fn r2_a_click_that_moves_one_pixel_presses_the_slide() {
+        let mut o = parts(Part::Button, false);
+        wobble(&mut o.rig, Point { x: 200., y: 80. });
+        assert_eq!(o.hits.get(), 1, "the button under a click that moved 1 px");
+    }
+    pub fn r2_a_click_that_moves_one_pixel_presses_a_dot() {
+        let mut o = parts(Part::Button, false);
+        let at = o.rig.at("parts-page-2", 0.5, 0.5);
+        wobble(&mut o.rig, at);
+        std::thread::sleep(Duration::from_millis(300));
+        o.rig.settle();
+        assert_eq!(o.handle.current_page(), 2, "the dot under a click that moved 1 px");
+    }
+    pub fn r2_a_drag_does_not_toggle_the_checkbox_it_starts_on() {
+        let mut o = parts(Part::Checkbox, false);
+        let from = o.rig.at("part-0", 0.5, 0.5);
+        o.rig.input(vec![SyntheticInput::Drag { from, to: Point { x: from.x - 12., y: from.y }, steps: 3 }]);
+        o.rig.settle();
+        assert_eq!(o.hits.get(), 0, "the checkbox under a drag, at offset {}", o.handle.offset());
+    }
+    pub fn r2_a_slider_in_a_slide_does_not_drag_the_carousel() {
+        let mut o = parts(Part::Slider, false);
+        let (from, to) = (o.rig.at("part-0", 0.9, 0.5), o.rig.at("part-0", 0.1, 0.5));
+        o.rig.input(vec![SyntheticInput::Drag { from, to, steps: 6 }]);
+        std::thread::sleep(Duration::from_millis(300));
+        o.rig.settle();
+        println!("slider: {} changes, page {}, offset {}", o.hits.get(), o.handle.current_page(), o.handle.offset());
+        assert!(o.hits.get() > 0);
+        assert_eq!(o.handle.offset(), 0., "a slider drag moved the carousel");
+    }
+    pub fn r2_a_resize_during_the_glide_keeps_the_page_asked_for() {
+        let mut o = parts(Part::Button, false);
+        o.handle.page(1);
+        redraw(&mut o.rig);
+        o.rig.cx.update(|cx| {
+            o.rig.host.pump(cx);
+            o.rig.host.draw(cx);
+        });
+        println!("glide: offset {} page {}", o.handle.offset(), o.handle.current_page());
+        o.width.set(600.);
+        redraw(&mut o.rig);
+        for _ in 0..60 {
+            o.rig.settle();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        println!("after: offset {} page {}", o.handle.offset(), o.handle.current_page());
+        assert_eq!(o.handle.offset() % 600., 0.);
+        assert_eq!(o.handle.current_page(), 1);
+    }
+    pub fn r2_a_resize_during_a_drag_ends_on_a_page() {
+        let mut o = parts(Part::Button, false);
+        let handle = o.rig.host.window_handle(o.rig.window).unwrap();
+        let send = |rig: &mut Rig, events: Vec<PlatformInput>| {
+            rig.cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    for e in events {
+                        window.dispatch_event(e, cx);
+                    }
+                });
+            });
+            rig.settle();
+        };
+        use nd_gpui::gpui::{MouseButton as B, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+        let to = |x: f32| {
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: gpoint(gpx(x), gpx(80.)),
+                pressed_button: Some(B::Left),
+                modifiers: Modifiers::default(),
+            })
+        };
+        send(
+            &mut o.rig,
+            vec![
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: B::Left,
+                    position: gpoint(gpx(500.), gpx(80.)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                to(450.),
+                to(400.),
+            ],
+        );
+        o.width.set(600.);
+        redraw(&mut o.rig);
+        o.rig.settle();
+        send(&mut o.rig, vec![to(300.), to(100.)]);
+        send(
+            &mut o.rig,
+            vec![PlatformInput::MouseUp(MouseUpEvent {
+                button: B::Left,
+                position: gpoint(gpx(100.), gpx(80.)),
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            })],
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        o.rig.settle();
+        println!("drag: offset {} page {}", o.handle.offset(), o.handle.current_page());
+        assert_eq!(o.handle.offset() % 600., 0.);
+        assert_eq!(o.hits.get(), 0);
+    }
+    pub fn r2_a_hidden_carousel_does_not_advance() {
+        let mut o = parts(Part::Button, true);
+        o.hidden.set(true);
+        redraw(&mut o.rig);
+        o.rig.settle();
+        o.rig.cx.advance_clock(Duration::from_millis(5500));
+        for _ in 0..40 {
+            o.rig.settle();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(o.handle.current_page(), 0, "it advanced while hidden");
+    }
+
     pub fn carousel_keys_dots_and_drag() {
         struct Photos(ShelfHandle);
         impl Render for Photos {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                nd_components::carousel("photos", &self.0)
-                    .height(160.)
-                    .peek(0.1)
-                    .looping(true)
-                    .children((0..4).map(|i| div().id(format!("slide-{i}")).size_full()))
+                v_flex().w_full().px(px(24.)).child(
+                    nd_components::carousel("photos", &self.0)
+                        .bleed(24.)
+                        .height(160.)
+                        .peek(0.1)
+                        .looping(true)
+                        .children((0..4).map(|i| div().id(format!("slide-{i}")).size_full())),
+                )
             }
         }
         let mut cx = headless();
@@ -1156,18 +1383,41 @@ mod media {
         let mut window = None;
         let host = cx.update(|cx| {
             GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
-                let options = WindowOptions::main("photos").size(size(px(400.), px(240.)));
+                let options = WindowOptions::main("photos").size(size(px(448.), px(240.)));
                 window = Some(app.open_window(options, |_, cx| cx.new(|_| Photos(handle.clone()))).id());
             })
         });
         let window = window.unwrap();
         let mut rig = Rig { cx, host, window, log: Rc::default(), view: Rc::default() };
         rig.settle();
+        assert_eq!(rig.node("photos").bounds.unwrap().size.width, 448.);
+        assert_eq!(rig.node("slide-0").bounds.unwrap().origin.x, 24.);
         assert_eq!(rig.node("slide-0").bounds.unwrap().size.width, 360.);
         let dot = rig.node("photos-page-1").bounds.unwrap();
         rig.click_point(Point { x: dot.origin.x + 12., y: dot.origin.y + 12. });
         rig.settle_until("second picture", |_| handle.offset() == 360.);
-        for (key, x) in [("end", 1040.), ("right", 0.), ("left", 1040.), ("home", 0.)] {
+        rig.keys(&["end"]);
+        rig.settle_until("last picture", |_| handle.offset() == 1040.);
+        let last_stop = |rig: &Rig, width: f32| {
+            let track = rig.node("photos").bounds.unwrap();
+            let slide = rig.node("slide-3").bounds.unwrap();
+            assert_eq!((track.origin.x, track.size.width), (0., width));
+            assert_eq!(slide.origin.x + slide.size.width, width - 24.);
+            assert_eq!(handle.current_page(), 3);
+        };
+        last_stop(&rig, 448.);
+        let win = rig.host.window_handle(window).unwrap();
+        for width in [348., 648., 448.] {
+            rig.cx
+                .update_window(win, |_, window, cx| {
+                    window.resize(nd_gpui::gpui::size(gpx(width), gpx(240.)));
+                    window.bounds_changed(cx);
+                })
+                .unwrap();
+            rig.settle();
+            last_stop(&rig, width);
+        }
+        for (key, x) in [("right", 0.), ("left", 1040.), ("home", 0.)] {
             rig.keys(&[key]);
             rig.settle_until(key, |_| handle.offset() == x);
         }
@@ -1525,6 +1775,260 @@ mod media {
     }
 }
 
+mod r3 {
+    use super::*;
+    use nd_gpui::gpui::{TouchEvent, TouchId};
+    use std::cell::Cell;
+
+    type Build = Rc<dyn Fn(&ShelfHandle, &Rc<Cell<usize>>) -> AnyElement>;
+    struct Page {
+        handle: ShelfHandle,
+        hits: Rc<Cell<usize>>,
+        build: Build,
+    }
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            (self.build)(&self.handle, &self.hits)
+        }
+    }
+    fn page(
+        width: f32,
+        build: impl Fn(&ShelfHandle, &Rc<Cell<usize>>) -> AnyElement + 'static,
+    ) -> (Rig, ShelfHandle, Rc<Cell<usize>>) {
+        let mut cx = headless();
+        let (handle, hits) = (ShelfHandle::new(), Rc::new(Cell::new(0)));
+        let view = Page { handle: handle.clone(), hits: hits.clone(), build: Rc::new(build) };
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("page").size(size(px(width), px(300.)));
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| view)).id());
+            })
+        });
+        let mut rig = Rig { cx, host, window: window.unwrap(), log: Rc::default(), view: Rc::default() };
+        let win = rig.host.window_handle(rig.window).unwrap();
+        rig.cx.update_window(win, |_, window, _| window.activate_window()).unwrap();
+        rig.settle();
+        (rig, handle, hits)
+    }
+    fn rest(rig: &mut Rig) {
+        for _ in 0..40 {
+            rig.settle();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    fn tap(rig: &mut Rig, at: Point) {
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            let event =
+                TouchEvent { id: TouchId(1), phase, position: gpoint(gpx(at.x), gpx(at.y)), ..Default::default() };
+            rig.dispatch(PlatformInput::Touch(event));
+            rig.settle();
+        }
+    }
+    fn count(hits: &Rc<Cell<usize>>) -> impl Fn() + 'static {
+        let hits = hits.clone();
+        move || hits.set(hits.get() + 1)
+    }
+
+    pub fn a_touch_tap_presses_a_button() {
+        let (mut rig, _, hits) = page(400., |_, hits| {
+            let hit = count(hits);
+            div()
+                .size_full()
+                .child(button("plain", "Save").on_click(move |_: &ClickEvent, _, _| hit()))
+                .into_any_element()
+        });
+        let at = rig.at("plain", 0.5, 0.5);
+        rig.click_point(at);
+        assert_eq!(hits.get(), 1, "a mouse click");
+        tap(&mut rig, at);
+        assert_eq!(hits.get(), 2, "a touch tap");
+    }
+    pub fn a_touch_tap_toggles_a_checkbox() {
+        let (mut rig, _, hits) = page(400., |_, hits| {
+            let hit = count(hits);
+            div()
+                .size_full()
+                .child(nd_components::checkbox("keep", "Keep").on_toggle(move |_, _, _| hit()))
+                .into_any_element()
+        });
+        let at = rig.at("keep", 0.5, 0.5);
+        tap(&mut rig, at);
+        assert_eq!(hits.get(), 1, "a touch tap");
+    }
+    pub fn a_touch_tap_presses_a_dot() {
+        let (mut rig, handle, _) = page(400., |h, _| {
+            div()
+                .w_full()
+                .child(nd_components::carousel("c", h).height(120.).children((0..4).map(|_| div().size_full())))
+                .into_any_element()
+        });
+        let at = rig.at("c-page-2", 0.5, 0.5);
+        tap(&mut rig, at);
+        rest(&mut rig);
+        assert_eq!(handle.current_page(), 2, "a touch tap on a dot");
+    }
+
+    fn fields(multiline: bool) -> (Rig, ShelfHandle) {
+        let (rig, handle, _) = page(600., move |h, _| {
+            div()
+                .w_full()
+                .child(nd_components::carousel("c", h).height(120.).children((0..4).map(move |i| {
+                    let id = format!("f-{i}");
+                    let words = "some words that are long enough to select by dragging";
+                    let field = if multiline {
+                        text_area(id).text(words).w(px(400.)).into_any_element()
+                    } else {
+                        nd_components::forms::text_field(id).text(words).w(px(400.)).into_any_element()
+                    };
+                    div().size_full().child(field)
+                })))
+                .into_any_element()
+        });
+        (rig, handle)
+    }
+    pub fn selecting_text_in_a_slide_does_not_drag_the_carousel() {
+        for multiline in [false, true] {
+            let (mut rig, handle) = fields(multiline);
+            let (from, to) = (rig.at("f-0", 0.9, 0.5), rig.at("f-0", 0.05, 0.5));
+            rig.input(vec![SyntheticInput::Drag { from, to, steps: 8 }]);
+            rest(&mut rig);
+            assert_eq!(handle.offset(), 0., "selecting text moved the carousel, multiline={multiline}");
+        }
+    }
+    pub fn arrow_keys_in_a_field_stay_in_the_field() {
+        let (mut rig, handle) = fields(false);
+        let window = rig.window;
+        rig.cx.update(|cx| rig.host.update(cx, |app| assert!(app.focus_id(window, "f-0"))));
+        rig.settle();
+        for key in ["right", "end", "home", "left"] {
+            rig.keys(&[key]);
+            rest(&mut rig);
+            let focused = rig.host.read(|app| app.focused(window));
+            assert_eq!((focused, handle.current_page()), (Some(rig.id("f-0")), 0), "after {key}");
+        }
+    }
+
+    pub fn how_far_a_click_may_move() {
+        let mut seen = Vec::new();
+        for (dx, dy) in [(3., 0.), (4., 0.), (5., 0.), (7., 0.), (9., 0.), (0., 7.), (0., 30.)] {
+            let (mut rig, handle, hits) = page(600., |h, hits| {
+                let hits = hits.clone();
+                div()
+                    .w_full()
+                    .child(nd_components::carousel("c", h).height(120.).children((0..4).map(move |i| {
+                        let hit = count(&hits);
+                        div().size_full().child(
+                            button(format!("b-{i}"), "Open").size_full().on_click(move |_: &ClickEvent, _, _| hit()),
+                        )
+                    })))
+                    .into_any_element()
+            });
+            let from = Point { x: 300., y: 50. };
+            rig.input(vec![SyntheticInput::Drag { from, to: Point { x: from.x + dx, y: from.y + dy }, steps: 1 }]);
+            rest(&mut rig);
+            seen.push(((dx, dy), hits.get(), handle.offset()));
+        }
+        assert_eq!(seen.iter().map(|s| s.1).collect::<Vec<_>>(), [1, 1, 0, 0, 0, 1, 1]);
+    }
+    pub fn a_press_that_leaves_a_plain_button_and_returns_still_clicks() {
+        let (mut rig, _, hits) = page(400., |_, hits| {
+            let hit = count(hits);
+            div()
+                .size_full()
+                .child(button("plain", "Save").on_click(move |_: &ClickEvent, _, _| hit()))
+                .into_any_element()
+        });
+        let at = rig.at("plain", 0.5, 0.5);
+        rig.pointer(PointerPhase::Down, at);
+        rig.pointer(PointerPhase::Move, Point { x: at.x + 150., y: at.y + 100. });
+        rig.pointer(PointerPhase::Move, at);
+        rig.pointer(PointerPhase::Up, at);
+        assert_eq!(hits.get(), 1);
+    }
+
+    fn bleeding(cards: usize, per_view: usize, row: bool) -> (Rig, ShelfHandle) {
+        let (rig, handle, _) = page(600., move |h, _| {
+            let c = nd_components::carousel("c", h)
+                .bleed(24.)
+                .per_view(per_view)
+                .height(120.)
+                .children((0..cards).map(|i| div().id(format!("s-{i}")).size_full()));
+            let parent = if row { h_flex() } else { v_flex() };
+            parent.w_full().px(px(24.)).child(c).into_any_element()
+        });
+        (rig, handle)
+    }
+    fn edges(rig: &Rig, id: &str) -> (f32, f32) {
+        let b = rig.node(id).bounds.unwrap();
+        (b.origin.x, b.origin.x + b.size.width)
+    }
+    pub fn bleed_with_one_page_or_few_cards_keeps_the_margin() {
+        for (cards, per_view) in [(1, 1), (2, 3), (3, 3)] {
+            let (rig, _) = bleeding(cards, per_view, false);
+            let (first, last) = (edges(&rig, "s-0"), edges(&rig, &format!("s-{}", cards - 1)));
+            assert_eq!(first.0, 24.);
+            assert!((last.1 - 576.).abs() < 0.6, "last card ends at {}", last.1);
+        }
+    }
+    pub fn bleed_in_a_row_keeps_the_margin() {
+        let (rig, _) = bleeding(4, 1, true);
+        assert_eq!((edges(&rig, "c"), edges(&rig, "s-0")), ((0., 600.), (24., 576.)));
+    }
+    pub fn bleed_dots_stay_inside_the_margins() {
+        let (rig, _) = bleeding(30, 1, false);
+        let all: Vec<_> = (0..30).map(|i| edges(&rig, &format!("c-page-{i}"))).collect();
+        assert!(all.iter().all(|(a, b)| *a >= 24. && *b <= 576.));
+    }
+    pub fn bleed_focus_brings_a_half_visible_card_in() {
+        let (mut rig, _, _) = page(600., |h, _| {
+            v_flex()
+                .w_full()
+                .px(px(24.))
+                .child(nd_components::carousel("c", h).bleed(24.).peek(0.2).height(120.).children((0..4).map(|i| {
+                    div()
+                        .id(format!("s-{i}"))
+                        .size_full()
+                        .child(button(format!("b-{i}"), "Open").focusable().size_full())
+                })))
+                .into_any_element()
+        });
+        let window = rig.window;
+        for i in [1, 2, 3, 0] {
+            rig.cx.update(|cx| rig.host.update(cx, |app| assert!(app.focus_id(window, &format!("b-{i}")))));
+            rest(&mut rig);
+            let (a, b) = edges(&rig, &format!("s-{i}"));
+            assert!(a >= 23.9 && b <= 576.1, "card {i} at {a}..{b}");
+        }
+    }
+    pub fn the_focus_ring_of_a_bleeding_carousel_is_seen() {
+        for bleed in [0., 24.] {
+            let (mut rig, _, _) = page(600., move |h, _| {
+                let c = nd_components::carousel("c", h).height(120.).children((0..4).map(|_| div().size_full()));
+                v_flex().w_full().p(px(24.)).child(if bleed > 0. { c.bleed(bleed) } else { c }).into_any_element()
+            });
+            let handle = rig.host.window_handle(rig.window).unwrap();
+            let before = rig.cx.capture_screenshot(handle).unwrap();
+            let window = rig.window;
+            rig.cx.update(|cx| rig.host.update(cx, |app| assert!(app.focus_id(window, "c"))));
+            rig.keys(&["right"]);
+            rest(&mut rig);
+            let after = rig.cx.capture_screenshot(handle).unwrap();
+            let scale = after.width() as f32 / 600.;
+            if let Some(dir) = std::env::var_os("ND_SHOTS") {
+                after.save(std::path::Path::new(&dir).join(format!("ring-{bleed}.png"))).unwrap();
+            }
+            // The middle of the carousel's height, where only the ring's left and right sides can differ.
+            let y = ((24. + 60.) * scale) as u32;
+            let inset = if bleed == 0. { 21. } else { 1. };
+            let x = (inset * scale) as u32;
+            for x in [x, after.width() - 1 - x] {
+                assert_ne!(before.get_pixel(x, y), after.get_pixel(x, y), "ring at {x}, bleed {bleed}");
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: Vec<(&str, fn())> = vec![
@@ -1553,11 +2057,31 @@ fn main() {
             "media::lyrics_wheel_stops_following_and_resync_resumes",
             media::lyrics_wheel_stops_following_and_resync_resumes,
         ),
+        ("media::a_finger_tap_presses_a_slide_button", media::a_finger_tap_presses_a_slide_button),
         ("media::carousel_stops_at_both_ends", media::carousel_stops_at_both_ends),
         ("media::carousel_drag_does_not_press_the_slide", media::carousel_drag_does_not_press_the_slide),
         ("media::carousel_follows_the_focus_into_a_slide", media::carousel_follows_the_focus_into_a_slide),
         ("media::carousel_waits_while_a_dot_has_the_focus", media::carousel_waits_while_a_dot_has_the_focus),
         ("media::carousel_keeps_its_page_when_per_view_changes", media::carousel_keeps_its_page_when_per_view_changes),
+        (
+            "media::r2_a_click_that_moves_one_pixel_presses_the_slide",
+            media::r2_a_click_that_moves_one_pixel_presses_the_slide,
+        ),
+        ("media::r2_a_click_that_moves_one_pixel_presses_a_dot", media::r2_a_click_that_moves_one_pixel_presses_a_dot),
+        (
+            "media::r2_a_drag_does_not_toggle_the_checkbox_it_starts_on",
+            media::r2_a_drag_does_not_toggle_the_checkbox_it_starts_on,
+        ),
+        (
+            "media::r2_a_slider_in_a_slide_does_not_drag_the_carousel",
+            media::r2_a_slider_in_a_slide_does_not_drag_the_carousel,
+        ),
+        (
+            "media::r2_a_resize_during_the_glide_keeps_the_page_asked_for",
+            media::r2_a_resize_during_the_glide_keeps_the_page_asked_for,
+        ),
+        ("media::r2_a_resize_during_a_drag_ends_on_a_page", media::r2_a_resize_during_a_drag_ends_on_a_page),
+        ("media::r2_a_hidden_carousel_does_not_advance", media::r2_a_hidden_carousel_does_not_advance),
         ("media::carousel_keys_dots_and_drag", media::carousel_keys_dots_and_drag),
         ("media::shelf_arrow_pages", media::shelf_arrow_pages),
         (
@@ -1578,6 +2102,27 @@ fn main() {
             "media::a_narrow_bar_keeps_its_open_button_and_stays_inside_its_width",
             media::a_narrow_bar_keeps_its_open_button_and_stays_inside_its_width,
         ),
+        ("r3::a_touch_tap_presses_a_button", r3::a_touch_tap_presses_a_button),
+        ("r3::a_touch_tap_toggles_a_checkbox", r3::a_touch_tap_toggles_a_checkbox),
+        ("r3::a_touch_tap_presses_a_dot", r3::a_touch_tap_presses_a_dot),
+        (
+            "r3::selecting_text_in_a_slide_does_not_drag_the_carousel",
+            r3::selecting_text_in_a_slide_does_not_drag_the_carousel,
+        ),
+        ("r3::arrow_keys_in_a_field_stay_in_the_field", r3::arrow_keys_in_a_field_stay_in_the_field),
+        ("r3::how_far_a_click_may_move", r3::how_far_a_click_may_move),
+        (
+            "r3::a_press_that_leaves_a_plain_button_and_returns_still_clicks",
+            r3::a_press_that_leaves_a_plain_button_and_returns_still_clicks,
+        ),
+        (
+            "r3::bleed_with_one_page_or_few_cards_keeps_the_margin",
+            r3::bleed_with_one_page_or_few_cards_keeps_the_margin,
+        ),
+        ("r3::bleed_in_a_row_keeps_the_margin", r3::bleed_in_a_row_keeps_the_margin),
+        ("r3::bleed_dots_stay_inside_the_margins", r3::bleed_dots_stay_inside_the_margins),
+        ("r3::bleed_focus_brings_a_half_visible_card_in", r3::bleed_focus_brings_a_half_visible_card_in),
+        ("r3::the_focus_ring_of_a_bleeding_carousel_is_seen", r3::the_focus_ring_of_a_bleeding_carousel_is_seen),
         ("media::goldens", media::goldens),
         ("media::app_bar_goldens", media::app_bar_goldens),
     ];

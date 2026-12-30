@@ -243,6 +243,8 @@ pub(crate) fn take_wayland_socket_from_environment() -> Option<UnixStream> {
 #[derive(Clone)]
 pub struct Globals {
     pub qh: QueueHandle<WaylandClientStatePtr>,
+    pub(super) keyboard_available: Rc<std::cell::Cell<bool>>,
+    pub(super) obstruction: Option<obstruction::dwerg_obstruction_manager_v1::DwergObstructionManagerV1>,
     pub activation: Option<xdg_activation_v1::XdgActivationV1>,
     pub compositor: wl_compositor::WlCompositor,
     pub cursor_shape_manager: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
@@ -284,6 +286,8 @@ impl Globals {
     ) -> anyhow::Result<Self> {
         let dialog_v = XdgWmDialogV1::interface().version;
         Ok(Globals {
+            keyboard_available: Rc::default(),
+            obstruction: globals.bind(&qh, 1..=1, ()).ok(),
             activation: globals.bind(&qh, 1..=1, ()).ok(),
             compositor: globals
                 .bind(
@@ -2376,6 +2380,39 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
     }
 }
 
+#[allow(missing_docs, non_camel_case_types, non_upper_case_globals, unused, clippy::all)]
+pub(super) mod obstruction {
+    use wayland_client::{self, protocol::*};
+    const _: &str = include_str!("../../../dwerg-obstruction-v1.xml");
+    pub mod __interfaces {
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("dwerg-obstruction-v1.xml");
+    }
+    use self::__interfaces::*;
+    wayland_scanner::generate_client_code!("dwerg-obstruction-v1.xml");
+}
+
+delegate_noop!(WaylandClientStatePtr: ignore obstruction::dwerg_obstruction_manager_v1::DwergObstructionManagerV1);
+
+impl Dispatch<obstruction::dwerg_obstruction_v1::DwergObstructionV1, ObjectId> for WaylandClientStatePtr {
+    fn event(
+        this: &mut Self,
+        _: &obstruction::dwerg_obstruction_v1::DwergObstructionV1,
+        event: obstruction::dwerg_obstruction_v1::Event,
+        surface_id: &ObjectId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let Some(window) = this.window(surface_id) {
+            match event {
+                obstruction::dwerg_obstruction_v1::Event::Status { obstructed } => {
+                    window.set_obstructed(obstructed != 0);
+                }
+            }
+        }
+    }
+}
+
 delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1);
 delegate_noop!(WaylandClientStatePtr: ignore xdg_system_bell_v1::XdgSystemBellV1);
 delegate_noop!(WaylandClientStatePtr: ignore xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1);
@@ -2962,7 +2999,15 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
                 SeatDevice::Release => cancelled_touches = state.release_touch(),
                 SeatDevice::Keep => {}
             }
+            let available = state.wl_keyboard.is_some();
+            let changed = state.globals.keyboard_available.replace(available) != available;
+            let windows = changed.then(|| state.windows.values().cloned().collect::<Vec<_>>());
             drop(state);
+            if let Some(windows) = windows {
+                for window in windows {
+                    window.report_input();
+                }
+            }
             for (window, input) in cancelled_gesture.into_iter().chain(cancelled_touches) {
                 window.handle_input(input);
             }

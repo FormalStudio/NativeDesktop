@@ -1133,6 +1133,26 @@ fn carousel_dots_drive_the_shelf_and_name_the_current_group() {
 }
 
 #[test]
+fn carousel_bleeds_without_changing_the_distance_between_stops() {
+    let rig = Rig::new(Shelves::default(), |s, _| {
+        carousel("photos", &s.handle)
+            .bleed(96.)
+            .per_view(2)
+            .peek(0.2)
+            .children((0..5).map(|_| div()))
+            .into_any_element()
+    });
+    let props = rig.props::<ShelfProps>("photos");
+    assert_eq!(props.bleed, 96.);
+    let width = props.content_width(672.);
+    assert_eq!(width, 480.);
+    assert!(props.report_page(384., width, 480.));
+    assert_eq!(props.handle.current_page(), 2);
+    assert!(props.report_page(480., width, 480.));
+    assert_eq!(props.handle.current_page(), 3);
+}
+
+#[test]
 fn carousel_reaches_its_last_page_at_the_widest_peek() {
     let rig = Rig::new(Shelves::default(), |s, _| {
         carousel("photos", &s.handle).peek(0.5).looping(true).children((0..4).map(|_| div())).into_any_element()
@@ -1193,4 +1213,25 @@ fn carousel_disables_the_timer_for_a_dot_or_a_slide_control() {
         rig.cx.run_until_idle();
         assert_eq!(interval(&rig), delay);
     }
+}
+
+#[test]
+fn r2_carousel_advances_again_after_it_left_with_the_focus_inside() {
+    let mut rig = Rig::new((ShelfHandle::new(), true), |(handle, shown), _| {
+        let mut root = div();
+        if *shown {
+            root = root.child(carousel("photos", handle).auto_advance(Duration::from_secs(8)).children([div(), div()]));
+        }
+        root.into_any_element()
+    });
+    let interval = |rig: &Rig<(ShelfHandle, bool)>| rig.props::<ShelfProps>("photos").pages.unwrap().interval;
+    let delay = Some(Duration::from_secs(8));
+    assert_eq!(interval(&rig), delay);
+    assert!(rig.cx.focus_id(rig.win.id(), "photos-page-1"));
+    rig.cx.run_until_idle();
+    assert_eq!(interval(&rig), None);
+    rig.mutate(|s| s.1 = false);
+    rig.mutate(|s| s.1 = true);
+    assert_eq!(rig.cx.focused(rig.win.id()), None, "nothing has the focus");
+    assert_eq!(interval(&rig), delay, "the timer runs again");
 }

@@ -1960,12 +1960,10 @@ impl<'a> Build<'a> {
             return crate::a11y::noted(button, note.as_ref(), true).into_any_element();
         }
         button = crate::a11y::noted(button, note.as_ref(), false);
-        // libadwaita's buttons are tab stops with a 2 px outline. A click
-        // leaves the keyboard focus where it was, so pressing a toolbar button never pulls it
-        // out of a text field.
-        if adwaita.is_some() {
+        // A toolbar click must leave keyboard focus in the text field.
+        if fluent.is_none() {
             let (ctl, _) = self.ctl(id, true, window, cx, || ());
-            if ctl.focused {
+            if ctl.focused && adwaita.is_some() {
                 let own = props.style.corner_radii.top_left.map(|r| r.to_pixels(window.rem_size()));
                 let radius = own.unwrap_or(if circle { px(17.) } else { theme.radius.md });
                 button = button.child(nd_adwaita::button::focus_ring(&ctl.look, kind, radius));
@@ -2000,7 +1998,6 @@ impl<'a> Build<'a> {
             window.request_animation_frame();
         }
         let (on_hover, on_down, on_up, on_up_out) = (fades.clone(), fades.clone(), fades.clone(), fades);
-        let gestures = self.backend.gestures.clone();
         let (invoker, window_id) = (self.backend.invoker.clone(), self.window_id);
         button
             .bg(shown)
@@ -2020,10 +2017,7 @@ impl<'a> Build<'a> {
                 on_up_out.set_pointer(id, |p| p.pressed = false);
                 window.refresh();
             })
-            .on_click(move |event, _, cx| {
-                if matches!(event, gpui::ClickEvent::Mouse(_)) && gestures.dragged(window_id) {
-                    return;
-                }
+            .on_click(move |_, _, cx| {
                 invoker.borrow_mut().insert(window_id, id);
                 emit.emit(ClickEvent);
                 wake(cx);

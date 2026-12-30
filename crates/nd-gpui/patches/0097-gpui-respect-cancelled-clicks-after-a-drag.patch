@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Wed, 30 Dec 2026 14:14:48 +0000
+Subject: [PATCH] gpui: respect cancelled clicks after a drag
+
+---
+ crates/gpui/src/elements/div.rs | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
+index 387721c7..9c847773 100644
+--- a/crates/gpui/src/elements/div.rs
++++ b/crates/gpui/src/elements/div.rs
+@@ -3195,4 +3195,6 @@ impl Interactivity {
+                         // Fire click handlers during the bubble phase.
+                         DispatchPhase::Bubble => {
+-                            if let Some(mouse_down) = captured_mouse_down.take() {
++                            if let Some(mouse_down) = captured_mouse_down.take()
++                                && !window.default_prevented()
++                            {
+                                 let btn = mouse_down.button;

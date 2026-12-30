@@ -1378,6 +1378,22 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         Box::pin(async { WindowHandover::default() })
     }
     fn is_active(&self) -> bool;
+
+    /// A compositor can leave a window active while routing keys elsewhere.
+    fn has_keyboard_focus(&self) -> Option<bool> {
+        None
+    }
+
+    /// Requests overlap reports on platforms which provide them.
+    fn watch_obstruction(&self) {}
+
+    /// Whether another surface could cover this window.
+    fn is_obstructed(&self) -> bool {
+        false
+    }
+
+    /// Called when keyboard focus or obstruction changes independently of activation.
+    fn on_input_status_change(&self, _callback: Box<dyn FnMut()>) {}
     /// The current [`WindowVisibility`]. Read once when the window is created;
     /// afterwards changes arrive through [`Self::on_visibility_change`].
     fn visibility(&self) -> WindowVisibility;

@@ -104,7 +104,7 @@ pub(super) fn shelf(
     let now = Instant::now();
     let mut s = state.borrow_mut();
     let viewport = s.scroll.bounds();
-    let width = viewport.size.width.as_f32();
+    let width = p.content_width(viewport.size.width.as_f32());
     let max = s.scroll.max_offset().x.as_f32().abs();
     let mut offset = -s.scroll.offset().x.as_f32();
     let cards: Vec<Rect> = (0..s.scroll.children_count())
@@ -128,7 +128,7 @@ pub(super) fn shelf(
         window.request_animation_frame();
     } else {
         if p.pages.is_some() && changed && p.handle.pending().is_none() {
-            let request = ShelfScroll::Item(p.handle.current_page());
+            let request = ShelfScroll::Item(p.handle.destination_page());
             offset = scroll_target(request, offset, width, max, &cards, inset);
             s.scroll.set_offset(point(px(-offset), px(0.)));
             s.glide = None;
@@ -173,6 +173,9 @@ pub(super) fn shelf(
                 window.request_animation_frame();
             }
         }
+        p.handle.set_destination(
+            s.glide.as_ref().and_then(|glide| p.pages.map(|pages| pages.nearest(glide.to, width, max))),
+        );
         p.handle.report(offset, max, width);
         let changed = p.report_page(offset, width, max);
         let wrap = p.pages.is_some_and(|pages| pages.looping);
@@ -185,7 +188,12 @@ pub(super) fn shelf(
             s.flags = Some(flags);
         }
     }
-    s.schedule(p, focused || reduced || !window.is_window_active(), window, cx);
+    s.schedule(
+        p,
+        focused || reduced || !window.is_window_active() || crate::gestures::in_hidden(b.nodes, id),
+        window,
+        cx,
+    );
     let shows = match p.arrows {
         ShelfArrows::Always => true,
         ShelfArrows::Hover => s.hovered || focused,
@@ -197,6 +205,9 @@ pub(super) fn shelf(
 
     let mut scroller = div().id(ElementId::Integer(id.0)).track_scroll(&scroll);
     gpui::Refineable::refine(scroller.style(), &p.style);
+    if p.bleed > 0. {
+        scroller = scroller.mx(px(0.)).w_full();
+    }
     if p.pages.is_some() {
         scroller = scroller.role(gpui::Role::ScrollView).aria_label(p.label.clone());
     }
@@ -211,6 +222,7 @@ pub(super) fn shelf(
                 "end" => handle.scroll_to_item(usize::MAX),
                 _ => return,
             }
+            sink.take_focus(window, cx);
             sink.keyboard();
             cx.stop_propagation();
             window.refresh();
@@ -293,6 +305,8 @@ pub(super) fn shelf(
         let state = state.clone();
         #[cfg(target_os = "linux")]
         let handle = p.handle.clone();
+        #[cfg(target_os = "linux")]
+        let props = p.clone();
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -314,10 +328,23 @@ pub(super) fn shelf(
                         });
                     }
                     if laid_out_max != max {
-                        handle.report(-scroll.offset().x.as_f32(), laid_out_max, scroll.bounds().size.width.as_f32());
+                        handle.report(
+                            -scroll.offset().x.as_f32(),
+                            laid_out_max,
+                            props.content_width(scroll.bounds().size.width.as_f32()),
+                        );
                         window.request_animation_frame();
                     }
                 }
+                if !window.content_mask().bounds.intersects(&bounds) {
+                    state.borrow_mut().advance = None;
+                }
+                let exit = state.clone();
+                window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, window, _| {
+                    if phase == DispatchPhase::Capture && std::mem::take(&mut exit.borrow_mut().hovered) {
+                        window.refresh();
+                    }
+                });
                 let state = state.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
                     if phase != DispatchPhase::Bubble {
@@ -337,11 +364,15 @@ pub(super) fn shelf(
         .left_0()
         .size_full()
     };
-    let root = div().relative().w_full().min_w_0().child(scroller).child(tracker);
+    let root = div().relative().w_full().min_w_0();
+    let root = if p.bleed > 0. { root.w_auto().mx(px(-p.bleed)) } else { root };
+    let root = root.child(scroller).child(tracker);
     #[cfg(target_os = "linux")]
     let root = root.children(b.overshoot(id, &p.style, window));
-    let root =
-        root.children((paged && ctl.ring()).then(|| crate::forms::toggle::focus_visual(ctl.look, ctl.look.radius)));
+    let root = root.children((paged && ctl.ring()).then(|| {
+        let ring = crate::forms::toggle::focus_visual(ctl.look, ctl.look.radius);
+        if p.bleed > 0. { ring.left_0().right_0() } else { ring }
+    }));
     root.children((shows && back).then(|| arrow("back", Glyph::ChevronLeft, -1, "Scroll back")))
         .children((shows && forward).then(|| arrow("forward", Glyph::ChevronRight, 1, "Scroll forward")))
         .into_any_element()

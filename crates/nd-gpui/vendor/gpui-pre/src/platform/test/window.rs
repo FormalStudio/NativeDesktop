@@ -35,6 +35,8 @@ pub(crate) struct TestWindowState {
     input_callback: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
     active_status_change_callback: Option<Box<dyn FnMut(bool)>>,
     visibility: WindowVisibility,
+    input_status: (Option<bool>, bool),
+    status_callback: Option<Box<dyn FnMut()>>,
     visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
     hover_status_change_callback: Option<Box<dyn FnMut(bool)>>,
     pointer_removed_callback: Option<Box<dyn FnMut()>>,
@@ -111,6 +113,8 @@ impl TestWindow {
             input_callback: None,
             active_status_change_callback: None,
             visibility: WindowVisibility::Visible,
+            input_status: (None, false),
+            status_callback: None,
             visibility_callback: None,
             hover_status_change_callback: None,
             pointer_removed_callback: None,
@@ -175,6 +179,21 @@ impl TestWindow {
         if let Some(mut callback) = callback {
             callback();
             self.0.lock().pointer_removed_callback = Some(callback);
+        }
+    }
+
+    pub(crate) fn simulate_window_input(&self, keyboard: Option<bool>, obstructed: bool) {
+        let callback = {
+            let mut state = self.0.lock();
+            if state.input_status == (keyboard, obstructed) {
+                return;
+            }
+            state.input_status = (keyboard, obstructed);
+            state.status_callback.take()
+        };
+        if let Some(mut callback) = callback {
+            callback();
+            self.0.lock().status_callback = Some(callback);
         }
     }
 
@@ -442,6 +461,18 @@ impl PlatformWindow for TestWindow {
 
     fn is_active(&self) -> bool {
         false
+    }
+
+    fn has_keyboard_focus(&self) -> Option<bool> {
+        self.0.lock().input_status.0
+    }
+
+    fn is_obstructed(&self) -> bool {
+        self.0.lock().input_status.1
+    }
+
+    fn on_input_status_change(&self, callback: Box<dyn FnMut()>) {
+        self.0.lock().status_callback = Some(callback);
     }
 
     fn visibility(&self) -> WindowVisibility {

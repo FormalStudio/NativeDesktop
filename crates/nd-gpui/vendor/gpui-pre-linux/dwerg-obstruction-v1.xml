@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="dwerg_obstruction_v1">
+  <interface name="dwerg_obstruction_manager_v1" version="1">
+    <description summary="watch a window for obstruction">
+      A client can watch its own xdg toplevel. This conveys neither the
+      identity nor the position of any other surface.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <enum name="error">
+      <entry name="already_watched" value="0" summary="this surface already has a watch"/>
+    </enum>
+    <request name="watch">
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="id" type="new_id" interface="dwerg_obstruction_v1"/>
+    </request>
+  </interface>
+  <interface name="dwerg_obstruction_v1" version="1">
+    <description summary="whether the toplevel is unobstructed on every output">
+      The first status is obstructed. Clear requires a presented view of
+      the root picture on every output showing the window. An overlapping
+      scene element in front of it counts, including popups, decorations
+      of other windows, layer surfaces and compositor overlays. Even
+      transparent pixels within their bounds can count. The window's own
+      decorations, its subsurfaces and the pointer are excluded.
+      A refused presentation, a powered-off output, a lock or an overview
+      can block the report. An unknown toplevel stays obstructed. Status
+      changes do not imply keyboard focus. A second watch on the same
+      toplevel before destroying the first raises already_watched.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <event name="status">
+      <arg name="obstructed" type="uint" summary="one if obstructed, zero if clear"/>
+    </event>
+  </interface>
+</protocol>

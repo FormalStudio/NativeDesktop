@@ -1,0 +1,460 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Wed, 30 Dec 2026 15:25:20 +0000
+Subject: [PATCH] gpui: report keyboard focus and obstruction
+
+---
+diff --git a/crates/gpui_linux/dwerg-obstruction-v1.xml b/crates/gpui_linux/dwerg-obstruction-v1.xml
+new file mode 100644
+index 00000000..ef7d2050
+--- /dev/null
++++ b/crates/gpui_linux/dwerg-obstruction-v1.xml
+@@ -0,0 +1,35 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="dwerg_obstruction_v1">
++  <interface name="dwerg_obstruction_manager_v1" version="1">
++    <description summary="watch a window for obstruction">
++      A client can watch its own xdg toplevel. This conveys neither the
++      identity nor the position of any other surface.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <enum name="error">
++      <entry name="already_watched" value="0" summary="this surface already has a watch"/>
++    </enum>
++    <request name="watch">
++      <arg name="surface" type="object" interface="wl_surface"/>
++      <arg name="id" type="new_id" interface="dwerg_obstruction_v1"/>
++    </request>
++  </interface>
++  <interface name="dwerg_obstruction_v1" version="1">
++    <description summary="whether the toplevel is unobstructed on every output">
++      The first status is obstructed. Clear requires a presented view of
++      the root picture on every output showing the window. An overlapping
++      scene element in front of it counts, including popups, decorations
++      of other windows, layer surfaces and compositor overlays. Even
++      transparent pixels within their bounds can count. The window's own
++      decorations, its subsurfaces and the pointer are excluded.
++      A refused presentation, a powered-off output, a lock or an overview
++      can block the report. An unknown toplevel stays obstructed. Status
++      changes do not imply keyboard focus. A second watch on the same
++      toplevel before destroying the first raises already_watched.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <event name="status">
++      <arg name="obstructed" type="uint" summary="one if obstructed, zero if clear"/>
++    </event>
++  </interface>
++</protocol>
+diff --git a/crates/gpui_linux/src/linux/wayland/client.rs b/crates/gpui_linux/src/linux/wayland/client.rs
+index 28275b87..87ce8680 100644
+--- a/crates/gpui_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_linux/src/linux/wayland/client.rs
+@@ -243,6 +243,8 @@ pub(crate) fn take_wayland_socket_from_environment() -> Option<UnixStream> {
+ #[derive(Clone)]
+ pub struct Globals {
+     pub qh: QueueHandle<WaylandClientStatePtr>,
++    pub(super) keyboard_available: Rc<std::cell::Cell<bool>>,
++    pub(super) obstruction: Option<obstruction::dwerg_obstruction_manager_v1::DwergObstructionManagerV1>,
+     pub activation: Option<xdg_activation_v1::XdgActivationV1>,
+     pub compositor: wl_compositor::WlCompositor,
+     pub cursor_shape_manager: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+@@ -284,6 +286,8 @@ impl Globals {
+     ) -> anyhow::Result<Self> {
+         let dialog_v = XdgWmDialogV1::interface().version;
+         Ok(Globals {
++            keyboard_available: Rc::default(),
++            obstruction: globals.bind(&qh, 1..=1, ()).ok(),
+             activation: globals.bind(&qh, 1..=1, ()).ok(),
+             compositor: globals
+                 .bind(
+@@ -2376,6 +2380,39 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
+     }
+ }
+
++#[allow(missing_docs, non_camel_case_types, non_upper_case_globals, unused, clippy::all)]
++pub(super) mod obstruction {
++    use wayland_client::{self, protocol::*};
++    const _: &str = include_str!("../../../dwerg-obstruction-v1.xml");
++    pub mod __interfaces {
++        use wayland_client::protocol::__interfaces::*;
++        wayland_scanner::generate_interfaces!("dwerg-obstruction-v1.xml");
++    }
++    use self::__interfaces::*;
++    wayland_scanner::generate_client_code!("dwerg-obstruction-v1.xml");
++}
++
++delegate_noop!(WaylandClientStatePtr: ignore obstruction::dwerg_obstruction_manager_v1::DwergObstructionManagerV1);
++
++impl Dispatch<obstruction::dwerg_obstruction_v1::DwergObstructionV1, ObjectId> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        _: &obstruction::dwerg_obstruction_v1::DwergObstructionV1,
++        event: obstruction::dwerg_obstruction_v1::Event,
++        surface_id: &ObjectId,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        if let Some(window) = this.window(surface_id) {
++            match event {
++                obstruction::dwerg_obstruction_v1::Event::Status { obstructed } => {
++                    window.set_obstructed(obstructed != 0);
++                }
++            }
++        }
++    }
++}
++
+ delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1);
+ delegate_noop!(WaylandClientStatePtr: ignore xdg_system_bell_v1::XdgSystemBellV1);
+ delegate_noop!(WaylandClientStatePtr: ignore xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1);
+@@ -2962,7 +2999,15 @@ impl Dispatch<wl_seat::WlSeat, ()> for WaylandClientStatePtr {
+                 SeatDevice::Release => cancelled_touches = state.release_touch(),
+                 SeatDevice::Keep => {}
+             }
++            let available = state.wl_keyboard.is_some();
++            let changed = state.globals.keyboard_available.replace(available) != available;
++            let windows = changed.then(|| state.windows.values().cloned().collect::<Vec<_>>());
+             drop(state);
++            if let Some(windows) = windows {
++                for window in windows {
++                    window.report_input();
++                }
++            }
+             for (window, input) in cancelled_gesture.into_iter().chain(cancelled_touches) {
+                 window.handle_input(input);
+             }
+diff --git a/crates/gpui_linux/src/linux/wayland/window.rs b/crates/gpui_linux/src/linux/wayland/window.rs
+index d0ec1344..73e61782 100644
+--- a/crates/gpui_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_linux/src/linux/wayland/window.rs
+@@ -70,6 +70,7 @@ fn set_viewport_source(viewport: &wp_viewport::WpViewport, source: Option<Size<D
+ pub(crate) struct Callbacks {
+     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+     input: Option<Box<dyn FnMut(gpui::PlatformInput) -> gpui::DispatchEventResult>>,
++    input_status_change: Option<Box<dyn FnMut()>>,
+     active_status_change: Option<Box<dyn FnMut(bool)>>,
+     visibility_change: Option<Box<dyn FnMut(WindowVisibility)>>,
+     hover_status_change: Option<Box<dyn FnMut(bool)>>,
+@@ -520,6 +521,8 @@ pub struct WaylandWindowState {
+     window_bounds: Bounds<Pixels>,
+     client: WaylandClientStatePtr,
+     handle: AnyWindowHandle,
++    obstruction: Option<super::client::obstruction::dwerg_obstruction_v1::DwergObstructionV1>,
++    obstructed: bool,
+     activity: Activity,
+     hovered: bool,
+     redraw_requested: bool,
+@@ -1147,6 +1150,8 @@ impl WaylandWindowState {
+             client,
+             appearance,
+             handle,
++            obstruction: None,
++            obstructed: false,
+             activity: Activity::default(),
+             hovered: false,
+             redraw_requested: false,
+@@ -1425,6 +1430,9 @@ impl Drop for WaylandWindow {
+         }
+
+         // The wl_surface itself should always be destroyed last.
++        if let Some(watch) = state.obstruction.take() {
++            watch.destroy();
++        }
+         state.surface.destroy();
+
+         client.drop_window(&surface_id);
+@@ -2447,7 +2455,26 @@ impl WaylandWindowStatePtr {
+     }
+
+     pub fn set_focused(&self, focus: bool) {
++        let changed = self.state.borrow().activity.keyboard != focus;
+         self.report_active(|activity| activity.keyboard(focus));
++        if changed && self.state.borrow().globals.keyboard_available.get() {
++            self.report_input();
++        }
++    }
++
++    pub(super) fn set_obstructed(&self, obstructed: bool) {
++        if self.state.borrow().obstructed != obstructed {
++            self.state.borrow_mut().obstructed = obstructed;
++            self.report_input();
++        }
++    }
++
++    pub(super) fn report_input(&self) {
++        let callback = self.callbacks.borrow_mut().input_status_change.take();
++        if let Some(mut callback) = callback {
++            callback();
++            self.callbacks.borrow_mut().input_status_change = Some(callback);
++        }
+     }
+
+     /// Another window of the app got the keyboard.
+@@ -2813,6 +2840,30 @@ impl PlatformWindow for WaylandWindow {
+         .boxed()
+     }
+
++    fn has_keyboard_focus(&self) -> Option<bool> {
++        let state = self.borrow();
++        state.globals.keyboard_available.get().then_some(state.activity.keyboard)
++    }
++
++    fn watch_obstruction(&self) {
++        let mut state = self.borrow_mut();
++        if state.obstruction.is_none()
++            && let Some(manager) = &state.globals.obstruction
++        {
++            let watch = manager.watch(&state.surface, &state.globals.qh, state.surface.id());
++            state.obstructed = true;
++            state.obstruction = Some(watch);
++        }
++    }
++
++    fn is_obstructed(&self) -> bool {
++        self.borrow().obstructed
++    }
++
++    fn on_input_status_change(&self, callback: Box<dyn FnMut()>) {
++        self.0.callbacks.borrow_mut().input_status_change = Some(callback);
++    }
++
+     fn is_active(&self) -> bool {
+         self.borrow().activity.active()
+     }
+diff --git a/crates/gpui/src/app/headless_app_context.rs b/crates/gpui/src/app/headless_app_context.rs
+index c7f7c913..9b52109a 100644
+--- a/crates/gpui/src/app/headless_app_context.rs
++++ b/crates/gpui/src/app/headless_app_context.rs
+@@ -47,6 +47,29 @@ pub struct HeadlessAppContext {
+ }
+
+ impl HeadlessAppContext {
++    /// Changes keyboard routing and obstruction without changing activation.
++    pub fn simulate_window_input(
++        &self,
++        window: AnyWindowHandle,
++        keyboard: Option<bool>,
++        obstructed: bool,
++    ) {
++        let test = self
++            .app
++            .borrow_mut()
++            .windows
++            .get_mut(window.id)
++            .unwrap()
++            .as_deref_mut()
++            .unwrap()
++            .platform_window
++            .as_test()
++            .unwrap()
++            .clone();
++        test.simulate_window_input(keyboard, obstructed);
++    }
++
++
+     /// Creates a new headless app context with the given text system.
+     pub fn new(platform_text_system: Arc<dyn PlatformTextSystem>) -> Self {
+         Self::with_platform(platform_text_system, Arc::new(()), || Ok(None))
+diff --git a/crates/gpui/src/elements/div.rs b/crates/gpui/src/elements/div.rs
+index 9c847773..99eaa106 100644
+--- a/crates/gpui/src/elements/div.rs
++++ b/crates/gpui/src/elements/div.rs
+@@ -3048,6 +3048,16 @@ impl Interactivity {
+                     let hitbox = hitbox.clone();
+                     let has_aux_click_listeners = !aux_click_listeners.is_empty();
+                     move |event: &MouseDownEvent, phase, window, _cx| {
++                        // A disabled element or an unfocused window can miss a release.
++                        // A new press replaces it even if the pointer is now elsewhere.
++                        if phase == DispatchPhase::Capture
++                            && pending_mouse_down
++                                .borrow_mut()
++                                .take_if(|down| down.button == event.button)
++                                .is_some()
++                        {
++                            window.refresh();
++                        }
+                         if phase == DispatchPhase::Bubble
+                             && (event.button == MouseButton::Left || has_aux_click_listeners)
+                             && hitbox.is_hovered(window)
+diff --git a/crates/gpui/src/platform.rs b/crates/gpui/src/platform.rs
+index e6277a3b..84f8bbb9 100644
+--- a/crates/gpui/src/platform.rs
++++ b/crates/gpui/src/platform.rs
+@@ -1378,6 +1378,22 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
+         Box::pin(async { WindowHandover::default() })
+     }
+     fn is_active(&self) -> bool;
++
++    /// A compositor can leave a window active while routing keys elsewhere.
++    fn has_keyboard_focus(&self) -> Option<bool> {
++        None
++    }
++
++    /// Requests overlap reports on platforms which provide them.
++    fn watch_obstruction(&self) {}
++
++    /// Whether another surface could cover this window.
++    fn is_obstructed(&self) -> bool {
++        false
++    }
++
++    /// Called when keyboard focus or obstruction changes independently of activation.
++    fn on_input_status_change(&self, _callback: Box<dyn FnMut()>) {}
+     /// The current [`WindowVisibility`]. Read once when the window is created;
+     /// afterwards changes arrive through [`Self::on_visibility_change`].
+     fn visibility(&self) -> WindowVisibility;
+diff --git a/crates/gpui/src/platform/test/window.rs b/crates/gpui/src/platform/test/window.rs
+index 429a8551..9bc50281 100644
+--- a/crates/gpui/src/platform/test/window.rs
++++ b/crates/gpui/src/platform/test/window.rs
+@@ -35,6 +35,8 @@ pub(crate) struct TestWindowState {
+     input_callback: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
+     active_status_change_callback: Option<Box<dyn FnMut(bool)>>,
+     visibility: WindowVisibility,
++    input_status: (Option<bool>, bool),
++    status_callback: Option<Box<dyn FnMut()>>,
+     visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
+     hover_status_change_callback: Option<Box<dyn FnMut(bool)>>,
+     pointer_removed_callback: Option<Box<dyn FnMut()>>,
+@@ -111,6 +113,8 @@ impl TestWindow {
+             input_callback: None,
+             active_status_change_callback: None,
+             visibility: WindowVisibility::Visible,
++            input_status: (None, false),
++            status_callback: None,
+             visibility_callback: None,
+             hover_status_change_callback: None,
+             pointer_removed_callback: None,
+@@ -178,6 +182,21 @@ impl TestWindow {
+         }
+     }
+
++    pub(crate) fn simulate_window_input(&self, keyboard: Option<bool>, obstructed: bool) {
++        let callback = {
++            let mut state = self.0.lock();
++            if state.input_status == (keyboard, obstructed) {
++                return;
++            }
++            state.input_status = (keyboard, obstructed);
++            state.status_callback.take()
++        };
++        if let Some(mut callback) = callback {
++            callback();
++            self.0.lock().status_callback = Some(callback);
++        }
++    }
++
+     pub fn simulate_visibility_change(&self, visibility: WindowVisibility) {
+         let callback = {
+             let mut state = self.0.lock();
+@@ -444,6 +463,18 @@ impl PlatformWindow for TestWindow {
+         false
+     }
+
++    fn has_keyboard_focus(&self) -> Option<bool> {
++        self.0.lock().input_status.0
++    }
++
++    fn is_obstructed(&self) -> bool {
++        self.0.lock().input_status.1
++    }
++
++    fn on_input_status_change(&self, callback: Box<dyn FnMut()>) {
++        self.0.lock().status_callback = Some(callback);
++    }
++
+     fn visibility(&self) -> WindowVisibility {
+         self.0.lock().visibility
+     }
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index d8a98537..33ccd193 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -1366,6 +1366,7 @@ pub struct Window {
+     long_press_timer: Option<Task<()>>,
+     long_press_capture: Option<EntityId>,
+     pub(crate) refreshing: bool,
++    input_observers: SingleSubscriberSet<AnyObserver>,
+     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
+     pub(crate) focus: Option<FocusId>,
+     focus_enabled: bool,
+@@ -2298,6 +2299,19 @@ impl Window {
+                     .log_err();
+             }
+         }));
++        platform_window.on_input_status_change(Box::new({
++            let mut cx = cx.to_async();
++            move || {
++                handle
++                    .update(&mut cx, |_, window, cx| {
++                        window
++                            .input_observers
++                            .clone()
++                            .retain(|callback| callback(window, cx));
++                    })
++                    .log_err();
++            }
++        }));
+         platform_window.on_visibility_change(Box::new({
+             let mut cx = cx.to_async();
+             move |_| {
+@@ -2521,6 +2535,7 @@ impl Window {
+             long_press_timer: None,
+             long_press_capture: None,
+             refreshing: false,
++            input_observers: SingleSubscriberSet::new(),
+             activation_observers: SingleSubscriberSet::new(),
+             focus: None,
+             focus_enabled: true,
+@@ -2632,6 +2647,32 @@ impl Window {
+         self.visibility.is_visible()
+     }
+
++    /// Whether the window receives keys. Falls back to activation where inseparable.
++    pub fn has_keyboard_focus(&self) -> bool {
++        self.platform_window
++            .has_keyboard_focus()
++            .unwrap_or_else(|| self.is_window_active())
++    }
++
++    /// Whether the compositor reports overlap. Call observe_window_input first.
++    /// Platforms without overlap reports return false.
++    pub fn is_obstructed(&self) -> bool {
++        self.platform_window.is_obstructed()
++    }
++
++    /// Requests overlap reports and observes them and keyboard focus changes.
++    pub fn observe_window_input(
++        &self,
++        mut callback: impl FnMut(&mut Window, &mut App) + 'static,
++    ) -> Subscription {
++        self.platform_window.watch_obstruction();
++        self.input_observers
++            .insert(Box::new(move |window, cx| {
++                callback(window, cx);
++                true
++            }))
++    }
++
+     /// Registers a callback to be invoked when the window's visibility changes.
+     pub fn observe_window_visibility(
+         &self,
+diff --git a/crates/gpui_linux/Cargo.toml b/crates/gpui_linux/Cargo.toml
+--- a/crates/gpui_linux/Cargo.toml
++++ b/crates/gpui_linux/Cargo.toml
+@@ -30,6 +30,7 @@
+     "calloop-wayland-source",
+     "wayland-backend",
+     "wayland-client",
++    "wayland-scanner",
+     "wayland-cursor",
+     "wayland-protocols",
+     "wayland-protocols-plasma",
+@@ -85,6 +86,7 @@
+ calloop-wayland-source = { version = "0.4.1", optional = true }
+ wayland-backend = { version = "0.3.15", features = ["client_system", "dlopen", "log"], optional = true }
+ wayland-client = { version = "0.31.11", optional = true }
++wayland-scanner = { version = "0.31", optional = true }
+ wayland-cursor = { version = "0.31.11", optional = true }
+ wayland-protocols = { version = "0.32.9", features = ["client", "staging", "unstable"], optional = true }
+ wayland-protocols-plasma = { version = "0.3.9", features = ["client"], optional = true }
