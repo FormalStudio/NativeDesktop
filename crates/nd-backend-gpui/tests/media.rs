@@ -1144,11 +1144,14 @@ mod media {
         struct Photos(ShelfHandle);
         impl Render for Photos {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                nd_components::carousel("photos", &self.0)
-                    .height(160.)
-                    .peek(0.1)
-                    .looping(true)
-                    .children((0..4).map(|i| div().id(format!("slide-{i}")).size_full()))
+                v_flex().w_full().px(px(24.)).child(
+                    nd_components::carousel("photos", &self.0)
+                        .bleed(24.)
+                        .height(160.)
+                        .peek(0.1)
+                        .looping(true)
+                        .children((0..4).map(|i| div().id(format!("slide-{i}")).size_full())),
+                )
             }
         }
         let mut cx = headless();
@@ -1156,13 +1159,15 @@ mod media {
         let mut window = None;
         let host = cx.update(|cx| {
             GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
-                let options = WindowOptions::main("photos").size(size(px(400.), px(240.)));
+                let options = WindowOptions::main("photos").size(size(px(448.), px(240.)));
                 window = Some(app.open_window(options, |_, cx| cx.new(|_| Photos(handle.clone()))).id());
             })
         });
         let window = window.unwrap();
         let mut rig = Rig { cx, host, window, log: Rc::default(), view: Rc::default() };
         rig.settle();
+        assert_eq!(rig.node("photos").bounds.unwrap().size.width, 448.);
+        assert_eq!(rig.node("slide-0").bounds.unwrap().origin.x, 24.);
         assert_eq!(rig.node("slide-0").bounds.unwrap().size.width, 360.);
         let dot = rig.node("photos-page-1").bounds.unwrap();
         rig.click_point(Point { x: dot.origin.x + 12., y: dot.origin.y + 12. });

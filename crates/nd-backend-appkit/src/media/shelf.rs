@@ -358,10 +358,11 @@ impl ShelfInner {
 
     fn report(&self) {
         let (offset, max, viewport) = (self.offset(), self.max_offset(), self.scroll.contentSize().width);
-        let handle = self.props.borrow().handle.clone();
-        handle.report(offset as f32, max as f32, viewport as f32);
         let props = self.props.borrow();
-        let changed = props.report_page(offset as f32, viewport as f32, max as f32);
+        let handle = &props.handle;
+        let width = props.content_width(viewport as f32);
+        handle.report(offset as f32, max as f32, width);
+        let changed = props.report_page(offset as f32, width, max as f32);
         let wrap = props.pages.is_some_and(|p| p.looping);
         let flags = (wrap || handle.can_page_back(), wrap || handle.can_page_forward());
         if self.flags.replace(Some(flags)) != Some(flags) || changed {
@@ -391,22 +392,15 @@ impl ShelfInner {
     fn apply(&self, request: nd_components::media::ShelfScroll) {
         let cards = self.cards();
         let props = self.props.borrow();
+        let width = props.content_width(self.scroll.contentSize().width as f32);
         let from = match (props.pages, self.destination.get()) {
-            (Some(pages), Some(x)) => {
-                pages.nearest(x as f32, self.scroll.contentSize().width as f32, self.max_offset() as f32)
-            }
+            (Some(pages), Some(x)) => pages.nearest(x as f32, width, self.max_offset() as f32),
             _ => props.handle.current_page(),
         };
         let request = props.request(request, from);
         let animate = props.pages.is_none() || !matches!(request, ShelfScroll::Offset(_));
-        let target = scroll_target(
-            request,
-            self.offset() as f32,
-            self.scroll.contentSize().width as f32,
-            self.max_offset() as f32,
-            &cards,
-            self.inset(&cards),
-        );
+        let target =
+            scroll_target(request, self.offset() as f32, width, self.max_offset() as f32, &cards, self.inset(&cards));
         self.scroll_to(f64::from(target), animate);
     }
 
@@ -450,7 +444,7 @@ impl ShelfInner {
         }
         self.fit_inner();
         let props = self.props.borrow();
-        let width = self.scroll.contentSize().width as f32;
+        let width = props.content_width(self.scroll.contentSize().width as f32);
         let geometry = props.pages.map(|pages| (width, pages.fraction, pages.count));
         if let Some(pages) = props.pages
             && self.geometry.replace(geometry) != geometry

@@ -214,6 +214,10 @@ pub fn shelf(id: impl Into<SharedString>, handle: &ShelfHandle) -> Shelf {
 }
 
 impl ShelfProps {
+    pub fn content_width(&self, viewport: f32) -> f32 {
+        (viewport - 2. * self.bleed).max(0.)
+    }
+
     pub fn report_page(&self, offset: f32, width: f32, max: f32) -> bool {
         let Some(pages) = self.pages else { return false };
         let index = pages.nearest(offset, width, max);

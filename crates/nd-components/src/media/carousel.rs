@@ -46,6 +46,7 @@ pub struct Carousel {
     height: f32,
     visible: usize,
     peek: f32,
+    bleed: f32,
     looping: bool,
     interval: Option<Duration>,
     slides: Vec<AnyElement>,
@@ -59,6 +60,7 @@ pub fn carousel(id: impl Into<SharedString>, handle: &ShelfHandle) -> Carousel {
         height: 240.,
         visible: 1,
         peek: 0.,
+        bleed: 0.,
         looping: false,
         interval: None,
         slides: Vec::new(),
@@ -84,6 +86,12 @@ impl Carousel {
     /// Fraction of the viewport reserved for the following slide.
     pub fn peek(mut self, fraction: f32) -> Self {
         self.peek = fraction.clamp(0., 0.5);
+        self
+    }
+
+    /// Extend the track into the page margins while keeping the first and last stops inset.
+    pub fn bleed(mut self, points: f32) -> Self {
+        self.bleed = points.max(0.);
         self
     }
 
@@ -123,6 +131,7 @@ impl Carousel {
             }
         };
         let track = shelf(self.id.clone(), &handle)
+            .when(self.bleed > 0., |track| track.bleed(self.bleed))
             .pages(pages)
             .label(if count > 0 { name(current) } else { self.label.to_string() })
             .tab_stop(count > 1)
@@ -148,6 +157,7 @@ impl Carousel {
         let focus = handle.clone();
         let mut group = v_flex()
             .w_full()
+            .when(self.bleed > 0., |group| group.w_auto().self_stretch().mx(px(-self.bleed)).px(px(self.bleed)))
             .min_w_0()
             .flex_none()
             .on_focus_within(move |focused, window, app| {

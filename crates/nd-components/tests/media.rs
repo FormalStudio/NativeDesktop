@@ -1133,6 +1133,26 @@ fn carousel_dots_drive_the_shelf_and_name_the_current_group() {
 }
 
 #[test]
+fn carousel_bleeds_without_changing_the_distance_between_stops() {
+    let rig = Rig::new(Shelves::default(), |s, _| {
+        carousel("photos", &s.handle)
+            .bleed(96.)
+            .per_view(2)
+            .peek(0.2)
+            .children((0..5).map(|_| div()))
+            .into_any_element()
+    });
+    let props = rig.props::<ShelfProps>("photos");
+    assert_eq!(props.bleed, 96.);
+    let width = props.content_width(672.);
+    assert_eq!(width, 480.);
+    assert!(props.report_page(384., width, 480.));
+    assert_eq!(props.handle.current_page(), 2);
+    assert!(props.report_page(480., width, 480.));
+    assert_eq!(props.handle.current_page(), 3);
+}
+
+#[test]
 fn carousel_reaches_its_last_page_at_the_widest_peek() {
     let rig = Rig::new(Shelves::default(), |s, _| {
         carousel("photos", &s.handle).peek(0.5).looping(true).children((0..4).map(|_| div())).into_any_element()

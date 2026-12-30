@@ -104,7 +104,7 @@ pub(super) fn shelf(
     let now = Instant::now();
     let mut s = state.borrow_mut();
     let viewport = s.scroll.bounds();
-    let width = viewport.size.width.as_f32();
+    let width = p.content_width(viewport.size.width.as_f32());
     let max = s.scroll.max_offset().x.as_f32().abs();
     let mut offset = -s.scroll.offset().x.as_f32();
     let cards: Vec<Rect> = (0..s.scroll.children_count())
@@ -197,6 +197,9 @@ pub(super) fn shelf(
 
     let mut scroller = div().id(ElementId::Integer(id.0)).track_scroll(&scroll);
     gpui::Refineable::refine(scroller.style(), &p.style);
+    if p.bleed > 0. {
+        scroller = scroller.mx(px(0.)).w_full();
+    }
     if p.pages.is_some() {
         scroller = scroller.role(gpui::Role::ScrollView).aria_label(p.label.clone());
     }
@@ -293,6 +296,8 @@ pub(super) fn shelf(
         let state = state.clone();
         #[cfg(target_os = "linux")]
         let handle = p.handle.clone();
+        #[cfg(target_os = "linux")]
+        let props = p.clone();
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -314,7 +319,11 @@ pub(super) fn shelf(
                         });
                     }
                     if laid_out_max != max {
-                        handle.report(-scroll.offset().x.as_f32(), laid_out_max, scroll.bounds().size.width.as_f32());
+                        handle.report(
+                            -scroll.offset().x.as_f32(),
+                            laid_out_max,
+                            props.content_width(scroll.bounds().size.width.as_f32()),
+                        );
                         window.request_animation_frame();
                     }
                 }
@@ -337,7 +346,9 @@ pub(super) fn shelf(
         .left_0()
         .size_full()
     };
-    let root = div().relative().w_full().min_w_0().child(scroller).child(tracker);
+    let root = div().relative().w_full().min_w_0();
+    let root = if p.bleed > 0. { root.w_auto().mx(px(-p.bleed)) } else { root };
+    let root = root.child(scroller).child(tracker);
     #[cfg(target_os = "linux")]
     let root = root.children(b.overshoot(id, &p.style, window));
     let root =
