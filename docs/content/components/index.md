@@ -102,6 +102,7 @@ The Gallery shows one page per component. Select a component in its source list,
 - `player_bar`, `seek_bar`, and `lyrics_view`: transport controls, a seek bar with a buffered
   range, and synced lyrics. No platform has these, so nd paints them from the theme on every OS.
 - `shelf`: a horizontal scroller. On macOS, it has the OS's momentum and rubber band.
+- [`carousel`](carousel.md) pages through slides on a shelf.
 - `composer`, `chat_bubble`, `chat_row`, `avatar`, and `avatar_group`: messaging parts, painted
   from the theme.
 

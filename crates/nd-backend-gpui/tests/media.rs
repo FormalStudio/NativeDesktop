@@ -1029,6 +1029,45 @@ mod media {
         quiet(&mut rig);
     }
 
+    pub fn carousel_keys_dots_and_drag() {
+        struct Photos(ShelfHandle);
+        impl Render for Photos {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                nd_components::carousel("photos", &self.0)
+                    .height(160.)
+                    .peek(0.1)
+                    .looping(true)
+                    .children((0..4).map(|i| div().id(format!("slide-{i}")).size_full()))
+            }
+        }
+        let mut cx = headless();
+        let handle = ShelfHandle::new();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("photos").size(size(px(400.), px(240.)));
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| Photos(handle.clone()))).id());
+            })
+        });
+        let window = window.unwrap();
+        let mut rig = Rig { cx, host, window, log: Rc::default(), view: Rc::default() };
+        rig.settle();
+        assert_eq!(rig.node("slide-0").bounds.unwrap().size.width, 360.);
+        let dot = rig.node("photos-page-1").bounds.unwrap();
+        rig.click_point(Point { x: dot.origin.x + 12., y: dot.origin.y + 12. });
+        rig.settle_until("second picture", |_| handle.offset() == 360.);
+        for (key, x) in [("end", 1040.), ("right", 0.), ("left", 1040.), ("home", 0.)] {
+            rig.keys(&[key]);
+            rig.settle_until(key, |_| handle.offset() == x);
+        }
+        rig.input(vec![SyntheticInput::Drag {
+            from: Point { x: 350., y: 80. },
+            to: Point { x: 100., y: 80. },
+            steps: 6,
+        }]);
+        rig.settle_until("drag past halfway", |_| handle.current_page() > 0);
+    }
+
     pub fn shelf_arrow_pages() {
         let mut rig = opened();
         let handle = rig.read(|b| b.shelf.clone());
@@ -1403,6 +1442,7 @@ fn main() {
             "media::lyrics_wheel_stops_following_and_resync_resumes",
             media::lyrics_wheel_stops_following_and_resync_resumes,
         ),
+        ("media::carousel_keys_dots_and_drag", media::carousel_keys_dots_and_drag),
         ("media::shelf_arrow_pages", media::shelf_arrow_pages),
         (
             "media::text_area_return_submits_and_shift_return_breaks",

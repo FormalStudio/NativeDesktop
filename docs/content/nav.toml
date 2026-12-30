@@ -20,7 +20,7 @@ pages = [
 
 [[section]]
 title = "Components"
-pages = ["components/index", "components/reference"]
+pages = ["components/index", "components/carousel", "components/reference"]
 
 [[section]]
 title = "Guides"

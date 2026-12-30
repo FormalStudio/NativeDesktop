@@ -145,6 +145,7 @@ pub struct MediaPage {
     covers: Vec<(ImageSource, &'static str, &'static str)>,
     spinner: ImageSource,
     shelf: ShelfHandle,
+    featured: ShelfHandle,
     thread: ListState<u32>,
     messages: Vec<Message>,
     draft: Draft,
@@ -201,6 +202,7 @@ impl MediaPage {
             covers,
             spinner: spinner_gif(),
             shelf: ShelfHandle::new(),
+            featured: ShelfHandle::new(),
             thread,
             messages,
             draft: Draft::default(),
@@ -448,6 +450,20 @@ impl Render for MediaPage {
                     .w_full()
                     .h(px(220.))
                     .flex_none(),
+            )
+            .child(heading("Carousel"))
+            .child(
+                // docs:begin carousel
+                carousel("featured", &self.featured)
+                    .label("Featured albums")
+                    .height(180.)
+                    .per_view(2)
+                    .peek(0.12)
+                    .looping(true)
+                    .children(self.covers.iter().map(|(art, title, _)| {
+                        div().size_full().pr(px(12.)).child(image(art.clone()).alt(*title).size_full().rounded_lg())
+                    })),
+                // docs:end carousel
             )
             .child(heading("Shelf"))
             .child(shelf("shelf", &self.shelf).label("Recently played").gap_4().h(px(190.)).flex_none().children(cards))

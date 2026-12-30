@@ -233,6 +233,34 @@ fn count_text(host: &GpuiHost, window: WindowId) -> String {
 mod gate_m2 {
     use super::*;
 
+    pub fn empty_button_names_its_action_without_painting_the_tooltip() {
+        use nd_components::ButtonExt;
+        struct Cover;
+        impl Render for Cover {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(button("cover", "").tooltip("Open picture").borderless().size_full())
+            }
+        }
+        let mut cx = headless();
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("cover").size(size(px(200.), px(80.)));
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| Cover)).id());
+            })
+        });
+        let window = window.unwrap();
+        settle(&mut cx, &host);
+        assert_eq!(node(&host, window, |n| n.role == Role::Button).name, "Open picture");
+        if !common::no_captures() {
+            let frame = host.job(|app| app.capture(window)).expect("capture");
+            let mut image = image::load_from_memory(&frame.png).unwrap().to_rgba8();
+            let (w, h) = image.dimensions();
+            let center = image::imageops::crop(&mut image, w / 4, h / 4, w / 2, h / 2).to_image();
+            assert!(center.pixels().all(|pixel| pixel == center.get_pixel(0, 0)));
+        }
+    }
+
     pub fn gpui_lays_out_the_retained_tree() {
         let Opened { host, window, .. } = open_counter();
         assert!(host.window_handle(window).is_some(), "a GPUI window per app window");
@@ -2607,6 +2635,10 @@ fn main() {
     // libtest-style listing and filtering for nextest, one test per process.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: Vec<(&str, fn())> = vec![
+        (
+            "gate_m2::empty_button_names_its_action_without_painting_the_tooltip",
+            gate_m2::empty_button_names_its_action_without_painting_the_tooltip,
+        ),
         ("gate_m2::fluent_focus_keeps_absolute_button_position", gate_m2::fluent_focus_keeps_absolute_button_position),
         ("gate_m2::fluent_hover_tips_follow_the_pointer", gate_m2::fluent_hover_tips_follow_the_pointer),
         ("gate_m2::adwaita_hover_tips_follow_their_controls", gate_m2::adwaita_hover_tips_follow_their_controls),

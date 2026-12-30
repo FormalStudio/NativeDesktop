@@ -1093,3 +1093,41 @@ fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
     let failed = load(&p, DecodeRequest::at(ImageSource::path(&pipe), 0., 0., 1., ImageFit::Cover)).err().unwrap();
     assert!(failed.contains("not a plain file"), "{failed}");
 }
+
+#[test]
+fn carousel_stops_at_the_last_group_or_wraps_and_accounts_for_the_peek() {
+    let mut pages = Pages { count: 3, fraction: 0.4, looping: false, interval: None };
+    assert_eq!(pages.step(2, 1), 2);
+    assert_eq!(pages.step(0, -1), 0);
+    assert_eq!(pages.nearest(200., 480., 288.), 1);
+    assert_eq!(pages.nearest(245., 480., 288.), 2);
+    pages.looping = true;
+    assert_eq!(pages.step(2, 1), 0);
+    assert_eq!(pages.step(0, -1), 2);
+}
+
+#[test]
+fn carousel_dots_drive_the_shelf_and_name_the_current_group() {
+    let mut rig = Rig::new(Shelves::default(), |s, _| {
+        carousel("photos", &s.handle)
+            .label("Photos")
+            .per_view(2)
+            .peek(0.2)
+            .height(160.)
+            .children((0..4).map(|_| image_placeholder().size_full()))
+            .into_any_element()
+    });
+    let props = rig.props::<ShelfProps>("photos");
+    assert_eq!(rig.sem("photos").name, "Photos, page 1 of 3");
+    assert_eq!(rig.sem("photos-page-1").name, "Photos, page 2 of 3");
+    rig.perform("photos-page-1", SemanticAction::Click).unwrap();
+    let (seq, request) = props.handle.pending().unwrap();
+    assert_eq!(request, ShelfScroll::Item(1));
+    props.handle.applied(seq);
+    assert!(props.report_page(192., 480., 288.));
+    assert!(!props.report_page(192., 480., 288.));
+    rig.rerender();
+    assert_eq!(rig.sem("photos").name, "Photos, page 2 of 3");
+    assert_eq!(props.handle.current_page(), 1);
+    assert_eq!(props.request(ShelfScroll::Item(usize::MAX), 1), ShelfScroll::Item(2));
+}

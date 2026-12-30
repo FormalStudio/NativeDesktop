@@ -1091,7 +1091,6 @@ impl Backend for GpuiBackend {
             && is_button(n.kind)
         {
             let props = n.props.downcast_ref::<ButtonProps>();
-            probe.name = props.map(|p| p.label.to_string());
             probe.enabled = Some(props.is_none_or(|p| p.enabled));
         }
         if let Ok(state) = self.state.try_borrow()

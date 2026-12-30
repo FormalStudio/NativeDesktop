@@ -62,6 +62,7 @@ pub(crate) trait Input {
         false
     }
     fn layout(&self) {}
+    fn focus_changed(&self, _focused: bool) {}
     fn takes_focus(&self) -> bool {
         false
     }
@@ -89,6 +90,24 @@ define_class!(
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             self.input().is_some_and(|i| i.takes_focus())
+        }
+
+        #[unsafe(method(becomeFirstResponder))]
+        fn became(&self) -> bool {
+            let yes: bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+            if yes && let Some(input) = self.input() {
+                input.focus_changed(true);
+            }
+            yes
+        }
+
+        #[unsafe(method(resignFirstResponder))]
+        fn resigned(&self) -> bool {
+            let yes: bool = unsafe { msg_send![super(self), resignFirstResponder] };
+            if yes && let Some(input) = self.input() {
+                input.focus_changed(false);
+            }
+            yes
         }
 
         #[unsafe(method(mouseDownCanMoveWindow))]

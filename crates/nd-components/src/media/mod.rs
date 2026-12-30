@@ -8,6 +8,7 @@
 //! and avatars have no system control anywhere and are drawn from theme tokens.
 
 mod ask;
+mod carousel;
 mod chat;
 mod clock;
 mod composer;
@@ -27,6 +28,7 @@ mod transport;
 mod video;
 
 pub use ask::serve_pictures;
+pub use carousel::{Carousel, Pages, carousel};
 pub use chat::{
     AVATAR_COLUMN, AVATAR_GROUP_SCALE, Avatar, AvatarKind, AvatarProps, BUBBLE, BubbleMetrics, BubbleSide, ChatBubble,
     ChatBubbleKind, ChatBubbleProps, ChatMessage, MONOGRAM_MIN, Person, Reaction, RunPosition, avatar, avatar_group,

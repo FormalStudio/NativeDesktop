@@ -13,7 +13,7 @@ use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 
 use block2::RcBlock;
-use nd_components::media::{ShelfArrows, ShelfProps, ShelfScrolled, scroll_target, snap_offset};
+use nd_components::media::{ShelfArrows, ShelfProps, ShelfScroll, ShelfScrolled, scroll_target, snap_offset};
 use nd_core::Rect;
 use nd_theme::Theme;
 use nd_ui::events::Emit;
@@ -127,7 +127,10 @@ impl CustomWidget for ShelfWidget {
         };
         let back = arrow("chevron-left", "Back");
         let forward = arrow("chevron-right", "Forward");
-        let inner = Rc::new(ShelfInner {
+        let inner = Rc::new_cyclic(|weak| ShelfInner {
+            weak: weak.clone(),
+            advance: RefCell::new(None),
+            focused: Cell::new(false),
             view,
             scroll,
             document,
@@ -155,6 +158,9 @@ fn props<'a>(cx: &'a CustomCx<'_>) -> &'a ShelfProps {
 }
 
 struct ShelfInner {
+    weak: Weak<Self>,
+    advance: RefCell<Option<Retained<NSTimer>>>,
+    focused: Cell<bool>,
     view: Retained<NdMediaView>,
     scroll: Retained<NSScrollView>,
     document: Retained<NdMediaView>,
@@ -176,6 +182,9 @@ struct ShelfInner {
 
 impl Drop for ShelfInner {
     fn drop(&mut self) {
+        if let Some(t) = self.advance.get_mut().take() {
+            t.invalidate();
+        }
         for o in self.observer.get_mut().drain(..) {
             unsafe { NSNotificationCenter::defaultCenter().removeObserver(o.as_ref()) };
         }
@@ -209,6 +218,7 @@ impl ShelfInner {
         let started = RcBlock::new(move |_n: NonNull<NSNotification>| {
             if let Some(me) = me.upgrade() {
                 me.live.set(true);
+                me.schedule();
                 if let Some(t) = me.settle.borrow_mut().take() {
                     t.invalidate();
                 }
@@ -218,6 +228,7 @@ impl ShelfInner {
         let ended = RcBlock::new(move |_n: NonNull<NSNotification>| {
             if let Some(me) = me.upgrade() {
                 me.live.set(false);
+                me.schedule();
                 if me.props.borrow().snap {
                     me.snap();
                 }
@@ -255,6 +266,34 @@ impl ShelfInner {
             targets.push(target);
         }
         *self.targets.borrow_mut() = targets;
+    }
+
+    fn schedule(&self) {
+        let props = self.props.borrow();
+        let Some(pages) = props.pages else { return };
+        let pause = self.hovered.get()
+            || self.focused.get()
+            || self.live.get()
+            || reduce_motion()
+            || (!pages.looping && !props.handle.can_page_forward());
+        if pause || pages.interval.is_none() {
+            if let Some(timer) = self.advance.borrow_mut().take() {
+                timer.invalidate();
+            }
+        } else if let Some(delay) = pages.interval
+            && self.advance.borrow().is_none()
+        {
+            let weak = self.weak.clone();
+            *self.advance.borrow_mut() = Some(crate::events::after(delay.as_secs_f64(), move || {
+                if let Some(me) = weak.upgrade() {
+                    me.advance.borrow_mut().take();
+                    if !reduce_motion() && me.view.window().is_some_and(|win| win.isKeyWindow()) {
+                        me.page(1);
+                    }
+                    me.schedule();
+                }
+            }));
+        }
     }
 
     fn offset(&self) -> f64 {
@@ -313,8 +352,11 @@ impl ShelfInner {
         let (offset, max, viewport) = (self.offset(), self.max_offset(), self.scroll.contentSize().width);
         let handle = self.props.borrow().handle.clone();
         handle.report(offset as f32, max as f32, viewport as f32);
-        let flags = (handle.can_page_back(), handle.can_page_forward());
-        if self.flags.replace(Some(flags)) != Some(flags) {
+        let props = self.props.borrow();
+        let changed = props.report_page(offset as f32, viewport as f32, max as f32);
+        let wrap = props.pages.is_some_and(|p| p.looping);
+        let flags = (wrap || handle.can_page_back(), wrap || handle.can_page_forward());
+        if self.flags.replace(Some(flags)) != Some(flags) || changed {
             self.emit.emit(ShelfScrolled { offset: offset as f32, can_page_back: flags.0, can_page_forward: flags.1 });
             self.wake.wake();
         }
@@ -325,12 +367,13 @@ impl ShelfInner {
         let props = self.props.borrow();
         let show = match props.arrows {
             ShelfArrows::Always => true,
-            ShelfArrows::Hover => self.hovered.get(),
+            ShelfArrows::Hover => self.hovered.get() || self.focused.get(),
             ShelfArrows::Never => false,
         };
         let handle = &props.handle;
-        self.back.setHidden(!(show && handle.can_page_back()));
-        self.forward.setHidden(!(show && handle.can_page_forward()));
+        let wrap = props.pages.is_some_and(|p| p.looping);
+        self.back.setHidden(!(show && (wrap || handle.can_page_back())));
+        self.forward.setHidden(!(show && (wrap || handle.can_page_forward())));
     }
 
     fn page(&self, direction: i32) {
@@ -339,6 +382,9 @@ impl ShelfInner {
 
     fn apply(&self, request: nd_components::media::ShelfScroll) {
         let cards = self.cards();
+        let props = self.props.borrow();
+        let request = props.request(request, props.handle.current_page());
+        let animate = props.pages.is_none() || !matches!(request, ShelfScroll::Offset(_));
         let target = scroll_target(
             request,
             self.offset() as f32,
@@ -347,7 +393,7 @@ impl ShelfInner {
             &cards,
             self.inset(&cards),
         );
-        self.scroll_to(f64::from(target), true);
+        self.scroll_to(f64::from(target), animate);
     }
 
     fn scroll_to(&self, x: f64, animated: bool) {
@@ -365,8 +411,9 @@ impl ShelfInner {
             return;
         }
         let scroll = self.scroll.clone();
+        let duration = if self.props.borrow().pages.is_some() { 0.2 } else { 0.3 };
         let changes = RcBlock::new(move |ctx: NonNull<NSAnimationContext>| {
-            unsafe { ctx.as_ref() }.setDuration(0.3);
+            unsafe { ctx.as_ref() }.setDuration(duration);
             let clip = scroll.contentView();
             clip.animator().setBoundsOrigin(target);
             scroll.reflectScrolledClipView(&clip);
@@ -412,9 +459,34 @@ impl ShelfInner {
 }
 
 impl Input for ShelfInner {
+    fn takes_focus(&self) -> bool {
+        self.props.borrow().pages.is_some_and(|p| p.count > 1)
+    }
+
+    fn focus_changed(&self, focused: bool) {
+        self.focused.set(focused);
+        self.arrows();
+        self.schedule();
+    }
+
+    fn key_down(&self, event: &NSEvent) -> bool {
+        if !self.takes_focus() {
+            return false;
+        }
+        match event.keyCode() {
+            123 => self.page(-1),
+            124 => self.page(1),
+            115 => self.apply(ShelfScroll::Item(0)),
+            119 => self.apply(ShelfScroll::Item(usize::MAX)),
+            _ => return false,
+        }
+        true
+    }
+
     fn hover(&self, inside: bool, _at: NSPoint) {
         if self.hovered.replace(inside) != inside {
             self.arrows();
+            self.schedule();
         }
     }
 
@@ -452,6 +524,11 @@ impl CustomNative for ShelfNative {
             self.inner.apply(request);
         }
         self.inner.report();
+        let props = self.inner.props.borrow();
+        if props.pages.is_some() {
+            crate::forms::set_accessibility_label(&self.inner.scroll, Some(&props.label));
+        }
+        self.inner.schedule();
     }
 
     fn perform(&self, action: &SemanticAction) -> Option<Result<(), ActionError>> {

@@ -3,12 +3,12 @@
 //! reported to the app's [`ShelfHandle`] every frame; the handle's requests land through
 //! [`scroll_target`], and a scroll that stopped settles on a card edge.
 
-use nd_components::{ShelfArrows, ShelfProps, ShelfScrolled, scroll_target, snap_offset};
+use nd_components::{ShelfArrows, ShelfProps, ShelfScroll, ShelfScrolled, scroll_target, snap_offset};
 use nd_core::time::{Duration, Instant};
 use nd_core::{NodeId, Rect};
 use nd_gpui::gpui::{
-    self, AnyElement, App, DispatchPhase, ElementId, InteractiveElement, IntoElement, MouseMoveEvent, ParentElement,
-    ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
+    self, AnyElement, App, DispatchPhase, ElementId, InteractiveElement, IntoElement, KeyDownEvent, MouseMoveEvent,
+    ParentElement, ScrollEvent, ScrollHandle, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
 };
 
 use crate::forms::glyph::{Glyph, glyph};
@@ -35,6 +35,37 @@ pub(crate) struct ShelfState {
     flags: Option<(bool, bool)>,
     glide: Option<Glide>,
     wheeled: Option<Instant>,
+    advance: Option<gpui::Task<()>>,
+    width: f32,
+}
+
+impl ShelfState {
+    fn schedule(&mut self, props: &ShelfProps, paused: bool, window: &mut Window, cx: &mut App) {
+        let delay = props.pages.and_then(|pages| {
+            pages.interval.filter(|_| {
+                !paused
+                    && !self.hovered
+                    && self.glide.is_none()
+                    && self.wheeled.is_none()
+                    && (pages.looping || props.handle.can_page_forward())
+            })
+        });
+        let Some(delay) = delay else {
+            self.advance = None;
+            return;
+        };
+        if self.advance.is_none() {
+            let win = window.window_handle();
+            let handle = props.handle.clone();
+            self.advance = Some(cx.spawn(async move |cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = win.update(cx, |_, window, _| {
+                    handle.page(1);
+                    window.refresh();
+                });
+            }));
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -66,7 +97,10 @@ pub(super) fn shelf(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (ctl, state) = b.ctl(id, false, window, cx, ShelfState::default);
+    let paged = p.pages.is_some_and(|pages| pages.count > 1);
+    let (ctl, state) = b.ctl(id, paged, window, cx, ShelfState::default);
+    let focused = paged && ctl.focus().contains_focused(window, cx);
+    let reduced = cx.reduce_motion() || b.backend.platform_reduce_motion() == Some(true);
     let now = Instant::now();
     let mut s = state.borrow_mut();
     let viewport = s.scroll.bounds();
@@ -85,9 +119,28 @@ pub(super) fn shelf(
         // Not laid out yet: the position, arrows and requests need the next frame's bounds.
         window.request_animation_frame();
     } else {
+        if p.pages.is_some() && s.width != width && p.handle.pending().is_none() {
+            let request = ShelfScroll::Item(p.handle.current_page());
+            offset = scroll_target(request, offset, width, max, &cards, inset);
+            s.scroll.set_offset(point(px(-offset), px(0.)));
+            s.glide = None;
+        }
+        s.width = width;
         if let Some((seq, request)) = p.handle.pending() {
+            let from = match (p.pages, &s.glide) {
+                (Some(pages), Some(glide)) => pages.nearest(glide.to, width, max),
+                _ => p.handle.current_page(),
+            };
+            let request = p.request(request, from);
             let to = scroll_target(request, offset, width, max, &cards, inset);
-            s.glide = Some(Glide { from: offset, to, start: now });
+            s.advance = None;
+            if p.pages.is_some() && matches!(request, ShelfScroll::Offset(_)) {
+                s.glide = None;
+                offset = to;
+                s.scroll.set_offset(point(px(-offset), px(0.)));
+            } else {
+                s.glide = Some(Glide { from: offset, to, start: now });
+            }
             s.wheeled = None;
             p.handle.applied(seq);
         }
@@ -101,7 +154,9 @@ pub(super) fn shelf(
             window.request_animation_frame();
         }
         if let Some(g) = &s.glide {
-            let t = (now.saturating_duration_since(g.start).as_secs_f32() / GLIDE.as_secs_f32()).min(1.);
+            let duration = if paged { 0.2 } else { GLIDE.as_secs_f32() };
+            let t =
+                if reduced { 1. } else { (now.saturating_duration_since(g.start).as_secs_f32() / duration).min(1.) };
             let eased = 1. - (1. - t).powi(3);
             offset = (g.from + (g.to - g.from) * eased).clamp(0., max);
             s.scroll.set_offset(point(px(-offset), px(0.)));
@@ -112,18 +167,21 @@ pub(super) fn shelf(
             }
         }
         p.handle.report(offset, max, width);
-        let flags = (p.handle.can_page_back(), p.handle.can_page_forward());
-        if s.flags != Some(flags) {
-            if s.flags.is_some() || flags != (false, false) {
+        let changed = p.report_page(offset, width, max);
+        let wrap = p.pages.is_some_and(|pages| pages.looping);
+        let flags = (wrap || p.handle.can_page_back(), wrap || p.handle.can_page_forward());
+        if changed || s.flags != Some(flags) {
+            if changed || s.flags.is_some() || flags != (false, false) {
                 let event = ShelfScrolled { offset, can_page_back: flags.0, can_page_forward: flags.1 };
                 ctl.sink.send(event, cx);
             }
             s.flags = Some(flags);
         }
     }
+    s.schedule(p, focused || reduced || !window.is_window_active(), window, cx);
     let shows = match p.arrows {
         ShelfArrows::Always => true,
-        ShelfArrows::Hover => s.hovered,
+        ShelfArrows::Hover => s.hovered || focused,
         ShelfArrows::Never => false,
     };
     let (back, forward) = s.flags.unwrap_or_default();
@@ -132,6 +190,25 @@ pub(super) fn shelf(
 
     let mut scroller = div().id(ElementId::Integer(id.0)).track_scroll(&scroll);
     gpui::Refineable::refine(scroller.style(), &p.style);
+    if paged {
+        let handle = p.handle.clone();
+        let sink = ctl.sink.clone();
+        scroller =
+            scroller.track_focus(ctl.focus()).role(gpui::Role::ScrollView).aria_label(p.label.clone()).on_key_down(
+                move |event: &KeyDownEvent, window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "left" => handle.page(-1),
+                        "right" => handle.page(1),
+                        "home" => handle.scroll_to_item(0),
+                        "end" => handle.scroll_to_item(usize::MAX),
+                        _ => return,
+                    }
+                    sink.keyboard();
+                    cx.stop_propagation();
+                    window.refresh();
+                },
+            );
+    }
     #[cfg(target_os = "linux")]
     let wheel = {
         // GPUI would move the shelf before the page's scroll handler can arbitrate the swipe.
@@ -256,6 +333,8 @@ pub(super) fn shelf(
     let root = div().relative().w_full().min_w_0().child(scroller).child(tracker);
     #[cfg(target_os = "linux")]
     let root = root.children(b.overshoot(id, &p.style, window));
+    let root =
+        root.children((paged && ctl.ring()).then(|| crate::forms::toggle::focus_visual(ctl.look, ctl.look.radius)));
     root.children((shows && back).then(|| arrow("back", Glyph::ChevronLeft, -1, "Scroll back")))
         .children((shows && forward).then(|| arrow("forward", Glyph::ChevronRight, 1, "Scroll forward")))
         .into_any_element()

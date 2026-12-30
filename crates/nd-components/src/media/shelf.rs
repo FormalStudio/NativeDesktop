@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use super::Pages;
 use nd_core::Rect;
 use nd_gpui::gpui::Overflow;
 use nd_ui::prelude::*;
@@ -42,6 +43,9 @@ struct Core {
     offset: f32,
     max_offset: f32,
     viewport: f32,
+    current: usize,
+    drag: Option<f32>,
+    over_dots: bool,
     request: Option<(u64, ShelfScroll)>,
     seq: u64,
 }
@@ -81,6 +85,36 @@ impl ShelfHandle {
     /// The scroll offset from the leading edge, in points.
     pub fn offset(&self) -> f32 {
         self.0.borrow().offset
+    }
+
+    /// The zero-based leading page of a carousel.
+    pub fn current_page(&self) -> usize {
+        self.0.borrow().current
+    }
+
+    pub(super) fn over_dots(&self) -> bool {
+        self.0.borrow().over_dots
+    }
+
+    pub(super) fn set_over_dots(&self, hovered: bool) {
+        self.0.borrow_mut().over_dots = hovered;
+    }
+
+    pub(super) fn drag(&self, pages: Pages, event: &DragEvent) {
+        let mut core = self.0.borrow_mut();
+        let offset = core.offset;
+        let start = *core.drag.get_or_insert(offset);
+        let x = start - event.translation.x;
+        let request = match event.phase {
+            GesturePhase::Began | GesturePhase::Changed => ShelfScroll::Offset(x),
+            phase => {
+                core.drag = None;
+                let x = if phase == GesturePhase::Cancelled { start } else { x - event.velocity.x * 0.12 };
+                ShelfScroll::Item(pages.nearest(x, core.viewport, core.max_offset))
+            }
+        };
+        drop(core);
+        self.scroll(request);
     }
 
     pub fn can_page_back(&self) -> bool {
@@ -126,6 +160,7 @@ pub struct ShelfProps {
     /// The handle's request count when the shelf rendered.
     pub seq: u64,
     pub arrows: ShelfArrows,
+    pub pages: Option<Pages>,
     /// Settles on a card's leading edge after a scroll.
     pub snap: bool,
     /// Accessible name ("Recently played").
@@ -160,6 +195,7 @@ pub fn shelf(id: impl Into<SharedString>, handle: &ShelfHandle) -> Shelf {
         handle: handle.clone(),
         seq: handle.seq(),
         arrows: ShelfArrows::Hover,
+        pages: None,
         snap: true,
         label: SharedString::default(),
         bleed: 0.,
@@ -171,7 +207,28 @@ pub fn shelf(id: impl Into<SharedString>, handle: &ShelfHandle) -> Shelf {
     Shelf(el)
 }
 
+impl ShelfProps {
+    pub fn report_page(&self, offset: f32, width: f32, max: f32) -> bool {
+        let Some(pages) = self.pages else { return false };
+        let index = pages.nearest(offset, width, max);
+        std::mem::replace(&mut self.handle.0.borrow_mut().current, index) != index
+    }
+
+    pub fn request(&self, request: ShelfScroll, from: usize) -> ShelfScroll {
+        match (self.pages, request) {
+            (Some(pages), ShelfScroll::Page(d)) => ShelfScroll::Item(pages.step(from, d)),
+            (Some(pages), ShelfScroll::Item(i)) => ShelfScroll::Item(i.min(pages.last())),
+            _ => request,
+        }
+    }
+}
+
 impl Shelf {
+    pub(super) fn pages(mut self, pages: Pages) -> Self {
+        self.0.props_mut().pages = Some(pages);
+        self
+    }
+
     pub fn arrows(mut self, arrows: ShelfArrows) -> Self {
         self.0.props_mut().arrows = arrows;
         self
