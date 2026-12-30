@@ -8,9 +8,9 @@ hovered again on the next redraw. The exit still reaches what the pointer was ov
 reports the position on Enter, as Wayland does, so a window that comes back under a resting
 pointer hovers what is there.
 ---
- crates/gpui/src/window.rs                 | 123 +++++++++++++++++++++-
+ crates/gpui/src/window.rs                 | 134 +++++++++++++++++++++-
  crates/gpui_linux/src/linux/x11/client.rs |  15 +++
- 2 files changed, 136 insertions(+), 2 deletions(-)
+ 2 files changed, 147 insertions(+), 2 deletions(-)
 
 diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
 index 85ba3f290b..a5a875c50c 100644
@@ -20,7 +20,7 @@ index 85ba3f290b..a5a875c50c 100644
      focus_lost_path: SmallVec<[FocusId; 8]>,
      default_prevented: bool,
      mouse_position: Point<Pixels>,
-+    /// The pointer is outside the window, and `mouse_position` is where it left.
++    /// No pointer has entered yet, or the pointer has left the window.
 +    pointer_left: bool,
      mouse_hit_test: HitTest,
      modifiers: Modifiers,
@@ -29,7 +29,7 @@ index 85ba3f290b..a5a875c50c 100644
              focus_lost_path: SmallVec::new(),
              default_prevented: true,
              mouse_position,
-+            pointer_left: false,
++            pointer_left: !hovered.get(),
              mouse_hit_test: HitTest::default(),
              modifiers,
              capslock,
@@ -50,7 +50,7 @@ index 85ba3f290b..a5a875c50c 100644
 +            event,
 +            PlatformInput::MouseExited(_) | PlatformInput::FileDrop(FileDropEvent::Exited)
 +        );
-+        // A touch says where the pointer is once it is recognized.
++        // A touch has its own position, independent of the pointer.
 +        let without_pointer = matches!(
 +            event,
 +            PlatformInput::KeyDown(_)
@@ -86,15 +86,26 @@ index 85ba3f290b..a5a875c50c 100644
          // Must run after the move is dispatched: the platform owns the gesture afterwards, so this
          // is the last chance for drag listeners to see the pointer leave and reset their state.
          self.promote_external_drag_to_platform(&event, cx);
-@@ -6618,6 +6651,7 @@ impl Window {
+@@ -6618,6 +6651,18 @@ impl Window {
      }
  
      fn dispatch_recognized_touch_gesture(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
-+        self.pointer_returned();
++        // A gesture borrows mouse hit testing only while its events are dispatched.
++        let pointer_left = mem::take(&mut self.pointer_left);
++        let position = self.mouse_position;
++        let hit_test = mem::take(&mut self.mouse_hit_test);
++        self.dispatch_touch_as_mouse(gesture, cx);
++        self.pointer_left = pointer_left;
++        self.mouse_position = position;
++        self.mouse_hit_test = hit_test;
++        self.reset_cursor_style(cx);
++    }
++
++    fn dispatch_touch_as_mouse(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
          match gesture {
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
-@@ -6704,8 +6738,24 @@ impl Window {
+@@ -6704,8 +6749,24 @@ impl Window {
          });
      }
  
@@ -120,7 +131,7 @@ index 85ba3f290b..a5a875c50c 100644
          if hit_test != self.mouse_hit_test {
              self.mouse_hit_test = hit_test;
              self.reset_cursor_style(cx);
-@@ -8701,6 +8751,75 @@ mod tests {
+@@ -8701,6 +8762,75 @@ mod tests {
          WindowAppearance, WindowOptions, canvas, div, hsla, point, px, size,
      };
  

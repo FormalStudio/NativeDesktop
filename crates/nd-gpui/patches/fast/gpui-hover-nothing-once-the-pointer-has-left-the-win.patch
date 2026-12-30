@@ -45,7 +45,7 @@ index ff84b7c0..e34ce335 100644
      focus_lost_path: SmallVec<[FocusId; 8]>,
      pub(crate) default_prevented: bool,
      pub(crate) mouse_position: Point<Pixels>,
-+    /// The pointer is outside the window, and `mouse_position` is where it left.
++    /// No pointer has entered yet, or the pointer has left the window.
 +    pub(crate) pointer_left: bool,
      pub(crate) mouse_hit_test: HitTest,
      modifiers: Modifiers,
@@ -54,7 +54,7 @@ index ff84b7c0..e34ce335 100644
              focus_lost_path: SmallVec::new(),
              default_prevented: true,
              mouse_position,
-+            pointer_left: false,
++            pointer_left: !hovered.get(),
              mouse_hit_test: HitTest::default(),
              modifiers,
              capslock,
@@ -75,7 +75,7 @@ index ff84b7c0..e34ce335 100644
 +            event,
 +            PlatformInput::MouseExited(_) | PlatformInput::FileDrop(FileDropEvent::Exited)
 +        );
-+        // A touch says where the pointer is once it is recognized.
++        // A touch has its own position, independent of the pointer.
 +        let without_pointer = matches!(
 +            event,
 +            PlatformInput::KeyDown(_)
@@ -111,15 +111,26 @@ index ff84b7c0..e34ce335 100644
          // Must run after the move is dispatched: the platform owns the gesture afterwards, so this
          // is the last chance for drag listeners to see the pointer leave and reset their state.
          self.promote_external_drag_to_platform(&event, cx);
-@@ -6599,6 +6632,7 @@ impl Window {
+@@ -6599,6 +6632,18 @@ impl Window {
      }
  
      fn dispatch_recognized_touch_gesture(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
-+        self.pointer_returned();
++        // A gesture borrows mouse hit testing only while its events are dispatched.
++        let pointer_left = mem::take(&mut self.pointer_left);
++        let position = self.mouse_position;
++        let hit_test = mem::take(&mut self.mouse_hit_test);
++        self.dispatch_touch_as_mouse(gesture, cx);
++        self.pointer_left = pointer_left;
++        self.mouse_position = position;
++        self.mouse_hit_test = hit_test;
++        self.reset_cursor_style(cx);
++    }
++
++    fn dispatch_touch_as_mouse(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
          match gesture {
              RecognizedTouchGesture::Scroll(scroll_wheel) => {
                  self.mouse_position = scroll_wheel.position;
-@@ -6685,8 +6719,24 @@ impl Window {
+@@ -6685,8 +6730,24 @@ impl Window {
          });
      }
  
@@ -145,7 +156,7 @@ index ff84b7c0..e34ce335 100644
          if hit_test != self.mouse_hit_test {
              self.mouse_hit_test = hit_test;
              self.reset_cursor_style(cx);
-@@ -8683,6 +8733,75 @@ mod tests {
+@@ -8683,6 +8744,75 @@ mod tests {
          WindowAppearance, WindowOptions, canvas, div, hsla, point, px, size,
      };
  
