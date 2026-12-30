@@ -70,6 +70,7 @@ fn set_viewport_source(viewport: &wp_viewport::WpViewport, source: Option<Size<D
 pub(crate) struct Callbacks {
     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     input: Option<Box<dyn FnMut(gpui::PlatformInput) -> gpui::DispatchEventResult>>,
+    input_status_change: Option<Box<dyn FnMut()>>,
     active_status_change: Option<Box<dyn FnMut(bool)>>,
     visibility_change: Option<Box<dyn FnMut(WindowVisibility)>>,
     hover_status_change: Option<Box<dyn FnMut(bool)>>,
@@ -520,6 +521,8 @@ pub struct WaylandWindowState {
     window_bounds: Bounds<Pixels>,
     client: WaylandClientStatePtr,
     handle: AnyWindowHandle,
+    obstruction: Option<super::client::obstruction::dwerg_obstruction_v1::DwergObstructionV1>,
+    obstructed: bool,
     activity: Activity,
     hovered: bool,
     redraw_requested: bool,
@@ -1147,6 +1150,8 @@ impl WaylandWindowState {
             client,
             appearance,
             handle,
+            obstruction: None,
+            obstructed: false,
             activity: Activity::default(),
             hovered: false,
             redraw_requested: false,
@@ -1425,6 +1430,9 @@ impl Drop for WaylandWindow {
         }
 
         // The wl_surface itself should always be destroyed last.
+        if let Some(watch) = state.obstruction.take() {
+            watch.destroy();
+        }
         state.surface.destroy();
 
         client.drop_window(&surface_id);
@@ -2447,7 +2455,26 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn set_focused(&self, focus: bool) {
+        let changed = self.state.borrow().activity.keyboard != focus;
         self.report_active(|activity| activity.keyboard(focus));
+        if changed && self.state.borrow().globals.keyboard_available.get() {
+            self.report_input();
+        }
+    }
+
+    pub(super) fn set_obstructed(&self, obstructed: bool) {
+        if self.state.borrow().obstructed != obstructed {
+            self.state.borrow_mut().obstructed = obstructed;
+            self.report_input();
+        }
+    }
+
+    pub(super) fn report_input(&self) {
+        let callback = self.callbacks.borrow_mut().input_status_change.take();
+        if let Some(mut callback) = callback {
+            callback();
+            self.callbacks.borrow_mut().input_status_change = Some(callback);
+        }
     }
 
     /// Another window of the app got the keyboard.
@@ -2811,6 +2838,30 @@ impl PlatformWindow for WaylandWindow {
             }
         }
         .boxed()
+    }
+
+    fn has_keyboard_focus(&self) -> Option<bool> {
+        let state = self.borrow();
+        state.globals.keyboard_available.get().then_some(state.activity.keyboard)
+    }
+
+    fn watch_obstruction(&self) {
+        let mut state = self.borrow_mut();
+        if state.obstruction.is_none()
+            && let Some(manager) = &state.globals.obstruction
+        {
+            let watch = manager.watch(&state.surface, &state.globals.qh, state.surface.id());
+            state.obstructed = true;
+            state.obstruction = Some(watch);
+        }
+    }
+
+    fn is_obstructed(&self) -> bool {
+        self.borrow().obstructed
+    }
+
+    fn on_input_status_change(&self, callback: Box<dyn FnMut()>) {
+        self.0.callbacks.borrow_mut().input_status_change = Some(callback);
     }
 
     fn is_active(&self) -> bool {

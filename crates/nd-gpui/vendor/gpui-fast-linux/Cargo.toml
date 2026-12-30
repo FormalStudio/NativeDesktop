@@ -55,6 +55,7 @@ wayland = [
     "calloop-wayland-source",
     "wayland-backend",
     "wayland-client",
+    "wayland-scanner",
     "wayland-cursor",
     "wayland-protocols",
     "wayland-protocols-plasma",
@@ -217,6 +218,10 @@ optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wayland-client]
 version = "0.31.11"
+optional = true
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wayland-scanner]
+version = "0.31"
 optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wayland-cursor]

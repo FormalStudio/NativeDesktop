@@ -47,6 +47,29 @@ pub struct HeadlessAppContext {
 }
 
 impl HeadlessAppContext {
+    /// Changes keyboard routing and obstruction without changing activation.
+    pub fn simulate_window_input(
+        &self,
+        window: AnyWindowHandle,
+        keyboard: Option<bool>,
+        obstructed: bool,
+    ) {
+        let test = self
+            .app
+            .borrow_mut()
+            .windows
+            .get_mut(window.id)
+            .unwrap()
+            .as_deref_mut()
+            .unwrap()
+            .platform_window
+            .as_test()
+            .unwrap()
+            .clone();
+        test.simulate_window_input(keyboard, obstructed);
+    }
+
+
     /// Creates a new headless app context with the given text system.
     pub fn new(platform_text_system: Arc<dyn PlatformTextSystem>) -> Self {
         Self::with_platform(platform_text_system, Arc::new(()), || Ok(None))

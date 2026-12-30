@@ -1366,6 +1366,7 @@ pub struct Window {
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
     pub(crate) refreshing: bool,
+    input_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) activation_observers: SingleSubscriberSet<AnyObserver>,
     pub(crate) focus: Option<FocusId>,
     focus_enabled: bool,
@@ -2298,6 +2299,19 @@ impl Window {
                     .log_err();
             }
         }));
+        platform_window.on_input_status_change(Box::new({
+            let mut cx = cx.to_async();
+            move || {
+                handle
+                    .update(&mut cx, |_, window, cx| {
+                        window
+                            .input_observers
+                            .clone()
+                            .retain(|callback| callback(window, cx));
+                    })
+                    .log_err();
+            }
+        }));
         platform_window.on_visibility_change(Box::new({
             let mut cx = cx.to_async();
             move |_| {
@@ -2521,6 +2535,7 @@ impl Window {
             long_press_timer: None,
             long_press_capture: None,
             refreshing: false,
+            input_observers: SingleSubscriberSet::new(),
             activation_observers: SingleSubscriberSet::new(),
             focus: None,
             focus_enabled: true,
@@ -2630,6 +2645,32 @@ impl Window {
     /// visible here.
     pub fn is_visible(&self) -> bool {
         self.visibility.is_visible()
+    }
+
+    /// Whether the window receives keys. Falls back to activation where inseparable.
+    pub fn has_keyboard_focus(&self) -> bool {
+        self.platform_window
+            .has_keyboard_focus()
+            .unwrap_or_else(|| self.is_window_active())
+    }
+
+    /// Whether the compositor reports overlap. Call observe_window_input first.
+    /// Platforms without overlap reports return false.
+    pub fn is_obstructed(&self) -> bool {
+        self.platform_window.is_obstructed()
+    }
+
+    /// Requests overlap reports and observes them and keyboard focus changes.
+    pub fn observe_window_input(
+        &self,
+        mut callback: impl FnMut(&mut Window, &mut App) + 'static,
+    ) -> Subscription {
+        self.platform_window.watch_obstruction();
+        self.input_observers
+            .insert(Box::new(move |window, cx| {
+                callback(window, cx);
+                true
+            }))
     }
 
     /// Registers a callback to be invoked when the window's visibility changes.

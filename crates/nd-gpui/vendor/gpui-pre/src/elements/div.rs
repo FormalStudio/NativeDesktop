@@ -3048,6 +3048,16 @@ impl Interactivity {
                     let hitbox = hitbox.clone();
                     let has_aux_click_listeners = !aux_click_listeners.is_empty();
                     move |event: &MouseDownEvent, phase, window, _cx| {
+                        // A disabled element or an unfocused window can miss a release.
+                        // A new press replaces it even if the pointer is now elsewhere.
+                        if phase == DispatchPhase::Capture
+                            && pending_mouse_down
+                                .borrow_mut()
+                                .take_if(|down| down.button == event.button)
+                                .is_some()
+                        {
+                            window.refresh();
+                        }
                         if phase == DispatchPhase::Bubble
                             && (event.button == MouseButton::Left || has_aux_click_listeners)
                             && hitbox.is_hovered(window)
