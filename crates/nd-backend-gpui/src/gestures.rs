@@ -1182,6 +1182,7 @@ mod tests {
             hover: None,
             tracks_hover: false,
             tracks_pointer: false,
+            tracks_use: false,
             reports_size: false,
             inert: false,
             glides: false,

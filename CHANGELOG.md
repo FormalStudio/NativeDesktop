@@ -5,6 +5,9 @@ and the one it moves to.
 
 ## Unreleased
 
+- `Div::on_use` is called when a press, a key or a scroll lands in the element or in anything in
+  it, whatever handles it there: a pane hears that someone is working in it. A key or a scroll in a
+  window that is not active does not count.
 - On Linux a window with a header bar of its own no longer gets the desktop's title bar above it. It
   asks for client-side decorations, on Wayland and on X11, and a window without a header still asks
   for the desktop's. The request follows a header that comes or goes, a sidebar's that folds away

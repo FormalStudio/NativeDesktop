@@ -48,6 +48,7 @@ mod titlebar;
 mod toast;
 mod toolbar;
 mod traffic_lights;
+mod uses;
 mod views;
 mod virtual_list;
 mod window;

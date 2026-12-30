@@ -279,6 +279,8 @@ pub struct DivProps {
     pub tracks_hover: bool,
     /// Pointer movement over the node is reported as [`PointerMoved`].
     pub tracks_pointer: bool,
+    /// A press, a key or a scroll in the node or anything in it is reported as [`Used`].
+    pub tracks_use: bool,
     /// Names a hover group: descendants with a matching `group_hover` change while the pointer
     /// is anywhere over this node.
     pub group: Option<SharedString>,
@@ -366,6 +368,10 @@ pub struct HoverChanged {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PointerMoved;
 
+/// A press, a key or a scroll landed in a node that listens with `.on_use`, or in anything in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Used;
+
 /// A press on a node with an `.active` pose began (`pressed`) or ended: the button came up, or
 /// the press turned into a drag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,6 +419,7 @@ pub struct Div {
     hover: Option<StyleRefinement>,
     tracks_hover: bool,
     tracks_pointer: bool,
+    tracks_use: bool,
     group: Option<SharedString>,
     group_hover: Option<(SharedString, StyleRefinement)>,
     active: Option<Pose>,
@@ -471,6 +478,7 @@ impl Div {
             hover: None,
             tracks_hover: false,
             tracks_pointer: false,
+            tracks_use: false,
             group: None,
             group_hover: None,
             active: None,
@@ -557,6 +565,14 @@ impl Div {
     pub fn on_pointer_move(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.tracks_pointer = true;
         self.on(move |_: &PointerMoved, window, cx| handler(window, cx))
+    }
+
+    /// Called when a press, a key or a scroll lands in the element or in anything in it,
+    /// whatever handles it there: what a pane listens for to know someone is working in it. A
+    /// press always counts; a key or a scroll counts only in the active window.
+    pub fn on_use(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.tracks_use = true;
+        self.on(move |_: &Used, window, cx| handler(window, cx))
     }
 
     /// Makes the element a hover group named `name`: while the pointer is over it, descendants
@@ -1006,6 +1022,7 @@ impl IntoElement for Div {
                 hover: self.hover,
                 tracks_hover: self.tracks_hover,
                 tracks_pointer: self.tracks_pointer,
+                tracks_use: self.tracks_use,
                 group: self.group,
                 group_hover: self.group_hover,
                 active: self.active,

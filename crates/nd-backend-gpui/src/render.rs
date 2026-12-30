@@ -47,6 +47,64 @@ pub(crate) fn over_all(paint: impl FnOnce(&mut gpui::Window, &mut App) + 'static
     gpui::deferred(layer).with_priority(crate::overlay::PANEL_PRIORITY).into_any_element()
 }
 
+/// Where a node that listens with `.on_use` hears of a press, a key or a scroll in it.
+struct UseTarget {
+    emit: nd_ui::events::Emit,
+    wake: Wake,
+}
+
+impl UseTarget {
+    fn report(&self) -> impl Fn(&mut App) + Clone + 'static {
+        let (emit, wake) = (self.emit.clone(), self.wake.clone());
+        move |cx| {
+            emit.emit(nd_ui::Used);
+            wake(cx);
+        }
+    }
+
+    /// A key that reaches the node or anything in it, in the active window.
+    fn key(&self) -> impl Fn(&gpui::KeyDownEvent, &mut gpui::Window, &mut App) + 'static {
+        let report = self.report();
+        move |_, window, cx| {
+            if window.is_window_active() {
+                report(cx);
+            }
+        }
+    }
+
+    /// Hears presses and scrolls over the node's box, under its children. A div's own listeners
+    /// miss a press on a scroll bar, which takes the hover from what is under it, and a scroll
+    /// a child keeps to itself. What blocks the pointer outright, a menu or a sheet over the
+    /// node, still hides it.
+    fn layer(&self) -> impl IntoElement {
+        let report = self.report();
+        gpui::canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                let (id, press) = (hitbox.id, report.clone());
+                // A press activates the window, so it counts before the platform says so.
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Capture && id.should_handle_scroll(window) {
+                        press(cx);
+                    }
+                });
+                window.on_mouse_event(move |_: &gpui::ScrollEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Capture
+                        && id.should_handle_scroll(window)
+                        && window.is_window_active()
+                    {
+                        report(cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+}
+
 /// Records the bounds GPUI laid an element out at, and its frame in its parent's.
 pub(crate) struct Tracked {
     node: NodeId,
@@ -1624,6 +1682,9 @@ impl<'a> Build<'a> {
         let bar_activity = scrollbar
             .is_some_and(|look| look.adwaita() || props.gestures.scroll.vertical)
             .then(|| self.backend.scrollbars.clone());
+        let used = props
+            .tracks_use
+            .then(|| UseTarget { emit: self.backend.state.borrow().events.emitter(id), wake: self.wake.clone() });
         if !props.drag_region {
             let mut d = div();
             d.style().refine(&style);
@@ -1663,6 +1724,9 @@ impl<'a> Build<'a> {
                     wake(cx);
                 });
             }
+            if let Some(used) = &used {
+                d = d.capture_key_down(used.key()).child(used.layer());
+            }
             if props.tracks_hover {
                 let emit = self.backend.state.borrow().events.emitter(id);
                 let wake = self.wake.clone();
@@ -1685,6 +1749,10 @@ impl<'a> Build<'a> {
         d.style().refine(&style);
         let _ = window;
         let d = d.window_control_area(WindowControlArea::Drag);
+        let d = match &used {
+            Some(used) => d.capture_key_down(used.key()).child(used.layer()),
+            None => d,
+        };
         if crate::window_handle::applies(self.theme().preset) {
             return d
                 .on_mouse_down(MouseButton::Left, crate::window_handle::press_bar)

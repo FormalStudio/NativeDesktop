@@ -1327,6 +1327,9 @@ impl Backend for AppKitBackend {
                 view.set_gestures(gesture_host(div, emit(), &state.wake));
                 view.set_hover_target(div.tracks_hover.then(|| (emit(), state.wake.clone())));
                 view.set_move_target(div.tracks_pointer.then(|| (emit(), state.wake.clone())));
+                if div.tracks_use {
+                    crate::uses::listen(&view, emit(), state.wake.clone());
+                }
                 view.set_press_target(div.active.is_some().then(|| (emit(), state.wake.clone())));
                 if div.gestures.scroll.any() {
                     state.scrolls.insert(
@@ -1578,6 +1581,12 @@ impl Backend for AppKitBackend {
                 }
                 if old.tracks_pointer != div.tracks_pointer {
                     v.set_move_target(div.tracks_pointer.then(|| (events.emitter(node), wake.clone())));
+                }
+                if old.tracks_use != div.tracks_use {
+                    crate::uses::forget(v);
+                    if div.tracks_use {
+                        crate::uses::listen(v, events.emitter(node), wake.clone());
+                    }
                 }
                 if old.active.is_some() != div.active.is_some() {
                     v.set_press_target(div.active.is_some().then(|| (events.emitter(node), wake.clone())));

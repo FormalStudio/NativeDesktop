@@ -69,6 +69,7 @@ impl Render for Scaled {
 struct RowWithButton {
     hovered: Rc<Cell<bool>>,
     moves: Rc<Cell<u32>>,
+    uses: Rc<Cell<u32>>,
     row_taps: Rc<Cell<u32>>,
     clicks: Rc<Cell<u32>>,
 }
@@ -76,8 +77,8 @@ struct RowWithButton {
 impl Render for RowWithButton {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let (hovered, row_taps, clicks) = (self.hovered.clone(), self.row_taps.clone(), self.clicks.clone());
-        let moves = self.moves.clone();
-        v_flex().size_full().p(px(20.)).child(
+        let (moves, uses) = (self.moves.clone(), self.uses.clone());
+        v_flex().size_full().p(px(20.)).on_use(move |_, _| uses.set(uses.get() + 1)).child(
             h_flex()
                 .id("row")
                 .w(px(240.))
@@ -294,13 +295,15 @@ mod gate_m2 {
         let (h, t, c) = (hovered.clone(), row_taps.clone(), clicks.clone());
         let moves = Rc::new(Cell::new(0));
         let m = moves.clone();
+        let uses = Rc::new(Cell::new(0));
+        let u = uses.clone();
         let mut window = None;
         let host = cx.update(|cx| {
             GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
                 let options = WindowOptions::main("row").title("Row").size(size(px(320.), px(120.)));
                 window = Some(
                     app.open_window(options, |_, cx| {
-                        cx.new(|_| RowWithButton { hovered: h, moves: m, row_taps: t, clicks: c })
+                        cx.new(|_| RowWithButton { hovered: h, moves: m, uses: u, row_taps: t, clicks: c })
                     })
                     .id(),
                 );
@@ -327,10 +330,12 @@ mod gate_m2 {
         pointer(&mut cx, PointerPhase::Move, at);
         assert!(hovered.get(), "the row stays hovered with the pointer over its own button");
         assert!(moves.get() > over_row, "and hears it move there too");
+        assert_eq!(uses.get(), 0, "a pointer that only moves uses nothing");
         pointer(&mut cx, PointerPhase::Down, at);
         pointer(&mut cx, PointerPhase::Up, at);
         assert_eq!(clicks.get(), 1, "the button took the click");
         assert_eq!(row_taps.get(), 0, "the row did not");
+        assert_eq!(uses.get(), 1, "the pane around them heard the press all the same");
     }
 
     pub fn adwaita_hover_tips_follow_their_controls() {
@@ -802,6 +807,7 @@ mod gate_m2 {
                     cx.new(|_| RowWithButton {
                         hovered: Rc::default(),
                         moves: Rc::default(),
+                        uses: Rc::default(),
                         row_taps: Rc::default(),
                         clicks: Rc::default(),
                     })
@@ -961,6 +967,7 @@ mod gate_m2 {
                     cx.new(|_| RowWithButton {
                         hovered: Rc::default(),
                         moves: Rc::default(),
+                        uses: Rc::default(),
                         row_taps: Rc::default(),
                         clicks: Rc::default(),
                     })
