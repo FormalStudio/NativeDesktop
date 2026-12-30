@@ -1029,6 +1029,117 @@ mod media {
         quiet(&mut rig);
     }
 
+    struct Doors {
+        handle: ShelfHandle,
+        pressed: Rc<std::cell::Cell<usize>>,
+        per_view: Rc<std::cell::Cell<usize>>,
+        auto: bool,
+    }
+    impl Render for Doors {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use nd_components::ButtonExt;
+            let mut c = nd_components::carousel("doors", &self.handle).height(160.).per_view(self.per_view.get());
+            if self.auto {
+                c = c.auto_advance(Duration::from_secs(5));
+            }
+            c.children((0..6).map(|i| {
+                let pressed = self.pressed.clone();
+                div().size_full().child(
+                    button(format!("open-{i}"), "")
+                        .tooltip("Open picture")
+                        .borderless()
+                        .focusable()
+                        .size_full()
+                        .on_click(move |_: &ClickEvent, _, _| pressed.set(pressed.get() + 1)),
+                )
+            }))
+        }
+    }
+    fn doors(
+        per_view: usize,
+        auto: bool,
+    ) -> (Rig, ShelfHandle, Rc<std::cell::Cell<usize>>, Rc<std::cell::Cell<usize>>) {
+        let mut cx = headless();
+        let (handle, pressed) = (ShelfHandle::new(), Rc::new(std::cell::Cell::new(0)));
+        let per_view = Rc::new(std::cell::Cell::new(per_view));
+        let (h, p, v) = (handle.clone(), pressed.clone(), per_view.clone());
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("doors").size(size(px(900.), px(240.)));
+                window = Some(
+                    app.open_window(options, |_, cx| cx.new(|_| Doors { handle: h, pressed: p, per_view: v, auto }))
+                        .id(),
+                );
+            })
+        });
+        let mut rig = Rig { cx, host, window: window.unwrap(), log: Rc::default(), view: Rc::default() };
+        let win = rig.host.window_handle(rig.window).unwrap();
+        rig.cx.update_window(win, |_, window, _| window.activate_window()).unwrap();
+        rig.settle();
+        (rig, handle, pressed, per_view)
+    }
+    fn focus_door(rig: &mut Rig, id: &str) {
+        let window = rig.window;
+        rig.cx.update(|cx| rig.host.update(cx, |app| assert!(app.focus_id(window, id))));
+        rig.settle();
+    }
+
+    pub fn carousel_drag_does_not_press_the_slide() {
+        let (mut rig, handle, pressed, _) = doors(1, false);
+        rig.input(vec![SyntheticInput::Drag {
+            from: Point { x: 800., y: 80. },
+            to: Point { x: 200., y: 80. },
+            steps: 6,
+        }]);
+        rig.settle_until("the drag pages", |_| handle.offset() >= 900. && handle.offset() % 900. == 0.);
+        assert_eq!(pressed.get(), 0);
+        rig.click_point(Point { x: 200., y: 80. });
+        rig.settle();
+        assert_eq!(pressed.get(), 1);
+    }
+
+    pub fn carousel_stops_at_both_ends() {
+        let (mut rig, handle, _, _) = doors(1, false);
+        focus_door(&mut rig, "doors");
+        for (key, x) in [("left", 0.), ("end", 4500.), ("right", 4500.), ("home", 0.)] {
+            rig.keys(&[key]);
+            rig.settle_until(key, |_| handle.offset() == x);
+            std::thread::sleep(Duration::from_millis(220));
+            rig.settle();
+            assert_eq!(handle.offset(), x);
+        }
+    }
+
+    pub fn carousel_follows_the_focus_into_a_slide() {
+        let (mut rig, handle, _, _) = doors(1, false);
+        focus_door(&mut rig, "open-0");
+        rig.keys(&["tab"]);
+        rig.settle_until("the second slide shows", |_| handle.current_page() == 1);
+    }
+
+    pub fn carousel_waits_while_a_dot_has_the_focus() {
+        let (mut rig, handle, _, _) = doors(1, true);
+        rig.cx.advance_clock(Duration::from_millis(5500));
+        rig.settle_until("it advances", |_| handle.offset() == 900.);
+        focus_door(&mut rig, "doors-page-1");
+        rig.cx.advance_clock(Duration::from_millis(5500));
+        rig.settle();
+        std::thread::sleep(Duration::from_millis(300));
+        rig.settle();
+        assert_eq!(handle.current_page(), 1);
+    }
+
+    pub fn carousel_keeps_its_page_when_per_view_changes() {
+        let (mut rig, handle, _, per_view) = doors(2, false);
+        handle.scroll_to_item(1);
+        rig.cx.update(|cx| rig.host.update(cx, |app| app.refresh_window(rig.window)));
+        rig.settle_until("page 1 of two per view", |_| handle.offset() == 450.);
+        per_view.set(3);
+        rig.cx.update(|cx| rig.host.update(cx, |app| app.refresh_window(rig.window)));
+        rig.settle_until("page 1 of three per view", |_| handle.offset() == 300.);
+    }
+
     pub fn carousel_keys_dots_and_drag() {
         struct Photos(ShelfHandle);
         impl Render for Photos {
@@ -1065,7 +1176,7 @@ mod media {
             to: Point { x: 100., y: 80. },
             steps: 6,
         }]);
-        rig.settle_until("drag past halfway", |_| handle.current_page() > 0);
+        rig.settle_until("drag past halfway", |_| [360., 720., 1040.].contains(&handle.offset()));
     }
 
     pub fn shelf_arrow_pages() {
@@ -1442,6 +1553,11 @@ fn main() {
             "media::lyrics_wheel_stops_following_and_resync_resumes",
             media::lyrics_wheel_stops_following_and_resync_resumes,
         ),
+        ("media::carousel_stops_at_both_ends", media::carousel_stops_at_both_ends),
+        ("media::carousel_drag_does_not_press_the_slide", media::carousel_drag_does_not_press_the_slide),
+        ("media::carousel_follows_the_focus_into_a_slide", media::carousel_follows_the_focus_into_a_slide),
+        ("media::carousel_waits_while_a_dot_has_the_focus", media::carousel_waits_while_a_dot_has_the_focus),
+        ("media::carousel_keeps_its_page_when_per_view_changes", media::carousel_keeps_its_page_when_per_view_changes),
         ("media::carousel_keys_dots_and_drag", media::carousel_keys_dots_and_drag),
         ("media::shelf_arrow_pages", media::shelf_arrow_pages),
         (

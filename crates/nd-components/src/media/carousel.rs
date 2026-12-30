@@ -100,12 +100,16 @@ impl Carousel {
     fn build(self, app: &App) -> AnyElement {
         let visible = self.visible.min(self.slides.len()).max(1);
         let count = self.slides.len().saturating_sub(visible - 1);
-        let peek = if count > 1 { self.peek.min(0.5 / visible as f32) } else { 0. };
+        // At half a viewport the last two stops coincide for a single visible slide.
+        let peek = if count > 1 { self.peek.min(0.45 / visible as f32) } else { 0. };
+        if count <= 1 {
+            self.handle.set_over_dots(false);
+        }
         let pages = Pages {
             count,
             fraction: (1. - peek) / visible as f32,
             looping: count > 1 && self.looping,
-            interval: self.interval.filter(|_| count > 1 && !app.reduce_motion() && !self.handle.over_dots()),
+            interval: self.interval.filter(|_| count > 1 && !app.reduce_motion() && !self.handle.paused()),
         };
         let handle = self.handle;
         let current = handle.current_page().min(pages.last());
@@ -125,10 +129,32 @@ impl Carousel {
             .h(px(self.height))
             .flex_none()
             .on_scroll(move |_, window, app| refresh(window, app))
-            .children(self.slides.into_iter().map(|slide| {
-                div().flex_none().w(relative(pages.fraction)).h(px(self.height)).overflow_hidden().child(slide)
+            .children(self.slides.into_iter().enumerate().map(|(index, slide)| {
+                let handle = handle.clone();
+                div()
+                    .flex_none()
+                    .w(relative(pages.fraction))
+                    .h(px(self.height))
+                    .overflow_hidden()
+                    .on_focus_within(move |focused, window, app| {
+                        let first = handle.current_page();
+                        if focused && !(first..first + visible).contains(&index) {
+                            handle.scroll_to_item(index.min(pages.last()));
+                            refresh(window, app);
+                        }
+                    })
+                    .child(slide)
             }));
-        let mut group = v_flex().w_full().min_w_0().flex_none().child(track);
+        let focus = handle.clone();
+        let mut group = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_none()
+            .on_focus_within(move |focused, window, app| {
+                focus.set_focused(focused);
+                refresh(window, app);
+            })
+            .child(track);
         if count > 1 {
             let dots = h_flex().w_full().justify_center().items_center().flex_wrap().children((0..count).map(|i| {
                 let handle = handle.clone();

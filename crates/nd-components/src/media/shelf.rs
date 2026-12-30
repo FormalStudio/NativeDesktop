@@ -46,6 +46,7 @@ struct Core {
     current: usize,
     drag: Option<f32>,
     over_dots: bool,
+    focused: bool,
     request: Option<(u64, ShelfScroll)>,
     seq: u64,
 }
@@ -92,8 +93,13 @@ impl ShelfHandle {
         self.0.borrow().current
     }
 
-    pub(super) fn over_dots(&self) -> bool {
-        self.0.borrow().over_dots
+    pub(super) fn paused(&self) -> bool {
+        let core = self.0.borrow();
+        core.over_dots || core.focused || core.drag.is_some()
+    }
+
+    pub(super) fn set_focused(&self, focused: bool) {
+        self.0.borrow_mut().focused = focused;
     }
 
     pub(super) fn set_over_dots(&self, hovered: bool) {

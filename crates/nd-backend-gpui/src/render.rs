@@ -1897,7 +1897,6 @@ impl<'a> Build<'a> {
         // A labelled button with an icon leads with it, as libadwaita's button content does.
         let leading = button_icon.filter(|_| !props.label.is_empty()).map(Glyph::of);
         button = match (glyph, leading) {
-            (None, None) if label.is_empty() => button,
             (glyph, leading) if adwaita.is_some() => {
                 let face = match (glyph, leading) {
                     (Some(g), _) => nd_adwaita::button::Face::Icon(g, icon),
@@ -2000,6 +1999,7 @@ impl<'a> Build<'a> {
             window.request_animation_frame();
         }
         let (on_hover, on_down, on_up, on_up_out) = (fades.clone(), fades.clone(), fades.clone(), fades);
+        let gestures = self.backend.gestures.clone();
         let (invoker, window_id) = (self.backend.invoker.clone(), self.window_id);
         button
             .bg(shown)
@@ -2019,7 +2019,10 @@ impl<'a> Build<'a> {
                 on_up_out.set_pointer(id, |p| p.pressed = false);
                 window.refresh();
             })
-            .on_click(move |_, _, cx| {
+            .on_click(move |event, _, cx| {
+                if matches!(event, gpui::ClickEvent::Mouse(_)) && gestures.dragged(window_id) {
+                    return;
+                }
                 invoker.borrow_mut().insert(window_id, id);
                 emit.emit(ClickEvent);
                 wake(cx);

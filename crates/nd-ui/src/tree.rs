@@ -321,6 +321,7 @@ pub(crate) struct Tree {
     /// Nodes that emitted an event since the last frame (see [`Op::Reaffirm`]).
     pub(crate) reaffirm: HashSet<NodeId>,
     pub(crate) dispatch: DispatchTree<App>,
+    focus_observers: Vec<NodeId>,
     /// Open overlays, oldest first. Their focus (save, trap, restore, Escape) is the dispatch
     /// tree's focus scopes; this list serves app deactivation.
     overlays: Vec<NodeId>,
@@ -512,6 +513,7 @@ impl Tree {
             reaffirm: HashSet::new(),
             rendered: HashSet::new(),
             dispatch,
+            focus_observers: Vec::new(),
             overlays: Vec::new(),
             animating: HashSet::new(),
             pending_motion: None,
@@ -1430,7 +1432,18 @@ impl Tree {
     }
 
     /// Queues nd's latest focus change for the backend; the transaction applies it last.
-    pub(crate) fn push_focus_change(&mut self) {
+    pub(crate) fn push_focus_change(&mut self, events: &crate::events::EventQueue) {
+        use crate::element::FocusWithin;
+        let observers: Vec<_> = std::iter::successors(self.dispatch.focused(), |id| self.nodes.get(id)?.parent)
+            .filter(|id| self.handler(*id, TypeId::of::<FocusWithin>()).is_some())
+            .collect();
+        for id in self.focus_observers.iter().filter(|id| !observers.contains(id)) {
+            events.emitter(*id).emit(FocusWithin(false));
+        }
+        for id in observers.iter().filter(|id| !self.focus_observers.contains(id)) {
+            events.emitter(*id).emit(FocusWithin(true));
+        }
+        self.focus_observers = observers;
         if let Some(node) = self.dispatch.take_focus_change() {
             self.tx.push(Op::Focus { node });
         }
@@ -2203,7 +2216,7 @@ impl App {
         if let Some(node) = window.focus_request.take().filter(|_| !held).and_then(|id| tree.focus_target(&id)) {
             tree.dispatch.focus(node);
         }
-        tree.push_focus_change();
+        tree.push_focus_change(self.events());
         let mut reaffirm: Vec<NodeId> = tree.reaffirm.drain().filter(|n| tree.nodes.contains_key(n)).collect();
         reaffirm.sort();
         for node in reaffirm {

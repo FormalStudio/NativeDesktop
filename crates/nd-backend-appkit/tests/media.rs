@@ -45,6 +45,7 @@ mod media {
         seek(&rig, &mut c);
         lyrics(&rig, &mut c);
         shelves(&rig, &mut c);
+        carousel_resize(&rig, &mut c);
         shelf_in_page(&rig, &mut c);
         chat(&rig, &mut c);
         composer_field(&rig, &mut c);
@@ -316,6 +317,36 @@ mod media {
                     })),
             )
         }
+    }
+
+    struct Sized {
+        handle: ShelfHandle,
+        width: f32,
+    }
+    impl Render for Sized {
+        fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(self.width))
+                .child(carousel("sized", &self.handle).height(120.).children((0..4).map(|_| div().size_full())))
+        }
+    }
+    fn carousel_resize(rig: &Rig, c: &mut Checks) {
+        let opened = rig.open("carousel", |_| Sized { handle: ShelfHandle::new(), width: 300. });
+        rig.pump();
+        let handle = rig.read(&opened, |s| s.handle.clone());
+        rig.update(&opened, |s, cx| {
+            s.handle.scroll_to_item(1);
+            cx.notify();
+        });
+        let at = |x: f32| (handle.offset() - x).abs() < 1.;
+        c.check(until(rig, Duration::from_secs(3), || at(300.)), "carousel: page 1 at 300");
+        rig.update(&opened, |s, cx| {
+            s.width = 400.;
+            cx.notify();
+        });
+        let kept = until(rig, Duration::from_secs(3), || at(400.));
+        c.check(kept, &format!("carousel: page 1 stays whole after a resize ({})", handle.offset()));
+        rig.close(opened);
     }
 
     fn shelves(rig: &Rig, c: &mut Checks) {

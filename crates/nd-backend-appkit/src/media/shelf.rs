@@ -138,7 +138,9 @@ impl CustomWidget for ShelfWidget {
             forward,
             props: RefCell::new(props),
             hovered: Cell::new(false),
-            programmatic: Rc::new(Cell::new(false)),
+            destination: Cell::new(None),
+            fitting: Cell::new(false),
+            geometry: Cell::new(None),
             flags: Cell::new(None),
             settle: RefCell::new(None),
             live: Cell::new(false),
@@ -168,7 +170,9 @@ struct ShelfInner {
     forward: Retained<NSButton>,
     props: RefCell<ShelfProps>,
     hovered: Cell<bool>,
-    programmatic: Rc<Cell<bool>>,
+    destination: Cell<Option<f64>>,
+    fitting: Cell<bool>,
+    geometry: Cell<Option<(f32, f32, usize)>>,
     /// The paging flags last reported, so `ShelfScrolled` fires only when they change.
     flags: Cell<Option<(bool, bool)>>,
     settle: RefCell<Option<Retained<NSTimer>>>,
@@ -218,6 +222,7 @@ impl ShelfInner {
         let started = RcBlock::new(move |_n: NonNull<NSNotification>| {
             if let Some(me) = me.upgrade() {
                 me.live.set(true);
+                me.destination.set(None);
                 me.schedule();
                 if let Some(t) = me.settle.borrow_mut().take() {
                     t.invalidate();
@@ -324,8 +329,11 @@ impl ShelfInner {
 
     /// The clip view moved: report it, show the arrows that can page, and snap once it settles.
     fn moved(self: &Rc<Self>) {
+        if self.fitting.get() {
+            return;
+        }
         self.report();
-        if self.programmatic.get() || self.live.get() || !self.props.borrow().snap {
+        if self.destination.get().is_some() || self.live.get() || !self.props.borrow().snap {
             return;
         }
         if let Some(t) = self.settle.borrow_mut().take() {
@@ -383,7 +391,13 @@ impl ShelfInner {
     fn apply(&self, request: nd_components::media::ShelfScroll) {
         let cards = self.cards();
         let props = self.props.borrow();
-        let request = props.request(request, props.handle.current_page());
+        let from = match (props.pages, self.destination.get()) {
+            (Some(pages), Some(x)) => {
+                pages.nearest(x as f32, self.scroll.contentSize().width as f32, self.max_offset() as f32)
+            }
+            _ => props.handle.current_page(),
+        };
+        let request = props.request(request, from);
         let animate = props.pages.is_none() || !matches!(request, ShelfScroll::Offset(_));
         let target = scroll_target(
             request,
@@ -398,15 +412,15 @@ impl ShelfInner {
 
     fn scroll_to(&self, x: f64, animated: bool) {
         let clip = self.scroll.contentView();
-        if (clip.bounds().origin.x - x).abs() < 0.5 {
+        if self.destination.get().is_none() && (clip.bounds().origin.x - x).abs() < 0.5 {
             return;
         }
         let target = NSPoint::new(x, 0.);
-        self.programmatic.set(true);
+        self.destination.set(Some(x));
         if !animated || reduce_motion() {
             clip.setBoundsOrigin(target);
             self.scroll.reflectScrolledClipView(&clip);
-            self.programmatic.set(false);
+            self.destination.set(None);
             self.report();
             return;
         }
@@ -418,16 +432,43 @@ impl ShelfInner {
             clip.animator().setBoundsOrigin(target);
             scroll.reflectScrolledClipView(&clip);
         });
-        let programmatic = self.programmatic.clone();
-        let done = RcBlock::new(move || programmatic.set(false));
+        let weak = self.weak.clone();
+        let done = RcBlock::new(move || {
+            if let Some(me) = weak.upgrade()
+                && me.destination.get() == Some(x)
+            {
+                me.destination.set(None);
+            }
+        });
         NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&done));
     }
 
     /// Sizes the document to the cards' extent plus the trailing padding the style gives.
     fn fit(&self) {
-        let was = self.programmatic.replace(true);
+        if self.fitting.replace(true) {
+            return;
+        }
         self.fit_inner();
-        self.programmatic.set(was);
+        let props = self.props.borrow();
+        let width = self.scroll.contentSize().width as f32;
+        let geometry = props.pages.map(|pages| (width, pages.fraction, pages.count));
+        if let Some(pages) = props.pages
+            && self.geometry.replace(geometry) != geometry
+            && width > 0.
+        {
+            let cards = self.cards();
+            let index = props.handle.current_page().min(pages.last());
+            let target = scroll_target(
+                ShelfScroll::Item(index),
+                self.offset() as f32,
+                width,
+                self.max_offset() as f32,
+                &cards,
+                self.inset(&cards),
+            );
+            self.scroll_to(f64::from(target), false);
+        }
+        self.fitting.set(false);
     }
 
     fn fit_inner(&self) {

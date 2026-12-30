@@ -1131,3 +1131,66 @@ fn carousel_dots_drive_the_shelf_and_name_the_current_group() {
     assert_eq!(props.handle.current_page(), 1);
     assert_eq!(props.request(ShelfScroll::Item(usize::MAX), 1), ShelfScroll::Item(2));
 }
+
+#[test]
+fn carousel_reaches_its_last_page_at_the_widest_peek() {
+    let rig = Rig::new(Shelves::default(), |s, _| {
+        carousel("photos", &s.handle).peek(0.5).looping(true).children((0..4).map(|_| div())).into_any_element()
+    });
+    let pages = rig.props::<ShelfProps>("photos").pages.unwrap();
+    let max = 400. * (4. * pages.fraction - 1.);
+    assert_eq!(pages.nearest(max, 400., max), 3);
+    assert_eq!(pages.step(pages.nearest(max, 400., max), 1), 0);
+}
+
+#[test]
+fn carousel_only_pages_and_advances_when_there_are_hidden_slides() {
+    let mut rig = Rig::new((ShelfHandle::new(), 0usize), |(handle, n), _| {
+        carousel("photos", handle)
+            .per_view(3)
+            .peek(0.25)
+            .looping(true)
+            .auto_advance(Duration::from_secs(8))
+            .children((0..*n).map(|_| div()))
+            .into_any_element()
+    });
+    for n in 0..=3 {
+        rig.mutate(|s| s.1 = n);
+        let pages = rig.props::<ShelfProps>("photos").pages.unwrap();
+        assert_eq!(pages.count, n.min(1));
+        assert_eq!(pages.fraction, 1. / n.max(1) as f32);
+        assert!(pages.interval.is_none() && !pages.looping);
+        assert!(!rig.cx.semantic_tree().nodes().any(|(_, node)| node.test_id.as_deref() == Some("photos-page-0")));
+    }
+    rig.mutate(|s| s.1 = 4);
+    assert_eq!(rig.props::<ShelfProps>("photos").pages.unwrap().interval, Some(Duration::from_secs(8)));
+    rig.cx.set_reduce_motion(true);
+    rig.rerender();
+    assert!(rig.props::<ShelfProps>("photos").pages.unwrap().interval.is_none());
+}
+
+#[test]
+fn carousel_disables_the_timer_for_a_dot_or_a_slide_control() {
+    let mut rig = Rig::new(ShelfHandle::new(), |handle, _| {
+        div()
+            .child(
+                carousel("photos", handle)
+                    .auto_advance(Duration::from_secs(8))
+                    .child(div().child(button("open", "Open").focusable()))
+                    .child(div()),
+            )
+            .child(div().id("after").focusable())
+            .into_any_element()
+    });
+    let interval = |rig: &Rig<ShelfHandle>| rig.props::<ShelfProps>("photos").pages.unwrap().interval;
+    let delay = Some(Duration::from_secs(8));
+    assert_eq!(interval(&rig), delay);
+    for id in ["photos-page-1", "open"] {
+        assert!(rig.cx.focus_id(rig.win.id(), id));
+        rig.cx.run_until_idle();
+        assert_eq!(interval(&rig), None, "{id}");
+        assert!(rig.cx.focus_id(rig.win.id(), "after"));
+        rig.cx.run_until_idle();
+        assert_eq!(interval(&rig), delay);
+    }
+}

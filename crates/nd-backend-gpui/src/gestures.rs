@@ -34,6 +34,7 @@ struct BoundScroll {
 #[derive(Default)]
 struct WindowGestures {
     router: GestureRouter,
+    dragged: bool,
     #[cfg(target_os = "linux")]
     adwaita: bool,
     momentum: MomentumInference,
@@ -197,10 +198,16 @@ fn hit_path(
     let takes = |n: &NodeId| bound(*n) || nodes.get(n).and_then(gestures_of).is_some();
     let mut path = descend(nodes, drawn, root, at, &takes);
     path.reverse();
-    // A press on a button is the button's: the row or list around it neither taps, selects nor
-    // drags. A wheel still scrolls what holds the button.
+    // A button shields its row from selection. An axis drag can still win the press.
     if !scroll && let Some(button) = path.iter().position(|n| nodes.get(n).is_some_and(|n| is_button(n.kind))) {
+        let drag = path[button + 1..].iter().copied().find(|n| {
+            nodes
+                .get(n)
+                .and_then(gestures_of)
+                .is_some_and(|g| g.drag.flatten().is_some() && *g == GestureSet { drag: g.drag, ..Default::default() })
+        });
         path.truncate(button + 1);
+        path.extend(drag);
     }
     path
 }
@@ -493,6 +500,7 @@ impl Gestures {
         let mut windows = self.windows.borrow_mut();
         let w = windows.entry(window).or_insert_with(|| self.window_state());
         if phase == PointerPhase::Down {
+            w.dragged = false;
             self.with_hit(tree, at, |hit| {
                 if debug() {
                     let path: Vec<(NodeId, Rect)> = hit.iter().map(|h| (h.node, h.bounds)).collect();
@@ -501,10 +509,16 @@ impl Gestures {
                 w.router.pointer(&input, hit)
             })
         } else if w.router.pointer_active() {
-            w.router.pointer(&input, &[])
+            let outputs = w.router.pointer(&input, &[]);
+            w.dragged |= w.router.pointer_drag().is_some();
+            outputs
         } else {
             Vec::new()
         }
+    }
+
+    pub fn dragged(&self, window: WindowId) -> bool {
+        self.windows.borrow().get(&window).is_some_and(|w| w.dragged)
     }
 
     /// The nodes listening for the window's current press.

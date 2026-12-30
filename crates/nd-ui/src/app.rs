@@ -714,7 +714,7 @@ impl App {
         let ring_before = tree.dispatch.focus_visible();
         let result = f(&mut tree.dispatch, self);
         self.current_window = outer;
-        tree.push_focus_change();
+        tree.push_focus_change(self.events());
         if tree.dispatch.focus_visible() != ring_before {
             // Drawn focus rings read `focus_visible` when they render.
             self.dirty.insert(tree.root_view_id());

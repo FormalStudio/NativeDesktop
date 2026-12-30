@@ -36,7 +36,7 @@ pub(crate) struct ShelfState {
     glide: Option<Glide>,
     wheeled: Option<Instant>,
     advance: Option<gpui::Task<()>>,
-    width: f32,
+    geometry: Option<(f32, f32, usize)>,
 }
 
 impl ShelfState {
@@ -115,17 +115,24 @@ pub(super) fn shelf(
         })
         .collect();
     let inset = cards.first().map_or(0., |c| c.origin.x);
-    if width <= 0. {
-        // Not laid out yet: the position, arrows and requests need the next frame's bounds.
+    let geometry = p.pages.map(|pages| (width, pages.fraction, pages.count));
+    let changed = s.geometry != geometry;
+    s.geometry = geometry;
+    // ScrollHandle still has the preceding frame's slots when the view changes its page size.
+    let stale = p.pages.is_some_and(|pages| {
+        cards.len() != children.len()
+            || cards.first().is_some_and(|c| (c.size.width - width * pages.fraction).abs() > 1.)
+    });
+    if width <= 0. || (changed && stale) {
+        s.geometry = None;
         window.request_animation_frame();
     } else {
-        if p.pages.is_some() && s.width != width && p.handle.pending().is_none() {
+        if p.pages.is_some() && changed && p.handle.pending().is_none() {
             let request = ShelfScroll::Item(p.handle.current_page());
             offset = scroll_target(request, offset, width, max, &cards, inset);
             s.scroll.set_offset(point(px(-offset), px(0.)));
             s.glide = None;
         }
-        s.width = width;
         if let Some((seq, request)) = p.handle.pending() {
             let from = match (p.pages, &s.glide) {
                 (Some(pages), Some(glide)) => pages.nearest(glide.to, width, max),
@@ -190,24 +197,24 @@ pub(super) fn shelf(
 
     let mut scroller = div().id(ElementId::Integer(id.0)).track_scroll(&scroll);
     gpui::Refineable::refine(scroller.style(), &p.style);
+    if p.pages.is_some() {
+        scroller = scroller.role(gpui::Role::ScrollView).aria_label(p.label.clone());
+    }
     if paged {
         let handle = p.handle.clone();
         let sink = ctl.sink.clone();
-        scroller =
-            scroller.track_focus(ctl.focus()).role(gpui::Role::ScrollView).aria_label(p.label.clone()).on_key_down(
-                move |event: &KeyDownEvent, window, cx| {
-                    match event.keystroke.key.as_str() {
-                        "left" => handle.page(-1),
-                        "right" => handle.page(1),
-                        "home" => handle.scroll_to_item(0),
-                        "end" => handle.scroll_to_item(usize::MAX),
-                        _ => return,
-                    }
-                    sink.keyboard();
-                    cx.stop_propagation();
-                    window.refresh();
-                },
-            );
+        scroller = scroller.track_focus(ctl.focus()).on_key_down(move |event: &KeyDownEvent, window, cx| {
+            match event.keystroke.key.as_str() {
+                "left" => handle.page(-1),
+                "right" => handle.page(1),
+                "home" => handle.scroll_to_item(0),
+                "end" => handle.scroll_to_item(usize::MAX),
+                _ => return,
+            }
+            sink.keyboard();
+            cx.stop_propagation();
+            window.refresh();
+        });
     }
     #[cfg(target_os = "linux")]
     let wheel = {

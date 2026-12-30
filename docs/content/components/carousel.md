@@ -13,12 +13,14 @@ first layout without moving the next slide. Page dots sit below that height.
 
 The default shows one slide at a time. `per_view(2)` shows two and `peek(0.12)`
 reserves 12 percent of the viewport for a glimpse of the next slide. Each step
-moves one slide. The last group lines up with the trailing edge.
+moves one slide. The last group lines up with the trailing edge. The peek is
+capped at 45 percent of a full slot so the last two stops stay distinct.
 
 Swipe, drag, press a dot or use the arrows. Tab to the carousel to use Left,
 Right, Home and End. With `looping(true)`, paging forward from the end returns
 to the start. `auto_advance(Duration::from_secs(8))` waits at least five seconds
-between steps and pauses on hover, focus or reduced motion.
+between steps and pauses on hover, focus or reduced motion. Tab to a control
+in another slide to bring that slide into view.
 
 Read the zero-based index with `handle.current_page()`. Call
 `handle.scroll_to_item(index)` or `handle.page(1)` and notify the view to

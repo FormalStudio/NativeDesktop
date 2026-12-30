@@ -227,6 +227,39 @@ mod elements {
 
     const WINDOW: Size = Size { width: 400., height: 300. };
 
+    #[test]
+    fn focus_within_tracks_the_boundary_for_keyboard_and_platform_focus() {
+        use std::{cell::RefCell, rc::Rc};
+
+        struct Group(Rc<RefCell<Vec<bool>>>);
+        impl Render for Group {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let changes = self.0.clone();
+                div()
+                    .child(
+                        div()
+                            .on_focus_within(move |focused, _, _| changes.borrow_mut().push(focused))
+                            .child(div().id("one").focusable())
+                            .child(div().id("two").focusable()),
+                    )
+                    .child(div().id("outside").focusable())
+            }
+        }
+
+        let mut cx = TestApp::new();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.open_window(WINDOW, |_, cx| cx.new(|_| Group(changes.clone()))).id();
+        assert!(cx.focus_id(window, "one"));
+        let one = cx.focused(window).unwrap();
+        cx.dispatch_keystroke(window, &key("tab"));
+        assert_ne!(cx.focused(window), Some(one));
+        assert!(cx.focus_id(window, "outside"));
+        cx.platform_focused(window, Some(one));
+        cx.platform_focused(window, None);
+        cx.run_until_idle();
+        assert_eq!(*changes.borrow(), [true, false, true, false]);
+    }
+
     struct Workspace {
         label: &'static str,
         handles_ping: bool,

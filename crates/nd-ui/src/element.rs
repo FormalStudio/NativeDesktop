@@ -356,6 +356,8 @@ pub struct Resized {
     pub height: f32,
 }
 
+pub(crate) struct FocusWithin(pub bool);
+
 /// The pointer entered (`hovered`) or left a node that listens with `.on_hover`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HoverChanged {
@@ -544,6 +546,11 @@ impl Div {
     pub fn hover(mut self, f: impl FnOnce(StyleRefinement) -> StyleRefinement) -> Self {
         self.hover = Some(f(StyleRefinement::default()));
         self
+    }
+
+    /// Moving between descendants keeps focus inside and does not fire the handler again.
+    pub fn on_focus_within(self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on(move |e: &FocusWithin, window, cx| handler(e.0, window, cx))
     }
 
     /// Called with `true` when the pointer enters the element and `false` when it leaves.
