@@ -158,7 +158,6 @@ impl Carousel {
         let focus = handle.clone();
         let mut group = v_flex()
             .w_full()
-            .when(self.bleed > 0., |group| group.w_auto().self_stretch().mx(px(-self.bleed)).px(px(self.bleed)))
             .min_w_0()
             .flex_none()
             .on_focus_within(move |focused, window, app| {

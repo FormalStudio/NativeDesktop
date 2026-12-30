@@ -1775,6 +1775,260 @@ mod media {
     }
 }
 
+mod r3 {
+    use super::*;
+    use nd_gpui::gpui::{TouchEvent, TouchId};
+    use std::cell::Cell;
+
+    type Build = Rc<dyn Fn(&ShelfHandle, &Rc<Cell<usize>>) -> AnyElement>;
+    struct Page {
+        handle: ShelfHandle,
+        hits: Rc<Cell<usize>>,
+        build: Build,
+    }
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            (self.build)(&self.handle, &self.hits)
+        }
+    }
+    fn page(
+        width: f32,
+        build: impl Fn(&ShelfHandle, &Rc<Cell<usize>>) -> AnyElement + 'static,
+    ) -> (Rig, ShelfHandle, Rc<Cell<usize>>) {
+        let mut cx = headless();
+        let (handle, hits) = (ShelfHandle::new(), Rc::new(Cell::new(0)));
+        let view = Page { handle: handle.clone(), hits: hits.clone(), build: Rc::new(build) };
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("page").size(size(px(width), px(300.)));
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| view)).id());
+            })
+        });
+        let mut rig = Rig { cx, host, window: window.unwrap(), log: Rc::default(), view: Rc::default() };
+        let win = rig.host.window_handle(rig.window).unwrap();
+        rig.cx.update_window(win, |_, window, _| window.activate_window()).unwrap();
+        rig.settle();
+        (rig, handle, hits)
+    }
+    fn rest(rig: &mut Rig) {
+        for _ in 0..40 {
+            rig.settle();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    fn tap(rig: &mut Rig, at: Point) {
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            let event =
+                TouchEvent { id: TouchId(1), phase, position: gpoint(gpx(at.x), gpx(at.y)), ..Default::default() };
+            rig.dispatch(PlatformInput::Touch(event));
+            rig.settle();
+        }
+    }
+    fn count(hits: &Rc<Cell<usize>>) -> impl Fn() + 'static {
+        let hits = hits.clone();
+        move || hits.set(hits.get() + 1)
+    }
+
+    pub fn a_touch_tap_presses_a_button() {
+        let (mut rig, _, hits) = page(400., |_, hits| {
+            let hit = count(hits);
+            div()
+                .size_full()
+                .child(button("plain", "Save").on_click(move |_: &ClickEvent, _, _| hit()))
+                .into_any_element()
+        });
+        let at = rig.at("plain", 0.5, 0.5);
+        rig.click_point(at);
+        assert_eq!(hits.get(), 1, "a mouse click");
+        tap(&mut rig, at);
+        assert_eq!(hits.get(), 2, "a touch tap");
+    }
+    pub fn a_touch_tap_toggles_a_checkbox() {
+        let (mut rig, _, hits) = page(400., |_, hits| {
+            let hit = count(hits);
+            div()
+                .size_full()
+                .child(nd_components::checkbox("keep", "Keep").on_toggle(move |_, _, _| hit()))
+                .into_any_element()
+        });
+        let at = rig.at("keep", 0.5, 0.5);
+        tap(&mut rig, at);
+        assert_eq!(hits.get(), 1, "a touch tap");
+    }
+    pub fn a_touch_tap_presses_a_dot() {
+        let (mut rig, handle, _) = page(400., |h, _| {
+            div()
+                .w_full()
+                .child(nd_components::carousel("c", h).height(120.).children((0..4).map(|_| div().size_full())))
+                .into_any_element()
+        });
+        let at = rig.at("c-page-2", 0.5, 0.5);
+        tap(&mut rig, at);
+        rest(&mut rig);
+        assert_eq!(handle.current_page(), 2, "a touch tap on a dot");
+    }
+
+    fn fields(multiline: bool) -> (Rig, ShelfHandle) {
+        let (rig, handle, _) = page(600., move |h, _| {
+            div()
+                .w_full()
+                .child(nd_components::carousel("c", h).height(120.).children((0..4).map(move |i| {
+                    let id = format!("f-{i}");
+                    let words = "some words that are long enough to select by dragging";
+                    let field = if multiline {
+                        text_area(id).text(words).w(px(400.)).into_any_element()
+                    } else {
+                        nd_components::forms::text_field(id).text(words).w(px(400.)).into_any_element()
+                    };
+                    div().size_full().child(field)
+                })))
+                .into_any_element()
+        });
+        (rig, handle)
+    }
+    pub fn selecting_text_in_a_slide_does_not_drag_the_carousel() {
+        for multiline in [false, true] {
+            let (mut rig, handle) = fields(multiline);
+            let (from, to) = (rig.at("f-0", 0.9, 0.5), rig.at("f-0", 0.05, 0.5));
+            rig.input(vec![SyntheticInput::Drag { from, to, steps: 8 }]);
+            rest(&mut rig);
+            assert_eq!(handle.offset(), 0., "selecting text moved the carousel, multiline={multiline}");
+        }
+    }
+    pub fn arrow_keys_in_a_field_stay_in_the_field() {
+        let (mut rig, handle) = fields(false);
+        let window = rig.window;
+        rig.cx.update(|cx| rig.host.update(cx, |app| assert!(app.focus_id(window, "f-0"))));
+        rig.settle();
+        for key in ["right", "end", "home", "left"] {
+            rig.keys(&[key]);
+            rest(&mut rig);
+            let focused = rig.host.read(|app| app.focused(window));
+            assert_eq!((focused, handle.current_page()), (Some(rig.id("f-0")), 0), "after {key}");
+        }
+    }
+
+    pub fn how_far_a_click_may_move() {
+        let mut seen = Vec::new();
+        for (dx, dy) in [(3., 0.), (4., 0.), (5., 0.), (7., 0.), (9., 0.), (0., 7.), (0., 30.)] {
+            let (mut rig, handle, hits) = page(600., |h, hits| {
+                let hits = hits.clone();
+                div()
+                    .w_full()
+                    .child(nd_components::carousel("c", h).height(120.).children((0..4).map(move |i| {
+                        let hit = count(&hits);
+                        div().size_full().child(
+                            button(format!("b-{i}"), "Open").size_full().on_click(move |_: &ClickEvent, _, _| hit()),
+                        )
+                    })))
+                    .into_any_element()
+            });
+            let from = Point { x: 300., y: 50. };
+            rig.input(vec![SyntheticInput::Drag { from, to: Point { x: from.x + dx, y: from.y + dy }, steps: 1 }]);
+            rest(&mut rig);
+            seen.push(((dx, dy), hits.get(), handle.offset()));
+        }
+        assert_eq!(seen.iter().map(|s| s.1).collect::<Vec<_>>(), [1, 1, 0, 0, 0, 1, 1]);
+    }
+    pub fn a_press_that_leaves_a_plain_button_and_returns_still_clicks() {
+        let (mut rig, _, hits) = page(400., |_, hits| {
+            let hit = count(hits);
+            div()
+                .size_full()
+                .child(button("plain", "Save").on_click(move |_: &ClickEvent, _, _| hit()))
+                .into_any_element()
+        });
+        let at = rig.at("plain", 0.5, 0.5);
+        rig.pointer(PointerPhase::Down, at);
+        rig.pointer(PointerPhase::Move, Point { x: at.x + 150., y: at.y + 100. });
+        rig.pointer(PointerPhase::Move, at);
+        rig.pointer(PointerPhase::Up, at);
+        assert_eq!(hits.get(), 1);
+    }
+
+    fn bleeding(cards: usize, per_view: usize, row: bool) -> (Rig, ShelfHandle) {
+        let (rig, handle, _) = page(600., move |h, _| {
+            let c = nd_components::carousel("c", h)
+                .bleed(24.)
+                .per_view(per_view)
+                .height(120.)
+                .children((0..cards).map(|i| div().id(format!("s-{i}")).size_full()));
+            let parent = if row { h_flex() } else { v_flex() };
+            parent.w_full().px(px(24.)).child(c).into_any_element()
+        });
+        (rig, handle)
+    }
+    fn edges(rig: &Rig, id: &str) -> (f32, f32) {
+        let b = rig.node(id).bounds.unwrap();
+        (b.origin.x, b.origin.x + b.size.width)
+    }
+    pub fn bleed_with_one_page_or_few_cards_keeps_the_margin() {
+        for (cards, per_view) in [(1, 1), (2, 3), (3, 3)] {
+            let (rig, _) = bleeding(cards, per_view, false);
+            let (first, last) = (edges(&rig, "s-0"), edges(&rig, &format!("s-{}", cards - 1)));
+            assert_eq!(first.0, 24.);
+            assert!((last.1 - 576.).abs() < 0.6, "last card ends at {}", last.1);
+        }
+    }
+    pub fn bleed_in_a_row_keeps_the_margin() {
+        let (rig, _) = bleeding(4, 1, true);
+        assert_eq!((edges(&rig, "c"), edges(&rig, "s-0")), ((0., 600.), (24., 576.)));
+    }
+    pub fn bleed_dots_stay_inside_the_margins() {
+        let (rig, _) = bleeding(30, 1, false);
+        let all: Vec<_> = (0..30).map(|i| edges(&rig, &format!("c-page-{i}"))).collect();
+        assert!(all.iter().all(|(a, b)| *a >= 24. && *b <= 576.));
+    }
+    pub fn bleed_focus_brings_a_half_visible_card_in() {
+        let (mut rig, _, _) = page(600., |h, _| {
+            v_flex()
+                .w_full()
+                .px(px(24.))
+                .child(nd_components::carousel("c", h).bleed(24.).peek(0.2).height(120.).children((0..4).map(|i| {
+                    div()
+                        .id(format!("s-{i}"))
+                        .size_full()
+                        .child(button(format!("b-{i}"), "Open").focusable().size_full())
+                })))
+                .into_any_element()
+        });
+        let window = rig.window;
+        for i in [1, 2, 3, 0] {
+            rig.cx.update(|cx| rig.host.update(cx, |app| assert!(app.focus_id(window, &format!("b-{i}")))));
+            rest(&mut rig);
+            let (a, b) = edges(&rig, &format!("s-{i}"));
+            assert!(a >= 23.9 && b <= 576.1, "card {i} at {a}..{b}");
+        }
+    }
+    pub fn the_focus_ring_of_a_bleeding_carousel_is_seen() {
+        for bleed in [0., 24.] {
+            let (mut rig, _, _) = page(600., move |h, _| {
+                let c = nd_components::carousel("c", h).height(120.).children((0..4).map(|_| div().size_full()));
+                v_flex().w_full().p(px(24.)).child(if bleed > 0. { c.bleed(bleed) } else { c }).into_any_element()
+            });
+            let handle = rig.host.window_handle(rig.window).unwrap();
+            let before = rig.cx.capture_screenshot(handle).unwrap();
+            let window = rig.window;
+            rig.cx.update(|cx| rig.host.update(cx, |app| assert!(app.focus_id(window, "c"))));
+            rig.keys(&["right"]);
+            rest(&mut rig);
+            let after = rig.cx.capture_screenshot(handle).unwrap();
+            let scale = after.width() as f32 / 600.;
+            if let Some(dir) = std::env::var_os("ND_SHOTS") {
+                after.save(std::path::Path::new(&dir).join(format!("ring-{bleed}.png"))).unwrap();
+            }
+            // The middle of the carousel's height, where only the ring's left and right sides can differ.
+            let y = ((24. + 60.) * scale) as u32;
+            let inset = if bleed == 0. { 21. } else { 1. };
+            let x = (inset * scale) as u32;
+            for x in [x, after.width() - 1 - x] {
+                assert_ne!(before.get_pixel(x, y), after.get_pixel(x, y), "ring at {x}, bleed {bleed}");
+            }
+        }
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tests: Vec<(&str, fn())> = vec![
@@ -1848,6 +2102,27 @@ fn main() {
             "media::a_narrow_bar_keeps_its_open_button_and_stays_inside_its_width",
             media::a_narrow_bar_keeps_its_open_button_and_stays_inside_its_width,
         ),
+        ("r3::a_touch_tap_presses_a_button", r3::a_touch_tap_presses_a_button),
+        ("r3::a_touch_tap_toggles_a_checkbox", r3::a_touch_tap_toggles_a_checkbox),
+        ("r3::a_touch_tap_presses_a_dot", r3::a_touch_tap_presses_a_dot),
+        (
+            "r3::selecting_text_in_a_slide_does_not_drag_the_carousel",
+            r3::selecting_text_in_a_slide_does_not_drag_the_carousel,
+        ),
+        ("r3::arrow_keys_in_a_field_stay_in_the_field", r3::arrow_keys_in_a_field_stay_in_the_field),
+        ("r3::how_far_a_click_may_move", r3::how_far_a_click_may_move),
+        (
+            "r3::a_press_that_leaves_a_plain_button_and_returns_still_clicks",
+            r3::a_press_that_leaves_a_plain_button_and_returns_still_clicks,
+        ),
+        (
+            "r3::bleed_with_one_page_or_few_cards_keeps_the_margin",
+            r3::bleed_with_one_page_or_few_cards_keeps_the_margin,
+        ),
+        ("r3::bleed_in_a_row_keeps_the_margin", r3::bleed_in_a_row_keeps_the_margin),
+        ("r3::bleed_dots_stay_inside_the_margins", r3::bleed_dots_stay_inside_the_margins),
+        ("r3::bleed_focus_brings_a_half_visible_card_in", r3::bleed_focus_brings_a_half_visible_card_in),
+        ("r3::the_focus_ring_of_a_bleeding_carousel_is_seen", r3::the_focus_ring_of_a_bleeding_carousel_is_seen),
         ("media::goldens", media::goldens),
         ("media::app_bar_goldens", media::app_bar_goldens),
     ];

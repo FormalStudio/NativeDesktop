@@ -668,4 +668,72 @@ mod tests {
     fn r2_page_1_stays_whole_parent_framed_first() {
         assert_eq!(OFFSETS.get().unwrap()[1], 400.);
     }
+
+    /// (page, first card's left edge minus the margin, last card's right edge) after each width.
+    fn bleeding() -> Vec<(usize, f32, f32, usize)> {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let mut out = Vec::new();
+        for page in [1_usize, 3] {
+            let handle = ShelfHandle::new();
+            let mut style = nd_ui::StyleRefinement::default();
+            style.padding.right = Some(nd_ui::prelude::px(24.).into());
+            let props: nd_ui::backend::Props = Rc::new(ShelfProps {
+                handle: handle.clone(),
+                seq: 0,
+                arrows: ShelfArrows::Never,
+                pages: Some(Pages { count: 4, fraction: 1., looping: false, interval: None }),
+                snap: true,
+                label: "photos".into(),
+                bleed: 24.,
+                style,
+            });
+            let events = nd_ui::events::EventQueue::default();
+            let cx = CustomCx {
+                mtm,
+                node: NodeId(1),
+                window: WindowId(1),
+                props: &props,
+                emit: events.emitter(NodeId(1)),
+                wake: Waker(Default::default()),
+                theme: nd_theme::ThemeRegistry::default().resolve(&Default::default()),
+            };
+            let mut shelf = ShelfWidget.create(&cx);
+            let slides: Vec<_> = (0..4).map(|_| NdMediaView::new(mtm)).collect();
+            for slide in &slides {
+                shelf.container().unwrap().addSubview(slide);
+            }
+            for (step, width) in [448., 348., 648., 448.].into_iter().enumerate() {
+                shelf.view().setFrame(NSRect::new(NSPoint::new(0., 0.), NSSize::new(width, 120.)));
+                let card = width - 48.;
+                for (i, slide) in slides.iter().enumerate() {
+                    slide.setFrame(NSRect::new(NSPoint::new(24. + i as f64 * card, 0.), NSSize::new(card, 120.)));
+                }
+                shelf.committed();
+                if step == 0 {
+                    handle.scroll(ShelfScroll::Offset((page as f64 * card) as f32));
+                    shelf.committed();
+                }
+                let f = slides[page].frame();
+                let left = f.origin.x as f32 - handle.offset();
+                out.push((page, left, left + f.size.width as f32 - width as f32, handle.current_page()));
+            }
+        }
+        out
+    }
+    static BLEED: std::sync::OnceLock<Vec<(usize, f32, f32, usize)>> = std::sync::OnceLock::new();
+    extern "C" fn measure_bleed() {
+        let _ = BLEED.set(bleeding());
+    }
+    #[used]
+    #[unsafe(link_section = "__DATA,__mod_init_func")]
+    static MEASURE_BLEED: extern "C" fn() = measure_bleed;
+
+    #[test]
+    fn r3_a_bleeding_page_keeps_both_margins_after_a_resize() {
+        let got = BLEED.get().unwrap();
+        println!("bleed: {got:?}");
+        for (page, left, right, current) in got {
+            assert_eq!((*left, *right, current), (24., -24., page));
+        }
+    }
 }

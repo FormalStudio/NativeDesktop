@@ -369,8 +369,10 @@ pub(super) fn shelf(
     let root = root.child(scroller).child(tracker);
     #[cfg(target_os = "linux")]
     let root = root.children(b.overshoot(id, &p.style, window));
-    let root =
-        root.children((paged && ctl.ring()).then(|| crate::forms::toggle::focus_visual(ctl.look, ctl.look.radius)));
+    let root = root.children((paged && ctl.ring()).then(|| {
+        let ring = crate::forms::toggle::focus_visual(ctl.look, ctl.look.radius);
+        if p.bleed > 0. { ring.left_0().right_0() } else { ring }
+    }));
     root.children((shows && back).then(|| arrow("back", Glyph::ChevronLeft, -1, "Scroll back")))
         .children((shows && forward).then(|| arrow("forward", Glyph::ChevronRight, 1, "Scroll forward")))
         .into_any_element()

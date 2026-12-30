@@ -198,17 +198,6 @@ fn hit_path(
     let takes = |n: &NodeId| bound(*n) || nodes.get(n).and_then(gestures_of).is_some();
     let mut path = descend(nodes, drawn, root, at, &takes);
     path.reverse();
-    if !scroll
-        && let Some(control) = path.iter().position(|id| {
-            nodes.get(id).is_some_and(|n| {
-                n.props.downcast_ref::<nd_components::SliderProps>().is_some()
-                    || n.props.downcast_ref::<nd_components::SeekBarProps>().is_some()
-            })
-        })
-    {
-        path.truncate(control + 1);
-        return path;
-    }
     // A button shields its row from selection. An axis drag can still win the press.
     if !scroll && let Some(button) = path.iter().position(|n| nodes.get(n).is_some_and(|n| is_button(n.kind))) {
         let drag = path[button + 1..].iter().copied().find(|n| {
@@ -487,8 +476,27 @@ impl Gestures {
         self.origin.elapsed().as_secs_f64()
     }
 
-    fn with_hit<R>(&self, (nodes, drawn, root): Tree<'_>, at: Point, f: impl FnOnce(&[HitEntry<'_>]) -> R) -> R {
-        let path = hit_path(nodes, drawn, root, at, false, &|_| false);
+    fn with_hit<R>(
+        &self,
+        (nodes, drawn, root): Tree<'_>,
+        at: Point,
+        primary_press: bool,
+        f: impl FnOnce(&[HitEntry<'_>]) -> R,
+    ) -> R {
+        let mut path = hit_path(nodes, drawn, root, at, false, &|_| false);
+        if primary_press
+            && let Some(control) = path.iter().position(|id| {
+                nodes.get(id).is_some_and(|n| {
+                    let p = &n.props;
+                    p.downcast_ref::<nd_components::SliderProps>().is_some()
+                        || p.downcast_ref::<nd_components::SeekBarProps>().is_some()
+                        || p.downcast_ref::<nd_components::TextFieldProps>().is_some()
+                        || p.downcast_ref::<nd_components::TextAreaProps>().is_some()
+                })
+            })
+        {
+            path.truncate(control + 1);
+        }
         let hit: Vec<HitEntry<'_>> = path
             .iter()
             .filter_map(|n| {
@@ -512,7 +520,7 @@ impl Gestures {
         let w = windows.entry(window).or_insert_with(|| self.window_state());
         if phase == PointerPhase::Down {
             w.dragged = false;
-            self.with_hit(tree, at, |hit| {
+            self.with_hit(tree, at, true, |hit| {
                 if debug() {
                     let path: Vec<(NodeId, Rect)> = hit.iter().map(|h| (h.node, h.bounds)).collect();
                     eprintln!("nd: press at {at:?} to {path:?}");
@@ -554,7 +562,7 @@ impl Gestures {
     ) -> Vec<Output> {
         let mut windows = self.windows.borrow_mut();
         let w = windows.entry(window).or_insert_with(|| self.window_state());
-        self.with_hit(tree, at, |hit| w.router.button(button, phase, at, modifiers, hit).into_iter().collect())
+        self.with_hit(tree, at, false, |hit| w.router.button(button, phase, at, modifiers, hit).into_iter().collect())
     }
 
     fn with_scroll_hit(
@@ -615,7 +623,7 @@ impl Gestures {
         if matches!(gesture, TrackpadGesture::Pinch { .. }) {
             let mut windows = self.windows.borrow_mut();
             let w = windows.entry(window).or_insert_with(|| self.window_state());
-            self.with_hit(tree, position, |hit| w.router.trackpad(&input, hit))
+            self.with_hit(tree, position, false, |hit| w.router.trackpad(&input, hit))
         } else {
             self.with_scroll_hit(window, tree, position, |w, hit| w.router.trackpad(&input, hit))
         }
@@ -626,7 +634,7 @@ impl Gestures {
         let router = windows.get(&window).map(|w| &w.router);
         let fallback = GestureRouter::default();
         let router = router.unwrap_or(&fallback);
-        self.with_hit(tree, at, |hit| router.route(event, hit))
+        self.with_hit(tree, at, false, |hit| router.route(event, hit))
     }
 
     /// A pressure event: the step into the force stage is a force click.
