@@ -198,6 +198,17 @@ fn hit_path(
     let takes = |n: &NodeId| bound(*n) || nodes.get(n).and_then(gestures_of).is_some();
     let mut path = descend(nodes, drawn, root, at, &takes);
     path.reverse();
+    if !scroll
+        && let Some(control) = path.iter().position(|id| {
+            nodes.get(id).is_some_and(|n| {
+                n.props.downcast_ref::<nd_components::SliderProps>().is_some()
+                    || n.props.downcast_ref::<nd_components::SeekBarProps>().is_some()
+            })
+        })
+    {
+        path.truncate(control + 1);
+        return path;
+    }
     // A button shields its row from selection. An axis drag can still win the press.
     if !scroll && let Some(button) = path.iter().position(|n| nodes.get(n).is_some_and(|n| is_button(n.kind))) {
         let drag = path[button + 1..].iter().copied().find(|n| {
@@ -510,15 +521,15 @@ impl Gestures {
             })
         } else if w.router.pointer_active() {
             let outputs = w.router.pointer(&input, &[]);
-            w.dragged |= w.router.pointer_drag().is_some();
+            w.dragged |= outputs.iter().any(|out| matches!(out, Output::Event(_, GestureEvent::Drag(_))));
             outputs
         } else {
             Vec::new()
         }
     }
 
-    pub fn dragged(&self, window: WindowId) -> bool {
-        self.windows.borrow().get(&window).is_some_and(|w| w.dragged)
+    pub fn take_dragged(&self, window: WindowId) -> bool {
+        self.windows.borrow_mut().get_mut(&window).is_some_and(|w| std::mem::take(&mut w.dragged))
     }
 
     /// The nodes listening for the window's current press.

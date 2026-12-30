@@ -106,6 +106,7 @@ impl Carousel {
     }
 
     fn build(self, app: &App) -> AnyElement {
+        let mount = self.handle.mount();
         let visible = self.visible.min(self.slides.len()).max(1);
         let count = self.slides.len().saturating_sub(visible - 1);
         // At half a viewport the last two stops coincide for a single visible slide.
@@ -146,7 +147,7 @@ impl Carousel {
                     .h(px(self.height))
                     .overflow_hidden()
                     .on_focus_within(move |focused, window, app| {
-                        let first = handle.current_page();
+                        let first = handle.destination_page().min(pages.last());
                         if focused && !(first..first + visible).contains(&index) {
                             handle.scroll_to_item(index.min(pages.last()));
                             refresh(window, app);
@@ -161,6 +162,8 @@ impl Carousel {
             .min_w_0()
             .flex_none()
             .on_focus_within(move |focused, window, app| {
+                // The handle can outlive the group without a final focus or hover event.
+                let _ = &mount;
                 focus.set_focused(focused);
                 refresh(window, app);
             })

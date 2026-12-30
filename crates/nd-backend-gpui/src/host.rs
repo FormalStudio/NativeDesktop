@@ -1962,6 +1962,9 @@ impl Inner {
                             inner.gesture_input(id, window, cx, |g, tree| {
                                 g.pointer(id, nd_gesture::PointerPhase::Up, at, modifiers, tree)
                             });
+                            if inner.backend.gestures.take_dragged(id) {
+                                window.prevent_default();
+                            }
                             inner.backend.defer(move |app| app.drag_pointer(id, at, true));
                         }
                     });

@@ -23,7 +23,7 @@ rest against the column margins. The peek and step use the column width.
 Swipe, drag, press a dot or use the arrows. Tab to the carousel to use Left,
 Right, Home and End. With `looping(true)`, paging forward from the end returns
 to the start. `auto_advance(Duration::from_secs(8))` waits at least five seconds
-between steps and pauses on hover, focus or reduced motion. Tab to a control
+between steps and pauses during a drag, on hover, on focus or with reduced motion. Tab to a control
 in another slide to bring that slide into view.
 
 Read the zero-based index with `handle.current_page()`. Call

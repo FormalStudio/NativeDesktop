@@ -1116,6 +1116,12 @@ mod media {
         focus_door(&mut rig, "open-0");
         rig.keys(&["tab"]);
         rig.settle_until("the second slide shows", |_| handle.current_page() == 1);
+        for page in [2, 3] {
+            rig.keys(&["right"]);
+            rig.settle();
+            assert_eq!(rig.host.read(|app| app.focused(rig.window)), Some(rig.id("doors")));
+            rig.settle_until("the carousel keeps keyboard focus", |_| handle.current_page() == page);
+        }
     }
 
     pub fn carousel_waits_while_a_dot_has_the_focus() {
@@ -1138,6 +1144,210 @@ mod media {
         per_view.set(3);
         rig.cx.update(|cx| rig.host.update(cx, |app| app.refresh_window(rig.window)));
         rig.settle_until("page 1 of three per view", |_| handle.offset() == 300.);
+    }
+
+    enum Part {
+        Button,
+        Checkbox,
+        Slider,
+    }
+    struct Parts {
+        handle: ShelfHandle,
+        hits: Rc<std::cell::Cell<usize>>,
+        part: Part,
+        width: Rc<std::cell::Cell<f32>>,
+        hidden: Rc<std::cell::Cell<bool>>,
+        auto: bool,
+    }
+    impl Render for Parts {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut c = nd_components::carousel("parts", &self.handle).height(160.);
+            if self.auto {
+                c = c.auto_advance(Duration::from_secs(5));
+            }
+            let slides: Vec<AnyElement> = (0..4)
+                .map(|i| {
+                    let hits = self.hits.clone();
+                    let hit = move || hits.set(hits.get() + 1);
+                    let part = match self.part {
+                        Part::Button => button(format!("part-{i}"), "Open")
+                            .size_full()
+                            .on_click(move |_: &ClickEvent, _, _| hit())
+                            .into_any_element(),
+                        Part::Checkbox => nd_components::checkbox(format!("part-{i}"), "Keep")
+                            .on_toggle(move |_, _, _| hit())
+                            .into_any_element(),
+                        Part::Slider => nd_components::slider(format!("part-{i}"), 0.5)
+                            .w(px(300.))
+                            .on_change(move |_, _, _| hit())
+                            .into_any_element(),
+                    };
+                    div().size_full().child(part).into_any_element()
+                })
+                .collect();
+            let mut root = div().w(px(self.width.get()));
+            if self.hidden.get() {
+                root = root.hidden();
+            }
+            root.child(c.children(slides))
+        }
+    }
+    struct Opened {
+        rig: Rig,
+        handle: ShelfHandle,
+        hits: Rc<std::cell::Cell<usize>>,
+        width: Rc<std::cell::Cell<f32>>,
+        hidden: Rc<std::cell::Cell<bool>>,
+    }
+    fn parts(part: Part, auto: bool) -> Opened {
+        let mut cx = headless();
+        let handle = ShelfHandle::new();
+        let hits = Rc::new(std::cell::Cell::new(0));
+        let width = Rc::new(std::cell::Cell::new(900.));
+        let hidden = Rc::new(std::cell::Cell::new(false));
+        let view = Parts {
+            handle: handle.clone(),
+            hits: hits.clone(),
+            part,
+            width: width.clone(),
+            hidden: hidden.clone(),
+            auto,
+        };
+        let mut window = None;
+        let host = cx.update(|cx| {
+            GpuiHost::builder().quit_when_empty(false).start(cx, |app| {
+                let options = WindowOptions::main("parts").size(size(px(900.), px(240.)));
+                window = Some(app.open_window(options, |_, cx| cx.new(|_| view)).id());
+            })
+        });
+        let mut rig = Rig { cx, host, window: window.unwrap(), log: Rc::default(), view: Rc::default() };
+        let win = rig.host.window_handle(rig.window).unwrap();
+        rig.cx.update_window(win, |_, window, _| window.activate_window()).unwrap();
+        rig.settle();
+        Opened { rig, handle, hits, width, hidden }
+    }
+    fn redraw(rig: &mut Rig) {
+        rig.cx.update(|cx| rig.host.update(cx, |app| app.refresh_window(rig.window)));
+    }
+    fn wobble(rig: &mut Rig, from: Point) {
+        rig.input(vec![SyntheticInput::Drag { from, to: Point { x: from.x + 1., y: from.y }, steps: 1 }]);
+        rig.settle();
+    }
+
+    pub fn r2_a_click_that_moves_one_pixel_presses_the_slide() {
+        let mut o = parts(Part::Button, false);
+        wobble(&mut o.rig, Point { x: 200., y: 80. });
+        assert_eq!(o.hits.get(), 1, "the button under a click that moved 1 px");
+    }
+    pub fn r2_a_click_that_moves_one_pixel_presses_a_dot() {
+        let mut o = parts(Part::Button, false);
+        let at = o.rig.at("parts-page-2", 0.5, 0.5);
+        wobble(&mut o.rig, at);
+        std::thread::sleep(Duration::from_millis(300));
+        o.rig.settle();
+        assert_eq!(o.handle.current_page(), 2, "the dot under a click that moved 1 px");
+    }
+    pub fn r2_a_drag_does_not_toggle_the_checkbox_it_starts_on() {
+        let mut o = parts(Part::Checkbox, false);
+        let from = o.rig.at("part-0", 0.5, 0.5);
+        o.rig.input(vec![SyntheticInput::Drag { from, to: Point { x: from.x - 12., y: from.y }, steps: 3 }]);
+        o.rig.settle();
+        assert_eq!(o.hits.get(), 0, "the checkbox under a drag, at offset {}", o.handle.offset());
+    }
+    pub fn r2_a_slider_in_a_slide_does_not_drag_the_carousel() {
+        let mut o = parts(Part::Slider, false);
+        let (from, to) = (o.rig.at("part-0", 0.9, 0.5), o.rig.at("part-0", 0.1, 0.5));
+        o.rig.input(vec![SyntheticInput::Drag { from, to, steps: 6 }]);
+        std::thread::sleep(Duration::from_millis(300));
+        o.rig.settle();
+        println!("slider: {} changes, page {}, offset {}", o.hits.get(), o.handle.current_page(), o.handle.offset());
+        assert!(o.hits.get() > 0);
+        assert_eq!(o.handle.offset(), 0., "a slider drag moved the carousel");
+    }
+    pub fn r2_a_resize_during_the_glide_keeps_the_page_asked_for() {
+        let mut o = parts(Part::Button, false);
+        o.handle.page(1);
+        redraw(&mut o.rig);
+        o.rig.cx.update(|cx| {
+            o.rig.host.pump(cx);
+            o.rig.host.draw(cx);
+        });
+        println!("glide: offset {} page {}", o.handle.offset(), o.handle.current_page());
+        o.width.set(600.);
+        redraw(&mut o.rig);
+        for _ in 0..60 {
+            o.rig.settle();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        println!("after: offset {} page {}", o.handle.offset(), o.handle.current_page());
+        assert_eq!(o.handle.offset() % 600., 0.);
+        assert_eq!(o.handle.current_page(), 1);
+    }
+    pub fn r2_a_resize_during_a_drag_ends_on_a_page() {
+        let mut o = parts(Part::Button, false);
+        let handle = o.rig.host.window_handle(o.rig.window).unwrap();
+        let send = |rig: &mut Rig, events: Vec<PlatformInput>| {
+            rig.cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    for e in events {
+                        window.dispatch_event(e, cx);
+                    }
+                });
+            });
+            rig.settle();
+        };
+        use nd_gpui::gpui::{MouseButton as B, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+        let to = |x: f32| {
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: gpoint(gpx(x), gpx(80.)),
+                pressed_button: Some(B::Left),
+                modifiers: Modifiers::default(),
+            })
+        };
+        send(
+            &mut o.rig,
+            vec![
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: B::Left,
+                    position: gpoint(gpx(500.), gpx(80.)),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                to(450.),
+                to(400.),
+            ],
+        );
+        o.width.set(600.);
+        redraw(&mut o.rig);
+        o.rig.settle();
+        send(&mut o.rig, vec![to(300.), to(100.)]);
+        send(
+            &mut o.rig,
+            vec![PlatformInput::MouseUp(MouseUpEvent {
+                button: B::Left,
+                position: gpoint(gpx(100.), gpx(80.)),
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            })],
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        o.rig.settle();
+        println!("drag: offset {} page {}", o.handle.offset(), o.handle.current_page());
+        assert_eq!(o.handle.offset() % 600., 0.);
+        assert_eq!(o.hits.get(), 0);
+    }
+    pub fn r2_a_hidden_carousel_does_not_advance() {
+        let mut o = parts(Part::Button, true);
+        o.hidden.set(true);
+        redraw(&mut o.rig);
+        o.rig.settle();
+        o.rig.cx.advance_clock(Duration::from_millis(5500));
+        for _ in 0..40 {
+            o.rig.settle();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(o.handle.current_page(), 0, "it advanced while hidden");
     }
 
     pub fn carousel_keys_dots_and_drag() {
@@ -1584,6 +1794,25 @@ fn main() {
         ("media::carousel_follows_the_focus_into_a_slide", media::carousel_follows_the_focus_into_a_slide),
         ("media::carousel_waits_while_a_dot_has_the_focus", media::carousel_waits_while_a_dot_has_the_focus),
         ("media::carousel_keeps_its_page_when_per_view_changes", media::carousel_keeps_its_page_when_per_view_changes),
+        (
+            "media::r2_a_click_that_moves_one_pixel_presses_the_slide",
+            media::r2_a_click_that_moves_one_pixel_presses_the_slide,
+        ),
+        ("media::r2_a_click_that_moves_one_pixel_presses_a_dot", media::r2_a_click_that_moves_one_pixel_presses_a_dot),
+        (
+            "media::r2_a_drag_does_not_toggle_the_checkbox_it_starts_on",
+            media::r2_a_drag_does_not_toggle_the_checkbox_it_starts_on,
+        ),
+        (
+            "media::r2_a_slider_in_a_slide_does_not_drag_the_carousel",
+            media::r2_a_slider_in_a_slide_does_not_drag_the_carousel,
+        ),
+        (
+            "media::r2_a_resize_during_the_glide_keeps_the_page_asked_for",
+            media::r2_a_resize_during_the_glide_keeps_the_page_asked_for,
+        ),
+        ("media::r2_a_resize_during_a_drag_ends_on_a_page", media::r2_a_resize_during_a_drag_ends_on_a_page),
+        ("media::r2_a_hidden_carousel_does_not_advance", media::r2_a_hidden_carousel_does_not_advance),
         ("media::carousel_keys_dots_and_drag", media::carousel_keys_dots_and_drag),
         ("media::shelf_arrow_pages", media::shelf_arrow_pages),
         (

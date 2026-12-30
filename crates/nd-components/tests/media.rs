@@ -1214,3 +1214,24 @@ fn carousel_disables_the_timer_for_a_dot_or_a_slide_control() {
         assert_eq!(interval(&rig), delay);
     }
 }
+
+#[test]
+fn r2_carousel_advances_again_after_it_left_with_the_focus_inside() {
+    let mut rig = Rig::new((ShelfHandle::new(), true), |(handle, shown), _| {
+        let mut root = div();
+        if *shown {
+            root = root.child(carousel("photos", handle).auto_advance(Duration::from_secs(8)).children([div(), div()]));
+        }
+        root.into_any_element()
+    });
+    let interval = |rig: &Rig<(ShelfHandle, bool)>| rig.props::<ShelfProps>("photos").pages.unwrap().interval;
+    let delay = Some(Duration::from_secs(8));
+    assert_eq!(interval(&rig), delay);
+    assert!(rig.cx.focus_id(rig.win.id(), "photos-page-1"));
+    rig.cx.run_until_idle();
+    assert_eq!(interval(&rig), None);
+    rig.mutate(|s| s.1 = false);
+    rig.mutate(|s| s.1 = true);
+    assert_eq!(rig.cx.focused(rig.win.id()), None, "nothing has the focus");
+    assert_eq!(interval(&rig), delay, "the timer runs again");
+}

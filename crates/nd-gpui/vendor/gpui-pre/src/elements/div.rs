@@ -3194,7 +3194,9 @@ impl Interactivity {
                         }
                         // Fire click handlers during the bubble phase.
                         DispatchPhase::Bubble => {
-                            if let Some(mouse_down) = captured_mouse_down.take() {
+                            if let Some(mouse_down) = captured_mouse_down.take()
+                                && !window.default_prevented()
+                            {
                                 let btn = mouse_down.button;
 
                                 let mouse_click = ClickEvent::Mouse(MouseClickEvent {

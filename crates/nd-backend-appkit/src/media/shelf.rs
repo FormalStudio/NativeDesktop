@@ -223,6 +223,7 @@ impl ShelfInner {
             if let Some(me) = me.upgrade() {
                 me.live.set(true);
                 me.destination.set(None);
+                me.props.borrow().handle.set_destination(None);
                 me.schedule();
                 if let Some(t) = me.settle.borrow_mut().take() {
                     t.invalidate();
@@ -292,7 +293,12 @@ impl ShelfInner {
             *self.advance.borrow_mut() = Some(crate::events::after(delay.as_secs_f64(), move || {
                 if let Some(me) = weak.upgrade() {
                     me.advance.borrow_mut().take();
-                    if !reduce_motion() && me.view.window().is_some_and(|win| win.isKeyWindow()) {
+                    if !reduce_motion()
+                        && !me.view.isHiddenOrHasHiddenAncestor()
+                        && me.view.visibleRect().size.height > 0.
+                        && me.view.visibleRect().size.width > 0.
+                        && me.view.window().is_some_and(|win| win.isKeyWindow())
+                    {
                         me.page(1);
                     }
                     me.schedule();
@@ -411,10 +417,14 @@ impl ShelfInner {
         }
         let target = NSPoint::new(x, 0.);
         self.destination.set(Some(x));
+        let props = self.props.borrow();
+        let width = props.content_width(self.scroll.contentSize().width as f32);
+        props.handle.set_destination(props.pages.map(|p| p.nearest(x as f32, width, self.max_offset() as f32)));
         if !animated || reduce_motion() {
             clip.setBoundsOrigin(target);
             self.scroll.reflectScrolledClipView(&clip);
             self.destination.set(None);
+            props.handle.set_destination(None);
             self.report();
             return;
         }
@@ -432,6 +442,7 @@ impl ShelfInner {
                 && me.destination.get() == Some(x)
             {
                 me.destination.set(None);
+                me.props.borrow().handle.set_destination(None);
             }
         });
         NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&done));
@@ -451,7 +462,7 @@ impl ShelfInner {
             && width > 0.
         {
             let cards = self.cards();
-            let index = props.handle.current_page().min(pages.last());
+            let index = props.handle.destination_page().min(pages.last());
             let target = scroll_target(
                 ShelfScroll::Item(index),
                 self.offset() as f32,
@@ -526,8 +537,11 @@ impl Input for ShelfInner {
     }
 
     fn layout(&self) {
-        self.fit();
-        self.report();
+        // The parent receives its new frame before the slides. Only committed() has all their new frames.
+        if self.props.borrow().pages.is_none() {
+            self.fit();
+            self.report();
+        }
     }
 }
 
@@ -571,5 +585,87 @@ impl CustomNative for ShelfNative {
         let x = (self.inner.offset() + f64::from(*dx)).clamp(0., self.inner.max_offset());
         self.inner.scroll_to(x, false);
         Some(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nd_components::media::{Pages, ShelfHandle};
+    use nd_core::{NodeId, WindowId};
+
+    /// Views without a window: a shelf at page 1 of four, then wider, its frames set in the
+    /// order given.
+    fn offset_after_widening(parent_first: bool) -> f32 {
+        let mtm = MainThreadMarker::new().expect("main thread");
+        let handle = ShelfHandle::new();
+        let pages = Pages { count: 4, fraction: 1., looping: false, interval: None };
+        let props: nd_ui::backend::Props = Rc::new(ShelfProps {
+            handle: handle.clone(),
+            seq: 0,
+            arrows: ShelfArrows::Never,
+            pages: Some(pages),
+            snap: true,
+            label: "photos".into(),
+            bleed: 0.,
+            style: Default::default(),
+        });
+        let events = nd_ui::events::EventQueue::default();
+        let cx = CustomCx {
+            mtm,
+            node: NodeId(1),
+            window: WindowId(1),
+            props: &props,
+            emit: events.emitter(NodeId(1)),
+            wake: Waker(Default::default()),
+            theme: nd_theme::ThemeRegistry::default().resolve(&Default::default()),
+        };
+        let mut shelf = ShelfWidget.create(&cx);
+        let slides: Vec<_> = (0..4).map(|_| NdMediaView::new(mtm)).collect();
+        for slide in &slides {
+            shelf.container().unwrap().addSubview(slide);
+        }
+        let frame = |shelf: &dyn CustomNative, width: f64| {
+            let outer = || shelf.view().setFrame(NSRect::new(NSPoint::new(0., 0.), NSSize::new(width, 120.)));
+            if parent_first {
+                outer();
+            }
+            for (i, slide) in slides.iter().enumerate() {
+                slide.setFrame(NSRect::new(NSPoint::new(i as f64 * width, 0.), NSSize::new(width, 120.)));
+            }
+            if !parent_first {
+                outer();
+            }
+        };
+        frame(&*shelf, 300.);
+        shelf.committed();
+        handle.scroll(ShelfScroll::Offset(300.));
+        shelf.committed();
+        assert_eq!((handle.offset(), handle.current_page()), (300., 1));
+        frame(&*shelf, 400.);
+        shelf.committed();
+        println!("parent first {parent_first}: offset {} page {}", handle.offset(), handle.current_page());
+        handle.offset()
+    }
+
+    static OFFSETS: std::sync::OnceLock<[f32; 2]> = std::sync::OnceLock::new();
+    extern "C" fn measure() {
+        let _ = OFFSETS.set([offset_after_widening(false), offset_after_widening(true)]);
+    }
+    // AppKit lays out on the main thread only, and libtest gives its tests another one. An
+    // initialiser runs on the main thread, before libtest starts.
+    #[used]
+    #[unsafe(link_section = "__DATA,__mod_init_func")]
+    static MEASURE: extern "C" fn() = measure;
+
+    #[test]
+    fn r2_page_1_stays_whole_children_framed_first() {
+        assert_eq!(OFFSETS.get().unwrap()[0], 400.);
+    }
+
+    /// The order the backend uses: `Tree::layout` pushes a parent's frame before its children's.
+    #[test]
+    fn r2_page_1_stays_whole_parent_framed_first() {
+        assert_eq!(OFFSETS.get().unwrap()[1], 400.);
     }
 }

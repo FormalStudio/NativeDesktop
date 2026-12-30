@@ -142,13 +142,24 @@ pub(crate) fn label(b: &Build, id: NodeId, p: &LabelProps) -> gpui::AnyElement {
         div().text_size(size).natural_line_height(line_height).font_weight(weight).text_color(color).child(title);
     match (p.wraps, p.max_lines) {
         (false, _) => text = text.truncate(),
-        (true, Some(lines)) => text = text.line_clamp(usize::from(lines)),
+        (true, Some(lines)) => text = clamped_label(text, lines),
         (true, None) => {}
     }
     if !p.enabled {
         text = text.opacity(look.disabled_opacity);
     }
     with_style(text, &p.style).into_any_element()
+}
+
+fn clamped_label(text: gpui::Div, lines: u16) -> gpui::Div {
+    text.line_clamp(usize::from(lines)).text_ellipsis()
+}
+
+#[test]
+fn clamped_label_marks_the_last_visible_line() {
+    let mut label = clamped_label(div(), 2);
+    assert_eq!(label.text_style().line_clamp, Some(2));
+    assert!(matches!(label.text_style().text_overflow, Some(gpui::TextOverflow::Truncate(_))));
 }
 
 pub(crate) fn link(b: &Build, id: NodeId, p: &LinkProps, window: &mut Window, cx: &mut App) -> gpui::AnyElement {
