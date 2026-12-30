@@ -22,6 +22,7 @@ use nd_gpui::gpui::{
 struct Seen {
     presses: Vec<Point<Pixels>>,
     clicks: usize,
+    hovers: Vec<bool>,
     scrolled: Pixels,
 }
 
@@ -36,6 +37,7 @@ impl Render for Touched {
             .id("touched")
             .size_full()
             .bg(rgb(0xff0000))
+            .on_hover(cx.listener(|this, hovered, _, _| this.0.borrow_mut().hovers.push(*hovered)))
             .on_click(cx.listener(|this, _, _, _| this.0.borrow_mut().clicks += 1))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, window, _| {
                 if event.touch_phase == TouchPhase::Started {
@@ -82,6 +84,26 @@ async fn window(compositor: &Compositor, cx: &mut AsyncApp) -> (Touched, WindowH
     let window = open(cx, WindowKind::Normal, size(px(300.), px(200.)), touched.clone());
     until(cx, "the first picture", || (1..200).any(|id| compositor.surface(id).pictures > 0)).await;
     (touched, window)
+}
+
+#[test]
+fn hover_starts_at_pointer_enter() {
+    app("hover_starts_at_pointer_enter", async |compositor, cx| {
+        let (touched, window) = window(&compositor, cx).await;
+        assert!(touched.0.borrow().hovers.is_empty(), "the first frame hovered");
+
+        compositor.finger(Finger::Down(500, 20., 20.));
+        compositor.finger(Finger::Up(501));
+        until(cx, "a tap clicks", || touched.clicks() == 1).await;
+        let before = compositor.pictures();
+        window.update(cx, |_, window, _| window.refresh()).expect("the window is open");
+        until(cx, "a frame after the tap", || compositor.pictures() > before).await;
+        assert!(touched.0.borrow().hovers.is_empty(), "the finger left a hover behind");
+
+        compositor.press(510);
+        until(cx, "the mouse clicks", || touched.clicks() == 2).await;
+        assert_eq!(touched.0.borrow().hovers, [true]);
+    });
 }
 
 #[test]

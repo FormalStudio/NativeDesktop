@@ -1339,7 +1339,7 @@ pub struct Window {
     focus_lost_path: SmallVec<[FocusId; 8]>,
     default_prevented: bool,
     mouse_position: Point<Pixels>,
-    /// The pointer is outside the window, and `mouse_position` is where it left.
+    /// No pointer has entered yet, or the pointer has left the window.
     pointer_left: bool,
     mouse_hit_test: HitTest,
     modifiers: Modifiers,
@@ -2508,7 +2508,7 @@ impl Window {
             focus_lost_path: SmallVec::new(),
             default_prevented: true,
             mouse_position,
-            pointer_left: false,
+            pointer_left: !hovered.get(),
             mouse_hit_test: HitTest::default(),
             modifiers,
             capslock,
@@ -6404,7 +6404,7 @@ impl Window {
             event,
             PlatformInput::MouseExited(_) | PlatformInput::FileDrop(FileDropEvent::Exited)
         );
-        // A touch says where the pointer is once it is recognized.
+        // A touch has its own position, independent of the pointer.
         let without_pointer = matches!(
             event,
             PlatformInput::KeyDown(_)
@@ -6725,7 +6725,18 @@ impl Window {
     }
 
     fn dispatch_recognized_touch_gesture(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
-        self.pointer_returned();
+        // A gesture borrows mouse hit testing only while its events are dispatched.
+        let pointer_left = mem::take(&mut self.pointer_left);
+        let position = self.mouse_position;
+        let hit_test = mem::take(&mut self.mouse_hit_test);
+        self.dispatch_touch_as_mouse(gesture, cx);
+        self.pointer_left = pointer_left;
+        self.mouse_position = position;
+        self.mouse_hit_test = hit_test;
+        self.reset_cursor_style(cx);
+    }
+
+    fn dispatch_touch_as_mouse(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
         match gesture {
             RecognizedTouchGesture::Scroll(scroll_wheel) => {
                 self.mouse_position = scroll_wheel.position;
