@@ -1234,6 +1234,20 @@ mod media {
         rig.settle();
     }
 
+    pub fn a_finger_tap_presses_a_slide_button() {
+        use nd_gpui::gpui::{TouchEvent, TouchId};
+        let mut o = parts(Part::Button, false);
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            o.rig.dispatch(PlatformInput::Touch(TouchEvent {
+                id: TouchId(1),
+                phase,
+                position: gpoint(gpx(200.), gpx(80.)),
+                ..Default::default()
+            }));
+        }
+        assert_eq!(o.hits.get(), 1);
+    }
+
     pub fn r2_a_click_that_moves_one_pixel_presses_the_slide() {
         let mut o = parts(Part::Button, false);
         wobble(&mut o.rig, Point { x: 200., y: 80. });
@@ -1789,6 +1803,7 @@ fn main() {
             "media::lyrics_wheel_stops_following_and_resync_resumes",
             media::lyrics_wheel_stops_following_and_resync_resumes,
         ),
+        ("media::a_finger_tap_presses_a_slide_button", media::a_finger_tap_presses_a_slide_button),
         ("media::carousel_stops_at_both_ends", media::carousel_stops_at_both_ends),
         ("media::carousel_drag_does_not_press_the_slide", media::carousel_drag_does_not_press_the_slide),
         ("media::carousel_follows_the_focus_into_a_slide", media::carousel_follows_the_focus_into_a_slide),

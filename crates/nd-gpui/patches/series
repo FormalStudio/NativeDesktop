@@ -85,3 +85,4 @@
 0091-gpui-blend-clearstem-masks.patch
 0096-gpui_linux-draw-a-role-first-at-the-scale-of-its-surf.patch
 0097-gpui-respect-cancelled-clicks-after-a-drag.patch
+0098-gpui-dispatch-a-tap-release-as-a-separate-event.patch

@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: FormalSnake <kyaniserni@gmail.com>
+Date: Wed, 30 Dec 2026 14:36:41 +0000
+Subject: [PATCH] gpui: dispatch a tap release as a separate event
+
+---
+ crates/gpui/src/window.rs | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/crates/gpui/src/window.rs b/crates/gpui/src/window.rs
+index 7d4e6338..d8a98537 100644
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -6696,6 +6696,9 @@ impl Window {
+                 cx.propagate_event = true;
+                 self.dispatch_mouse_event(&down, cx);
++                // A button can prevent focus on press and still accept the tap on release.
++                let down_prevented = mem::take(&mut self.default_prevented);
+                 cx.propagate_event = true;
+                 self.dispatch_mouse_event(&up, cx);
++                self.default_prevented |= down_prevented;
+             }
+             RecognizedTouchGesture::TouchDrag(touch_drag) => {

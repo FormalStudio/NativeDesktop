@@ -6666,8 +6666,11 @@ impl Window {
                 self.mouse_position = up.position;
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&down, cx);
+                // A button can prevent focus on press and still accept the tap on release.
+                let down_prevented = mem::take(&mut self.default_prevented);
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&up, cx);
+                self.default_prevented |= down_prevented;
             }
             RecognizedTouchGesture::TouchDrag(touch_drag) => {
                 self.mouse_position = touch_drag.start_position;
