@@ -50,7 +50,7 @@ struct View {
     asked: Option<u64>,
     /// How far a drag under way has moved the picture.
     dragged: Option<Point>,
-    reported: Option<(i32, bool)>,
+    reported: Option<(i32, bool, bool)>,
     reduce_motion: bool,
 }
 
@@ -219,9 +219,9 @@ pub(super) fn image_view(
             let view = Size { width: bounds.size.width.as_f32(), height: bounds.size.height.as_f32() };
             let to = v.zoom.layout(image, view, scale, offset);
             let offset = gestures.place(win, id, &GESTURES, view, v.zoom.content(), (to != offset).then_some(to));
-            let report = ((v.zoom.zoom() * 1000.).round() as i32, v.zoom.is_fitted());
+            let report = ((v.zoom.zoom() * 1000.).round() as i32, v.zoom.is_fitted(), v.zoom.can_pan());
             if v.reported.replace(report) != Some(report) {
-                ctl.sink.send(ImageZoomed { zoom: v.zoom.zoom(), fitted: v.zoom.is_fitted() }, cx);
+                ctl.sink.send(ImageZoomed { zoom: v.zoom.zoom(), fitted: report.1, can_pan: report.2 }, cx);
             }
             Some(v.zoom.rect(offset))
         },

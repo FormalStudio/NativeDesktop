@@ -1209,7 +1209,7 @@ impl Preview {
             view = view.zoom(request, to);
         }
         // A picture larger than its place is moved about by a drag.
-        let whole = page.zoomed.is_none_or(|z| z.fitted);
+        let whole = page.zoomed.is_none_or(|z| !z.can_pan);
         div()
             .size_full()
             .relative()

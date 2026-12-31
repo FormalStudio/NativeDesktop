@@ -255,11 +255,7 @@ mod gaps {
         let opened = rig.open("tails", |_| Tails { loaded: 0 });
         let win = opened.id();
         until(rig, Duration::from_secs(5), || rig.read(&opened, |s| s.loaded == 2));
-        let mask = |id: &str| {
-            let view = rig.view(win, id);
-            let layer = view.layer().and_then(|l| unsafe { l.sublayers() }).and_then(|s| s.firstObject());
-            layer.is_some_and(|l| l.mask().is_some())
-        };
+        let mask = |id: &str| rig.view(win, id).layer().is_some_and(|layer| layer.mask().is_some());
         c.check(mask("tailed"), "tail: the picture is cut to a bubble with its tail");
         c.check(!mask("plain"), "tail: a picture without one keeps its rounded corners");
         rig.close(opened);

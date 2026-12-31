@@ -1,5 +1,5 @@
 //! `image_view(source)`: a picture to look at closely, as in GNOME's Image Viewer or Quick Look.
-//! It opens whole, fitted in its box and never above 100%, where 100% is one image pixel to one
+//! It opens whole, fitted in its box at up to 400%. Actual size is one image pixel to one
 //! screen pixel. A pinch and the secondary key with the wheel zoom about the pointer, a double
 //! click goes between the fit and 100%, and two fingers or a drag move a picture larger than the
 //! box, carrying past an edge as the platform's scroll views do. The app's own buttons and keys
@@ -37,7 +37,7 @@ const MAX_PIXELS: f32 = 32e6;
 /// A zoom the app asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ZoomTo {
-    /// The whole picture, no larger than 100%.
+    /// The whole picture, at up to 400%.
     Fit,
     /// 100%: one image pixel to one screen pixel.
     Actual,
@@ -62,6 +62,7 @@ pub struct ImageViewProps {
 pub struct ImageZoomed {
     pub zoom: f32,
     pub fitted: bool,
+    pub can_pan: bool,
 }
 
 /// Widget kind of `image_view`.
@@ -122,11 +123,13 @@ impl ImageView {
 
 leaf!(ImageView, ImageViewProps);
 
+const MAX_FIT: f32 = 4.;
+
 /// The zoom that shows a picture of `image` pixels whole in `view` points at `pixel` screen pixels
-/// to the point, never above 100%.
+/// to the point, up to 400%.
 pub fn fit_zoom(image: (u32, u32), view: Size, pixel: f32) -> f32 {
     let (w, h) = (image.0.max(1) as f32, image.1.max(1) as f32);
-    (view.width * pixel / w).min(view.height * pixel / h).clamp(f32::MIN_POSITIVE, 1.)
+    (view.width * pixel / w).min(view.height * pixel / h).clamp(f32::MIN_POSITIVE, MAX_FIT)
 }
 
 /// The box to decode a picture of `image` pixels in for showing it at `zoom`: at least as many
@@ -260,7 +263,7 @@ impl ImageZoom {
         }
         (self.image, self.view, self.pixel) = (image, view, pixel);
         let fit = self.fit();
-        if self.fitted && self.travel.is_none() && self.pinch.is_none() || self.zoom <= fit {
+        if self.fitted && self.travel.is_none() && self.pinch.is_none() || self.zoom < fit.min(1.) {
             (self.zoom, self.fitted, self.travel) = (fit, true, None);
             return Point::default();
         }
@@ -289,8 +292,7 @@ impl ImageZoom {
     }
 
     fn limit(&self, zoom: f32) -> f32 {
-        let fit = self.fit();
-        zoom.clamp(fit, MAX_ZOOM.max(fit))
+        zoom.clamp(self.fit().min(1.), MAX_ZOOM)
     }
 
     /// Zooms to `to` about `at`, over [`TRAVEL`] from `now`, or at once without `now`.
@@ -298,7 +300,7 @@ impl ImageZoom {
         let to = self.limit(to);
         let anchor = self.anchor(at, offset);
         self.pinch = None;
-        self.fitted = to <= self.fit() * 1.001;
+        self.fitted = (to / self.fit() - 1.).abs() <= 0.001;
         match now.filter(|_| (to / self.zoom - 1.).abs() > 1e-3) {
             Some(start) => {
                 self.travel = Some(Travel { from: self.zoom, to, start, anchor });
@@ -330,10 +332,10 @@ impl ImageZoom {
     }
 
     /// A double click at `at`: to 100%, and back to the whole picture from anywhere else. A
-    /// picture that shows whole at 100% goes to 200%.
+    /// picture fitted at 100% goes to 200%.
     pub fn toggle(&mut self, at: Point, offset: Point, now: Option<f64>) -> Point {
         let fit = self.fit();
-        let to = match (self.fitted, fit < 0.99) {
+        let to = match (self.fitted, (fit - 1.).abs() > 0.01) {
             (false, _) => fit,
             (true, true) => 1.,
             (true, false) => 2.,
@@ -349,7 +351,7 @@ impl ImageZoom {
         let asked = (self.pinch.unwrap_or(self.zoom) * scale).clamp(1e-4, 1e4);
         let limit = self.limit(asked);
         self.pinch = Some(asked);
-        self.fitted = limit <= self.fit() * 1.001;
+        self.fitted = (limit / self.fit() - 1.).abs() <= 0.001;
         self.zoom = limit * (asked / limit).powf(STRETCH);
         self.offset_for(anchor)
     }
@@ -401,22 +403,27 @@ mod tests {
             for image in [(4032, 3024), (3024, 4032), (1170, 5200), (5200, 900), (48, 32), (12000, 9000), (1, 9000)] {
                 let z = zoomed(image, pixel);
                 let r = z.rect(ZERO);
-                assert!(z.is_fitted() && z.zoom() <= 1. && !z.can_pan(), "{image:?}");
+                assert!(z.is_fitted() && z.zoom() <= MAX_FIT && !z.can_pan(), "{image:?}");
                 assert!(r.origin.x >= -0.01 && r.origin.y >= -0.01, "{image:?} starts inside: {r:?}");
                 assert!(r.size.width <= VIEW.width + 0.01 && r.size.height <= VIEW.height + 0.01, "{image:?}: {r:?}");
                 close(r.size.width * image.1 as f32 / image.0 as f32 / r.size.height, 1.);
                 close(r.origin.x * 2. + r.size.width, VIEW.width);
                 close(r.origin.y * 2. + r.size.height, VIEW.height);
                 let fills = r.size.width > VIEW.width - 0.1 || r.size.height > VIEW.height - 0.1;
-                assert!(fills || z.zoom() == 1., "{image:?} is as large as it can be");
+                assert!(fills || z.zoom() == MAX_FIT, "{image:?} is as large as it can be");
             }
         }
     }
 
     #[test]
-    fn a_tiny_picture_opens_at_its_own_pixels() {
-        let r = zoomed((48, 32), 2.).rect(ZERO);
-        assert_eq!((r.size.width, r.size.height), (24., 16.));
+    fn a_small_screenshot_opens_enlarged_and_actual_size_survives_resize() {
+        let mut z = zoomed((239, 37), 2.);
+        assert_eq!(z.rect(ZERO).size, Size { width: 478., height: 74. });
+        z.ask(ZoomTo::Actual, ZERO, None);
+        z.layout((239, 37), VIEW, 1., ZERO);
+        assert_eq!(z.zoom(), 1.);
+        z.ask(ZoomTo::Fit, ZERO, None);
+        assert_eq!(z.zoom(), MAX_FIT);
     }
 
     #[test]
@@ -492,9 +499,9 @@ mod tests {
         assert!(z.is_fitted());
         let mut tiny = zoomed((48, 32), 1.);
         tiny.toggle(at, ZERO, None);
-        assert_eq!(tiny.zoom(), 2.);
-        tiny.toggle(at, ZERO, None);
         assert_eq!(tiny.zoom(), 1.);
+        tiny.toggle(at, ZERO, None);
+        assert_eq!(tiny.zoom(), MAX_FIT);
     }
 
     #[test]

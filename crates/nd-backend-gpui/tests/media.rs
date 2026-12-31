@@ -816,7 +816,7 @@ mod media {
         }
     }
 
-    pub fn an_image_view_opens_whole_and_never_enlarged() {
+    pub fn an_image_view_opens_whole_and_centred() {
         if crate::common::no_captures() {
             return;
         }
@@ -827,7 +827,9 @@ mod media {
             let shown = (right - left) / (bottom - top);
             assert!((shown / (w as f32 / h as f32) - 1.).abs() < 0.06, "{name} keeps its shape: {shown}");
             assert!((left + right - 400.).abs() <= 2. && (top + bottom - 240.).abs() <= 2., "{name} is centred");
-            assert!(right - left <= w as f32 && bottom - top <= h as f32, "{name} is not enlarged");
+            if name == "tiny" {
+                assert_eq!(rig.node("whole").value.as_deref(), Some("400%"));
+            }
         }
     }
 
@@ -1384,7 +1386,7 @@ fn main() {
             "media::a_contained_picture_is_whole_in_a_box_sized_in_shares",
             media::a_contained_picture_is_whole_in_a_box_sized_in_shares,
         ),
-        ("media::an_image_view_opens_whole_and_never_enlarged", media::an_image_view_opens_whole_and_never_enlarged),
+        ("media::an_image_view_opens_whole_and_centred", media::an_image_view_opens_whole_and_centred),
         (
             "media::an_image_view_zooms_about_the_pointer_and_pans",
             media::an_image_view_zooms_about_the_pointer_and_pans,

@@ -82,6 +82,7 @@ type OnLoad = Box<dyn Fn(&Loaded)>;
 pub(crate) struct SlotState {
     id: u64,
     pub layer: Retained<CALayer>,
+    tail: RefCell<Option<Retained<CALayer>>>,
     source: RefCell<Option<ImageSource>>,
     fit: Cell<ImageFit>,
     tint: Cell<Option<nd_ui::prelude::Hsla>>,
@@ -111,6 +112,7 @@ impl ImageSlot {
         let state = Rc::new(SlotState {
             id,
             layer,
+            tail: RefCell::new(None),
             source: RefCell::new(None),
             fit: Cell::new(ImageFit::Cover),
             tint: Cell::new(None),
@@ -151,7 +153,7 @@ impl ImageSlot {
     pub fn set_placeholder(&self, color: nd_ui::prelude::Hsla) {
         self.0.placeholder.set(Some(color));
         if self.0.shown.get().is_none() {
-            self.0.layer.setBackgroundColor(Some(&cg(color)));
+            self.0.paint_placeholder(Some(color));
         }
     }
 
@@ -267,8 +269,17 @@ impl SlotState {
         self.shown.set(None);
         self.ticker.stop();
         set_contents(&self.layer, None);
-        if let Some(color) = self.placeholder.get() {
-            self.layer.setBackgroundColor(Some(&cg(color)));
+        if let Some(tail) = self.tail.borrow().as_ref() {
+            set_contents(tail, None);
+        }
+        self.paint_placeholder(self.placeholder.get());
+    }
+
+    fn paint_placeholder(&self, color: Option<nd_ui::prelude::Hsla>) {
+        let color = color.map(cg);
+        self.layer.setBackgroundColor(color.as_deref());
+        if let Some(tail) = self.tail.borrow().as_ref() {
+            tail.setBackgroundColor(color.as_deref());
         }
     }
 
@@ -295,7 +306,7 @@ impl SlotState {
                     self.started.set(Instant::now());
                 }
                 self.show_frame(0);
-                self.layer.setBackgroundColor(None);
+                self.paint_placeholder(None);
                 self.animate_if_needed();
                 Loaded::Ready(decoded)
             }
@@ -322,6 +333,9 @@ impl SlotState {
         objc2_quartz_core::CATransaction::begin();
         objc2_quartz_core::CATransaction::setDisableActions(true);
         set_contents(&self.layer, frames[index].as_deref());
+        if let Some(tail) = self.tail.borrow().as_ref() {
+            set_contents(tail, frames[index].as_deref());
+        }
         objc2_quartz_core::CATransaction::commit();
         self.shown.set(Some(index));
     }
@@ -428,12 +442,16 @@ impl ImageInner {
 impl Input for ImageInner {
     fn layout(&self) {
         let bounds = self.view.bounds();
+        let layer = self.view.layer().expect("layer-backed");
         let tail = self.props.borrow().tail;
         let Some(side) = tail else {
             let radius = style_radius(&self.props.borrow().style, bounds.size.width, bounds.size.height);
             self.slot.0.layer.setCornerRadius(radius);
-            // SAFETY: the layer is ours and on the main thread; clearing the mask is plain KVC.
-            unsafe { self.slot.0.layer.setMask(None) };
+            if let Some(tail) = self.slot.0.tail.borrow_mut().take() {
+                tail.removeFromSuperlayer();
+                // SAFETY: this view owns the mask and layout runs on the main thread.
+                unsafe { layer.setMask(None) };
+            }
             let screen = scale_of(&self.view) as f32;
             let props = self.props.borrow();
             self.slot.set_blur(props.blur_sigma(screen));
@@ -442,14 +460,11 @@ impl Input for ImageInner {
                 objc2_foundation::NSPoint::new(bounds.origin.x - bleed, bounds.origin.y - bleed),
                 objc2_foundation::NSSize::new(bounds.size.width + 2. * bleed, bounds.size.height + 2. * bleed),
             );
-            if let Some(layer) = self.view.layer() {
-                layer.setMasksToBounds(bleed > 0.);
-            }
+            layer.setMasksToBounds(bleed > 0.);
             self.slot.place(frame, props.decode_scale(screen).into());
             return;
         };
-        // The picture fills the whole box, the room under it included; the mask cuts the bubble
-        // and its tail out of it, so the tail shows the picture's own corner.
+        // The tail borrows the bottom strip without changing the aspect ratio of the body.
         let drop = f64::from(nd_components::media::BUBBLE.tail_drop);
         let body = objc2_foundation::NSRect::new(
             objc2_foundation::NSPoint::new(0., 0.),
@@ -466,9 +481,28 @@ impl Input for ImageInner {
         mask.setPath(Some(&path));
         self.slot.0.layer.setCornerRadius(0.);
         // SAFETY: the mask is a fresh layer used by no other layer.
-        unsafe { self.slot.0.layer.setMask(Some(&mask)) };
+        unsafe { layer.setMask(Some(&mask)) };
+        let mut tail = self.slot.0.tail.borrow_mut();
+        let strip = tail.get_or_insert_with(|| {
+            let strip = CALayer::new();
+            // SAFETY: the slot only puts CGImages on the layer.
+            unsafe { strip.setContents(self.slot.0.layer.contents().as_deref()) };
+            strip.setBackgroundColor(self.slot.0.layer.backgroundColor().as_deref());
+            layer.addSublayer(&strip);
+            strip
+        });
+        strip.setFrame(objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(0., body.size.height),
+            objc2_foundation::NSSize::new(body.size.width, drop),
+        ));
+        let fraction = drop / body.size.height.max(drop);
+        strip.setContentsRect(objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(0., 1. - fraction),
+            objc2_foundation::NSSize::new(1., fraction),
+        ));
+        std::mem::drop(tail);
         objc2_quartz_core::CATransaction::commit();
-        self.slot.place(bounds, self.props.borrow().decode_scale(scale_of(&self.view) as f32).into());
+        self.slot.place(body, self.props.borrow().decode_scale(scale_of(&self.view) as f32).into());
     }
 }
 

@@ -176,7 +176,7 @@ struct Inner {
     settling: Cell<bool>,
     /// Where in the window a drag that pans was last.
     dragged: Cell<Option<NSPoint>>,
-    zoomed: Cell<Option<(i32, bool)>>,
+    zoomed: Cell<Option<(i32, bool, bool)>>,
     observer: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
     emit: Emit,
     wake: Waker,
@@ -282,9 +282,9 @@ impl Inner {
             self.document.setFrameSize(document);
         }
         let fit = self.fit();
-        self.scroll.setMinMagnification(fit);
+        self.scroll.setMinMagnification(fit.min(1.));
         self.scroll.setMaxMagnification(f64::from(MAX_ZOOM).max(fit));
-        let zoom = if self.fitted.get() { fit } else { self.scroll.magnification().max(fit) };
+        let zoom = if self.fitted.get() { fit } else { self.scroll.magnification().max(fit.min(1.)) };
         self.scroll.setMagnification_centeredAtPoint(zoom, middle);
         self.settling.set(false);
         self.moved();
@@ -301,15 +301,15 @@ impl Inner {
             return;
         }
         let zoom = self.scroll.magnification();
-        self.fitted.set(zoom <= self.fit() * 1.001);
+        self.fitted.set((zoom / self.fit() - 1.).abs() <= 0.001);
         self.place(zoom);
         self.scroll.setDocumentCursor(self.can_pan().then(NSCursor::openHandCursor).as_deref());
         if self.image.get().is_none() {
             return;
         }
-        let report = ((zoom * 1000.).round() as i32, self.fitted.get());
+        let report = ((zoom * 1000.).round() as i32, self.fitted.get(), self.can_pan());
         if self.zoomed.replace(Some(report)) != Some(report) {
-            self.emit.emit(ImageZoomed { zoom: zoom as f32, fitted: self.fitted.get() });
+            self.emit.emit(ImageZoomed { zoom: zoom as f32, fitted: report.1, can_pan: report.2 });
             self.wake.wake();
         }
     }
@@ -352,7 +352,7 @@ impl Inner {
 
     fn toggle(&self, at: NSPoint) {
         let fit = self.fit();
-        let to = match (self.fitted.get(), fit < 0.99) {
+        let to = match (self.fitted.get(), (fit - 1.).abs() > 0.01) {
             (false, _) => fit,
             (true, true) => 1.,
             (true, false) => 2.,
